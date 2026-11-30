@@ -228,9 +228,10 @@ function sessionProgram(): Command {
     .option('--clear', 'Remove the current pull request association')
     .option('--session-id <id>', 'Target session; defaults to FTOWN_SESSION_ID')
     .action((url: string | undefined, _opts, cmd: Command) => run('pr', url === undefined ? [] : [url], cmd));
-  command('preview [paths...]', 'Register up to 12 preview files (.html/.htm/.md/.markdown, 8 MiB each, duplicate basenames rejected)')
-    .option('--add <paths...>', 'Append files to the current preview set (an already-registered file is re-registered in place with a new file id)')
-    .option('--remove <names...>', 'Remove files by basename (removing the last file clears the preview)')
+  command('preview [paths...]', 'Preview HTML and Markdown pages. Pass a site directory or list pages and their local assets together (up to 12 pages, 8 MiB per rendered page)')
+    .option('--add <paths...>', 'Add files or a site directory to the current preview (matching pages are replaced in place)')
+    .option('--remove <names...>', 'Remove pages by their displayed names (removing the last page clears the preview)')
+    .addHelpText('after', '\nExamples:\n  ftown sessions preview ./dist\n  ftown sessions preview ./index.html ./notes.md ./theme.css ./app.js ./logo.png')
     .option('--clear', 'Remove the preview registration')
     .option('--session-id <id>', 'Target session; defaults to FTOWN_SESSION_ID')
     .action((paths: string[], _opts, cmd: Command) => run('preview', paths ?? [], cmd));
@@ -430,29 +431,29 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
         const flagCount = [add !== undefined, removed !== undefined, options.clear === true].filter(Boolean).length;
         if (flagCount > 1) throw new Error('Supply only one of --add, --remove or --clear');
         if (options.clear === true) {
-          if (rest.length > 0) throw new Error('Supply preview files or --clear, but not both');
+          if (rest.length > 0) throw new Error('--clear takes no preview paths');
           await requireSessionCapability(id, 'preview');
           const { data } = await api('DELETE', `/api/sessions/${id}/preview`);
           console.log(jsonOut ? JSON.stringify(data, null, 2) : `preview cleared for ${id}`);
           break;
         }
         if (add !== undefined) {
-          if (rest.length > 0) throw new Error('Supply preview files or --add, but not both');
-          if (!Array.isArray(add) || add.length === 0 || add.some((entry) => typeof entry !== 'string' || entry === '')) throw new Error('Supply preview files or --clear, but not both');
+          if (rest.length > 0) throw new Error('Pass preview paths after --add when appending pages');
+          if (!Array.isArray(add) || add.length === 0 || add.some((entry) => typeof entry !== 'string' || entry === '')) throw new Error('--add requires preview paths');
           await requireSessionCapability(id, 'preview');
           const { data } = await api('PUT', `/api/sessions/${id}/preview`, { paths: add.map((entry) => resolve(entry)), mode: 'add' });
           console.log(jsonOut ? JSON.stringify(data, null, 2) : `preview registered for ${id}`);
           break;
         }
         if (removed !== undefined) {
-          if (rest.length > 0) throw new Error('Supply preview files or --remove, but not both');
-          if (!Array.isArray(removed) || removed.length === 0 || removed.some((entry) => typeof entry !== 'string' || entry === '')) throw new Error('Supply preview files or --clear, but not both');
+          if (rest.length > 0) throw new Error('Pass page names after --remove when removing pages');
+          if (!Array.isArray(removed) || removed.length === 0 || removed.some((entry) => typeof entry !== 'string' || entry === '')) throw new Error('--remove requires page names');
           await requireSessionCapability(id, 'preview');
           const { data } = await api('DELETE', `/api/sessions/${id}/preview`, { names: removed });
           console.log(jsonOut ? JSON.stringify(data, null, 2) : `preview updated for ${id}`);
           break;
         }
-        if (rest.length === 0 || rest.some((entry) => entry === '')) throw new Error('Supply preview files or --clear, but not both');
+        if (rest.length === 0 || rest.some((entry) => entry === '')) throw new Error('Pass preview paths or --clear');
         await requireSessionCapability(id, 'preview');
         const { data } = await api('PUT', `/api/sessions/${id}/preview`, { paths: rest.map((entry) => resolve(entry)), mode: 'replace' });
         console.log(jsonOut ? JSON.stringify(data, null, 2) : `preview registered for ${id}`);

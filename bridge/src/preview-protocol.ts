@@ -1,6 +1,8 @@
-/** Frozen cross-package session preview contract. No filesystem paths belong in wire metadata. */
+/** Frozen cross-package session preview contract. Only public page names belong in wire metadata. */
 export const PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
 export const PREVIEW_MAX_FILES = 12;
+export const PREVIEW_MAX_ASSETS = 64;
+export const PREVIEW_MAX_INPUTS = PREVIEW_MAX_FILES + PREVIEW_MAX_ASSETS;
 export const PREVIEW_CHUNK_BYTES = 98_304;
 export const PREVIEW_POLL_MS = 1_000;
 export const PREVIEW_MAX_CONCURRENT_READS = 4;
@@ -24,6 +26,8 @@ export interface SessionPreviewFile {
   id: string;
   fileName: string;
   kind: SessionPreviewKind;
+  /** Bundled pages use paths relative to the selected site root. */
+  bundled?: true;
 }
 
 export interface SessionPreviewDescriptor {
@@ -36,7 +40,12 @@ export interface SessionPreviewSource {
   version: 2;
   id: string;
   root: string;
-  files: { id: string; filePath: string }[];
+  files: {
+    id: string;
+    filePath: string;
+    /** Private list of relative asset paths selected at registration. */
+    bundle?: { root: string; assets: string[] };
+  }[];
 }
 
 export function previewKindForPath(nameOrPath: string): SessionPreviewKind | null {

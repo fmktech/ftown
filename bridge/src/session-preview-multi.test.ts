@@ -754,3 +754,45 @@ test('a wait outside the accepted range is refused', async (t) => {
     assert.deepEqual(result, { ok: false, code: 'invalid', message: 'Invalid preview request' });
   }
 });
+
+test('bundle membership survives page mutations and asset edits invalidate an issued revision', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'ftown-preview-bundle-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const site = join(root, 'site');
+  const css = join(site, 'style.css');
+  await mkdir(join(site, 'guide'), { recursive: true });
+  await writeFile(join(site, 'index.html'), '<h1>Home</h1>');
+  await writeFile(join(site, 'guide', 'index.html'), '<link rel="stylesheet" href="../style.css">');
+  await writeFile(css, 'body { color: red }');
+  await writeFile(join(root, 'notes.md'), '# Notes');
+  const { controller } = setup([makeSession(root)]);
+  const set = await controller.setPreview('sess-1', [site]);
+  assert.ok(set.ok && set.session.preview);
+  assert.deepEqual(set.session.preview.files.map(file => file.fileName), ['index.html', 'guide/index.html']);
+  assert.ok((await controller.addPreview('sess-1', [join(root, 'notes.md')])).ok);
+  const removed = await controller.removePreview('sess-1', ['index.html']);
+  assert.ok(removed.ok && removed.session.preview);
+  const { id, files: [guide] } = removed.session.preview;
+  assert.equal(guide.fileName, 'guide/index.html');
+  assert.equal(guide.bundled, true);
+
+  // Exercise the persisted shape on a fresh controller, including relative asset resolution.
+  const resumed = setup([JSON.parse(JSON.stringify(removed.session))]).controller;
+  const status = await resumed.getPreviewStatus('sess-1', id, guide.id);
+  assert.ok(status.ok && status.preview.state === 'ready');
+  const original = status.preview.revision;
+  await writeFile(css, 'body { color: blue }');
+  const changed = await resumed.getPreviewStatus('sess-1', id, guide.id, original);
+  assert.ok(changed.ok && changed.preview.state === 'ready');
+  const stale = await resumed.getPreviewChunk('sess-1', id, guide.id, original, 0);
+  assert.ok(stale.ok && stale.preview.state === 'stale_revision');
+
+  await rm(css);
+  const missing = await resumed.getPreviewStatus('sess-1', id, guide.id, changed.preview.revision);
+  assert.ok(missing.ok && missing.preview.state === 'ready');
+  const elsewhere = join(root, 'private.css');
+  await writeFile(elsewhere, 'private contents');
+  await symlink(elsewhere, css);
+  const swapped = await resumed.getPreviewStatus('sess-1', id, guide.id);
+  assert.ok(swapped.ok && swapped.preview.state === 'unavailable' && swapped.preview.reason === 'invalid_file');
+});

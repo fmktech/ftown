@@ -59,6 +59,7 @@ ftown sessions attention --title "Pick a database" --message "Which database sho
 ftown sessions attention-status <event-id> --wait
 ftown sessions pr https://github.com/owner/repo/pull/123
 ftown sessions pr --clear
+ftown sessions preview ./dist
 ftown sessions preview ./preview.html ./notes.md
 ftown sessions preview --add ./extra.html
 ftown sessions preview --remove notes.md
@@ -172,21 +173,9 @@ reference. Read `references/orchestrator.md` for practical worker coordination
 examples. Read `references/quota.md` before choosing a CLI, model and effort for delegated
 work (`ftown quota --json`). Each command group also has `--help`.
 
-`ftown sessions preview <path...>` registers up to 12 files in the current
-session's working directory for the dashboard, in this order. Kind is by
-extension: `.html`/`.htm` → HTML, `.md`/`.markdown` → Markdown, anything else
-is rejected. Each file is at most 8 MiB. A duplicate basename is rejected.
-`--add <path...>` appends to the current set, `--remove <name...>` removes by
-basename, and `--clear` removes the whole registration (never deletes files).
-HTML previews are self-contained: inline CSS and scripts and data images work;
-sibling assets and network access are unsupported. Markdown is rendered as a
-readable document with GFM (tables, task lists, fenced code) in the same
-sandbox iframe, with no network and only `data:` images; raw HTML inside the
-markdown is isolated the same way. With two or more registered files, the
-dashboard shows a selector in the preview toolbar; a relative link between
-registered files switches the selector. Publish updates by writing a temporary
-file and atomically renaming it into place. Use `--session-id <id>` for an
-explicit target.
+Use `ftown sessions preview ./dist` to show a static site from the session's working directory. The dashboard opens one page at a time. Local stylesheets, scripts, and images referenced by HTML are packaged with the page. Relative links switch pages. Changes to a registered page or its referenced assets refresh the preview. Register the directory again after adding new files.
+
+You can also pass individual pages and assets, such as `ftown sessions preview ./index.html ./app.js ./site.css`, or standalone HTML and Markdown files. A preview holds up to 12 pages and each packaged page must fit in 8 MiB. Use `--add <path...>` to append pages, `--remove <name...>` to remove the names shown in the selector, and `--clear` to clear the registration. Use `--session-id <id>` to target a specific session. See `references/sessions.md` for directory limits and supported asset references.
 
 Messages from the preview conversation arrive as ftown mail. Respond explicitly
 with `ftown sessions preview-reply --message "Your response"`; use

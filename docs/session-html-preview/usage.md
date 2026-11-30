@@ -1,56 +1,41 @@
 # Session file preview
 
-A session can register up to 12 files, each a UTF-8 HTML or Markdown document
-from its working directory. The limit is 8 MiB per file before compression.
+Publish a static site from a directory inside the session working directory.
 
 ```sh
-ftown sessions preview ./preview.html ./notes.md
+ftown sessions preview ./dist
 ```
 
-The bridge can gzip a complete file revision before sending it in 96 KiB chunks. The dashboard requests the smaller representation when available and verifies the original file after decompression. Previewing files above 1 MiB requires both an updated bridge and an updated dashboard.
+For example, a site containing `index.html`, `guide/index.html`, `assets/site.css`, `assets/app.js`, and `images/logo.png` opens on its root index. A link to `guide/` switches the preview to `guide/index.html`. Each page resolves its own asset paths. CSS resolves image, font, and stylesheet references relative to the stylesheet that uses them.
 
-The command uses `FTOWN_SESSION_ID`, or an explicit `--session-id <id>`. Relative paths resolve from the CLI's current directory. It checks bridge support before changing registration; update an older bridge using the setup command in its readiness hint.
-
-Kind is decided by extension, case-insensitive: `.html`/`.htm` → HTML,
-`.md`/`.markdown` → Markdown. Anything else is rejected. Two registered files
-may not share a basename (the selector and links are by basename): a duplicate
-basename is rejected with a clear error naming it. Registration is
-all-or-nothing — if any path fails validation or the set would exceed 12
-files, nothing changes and the error names the offending path.
-
-## Four command forms
+To publish an explicit subset, list the HTML pages and their assets in one command. To show standalone HTML or Markdown, pass the documents alone.
 
 ```sh
-ftown sessions preview <path...>          # replace the whole set with these files, in this order
-ftown sessions preview --add <path...>    # append to the current set
-ftown sessions preview --remove <name...> # remove by basename; removing the last file clears the preview
-ftown sessions preview --clear            # remove the whole registration, without deleting files
+ftown sessions preview ./index.html ./site.css ./app.js ./logo.png
+ftown sessions preview ./design.html ./notes.md
 ```
 
-`--add`, `--remove`, and `--clear` are mutually exclusive. No paths and no flag is a usage error. A path already registered and added again stays in its position with a new file id. Use `--session-id <id>` for an explicit target session. Closing the dashboard preview does not clear the registration; to remove the registration without deleting the files:
+## Updating the preview
+
+The preview selector shows one page at a time. Page and linked asset edits reload the open page, resetting its interactive state. For a coherent update to a file, write a temporary file and rename it into place. Re-register the site to include new or renamed files.
 
 ```sh
+ftown sessions preview --add ./notes.md
+ftown sessions preview --remove guide/index.html
 ftown sessions preview --clear
 ```
 
-## HTML previews
+Registration replaces the current set by default. Adding a page with an existing selector name replaces that entry in place. Removing the last page clears the preview. Closing the pane keeps the registration and files on disk. The CLI uses `FTOWN_SESSION_ID` by default and accepts `--session-id <id>`. Relative arguments resolve from the CLI's current directory.
 
-HTML previews are self-contained documents. Inline CSS and JavaScript and data images are supported. Sibling assets, external resources, and network requests are not supported. For coherent refreshes, write the complete new document to a temporary file in the same directory and atomically rename it over the registered file. A reload resets the preview's own interactive state; closing the pane keeps the registration and file.
+## Files and limits
 
-## Markdown previews
+- A preview holds up to 12 HTML (`.html`, `.htm`) or Markdown (`.md`, `.markdown`) pages. Directory entries use site-relative names, so several folders can each have an `index.html`.
+- Use a dedicated site directory. The bridge skips hidden entries and `node_modules`, rejects symbolic links, and scans up to 1,024 entries. It accepts up to 64 supported assets totaling 8 MiB per directory. Each packaged page, including embedded asset data, must fit in 8 MiB before compression.
+- HTML supports local stylesheets, CSS imports and URLs, classic JavaScript, JS modules with relative imports, and images including responsive `srcset`. Supported image formats include PNG, JPEG, GIF, WebP, SVG, AVIF, and ICO. CSS can load WOFF, WOFF2, TTF, and OTF fonts. Package runtime data into the site when building it. Scripts that fetch files at runtime need a serving environment.
+- Markdown supports GFM tables, task lists, fenced code, and embedded data images. Local asset packaging applies to HTML pages.
 
-Markdown is rendered as a readable document with GFM — tables, task lists, strikethrough, fenced code — inside the same sandbox iframe as HTML. No network access; only `data:` images work. Raw HTML written inside the markdown passes through into that same iframe, so it is isolated exactly like an HTML preview: no dashboard-origin access, no form submission. Markdown is never rendered into the parent dashboard page.
+## Transport and isolation
 
-## Switching between files
+Use an updated bridge and dashboard for multi-file sites. The bridge packages the selected HTML page and its referenced assets and sends the result through the existing encrypted preview connection. The dashboard verifies its SHA-256 digest after decompression and runs it in an opaque sandboxed iframe. The iframe blocks ordinary external resource loads and fetches. Scripts can still use CPU and navigate their own frame, so choose HTML you intend to run.
 
-With two or more registered files, the dashboard shows a file selector in the preview toolbar. A relative link in a preview whose basename matches another registered file (ignoring `./`, query and `#fragment`) switches the selector to that file instead of opening the default behavior. All other links behave as before. Only the selected file is fetched; switching shows a loading state rather than the previous file's content.
-
-When a replace partially overlaps the previous set, the newly added file is selected because the UI cannot distinguish a replace from an add.
-
-## Isolation
-
-The preview runs in an isolated iframe; scripts cannot use the dashboard's parent DOM or storage. This isolation does not limit script CPU or make arbitrary HTML safe to trust.
-
-The iframe blocks ordinary external resource loads and fetches, but this is not complete network isolation: a document can still navigate its own frame. Keep HTML from sources you intend to run. Preview scripts have no FTown messaging or terminal-control capability of their own. Messages from the preview conversation arrive as ftown mail; there is one conversation per session, unchanged. Reply with `ftown sessions preview-reply --message "…"`.
-
-If the file disappears, the dashboard reports it missing and can recover when the same file returns.
+The preview conversation belongs to the session. Reply using `ftown sessions preview-reply --message "…"`.

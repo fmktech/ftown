@@ -224,6 +224,8 @@ sessions only.
 ## Preview session files
 
 ```bash
+ftown sessions preview ./dist
+ftown sessions preview ./index.html ./app.js ./site.css ./logo.png
 ftown sessions preview ./preview.html ./notes.md
 ftown sessions preview --add ./extra.html
 ftown sessions preview --remove notes.md
@@ -231,34 +233,13 @@ ftown sessions preview --clear
 ftown sessions preview --session-id <id> ./preview.html ./notes.md
 ```
 
-The target defaults to `FTOWN_SESSION_ID`. A session holds up to 12 files, in
-registration order. Kind is by extension (case-insensitive): `.html`/`.htm` →
-HTML, `.md`/`.markdown` → Markdown; anything else is rejected. Each file must
-be UTF-8, at most 8 MiB before compression (1 MiB on older bridges), and inside that session's working directory; relative
-paths resolve from the CLI's current directory. Two registered files may not
-share a basename (the selector and links are by basename): a duplicate basename
-is rejected with a clear error. Registration is all-or-nothing — if any path
-fails validation or the set would exceed 12 files, nothing changes.
+The target defaults to `FTOWN_SESSION_ID`. Relative arguments resolve from the CLI's current directory and must lie within the session working directory.
 
-The four forms: `preview <path...>` replaces the whole set with these files;
-`--add <path...>` appends to the current set; `--remove <name...>` removes by
-basename (removing the last file clears the preview); `--clear` removes the
-whole registration without deleting files. `--add`, `--remove`, and `--clear`
-are mutually exclusive; no paths and no flag is a usage error. Use
-`--session-id <id>` for an explicit target session.
+Pass a dedicated output directory to publish a static site. FTown registers its HTML and Markdown pages, opens a root `index.html` or `index.htm` first, and uses site-relative names such as `guide/index.html` in the selector. HTML pages can load local classic scripts, JS modules with relative imports, stylesheets, CSS imports, fonts, and images. Relative links switch the selected page. Ordinary network requests are blocked in the preview iframe. Markdown supports GFM and embedded data images.
 
-HTML previews use a self-contained document: inline CSS and JavaScript and
-data images are supported; sibling files and network access are not. Markdown
-is rendered as a readable document with GFM (tables, task lists, strikethrough,
-fenced code) inside the same sandbox iframe — no network, only `data:` images
-— and raw HTML inside the markdown is isolated the same way as an HTML preview.
-With two or more registered files, the dashboard shows a file selector in the
-preview toolbar; a relative link between registered files (matching a
-basename, ignoring `./`, query and `#fragment`) switches the selector instead
-of opening the default behavior. Write a temporary file and rename it over the
-registered file to publish a complete update; a reload resets the preview's own
-interactive state. Closing the dashboard preview does not clear the
-registration; `--clear` removes the registration without deleting the file.
+A directory can contain up to 64 supported assets totaling 8 MiB. The session allows up to 12 pages and each packaged page must fit in 8 MiB before compression. Use built browser assets and omit source dependencies. Registered page and asset edits are live. Re-run registration when adding or renaming files. For an explicit subset, pass the HTML pages and their assets together.
+
+`preview <path...>` replaces the registration. `--add <path...>` adds or replaces entries with matching names. `--remove <name...>` removes the exact selector names, and `--clear` clears the registration. Closing the dashboard pane keeps the files registered. Use `--session-id <id>` to select the target session.
 
 Preview conversation input arrives through the session's existing ftown mail.
 Post a tool-authored reply with:

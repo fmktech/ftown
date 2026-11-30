@@ -1,6 +1,6 @@
 import { gunzipBounded } from '../../../bridge/src/gzip';
 import { PREVIEW_SCROLL_CHANNEL, PREVIEW_SCROLL_MAX, PREVIEW_SCROLL_REPORT_MS, PREVIEW_SCROLL_RESTORE_MS, PREVIEW_LINK_CHANNEL } from './preview-scroll-protocol';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, type PreviewUnavailableReason, type SessionPreviewStatus } from '../../../bridge/src/preview-protocol';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_FILES, type SessionPreviewDescriptor, type PreviewUnavailableReason, type SessionPreviewStatus } from '../../../bridge/src/preview-protocol';
 import { markdownDocument } from './session-preview-markdown';
 
 const revisionPattern = /^[0-9a-f]{64}$/;
@@ -9,18 +9,8 @@ const reasons: PreviewUnavailableReason[] = ['missing', 'too_large', 'invalid_ut
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const size = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= PREVIEW_MAX_BYTES;
 
-// SPEC-A preview shape (accepted locally; ui/src/types.ts is owned by the bridge worker).
-export type SessionPreviewKind = 'html' | 'markdown';
-export interface SessionPreviewFile {
-  id: string;
-  fileName: string;
-  kind: SessionPreviewKind;
-}
-export interface SessionPreviewDescriptor {
-  id: string;
-  files: SessionPreviewFile[];
-}
-export const PREVIEW_MAX_FILES = 12;
+export { PREVIEW_MAX_FILES } from '../../../bridge/src/preview-protocol';
+export type { SessionPreviewKind, SessionPreviewFile, SessionPreviewDescriptor } from '../../../bridge/src/preview-protocol';
 
 function isBaseName(fileName: string): boolean {
   return fileName.length > 0 && new TextEncoder().encode(fileName).length <= 255 && !/[\x00-\x1f\x7f-\x9f/\\]/.test(fileName) && fileName !== '.' && fileName !== '..';
@@ -34,7 +24,9 @@ export function isPreviewDescriptor(value: unknown): value is SessionPreviewDesc
   const seen = new Set<string>();
   for (const file of files) {
     if (!record(file) || typeof file.id !== 'string' || !uuidPattern.test(file.id) || typeof file.fileName !== 'string' || (file.kind !== 'html' && file.kind !== 'markdown')) return false;
-    if (!isBaseName(file.fileName) || seen.has(file.fileName)) return false;
+    if (file.bundled !== undefined && file.bundled !== true) return false;
+    const parts = file.bundled ? file.fileName.split('/') : [file.fileName];
+    if (new TextEncoder().encode(file.fileName).length > 4096 || !parts.every(isBaseName) || seen.has(file.fileName)) return false;
     seen.add(file.fileName);
   }
   return true;
@@ -79,10 +71,16 @@ export async function verifyPreview(bytes: Uint8Array<ArrayBuffer>, revision: st
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
-export const PREVIEW_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+function previewPolicy(bundled: boolean): string {
+  const localAsset = bundled ? ' data:' : '';
+  return `default-src 'none'; script-src 'unsafe-inline'${localAsset}; style-src 'unsafe-inline'${localAsset}; img-src data:; font-src ${bundled ? 'data:' : "'none'"}; media-src 'none'; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+}
+export const PREVIEW_CSP = previewPolicy(false);
+const bundledPreviewCsp = previewPolicy(true);
 
 // Runs inside the opaque sandbox before any user markup or script.
-function previewLinkScript(fileNames?: readonly string[]): string {
+function previewLinkScript(fileNames?: readonly string[], bundledPage?: string): string {
+  const baseUrl = bundledPage && 'https://preview.invalid/' + bundledPage.split('/').map(encodeURIComponent).join('/');
   const files = JSON.stringify([...(fileNames ?? [])]).replace(/</g, '\\u003c').replace(/\$/g, () => '\\$').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return String.raw`<script>(() => {
   const apply = Reflect.apply;
@@ -105,6 +103,10 @@ function previewLinkScript(fileNames?: readonly string[]): string {
   const NativeURL = URL;
   const protocol = Object.getOwnPropertyDescriptor(URL.prototype, 'protocol').get;
   const href = Object.getOwnPropertyDescriptor(URL.prototype, 'href').get;
+  const pathname = Object.getOwnPropertyDescriptor(URL.prototype, 'pathname').get;
+  const origin = Object.getOwnPropertyDescriptor(URL.prototype, 'origin').get;
+  const endsWith = String.prototype.endsWith;
+  const baseUrl = ${JSON.stringify(baseUrl || null)};
   const decode = decodeURIComponent;
   // External links cannot be opened inside the sandbox (no allow-popups). The
   // target is forwarded to the parent, which shows a user confirmation before
@@ -148,6 +150,19 @@ function previewLinkScript(fileNames?: readonly string[]): string {
     if (fragment !== -1) end = Math.min(end, fragment);
     const withoutQuery = apply(slice, raw, [0, end]);
     if (apply(regexTest, scheme, [withoutQuery])) return;
+    if (baseUrl) {
+      try {
+        const target = new NativeURL(raw, baseUrl);
+        if (apply(origin, target, []) !== 'https://preview.invalid') return;
+        const name = decode(apply(slice, apply(pathname, target, []), [1]));
+        const prefix = !name || apply(endsWith, name, ['/']) ? name : name + '/';
+        const selected = apply(includes, files, [name]) ? name :
+          apply(includes, files, [prefix + 'index.html']) ? prefix + 'index.html' :
+          apply(includes, files, [prefix + 'index.htm']) ? prefix + 'index.htm' : null;
+        if (selected) apply(post, parent, [{ channel, kind: 'switch-file', fileName: selected }, '*']);
+      } catch { /* Malformed links do not navigate. */ }
+      return;
+    }
     const cut = apply(maxValue, null, [apply(lastIndexOf, withoutQuery, ['/']), apply(lastIndexOf, withoutQuery, ['\\'])]);
     const base = cut === -1 ? withoutQuery : apply(slice, withoutQuery, [cut + 1]);
     if (base.length === 0) return;
@@ -212,15 +227,15 @@ function previewScrollScript(documentId: string): string {
     });
   })();</script>`;
 }
-export function previewDocument(html: string, documentId?: string, fileNames?: readonly string[]): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><meta name="referrer" content="no-referrer">${previewLinkScript(fileNames)}${documentId ? previewScrollScript(documentId) : ""}</head><body>${html}</body></html>`;
+export function previewDocument(html: string, documentId?: string, fileNames?: readonly string[], bundledPage?: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${bundledPage ? bundledPreviewCsp : PREVIEW_CSP}"><meta name="referrer" content="no-referrer">${previewLinkScript(fileNames, bundledPage)}${documentId ? previewScrollScript(documentId) : ""}</head><body>${html}</body></html>`;
 }
 /**
  * Markdown branch of previewDocument: the converted document goes through the
  * exact same wrapping (CSP, referrer, link-forwarding, scroll) as HTML.
  */
-export function markdownPreviewDocument(source: string, fileName: string, documentId?: string, fileNames?: readonly string[]): string {
-  return previewDocument(markdownDocument(source, fileName), documentId, fileNames);
+export function markdownPreviewDocument(source: string, fileName: string, documentId?: string, fileNames?: readonly string[], bundledPage?: string): string {
+  return previewDocument(markdownDocument(source, fileName), documentId, fileNames, bundledPage);
 }
 export function previewRatioBounds(width: number): [number, number] {
   const usable = Math.max(1, width - 8);

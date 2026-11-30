@@ -5,7 +5,7 @@ export const PREVIEW_SCROLL_CHANNEL = 'ftown-preview-scroll-v1';
  * HTML and is NOT proof of a trusted click, so the parent must never open it
  * directly — it shows a user confirmation and opens only on that user action.
  * A `switch-file` request asks the parent to select another registered file
- * by basename; the parent switches its own selector, never the frame content.
+ * by its registered name; the parent switches its own selector, never the frame content.
  */
 export const PREVIEW_LINK_CHANNEL = 'ftown-preview-link-v1';
 export type PreviewLinkMessage =
@@ -54,7 +54,7 @@ export function parsePreviewLinkMessage(value: unknown): PreviewLinkMessage | nu
     return { channel: PREVIEW_LINK_CHANNEL, kind: 'open-link', url: data.url };
   }
   if (data.kind === 'switch-file') {
-    if (keys.length !== 3 || typeof data.fileName !== 'string' || data.fileName.length === 0 || data.fileName.length > 255) return null;
+    if (keys.length !== 3 || typeof data.fileName !== 'string' || data.fileName.length === 0 || data.fileName.length > 4096) return null;
     return { channel: PREVIEW_LINK_CHANNEL, kind: 'switch-file', fileName: data.fileName };
   }
   return null;

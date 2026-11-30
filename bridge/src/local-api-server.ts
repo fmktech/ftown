@@ -1,3 +1,4 @@
+import { PREVIEW_MAX_INPUTS } from './preview-protocol.js';
 import { applyRemoteChildPlan, CHILD_PLAN_PATH } from './remote-child-plan.js';
 import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-commands.js';
 import { ProjectBoardChanged } from './project-board-store.js';
@@ -1982,7 +1983,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (!controller) { jsonResponse(res, 503, { error: 'Server not ready' }); return; }
       const body = await parseBody(req);
       if (req.method === 'PUT') {
-        if (Object.keys(body).some((key) => key !== 'paths' && key !== 'mode') || !('paths' in body) || !Array.isArray(body.paths) || body.paths.length < 1 || body.paths.length > 12 || body.paths.some((entry) => typeof entry !== 'string' || entry.length === 0)) {
+        if (Object.keys(body).some((key) => key !== 'paths' && key !== 'mode') || !('paths' in body) || !Array.isArray(body.paths) || body.paths.length < 1 || body.paths.length > PREVIEW_MAX_INPUTS || body.paths.some((entry) => typeof entry !== 'string' || entry.length === 0)) {
           jsonResponse(res, 400, { error: 'Invalid preview request' }); return;
         }
         const mode = body.mode;

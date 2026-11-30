@@ -60,7 +60,7 @@ export async function inPreviewFrame<R, N>(page: Page, fileName: string, fn: (bo
 export async function clickPreviewLinkAndExpectSelected(page: Page, fromFileName: string, linkHref: string, toFileName: string): Promise<void> {
   await expect(async () => {
     await page.frameLocator(`iframe[title="Preview: ${fromFileName}"]`).locator(`a[href="${linkHref}"]`).click();
-    await expect(page.getByRole("tab", { name: toFileName })).toHaveAttribute("aria-selected", "true", { timeout: 1000 });
+    await expect(page.getByRole("tab", { name: toFileName, exact: true })).toHaveAttribute("aria-selected", "true", { timeout: 1000 });
   }).toPass({ timeout: 15_000 });
 }
 
