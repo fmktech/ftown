@@ -15,7 +15,7 @@ import type { WorktreeApi } from './coordination/contract-b.js';
 import { GitWorktrees } from './worktrees.js';
 import { normalizePullRequestUrl } from './pull-request-url.js';
 import { lstat } from 'node:fs/promises';
-import { currentPreview, preparePreview, preparePreviewAdd, PreviewError, previewChunk, previewStatus, SessionPreviewReader, validFileId, validPreviewId, validRevision } from './session-preview.js';
+import { currentPreview, preparePreview, preparePreviewAdd, previewAssetPaths, PreviewError, previewChunk, previewStatus, SessionPreviewReader, validFileId, validPreviewId, validRevision } from './session-preview.js';
 import type { SessionPreviewChunk, SessionPreviewSource, SessionPreviewStatus } from './preview-protocol.js';
 import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAITERS, PREVIEW_MAX_WAIT_MS, PREVIEW_WAIT_CHECK_MS } from './preview-protocol.js';
 import { PreviewChatError, PreviewChatStore, validateChatInput } from './preview-chat.js';
@@ -621,8 +621,8 @@ export class SessionController {
       }
       const remainingIds = new Set(remainingFiles.map((file) => file.id));
       const nextId = randomUUID();
-      session.preview = { id: nextId, files: remainingFiles.map((file) => ({ id: file.id, fileName: file.fileName, kind: file.kind })) };
-      session.previewSource = { version: 2, id: nextId, root: source.root, files: source.files.filter((file) => remainingIds.has(file.id)).map((file) => ({ id: file.id, filePath: file.filePath })) };
+      session.preview = { id: nextId, files: remainingFiles };
+      session.previewSource = { version: 2, id: nextId, root: source.root, files: source.files.filter((file) => remainingIds.has(file.id)) };
       session.updatedAt = new Date().toISOString();
       await this.deps.store.saveSession(session);
       await this.deps.publishSessionUpdate(session);
@@ -673,40 +673,44 @@ export class SessionController {
           if (this.previewWaiters >= PREVIEW_MAX_WAITERS) return result;
           this.previewWaiters++; holding = true;
         }
-        if (!await this.previewFileChanged(read.filePath, read.signature, deadline)) return result;
+        if (!await this.previewFileChanged(read.paths, read.signature, deadline)) return result;
       }
     } finally { if (holding) this.previewWaiters--; }
   }
 
   /** What `lstat` says about a file, as one comparable string: a different string means the file was replaced or rewritten. */
-  private async previewFileSignature(path: string): Promise<string> {
-    try { const info = await lstat(path, { bigint: true }); return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`; }
-    catch { return 'missing'; }
+  private async previewFileSignature(paths: string[]): Promise<string> {
+    const parts = await Promise.all(paths.map(async path => {
+      try { const info = await lstat(path, { bigint: true }); return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`; }
+      catch { return 'missing'; }
+    }));
+    return parts.join(';');
   }
 
   /** Resolves true once the file no longer matches `signature`, false when the deadline passes or waiting is closed first. */
-  private async previewFileChanged(path: string, signature: string, deadline: number): Promise<boolean> {
+  private async previewFileChanged(paths: string[], signature: string, deadline: number): Promise<boolean> {
     for (;;) {
       await new Promise<void>(resolve => { setTimeout(resolve, Math.max(1, Math.min(this.previewWaitCheckMs, deadline - Date.now()))).unref(); });
-      if (await this.previewFileSignature(path) !== signature) return true;
+      if (await this.previewFileSignature(paths) !== signature) return true;
       if (Date.now() >= deadline || !this.previewWaitGate()) return false;
     }
   }
 
   /** One read of the status. `signature` is the file's state taken before the read, so a change during or after it is never missed. */
-  private async readPreviewStatus(sessionId: string, previewId: string, fileId: string, knownRevision?: string): Promise<{ result: SessionControllerResult<{ preview: SessionPreviewStatus }>; signature: string | null; filePath: string }> {
-    const outcome = (result: SessionControllerResult<{ preview: SessionPreviewStatus }>, signature: string | null = null, filePath = '') => ({ result, signature, filePath });
+  private async readPreviewStatus(sessionId: string, previewId: string, fileId: string, knownRevision?: string): Promise<{ result: SessionControllerResult<{ preview: SessionPreviewStatus }>; signature: string | null; paths: string[] }> {
+    const outcome = (result: SessionControllerResult<{ preview: SessionPreviewStatus }>, signature: string | null = null, paths: string[] = []) => ({ result, signature, paths });
     if (!validPreviewId(previewId) || !validFileId(fileId) || (knownRevision !== undefined && !validRevision(knownRevision))) return outcome({ ok: false, code: 'invalid', message: 'Invalid preview request' });
     const selected = await this.previewSnapshot(sessionId, previewId);
     if (!selected) return outcome({ ok: false, code: 'not_found', message: 'Session not found' });
     const entry = selected.source?.files.find((file) => file.id === fileId);
     if (!selected.source || !entry) return outcome({ ok: true, preview: { state: 'unregistered' } });
-    const signature = await this.previewFileSignature(entry.filePath);
     try {
+      const paths = [entry.filePath, ...previewAssetPaths(selected.source, entry)];
+      const signature = await this.previewFileSignature(paths);
       const data = await this.previewReader.readStatus(selected.session, selected.source, fileId);
       const current = await this.previewSnapshot(sessionId, previewId);
       if (!current?.source || current.session.workingDir !== selected.session.workingDir || JSON.stringify(current.source) !== JSON.stringify(selected.source) || !current.source.files.some((file) => file.id === fileId)) return outcome({ ok: true, preview: { state: 'unregistered' } });
-      return outcome({ ok: true, preview: previewStatus(previewId, fileId, data, knownRevision) }, signature, entry.filePath);
+      return outcome({ ok: true, preview: previewStatus(previewId, fileId, data, knownRevision) }, signature, paths);
     } catch (error) {
       const current = await this.previewSnapshot(sessionId, previewId);
       if (!current?.source || current.session.workingDir !== selected.session.workingDir || JSON.stringify(current.source) !== JSON.stringify(selected.source) || !current.source.files.some((file) => file.id === fileId)) return outcome({ ok: true, preview: { state: 'unregistered' } });

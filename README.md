@@ -134,19 +134,23 @@ Full guide: [docs/solo.md](docs/solo.md)
 
 ### Live file previews
 
-Agents can put an interactive explanation, mockup, or diagram beside their terminal:
+Open a static site beside a session's terminal by passing its output directory. HTML pages can share local images, JavaScript, and CSS.
 
 ```bash
-ftown sessions preview ./design.html ./notes.md
-ftown sessions preview --add ./diagram.html
+ftown sessions preview ./dist
+```
+
+FTown opens the root `index.html` first when available. Use the preview selector or follow a page link to navigate. The open page refreshes when its HTML or a referenced asset changes. On narrow screens, switch between the Terminal and Preview tabs.
+
+You can also choose individual files, including Markdown notes or an explicit set of page assets.
+
+```bash
+ftown sessions preview ./index.html ./app.js ./site.css ./logo.png
+ftown sessions preview --add ./notes.md
 ftown sessions preview --remove notes.md
 ```
 
-A session registers up to 12 files, each up to 8 MiB. Kind is by extension: `.html`/`.htm` → HTML, `.md`/`.markdown` → Markdown; anything else is rejected, and a duplicate basename is rejected. The dashboard opens a resizable preview on the right and refreshes it when a file changes. When two or more files are registered, a selector in the preview toolbar switches between them, and a relative link between registered files switches the selector. On mobile and narrow layouts, Terminal and Preview are tabs. Closing the pane keeps the registration; `ftown sessions preview --clear` removes it. Use `--session-id <id>` outside the target session.
-
-HTML previews are self-contained UTF-8 documents inside the session's working directory. Inline CSS, JavaScript, and embedded data images are supported; sibling files, external assets, and backend requests are not. Markdown is rendered as a readable document with GFM (tables, task lists, fenced code) in the same sandbox iframe, with no network and only `data:` images; raw HTML inside the markdown is isolated the same way. Publish completed edits with a temporary file and atomic rename. Each changed document reloads and resets its interactive state.
-
-The file travels through the existing encrypted connection and runs in an iframe without dashboard-origin access. Messages from the preview conversation arrive as ftown mail and are answered with `ftown sessions preview-reply` — there is one conversation per session, unchanged. See the [preview guide](docs/session-html-preview/usage.md) for authoring, limitations, and troubleshooting.
+A preview can contain up to 12 pages. Each packaged page travels over the session's encrypted connection and runs in an isolated iframe. Closing the pane keeps the registration. Use `ftown sessions preview --clear` to remove it. The [preview guide](docs/session-html-preview/usage.md) covers supported assets, size limits, and live updates.
 
 ### Everything else
 

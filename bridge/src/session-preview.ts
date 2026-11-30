@@ -2,12 +2,13 @@ import { constants, type BigIntStats } from 'node:fs';
 import { isUtf8 } from 'node:buffer';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_CONCURRENT_READS, PREVIEW_MAX_FILES, previewKindForPath } from './preview-protocol.js';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_ASSETS, PREVIEW_MAX_INPUTS, PREVIEW_MAX_BYTES, PREVIEW_MAX_CONCURRENT_READS, PREVIEW_MAX_FILES, previewKindForPath } from './preview-protocol.js';
 import type { PreviewUnavailableReason, SessionPreviewChunk, SessionPreviewDescriptor, SessionPreviewSource, SessionPreviewStatus } from './preview-protocol.js';
+import { renderPreviewAssets, previewAssetMime, PreviewAssetLimitError } from './preview-assets.js';
 import type { Session } from './types.js';
 
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -37,7 +38,7 @@ async function validateRoot(workingDir: string | undefined, root: string): Promi
   if (!rootCanonical.isDirectory() || rootCanonical.isSymbolicLink()) invalid();
 }
 
-async function validateFileEntry(root: string, filePath: string): Promise<void> {
+async function validateEntry(root: string, filePath: string, directory = false): Promise<void> {
   if (!safePath(filePath) || !isAbsolute(filePath) || resolve(filePath) !== filePath
     || !contained(root, filePath)) invalid();
   const parts = relative(root, filePath).split(sep);
@@ -45,17 +46,57 @@ async function validateFileEntry(root: string, filePath: string): Promise<void> 
   for (let i = 0; i < parts.length; i++) {
     current = resolve(current, parts[i]);
     const info = await lstat(current);
-    if (info.isSymbolicLink() || (i < parts.length - 1 ? !info.isDirectory() : !info.isFile())) invalid();
+    if (info.isSymbolicLink() || (directory || i < parts.length - 1 ? !info.isDirectory() : !info.isFile())) invalid();
   }
   if (await realpath(filePath) !== filePath) invalid();
 }
 
-async function validatePaths(workingDir: string | undefined, source: SessionPreviewSource): Promise<void> {
-  await validateRoot(workingDir, source.root);
-  for (const entry of source.files) {
-    await validateFileEntry(source.root, entry.filePath);
+type SourceFile = SessionPreviewSource['files'][number];
+type Bundle = NonNullable<SourceFile['bundle']>;
+type PreparedPreview = { preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource };
+
+const maxDirectoryEntries = 1024;
+
+async function directoryEntries(root: string, bundleRoot: string) {
+  const pages: string[] = [];
+  const assets: string[] = [];
+  const directories = [bundleRoot];
+  let visited = 0;
+  let assetBytes = 0;
+  while (directories.length) {
+    const dir = directories.pop()!;
+    if (dir !== root) await validateEntry(root, dir, true);
+    const entries = await opendir(dir);
+    for await (const entry of entries) {
+      if (++visited > maxDirectoryEntries) invalid(`Preview directory exceeds ${maxDirectoryEntries} entries`);
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const path = resolve(dir, entry.name);
+      if (entry.isSymbolicLink()) invalid(`Preview directory contains a symlink: ${entry.name}`);
+      if (entry.isDirectory()) { directories.push(path); continue; }
+      const kind = previewKindForPath(entry.name);
+      if (!kind && !previewAssetMime(entry.name)) continue;
+      if (!validFileName(entry.name) || !entry.isFile()) invalid();
+      await validateEntry(root, path);
+      const size = (await lstat(path)).size;
+      if (size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
+      if (kind) {
+        pages.push(path);
+        if (pages.length > PREVIEW_MAX_FILES) invalid(`Preview file limit is ${PREVIEW_MAX_FILES} files`);
+      } else {
+        assets.push(relative(bundleRoot, path));
+        if (assets.length > PREVIEW_MAX_ASSETS) invalid(`Preview directory exceeds ${PREVIEW_MAX_ASSETS} assets`);
+        assetBytes += size;
+        if (assetBytes > PREVIEW_MAX_BYTES) throw new PreviewError('too_large', 'Preview assets exceed 8 MiB');
+      }
+    }
   }
+  if (!pages.length) invalid('Preview directory contains no HTML or Markdown pages');
+  // A site's root index is the natural first page even if another name sorts first.
+  const isIndex = (path: string) => /^index\.html?$/i.test(relative(bundleRoot, path));
+  pages.sort((a, b) => Number(isIndex(b)) - Number(isIndex(a)) || (a < b ? -1 : a > b ? 1 : 0));
+  return { pages, bundle: { root: bundleRoot, assets: assets.sort() } };
 }
+
 function reason(error: unknown): PreviewUnavailableReason {
   if (error instanceof PreviewError) return error.reason;
   if (error && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return 'missing';
@@ -68,40 +109,68 @@ function registration(session: Session, id: string): SessionPreviewSource | null
   if (!Array.isArray(descriptor.files) || !Array.isArray(source.files)) return null;
   return source;
 }
-export async function preparePreview(session: Session, paths: unknown): Promise<{ preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource }> {
-  if (!Array.isArray(paths) || paths.length < 1 || paths.length > PREVIEW_MAX_FILES || !session.workingDir) invalid();
-  for (const path of paths) {
-    if (typeof path !== 'string' || !safePath(path) || !isAbsolute(path) || resolve(path) !== path) invalid();
-  }
-  const entries: { path: string; fileName: string; kind: NonNullable<ReturnType<typeof previewKindForPath>> }[] = [];
-  const seen = new Set<string>();
-  for (const path of paths as string[]) {
-    const fileName = basename(path);
-    if (!validFileName(fileName)) invalid();
-    const kind = previewKindForPath(fileName);
-    if (!kind) invalid();
-    if (seen.has(fileName)) invalid(`duplicate basename: ${fileName}`);
-    seen.add(fileName);
-    entries.push({ path, fileName, kind });
-  }
+export async function preparePreview(session: Session, paths: unknown): Promise<PreparedPreview> {
+  if (!Array.isArray(paths) || !paths.length || paths.length > PREVIEW_MAX_INPUTS || !session.workingDir) invalid();
   try {
     const root = await realpath(session.workingDir);
+    await validateRoot(session.workingDir, root);
     const requestedRoot = resolve(session.workingDir);
-    const resolved: { id: string; filePath: string }[] = [];
-    for (const entry of entries) {
-      if (!contained(requestedRoot, entry.path)) invalid();
-      resolved.push({ id: randomUUID(), filePath: resolve(root, relative(requestedRoot, entry.path)) });
+    const id = randomUUID();
+    const preview: SessionPreviewDescriptor = { id, files: [] };
+    const previewSource: SessionPreviewSource = { version: 2, id, root, files: [] };
+    const names = new Set<string>();
+    function addPage(filePath: string, bundle?: Bundle) {
+      const fileName = bundle ? relative(bundle.root, filePath).split(sep).join('/') : basename(filePath);
+      const kind = previewKindForPath(fileName);
+      const validName = bundle
+        ? safePath(fileName) && !fileName.includes('\\') && fileName.split('/').every(validFileName)
+        : validFileName(fileName);
+      if (!kind || !validName) invalid();
+      if (names.has(fileName)) invalid(`duplicate basename: ${fileName}`);
+      names.add(fileName);
+      const fileId = randomUUID();
+      preview.files.push({ id: fileId, fileName, kind, ...(bundle && { bundled: true }) });
+      previewSource.files.push({ id: fileId, filePath, ...(bundle && kind === 'html' && { bundle }) });
     }
-    const preview: SessionPreviewDescriptor = {
-      id: randomUUID(),
-      files: entries.map((entry, i) => ({ id: resolved[i].id, fileName: entry.fileName, kind: entry.kind })),
-    };
-    const previewSource: SessionPreviewSource = { version: 2, id: preview.id, root, files: resolved };
-    await validatePaths(session.workingDir, previewSource);
-    for (const entry of resolved) {
-      const info = await lstat(entry.filePath);
-      if (info.size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
+    const pages: { filePath: string; bundle?: Bundle }[] = [];
+    const assets = new Set<string>();
+    let assetBytes = 0;
+    for (const path of paths) {
+      if (typeof path !== 'string' || !safePath(path) || !isAbsolute(path) || resolve(path) !== path
+        || (path !== requestedRoot && !contained(requestedRoot, path))) invalid();
+      const canonical = resolve(root, relative(requestedRoot, path));
+      const info = await lstat(canonical);
+      if (info.isDirectory()) {
+        const directory = await directoryEntries(root, canonical);
+        for (const filePath of directory.pages) pages.push({ filePath, bundle: directory.bundle });
+      } else {
+        await validateEntry(root, canonical);
+        if (info.size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
+        if (previewKindForPath(canonical)) {
+          pages.push({ filePath: canonical });
+        } else {
+          if (!previewAssetMime(canonical)) invalid(`Unsupported preview file: ${basename(canonical)}`);
+          if (assets.has(canonical)) invalid(`Duplicate preview asset: ${basename(canonical)}`);
+          assets.add(canonical);
+          assetBytes += info.size;
+          if (assets.size > PREVIEW_MAX_ASSETS) invalid(`Preview exceeds ${PREVIEW_MAX_ASSETS} assets`);
+          if (assetBytes > PREVIEW_MAX_BYTES) throw new PreviewError('too_large', 'Preview assets exceed 8 MiB');
+        }
+      }
+      if (pages.length > PREVIEW_MAX_FILES) invalid(`Preview file limit is ${PREVIEW_MAX_FILES} files: ${pages.length} would be registered`);
     }
+
+    let explicitBundle: Bundle | undefined;
+    if (assets.size) {
+      const explicit = pages.filter(page => !page.bundle).map(page => page.filePath);
+      if (!explicit.some(page => previewKindForPath(page) === 'html')) invalid('List an HTML page alongside its assets');
+      let common = dirname(explicit[0]);
+      for (const path of [...explicit, ...assets]) {
+        while (!contained(common, path)) common = dirname(common);
+      }
+      explicitBundle = { root: common, assets: [...assets].map(path => relative(common, path)).sort() };
+    }
+    for (const page of pages) addPage(page.filePath, page.bundle ?? explicitBundle);
     return { preview, previewSource };
   } catch (error) {
     if (error instanceof PreviewError) throw error;
@@ -127,7 +196,7 @@ function revisionInfo(snapshot: Snapshot | RevisionInfo): RevisionInfo {
     ...(snapshot.compressed && { gzipBytes: snapshot.compressed.length }) };
 }
 
-async function readSnapshot(handle: FileHandle, size: number): Promise<Snapshot> {
+async function readBytes(handle: FileHandle, size: number): Promise<Buffer> {
   const bytes = Buffer.allocUnsafeSlow(size);
   let offset = 0;
   while (offset < size) {
@@ -135,11 +204,47 @@ async function readSnapshot(handle: FileHandle, size: number): Promise<Snapshot>
     if (!bytesRead) throw new PreviewError('unavailable');
     offset += bytesRead;
   }
-  if (!isUtf8(bytes)) throw new PreviewError('invalid_utf8');
+  return bytes;
+}
+
+async function snapshot(bytes: Buffer): Promise<Snapshot> {
   const revision = createHash('sha256').update(bytes).digest('hex');
   // The fixed gzip header and trailer alone cost 18 bytes.
-  const compressed = size > 18 ? await gzipAsync(bytes, { level: 1 }) : undefined;
-  return compressed && compressed.length < size ? { bytes, revision, compressed } : { bytes, revision };
+  const compressed = bytes.length > 18 ? await gzipAsync(bytes, { level: 1 }) : undefined;
+  return compressed && compressed.length < bytes.length ? { bytes, revision, compressed } : { bytes, revision };
+}
+
+/** File paths used for change detection come exclusively from the private registration. */
+export function previewAssetPaths(source: SessionPreviewSource, entry: SourceFile): string[] {
+  const bundle = entry.bundle;
+  if (!bundle) return [];
+  if ((bundle.root !== source.root && !contained(source.root, bundle.root))
+    || !contained(bundle.root, entry.filePath) || !Array.isArray(bundle.assets) || bundle.assets.length > PREVIEW_MAX_ASSETS) invalid();
+  return bundle.assets.map(name => {
+    const path = resolve(bundle.root, name);
+    if (relative(bundle.root, path) !== name || !contained(bundle.root, path) || !previewAssetMime(name)) invalid();
+    return path;
+  });
+}
+
+type AssetStat = { path: string; size: number; signature: string } | { path: string; signature: null };
+
+async function assetStats(root: string, paths: string[]): Promise<AssetStat[]> {
+  let total = 0;
+  return Promise.all(paths.map(async path => {
+    try {
+      await validateEntry(root, path);
+      const info = await lstat(path, { bigint: true });
+      total += Number(info.size);
+      if (total > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
+      if (!info.isFile()) invalid();
+      return { path, size: Number(info.size), signature: fileSignature(info) };
+    } catch (error) {
+      // A removed asset leaves a broken reference in its page. Other pages stay readable.
+      if (reason(error) === 'missing') return { path, signature: null };
+      throw error;
+    }
+  }));
 }
 
 export class SessionPreviewReader {
@@ -186,6 +291,33 @@ export class SessionPreviewReader {
     return this.load(session, source, fileId, 'status');
   }
 
+  private async render(handle: FileHandle, size: number, entry: SourceFile, assets: AssetStat[]): Promise<Snapshot> {
+    const html = await readBytes(handle, size);
+    if (!isUtf8(html)) throw new PreviewError('invalid_utf8');
+    if (!entry.bundle || !assets.length) return snapshot(html);
+    const contents = new Map<string, { mime: string; bytes: Buffer }>();
+    for (const asset of assets) {
+      if (asset.signature === null) continue;
+      const file = await this.openFile(asset.path);
+      try {
+        const stat = await file.stat({ bigint: true });
+        if (!stat.isFile() || fileSignature(stat) !== asset.signature) throw new PreviewError('unavailable');
+        const bytes = await readBytes(file, asset.size);
+        const name = relative(entry.bundle.root, asset.path).split(sep).join('/');
+        contents.set(name, { mime: previewAssetMime(name)!, bytes });
+      } finally { await file.close(); }
+    }
+    const page = relative(entry.bundle.root, entry.filePath).split(sep).join('/');
+    try {
+      const rendered = renderPreviewAssets(html.toString('utf8'), page, contents);
+      if (Buffer.byteLength(rendered) > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
+      return snapshot(Buffer.from(rendered));
+    } catch (error) {
+      if (error instanceof PreviewAssetLimitError) throw new PreviewError('too_large');
+      throw error;
+    }
+  }
+
   private load(session: Session, source: SessionPreviewSource, fileId: string, mode: 'content'): Promise<Snapshot>;
   private load(session: Session, source: SessionPreviewSource, fileId: string, mode: 'status'): Promise<RevisionInfo>;
   private async load(session: Session, source: SessionPreviewSource, fileId: string, mode: 'status' | 'content'): Promise<Snapshot | RevisionInfo> {
@@ -196,18 +328,20 @@ export class SessionPreviewReader {
       if (!entry) throw new PreviewError('invalid_file');
       const filePath = entry.filePath;
       await validateRoot(session.workingDir, source.root);
-      await validateFileEntry(source.root, filePath);
+      await validateEntry(source.root, filePath);
       const handle = await this.openFile(filePath);
       try {
         const before = await this.initialStat(handle);
         if (!before.isFile()) invalid();
         if (before.size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
         const signature = fileSignature(before);
-        const key = JSON.stringify([session.id, source.id, fileId, filePath, signature]);
+        const paths = previewAssetPaths(source, entry);
+        const assets = await assetStats(source.root, paths);
+        const key = JSON.stringify([session.id, source.id, fileId, filePath, signature, ...assets.map(asset => asset.signature)]);
         const cached = (mode === 'status' ? this.revisions.get(key) : undefined) ?? this.cache.get(key)?.snapshot;
         let work = cached ? undefined : this.pending.get(key);
         if (!cached && !work) {
-          work = readSnapshot(handle, Number(before.size));
+          work = this.render(handle, Number(before.size), entry, assets);
           this.pending.set(key, work);
         }
         try {
@@ -215,7 +349,13 @@ export class SessionPreviewReader {
           const current = await lstat(filePath, { bigint: true });
           if (current.size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
           if (!current.isFile() || fileSignature(current) !== signature) throw new PreviewError('unavailable');
-          if (loaded) this.remember(key, loaded);
+          if (loaded) {
+            if (assets.length) {
+              const after = await assetStats(source.root, paths);
+              if (assets.some((asset, i) => asset.signature !== after[i].signature)) throw new PreviewError('unavailable');
+            }
+            this.remember(key, loaded);
+          }
           const result = cached ?? loaded!;
           return mode === 'status' ? revisionInfo(result) : result;
         } finally {
@@ -238,85 +378,30 @@ export async function preparePreviewAdd(
   existing: { preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource },
   addedPaths: unknown,
 ): Promise<{ preview: SessionPreviewDescriptor; previewSource: SessionPreviewSource }> {
-  if (!Array.isArray(addedPaths) || addedPaths.length < 1 || !session.workingDir) invalid();
-  for (const path of addedPaths) {
-    if (typeof path !== 'string' || !safePath(path) || !isAbsolute(path) || resolve(path) !== path) invalid();
+  const incoming = await preparePreview(session, addedPaths);
+  const incomingByName = new Map(incoming.preview.files.map((file, i) => [file.fileName, {
+    file, source: incoming.previewSource.files[i],
+  }]));
+  const sourceById = new Map(existing.previewSource.files.map(file => [file.id, file]));
+  const files: SessionPreviewDescriptor['files'] = [];
+  const sources: SourceFile[] = [];
+  for (const file of existing.preview.files) {
+    const replacement = incomingByName.get(file.fileName);
+    const source = replacement?.source ?? sourceById.get(file.id);
+    if (!source) invalid();
+    files.push(replacement?.file ?? file);
+    sources.push(source);
+    incomingByName.delete(file.fileName);
   }
-  const entries: { path: string; fileName: string; kind: NonNullable<ReturnType<typeof previewKindForPath>> }[] = [];
-  const seen = new Set<string>();
-  for (const path of addedPaths as string[]) {
-    const fileName = basename(path);
-    if (!validFileName(fileName)) invalid();
-    const kind = previewKindForPath(fileName);
-    if (!kind) invalid();
-    if (seen.has(fileName)) invalid(`duplicate basename: ${fileName}`);
-    seen.add(fileName);
-    entries.push({ path, fileName, kind });
+  for (const added of incomingByName.values()) {
+    files.push(added.file);
+    sources.push(added.source);
   }
-  try {
-    const root = await realpath(session.workingDir);
-    const requestedRoot = resolve(session.workingDir);
-    const resolvedIncoming: { filePath: string; fileName: string; kind: NonNullable<ReturnType<typeof previewKindForPath>> }[] = [];
-    for (const entry of entries) {
-      if (!contained(requestedRoot, entry.path)) invalid();
-      resolvedIncoming.push({ filePath: resolve(root, relative(requestedRoot, entry.path)), fileName: entry.fileName, kind: entry.kind });
-    }
-    const existingByName = new Map<string, number>();
-    for (let i = 0; i < existing.preview.files.length; i++) {
-      existingByName.set(existing.preview.files[i].fileName, i);
-    }
-    let newCount = 0;
-    for (const entry of resolvedIncoming) {
-      if (!existingByName.has(entry.fileName)) newCount++;
-    }
-    const resultingCount = existing.preview.files.length + newCount;
-    if (resultingCount > PREVIEW_MAX_FILES) invalid(`Preview file limit is ${PREVIEW_MAX_FILES} files: ${resultingCount} would be registered`);
-    await validateRoot(session.workingDir, root);
-    for (const entry of resolvedIncoming) {
-      await validateFileEntry(root, entry.filePath);
-    }
-    for (const entry of resolvedIncoming) {
-      const info = await lstat(entry.filePath);
-      if (info.size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
-    }
-    const incomingByName = new Map<string, { filePath: string; fileName: string; kind: NonNullable<ReturnType<typeof previewKindForPath>> }>();
-    for (const entry of resolvedIncoming) {
-      incomingByName.set(entry.fileName, entry);
-    }
-    const sourceById = new Map<string, string>();
-    for (const file of existing.previewSource.files) {
-      sourceById.set(file.id, file.filePath);
-    }
-    const setId = randomUUID();
-    const newPreviewFiles: SessionPreviewDescriptor['files'] = [];
-    const newSourceFiles: SessionPreviewSource['files'] = [];
-    for (const file of existing.preview.files) {
-      const incoming = incomingByName.get(file.fileName);
-      if (incoming) {
-        const id = randomUUID();
-        newPreviewFiles.push({ id, fileName: file.fileName, kind: incoming.kind });
-        newSourceFiles.push({ id, filePath: incoming.filePath });
-      } else {
-        const filePath = sourceById.get(file.id);
-        if (filePath === undefined) invalid();
-        newPreviewFiles.push({ id: file.id, fileName: file.fileName, kind: file.kind });
-        newSourceFiles.push({ id: file.id, filePath });
-      }
-    }
-    for (const entry of resolvedIncoming) {
-      if (existingByName.has(entry.fileName)) continue;
-      const id = randomUUID();
-      newPreviewFiles.push({ id, fileName: entry.fileName, kind: entry.kind });
-      newSourceFiles.push({ id, filePath: entry.filePath });
-    }
-    return {
-      preview: { id: setId, files: newPreviewFiles },
-      previewSource: { version: 2, id: setId, root, files: newSourceFiles },
-    };
-  } catch (error) {
-    if (error instanceof PreviewError) throw error;
-    throw new PreviewError(reason(error));
-  }
+  if (files.length > PREVIEW_MAX_FILES) invalid(`Preview file limit is ${PREVIEW_MAX_FILES} files: ${files.length} would be registered`);
+  return {
+    preview: { ...incoming.preview, files },
+    previewSource: { ...incoming.previewSource, files: sources },
+  };
 }
 
 export function previewStatus(id: string, fileId: string, snapshot: Snapshot | RevisionInfo, knownRevision?: string): SessionPreviewStatus {

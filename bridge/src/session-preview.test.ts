@@ -469,3 +469,24 @@ test('a file growing beyond the cap after stat is rejected before unbounded allo
     'too_large',
   );
 });
+
+test('an explicit asset selection packages only named files relative to the pages', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'ftown-preview-selected-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const site = join(root, 'site');
+  await mkdir(join(site, 'docs'), { recursive: true });
+  const page = join(site, 'docs', 'index.html');
+  const css = join(site, 'style.css');
+  const script = join(site, 'private.js');
+  await writeFile(page, '<link rel="stylesheet" href="../style.css"><script src="../private.js"></script>');
+  await writeFile(css, 'h1 { color: red }');
+  await writeFile(script, 'private');
+  const session = makeSession(root);
+  await assertPreviewError(preparePreview(session, [css]), 'invalid_file');
+  const selection = await preparePreview(session, [css, page]);
+  assert.deepEqual(selection.preview.files.map(file => file.fileName), ['docs/index.html']);
+  const reader = new SessionPreviewReader();
+  const content = await reader.read(session, selection.previewSource, selection.preview.files[0].id);
+  assert.match(content.bytes.toString(), /data:text\/css;base64,/);
+  assert.match(content.bytes.toString(), /src="\.\.\/private\.js"/);
+});

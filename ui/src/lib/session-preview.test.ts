@@ -24,6 +24,11 @@ describe('preview protocol validation', () => {
     expect(isPreviewDescriptor({ id, files: [{ ...one[0], kind: 'text' }] })).toBe(false);
     expect(isPreviewDescriptor({ id, files: [{ ...one[0], id: 'not-uuid' }] })).toBe(false);
     for (const fileName of ['../x', 'x\\y', 'x\n.html', 'é'.repeat(128), '']) expect(isPreviewDescriptor({ id, files: [{ id: fileId, fileName, kind: 'html' }] })).toBe(false);
+    const bundled = { ...one[0], bundled: true, fileName: 'guide/index.html' };
+    expect(isPreviewDescriptor({ id, files: [bundled] })).toBe(true);
+    for (const fileName of ['../index.html', '/index.html', 'guide//index.html', 'guide/./index.html']) {
+      expect(isPreviewDescriptor({ id, files: [{ ...bundled, fileName }] })).toBe(false);
+    }
     expect(isPreviewDescriptor({ id: 'not-uuid', files: one })).toBe(false);
   });
   it('rejects malformed status and chunk data, missing fileId, offsets and noncanonical base64', () => {

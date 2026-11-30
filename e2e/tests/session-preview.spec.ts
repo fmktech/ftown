@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { expect, type CDPSession, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { test } from "../helpers/fixtures";
 import { login, sharedAccountId, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
@@ -588,6 +588,50 @@ test("multi-file preview with markdown selector and cross-file links", async ({ 
 
     expect(prohibitedRequests).toBe(0);
     expect(transport.leaked).toBe(false);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a site directory renders local assets, refreshes edited scripts and links its pages", async ({ page }, info) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await createPreviewFixture();
+  const name = `Site preview ${info.workerIndex}-${Date.now().toString(36)}`;
+  const site = join(fixture.directory, "dist");
+  const assets = join(site, "assets");
+  try {
+    await mkdir(assets, { recursive: true });
+    await mkdir(join(site, "guide"));
+    await Promise.all([
+      writeFile(join(site, "index.html"), '<link rel="stylesheet" href="./assets/theme.css"><h1>Loading</h1><img alt="Site icon" src="./assets/icon.png"><a href="guide/index.html">Guide</a><script type="module" src="./assets/app.js"></script>'),
+      writeFile(join(site, "guide", "index.html"), '<h1>Guide</h1><a href="../index.html">Home</a>'),
+      writeFile(join(assets, "theme.css"), "h1 { color: rgb(12, 34, 56) }"),
+      writeFile(join(assets, "app.js"), "import { title } from './title.js'; document.querySelector('h1').textContent = title"),
+      writeFile(join(assets, "title.js"), "export const title = 'Site ready'"),
+      writeFile(join(assets, "icon.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgLpEDAAETAJZBI38+AAAAAElFTkSuQmCC", "base64")),
+    ]);
+    const sessionId = await fixture.create(name);
+    await login(page);
+    await waitForBridgeOnline(page);
+    await selectSession(page, name);
+    const registration = await fixture.cli(sessionId, ["preview", "./dist"]);
+    expect(registration.code, registration.stderr).toBe(0);
+
+    const tabs = page.getByRole("tablist", { name: "Preview file" });
+    await expect(tabs.getByRole("tab")).toHaveCount(2);
+    await tabs.getByRole("tab", { name: "index.html", exact: true }).click();
+    const heading = documentFrame(page, "index.html").getByRole("heading");
+    await expect(heading).toHaveText("Site ready");
+    await expect(heading).toHaveCSS("color", "rgb(12, 34, 56)");
+    await expect.poll(() => inPreviewFrame(page, "index.html", body => body.querySelector("img")?.naturalWidth, null)).toBe(1);
+
+    await atomicHtml(join(assets, "title.js"), "export const title = 'Script updated'");
+    await expect(heading).toHaveText("Script updated");
+    await clickPreviewLinkAndExpectSelected(page, "index.html", "guide/index.html", "guide/index.html");
+    await expect(documentFrame(page, "guide/index.html").getByRole("heading")).toHaveText("Guide");
+    await clickPreviewLinkAndExpectSelected(page, "guide/index.html", "../index.html", "index.html");
+    await expect(heading).toHaveText("Script updated");
   } finally {
     await fixture.cleanup();
   }
