@@ -1,3 +1,4 @@
+import { PeerHeartbeat } from './peer-heartbeat';
 import { applicationJson, type SecureEndpointRuntime } from "../secure-endpoint-runtime";
 import type { ApplicationJson, ApplicationRoute } from "@security/protocol";
 import { FrameAssembler, isFrame } from "../../../../bridge/src/direct-transport/framing";
@@ -6,7 +7,6 @@ export type DirectCommandRoute = Extract<ApplicationRoute, { kind: "command" }>;
 import {
   DIRECT_PROTOCOL_VERSION,
   LOOPBACK_TIMEOUT_MS,
-  PING_INTERVAL_MS,
   type DirectMessage,
   type TerminalDataHandlers,
   COMMANDS_ANNOUNCE_MS,
@@ -51,6 +51,7 @@ export interface LoopbackPeerOptions {
  */
 export interface LoopbackPeerApi {
   connect(): Promise<void>;
+  probe(): Promise<boolean>;
   attach(sessionId: string, handlers: TerminalDataHandlers): void;
   detach(sessionId: string): void;
   sendInput(sessionId: string, data: string): void;
@@ -101,8 +102,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   private settled = false;
 
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
-  private missedPongs = 0;
+  private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
 
   private closed = false;
 
@@ -156,7 +156,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
     }).then(() => {
       if (this.closed) return;
       if (this.connectTimer) clearTimeout(this.connectTimer);
-      this.connectTimer = null; this.startPing(); this.resolve();
+      this.connectTimer = null; this.heartbeat.start(); this.resolve();
       // An older bridge never announces commands; stop waiting for it shortly after connecting.
       this.commandsTimer = setTimeout(() => this.settleCommands(false), COMMANDS_ANNOUNCE_MS);
     }).catch(() => this.fail(new Error('Encrypted loopback handshake failed')));
@@ -194,7 +194,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
         this.send({ kind: 'pong' });
         break;
       case 'pong':
-        this.missedPongs = 0;
+        this.heartbeat.onPong();
         break;
       case 'capabilities':
         this.commandsOffered = msg.commands === true;
@@ -205,16 +205,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
     }
   }
 
-  private startPing(): void {
-    this.pingTimer = setInterval(() => {
-      if (this.missedPongs >= 2) {
-        this.close();
-        return;
-      }
-      this.missedPongs++;
-      this.send({ kind: 'ping' });
-    }, PING_INTERVAL_MS);
-  }
+  probe(): Promise<boolean> { return this.heartbeat.probe(); }
 
   attach(sessionId: string, handlers: TerminalDataHandlers): void {
     this.handlers.set(sessionId, handlers);
@@ -289,10 +280,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
       clearTimeout(this.connectTimer);
       this.connectTimer = null;
     }
-    if (this.pingTimer) {
-      clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
+    this.heartbeat.stop();
 
     if (this.ws) {
       try {
