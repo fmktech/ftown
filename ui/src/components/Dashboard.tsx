@@ -35,7 +35,6 @@ import { SessionWorkspace } from "./SessionWorkspace";
 import { childSessionsOf } from "./SessionOverview";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { usePreviewDismissal } from "@/hooks/usePreviewDismissal";
-import { previewRevisionKey } from "@/lib/preview-dismissal";
 import { Terminal, TerminalHandle } from "./Terminal";
 import { MobileControlBar, MobileControlBarHandle } from "./MobileControlBar";
 import { TerminalCopySheet } from "./TerminalCopySheet";
@@ -528,25 +527,15 @@ PY`;
     requestAnimationFrame(() => { const opener = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Review pull request"]')).find(element => element.getClientRects().length); opener?.focus(); });
   }, []);
   useEffect(() => { setReviewChoice(previous => previous.identity && previous.identity !== reviewIdentity ? { ...previous, identity: "" } : previous); }, [reviewIdentity]);
-  const observedPreviews = useRef<Record<string, string>>({});
+  // Offer the first preview during a session visit. Once the user chooses a tab, publishing or
+  // re-registering a preview should only update what's available in the tab bar.
+  const canAutoSelectPreview = useRef(true);
+  useEffect(() => { canAutoSelectPreview.current = true; }, [selectedPreviewKey]);
   useEffect(() => {
-    const observed: Record<string, string> = {};
-    let autoOpenSelected = false;
-    for (const session of sessions) {
-      if (!session.preview || !isPreviewDescriptor(session.preview)) continue;
-      const key = `${session.bridgeId}:${session.id}`;
-      const revision = previewRevisionKey(session.preview);
-      observed[key] = revision;
-      // A preview that is new or changed since the last look brings the selected session's side pane forward unless it was closed.
-      if (observedPreviews.current[key] !== revision && session.id === selectedSessionId && !isDismissed(key, session.preview)) {
-        autoOpenSelected = true;
-      }
-    }
-    if (autoOpenSelected) {
-      setMobileTab(current => current === "sessions" || current === "review" ? current : "preview");
-    }
-    observedPreviews.current = observed;
-  }, [sessions, selectedSessionId, isDismissed]);
+    if (isDesktop || !previewOpen || !canAutoSelectPreview.current) return;
+    canAutoSelectPreview.current = false;
+    setMobileTab(current => current === "terminal" || current === "overview" ? "preview" : current);
+  }, [selectedPreviewKey, previewOpen, isDesktop]);
   const setPreviewOpen = useCallback((open: boolean) => {
     if (!selectedPreviewDescriptor) return;
     setPreviewDismissed(selectedPreviewKey, selectedPreviewDescriptor, !open);
@@ -808,6 +797,7 @@ PY`;
   }, [rawSessions, handleSelectSession, pendingAttention]);
 
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
+    canAutoSelectPreview.current = false;
     setInboxOpen(false);
     setMobileTab(tab);
     if (tab === "terminal") {
