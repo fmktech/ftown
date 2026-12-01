@@ -43,10 +43,11 @@ assert.match(schema, /^ftown_admission_[a-f0-9]{20}$/);
 const connection = {
   host: url.hostname.replace(/^\[|\]$/g, ""), port: 5432, database: "ftown", user: "ftown",
   password: decodeURIComponent(url.password), ssl: false, connectionTimeoutMillis: 5000,
-  query_timeout: 10000, statement_timeout: 5000, application_name: "ftown-security-admission-acceptance",
+  application_name: "ftown-security-admission-acceptance", options: `-c search_path=${schema},pg_catalog`,
 };
 const admin = new pg.Client(connection);
-const pool = new pg.Pool({ ...connection, max: 24, options: `-c search_path=${schema},pg_catalog -c lock_timeout=5000` });
+// CI bounds the entire fixture run. Apply the short query deadlines to the limiter workload.
+const pool = new pg.Pool({ ...connection, max: 24, query_timeout: 10000, statement_timeout: 5000, lock_timeout: 5000 });
 const activeClient = new AsyncLocalStorage<PoolClient>();
 let created = false;
 try {
@@ -54,11 +55,12 @@ try {
   const selected = await admin.query("SELECT current_database() AS db,current_user AS username");
   assert.deepEqual(selected.rows[0], { db: "ftown", username: "ftown" });
   await admin.query(`CREATE SCHEMA "${schema}"`); created = true;
-  assert.equal((await pool.query("SELECT current_schema() AS schema")).rows[0].schema, schema);
+  assert.equal((await admin.query("SELECT current_schema() AS schema")).rows[0].schema, schema);
   const canonicalSchema = readFileSync(resolve(repo, "ui/schema.sql"), "utf8");
   const table = canonicalSchema.match(/CREATE (?:UNLOGGED )?TABLE(?: IF NOT EXISTS)? rate_limit_attempts\s*\([\s\S]*?\n\);/);
   assert.ok(table, "Canonical rate-limit table must exist");
-  await pool.query(table[0]);
+  await admin.query(table[0]);
+  assert.equal((await pool.query("SELECT current_schema() AS schema")).rows[0].schema, schema);
 
   // Execute the real source and SQL. Only the database transport is adapted to
   // schema-scoped pg clients; no query or limiter logic is copied into the test.

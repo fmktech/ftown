@@ -1262,6 +1262,44 @@ describe("mobile copy and paste wiring", () => {
 
 describe("preview auto-open rule", () => {
   const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  it("keeps the selected mobile Terminal tab when the agent republishes a preview", async () => {
+    useLayout("mobile");
+    fixtures(false);
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+
+    fixtures(false, { preview: demoPreview });
+    await refresh();
+    expect(selectedPhoneTab()).toEqual(["Preview"]);
+    fireEvent.click(phoneTab("Terminal"));
+
+    const updated = { id: uuid(2), files: [{ id: uuid(12), fileName: "updated.html", kind: "html" as const }] };
+    fixtures(false, { preview: updated });
+    await refresh();
+    expect(selectedPhoneTab()).toEqual(["Terminal"]);
+
+    fixtures(false);
+    await refresh();
+    fixtures(false, { preview: { ...updated, id: uuid(3) } });
+    await refresh();
+    expect(selectedPhoneTab()).toEqual(["Terminal"]);
+    fireEvent.click(phoneTab("Preview"));
+    expect(within(screen.getByRole("tabpanel", { name: "Session preview" })).getByText("updated.html")).toBeTruthy();
+  });
+
+  it("keeps an explicitly chosen Terminal tab when the first preview arrives on mobile", async () => {
+    useLayout("mobile");
+    fixtures(false);
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    fireEvent.click(phoneTab("Terminal"));
+
+    fixtures(false, { preview: demoPreview });
+    await refresh();
+    expect(phoneTab("Preview").getAttribute("aria-selected")).toBe("false");
+    expect(selectedPhoneTab()).toEqual(["Terminal"]);
+  });
+
   it("auto-opens only on no-preview-before; a closed preview stays closed until its revision changes", async () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     const initialPreview = { id: uuid(1), files: [{ id: uuid(11), fileName: "a.html", kind: "html" as const }] };
