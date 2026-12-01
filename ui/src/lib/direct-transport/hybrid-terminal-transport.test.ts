@@ -68,6 +68,7 @@ class FakePeer implements WebRtcPeerLike {
   static instances: FakePeer[] = [];
 
   connectMode: 'resolve' | 'reject' = 'resolve';
+  probe = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
   attachCalls: Array<[string, TerminalDataHandlers]> = [];
   detachCalls: string[] = [];
   sendInputCalls: Array<[string, string]> = [];
@@ -132,6 +133,7 @@ interface CentrifugoSubscriptionLike {
 }
 
 class FakeSubscription implements CentrifugoSubscriptionLike {
+  state = 'unsubscribed';
   listeners: Record<string, Array<(ctx: { data: unknown }) => void>> = {};
   publishCalls: unknown[] = [];
   subscribeCalls = 0;
@@ -150,6 +152,7 @@ class FakeSubscription implements CentrifugoSubscriptionLike {
    * active and be lost. Re-emitting simulates a Centrifugo reconnect.
    */
   simulateSubscribed(): void {
+    this.state = 'subscribed';
     for (const cb of this.listeners['subscribed'] ?? []) cb({ data: undefined });
   }
 
@@ -158,10 +161,12 @@ class FakeSubscription implements CentrifugoSubscriptionLike {
   }
 
   subscribe(): void {
+    this.state = 'subscribing';
     this.subscribeCalls++;
   }
 
   unsubscribe(): void {
+    this.state = 'unsubscribed';
     this.unsubscribeCalls++;
   }
 
@@ -222,6 +227,97 @@ function makeTransport(peerFactory: (opts: PeerFactoryOpts) => WebRtcPeerLike) {
 }
 
 const handlers = (): TerminalDataHandlers => ({ onOutput: vi.fn(), onScreen: vi.fn() });
+
+describe('direct terminal wake recovery', () => {
+  let page: EventTarget & { visibilityState: string };
+  let transport: HybridTerminalTransport;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakePeer.instances = [];
+    page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('window', new EventTarget());
+  });
+
+  afterEach(() => {
+    transport.dispose();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function openTerminal() {
+    const deps = makeTransport(({ bridgeId }) => new FakePeer(bridgeId));
+    transport = deps.transport;
+    const terminal = handlers();
+    const unsubscribe = transport.subscribeTerminal('session-1', 'bridge-1', terminal);
+    return { ...deps, terminal, unsubscribe };
+  }
+
+  it('refreshes a healthy direct terminal once when foreground and network notifications overlap', async () => {
+    const { terminal } = openTerminal();
+    await flush();
+    const peer = FakePeer.instances[0];
+    const check = Promise.withResolvers<boolean>();
+    peer.probe.mockReturnValue(check.promise);
+
+    page.visibilityState = 'hidden';
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(peer.probe).not.toHaveBeenCalled();
+    page.visibilityState = 'visible';
+    page.dispatchEvent(new Event('visibilitychange'));
+    expect(peer.probe).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    check.resolve(true);
+    await flush();
+
+    expect(peer.probe).toHaveBeenCalledTimes(1);
+    expect(peer.attachCalls.map(([id]) => id)).toEqual(['session-1', 'session-1']);
+    peer.attachCalls[1][1].onScreen('current screen');
+    expect(terminal.onScreen).toHaveBeenCalledWith('current screen');
+    expect(transport.getMode('session-1')).toBe('direct');
+  });
+
+  it('resumes output over the relay when a network change leaves an apparently open peer unreachable', async () => {
+    const { centrifuge, terminal } = openTerminal();
+    await flush();
+    const peer = FakePeer.instances[0];
+    vi.spyOn(peer, 'close').mockImplementation(() => peer.simulateClose());
+    peer.probe.mockResolvedValue(false);
+    transport.sendInput('session-1', 'x');
+    window.dispatchEvent(new Event('online'));
+    await flush();
+
+    expect(transport.getMode('session-1')).toBe('centrifugo');
+    const output = centrifuge.getSubscription('terminal:session-1#' + USER_ID)!;
+    output.simulateSubscribed();
+    for (const listener of output.listeners.publication) {
+      listener({ data: { type: 'screen_dump', raw: 'after wake' } });
+    }
+    expect(terminal.onScreen).toHaveBeenCalledWith('after wake');
+    expect(peer.sendInputCalls).toEqual([['session-1', 'x']]);
+    expect(centrifuge.getSubscription('terminal-input:session-1#' + USER_ID)?.publishCalls).toEqual([]);
+  });
+
+  it('checks a restored page and ignores its pending result after the terminal is closed', async () => {
+    const { unsubscribe } = openTerminal();
+    await flush();
+    const peer = FakePeer.instances[0];
+    const check = Promise.withResolvers<boolean>();
+    peer.probe.mockReturnValue(check.promise);
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
+    expect(peer.probe).not.toHaveBeenCalled();
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect(peer.probe).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    check.resolve(true);
+    await flush();
+
+    expect(peer.attachCalls).toHaveLength(1);
+    expect(peer.detachCalls).toEqual(['session-1']);
+  });
+});
 
 describe('HybridTerminalTransport', () => {
   beforeEach(() => {
@@ -379,6 +475,54 @@ describe('HybridTerminalTransport', () => {
       ['bridge-1', true],
       ['bridge-1', false],
     ]);
+  });
+
+  it('refreshes a live relay watch on wake without losing the next screen during resubscription', async () => {
+    const browser = new EventTarget();
+    vi.stubGlobal('window', browser);
+    const { transport, centrifuge, publishCommand } = makeTransport((opts) => {
+      const peer = new FakePeer(opts.bridgeId);
+      peer.connectMode = 'reject';
+      return peer;
+    });
+    const watchers = new WatchRegistry({ sweepIntervalMs: 0 });
+    try {
+      const received = handlers();
+      transport.subscribeTerminal('session-1', 'bridge-1', received);
+      await flush();
+      const sub = centrifuge.getSubscription(`terminal:session-1#${USER_ID}`)!;
+      let screen = 'Before suspension';
+      publishCommand.mockImplementation(msg => {
+        if (msg.type === 'terminal_watch') watchers.watch(msg.sessionId, msg.clientId);
+        if (msg.type === 'terminal_unwatch') watchers.unwatch(msg.sessionId, msg.clientId);
+      });
+      watchers.onNewWatcher(() => {
+        const data = { type: 'screen_dump', raw: screen };
+        for (const receive of sub.listeners.publication) receive({ data });
+      });
+      sub.simulateSubscribed();
+      await vi.advanceTimersByTimeAsync(10_000);
+      screen = 'After suspension';
+      browser.dispatchEvent(new Event('online'));
+      browser.dispatchEvent(new Event('online'));
+      expect(received.onScreen).toHaveBeenCalledTimes(2);
+      expect(received.onScreen).toHaveBeenLastCalledWith(screen);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      sub.state = 'subscribing';
+      publishCommand.mockClear();
+      browser.dispatchEvent(new Event('online'));
+      expect(publishCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'terminal_watch' }));
+      screen = 'After reconnection';
+      sub.simulateSubscribed();
+      expect(received.onScreen).toHaveBeenLastCalledWith(screen);
+      transport.dispose();
+      expect(watchers.hasWatchers('session-1')).toBe(false);
+    } finally {
+      transport.dispose();
+      watchers.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("re-emitted 'subscribed' (reconnect) re-sends exactly one terminal_watch without stacking heartbeats", async () => {

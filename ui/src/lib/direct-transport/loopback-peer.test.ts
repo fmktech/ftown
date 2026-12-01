@@ -96,6 +96,28 @@ describe('encrypted loopback peer', () => {
     await vi.waitFor(() => expect(f.received.some(app => app.route.kind === 'terminal' && app.route.frameType === 'detach')).toBe(true));
     f.peer.close(); f.runtime.dispose();
   });
+  it('checks the resumed encrypted connection with one fresh ping even with a buffered heartbeat reply', async () => {
+    vi.useFakeTimers();
+    const f = await fixture();
+    f.socket.open();
+    await f.connecting;
+    try {
+      await vi.advanceTimersByTimeAsync(PING_INTERVAL_MS);
+      const check = f.peer.probe();
+      expect(f.peer.probe()).toBe(check);
+      await vi.waitFor(() => expect(f.received.map(app => app.data)).toEqual([{ kind: 'ping' }, { kind: 'ping' }]));
+      const result = vi.fn();
+      void check.then(result);
+      const respond = (kind: 'pong' | 'ping') => f.respond({ type: 'application',
+        route: { kind: 'terminal', sessionId: '', frameType: kind, pairId: f.pairId }, data: { kind }, mcp: null }, 'application');
+      await respond('pong');
+      await respond('ping');
+      await vi.waitFor(() => expect(f.received.at(-1)?.data).toEqual({ kind: 'pong' }));
+      expect(result).not.toHaveBeenCalled();
+      await respond('pong');
+      await expect(check).resolves.toBe(true);
+    } finally { f.peer.close(); f.runtime.dispose(); }
+  });
   it('resets missed pongs and closes only the unresponsive encrypted peer', async () => {
     vi.useFakeTimers(); const f = await fixture(); const sibling = await fixture();
     f.socket.open(); sibling.socket.open(); await Promise.all([f.connecting, sibling.connecting]);

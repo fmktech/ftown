@@ -51,6 +51,7 @@ interface CentrifugoPresenceResult {
 
 /** Minimal structural view of the Centrifuge client — only what this module uses. */
 export interface CentrifugoSubscriptionLike {
+  readonly state: string;
   subscribe(): void;
   unsubscribe(): void;
   publish(data: unknown): Promise<unknown>;
@@ -260,6 +261,7 @@ interface SessionEntry {
   outputSub: CentrifugoSubscriptionLike | null;
   inputSub: CentrifugoSubscriptionLike | null;
   watchId: string | null;
+  lastWatchStarted: number;
   watchTimer: ReturnType<typeof setInterval> | null;
   /** Why this session is on the centrifugo path; null when direct/connecting. */
   reason: FallbackReason;
@@ -338,6 +340,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private securityUnsubscribe: (() => void) | null = null;
 
   /** Registered-once global upgrade triggers (T2); null under SSR / no DOM. */
+  private readonly wakeProbes = new WeakSet<DirectPeerApi>();
+  private pageShowHandler: ((event: PageTransitionEvent) => void) | null = null;
   private onlineHandler: (() => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
 
@@ -397,6 +401,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       outputSub: null,
       inputSub: null,
       watchId: null,
+      lastWatchStarted: 0,
       watchTimer: null,
       reason: null,
       pendingInput: [],
@@ -892,7 +897,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
 
     // An attached rung that later closes drops the session straight to Centrifugo
     // with reason 'peer_lost' — no retry of the other rung (matches R1 philosophy).
-    peer.onClose(() => this.onPeerDown(bridgeId));
+    peer.onClose(() => this.onPeerDown(bridgeId, peer));
 
     const mode = this.modeForKind(kind);
     for (const sessionId of pe.sessions) {
@@ -903,12 +908,13 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     }
   }
 
-  private onPeerDown(bridgeId: string): void {
+  private onPeerDown(bridgeId: string, peer: DirectPeerApi): void {
     const pe = this.peers.get(bridgeId);
-    if (!pe || pe.status !== 'attached') return;
+    if (!pe || pe.status !== 'attached' || pe.peer !== peer) return;
     // Only attached peers register onClose; an attached rung closing mid-session
     // is a lost connection, not a pairing failure.
     this.finalizeFailed(bridgeId, 'peer_lost');
+    if (this.wakeProbes.has(peer)) this.ensureUpgradeLoop(bridgeId, true);
   }
 
   private finalizeFailed(bridgeId: string, reason: FallbackReason): void {
@@ -1103,7 +1109,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     pe.kind = kind;
     pe.reason = null;
     this.emitBridgeReachability(bridgeId, true);
-    peer.onClose(() => this.onPeerDown(bridgeId));
+    peer.onClose(() => this.onPeerDown(bridgeId, peer));
     this.stopUpgradeLoop(pe);
 
     const mode = this.modeForKind(kind);
@@ -1281,6 +1287,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this.onlineHandler = () => this.onGlobalTrigger();
       window.addEventListener('online', this.onlineHandler);
+      this.pageShowHandler = event => { if (event.persisted) this.onGlobalTrigger(); };
+      window.addEventListener('pageshow', this.pageShowHandler);
     }
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       this.visibilityHandler = () => {
@@ -1291,13 +1299,47 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   }
 
   private onGlobalTrigger(): void {
-    if (this.disposed) return;
-    for (const bridgeId of this.peers.keys()) {
-      this.ensureUpgradeLoop(bridgeId, true);
+    if (this.disposed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    for (const [bridgeId, pe] of this.peers) {
+      const direct: SessionEntry[] = [];
+      for (const id of pe.sessions) {
+        const entry = this.sessions.get(id);
+        if (!entry || entry.disposed) continue;
+        if (entry.direct) direct.push(entry);
+        else if (entry.mode === 'centrifugo') this.refreshRelayWatch(entry);
+      }
+      if (pe.status === 'attached' && pe.peer && direct.length) {
+        void this.checkDirectOnWake(bridgeId, pe.peer, direct);
+      } else {
+        this.ensureUpgradeLoop(bridgeId, true);
+      }
+    }
+  }
+
+  private async checkDirectOnWake(bridgeId: string, peer: DirectPeerApi, entries: SessionEntry[]): Promise<void> {
+    if (this.wakeProbes.has(peer)) return;
+    this.wakeProbes.add(peer);
+    try {
+      const alive = await peer.probe();
+      if (this.disposed || this.peers.get(bridgeId)?.peer !== peer) return;
+      const current = entries.filter(entry => this.sessions.get(entry.sessionId) === entry && entry.direct);
+      if (!current.length) return;
+      if (!alive) {
+        peer.close(); // onPeerDown restores the fallback and retries the direct path.
+        return;
+      }
+      // The bridge replies to attach with the current screen, including output missed during suspension.
+      for (const entry of current) peer.attach(entry.sessionId, entry.handlers);
+    } finally {
+      this.wakeProbes.delete(peer);
     }
   }
 
   private unregisterGlobalTriggers(): void {
+    if (this.pageShowHandler && typeof window !== 'undefined') {
+      window.removeEventListener('pageshow', this.pageShowHandler);
+    }
+    this.pageShowHandler = null;
     if (this.onlineHandler && typeof window !== 'undefined') {
       window.removeEventListener('online', this.onlineHandler);
     }
@@ -1361,9 +1403,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     // remembers our previous watch. Only heartbeats reuse the same watcher ID.
     outputSub.on('subscribed', () => {
       if (entry.disposed) return;
-      this.sendWatch('terminal_unwatch', entry);
-      entry.watchId = crypto.randomUUID();
-      this.sendWatch('terminal_watch', entry);
+      this.startRelayWatch(entry);
       if (entry.watchTimer === null) {
         entry.watchTimer = setInterval(
           () => this.sendWatch('terminal_watch', entry),
@@ -1547,6 +1587,22 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   }
 
   // --- internals ---------------------------------------------------------
+
+  private startRelayWatch(entry: SessionEntry): void {
+    this.sendWatch('terminal_unwatch', entry);
+    entry.watchId = crypto.randomUUID();
+    entry.lastWatchStarted = Date.now();
+    this.sendWatch('terminal_watch', entry);
+  }
+
+  private refreshRelayWatch(entry: SessionEntry): void {
+    // A reconnecting subscription will request its own screen once it is ready to receive it.
+    if (entry.disposed || entry.mode !== 'centrifugo' || !entry.watchId || entry.outputSub?.state !== 'subscribed') return;
+    // Online, pageshow and visibilitychange can describe the same wake-up.
+    const elapsed = Date.now() - entry.lastWatchStarted;
+    if (elapsed >= 0 && elapsed < 1_000) return;
+    this.startRelayWatch(entry);
+  }
 
   private sendWatch(type: 'terminal_watch' | 'terminal_unwatch', entry: SessionEntry): void {
     if (!entry.watchId) return;

@@ -115,6 +115,17 @@ test.describe("transport ladder", () => {
   }) => {
     const context = await browser.newContext();
     await blockLoopbackWs(context);
+    await context.addInitScript(() => {
+      const NativePeer = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends NativePeer {
+        override createDataChannel(...args: Parameters<RTCPeerConnection["createDataChannel"]>) {
+          const channel = super.createDataChannel(...args);
+          // Model a suspended phone's old channel: it still reports open, but stops delivering inbound data.
+          window.addEventListener("test-suspend-channel", () => { channel.onmessage = null; }, { once: true });
+          return channel;
+        }
+      };
+    });
     const page = await context.newPage();
     const accountId = sharedAccountId();
 
@@ -129,6 +140,18 @@ test.describe("transport ladder", () => {
       );
       expect(present, `P2P rung must leave terminal:${sessionId} unsubscribed (R3)`).toBe(false);
       expect(await commandsRpcClients(accountId)).toBeGreaterThanOrEqual(1);
+
+      await test.step("recover the terminal after a stale channel on wake", async () => {
+        const rows = page.locator(".xterm-rows").first();
+        const suffix = randomUUID().slice(0, 8);
+        await page.evaluate(() => window.dispatchEvent(new Event("test-suspend-channel")));
+        await page.locator(".xterm").first().click();
+        // Only the shell output contains the joined marker. The command still reaches the bridge.
+        await page.keyboard.type(`printf 'RESUMED%s\\n' '${suffix}'`);
+        await page.keyboard.press("Enter");
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+        await expect(rows).toContainText(`RESUMED${suffix}`, { timeout: 15_000 });
+      });
     } finally {
       await context.close();
     }

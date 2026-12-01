@@ -123,6 +123,21 @@ describe('encrypted WebRTC peer', () => {
     await vi.waitFor(() => expect(f.received.some(app => app.route.kind === 'terminal' && app.route.frameType === 'detach')).toBe(true));
     f.peer.close(); f.runtime.dispose();
   });
+  it('bounds a wake check on a silent WebRTC connection and settles an outstanding check on close', async () => {
+    vi.useFakeTimers();
+    const f = await fixture();
+    f.connection.channel.open();
+    await f.connecting;
+    try {
+      const expired = f.peer.probe();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(expired).resolves.toBe(false);
+      const closing = f.peer.probe();
+      f.peer.close();
+      await expect(closing).resolves.toBe(false);
+      await expect(f.peer.probe()).resolves.toBe(false);
+    } finally { f.peer.close(); f.runtime.dispose(); }
+  });
   it('resets missed pongs while closing an unresponsive sibling independently', async () => {
     vi.useFakeTimers(); const f = await fixture(); const sibling = await fixture();
     f.connection.channel.open(); sibling.connection.channel.open(); await Promise.all([f.connecting, sibling.connecting]);
