@@ -816,7 +816,7 @@ test("a file name containing '<' registers and cross-file links still switch", a
 });
 
 test.describe("mobile preview", () => {
-  test.use({ hasTouch: true });
+  test.use({ hasTouch: true, isMobile: true });
   test("keeps Workspace navigation, terminal identity and compact pane controls usable", async ({ page }, info) => {
     test.setTimeout(150_000);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -854,6 +854,27 @@ test.describe("mobile preview", () => {
       await screenshot(page, info, "preview-mobile");
       await iframe(page, fileName).evaluate((element, value) => element.setAttribute("data-preview-node", value), suffix);
       const count = documentFrame(page, fileName).getByRole("button", { name: "Count: 0", exact: true });
+      await test.step("pinching magnifies only the preview", async () => {
+        const width = () => count.evaluate(element => element.getBoundingClientRect().width);
+        const dashboardScale = () => page.evaluate(() => window.visualViewport!.scale);
+        const originalWidth = await width();
+        const originalScale = await dashboardScale();
+        const frame = await iframe(page, fileName).boundingBox();
+        if (!frame) throw new Error("The preview iframe must be visible before pinching");
+        const cdp = await page.context().newCDPSession(page);
+        try {
+          await cdp.send("Input.synthesizePinchGesture", {
+            x: frame.x + frame.width / 2,
+            y: frame.y + frame.height / 2,
+            scaleFactor: 2,
+            gestureSourceType: "touch",
+          });
+        } finally {
+          await cdp.detach();
+        }
+        await expect.poll(width).toBeGreaterThan(originalWidth * 1.5);
+        expect(await dashboardScale()).toBe(originalScale);
+      });
       await count.click();
       await terminalTab.click();
       await expect(page.locator(".xterm")).toBeVisible();

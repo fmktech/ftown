@@ -158,9 +158,8 @@ describe('preview protocol validation', () => {
     // so it must still be safe to embed in the inline link script.
     expect(isPreviewDescriptor({ id, files: [{ id: fileId, fileName: hostile, kind: 'markdown' }] })).toBe(true);
     const wrapped = previewDocument('<p>x</p>', undefined, [hostile, 'a.html']);
-    // Exactly one opening script tag: the hostile name must not inject a second script
-    // or terminate the link script via '<' or '<!--'.
-    expect(wrapped.match(/<script>/g)).toHaveLength(1);
+    // Embedding a file name must not introduce another script.
+    expect(wrapped.match(/<script>/g)?.length).toBe(previewDocument('<p>x</p>').match(/<script>/g)?.length);
     expect(wrapped).not.toContain(hostile);
     expect(wrapped).toContain('\\u003c!--\\u003cscript>.md');
     const frame = linkFrame(wrapped);
