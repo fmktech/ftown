@@ -1,0 +1,59 @@
+{
+  "revision": "da3f1ae4168e412dc6dafeecb20473f9522cd9de",
+  "connections": [
+    {
+      "from": "Browser dashboard",
+      "to": "Next.js account API",
+      "via": "HTTP GET reads the account ledger. HTTP POST submits an updated ledger.",
+      "evidence": ["ui/src/lib/ledger-client.ts:595", "ui/src/lib/ledger-client.ts:1524", "ui/src/app/api/account/ledger/route.ts:54", "ui/src/app/api/account/ledger/route.ts:82"]
+    },
+    {
+      "from": "Next.js account API",
+      "to": "PostgreSQL",
+      "via": "The hosted account store uses the Neon client to read and write account ledger rows.",
+      "evidence": ["ui/src/app/api/account/ledger/route.ts:64", "ui/src/lib/db.ts:8", "ui/src/lib/account-ledger-store.ts:196", "ui/src/lib/account-ledger-store.ts:263"]
+    },
+    {
+      "from": "Browser dashboard",
+      "to": "Centrifugo",
+      "via": "The dashboard opens a real-time connection, publishes commands and uses relay channels for terminal I/O when a direct connection is unavailable.",
+      "evidence": ["ui/src/hooks/useCentrifugo.ts:221", "ui/src/hooks/useCentrifugo.ts:278", "ui/src/lib/direct-transport/hybrid-terminal-transport.ts:1414", "ui/src/lib/direct-transport/hybrid-terminal-transport.ts:1507"]
+    },
+    {
+      "from": "Bridge daemon",
+      "to": "Centrifugo",
+      "via": "The bridge connects to the relay, joins bridge presence and publishes responses to WebRTC signaling.",
+      "evidence": ["bridge/src/centrifugo-client.ts:278", "bridge/src/centrifugo-client.ts:553", "bridge/src/index.ts:726"]
+    },
+    {
+      "from": "Browser dashboard",
+      "to": "Bridge daemon",
+      "via": "Direct terminal traffic can use a loopback WebSocket on the same computer or a WebRTC data channel across computers.",
+      "evidence": ["ui/src/lib/direct-transport/loopback-peer.ts:77", "bridge/src/direct-transport/loopback-server.ts:273", "ui/src/lib/direct-transport/webrtc-peer.ts:180", "bridge/src/direct-transport/peer-manager.ts:155"]
+    },
+    {
+      "from": "Bridge daemon",
+      "to": "Peer bridge",
+      "via": "Cross-bridge control requests can travel over a WebRTC data channel or through the relay. Binary file transfers require a direct link.",
+      "evidence": ["bridge/src/peer-link.ts:344", "bridge/src/peer-control.ts:147", "bridge/src/peer-control.ts:152", "bridge/src/peer-control.ts:164"]
+    },
+    {
+      "from": "Project CLI",
+      "to": "Project home bridge",
+      "via": "Board commands use the local bridge HTTP API and resolve the project directory to target the bridge that owns the project.",
+      "evidence": ["bridge/src/project-cli.ts:18", "bridge/src/project-cli.ts:39", "bridge/src/project-cli.ts:42", "bridge/src/project-board-store.ts:467"]
+    },
+    {
+      "from": "Project home bridge",
+      "to": "Per-project SQLite database",
+      "via": "The home bridge opens board.sqlite under the project ID. Board edits and discussions use this database.",
+      "evidence": ["bridge/src/project-board-store.ts:251", "bridge/src/project-board-store.ts:253", "bridge/src/project-board-store.ts:351", "bridge/src/project-board-store.ts:472"]
+    },
+    {
+      "from": "Bridge session runner",
+      "to": "Local shell or harness process",
+      "via": "A session gets a pseudo-terminal. The runner can attach to a tmux session or spawn the shell directly.",
+      "evidence": ["bridge/src/tmux.ts:157", "bridge/src/claude-runner.ts:334", "bridge/src/claude-runner.ts:425"]
+    }
+  ]
+}
