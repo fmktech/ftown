@@ -56,7 +56,10 @@ export function Subscriptions({ report }: { report: QuotaReport }) {
       const summaryLabel = providerSummaryLabel(row, routing);
       return <li key={`${row.provider}:${account}`} aria-label={`${row.provider} account ${account}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
         <span className="w-16 shrink-0 font-[family-name:var(--font-mono)] text-[var(--text-primary)]">{row.provider}</span>
-        <span className="max-w-32 truncate font-mono text-[var(--text-muted)]" title={`Account: ${account}`}>{account === "default" ? "Default" : account}</span>
+        <span className="flex min-w-0 max-w-full flex-col">
+          <span className="truncate font-mono text-[var(--text-muted)]" title={`Account: ${account}`}>{account === "default" ? "Default" : account}</span>
+          {row.accountEmail && <span className="break-all text-[var(--text-secondary)]">{row.accountEmail}</span>}
+        </span>
         <span className="min-w-0 max-w-44 truncate text-[var(--text-secondary)]" title={summaryLabel !== "–" ? summaryLabel : undefined}>{summaryLabel}</span>
         {problem ? <span className="text-[var(--status-pending)]" title={row.message ?? undefined}>{problem}</span> : <>
           <span className="text-[var(--text-secondary)]"><span className="text-[var(--text-muted)]">5h </span>{windowLeft(row, "five_hour")}</span>
@@ -176,6 +179,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
   if (!open) return null;
 
   const report = snapshot?.report ?? null;
+  const defaultClaudeEmail = report?.providers.find(row => row.provider === "claude" && (row.account ?? "default") === "default")?.accountEmail;
   const config = state.config;
   const draftErrors = seeded ? validateRoutingDraft(config) : [];
   const loading = view.status === "loading";
@@ -210,7 +214,10 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-muted)] p-4 sm:px-6">
         <div className="min-w-0">
           <h2 id={title} className="text-lg font-semibold leading-6">Model routing</h2>
-          <p className="mt-1 break-words text-xs text-[var(--text-muted)]">{name}{asOf && <span> · usage as of {asOf}</span>}{loading && snapshot && <span role="status"> · refreshing…</span>}</p>
+          <p className="mt-1 break-words text-xs text-[var(--text-muted)]">
+            {name}{defaultClaudeEmail && <span className="break-all"> · {defaultClaudeEmail} (Claude default)</span>}
+            {asOf && <span> · usage as of {asOf}</span>}{loading && snapshot && <span role="status"> · refreshing…</span>}
+          </p>
         </div>
         <div className="flex items-center gap-1">
           <button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-elevated)]`} disabled={loading || locked} onClick={() => void routing.load(bridgeId, true)}>Refresh</button>

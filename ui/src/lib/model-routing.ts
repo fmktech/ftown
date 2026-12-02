@@ -498,6 +498,7 @@ function normalizeProviders(rows: readonly unknown[]): Record<string, unknown>[]
       provider: row.provider,
       status: typeof row.status === 'string' ? row.status : 'error',
       plan: stringOrNull(row.plan),
+      accountEmail: typeof row.accountEmail === 'string' ? row.accountEmail.trim() || undefined : undefined,
       message: stringOrNull(row.message),
       windows,
     });

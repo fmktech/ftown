@@ -52,6 +52,8 @@ export interface ProviderQuota {
   provider: QuotaProviderId;
   /** Account used for this reading; omitted by legacy/default callers. */
   account?: string;
+  /** Email reported for the provider login used for this reading, when available. */
+  accountEmail?: string;
   status: QuotaStatus;
   /** Plan / tier name as reported by the provider, or null. */
   plan: string | null;

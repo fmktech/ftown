@@ -105,8 +105,9 @@ export const formatQuotaTable: QuotaTableFormatter = (rows, now) => {
   const body: string[][] = rows.map((row) => {
     const fiveHour = row.windows.find((w) => w.kind === 'five_hour');
     const weekly = row.windows.find((w) => w.kind === 'weekly');
+    const profile = row.account && row.account !== 'default' ? `${row.provider}/${row.account}` : row.provider;
     return [
-      row.provider,
+      row.accountEmail ? `${profile} (${row.accountEmail})` : profile,
       planCell(row.plan),
       formatWindowCell(fiveHour, row.status, now),
       formatWindowCell(weekly, row.status, now),

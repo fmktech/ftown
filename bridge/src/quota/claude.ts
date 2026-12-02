@@ -235,6 +235,22 @@ async function readCredentialsFile(filePath: string): Promise<string | null> {
   }
 }
 
+async function readAccountEmail(options: QuotaFetchOptions): Promise<string | undefined> {
+  // Claude stores oauthAccount in ~/.claude.json for the default login and
+  // in <CLAUDE_CONFIG_DIR>/.claude.json for an explicit profile.
+  const path = join(claudeConfigOverride(options.env) ?? options.homeDir, '.claude.json');
+  try {
+    const profile: unknown = JSON.parse(await readFile(path, 'utf8'));
+    if (isRecord(profile) && isRecord(profile.oauthAccount)) {
+      const email = profile.oauthAccount.emailAddress;
+      if (typeof email === 'string' && email.length <= 254 && /^[^@\s\p{C}]+@[^@\s\p{C}]+$/u.test(email)) return email;
+    }
+  } catch {
+    // An unreadable profile must not prevent a quota reading.
+  }
+  return undefined;
+}
+
 /** Injectable keychain reader, so tests can exercise both platform paths. */
 export interface ClaudeCredentialReader {
   readKeychain?: (service: string, timeoutMs: number) => Promise<string | null>;
@@ -276,6 +292,7 @@ function failure(
   status: QuotaStatus,
   plan: string | null,
   message: string,
+  accountEmail?: string,
 ): ProviderQuota {
   return {
     provider: 'claude',
@@ -285,6 +302,7 @@ function failure(
     source: 'live',
     observedAt: options.now().toISOString(),
     message,
+    ...(accountEmail && { accountEmail }),
   };
 }
 
@@ -313,6 +331,7 @@ export const fetchClaudeQuota: QuotaFetcher = async (options) => {
 
   let plan: string | null = null;
   let secret: string | null = null;
+  let accountEmail: string | undefined;
   try {
     const sources = resolveClaudeCredentialSources(options.homeDir, options.env);
     const credentials = await loadClaudeCredentials(sources, remaining());
@@ -321,8 +340,9 @@ export const fetchClaudeQuota: QuotaFetcher = async (options) => {
     }
     secret = credentials.accessToken;
     plan = credentials.plan;
+    accountEmail = await readAccountEmail(options);
     if (credentials.expiresAt !== null && credentials.expiresAt <= options.now().getTime()) {
-      return failure(options, 'auth', plan, EXPIRED_MESSAGE);
+      return failure(options, 'auth', plan, EXPIRED_MESSAGE, accountEmail);
     }
 
     const version = await claudeVersion(Math.min(VERSION_TIMEOUT_MS, remaining()));
@@ -340,10 +360,10 @@ export const fetchClaudeQuota: QuotaFetcher = async (options) => {
       });
 
       if (response.status === 401 || response.status === 403) {
-        return failure(options, 'auth', plan, EXPIRED_MESSAGE);
+        return failure(options, 'auth', plan, EXPIRED_MESSAGE, accountEmail);
       }
       if (!response.ok) {
-        return failure(options, 'error', plan, `Anthropic usage endpoint returned HTTP ${response.status}`);
+        return failure(options, 'error', plan, `Anthropic usage endpoint returned HTTP ${response.status}`, accountEmail);
       }
 
       const text = await response.text();
@@ -353,11 +373,13 @@ export const fetchClaudeQuota: QuotaFetcher = async (options) => {
       } catch {
         body = undefined;
       }
-      return parseClaudeUsageResponse(body, plan, options.now().toISOString());
+      const quota = parseClaudeUsageResponse(body, plan, options.now().toISOString());
+      if (accountEmail) quota.accountEmail = accountEmail;
+      return quota;
     } finally {
       clearTimeout(timer);
     }
   } catch (error) {
-    return failure(options, 'error', plan, `could not reach Anthropic: ${safeReason(error, secret)}`);
+    return failure(options, 'error', plan, `could not reach Anthropic: ${safeReason(error, secret)}`, accountEmail);
   }
 };

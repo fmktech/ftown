@@ -97,6 +97,7 @@ function isQuotaWindowKind(value: unknown): boolean {
 function isValidQuotaRow(value: unknown, provider: QuotaProviderId): value is ProviderQuota {
   if (!isRecord(value)) return false;
   if (value.provider !== provider) return false;
+  if (value.accountEmail !== undefined && typeof value.accountEmail !== 'string') return false;
   if (typeof value.status !== 'string' || !(QUOTA_STATUSES as readonly string[]).includes(value.status)) return false;
   if (!(value.plan === null || typeof value.plan === 'string')) return false;
   if (!Array.isArray(value.windows)) return false;
