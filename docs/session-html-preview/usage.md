@@ -15,6 +15,8 @@ ftown sessions preview ./index.html ./site.css ./app.js ./logo.png
 ftown sessions preview ./design.html ./notes.md
 ```
 
+Pinch inside an HTML or Markdown preview, or hold Ctrl and scroll, to zoom that page up to 4× while keeping the dashboard at its current scale.
+
 ## Updating the preview
 
 The preview selector shows one page at a time. Page and linked asset edits reload the open page, resetting its interactive state. For a coherent update to a file, write a temporary file and rename it into place. Re-register the site to include new or renamed files.
