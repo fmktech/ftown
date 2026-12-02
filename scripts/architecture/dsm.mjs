@@ -161,6 +161,13 @@ const manifest = {
   cycles,
   moduleCycles,
 };
+const heatLegend = "File pairs per cell — · zero, 🟨 1, 🟧 2–4, 🟥 5–15, 🟪 16+.";
+function markdownCell(count, diagonal) {
+  if (!count) return "·";
+  const square =
+    count === 1 ? "🟨" : count <= 4 ? "🟧" : count <= 15 ? "🟥" : "🟪";
+  return square + "\u00a0" + (diagonal ? `**${count}**` : count);
+}
 const lines = [
   "# FTown design structure matrix",
   "",
@@ -174,6 +181,8 @@ const lines = [
   "",
   "## Dependency matrix",
   "",
+  heatLegend,
+  "",
   "| Importing subsystem ↓ / imported subsystem → | " +
     groups.map((_, i) => code(i)).join(" | ") +
     " |",
@@ -185,7 +194,7 @@ const lines = [
       " " +
       groups[i].label +
       " | " +
-      row.map((n, j) => (i === j ? "**" + n + "**" : n || "·")).join(" | ") +
+      row.map((n, j) => markdownCell(n, i === j)).join(" | ") +
       " |",
   ),
   "",
@@ -215,6 +224,8 @@ const lines = [
   "",
   repoScope,
   "",
+  heatLegend,
+  "",
   "| Importing area | Files | " + repoMatrix.labels.join(" | ") + " |",
   "|:---|---:|" + repoMatrix.labels.map(() => "---:").join("|") + "|",
   ...repoMatrix.matrix.map(
@@ -224,7 +235,7 @@ const lines = [
       " | " +
       repoMatrix.fileCounts[i] +
       " | " +
-      row.map((n) => n || "·").join(" | ") +
+      row.map((n, j) => markdownCell(n, i === j)).join(" | ") +
       " |",
   ),
   "",

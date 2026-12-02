@@ -13,11 +13,11 @@
         --paper: #f5f8f7;
         --accent: #006858;
         --base: #fff;
-        --c0: #fafcfb;
-        --c1: #e0f0e9;
-        --c2: #abdaca;
-        --c3: #62b39c;
-        --c4: #196c5b;
+        --c0: #f1f3f4;
+        --c1: #ffdd75;
+        --c2: #ffa15b;
+        --c3: #ad3649;
+        --c4: #592664;
         font-family: "Inter", system-ui, sans-serif;
         color: var(--ink);
         background: var(--paper);
@@ -139,6 +139,7 @@
         background: var(--c2);
       }
       .l3 {
+        color: white;
         background: var(--c3);
       }
       .l4 {
@@ -153,20 +154,23 @@
         max-height: 68vh;
         overscroll-behavior: contain;
       }
+      .scroll:has(> .matrix) {
+        width: fit-content;
+        max-width: 100%;
+      }
       table {
         border-collapse: separate;
         border-spacing: 0;
       }
       .matrix {
-        width: 100%;
+        --square: clamp(32px, 3.7vw, 54px);
+        border-spacing: 2px;
         font-size: 0.77rem;
         font-variant-numeric: tabular-nums;
       }
       .matrix th,
       .matrix td {
         padding: 0;
-        border-right: 1px solid var(--line);
-        border-bottom: 1px solid var(--line);
       }
       .matrix thead th {
         position: sticky;
@@ -206,36 +210,36 @@
         background: #ebf1ef;
         color: var(--muted);
       }
-      .matrix td button {
-        display: block;
-        width: 100%;
-        min-width: 29px;
-        height: 28px;
-        border: 0;
-        border-radius: 0;
+      .tile {
+        width: var(--square);
+        height: var(--square);
+        display: grid;
+        place-items: center;
         padding: 0;
+        border: 0;
+        border-radius: 3px;
         font: inherit;
-        color: inherit;
-        background: transparent;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
       }
-      .matrix td button:focus-visible {
-        outline-offset: -3px;
+      .tile.l0 {
+        color: #62717a;
       }
-      .matrix td.self {
+      button.tile:hover {
+        box-shadow: inset 0 0 0 2px var(--ink);
+      }
+      .tile:focus-visible,
+      .selected .tile {
+        outline: 2px solid #132f4c;
+        outline-offset: -2px;
+        box-shadow: inset 0 0 0 4px white;
+      }
+      .self {
         background-image: repeating-linear-gradient(
           135deg,
-          transparent 0,
-          transparent 4px,
-          #09382a17 4px,
-          #09382a17 6px
+          transparent 0 6px,
+          #11182722 6px 8px
         );
-      }
-      .matrix td.selected {
-        outline: 2px solid #c15c12;
-        outline-offset: -2px;
-      }
-      .matrix td.l0 {
-        color: #81928f;
       }
       .inspector,
       details.notes {
@@ -332,16 +336,12 @@
           monospace;
       }
       #repository {
-        margin: 0;
-        min-width: 650px;
+        --square: 44px;
       }
-      #repository th,
-      #repository td {
-        padding: 7px;
-      }
-      #repository td {
-        text-align: right;
-        font-variant-numeric: tabular-nums;
+      #repository .file-count {
+        padding: 0 8px;
+        text-align: center;
+        color: var(--muted);
       }
       .caption {
         margin: 6px 0;
@@ -358,10 +358,6 @@
           font-size: 0.68rem;
           padding-left: 5px;
           padding-right: 5px;
-        }
-        .matrix td button {
-          min-width: 32px;
-          height: 32px;
         }
         .matrix thead th:not(:first-child) {
           height: 120px;
@@ -408,7 +404,7 @@
           ><span><i class="key l2"></i>2–4</span
           ><span><i class="key l3"></i>5–15</span
           ><span><i class="key l4"></i>16+ file pairs</span
-          ><span>Striped diagonal · within a subsystem</span>
+          ><span><i class="key l1 self"></i>Within the same subsystem</span>
         </div>
         <div
           class="scroll"
@@ -453,7 +449,7 @@
           tabindex="0"
           aria-label="Scrollable repository matrix"
         >
-          <table class="bounds" id="repository"></table>
+          <table class="matrix" id="repository" aria-label="Direct file dependencies by repository area"></table>
         </div>
       </section>
       <section aria-labelledby="runtime-title">
@@ -574,6 +570,10 @@
         limit += 40;
         showPairs();
       };
+      function tileClass(count, diagonal) {
+        const level = count === 0 ? 0 : count === 1 ? 1 : count <= 4 ? 2 : count <= 15 ? 3 : 4;
+        return "tile l" + level + (diagonal ? " self" : "");
+      }
       function refresh() {
         cells = groups.map(() => groups.map(() => []));
         let best = [0, 0],
@@ -593,10 +593,7 @@
               groups[i].label + " → " + groups[j].label + " (" + n + ")";
             btn.setAttribute("aria-label", btn.title);
             btn.setAttribute("aria-pressed", "false");
-            btn.parentElement.className =
-              "l" +
-              (n === 0 ? 0 : n === 1 ? 1 : n <= 4 ? 2 : n <= 15 ? 3 : 4) +
-              (i === j ? " self" : "");
+            btn.className = tileClass(n, i === j);
             if (i !== j && n > max) {
               max = n;
               best = [i, j];
@@ -669,18 +666,22 @@
       el("repo-scope").textContent = d.repoScope;
       const repo = el("repository"),
         repoHead = repo.createTHead().insertRow();
-      for (const h of [
-        "Importer ↓ / imported →",
-        "Files",
-        ...d.repoMatrix.labels,
-      ])
-        heading(repoHead, h, "col");
+      heading(repoHead, "Imports →", "col");
+      heading(repoHead, "Files", "col");
+      for (const label of d.repoMatrix.labels)
+        heading(repoHead, "", "col").append(node("span", label));
       const repoBody = repo.createTBody();
       d.repoMatrix.matrix.forEach((counts, i) => {
         const row = repoBody.insertRow();
         heading(row, d.repoMatrix.labels[i], "row");
-        row.insertCell().textContent = d.repoMatrix.fileCounts[i];
-        for (const count of counts) row.insertCell().textContent = count || "·";
+        const files = row.insertCell();
+        files.className = "file-count";
+        files.textContent = d.repoMatrix.fileCounts[i];
+        counts.forEach((count, j) => {
+          const tile = node("span", String(count));
+          tile.className = tileClass(count, i === j);
+          row.insertCell().append(tile);
+        });
       });
       const rt = el("runtime");
       for (const h of ["From → to", "Interaction and evidence"])
