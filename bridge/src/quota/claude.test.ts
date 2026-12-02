@@ -539,6 +539,32 @@ describe('loadClaudeCredentials with fixture homes', () => {
   });
 });
 
+it('reports the email for the selected Claude profile and keeps quota when its identity is missing', async (t) => {
+  const home = await fixtureHome(t);
+  const defaultDir = join(home, '.claude');
+  const namedDir = join(home, 'team');
+  // Skip the user's macOS keychain and Claude executable. The quota endpoint only sees fixture credentials.
+  const previousPath = process.env.PATH;
+  process.env.PATH = home;
+  t.after(() => { if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath; });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ five_hour: { utilization: 42 } }));
+  for (const dir of [defaultDir, namedDir]) {
+    await mkdir(dir);
+    await writeFile(join(dir, '.credentials.json'), credsDocument());
+  }
+  await writeFile(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'default@example.com' } }));
+  const namedProfile = join(namedDir, '.claude.json');
+  await writeFile(namedProfile, JSON.stringify({ oauthAccount: { emailAddress: 'team@example.com' } }));
+  const options = { homeDir: home, now: () => new Date(OBSERVED), timeoutMs: 5000 };
+  const namedOptions = { ...options, env: { CLAUDE_CONFIG_DIR: namedDir } };
+  assert.equal((await fetchClaudeQuota(options)).accountEmail, 'default@example.com');
+  assert.equal((await fetchClaudeQuota(namedOptions)).accountEmail, 'team@example.com');
+  await rm(namedProfile);
+  const unidentified = await fetchClaudeQuota(namedOptions);
+  assert.equal(unidentified.status, 'ok');
+  assert.equal(unidentified.accountEmail, undefined);
+});
+
 // Tests in this module own temporary homes and must not access inherited harness paths.
 const inheritedPathOverrides: NodeJS.ProcessEnv = {};
 const pathOverrideNames = [

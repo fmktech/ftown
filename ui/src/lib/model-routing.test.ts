@@ -761,6 +761,7 @@ describe('parseModelRoutingSnapshot', () => {
         provider: 'claude',
         status: 5,
         plan: { name: 'max' },
+        accountEmail: { email: 'broken' },
         message: { text: 'x' },
         windows: [
           null,
@@ -772,6 +773,7 @@ describe('parseModelRoutingSnapshot', () => {
     const row = loose?.report.providers[0];
     expect(row?.status).toBe('error');
     expect(row?.plan).toBeNull();
+    expect(row?.accountEmail).toBeUndefined();
     expect(row?.message).toBeNull();
     expect(row?.windows).toEqual([
       { kind: 'five_hour', usedPercent: 10, resetsAt: 't', windowMinutes: 300, note: null },

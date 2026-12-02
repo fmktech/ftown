@@ -23,6 +23,10 @@ ftown quota --json --fresh            # bypass the cache, fetch live and refresh
 Harnesses: `claude`, `codex`, `grok`, `muse`, `agy`, `omp`, `opencode`. If `ftown` is
 not on PATH, use `~/.ftown/ftown quota`. `--models` only affects table mode.
 
+Claude quota rows show the signed-in email when the bridge can identify it.
+In JSON, `providers[].accountEmail` identifies the subscription and `account`
+is the bridge-local profile ID used with `ftown sessions create --account`.
+
 A first run takes several seconds. It launches hidden local CLIs to read their
 usage and model lists. Later runs reuse the cache below and are fast. It makes
 no model turns. The numbers describe the owner's subscription plans (5-hour

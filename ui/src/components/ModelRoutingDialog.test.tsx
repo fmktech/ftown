@@ -20,11 +20,16 @@ function report(): QuotaReport {
 }
 
 it("renders a separate row per provider/account, default first, with each account's own quota and availability", () => {
-  render(<Subscriptions report={report()} />);
+  const value = report();
+  value.providers[0].accountEmail = "work@example.com";
+  value.providers[1].accountEmail = "personal@example.com";
+  render(<Subscriptions report={value} />);
   expect(screen.getAllByRole("listitem").map(row => row.getAttribute("aria-label"))).toEqual([
     "claude account default", "codex account default", "codex account coding", "claude account work",
   ]);
   const work = screen.getByRole("listitem", { name: "claude account work" });
+  expect(within(work).getByText("work@example.com")).toBeTruthy();
+  expect(within(screen.getByRole("listitem", { name: "claude account default" })).getByText("personal@example.com")).toBeTruthy();
   expect(within(work).getByText("10% left")).toBeTruthy();
   expect(within(work).getByText("low")).toBeTruthy();
   expect(within(work).queryByText("available")).toBeNull();

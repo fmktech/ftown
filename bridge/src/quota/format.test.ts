@@ -150,6 +150,15 @@ describe('formatQuotaTable', () => {
     }
   });
 
+  it('pairs each email with the profile it belongs to', () => {
+    const output = formatQuotaTable([
+      row({ provider: 'claude', account: 'default', accountEmail: 'personal@example.com' }),
+      row({ provider: 'claude', account: 'work', accountEmail: 'work@example.com' }),
+    ], NOW);
+    assert.match(output, /^claude \(personal@example\.com\)/m);
+    assert.match(output, /^claude\/work \(work@example\.com\)/m);
+  });
+
   it('returns only the header for an empty rows array', () => {
     assert.equal(formatQuotaTable([], NOW), 'PROVIDER  PLAN  5H LEFT  WEEKLY LEFT  SOURCE');
   });
