@@ -2688,6 +2688,49 @@ describe('HybridTerminalTransport direct commands', () => {
     } finally { transport.dispose(); }
   });
 
+  it.each(['negotiating', 'failed'])('retries localhost as soon as the owner admits a new browser while WebRTC is %s', async state => {
+    let admitted = false;
+    let notify = () => {};
+    let finishWebRtc = () => {};
+    const local = vi.fn(({ bridgeId }: { bridgeId: string }) => {
+      const peer = serving({ bridgeId } as PeerFactoryOpts);
+      peer.connectMode = admitted ? 'resolve' : 'reject';
+      return peer;
+    });
+    const webRtc = vi.fn(({ bridgeId }: { bridgeId: string }) => {
+      const peer = serving({ bridgeId } as PeerFactoryOpts);
+      if (state === 'failed') peer.connectMode = 'reject';
+      else peer.connect = () => new Promise<void>(resolve => { finishWebRtc = resolve; });
+      return peer;
+    });
+    const transport = new HybridTerminalTransport({
+      centrifuge: new FakeCentrifugeClient(), userId: 'u', clientId: 'tab', publishCommand: vi.fn(),
+      peerFactory: webRtc, loopbackPeerFactory: local, getLocalAdvert: async () => ({ localPort: 42345 }),
+      securityRuntime: { onChange: (listener: () => void) => { notify = listener; return () => {}; },
+        state: () => ({ status: admitted ? 'ready' : 'connecting' }), bridge: () => ({}) },
+    } as unknown as ConstructorParameters<typeof HybridTerminalTransport>[0]);
+    try {
+      const ready: string[][] = [];
+      transport.onDirectCommandBridgesChange(ids => ready.push([...ids]));
+      transport.preferOwner('owner');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local).toHaveBeenCalledTimes(1);
+      expect(webRtc).toHaveBeenCalledTimes(1);
+      // The browser received a signed welcome for the first time on the control channel.
+      admitted = true; notify(); notify();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ready.at(-1)).toEqual(['owner']);
+      finishWebRtc();
+      await vi.advanceTimersByTimeAsync(20_000);
+      const handle = await transport.directCommand('owner', route, {}, undefined, true);
+      const winner = local.mock.results.at(-1)!.value;
+      winner.commandCalls[0].resolve('local');
+      await expect(handle!.answer).resolves.toBe('local');
+      expect(local).toHaveBeenCalledTimes(2);
+      expect(webRtc).toHaveBeenCalledTimes(1);
+    } finally { transport.dispose(); }
+  });
+
   it('closes an account command link throughout a local removal and reconnects after the pin is restored', async () => {
     let trusted = true;
     let notifyTrust = () => {};

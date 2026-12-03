@@ -187,6 +187,8 @@ interface PeerEntry {
   keepForCommands: boolean;
   trustSuspended: boolean;
   localProbe: DirectPeerApi | null;
+  /** A loopback hello attempted before the owner confirmed this browser's admission. */
+  portAwaitingAdmission: number | null;
   nextLocalProbe: number;
   /** Why this bridge's peer is on the failed/fallback path; null while connecting/attached. */
   reason: FallbackReason;
@@ -391,6 +393,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
         if (status === 'revoked' || status === 'key_changed') {
           if (peer.trustSuspended) continue;
           peer.trustSuspended = true;
+          peer.portAwaitingAdmission = null;
           if (!this.soloHub && !this.localOnly && this.directCommandBridges.has(bridgeId)) peer.keepForCommands = true;
           this.stopUpgradeLoop(peer);
           const previous = peer.peer;
@@ -402,6 +405,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
           // Undoing an unsaved removal restores the pin, but the old authenticated channel has already been closed.
           peer.trustSuspended = false;
           this.ensureUpgradeLoop(bridgeId, true);
+        } else if (status === 'ready') {
+          this.retryAdmittedLoopback(bridgeId, peer);
         }
       }
     }) ?? null;
@@ -724,6 +729,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       keepForCommands: false,
       trustSuspended: false,
       localProbe: null,
+      portAwaitingAdmission: null,
       nextLocalProbe: 0,
       reason: null,
       upgradePeer: null,
@@ -744,6 +750,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private async runLadder(bridgeId: string): Promise<void> {
     const result = await this.climbLadder(bridgeId, this.initialCtx(bridgeId));
     if (result) {
+      if (!this.isStillConnecting(bridgeId)) { result.peer.close(); return; }
       this.attachPeer(bridgeId, result.peer, result.kind);
       return;
     }
@@ -911,12 +918,18 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       return null;
     }
     ctx.setPairing(peer);
+    const awaitingTrust = !!this.securityRuntime && this.securityRuntime.state(bridgeId).status !== 'ready';
 
     try {
       await peer.connect();
     } catch {
       ctx.clearPairing(peer);
       peer.close();
+      const pe = this.peers.get(bridgeId);
+      if (awaitingTrust && pe && !this.soloHub && !this.localOnly && !pe.trustSuspended && !ctx.aborted()) {
+        pe.portAwaitingAdmission = advert.localPort;
+        if (this.securityRuntime?.state(bridgeId).status === 'ready') this.retryAdmittedLoopback(bridgeId, pe);
+      }
       return null;
     }
     if (ctx.aborted()) {
@@ -964,16 +977,21 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     return !this.disposed && !!pe && pe.status === 'connecting';
   }
 
-  /** Test a remembered localhost endpoint without disturbing a working WebRTC connection. The encrypted
-   * handshake checks the owner, even if another bridge happens to listen on that port on this machine. */
-  private checkForLocalPeer(bridgeId: string, pe: PeerEntry): void {
-    const port = this.rememberedPorts.get(bridgeId);
-    const previous = pe.peer;
-    if (!previous || pe.kind !== 'webrtc' || pe.status !== 'attached' || pe.localProbe || !port || documentHidden()
-      || this.localOnly || this.soloHub || this.disposed || Date.now() < pe.nextLocalProbe) return;
+  private retryAdmittedLoopback(bridgeId: string, pe: PeerEntry): void {
+    const port = pe.portAwaitingAdmission;
+    if (!port || documentHidden() || pe.localProbe) return;
+    pe.portAwaitingAdmission = null;
+    this.checkForLocalPeer(bridgeId, pe, port);
+  }
+
+  /** A signed welcome may arrive after the first localhost hello timed out. Probe again at admission,
+   * or occasionally while on WebRTC. A healthy connection stays usable until localhost authenticates. */
+  private checkForLocalPeer(bridgeId: string, pe: PeerEntry, admittedPort?: number): void {
+    const port = admittedPort ?? this.rememberedPorts.get(bridgeId);
+    if ((!admittedPort && (pe.kind !== 'webrtc' || Date.now() < pe.nextLocalProbe)) || pe.kind === 'local'
+      || pe.localProbe || !port || documentHidden() || this.localOnly || this.soloHub || this.disposed || pe.trustSuspended) return;
     pe.nextLocalProbe = Date.now() + 120_000;
-    const current = () => !this.disposed && pe.status === 'attached' && pe.peer === previous &&
-      !['revoked', 'key_changed'].includes(this.securityRuntime?.state(bridgeId).status ?? '');
+    const current = () => !this.disposed && this.peers.get(bridgeId) === pe && !pe.trustSuspended && pe.kind !== 'local';
     const context: LadderCtx = {
       setPairing: peer => { pe.localProbe = peer; },
       clearPairing: () => { pe.localProbe = null; },
@@ -984,6 +1002,14 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       if (!local) return;
       try {
         if (!(await local.whenCommandsKnown?.()) || !current()) { local.close(); return; }
+        const previous = pe.status === 'attached' ? pe.peer : null;
+        if (!previous) {
+          const negotiating = pe.status === 'connecting' ? pe.peer : pe.upgradePeer;
+          if (pe.status === 'failed') this.commitUpgrade(bridgeId, local, 'local');
+          else this.attachPeer(bridgeId, local, 'local');
+          negotiating?.close();
+          return;
+        }
         for (const sessionId of pe.sessions) {
           const entry = this.sessions.get(sessionId);
           if (!entry?.direct) continue;
@@ -1028,6 +1054,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     pe.peer = peer;
     pe.status = 'attached';
     pe.kind = kind;
+    if (kind === 'local') pe.portAwaitingAdmission = null;
     pe.reason = null;
     for (const done of pe.settleWaiters.splice(0)) done();
     this.observeAttachedPeer(bridgeId, peer);
@@ -1245,6 +1272,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     pe.upgradePeer = null;
     pe.status = 'attached';
     pe.kind = kind;
+    if (kind === 'local') pe.portAwaitingAdmission = null;
     pe.reason = null;
     this.observeAttachedPeer(bridgeId, peer);
     peer.onClose(() => this.onPeerDown(bridgeId, peer));
@@ -1437,6 +1465,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private onGlobalTrigger(): void {
     if (this.disposed || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
     for (const [bridgeId, pe] of this.peers) {
+      if (this.securityRuntime?.state(bridgeId).status === 'ready') this.retryAdmittedLoopback(bridgeId, pe);
       if (pe.kind === 'webrtc') { pe.nextLocalProbe = 0; this.checkForLocalPeer(bridgeId, pe); }
       const direct: SessionEntry[] = [];
       for (const id of pe.sessions) {
