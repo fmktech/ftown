@@ -6,8 +6,10 @@ import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_ASSETS, PREVIEW_MAX_INPUTS, PREVIEW_MAX_BYTES, PREVIEW_MAX_CONCURRENT_READS, PREVIEW_MAX_FILES, previewKindForPath } from './preview-protocol.js';
-import type { PreviewUnavailableReason, SessionPreviewChunk, SessionPreviewDescriptor, SessionPreviewSource, SessionPreviewStatus } from './preview-protocol.js';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_FILES } from './protocol/session-preview.js';
+import { PREVIEW_MAX_ASSETS, PREVIEW_MAX_INPUTS, PREVIEW_MAX_CONCURRENT_READS, previewKindForPath } from './session-preview-source.js';
+import type { PreviewUnavailableReason, SessionPreviewChunk, SessionPreviewDescriptor, SessionPreviewStatus } from './protocol/session-preview.js';
+import type { SessionPreviewSource } from './session-preview-source.js';
 import { renderPreviewAssets, previewAssetMime, PreviewAssetLimitError } from './preview-assets.js';
 import type { Session } from './types.js';
 

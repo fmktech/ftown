@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SessionPreviewDescriptor } from '../../../bridge/src/preview-protocol';
+import type { SessionPreviewDescriptor } from '@ftown/protocol/session-preview';
 import { PREVIEW_DISMISSAL_STORAGE_KEY, isPreviewDismissed, previewRevisionKey, readDismissedPreviews, withPreviewDismissed, writeDismissedPreviews } from './preview-dismissal';
 
 const descriptor: SessionPreviewDescriptor = { id: 'p1', files: [{ id: 'f1', fileName: 'index.html', kind: 'html' }] };

@@ -4,7 +4,7 @@ import { SecurityError } from "@security/crypto";
 import { accountChannel } from "@security/ledger/channels";
 import { classifyCommand } from "@security/bridge/permissions";
 import type { ApplicationJson } from "@security/protocol";
-import { PREVIEW_MAX_WAIT_MS } from "../../../bridge/src/preview-protocol";
+import { PREVIEW_MAX_WAIT_MS } from "@ftown/protocol/session-preview";
 import { UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from "./message-client";
 import { applicationJson, SecureEndpointRuntime } from "./secure-endpoint-runtime";
 

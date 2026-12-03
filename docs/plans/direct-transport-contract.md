@@ -5,14 +5,11 @@ superseded by [automation retirement](../automation-sunset.md) in bridge 0.19.38
 the current control plane below omits that retired namespace.
 
 WebRTC DataChannel direct data plane between `bridge/` and `ui/`, with Centrifugo as
-control plane, signaling channel, and fallback data plane. This contract is immutable
-for the duration of the implementation. Wire types live in:
-
-- `bridge/src/direct-transport/contract.ts`
-- `ui/src/lib/direct-transport/contract.ts`
-
-The two files contain identical wire types (packages are independent; types are
-duplicated by project convention, see `bridge/src/types.ts` / `ui/src/types.ts`).
+control plane, signaling channel, and fallback data plane. Both packages use the wire definitions in
+[`bridge/src/protocol/direct-transport.ts`](../../bridge/src/protocol/direct-transport.ts).
+The bridge and UI expose them through their existing transport modules. Browser
+connection timeouts, transport diagnostics and the terminal UI API live in
+[`ui/src/lib/direct-transport/contract.ts`](../../ui/src/lib/direct-transport/contract.ts).
 
 ## Architecture
 

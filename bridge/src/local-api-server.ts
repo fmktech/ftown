@@ -1,4 +1,4 @@
-import { PREVIEW_MAX_INPUTS } from './preview-protocol.js';
+import { PREVIEW_MAX_INPUTS } from './session-preview-source.js';
 import { applyRemoteChildPlan, CHILD_PLAN_PATH } from './remote-child-plan.js';
 import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-commands.js';
 import { ProjectBoardChanged } from './project-board-store.js';

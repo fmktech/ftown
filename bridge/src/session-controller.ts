@@ -16,11 +16,13 @@ import { GitWorktrees } from './worktrees.js';
 import { normalizePullRequestUrl } from './pull-request-url.js';
 import { lstat } from 'node:fs/promises';
 import { currentPreview, preparePreview, preparePreviewAdd, previewAssetPaths, PreviewError, previewChunk, previewStatus, SessionPreviewReader, validFileId, validPreviewId, validRevision } from './session-preview.js';
-import type { SessionPreviewChunk, SessionPreviewSource, SessionPreviewStatus } from './preview-protocol.js';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAITERS, PREVIEW_MAX_WAIT_MS, PREVIEW_WAIT_CHECK_MS } from './preview-protocol.js';
+import type { SessionPreviewChunk, SessionPreviewStatus } from './protocol/session-preview.js';
+import type { SessionPreviewSource } from './session-preview-source.js';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAIT_MS } from './protocol/session-preview.js';
+import { PREVIEW_MAX_WAITERS, PREVIEW_WAIT_CHECK_MS } from './session-preview-source.js';
 import { PreviewChatError, PreviewChatStore, validateChatInput } from './preview-chat.js';
-import { PREVIEW_CHAT_AGENT_SHELLS } from './preview-chat-protocol.js';
-import type { PreviewChatErrorCode, PreviewChatInput, PreviewChatPage, PreviewChatWriteResult } from './preview-chat-protocol.js';
+import { PREVIEW_CHAT_AGENT_SHELLS } from './protocol/preview-chat.js';
+import type { PreviewChatErrorCode, PreviewChatInput, PreviewChatPage, PreviewChatWriteResult } from './protocol/preview-chat.js';
 import type { AcceptMailResult } from './mail-delivery.js';
 import { clearSessionBlock } from './session-block.js';
 

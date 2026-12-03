@@ -6,7 +6,7 @@ import { Centrifuge } from "centrifuge";
 import type { BridgeInvitation, BridgeSecurityInfo } from "@security/protocol";
 import { captureInvitation, loadBrowserIdentity, parseInvitation, readPinnedBridges } from "@/lib/browser-identity";
 import { SecureEndpointRuntime, type SecureTransmit } from "@/lib/secure-endpoint-runtime";
-import { securityErrorMessage } from "./SecurityPanel";
+import { securityErrorMessage } from "@/lib/security-presentation";
 
 interface Account { id: string; email: string }
 async function account(): Promise<Account | null> {

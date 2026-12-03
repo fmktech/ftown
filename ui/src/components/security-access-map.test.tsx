@@ -6,7 +6,7 @@ import { SecurityAccessMap, type SecurityAccessMapProps } from "./SecurityAccess
 import { bridgeConnectionLock } from "./SecurityLockIcon";
 import { BridgesDialog } from "./BridgesDialog";
 import { deriveCurrentComputerIds } from "./Dashboard";
-import type { SecurityBridge } from "./SecurityPanel";
+import type { SecurityBridge } from "@/lib/security-presentation";
 import type { TerminalTransportMode } from "@/lib/direct-transport/contract";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });

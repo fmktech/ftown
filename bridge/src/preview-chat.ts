@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { PREVIEW_CHAT_MAX_TURNS, PREVIEW_CHAT_PAGE_BYTES, PREVIEW_CHAT_PAGE_TURNS, PREVIEW_CHAT_STORE_BYTES, PREVIEW_CHAT_TEXT_BYTES } from './preview-chat-protocol.js';
-import type { PreviewChatErrorCode, PreviewChatInput, PreviewChatPage, PreviewChatTurn } from './preview-chat-protocol.js';
+import { PREVIEW_CHAT_MAX_TURNS, PREVIEW_CHAT_PAGE_BYTES, PREVIEW_CHAT_PAGE_TURNS, PREVIEW_CHAT_TEXT_BYTES } from './protocol/preview-chat.js';
+import { PREVIEW_CHAT_STORE_BYTES } from './preview-chat-limits.js';
+import type { PreviewChatErrorCode, PreviewChatInput, PreviewChatPage, PreviewChatTurn } from './protocol/preview-chat.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const session = /^[A-Za-z0-9_-]{1,200}$/;

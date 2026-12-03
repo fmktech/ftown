@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { MessageClient } from '@/lib/message-client';
 import type { Command, CommandResponse, Session } from '@/types';
 import { usePreviewConversation } from './usePreviewConversation';
-import type { PreviewChatWriteRequest, PreviewChatListRequest } from '../../../bridge/src/preview-chat-protocol';
+import type { PreviewChatWriteRequest, PreviewChatListRequest } from '@ftown/protocol/preview-chat';
 afterEach(() => cleanup());
 function fixture() {
   const endpoint = { version: 1, id: 'bridge-key', ownerId: 'owner', kind: 'bridge', publicKey: 'key' };

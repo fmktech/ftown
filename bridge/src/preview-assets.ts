@@ -3,7 +3,7 @@ import { parse as parseHtml, type DefaultTreeAdapterTypes } from 'parse5';
 import { parse as parseCss, walk as walkCss } from 'css-tree';
 import { parse as parseModule } from 'es-module-lexer/js';
 import { parseSrcset, stringifySrcset } from 'srcset';
-import { PREVIEW_MAX_BYTES } from './preview-protocol.js';
+import { PREVIEW_MAX_BYTES } from './protocol/session-preview.js';
 
 const mimeTypes = new Map(Object.entries({
   '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',

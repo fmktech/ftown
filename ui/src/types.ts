@@ -1,5 +1,5 @@
-import type { PreviewChatListRequest, PreviewChatWriteRequest } from '../../bridge/src/preview-chat-protocol';
-import type { SessionPreviewDescriptor, SessionPreviewStatusRequest, SessionPreviewChunkRequest } from '../../bridge/src/preview-protocol';
+import type { PreviewChatListRequest, PreviewChatWriteRequest } from '@ftown/protocol/preview-chat';
+import type { SessionPreviewDescriptor, SessionPreviewStatusRequest, SessionPreviewChunkRequest } from '@ftown/protocol/session-preview';
 
 export type SessionStatus = 'pending' | 'running' | 'completed' | 'error' | 'disconnected';
 

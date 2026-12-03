@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { formatAttentionAnswerText } from './attention-prompt.js';
 import { ATTENTION_ITEM_WAIT_MAX_SECONDS, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
-import { PREVIEW_CHAT_TEXT_BYTES } from './preview-chat-protocol.js';
+import { PREVIEW_CHAT_TEXT_BYTES } from './protocol/preview-chat.js';
 import { validateChatInput } from './preview-chat.js';
 import { api as request, currentPeerTarget, loadPointer, listSessions, readInboxForCli, sessionApiAt } from './cli-client.js';
 import {
