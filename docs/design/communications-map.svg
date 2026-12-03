@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="488" viewBox="0 0 560 488" role="img" aria-labelledby="title desc">
+  <title id="title">FTown account-mode network topology</title>
+  <desc id="desc">The dashboard and Bridge A can exchange terminal data and commands directly, while both connect to Centrifugo for signaling, events and fallback traffic. Bridge B connects directly to Bridge A to transfer files or forward peer requests. A local CLI connects to its own bridge. Browsers and bridges use separate HTTPS routes for account and push services.</desc>
+  <defs>
+    <pattern id="grid" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".8" fill="#d2dcd7"/>
+    </pattern>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #183a38; }
+      .node { fill: #fff; stroke: #758f83; stroke-width: 1.5; }
+      .label { font-weight: 650; font-size: 18px; }
+      .small { font-size: 15px; }
+      .port { stroke-width: 2.2; fill: white; }
+      .wire { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="558" height="486" rx="15" fill="#f6f8f4" stroke="#cbd6cf"/>
+  <rect x="6" y="6" width="548" height="381" rx="13" fill="url(#grid)"/>
+
+  <!-- Both endpoints use relay WebSockets even when the direct link is open. -->
+  <g class="wire" stroke="#ae5720" stroke-width="3" stroke-dasharray="8 5">
+    <path d="M161 111v13q0 12-12 12h-41q-12 0-12 12v25"/>
+    <path d="M399 111v13q0 12 12 12h41q12 0 12 12v25"/>
+  </g>
+  <text x="280" y="143" text-anchor="middle" class="small" style="fill:#904314">Relay WebSockets</text>
+  <rect x="105" y="12" width="350" height="99" rx="15" fill="#fff2db" stroke="#af6128" stroke-width="2"/>
+  <g transform="translate(122 28)" class="wire" stroke="#94501e" stroke-width="2.2">
+    <path d="M6 18a5.5 5.5 0 0 1 .1-11A7.5 7.5 0 0 1 20 6a6 6 0 1 1 1 12Z"/>
+  </g>
+  <text x="157" y="47" class="label" style="font-size:22px;fill:#743d16">Centrifugo relay</text>
+  <text x="124" y="72" class="small">Presence, signaling and live updates</text>
+  <text x="124" y="94" class="small">Fallback requests and terminal I/O</text>
+
+  <!-- A gateway is a role an already-connected bridge can take. -->
+  <g class="wire" stroke="#217660" stroke-width="3">
+    <path d="M171 207H389"/>
+    <path d="M423 243v28q0 12-12 12H111q-12 0-12 12v24"/>
+  </g>
+  <path class="wire" d="M477 243v76" stroke="#526a70" stroke-width="3" stroke-dasharray="2 5"/>
+  <text x="280" y="198" text-anchor="middle" class="small" style="fill:#165e4c;font-weight:650">Direct link</text>
+  <text x="280" y="229" text-anchor="middle" class="small">Loopback or WebRTC</text>
+  <text x="263" y="274" text-anchor="middle" class="small" style="fill:#165e4c;font-weight:650">Peer WebRTC</text>
+  <text x="263" y="305" text-anchor="middle" class="small">Files and peer requests</text>
+  <text x="490" y="286" class="small" style="fill:#455d63">Local</text>
+
+  <g>
+    <rect class="node" x="19" y="173" width="152" height="70" rx="12"/>
+    <text x="95" y="204" class="label" text-anchor="middle">Dashboard</text>
+    <text x="95" y="226" class="small" text-anchor="middle">Browser / PWA</text>
+    <rect class="node" x="389" y="173" width="152" height="70" rx="12"/>
+    <text x="465" y="204" class="label" text-anchor="middle">Bridge A</text>
+    <text x="465" y="226" class="small" text-anchor="middle">Session host</text>
+    <rect class="node" x="19" y="319" width="159" height="62" rx="12"/>
+    <text x="99" y="346" class="label" text-anchor="middle">Bridge B</text>
+    <text x="99" y="367" class="small" text-anchor="middle">Paired peer</text>
+    <rect class="node" x="389" y="319" width="152" height="62" rx="12"/>
+    <text x="465" y="346" class="label" text-anchor="middle">CLI / hooks</text>
+    <text x="465" y="367" class="small" text-anchor="middle">On bridge A</text>
+  </g>
+  <g class="port">
+    <g stroke="#ae5720"><circle cx="161" cy="111" r="3.6"/><circle cx="399" cy="111" r="3.6"/><circle cx="96" cy="173" r="3.6"/><circle cx="464" cy="173" r="3.6"/></g>
+    <g stroke="#217660"><circle cx="171" cy="207" r="3.6"/><circle cx="389" cy="207" r="3.6"/><circle cx="423" cy="243" r="3.6"/><circle cx="99" cy="319" r="3.6"/></g>
+    <g stroke="#526a70"><circle cx="477" cy="243" r="3.6"/><circle cx="477" cy="319" r="3.6"/></g>
+  </g>
+
+  <path d="M18 398h524" stroke="#cbd6cf"/>
+  <rect x="19" y="416" width="173" height="52" rx="11" fill="white" stroke="#83918e"/>
+  <text x="105" y="448" font-size="16" font-weight="600" text-anchor="middle">Browser or bridge</text>
+  <path class="wire" d="M192 445h175" stroke="#73629b" stroke-width="2.5" stroke-dasharray="10 3 2 3"/>
+  <text x="279" y="437" text-anchor="middle" class="small" style="fill:#644e87;font-weight:650">HTTPS</text>
+  <rect x="367" y="416" width="174" height="52" rx="11" fill="#f3eff9" stroke="#9382ab"/>
+  <text x="454" y="448" font-size="16" font-weight="600" text-anchor="middle">Account / push API</text>
+</svg>
