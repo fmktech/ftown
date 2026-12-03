@@ -35,6 +35,7 @@ import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHie
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
 import { PeerLinks } from './peer-link.js';
+import { loadPeerTlsPolicy } from './peer-tls-policy.js';
 import { launchCapabilities, probeLaunchCapabilities } from './harness-registry.js';
 import { startAddressedListener, type AddressedSetup } from './direct-transport/addressed-setup.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
@@ -938,6 +939,7 @@ program
     // Direct bridge-to-bridge links: cross-bridge requests leave the relay once a link to the peer is open.
     let peerLinkAdmission: Promise<void> = Promise.resolve();
     const peerLinks = new PeerLinks({
+      hybridTls: accountRelay ? loadPeerTlsPolicy(dataDir, security.endpoint.id, process.env.FTOWN_PEER_HYBRID_TLS) : undefined,
       bridgeId, endpointId: security.endpoint.id, peers: () => security.peerBridges(),
       onRevoked: listener => security.onRevoked(listener),
       execute: (packet, route) => executeSecurePacket(security, packet, route, async message => {

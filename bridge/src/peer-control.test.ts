@@ -1,3 +1,6 @@
+import { createPeerPqIdentity } from './peer-pq-identity.js';
+import { trustPeer } from './peer-pq-trust.js';
+import { loadPeerTlsPolicy } from './peer-tls-policy.js';
 import { ProjectStorageMoves } from './project-storage-move.js';
 import { ProjectBoardStore } from './project-board-store.js';
 import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
@@ -612,7 +615,7 @@ test('a failed link attempt backs off instead of retrying on every request', asy
 
 after(() => cleanup());
 
-test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never send bulk via the relay', { timeout: 60_000 }, async t => {
+test('two paired bridges read a board and copy a multi-MiB snapshot over an independently pinned post-quantum link', { timeout: 60_000 }, async t => {
   const w = await world();
   const sender = await bridge(t, w, w.studio, w.both);
   const recipient = await bridge(t, w, w.desk, w.both);
@@ -648,9 +651,16 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
   const sourceCLI = await setup(sender, sourceApi);
   const targetCLI = await setup(recipient, targetApi);
   let highWater = 0;
-  function links(security: BridgeSecurityService, api: LocalApiServer): PeerLinks {
+  let textFrames = 0, fileBytesExposed = false;
+  const filePrefix = fixture.subarray(0, 32);
+  const senderDir = join(dir, 'studio'), recipientDir = join(dir, 'desk');
+  const [studioIdentity, deskIdentity] = await Promise.all([createPeerPqIdentity(senderDir), createPeerPqIdentity(recipientDir)]);
+  trustPeer(senderDir, sender.endpoint.id, recipient.bridgeId, recipient.endpoint.id, deskIdentity.fingerprint256);
+  trustPeer(recipientDir, recipient.endpoint.id, sender.bridgeId, sender.endpoint.id, studioIdentity.fingerprint256);
+  function links(security: BridgeSecurityService, api: LocalApiServer, dataDir: string): PeerLinks {
     return new PeerLinks({
       bridgeId: security.bridgeId, endpointId: security.endpoint.id, peers: () => security.peerBridges(),
+      hybridTls: loadPeerTlsPolicy(dataDir, security.endpoint.id, 'pinned'),
       log: message => t.diagnostic(message),
       factory: name => {
         const pc = new PeerConnection(name, { iceServers: [] });
@@ -661,11 +671,13 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
             const channel = pc.createDataChannel(label);
             return {
               sendMessage(message) {
+                textFrames++;
                 const sent = channel.sendMessage(message);
                 highWater = Math.max(highWater, channel.bufferedAmount());
                 return sent;
               },
               sendMessageBinary(message) {
+                if (message.includes(filePrefix)) fileBytesExposed = true;
                 const sent = channel.sendMessageBinary(message);
                 highWater = Math.max(highWater, channel.bufferedAmount());
                 return sent;
@@ -690,8 +702,8 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
       execute: (packet, route) => executeSecurePacket(security, packet, route, message => api.dispatchSecure(message)),
     });
   }
-  const sourceLinks = links(sender, sourceApi);
-  const targetLinks = links(recipient, targetApi);
+  const sourceLinks = links(sender, sourceApi, senderDir);
+  const targetLinks = links(recipient, targetApi, recipientDir);
   t.after(async () => {
     await Promise.all([sourceApi.closeTransfers(), targetApi.closeTransfers()]);
     sourceLinks.closeAll();
@@ -722,6 +734,20 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
   assert.equal((await targetCLI({ action: 'status', id: invitation.id })).bytes, last.bytes);
   assert.equal(toTarget.sent, 2, 'relay carried only hello and link signaling');
   assert.equal(toSource.sent, 0);
+  const projectBoards = new ProjectBoardStore(join(dir, 'boards'), recipient.bridgeId);
+  const projectId = randomUUID(), ticketId = randomUUID();
+  const board = { projectId, bridgeId: recipient.bridgeId };
+  projectBoards.mutate({ ...board, action: 'create_project', name: 'Hybrid transport' });
+  projectBoards.mutate({ ...board, action: 'create_ticket', ticketId, title: 'Native data channel' });
+  targetApi.setBoardCommands({ bridgeId: recipient.bridgeId, security: recipient, projectBoards, ready: () => true, deliverProject: async () => {} });
+  toTarget.online = false;
+  const response = await peers.http('Desk', 'POST', '/api/project-board/get_project_board', { projectId });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, JSON.parse(JSON.stringify(projectBoards.read(projectId))));
+  assert.equal(sourceLinks.protection(recipient.bridgeId), 'pinned-pq-tls');
+  assert.equal(targetLinks.protection(sender.bridgeId), 'pinned-pq-tls');
+  assert.equal(textFrames, 0, 'the data channel should carry TLS records for the board request and the transfer controls');
+  assert.equal(fileBytesExposed, false, 'file contents must also go through the negotiated TLS channel');
   assert.equal(createHash('sha256').update(await readFile(join(target, 'sub', 'fixture'))).digest('hex'), expected);
   assert.deepEqual((await readdir(target)).sort(), ['empty-file', 'sub']);
   assert.deepEqual(await readdir(join(target, 'sub', 'empty')), []);

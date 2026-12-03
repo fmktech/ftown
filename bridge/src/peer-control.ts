@@ -45,6 +45,7 @@ export interface PeerTransport {
 
 /** What PeerControl needs from the direct links (PeerLinks implements it). */
 export interface PeerDirect {
+  protection?(peerBridgeId: string): 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null;
   sendBinary?(peerBridgeId: string, frame: Buffer, signal: AbortSignal): Promise<void>;
   channel(peerBridgeId: string): string | null;
   exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number): Promise<SecureEnvelope>;
@@ -67,6 +68,8 @@ export interface PeerSummary {
   online?: boolean;
   /** Whether a direct link to the peer is open right now (requests then bypass the relay). */
   direct?: boolean;
+  /** Key exchange on the current bridge-to-bridge data link. */
+  protection?: 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null;
 }
 
 export class PeerTargetError extends Error {
@@ -114,6 +117,7 @@ export class PeerControl {
       bridgeId: peer.bridgeId, label: peer.label, endpointId: peer.endpoint.id,
       approvedAt: new Date(peer.approvedAt).toISOString(),
       ...(this.direct ? { direct: this.direct.channel(peer.bridgeId) !== null } : {}),
+      ...(this.direct?.protection ? { protection: this.direct.protection(peer.bridgeId) } : {}),
       ...(reachability ? { online: reachability[index] } : {}),
     }));
   }

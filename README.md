@@ -141,6 +141,25 @@ Full guide: [docs/solo.md](docs/solo.md)
 - Account-mode peers use Centrifugo for discovery, signaling and trust. Terminal frames, commands, previews, project data and session events travel directly. Solo can still use its own LAN hub.
 - Loopback access requires an approved endpoint and authenticated pair binding. An approved bridge can also tell the browser its loopback port through a gateway. When the owner authenticates on that local socket, the browser switches to it automatically.
 
+### Post-quantum protection for bridge links
+
+Updated account bridges carry commands and binary transfers over TLS 1.3 with X25519MLKEM768 inside their ordered WebRTC channel. Run `ftown bridges --json` on a bridge to see how it reaches each peer.
+
+| Active link protection | Key establishment | Authentication |
+| --- | --- | --- |
+| `pinned-pq-tls` | X25519 plus ML-KEM-768 | Both bridges prove possession of an ML-DSA-87 certificate pinned by the operator |
+| `hybrid-tls` | X25519 plus ML-KEM-768 | Classical device identities authenticate the certificate fingerprints during signaling |
+| `classical` | Existing WebRTC transport | Existing device identities |
+| `null` | No open data link | |
+
+**Pair two bridges independently.** On each machine, run `ftown security pq init` in a trusted local terminal. Verify the full bridge ID, endpoint ID and certificate fingerprint from that physical machine through an independent channel. Enter those three public values on the opposite machine with `ftown security pq trust <bridge-id> <endpoint-id> <fingerprint>`. Restart both bridges and check for `pinned-pq-tls`. Back up each local identity and pin database using your trusted backup process. `init` is idempotent.
+
+Set `FTOWN_PEER_HYBRID_TLS=pinned` on startup to accept only independently pinned peers. A pin on one side requires the other side to be provisioned before it can connect. List local pins with `ftown security pq list`. To block a pinned endpoint, run `ftown security pq revoke <endpoint-id>` and restart that bridge.
+
+During a rolling upgrade the default `prefer` policy permits first contact with older bridges and remembers the minimum after a successful hybrid connection. `FTOWN_PEER_HYBRID_TLS=required` requires hybrid key exchange on first contact and still permits classical authentication for unpinned peers. Independently verified pins take precedence in every mode. ML-DSA certificate authentication requires runtime support for the [IETF ML-DSA TLS profile](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/).
+
+These modes protect the bridge-to-bridge hop. Browser envelopes, account enrollment and recovery, passkeys and release verification have their own trust paths.
+
 ### Live file previews
 
 Open a static site beside a session's terminal by passing its output directory. HTML pages can share local images, JavaScript, and CSS.

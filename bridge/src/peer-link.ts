@@ -5,6 +5,7 @@ import { STUN_SERVERS } from './direct-transport/contract.js';
 import type { InboundTransportContext, SecureEnvelope } from './security/protocol.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 import { parseSecureEnvelope } from './security/crypto.js';
+import { wrapPeerTlsChannel } from './peer-tls-channel.js';
 import { FrameAssembler, MAX_MESSAGE_CHARS, frameMessage } from './direct-transport/framing.js';
 
 export { FrameAssembler, frameMessage };
@@ -15,14 +16,14 @@ export { FrameAssembler, frameMessage };
  * Two bridges of one account exchange cross-bridge requests over a WebRTC DataChannel instead of the relay. The relay carries only
  * the link setup: ONE sealed request/answer pair (`POST /api/peers/link`, the offer and the answer each with all ICE candidates
  * already gathered), authenticated like any other cross-bridge request. Because both session descriptions travel sealed between the
- * two ledger-listed bridge keys, the DTLS fingerprints are authenticated end to end.
+ * two ledger-listed bridge keys, the DTLS fingerprints and the optional hybrid TLS certificate fingerprints are authenticated.
+ * Peers that advertise hybrid TLS establish it inside the DataChannel before releasing application messages.
  *
  * The link carries the same HPKE-sealed envelopes the relay would (hello/welcome, application/response); nothing is trusted because
  * of the link itself. Each direction is bound to its own channel name, `direct:bridge-link:<receiving bridgeId>:<pairId>`, so an
  * envelope sealed for the relay is not acceptable on a link and vice versa. Either bridge may send requests on an open link.
  *
- * Nothing here polls: a link is opened on demand by the first request to a peer (which itself still goes through the relay), is torn
- * down on a connection state change or after an idle period, and callers fall back to the relay whenever no link is open.
+ * Links open on demand and close when connectivity is lost or after an idle period. Account application requests need a data link.
  */
 
 export const PEER_LINK_LABEL = 'ftown-bridge';
@@ -33,6 +34,53 @@ const MAX_INBOUND_IN_FLIGHT = 32;
 const MAX_PENDING = 256;
 const MAX_LINKS = 32;
 export const MAX_LINK_SDP_CHARS = 20_000;
+
+const HYBRID_ATTRIBUTE = 'a=x-ftown-peer-tls';
+const SHA256_FINGERPRINT = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+
+type LinkProtection = 'pinned-pq-tls' | 'hybrid-tls' | 'classical';
+
+interface LinkTlsIdentity {
+  cert: string;
+  key: string;
+  localFingerprint: string;
+  pin?: string;
+}
+
+interface NegotiatedTls extends Omit<LinkTlsIdentity, 'pin'> {
+  peerFingerprint: string;
+  requireMlDsa: boolean;
+}
+
+/** The outer authenticated offer/answer covers this session-level SDP attribute. Never pass it to libdatachannel. */
+function readDescription(sdp: string): { sdp: string; fingerprint?: string } {
+  if (!sdp || sdp.length > MAX_LINK_SDP_CHARS || /\r(?!\n)/.test(sdp)) throw new Error('Invalid link description');
+  const lines = sdp.split(/\r?\n/);
+  let media = false;
+  let fingerprint: string | undefined;
+  const retained = lines.filter(line => {
+    if (line.startsWith('m=')) media = true;
+    if (!line.trimStart().toLowerCase().startsWith(HYBRID_ATTRIBUTE)) return true;
+    const prefix = HYBRID_ATTRIBUTE + ':1 ';
+    const value = line.slice(prefix.length);
+    if (media || fingerprint || !line.startsWith(prefix) || !SHA256_FINGERPRINT.test(value)) throw new Error('Invalid peer TLS capability');
+    fingerprint = value;
+    return false;
+  });
+  return { sdp: fingerprint ? retained.join(sdp.includes('\r\n') ? '\r\n' : '\n') : sdp, fingerprint };
+}
+
+function advertise(sdp: string, fingerprint?: string): string {
+  if (fingerprint === undefined) return sdp;
+  if (!SHA256_FINGERPRINT.test(fingerprint) || readDescription(sdp).fingerprint) throw new Error('Invalid local peer TLS capability');
+  const media = /^m=/m.exec(sdp);
+  if (!media) throw new Error('Invalid local link description');
+  const newline = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const result = sdp.slice(0, media.index) + HYBRID_ATTRIBUTE + ':1 ' + fingerprint + newline + sdp.slice(media.index);
+  if (result.length > MAX_LINK_SDP_CHARS) throw new Error('Link description exceeds limit');
+  return result;
+}
+
 
 export interface PeerLinkTimings {
   /** ICE gathering budget before the description is sent with whatever was gathered. */
@@ -89,6 +137,25 @@ export interface PeerLinksOptions {
   execute: (packet: SecureEnvelope, route: InboundTransportContext) => Promise<SecureEnvelope>;
   /** Subscribes to endpoint revocations; returns the unsubscribe. */
   onRevoked?: (listener: (endpointId: string) => void) => () => void;
+  hybridTls?: {
+    available: boolean;
+    cert: string;
+    key: string;
+    fingerprint: string;
+    requireHybrid: boolean;
+    has(endpointId: string): boolean;
+    remember(endpointId: string): void;
+    independentTrust?: {
+      /** In-memory lookup of a fingerprint provisioned independently of the account and its signaling channel. */
+      fingerprint(endpointId: string): string | undefined;
+      /** Checks local revocations and the independently provisioned bridge-to-endpoint mapping in memory. */
+      accepts?(bridgeId: string, endpointId: string): boolean;
+      requireAll: boolean;
+      cert: string;
+      key: string;
+      fingerprint256: string;
+    };
+  };
   factory?: LinkConnectionFactory;
   timings?: Partial<PeerLinkTimings>;
   log?: (message: string) => void;
@@ -100,6 +167,8 @@ class PeerLink {
   readonly pairId: string;
   readonly peer: LedgerBridge;
   private dc?: LinkDataChannel;
+  protection?: LinkProtection;
+  private remoteFingerprint?: string;
   private opened = false;
   private closed = false;
   private resolveClosed!: () => void;
@@ -120,12 +189,25 @@ class PeerLink {
   }
 
   get isClosed(): boolean { return this.closed; }
-  get isOpen(): boolean { return this.opened && !this.closed && !!this.dc?.isOpen(); }
+  get isOpen(): boolean {
+    return this.opened && !this.closed && !!this.dc?.isOpen() && this.permitted;
+  }
+  get permitted(): boolean {
+    return !!this.protection && this.owner.permits(this.peer, this.protection, this.remoteFingerprint);
+  }
 
-  bind(dc: LinkDataChannel): void {
-    if (this.dc || this.closed) { try { dc.close(); } catch { /* gone */ } return; }
-    this.dc = dc;
+  bind(raw: LinkDataChannel, server: boolean, tls: NegotiatedTls | undefined): void {
+    if (this.dc || this.closed) { try { raw.close(); } catch { /* gone */ } return; }
+    this.protection = tls ? (tls.requireMlDsa ? 'pinned-pq-tls' : 'hybrid-tls') : 'classical';
+    this.remoteFingerprint = tls?.peerFingerprint;
+    if (!this.permitted) { this.close(); return; }
+    try {
+      this.dc = tls ? wrapPeerTlsChannel(raw, { server, cert: tls.cert, key: tls.key,
+        peerFingerprint: tls.peerFingerprint, requireMlDsa: tls.requireMlDsa }) : raw;
+    } catch { this.close(); return; }
+    const dc = this.dc;
     dc.onMessage(message => {
+      if (!this.isOpen) return;
       if (typeof message === 'string') this.receive(message);
       else if (this.owner.isPeer(this.peer) && !this.closed) {
         this.lastUsed = Date.now();
@@ -137,6 +219,11 @@ class PeerLink {
     dc.onError(() => this.close());
     const open = () => {
       if (this.closed || this.opened) return;
+      if (!this.owner.isPeer(this.peer) || !this.permitted) { this.close(); return; }
+      if (tls) {
+        try { this.owner.confirmHybrid(this.peer); }
+        catch { this.close(); return; }
+      }
       this.opened = true; clearTimeout(this.openTimer); this.lastUsed = Date.now(); this.armIdle(this.owner.timings.idleMs);
       this.owner.log(`[Peers] Direct link open with ${this.peer.label || this.peer.bridgeId}`);
       for (const waiter of this.openWaiters.splice(0)) waiter(true);
@@ -250,6 +337,7 @@ export class PeerLinks {
   readonly endpointId: string;
   readonly timings: PeerLinkTimings;
   readonly execute: PeerLinksOptions['execute'];
+  readonly hybridTls: PeerLinksOptions['hybridTls'];
   readonly log: (message: string) => void;
   private readonly peers: () => LedgerBridge[];
   private readonly factory: LinkConnectionFactory;
@@ -263,6 +351,7 @@ export class PeerLinks {
 
   constructor(options: PeerLinksOptions) {
     this.bridgeId = options.bridgeId; this.endpointId = options.endpointId; this.peers = options.peers; this.execute = options.execute;
+    this.hybridTls = options.hybridTls;
     this.factory = options.factory ?? defaultFactory; this.timings = { ...DEFAULT_TIMINGS, ...options.timings };
     this.log = options.log ?? (message => console.log(message));
     this.stopRevocation = options.onRevoked?.(endpointId => {
@@ -272,6 +361,55 @@ export class PeerLinks {
 
   isPeer(peer: LedgerBridge): boolean {
     return this.peers().some(item => item.bridgeId === peer.bridgeId && item.endpoint.id === peer.endpoint.id);
+  }
+
+  /** Re-read the in-memory policy, including while an existing link is still carrying traffic. */
+  permits(peer: LedgerBridge, protection: LinkProtection, remoteFingerprint?: string): boolean {
+    const trust = this.hybridTls?.independentTrust;
+    if (trust?.accepts?.(peer.bridgeId, peer.endpoint.id) === false) return false;
+    const pinned = trust?.fingerprint(peer.endpoint.id);
+    if (pinned !== undefined) return protection === 'pinned-pq-tls' && remoteFingerprint === pinned;
+    if (trust?.requireAll || protection === 'pinned-pq-tls') return false;
+    return protection === 'hybrid-tls' || (!this.hybridTls?.requireHybrid && !this.hybridTls?.has(peer.endpoint.id));
+  }
+
+  /** Choose the local certificate before signaling. A provisioned peer always uses the independently managed identity. */
+  private identity(peer: LedgerBridge): LinkTlsIdentity | undefined {
+    const tls = this.hybridTls;
+    const trust = tls?.independentTrust;
+    if (trust?.accepts?.(peer.bridgeId, peer.endpoint.id) === false) throw new Error('Peer identity is revoked or conflicts with the independently provisioned bridge');
+    const pinned = trust?.fingerprint(peer.endpoint.id);
+    if (pinned !== undefined && trust) {
+      if (!tls?.available) throw new Error('Peer link requires hybrid TLS');
+      if (!SHA256_FINGERPRINT.test(pinned)) throw new Error('Invalid independently provisioned peer fingerprint');
+      return { cert: trust.cert, key: trust.key, localFingerprint: trust.fingerprint256, pin: pinned };
+    }
+    if (trust?.requireAll) throw new Error('Peer link requires an independently provisioned fingerprint');
+    if (tls?.available) return { cert: tls.cert, key: tls.key, localFingerprint: tls.fingerprint };
+    return undefined;
+  }
+
+  private negotiate(peer: LedgerBridge, identity: LinkTlsIdentity | undefined, advertised?: string): NegotiatedTls | undefined {
+    if (identity?.pin !== undefined && advertised !== identity.pin) throw new Error('Peer TLS fingerprint does not match the independently provisioned key');
+    if (!identity || !advertised) {
+      if (!this.permits(peer, 'classical')) throw new Error('Peer link requires hybrid TLS');
+      return undefined;
+    }
+    const requireMlDsa = identity.pin !== undefined;
+    const peerFingerprint = identity.pin ?? advertised;
+    if (!this.permits(peer, requireMlDsa ? 'pinned-pq-tls' : 'hybrid-tls', peerFingerprint)) throw new Error('Peer TLS policy changed during negotiation');
+    return { cert: identity.cert, key: identity.key, localFingerprint: identity.localFingerprint, peerFingerprint, requireMlDsa };
+  }
+
+  confirmHybrid(peer: LedgerBridge): void {
+    this.hybridTls!.remember(peer.endpoint.id);
+    for (const link of this.links) {
+      if (link.peer.endpoint.id === peer.endpoint.id && link.protection && !link.permitted) link.close();
+    }
+  }
+
+  protection(peerBridgeId: string): LinkProtection | null {
+    return this.open(peerBridgeId)?.protection ?? null;
   }
 
   private open(peerBridgeId: string): PeerLink | undefined {
@@ -340,18 +478,23 @@ export class PeerLinks {
     const pairId = randomUUID();
     let link: PeerLink | undefined;
     try {
+      const identity = this.identity(peer);
       const pc = this.factory(`ftown-link-${pairId}`, { iceServers: [...STUN_SERVERS] });
       link = new PeerLink(this, pc, peer, pairId);
       this.links.add(link);
       const gathered = this.gathered(link);
-      link.bind(pc.createDataChannel(PEER_LINK_LABEL));
+      // The native socket can open before signaling completes. Bind application I/O only after validating the answer.
+      const dc = pc.createDataChannel(PEER_LINK_LABEL);
       const offer = await gathered;
       if (link.isClosed) return false;
       if (!offer || offer.type !== 'offer') throw new Error('No offer');
-      const answer = await Promise.race([signal({ pairId, sdp: offer.sdp }), link.whenClosed]);
+      const answer = await Promise.race([signal({ pairId, sdp: advertise(offer.sdp, identity?.localFingerprint) }), link.whenClosed]);
       if (link.isClosed) return false;
       if (!answer || typeof answer.sdp !== 'string' || !answer.sdp || answer.sdp.length > MAX_LINK_SDP_CHARS) throw new Error('Invalid answer');
-      pc.setRemoteDescription(answer.sdp, 'answer');
+      const remote = readDescription(answer.sdp);
+      const tls = this.negotiate(peer, identity, remote.fingerprint);
+      pc.setRemoteDescription(remote.sdp, 'answer');
+      link.bind(dc, false, tls);
       if (!await link.whenOpen()) throw new Error('the connection did not open');
       return true;
     } catch (error) {
@@ -365,6 +508,8 @@ export class PeerLinks {
   /** Answers a peer bridge's offer. The caller has already authenticated the request as coming from `peer`. */
   async accept(peer: LedgerBridge, pairId: string, sdp: string): Promise<{ sdp: string }> {
     if (this.stopped || !this.isPeer(peer)) throw new Error('Unknown peer');
+    const remote = readDescription(sdp);
+    const tls = this.negotiate(peer, this.identity(peer), remote.fingerprint);
     // A repeated pairId replaces its earlier attempt. Other links with this peer stay until they close or go idle.
     for (const link of [...this.links]) if (link.pairId === pairId) link.close();
     if (this.links.size >= MAX_LINKS) throw new Error('Too many links');
@@ -372,12 +517,12 @@ export class PeerLinks {
     const link = new PeerLink(this, pc, peer, pairId);
     this.links.add(link);
     try {
-      pc.onDataChannel(dc => link.bind(dc));
+      pc.onDataChannel(dc => link.bind(dc, true, tls));
       const gathered = this.gathered(link);
-      pc.setRemoteDescription(sdp, 'offer');
+      pc.setRemoteDescription(remote.sdp, 'offer');
       const answer = await gathered;
       if (link.isClosed || !answer || answer.type !== 'answer' || answer.sdp.length > MAX_LINK_SDP_CHARS) throw new Error('No answer');
-      return { sdp: answer.sdp };
+      return { sdp: advertise(answer.sdp, tls?.localFingerprint) };
     } catch (error) {
       link.close();
       throw error;

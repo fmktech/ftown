@@ -1,3 +1,4 @@
+import { registerPeerPqCommands } from './peer-pq-cli.js';
 import { Command, CommanderError } from 'commander';
 import { readLocalPointer } from './local-pair-cli.js';
 import { SecurityCommandError, apiResponse, securityCommand } from './cli-client.js';
@@ -64,6 +65,7 @@ export async function runSecurity(argv: string[], send: typeof securityCommand =
   const program = new Command().name('ftown security').description('Manage this bridge’s encrypted endpoint trust')
     .option('--data-dir <path>', 'Bridge instance data directory').exitOverride()
     .configureOutput({ writeOut: text => print(text) });
+  registerPeerPqCommands(program, print);
   const pointer = () => readLocalPointer(program.opts().dataDir as string | undefined);
   program.command('invite').description('Create a one-use browser invitation (secret is printed only on this explicit request)')
     .option('--label <label>', 'Device label', 'Browser')
@@ -102,6 +104,7 @@ export async function runSecurity(argv: string[], send: typeof securityCommand =
     if (error instanceof CommanderError) return error.code === 'commander.helpDisplayed' ? 0 : error.exitCode;
     if (error instanceof SecurityCliRefusal) { console.error(error.message); return 1; }
     if (error instanceof SecurityCommandError) { console.error(securityRefusalMessage(error)); return 1; }
+    if (program.args[0] === 'pq' && error instanceof Error) { console.error(error.message); return 1; }
     console.error('Encrypted local security operation failed. Check that the bridge is running and setup is current.'); return 1;
   }
 }
