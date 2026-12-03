@@ -8,6 +8,7 @@ import type { ApplicationJson, ApplicationRoute, ApprovedEndpoint, BridgeInvitat
   SecureApplication, SecureEnvelope, SecurePublication, VerifiedApplication, VerifiedPrincipal } from '../protocol.js';
 import { BridgePolicyStore, type LedgerOwnStatus, type PolicyOptions } from './policy.js';
 import { BridgeSecurityError } from './errors.js';
+import { isPeerRoutedCommand, peerRouteChannel, PEER_BROWSER_PACKET } from '../../protocol/peer-routing.js';
 import { classifyCommand, classifyHttp, classifyTerminal, type OperationPermission } from './permissions.js';
 import { endpointSchema } from './metadata.js';
 import { accountIdOf, ledgerHead, ledgerHeads, parseLedger, relateHead } from '../ledger/ledger.js';
@@ -153,9 +154,10 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     if (this.closed || route.bridgeId !== this.bridgeId) throw new BridgeSecurityError('wrong_context');
     const expected = route.transport === 'local-http' ? `local-http:${this.bridgeId}`
       : route.transport === 'local-events' ? `local-events:${this.bridgeId}`
+      : route.transport === 'peer-hop' && route.pairId ? peerRouteChannel(route.pairId, this.bridgeId)
       : route.transport === 'cloud' ? route.channel
       : `direct:${route.transport}:${this.bridgeId}:${route.pairId}`;
-    if (expected !== route.channel || ((route.transport === 'webrtc' || route.transport === 'loopback-ws' || route.transport === 'bridge-link') && !route.pairId)) {
+    if (expected !== route.channel || ((route.transport === 'webrtc' || route.transport === 'loopback-ws' || route.transport === 'bridge-link' || route.transport === 'peer-hop') && !route.pairId)) {
       throw new BridgeSecurityError('wrong_context');
     }
   }
@@ -204,6 +206,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
   async handleHandshake(packet: SecureEnvelope | EnrollmentPacket, route: InboundTransportContext): Promise<SecureEnvelope> {
     this.context(route);
     if (packet.type === 'ftown_enrollment') {
+      if (route.transport === 'peer-hop') throw new BridgeSecurityError('wrong_context');
       const wrapper = z.object({ type: z.literal('ftown_enrollment'), version: z.literal(1), candidate: endpointSchema, envelope: z.unknown().optional() }).strict().parse(packet);
       const envelope = parseSecureEnvelope(wrapper.envelope);
       if (envelope.purpose !== 'enroll') throw new BridgeSecurityError('wrong_context');
@@ -218,6 +221,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     if (envelope.purpose !== 'hello') throw new BridgeSecurityError('wrong_context');
     this.freshness(envelope, false);
     const principal = await this.senderPrincipal(envelope.senderId);
+    if (route.transport === 'peer-hop' && principal.endpoint.kind !== 'browser') throw new BridgeSecurityError('permission_denied');
     const hello = z.object({ type: z.literal('hello'), challenge: token }).strict().parse(await this.decode(principal.endpoint, envelope, route));
     const welcome = await this.reply(principal.endpoint, 'welcome', { type: 'welcome', challenge: hello.challenge, receiverEpoch: this.receiverEpoch }, route, envelope.messageId);
     const current = await this.policy.principal(principal.endpoint.id);
@@ -238,10 +242,12 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     const route = application.route;
     // A direct browser channel carries terminal frames and dashboard commands. Connection setup and HTTP routes stay off it.
     const directBrowser = transport.transport === 'webrtc' || transport.transport === 'loopback-ws';
+    if (transport.transport === 'peer-hop' && (route.kind !== 'command' || !isPeerRoutedCommand(route.command))) throw new BridgeSecurityError('wrong_context');
     if (directBrowser && route.kind !== 'terminal' && route.kind !== 'command') throw new BridgeSecurityError('wrong_context');
     // A direct bridge-to-bridge link carries cross-bridge requests only.
     if (transport.transport === 'bridge-link' && route.kind !== 'http') throw new BridgeSecurityError('wrong_context');
     if (route.kind === 'command') {
+      if ((route.command === 'get_peer_routes' || route.command === 'forward_peer_packet') && !directBrowser && transport.transport !== 'local-http') throw new BridgeSecurityError('wrong_context');
       const data = object(application.data);
       if (['terminal_watch', 'terminal_unwatch', 'webrtc_offer', 'webrtc_answer', 'webrtc_ice', 'webrtc_close'].includes(route.command)) {
         if (directBrowser) throw new BridgeSecurityError('wrong_context');
@@ -260,6 +266,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
       if (Object.keys(data).some(key => key !== 'body' && key !== 'timeoutMs' && key !== 'callerSessionId')
         || (data.timeoutMs !== undefined && (typeof data.timeoutMs !== 'number' || !Number.isInteger(data.timeoutMs) || data.timeoutMs < 1 || data.timeoutMs > 60000))) throw new BridgeSecurityError('invalid_envelope');
       const operation = classifyHttp(route.method, route.path);
+      if (route.path.split('?')[0] === PEER_BROWSER_PACKET && transport.transport !== 'bridge-link') throw new BridgeSecurityError('wrong_context');
       if ((operation.operation === 'instructions_wire' || operation.operation === 'instructions_sync' || operation.operation === 'project_move' || operation.operation === 'project_directory' || operation.operation === 'ticket_notify') && transport.transport !== 'bridge-link') throw new BridgeSecurityError('wrong_context');
       if (operation.operation === 'instructions_local' && transport.transport !== 'local-http') throw new BridgeSecurityError('wrong_context');
       if (operation.operation === 'transfer_wire' && transport.transport !== 'bridge-link') throw new BridgeSecurityError('wrong_context');
@@ -279,6 +286,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     const envelope = parseSecureEnvelope(packet);
     if (envelope.purpose !== 'application') throw new BridgeSecurityError('wrong_context');
     const principal = await this.senderPrincipal(envelope.senderId);
+    if (route.transport === 'peer-hop' && principal.endpoint.kind !== 'browser') throw new BridgeSecurityError('permission_denied');
     if (route.transport === 'bridge-link' && principal.endpoint.kind !== 'bridge') throw new BridgeSecurityError('permission_denied');
     const app = this.parseApplication(await this.decode(principal.endpoint, envelope, route));
     if (app.route.kind === 'http') {

@@ -1025,6 +1025,41 @@ describe("inbox answers", () => {
     expect((await inbox.findAllByText("Answer delivered to Regular shell.")).length).toBeGreaterThan(0);
     expect(state.answerSessionAttention).toHaveBeenCalledExactlyOnceWith("ordinary", notice, [{ selected: [0] }]);
   });
+  it("answers a question on a computer reached through a gateway and removes that route when the gateway drops", async () => {
+    state.sessions = [session("fps", "fps_1", { bridgeId: "air" })];
+    const notice = { type: "agent_needs_input" as const, title: "Quota", message: "Choose a budget", receivedAt: 10, attentionId: "q",
+      prompt: { channel: "mail" as const, questions: [{ question: "Pause at?", options: [{ label: "40%" }], multiSelect: false, allowText: false }] } };
+    state.activity = new Map([["fps", { activity: "idle", attention: notice }]]);
+    let changeGateways: (ids: readonly string[]) => void = () => {};
+    const transport = { getDirectlyReachableBridgeIds: () => ["bridge-a"], getMode: () => "direct", onModeChange: () => () => {},
+      onBridgeReachabilityChange: () => () => {}, onDirectCommandBridgesChange: (listener: typeof changeGateways) => {
+        changeGateways = listener; listener(["bridge-a"]); return () => {};
+      },
+    } as unknown as TerminalTransportApi;
+    const setPeerRoutes = vi.fn();
+    const client = { readPeerRoutes: async () => ({ bridgeId: "bridge-a", peers: [{ bridgeId: "air", label: "MacBook Air" }, { bridgeId: "stranger", label: "Other account" }] }),
+      setPeerRoutes, securityRuntime: { state: () => ({ status: "offline" }), snapshot: () => [{ bridgeId: "air", status: "offline" }], onChange: () => () => {},
+        bridge: (id: string) => id === "stranger" ? null : { permissions: ["read", "control"] }, identity: { endpoint: { id: "approved-browser" } } },
+    } as unknown as MessageClient;
+    render(<Dashboard client={client} connectionStatus="disconnected" connectionError={null} userId="owner" token="test"
+      centrifugoUrl="ws://localhost" transport={transport} onDisconnect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    const card = within(await screen.findByRole("region", { name: "MacBook Air" }));
+    expect(card.getByText("Online via alpha")).toBeTruthy();
+    expect((card.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "bridge-a"]]));
+    fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
+    fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
+    const inbox = within(screen.getByRole("region", { name: "Inbox" }));
+    fireEvent.click(inbox.getByLabelText("40%")); fireEvent.click(inbox.getByRole("button", { name: "Send answer" }));
+    expect((await inbox.findAllByText("Answer delivered to fps_1.")).length).toBeGreaterThan(0);
+    expect(state.answerSessionAttention).toHaveBeenCalledExactlyOnceWith("fps", notice, [{ selected: [0] }]);
+    act(() => changeGateways([]));
+    expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map());
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    expect(screen.getByText("Unreachable")).toBeTruthy();
+    expect(screen.getByText(/Last seen/)).toBeTruthy();
+  });
   it("submits a prompted answer through answerSessionAttention and maps the delivery", async () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     state.answerSessionAttention.mockResolvedValue({ ok: true, delivery: "waiter" });

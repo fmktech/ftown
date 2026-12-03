@@ -18,6 +18,8 @@ The [design structure matrix](docs/design/design-structure-matrix.md) maps direc
 
 The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Keep bridge filesystem state and browser UI state in their respective implementations.
 
+Prefer a local connection or an established peer link for data traffic. A dashboard connected to a bridge over loopback or WebRTC can use it to discover other paired computers and carry session lists and attention replies to them. The destination authenticates the browser and confirms delivery. The relay remains available for discovery, signaling and commands without a usable peer route.
+
 ```mermaid
 flowchart TB
   Browser["Browser / PWA<br/>Separate non-extractable HPKE + ECDSA keys<br/>Pinned signed account history"]

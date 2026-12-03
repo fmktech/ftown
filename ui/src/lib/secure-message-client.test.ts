@@ -496,6 +496,52 @@ describe('dashboard commands over a direct channel', () => {
     for (const command of ['stop_session', 'send_message', 'create_session', 'update_bridge', 'terminal_watch', 'no_such_command']) expect(isDirectRead(command, { sessionId: 's' })).toBe(false);
   });
 
+  it('reads topology on an attached gateway and accepts a forwarded answer only from its destination', async () => {
+    const { runtime, raw, client, browser, a, b } = await setup();
+    runtime.disconnected('bridge-b');
+    let deliveries = 0;
+    let substituteGateway = false;
+    const commands: string[] = [];
+    const transmit = vi.fn<DirectCommandSender>(async (id, route, data, _timeout, attachedOnly) => {
+      expect(attachedOnly).toBe(true);
+      if (id === 'bridge-b') return null;
+      expect(id).toBe('bridge-a');
+      commands.push(route.command);
+      const respond = (value: unknown) => applicationJson({ type: 'command_response', response: { requestId: route.requestId, success: true, data: value } });
+      if (route.command === 'get_peer_routes') return { answer: Promise.resolve(respond({ bridgeId: id, peers: [{ bridgeId: 'bridge-b', label: 'Air' }] })) };
+      expect(route.command).toBe('forward_peer_packet');
+      const packet = (data as { payload: { packet: SecureEnvelope } }).payload.packet;
+      const context = { ownerId, bridgeId: 'bridge-b', channel: 'direct:peer-hop:bridge-a:bridge-b', recipientId: b.endpoint.id, purpose: packet.purpose };
+      const body = JSON.parse(new TextDecoder().decode(await open(b, browser.endpoint, packet, context)));
+      let result;
+      if (packet.purpose === 'hello') result = { type: 'welcome', challenge: body.challenge, receiverEpoch: 'boot-bridge-b' };
+      else {
+        deliveries++;
+        expect(body.route.command).toBe('send_message');
+        expect(body.data.payload.message).toBe('operator answer');
+        result = { type: 'application', route: { kind: 'response', requestId: body.route.requestId },
+          data: { type: 'command_response', response: { requestId: body.route.requestId, success: true, data: { status: 'queued' } } }, mcp: null };
+      }
+      const signer = substituteGateway ? a : b;
+      const reply = await seal(signer, browser.endpoint, { ...packet, senderId: signer.endpoint.id, recipientId: browser.endpoint.id,
+        purpose: packet.purpose === 'hello' ? 'welcome' : 'application', messageId: crypto.randomUUID(), receiverEpoch: null },
+        new TextEncoder().encode(JSON.stringify(result)));
+      return { answer: Promise.resolve(respond({ packet: reply })) };
+    });
+    client.setDirectCommands(transmit);
+    try {
+      await expect(client.readPeerRoutes('bridge-a')).resolves.toMatchObject({ peers: [{ bridgeId: 'bridge-b' }] });
+      client.setPeerRoutes(new Map([['bridge-b', 'bridge-a']]));
+      const message = { type: 'send_message', payload: { bridgeId: 'bridge-b', sessionId: 's', message: 'operator answer' } };
+      await expect(client.request({ ...message, requestId: 'valid' })).resolves.toMatchObject({ requestId: 'valid', success: true, data: { status: 'queued' } });
+      substituteGateway = true;
+      await expect(client.request({ ...message, requestId: 'uncertain' })).resolves.toMatchObject({ success: false, data: { code: 'outcome_unknown' } });
+      expect(deliveries).toBe(2);
+      expect(commands).toEqual(['get_peer_routes', 'forward_peer_packet', 'forward_peer_packet', 'forward_peer_packet']);
+      expect(raw.publish).not.toHaveBeenCalled();
+    } finally { client.dispose(); runtime.dispose(); }
+  });
+
   it('answers a read from the direct channel without touching the relay, under the caller\'s request id', async () => {
     const { runtime, raw, client } = await setup();
     const direct = answering(); client.setDirectCommands(direct);

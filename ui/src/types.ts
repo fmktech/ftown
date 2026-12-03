@@ -1,3 +1,4 @@
+import type { ForwardPeerPacketPayload } from '@ftown/protocol/peer-routing';
 import type { PreviewChatListRequest, PreviewChatWriteRequest } from '@ftown/protocol/preview-chat';
 import type { SessionPreviewDescriptor, SessionPreviewStatusRequest, SessionPreviewChunkRequest } from '@ftown/protocol/session-preview';
 
@@ -175,7 +176,7 @@ export type CommandType =
   | 'get_accounts'
   | 'preview_chat_list' | 'preview_chat_send' | 'preview_chat_reply'
   | 'session_preview_status' | 'session_preview_chunk'
-  | 'list_projects' | 'get_project_board' | 'get_project_discussion' | 'mutate_project_discussion' | 'get_ticket_comments' | 'mutate_project_board' | 'get_instructions' | 'set_instructions' | 'get_bridge_update' | 'get_direct_address' | 'update_bridge' | 'get_pull_request_statuses' | 'get_pull_request_review' | 'get_pull_request_review_chunk'
+  | 'list_projects' | 'get_project_board' | 'get_project_discussion' | 'mutate_project_discussion' | 'get_ticket_comments' | 'mutate_project_board' | 'get_instructions' | 'set_instructions' | 'get_bridge_update' | 'get_direct_address' | 'get_peer_routes' | 'forward_peer_packet' | 'update_bridge' | 'get_pull_request_statuses' | 'get_pull_request_review' | 'get_pull_request_review_chunk'
   | 'get_model_routing' | 'set_model_routing'
   | 'get_session_attention' | 'resolve_session_attention' | 'answer_session_attention' | 'get_session_board' | 'send_message'
   | 'create_session' | 'stop_session' | 'list_sessions' | 'get_host_resources' | 'get_history'
@@ -282,7 +283,7 @@ export interface BridgeExecPayload {
   bridgeId?: string;
 }
 
-export type CommandPayload = PreviewChatListRequest | PreviewChatWriteRequest | SendSessionMessagePayload | GetPullRequestStatusesPayload | SessionPreviewStatusRequest | SessionPreviewChunkRequest | GetBridgeUpdatePayload | UpdateBridgePayload | GetSessionAttentionPayload | GetAttentionSummaryPayload | ResolveSessionAttentionPayload | AnswerSessionAttentionPayload | CreateSessionPayload | StopSessionPayload | HandoffSessionPayload | GetHistoryPayload | RenameSessionPayload | RemoveSessionPayload | BridgeExecPayload | UpdateSessionParentPayload | GetSessionUsagePayload | GetSessionsUsagePayload | Record<string, unknown>;
+export type CommandPayload = ForwardPeerPacketPayload | PreviewChatListRequest | PreviewChatWriteRequest | SendSessionMessagePayload | GetPullRequestStatusesPayload | SessionPreviewStatusRequest | SessionPreviewChunkRequest | GetBridgeUpdatePayload | UpdateBridgePayload | GetSessionAttentionPayload | GetAttentionSummaryPayload | ResolveSessionAttentionPayload | AnswerSessionAttentionPayload | CreateSessionPayload | StopSessionPayload | HandoffSessionPayload | GetHistoryPayload | RenameSessionPayload | RemoveSessionPayload | BridgeExecPayload | UpdateSessionParentPayload | GetSessionUsagePayload | GetSessionsUsagePayload | Record<string, unknown>;
 
 export interface CommandResponse {
   requestId: string;

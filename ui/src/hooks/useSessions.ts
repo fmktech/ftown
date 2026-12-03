@@ -187,7 +187,7 @@ interface UseSessionsResult {
   renameSession: (sessionId: string, name: string) => void;
   setSessionParent: (sessionId: string, parentSessionId: string | null) => Promise<void>;
   removeSession: (sessionId: string, onlyIfFinished?: boolean, ownerOnline?: boolean) => void;
-  refreshSessions: () => void;
+  refreshSessions: (bridgeId?: string) => void;
 }
 
 /**
@@ -223,7 +223,7 @@ export function useSessions(
   const readinessRevisionRef = useRef(0);
   const identityRef = useRef({ client, userId });
   if (identityRef.current.client !== client || identityRef.current.userId !== userId) identityRef.current = { client, userId };
-  const requestListRef = useRef<(coalesce?: boolean) => void>(() => {});
+  const requestListRef = useRef<(coalesce?: boolean, bridgeId?: string) => void>(() => {});
   const removeRef = useRef<(id: string, optimistic: boolean, onlyIfFinished?: boolean) => void>(() => {});
   const { publishCommand, sendCommand, onResponse, onSubscribed } = rpc;
 
@@ -349,7 +349,7 @@ export function useSessions(
     let coalescingTimer: ReturnType<typeof setTimeout> | undefined;
     let rpcReadyObserved = false;
     let sessionsSubscribedOnce = false;
-    const requests = new Map<string, { generation: number; contextGeneration: number; cutoff: number; expiry: number; applied: Set<string>; position: StreamPosition | null; failed: boolean; readinessRevision: number }>();
+    const requests = new Map<string, { bridgeId?: string; generation: number; contextGeneration: number; cutoff: number; expiry: number; applied: Set<string>; position: StreamPosition | null; failed: boolean; readinessRevision: number }>();
     const appliedByBridge = new Map<string, number>();
     const snapshotPositions = new Map<string, StreamPosition>();
     const removals = new Map<string, { id: string; timer: ReturnType<typeof setTimeout> }>();
@@ -358,22 +358,22 @@ export function useSessions(
         if (request.expiry <= Date.now()) requests.delete(id);
       }
     };
-    const requestList = (coalesce = false) => {
+    const requestList = (coalesce = false, bridgeId?: string) => {
       if (!active) return;
       pruneRequests();
       // Recovery callbacks delivered in the same turn share an unanswered
       // broadcast. Manual refresh and rollback always issue a new cutoff.
       if (coalesce && coalescingTimer !== undefined
-        && [...requests.values()].some(r => r.generation === generation && r.applied.size === 0 && !r.failed)) return;
+        && [...requests.values()].some(r => !r.bridgeId && r.generation === generation && r.applied.size === 0 && !r.failed)) return;
       const requestId = uuidv4();
-      requests.set(requestId, { generation: ++generation, contextGeneration, cutoff: mutationRef.current,
+      requests.set(requestId, { bridgeId, generation: ++generation, contextGeneration, cutoff: mutationRef.current,
         expiry: Date.now() + listReplyWindowMs, applied: new Set(), failed: false, readinessRevision: readinessRevisionRef.current,
         position: sessionsSubRef.current?.streamPosition?.() ?? streamPosition(sessionPositionRef.current) });
       while (requests.size > MAX_LIST_REQUESTS) requests.delete(requests.keys().next().value!);
       clearTimeout(coalescingTimer);
       coalescingTimer = setTimeout(() => { coalescingTimer = undefined; }, 0);
       // Registration precedes publish, including synchronous subscribe/replies.
-      publishCommand({ type: "list_sessions", payload: {}, requestId });
+      publishCommand({ type: "list_sessions", payload: bridgeId ? { bridgeId } : {}, requestId });
     };
     requestListRef.current = requestList;
     const blocked = (id: string, bridgeId: string) => isRemoved(id, bridgeId)
@@ -452,7 +452,7 @@ export function useSessions(
           // persistent denial cannot create a retry loop.
           if (request.readinessRevision < readinessRevisionRef.current && document.visibilityState !== "hidden") {
             sessionNeedsSnapshotRef.current = false;
-            requestList(true);
+            requestList(true, request.bridgeId);
           }
         }
         return;
@@ -465,6 +465,7 @@ export function useSessions(
       const candidate = requests.get(response.requestId);
       const request = candidate?.contextGeneration === usageGenerationRef.current ? candidate : undefined;
       const bridgeId = typeof data.bridgeId === "string" && data.bridgeId.length > 0 ? data.bridgeId : (request ? client?.sessionSnapshotBridgeId : undefined);
+      if (request?.bridgeId && (request.bridgeId !== bridgeId || rows.some(row => row.bridgeId !== bridgeId))) return;
       // Owner-tagged full lists need an active cutoff; expired/evicted/unknown
       // requests must not fall through to a merge over newer observations.
       if (bridgeId && !request) return;
@@ -872,8 +873,8 @@ export function useSessions(
     }, [userId]
   );
 
-  const refreshSessions = useCallback(() => {
-    if (userId) requestListRef.current();
+  const refreshSessions = useCallback((bridgeId?: string) => {
+    if (userId) requestListRef.current(false, bridgeId);
   }, [userId]);
 
   return {

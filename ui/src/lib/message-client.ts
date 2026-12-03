@@ -40,6 +40,10 @@ export interface MessageClient {
   readonly securityRuntime?: SecureEndpointRuntime;
   readonly executeSecurity?: <C extends SecurityCommand>(command: C) => Promise<SecurityCommandResults[C["type"]]>;
   readonly commandTimeoutMs?: number;
+  /** Ask an attached gateway for its own direct links. */
+  readPeerRoutes?(gatewayId: string): Promise<unknown>;
+  /** Fresh, single-hop routes between already approved computers (destination → gateway). */
+  setPeerRoutes?(routes: ReadonlyMap<string, string>): void;
   /** A local controller snapshot is authoritative for this single bridge. */
   readonly sessionSnapshotBridgeId?: string;
   newSubscription(channel: string, options?: { since?: { offset: number; epoch: string }; recoverable?: boolean; positioned?: boolean }): MessageSubscription;

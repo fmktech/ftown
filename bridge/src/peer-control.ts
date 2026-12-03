@@ -1,3 +1,4 @@
+import { PEER_BROWSER_PACKET } from './protocol/peer-routing.js';
 import { TICKET_NOTIFICATION_WIRE } from './ticket-notification-protocol.js';
 import { PROJECT_DIRECTORY, PROJECT_MOVE } from './project-directory-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
@@ -98,7 +99,17 @@ export class PeerControl {
     const summaries = peers.map(peer => ({ bridgeId: peer.bridgeId, label: peer.label, endpointId: peer.endpoint.id,
       approvedAt: new Date(peer.approvedAt).toISOString(), ...(this.direct ? { direct: this.direct.channel(peer.bridgeId) !== null } : {}) } as PeerSummary));
     if (!probe) return summaries;
-    const results = await Promise.all(peers.map(peer => this.hello(peer, this.relay(peer), probeTimeoutMs).then(() => true, () => false)));
+    const results = await Promise.all(peers.map(async peer => {
+      const direct = this.directPath(peer);
+      const deadline = performance.now() + probeTimeoutMs;
+      if (direct) {
+        try { await this.hello(peer, direct, probeTimeoutMs); return true; }
+        catch (error) { if (!(error instanceof PeerLinkError)) return false; }
+      }
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) return false;
+      try { await this.hello(peer, this.relay(peer), remaining); return true; } catch { return false; }
+    }));
     return summaries.map((summary, index) => ({ ...summary, online: results[index] }));
   }
 
@@ -164,7 +175,7 @@ export class PeerControl {
     await this.direct.sendBinary(target, frame, signal);
   }
 
-  async directHttp(target: string, path: typeof PROJECT_MOVE | typeof TICKET_NOTIFICATION_WIRE | typeof PROJECT_DIRECTORY | typeof TRANSFER_WIRE | typeof INSTRUCTIONS_SYNC | typeof INSTRUCTIONS_WIRE, body: unknown): Promise<{ status: number; body: ApplicationJson }> {
+  async directHttp(target: string, path: typeof PEER_BROWSER_PACKET | typeof PROJECT_MOVE | typeof TICKET_NOTIFICATION_WIRE | typeof PROJECT_DIRECTORY | typeof TRANSFER_WIRE | typeof INSTRUCTIONS_SYNC | typeof INSTRUCTIONS_WIRE, body: unknown): Promise<{ status: number; body: ApplicationJson }> {
     const peer = this.resolve(target);
     const route = this.directPath(peer);
     if (!route) throw new PeerTargetError(503, 'Direct bridge link unavailable');

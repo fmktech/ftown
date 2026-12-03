@@ -289,7 +289,7 @@ export function useCentrifugo(
     setTransport(hybridTransport);
     // Dashboard commands go to a bridge over its direct channel, which is opened on first use; the relay carries them only when
     // the bridge cannot be reached directly.
-    secureClient.setDirectCommands((bridgeId, route, data, timeoutMs) => hybridTransport.directCommand(bridgeId, route, data, timeoutMs));
+    secureClient.setDirectCommands((bridgeId, route, data, timeoutMs, attachedOnly) => hybridTransport.directCommand(bridgeId, route, data, timeoutMs, attachedOnly));
     // A bridge on this machine is opened from its remembered localhost port right away, whatever the relay is doing. Approved
     // bridges may only become known after the ledger loads, so this runs again on every trust change (it skips bridges it has).
     const connectLocal = () => hybridTransport.connectRemembered(securityRuntime.pinnedBridges()

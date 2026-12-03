@@ -21,6 +21,8 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService, applicationJson, type LedgerStatus } from './security/bridge/security.js';
+import { parseSecureEnvelope } from './security/crypto.js';
+import { PEER_BROWSER_PACKET, peerRouteChannel } from './protocol/peer-routing.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import type { SecureExecutionObserver } from './security/bridge/execution-observer.js';
 import { observeHttpDelivery, scopedUpdateObserver } from './update-effects.js';
@@ -447,6 +449,18 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     }
     if (route.kind !== 'http') throw new Error('Invalid application route');
     const routePath = route.path.split('?')[0];
+    if (routePath === PEER_BROWSER_PACKET) {
+      const gateway = message.principal.endpoint.kind === 'bridge' &&
+        this.security.peerBridges().find(peer => peer.endpoint.id === message.principal.endpoint.id);
+      if (!gateway || route.method !== 'POST') return { status: 403, body: { error: 'permission_denied' } };
+      const body = (message.application.data as { body?: { packet?: unknown } } | null)?.body;
+      const packet = parseSecureEnvelope(body?.packet);
+      if (packet.purpose !== 'hello' && packet.purpose !== 'application') return { status: 400, body: { error: 'invalid_packet' } };
+      const bridgeId = this.security.bridgeId;
+      const context = { transport: 'peer-hop' as const, bridgeId, pairId: gateway.bridgeId, channel: peerRouteChannel(gateway.bridgeId, bridgeId) };
+      const answer = await executeSecurePacket(this.security, packet, context, inner => this.dispatchSecure(inner));
+      return { status: 200, body: applicationJson({ packet: answer }) };
+    }
     if (routePath === '/api/team-questions') {
       const owner = message.principal.endpoint.kind === 'bridge'
         && this.security.peerBridges().find(peer => peer.endpoint.id === message.principal.endpoint.id)?.bridgeId;
