@@ -134,6 +134,7 @@ it("distinguishes a missing route, permission denial, an old bridge and an inval
   }
   const wrongReceipt = async () => ({ requestId: "r", success: true, data: { sessionId: "errors", replyId: "someone-elses", messageId: "m", status: "queued" } });
   await expect(queueSessionReply(wrongReceipt, "account", item, "x")).rejects.toThrow("same reply");
+  await expect(queueSessionReply(call("reply_conflict"), "account", item, "x")).rejects.toThrow("different content");
 });
 
 it("keeps one pending reply and its draft across close and reopen", async () => {

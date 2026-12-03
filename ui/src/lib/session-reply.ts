@@ -76,7 +76,7 @@ async function submit(send: Send, key: string, entry: Target, message: string): 
       const reason = rejection(response.error === "Unknown command type: send_message" ? "unknown_command" : data?.code);
       if (reason) {
         if (!uncertain) saveIntent(key, null);
-        throw new Error(uncertain ? keyedUnknown : reason);
+        throw new Error(uncertain && data?.code !== "reply_conflict" ? keyedUnknown : reason);
       }
     }
     if (legacy) throw new Error(legacyUnknown);
