@@ -3,7 +3,7 @@ import { resolve, join } from 'node:path';
 import type { Command } from 'commander';
 import { resolveDefaultDataDir } from './ftown-home.js';
 import { createPeerPqIdentity, loadPeerPqIdentity } from './peer-pq-identity.js';
-import { certFingerprint, peerBridgeId, readPeerPins, revokePeerPin, trustPeer } from './peer-pq-trust.js';
+import { certFingerprint, peerBridgeId, readPeerPins, rebindLocalPins, revokePeerPin, rotatePeerPin, trustPeer } from './peer-pq-trust.js';
 import { readLedgerIdentity } from './security/bridge/ledger-identity.js';
 
 /** Provisioning is OS-local. No network or existing account signature can add a certificate pin. */
@@ -29,6 +29,27 @@ export function registerPeerPqCommands(program: Command, print: (message: string
     trustPeer(own.dir, own.endpoint, bridge, endpoint, fingerprint);
     print('Pin saved. Pin this bridge on the other computer as well. Restart the bridge processes to apply.');
   });
+  pq.command('rotate <bridge-id> <old-endpoint-id> <old-fingerprint> <new-endpoint-id> <new-fingerprint>')
+    .description('Replace a peer binding after verifying its new public details independently')
+    .action(async (bridge, oldEndpoint, oldFingerprint, newEndpoint, newFingerprint) => {
+      const own = await local();
+      const identity = loadPeerPqIdentity(own.dir);
+      if (!identity) throw new Error('Restore or initialize this bridge’s PQ identity first');
+      if (bridge === own.bridge || certFingerprint(newFingerprint) === identity.fingerprint256) throw new Error('Expected another bridge’s pairing details');
+      rotatePeerPin(own.dir, own.endpoint, bridge, oldEndpoint, oldFingerprint, newEndpoint, newFingerprint);
+      print('Peer pin rotated. Restart this bridge to apply the replacement.');
+    });
+  pq.command('rebind-local <old-local-endpoint-id> <verified-local-fingerprint>')
+    .description('Move all pins and revocations to this bridge’s new local account endpoint')
+    .action(async (previous, fingerprint) => {
+      const own = await local();
+      const identity = loadPeerPqIdentity(own.dir);
+      if (!identity || identity.fingerprint256 !== certFingerprint(fingerprint)) {
+        throw new Error('Restore and independently verify the original local PQ identity before rebinding pins');
+      }
+      rebindLocalPins(own.dir, previous, own.endpoint);
+      print('Local trust bindings moved. Verify your new endpoint on each peer and restart the bridges.');
+    });
   pq.command('list').description('Show locally stored public peer pins').action(async () => {
     const own = await local();
     print(JSON.stringify(readPeerPins(own.dir, own.endpoint), null, 2));

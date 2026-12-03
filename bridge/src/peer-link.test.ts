@@ -93,6 +93,19 @@ test('a native-open socket waits for the authenticated answer; an optional peer 
   assert.equal(f.links.channel(peer.bridgeId), null);
 });
 
+test('a repeated setup for an active pair leaves the connection usable', async t => {
+  const f = fixture(false, false);
+  t.after(() => f.links.closeAll());
+  let pairId = '';
+  assert.equal(await f.links.ensure(peer, async offer => { pairId = offer.pairId; return { sdp: description }; }), true);
+  const channel = f.links.channel(peer.bridgeId);
+  await assert.rejects(f.links.accept(peer, pairId, description));
+  assert.ok(channel);
+  assert.equal(f.links.channel(peer.bridgeId), channel);
+  f.receive();
+  assert.equal(f.seen.length, 1);
+});
+
 test('both directions enforce a required or previously confirmed hybrid link, including on a runtime without the group', async t => {
   for (const available of [false, true]) {
     for (const [required, pinned] of [[true, false], [false, true]]) {

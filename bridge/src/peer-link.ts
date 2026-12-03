@@ -150,6 +150,8 @@ export interface PeerLinksOptions {
       fingerprint(endpointId: string): string | undefined;
       /** Checks local revocations and the independently provisioned bridge-to-endpoint mapping in memory. */
       accepts?(bridgeId: string, endpointId: string): boolean;
+      /** Checks peer certificates against permanent local retirement records, including on first contact. */
+      acceptsFingerprint?(endpointId: string, fingerprint: string): boolean;
       requireAll: boolean;
       cert: string;
       key: string;
@@ -367,6 +369,7 @@ export class PeerLinks {
   permits(peer: LedgerBridge, protection: LinkProtection, remoteFingerprint?: string): boolean {
     const trust = this.hybridTls?.independentTrust;
     if (trust?.accepts?.(peer.bridgeId, peer.endpoint.id) === false) return false;
+    if (remoteFingerprint && trust?.acceptsFingerprint?.(peer.endpoint.id, remoteFingerprint) === false) return false;
     const pinned = trust?.fingerprint(peer.endpoint.id);
     if (pinned !== undefined) return protection === 'pinned-pq-tls' && remoteFingerprint === pinned;
     if (trust?.requireAll || protection === 'pinned-pq-tls') return false;
@@ -510,8 +513,12 @@ export class PeerLinks {
     if (this.stopped || !this.isPeer(peer)) throw new Error('Unknown peer');
     const remote = readDescription(sdp);
     const tls = this.negotiate(peer, this.identity(peer), remote.fingerprint);
-    // A repeated pairId replaces its earlier attempt. Other links with this peer stay until they close or go idle.
-    for (const link of [...this.links]) if (link.pairId === pairId) link.close();
+    // Each dial allocates a fresh pair ID. A repeated setup leaves the first negotiation and its data channel intact.
+    for (const link of this.links) {
+      if (link.pairId === pairId && link.peer.bridgeId === peer.bridgeId && link.peer.endpoint.id === peer.endpoint.id) {
+        throw new Error('Peer link pair ID already in use');
+      }
+    }
     if (this.links.size >= MAX_LINKS) throw new Error('Too many links');
     const pc = this.factory(`ftown-link-${pairId}`, { iceServers: [...STUN_SERVERS] });
     const link = new PeerLink(this, pc, peer, pairId);
