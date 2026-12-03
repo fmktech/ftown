@@ -49,7 +49,7 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
     if (command.type === "get_bridge_update") return { success: true, data: { schema: 1, bridgeId: command.payload.bridgeId,
       currentVersion: "1.2.0", latestVersion: "1.3.0", checkedAt: null, availability: "available", canUpdate: false, blockedReason: "unsupported_launch", operation: null, manualCommand: "npx ftown@1.3.0 setup" } };
     if (command.type === "get_session_board" && state.boardSnapshot) return { success: true, data: state.boardSnapshot };
-    return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued" } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
+    return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
   }),
   onSubscribed: () => () => {},
 }) }));

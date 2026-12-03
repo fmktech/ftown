@@ -26,7 +26,8 @@ interface Store {
 
 function isTransient(value: unknown): boolean {
   return typeof value === 'object' && value !== null && 'code' in value
-    && (value.code === 'bridge_offline' || value.code === 'epoch_changed');
+    && (value.code === 'bridge_offline' || value.code === 'epoch_changed' || value.code === 'no_data_connection'
+      || value.code === 'unsent' || value.code === 'outcome_unknown');
 }
 function isAuthorityDenial(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || !('code' in value) || typeof value.code !== 'string') return false;

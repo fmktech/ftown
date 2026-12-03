@@ -90,7 +90,7 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   sessionController: SessionController;
   pullRequestStatuses?: PullRequestStatusService;
   pullRequestReview?: PrReviewService;
-  enqueueSessionMessage?: (session: Session, message: string) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
+  enqueueSessionMessage?: (session: Session, message: string, replyId?: string, eventId?: string) => Promise<{ ok: true; id: string } | { ok: false; error: string }>;
   attentionStore?: AttentionStore;
   /** Ask every tab to re-read the attention snapshot after a command resolves it. */
   publishAttentionChanged?: (sessionId: string) => void;
@@ -232,8 +232,8 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           const payload = command.payload as Record<string, unknown>;
           const failure = (code: SessionMessageErrorCode, error: string): CommandResponse =>
             ({ requestId: command.requestId, success: false, error, data: { code } });
-          const keys = payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.keys(payload).sort().join(',') : '';
-          if (!payload || typeof payload !== 'object' || Array.isArray(payload) || (keys !== 'bridgeId,eventId,message,sessionId' && keys !== 'bridgeId,message,sessionId')
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => !['bridgeId', 'eventId', 'message', 'replyId', 'sessionId'].includes(key))
+            || (payload.replyId !== undefined && (typeof payload.replyId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(payload.replyId)))
             || payload.bridgeId !== bridgeId || typeof payload.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(payload.sessionId)
             || typeof payload.message !== 'string' || !payload.message.trim() || payload.message.length > 65_536
             || (payload.eventId !== undefined && (typeof payload.eventId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(payload.eventId)))) {
@@ -241,12 +241,13 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           }
           let session: Session | null;
           try { session = await sessionController.get(payload.sessionId); } catch { session = null; }
-          if (!session || session.bridgeId !== bridgeId || session.status !== 'running') {
+          const replyId = typeof payload.replyId === 'string' ? payload.replyId : undefined;
+          if (!session || session.bridgeId !== bridgeId || (!replyId && session.status !== 'running')) {
             response = failure('session_unavailable', 'The session is unavailable or not running.'); break;
           }
           if (!deps.enqueueSessionMessage) { response = failure('mail_not_ready', 'Mail is not ready on this bridge.'); break; }
           try {
-            const result = await deps.enqueueSessionMessage(session, payload.message);
+            const result = await deps.enqueueSessionMessage(session, payload.message, replyId, payload.eventId as string | undefined);
             if (result.ok && typeof result.id === 'string' && result.id.length > 0) {
               if (typeof payload.eventId === 'string' && deps.attentionStore) {
                 try {
@@ -254,7 +255,11 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
                   try { deps.publishAttentionChanged?.(payload.sessionId); } catch (err) { console.warn('[Bridge] Could not publish replied attention:', err instanceof Error ? err.message : err); }
                 } catch (err) { console.warn('[Bridge] Could not resolve replied attention:', err instanceof Error ? err.message : err); }
               }
-              response = { requestId: command.requestId, success: true, data: { sessionId: session.id, messageId: result.id, status: 'queued' } satisfies SessionMessageAccepted };
+              response = { requestId: command.requestId, success: true, data: { sessionId: session.id, messageId: result.id, status: 'queued', ...(replyId && { replyId }) } satisfies SessionMessageAccepted };
+            } else if (!result.ok && result.error === 'Reply ID conflict') {
+              response = failure('reply_conflict', 'This reply ID already belongs to a different reply.');
+            } else if (!result.ok && result.error === 'Session unavailable') {
+              response = failure('session_unavailable', 'The session is unavailable or not running.');
             } else {
               response = !result.ok && result.error === 'Mail store not ready'
                 ? failure('mail_not_ready', 'Mail is not ready on this bridge.')

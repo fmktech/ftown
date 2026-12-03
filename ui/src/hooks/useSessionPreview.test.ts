@@ -301,16 +301,16 @@ it('latches a selected bridge key change and restoration in one batch', async ()
   const next = hook.result.current.state; if (next.kind !== 'ready') throw new Error('expected ready');
   expect(next.key).not.toBe(old.key);
 });
-it.each(['bridge_offline', 'epoch_changed', 'permission_denied', 'unknown'])('only retains cached content for the typed response code %s', async code => {
+it.each(['bridge_offline', 'epoch_changed', 'no_data_connection', 'permission_denied', 'unknown'])('only retains cached content for the typed response code %s', async code => {
   const h = stablePreviewHarness(); const auth = authorityFixture();
   const hook = renderHook(() => useSessionPreview({ client: auth.client, userId: 'user', target, visible: true, readable: true, securityGeneration: 1, sendCommand: h.sendCommand, subscribeAuthority: auth.subscribeAuthority }));
   await act(async () => {}); const old = hook.result.current.state; if (old.kind !== 'ready') throw new Error('expected ready');
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   await act(async () => { h.pending.shift()!({ requestId: 'failure', success: false, data: { code } }); });
-  if (code === 'bridge_offline' || code === 'epoch_changed') expect(hook.result.current.state).toMatchObject({ kind: 'ready', key: old.key });
+  if (!['permission_denied', 'unknown'].includes(code)) expect(hook.result.current.state).toMatchObject({ kind: 'ready', key: old.key });
   else expect(hook.result.current.state.kind).toBe('error');
 });
-it.each(['bridge_offline', 'epoch_changed', 'permission_denied', 'unknown'])('only retains cached content for the typed thrown error %s', async code => {
+it.each(['bridge_offline', 'epoch_changed', 'unsent', 'outcome_unknown', 'permission_denied', 'unknown'])('only retains cached content for the typed thrown error %s', async code => {
   const h = stablePreviewHarness(); const auth = authorityFixture(); let statusCalls = 0;
   const sendCommand = vi.fn((command: Command): Promise<CommandResponse> => {
     if (command.type === 'session_preview_status' && ++statusCalls === 2) return Promise.reject(Object.assign(new Error('failure'), { code }));
@@ -319,7 +319,7 @@ it.each(['bridge_offline', 'epoch_changed', 'permission_denied', 'unknown'])('on
   const hook = renderHook(() => useSessionPreview({ client: auth.client, userId: 'user', target, visible: true, readable: true, securityGeneration: 1, sendCommand, subscribeAuthority: auth.subscribeAuthority }));
   await act(async () => {}); const old = hook.result.current.state; if (old.kind !== 'ready') throw new Error('expected ready');
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  if (code === 'bridge_offline' || code === 'epoch_changed') expect(hook.result.current.state).toMatchObject({ kind: 'ready', key: old.key });
+  if (!['permission_denied', 'unknown'].includes(code)) expect(hook.result.current.state).toMatchObject({ kind: 'ready', key: old.key });
   else expect(hook.result.current.state.kind).toBe('error');
 });
 it('keeps authorized cached content when the browser goes offline during a preview poll', async () => {

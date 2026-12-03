@@ -2581,9 +2581,12 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   }
 
   /** Queue browser mail using the same durable delivery path as local inbox POST. */
-  async enqueueSessionMessage(session: Session, message: string): Promise<AcceptMailResult> {
-    if (!this.mail.isReady()) return { ok: false, error: 'Mail store not ready' };
-    return this.mail.acceptMail(session, { from: 'browser', fromName: 'You', type: 'message', body: message });
+  async enqueueSessionMessage(session: Session, message: string, replyId?: string, eventId?: string): Promise<AcceptMailResult> {
+    if (!this.mail.isReady() || !this.mailStore) return { ok: false, error: 'Mail store not ready' };
+    if (!replyId) return this.mail.acceptMail(session, { from: 'browser', fromName: 'You', type: 'message', body: message });
+    const result = await this.mailStore.appendBrowserReply(session, replyId, message, eventId);
+    if (result.ok && result.appended) await this.mail.notifyAccepted(session, result.appended);
+    return result;
   }
 
   /** Queue arbitrary mail (e.g. an attention answer with a threadId) through the durable delivery path. */

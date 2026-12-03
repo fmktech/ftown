@@ -310,7 +310,7 @@ export function useBridgeRpc(client: CentrifugoClientLike | null, userId: string
 
   const sendCommand = useCallback(
     (command: Command, options?: { retryBridgeStarting?: boolean }): Promise<CommandResponse> => {
-      if (!commandsSubRef.current) return Promise.reject(new Error("Not connected"));
+      if (!commandsSubRef.current) return Promise.reject(Object.assign(new Error("Not connected"), { code: "unsent" }));
       return core.sendCommand(command, options);
     },
     [core]

@@ -5,34 +5,12 @@ import type { ManualInputNotice } from "@/lib/hook-events";
 import { isWithParentNotice } from "@/lib/hook-events";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { BridgeInfo } from "@/hooks/useBridges";
-import type { Command, CommandResponse, Session } from "@/types";
-import { v4 as uuidv4 } from "uuid";
+import type { Session } from "@/types";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AnswerSessionAttentionResult } from "@/hooks/useAllSessionEvents";
 import { AttentionAnswerForm, type AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 
 export interface InboxEntry { session: Session; notice: ManualInputNotice; bridgeName: string; replyDisabledReason?: string; /** Name of the parent session a parent-routed item is waiting with, resolved from the session list. */ parentName?: string }
-/** Queue exactly one browser reply; ambiguous outcomes require an explicit user decision. */
-export async function queueSessionReply(send: (command: Command) => Promise<CommandResponse>, entry: InboxEntry, message: string): Promise<void> {
-  let response: CommandResponse;
-  const payload = entry.notice.attentionId
-    ? { bridgeId: entry.session.bridgeId, sessionId: entry.session.id, message, eventId: entry.notice.attentionId }
-    : { bridgeId: entry.session.bridgeId, sessionId: entry.session.id, message };
-  try { response = await send({ type: "send_message", requestId: uuidv4(), payload }); }
-  catch { throw new Error("Reply may have been queued. Check the session before sending again."); }
-  const data = response.data && typeof response.data === "object" && !Array.isArray(response.data) ? response.data as Record<string, unknown> : null;
-  if (response.success) {
-    if (data?.sessionId === entry.session.id && typeof data.messageId === "string" && data.messageId.trim() && data.status === "queued") return;
-    throw new Error("Reply may have been queued. Check the session before sending again.");
-  }
-  const code = data?.code;
-  if (code === "permission_denied" || code === "approval_required") throw new Error("This browser does not have permission to reply to this session.");
-  if (code === "unknown_command" || code === "unsupported_command" || response.error === "Unknown command type: send_message") throw new Error("This computer needs a bridge upgrade before replies can be sent.");
-  if (code === "invalid_request") throw new Error("Check your reply and try again.");
-  if (code === "session_unavailable") throw new Error("This session is no longer running. Open it to check.");
-  if (code === "mail_not_ready") throw new Error("Session mail is not ready. Reconnect the computer and try again.");
-  throw new Error("Reply may have been queued. Check the session before sending again.");
-}
 /** Turn the bridge's answer outcome into the one-line result the answer form shows. */
 export function attentionAnswerSubmitResult(name: string, result: AnswerSessionAttentionResult): AttentionAnswerSubmitResult {
   if (result.ok) {
