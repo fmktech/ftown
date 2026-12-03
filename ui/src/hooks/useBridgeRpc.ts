@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { Command, CommandResponse, BridgeExecPayload } from "@/types";
-import type { MessageEvents, MessagePublishOptions } from "@/lib/message-client";
+import { commandTimeoutError, type CommandDelivery, type MessageEvents, type MessagePublishOptions } from "@/lib/message-client";
 import { accountChannel } from "@security/ledger/channels";
 
 /** How long a request/response RPC waits before rejecting. */
@@ -102,6 +102,7 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
       let retryIndex = 0;
       let settled = false;
       let activeCommand = command;
+      const delivery: CommandDelivery = {};
       let timeout: ReturnType<typeof setTimeout>;
       const onError = (error: unknown) => {
         if (settled) return;
@@ -116,13 +117,15 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
         const retryable = data?.retryable === true && response.error === "Bridge is starting";
         if (options.retryBridgeStarting !== false && !response.success && code === "bridge_starting" && retryable && delay !== undefined && deadline - Date.now() > delay) {
           retryIndex++;
+          // The owner confirmed it had not started this attempt.
+          if (delivery.phase) delivery.phase = "queued";
           retryTimer = setTimeout(() => {
             retryTimer = undefined;
             if (settled) return;
             pendingCallbacks.delete(activeCommand.requestId);
             activeCommand = { ...command, requestId: uuidv4() };
             pendingCallbacks.set(activeCommand.requestId, onResponse);
-            publishSafely(activeCommand, { deadline, signal: cancellation.signal }, onError);
+            publishSafely(activeCommand, { deadline, signal: cancellation.signal, delivery }, onError);
           }, delay);
           return;
         }
@@ -132,11 +135,11 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
         settled = true; if (retryTimer !== undefined) clearTimeout(retryTimer);
         cancellation.abort();
         pendingCallbacks.delete(activeCommand.requestId);
-        reject(new Error(`${command.type} timed out`));
+        reject(commandTimeoutError(command.type, delivery));
       }, timeoutMs);
 
       pendingCallbacks.set(activeCommand.requestId, onResponse);
-      publishSafely(activeCommand, { deadline, signal: cancellation.signal }, onError);
+      publishSafely(activeCommand, { deadline, signal: cancellation.signal, delivery }, onError);
     });
   };
 
@@ -169,10 +172,11 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
     return new Promise((resolve, reject) => {
       const cancellation = new AbortController(); const deadline = Date.now() + timeoutMs;
       const requestId = uuidv4();
+      const delivery: CommandDelivery = {};
       const timeout = setTimeout(() => {
         cancellation.abort();
         pendingCallbacks.delete(requestId);
-        reject(new Error("bridge_exec timed out"));
+        reject(commandTimeoutError("bridge_exec", delivery));
       }, timeoutMs);
 
       pendingCallbacks.set(requestId, (resp) => {
@@ -186,7 +190,7 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
       });
 
       const payload: BridgeExecPayload = { command, workingDir, bridgeId };
-      publishSafely({ type: "bridge_exec", payload, requestId }, { deadline, signal: cancellation.signal }, error => {
+      publishSafely({ type: "bridge_exec", payload, requestId }, { deadline, signal: cancellation.signal, delivery }, error => {
         clearTimeout(timeout); cancellation.abort(); pendingCallbacks.delete(requestId); reject(error);
       });
     });

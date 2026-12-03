@@ -1,3 +1,4 @@
+import { isDashboardEventChannel } from './security/ledger/channels.js';
 import { PREVIEW_MAX_INPUTS } from './session-preview-source.js';
 import { applyRemoteChildPlan, CHILD_PLAN_PATH } from './remote-child-plan.js';
 import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-commands.js';
@@ -19,7 +20,7 @@ import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
-import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
+import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, DashboardEventPosition, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService, applicationJson, type LedgerStatus } from './security/bridge/security.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, peerRouteChannel } from './protocol/peer-routing.js';
@@ -436,6 +437,42 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     for (const wake of this.localEventWaiters) wake();
   }
 
+  /** Bounded replay for a local long poll or an authenticated dashboard event request. */
+  private async readEventPage(after: number, waitMs: number, userId?: string): Promise<LocalEventPage> {
+    if (after === this.localEventSequence) await new Promise<void>(resolve => {
+      const wake = () => { clearTimeout(timer); this.localEventWaiters.delete(wake); resolve(); };
+      const timer = setTimeout(wake, waitMs); this.localEventWaiters.add(wake);
+    });
+    let reset = after > this.localEventSequence || after < (this.localEvents[0]?.cursor ?? this.localEventSequence + 1) - 1;
+    const events: LocalEventPage['events'] = [];
+    let bytes = 0;
+    let cursor = reset ? 0 : after;
+    // Leave room for the encrypted owner reply nested inside a gateway reply.
+    const limit = userId ? 112_000 : 250_000;
+    for (const event of this.localEvents) {
+      if (event.cursor <= cursor) continue;
+      if (userId && !isDashboardEventChannel(event.channel, userId)) { cursor = event.cursor; continue; }
+      const size = Buffer.byteLength(JSON.stringify(event));
+      if (size > limit) { cursor = event.cursor; reset = true; continue; }
+      if (bytes + size > limit) break;
+      events.push(event); bytes += size; cursor = event.cursor;
+    }
+    return { events, cursor: this.localEvents.length ? cursor : this.localEventSequence, reset };
+  }
+
+  dashboardEventPosition(): DashboardEventPosition {
+    if (!this.security) throw new Error('Security is starting');
+    return { cursor: this.localEventSequence, epoch: this.security.receiverEpoch };
+  }
+
+  async dashboardEvents(after: number, epoch: string | null): Promise<ApplicationJson> {
+    const security = this.security;
+    if (!security) throw new Error('Security is starting');
+    if (epoch !== security.receiverEpoch) return { events: [], cursor: this.localEventSequence, reset: true, epoch: security.receiverEpoch };
+    const page = await this.readEventPage(after, 4000, security.options.relayUserId);
+    return applicationJson({ ...page, epoch });
+  }
+
   async dispatchSecure(message: VerifiedApplication, clientGone?: AbortSignal): Promise<ApplicationJson> {
     return sessionRequestPrincipal.run(message.principal, () => this.dispatchAuthorized(message, clientGone));
   }
@@ -592,23 +629,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const raw = url.searchParams.get('after') ?? '0';
       if (!/^\d{1,16}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Error('Invalid event cursor');
       const after = Number(raw);
-      if (after === this.localEventSequence) await new Promise<void>(resolve => {
-        const wake = () => { clearTimeout(timer); this.localEventWaiters.delete(wake); resolve(); };
-        const timer = setTimeout(wake, 20000); this.localEventWaiters.add(wake);
-      });
+      const page = await this.readEventPage(after, 20000);
       await this.security.revalidate(message.principal);
-      let reset = after > this.localEventSequence || after < (this.localEvents[0]?.cursor ?? this.localEventSequence + 1) - 1;
-      const events = this.localEvents.filter(event => reset || event.cursor > after);
-      const page: LocalEventPage['events'] = [];
-      let bytes = 0;
-      let cursor = reset ? 0 : after;
-      for (const event of events) {
-        const size = Buffer.byteLength(JSON.stringify(event));
-        if (size > 250000) { cursor = event.cursor; reset = true; continue; }
-        if (bytes + size > 250000) break;
-        page.push(event); bytes += size; cursor = event.cursor;
-      }
-      return applicationJson({ events: page, cursor: events.length ? cursor : this.localEventSequence, reset });
+      return applicationJson(page);
     }
     const input = message.application.data as { body?: ApplicationJson; callerSessionId?: string };
     const request = Readable.from([Buffer.from(JSON.stringify(input.body ?? {}), 'utf8')]) as unknown as IncomingMessage;

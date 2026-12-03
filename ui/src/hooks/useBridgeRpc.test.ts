@@ -38,6 +38,12 @@ describe("createRpcCore", () => {
       const rejected = expect(pending).rejects.toThrow('timed out'); await vi.advanceTimersByTimeAsync(100); await rejected;
       expect(admission?.signal?.aborted).toBe(true);
     });
+    it("identifies a timed-out transmission so the caller can check the durable result", async () => {
+      const timed = createRpcCore((_command, options) => { options!.delivery!.phase = "attempted"; }, 100);
+      const result = expect(timed.sendCommand(cmd("lost", "answer_session_attention"))).rejects.toMatchObject({ code: "outcome_unknown" });
+      await vi.advanceTimersByTimeAsync(100);
+      await result;
+    });
     it("rejects asynchronous encryption/approval failures immediately and clears pending timeouts", async () => {
       const unavailable = createRpcCore(() => Promise.reject(new Error("approval_required")));
       await expect(unavailable.sendCommand(cmd("blocked"))).rejects.toThrow("approval_required");

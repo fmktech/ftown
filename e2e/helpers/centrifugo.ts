@@ -59,38 +59,6 @@ export async function terminalChannelPresent(
   return !!info && (info.num_clients ?? 0) > 0;
 }
 
-/**
- * Active session ids for this user, derived from `terminal-input:<sid>#<email>`
- * channels — the bridge subscribes to one per session on create, regardless of
- * transport, so this is a transport-independent inventory of live sessions.
- */
-export async function sessionIdsFor(email: string): Promise<Set<string>> {
-  const channels = await listChannels();
-  const ids = new Set<string>();
-  const suffix = `#${email}`;
-  for (const c of Object.keys(channels)) {
-    if (c.startsWith("terminal-input:") && c.endsWith(suffix)) {
-      ids.add(c.slice("terminal-input:".length, c.length - suffix.length));
-    }
-  }
-  return ids;
-}
-
-/** Wait until a session id not present in `before` appears; return it. */
-export async function waitForNewSessionId(
-  email: string,
-  before: Set<string>,
-  { timeoutMs = 20_000, intervalMs = 300 }: { timeoutMs?: number; intervalMs?: number } = {},
-): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const now = await sessionIdsFor(email);
-    for (const id of now) if (!before.has(id)) return id;
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
-  throw new Error("timed out waiting for a new session id to appear");
-}
-
 /** Subscriber count on the control-plane channel commands:rpc#<email>. */
 export async function commandsRpcClients(email: string): Promise<number> {
   const channels = await listChannels();

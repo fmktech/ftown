@@ -1,10 +1,11 @@
+import { waitForSessionId, localSessionIds } from "../helpers/bridge-api";
 import { expect, type BrowserContext } from "@playwright/test";
 import jwt from "jsonwebtoken";
 import { test } from "../helpers/fixtures";
 import { login, sharedAccountId, waitForBridgeOnline, createShellSession, getCentrifugoToken } from "../helpers/app";
 import { browserEndpointId } from "../helpers/passkey";
 import { revokeDevices } from "../helpers/ledger-admin";
-import { sessionIdsFor, waitForNewSessionId, commandsRpcClients } from "../helpers/centrifugo";
+import { commandsRpcClients } from "../helpers/centrifugo";
 import { attemptSubscribe, attemptPublish, type CentrifugoAttempt } from "../helpers/centrifugo-raw";
 import { CENTRIFUGO_TOKEN_SECRET, TOKEN_AUDIENCE, UI_BASE_URL } from "../helpers/config";
 
@@ -49,9 +50,9 @@ test.describe("IDOR: relay channel guards of the shared account", () => {
     const accountId = sharedAccountId();
     await login(pageA);
     await waitForBridgeOnline(pageA);
-    const before = await sessionIdsFor(accountId);
-    await createShellSession(pageA, `idor-A-${Date.now()}`);
-    const sid = await waitForNewSessionId(accountId, before);
+    const name = `idor-A-${Date.now()}`;
+    await createShellSession(pageA, name);
+    const sid = await waitForSessionId(name);
     tenantA = { accountId, sid, token: await getCentrifugoToken(pageA) };
   });
 
@@ -99,7 +100,7 @@ test.describe("IDOR: relay channel guards of the shared account", () => {
     // into this channel: account-isolation.spec.ts.)
     const channel = `commands:rpc#${tenantA.accountId}`;
     expect(await commandsRpcClients(tenantA.accountId)).toBeGreaterThanOrEqual(1);
-    const before = await sessionIdsFor(tenantA.accountId);
+    const before = await localSessionIds();
 
     const own = await attemptPublish(tenantA.token, channel, {
       type: "create_session",
@@ -108,7 +109,7 @@ test.describe("IDOR: relay channel guards of the shared account", () => {
     });
     expect(own.ok, "the broker accepts the account's own raw publish; the bridge must still refuse it").toBe(true);
     await new Promise((r) => setTimeout(r, 3000));
-    const after = await sessionIdsFor(tenantA.accountId);
+    const after = await localSessionIds();
     expect(
       [...after].filter((id) => !before.has(id)),
       `SECURITY: a plaintext create_session on ${channel} spawned a session - an unencrypted command crossed the execution boundary.`,
@@ -128,23 +129,21 @@ test.describe("IDOR: relay channel guards of the shared account", () => {
       const start = frames.length;
       const name = `idor-A-encrypted-${Date.now()}`;
       await createShellSession(page, name);
-      const newId = await waitForNewSessionId(tenantA.accountId, before);
+      const newId = await waitForSessionId(name);
       expect(newId, "the signed-in browser's encrypted command should spawn a session").toBeTruthy();
       await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
       const sent = frames.slice(start);
-      // The command leaves the browser sealed: on the bridge's direct channel (a loopback WebSocket here), or, when the bridge
-      // cannot be reached directly, as a publish on the relay's commands:rpc channel. Either way it is never plaintext.
+      // Inspect the owning bridge’s loopback WebSocket, where browser commands travel in this setup.
       type Sealed = { type?: string; purpose?: string; channel?: string; enc?: string; ciphertext?: string };
       const sealed = (d: Sealed | undefined): boolean => d?.type === "ftown_encrypted" && d.purpose === "application"
         && typeof d.enc === "string" && typeof d.ciphertext === "string";
       const encrypted = sent.some((frame) => frame.split("\n").some((line) => {
         try {
-          const cmd = JSON.parse(line) as ({ publish?: { channel?: string; data?: Sealed } } & Sealed) | null;
-          if (cmd?.publish) return cmd.publish.channel === channel && sealed(cmd.publish.data);
+          const cmd = JSON.parse(line) as Sealed | null;
           return sealed(cmd ?? undefined) && typeof cmd?.channel === "string" && cmd.channel.startsWith("direct:");
         } catch { return false; }
       }));
-      expect(encrypted, "browser sends the command as an encrypted application envelope (direct channel or commands:rpc)").toBe(true);
+      expect(encrypted, "browser sends an encrypted application envelope on the direct channel").toBe(true);
       expect(sent.join("\n")).not.toContain(name);
       expect(sent.join("\n")).not.toContain('"type":"create_session"');
     } finally {

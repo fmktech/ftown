@@ -61,7 +61,7 @@ export interface LoopbackPeerApi {
   /** Whether the bridge announced that this channel answers dashboard commands. */
   canCommand?(): boolean;
   whenCommandsKnown?(): Promise<boolean>;
-  command?(route: DirectCommandRoute, data: unknown): DirectCommandHandle<ApplicationJson>;
+  command?(route: DirectCommandRoute, data: unknown, beforeSend?: () => void): DirectCommandHandle<ApplicationJson>;
 }
 
 export type LoopbackPeerFactory = (opts: LoopbackPeerOptions) => LoopbackPeerApi;
@@ -244,7 +244,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
    * Sends one dashboard command on this channel, in call order with other commands and terminal frames. `sent` settles once the
    * command has left; `answer` settles with the bridge's reply, or rejects with DirectUnsentError when it never left.
    */
-  command(route: DirectCommandRoute, data: unknown): DirectCommandHandle<ApplicationJson> {
+  command(route: DirectCommandRoute, data: unknown, beforeSend?: () => void): DirectCommandHandle<ApplicationJson> {
     let markSent!: () => void;
     const sent = new Promise<void>(resolve => { markSent = resolve; });
     const answer = new Promise<ApplicationJson>((resolve, reject) => {
@@ -252,6 +252,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
         if (this.closed || !this.securityRuntime) { reject(new DirectUnsentError()); markSent(); return; }
         let transmitted = false;
         this.securityRuntime.request(this.bridgeId, this.secureChannel(), route, data, async packet => {
+          beforeSend?.();
           if (!this.ws || this.ws.readyState !== WS_OPEN || this.closed) throw new Error('Direct channel closed');
           this.ws.send(JSON.stringify(packet));
           transmitted = true; markSent();

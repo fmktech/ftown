@@ -204,6 +204,21 @@ describe('dashboard commands on the encrypted loopback peer', () => {
     f.peer.close(); f.runtime.dispose();
   });
 
+  it('an action cancelled while waiting for encryption never reaches the owner', async () => {
+    const f = await fixture(); f.socket.open(); await f.connecting; await capabilities(f);
+    const before = f.socket.sent.length;
+    const cancellation = new AbortController();
+    const handle = f.peer.command({ ...route('cancelled-write'), command: 'stop_session', sessionId: 's' },
+      { type: 'stop_session', requestId: 'cancelled-write', payload: { sessionId: 's', bridgeId: 'bridge-one' } },
+      () => cancellation.signal.throwIfAborted());
+    cancellation.abort();
+    try {
+      await handle.sent;
+      expect(f.socket.sent).toHaveLength(before);
+      await expect(handle.answer).rejects.toMatchObject({ name: 'DirectUnsentError' });
+    } finally { f.peer.close(); f.runtime.dispose(); }
+  });
+
   it('reports a command on a closed peer as never sent', async () => {
     const f = await fixture(); f.socket.open(); await f.connecting; f.peer.close();
     const handle = f.peer.command(route('read-three'), {});

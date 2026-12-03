@@ -359,8 +359,7 @@ test("mobile Workspace tab keeps its name with a waiting description", async ({ 
     await page.getByRole("tab", { name: "Terminal", exact: true }).click();
     const workspaceTab = page.getByRole("tab", { name: "Workspace", exact: true });
     await expect(workspaceTab).toBeVisible();
-    const describedby = await workspaceTab.getAttribute("aria-describedby");
-    expect(describedby).toBe("mobile-tab-inbox-waiting");
+    await expect(workspaceTab).toHaveAttribute("aria-describedby", "mobile-tab-inbox-waiting");
     await expect(page.locator("#mobile-tab-inbox-waiting")).toHaveText("1 waiting");
     expect(await workspaceTab.locator(".mobile-tab-inbox-badge").textContent()).toBe("1");
   } finally { if (id) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }

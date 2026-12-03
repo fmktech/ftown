@@ -33,6 +33,7 @@ vi.mock("@/lib/secure-message-client", () => ({
   SecureMessageClient: class {
     request = vi.fn(async (command: unknown) => ({ requestId: (command as { requestId: string }).requestId, success: true, data: { echo: command } }));
     constructor(_raw: unknown, public userId: string) { mocks.secure.push(this); }
+    hasPeerRoute() { return false; }
     dispose() {} setDirectCommands() {} publish() { return Promise.resolve(); } getSubscription() { return null; }
     newSubscription() {
       const handlers = new Map<string, (() => void)[]>();
@@ -43,9 +44,9 @@ vi.mock("@/lib/secure-message-client", () => ({
   },
 }));
 vi.mock("@/lib/direct-transport/hybrid-terminal-transport", () => ({ HybridTerminalTransport: class {
-  remembered: [string, unknown][] = [];
+  remembered: [string, unknown, unknown][] = [];
   constructor() { mocks.transports.push(this); }
-  dispose() {} connectRemembered() {} rememberAddress(bridgeId: string, address: unknown) { this.remembered.push([bridgeId, address]); }
+  dispose() {} connectRemembered() {} rememberAddress(bridgeId: string, address: unknown, localPort?: unknown) { this.remembered.push([bridgeId, address, localPort]); }
 } }));
 import { LEDGER_PRESENCE_POLL_MS, parseLedgerMessage, useCentrifugo } from "./useCentrifugo";
 import type { LedgerPeersTransport } from "@/lib/ledger-peers";
@@ -86,10 +87,10 @@ describe("direct address", () => {
     const ledger = fakeLedger();
     renderHook(() => useCentrifugo(jwt, "wss://relay.test", accountId, { securityRuntime: trustState.runtime, ledger }));
     const secure = mocks.secure[0] as unknown as { request: ReturnType<typeof vi.fn> };
-    secure.request.mockImplementation(async (command: { requestId: string }) => ({ requestId: command.requestId, success: true, data: { bridgeId: "bridge-1", address } }));
+    secure.request.mockImplementation(async (command: { requestId: string }) => ({ requestId: command.requestId, success: true, data: { bridgeId: "bridge-1", address, localPort: 42420 } }));
     expect(asks()).toEqual([]);
     act(() => trustState.ready());
-    await vi.waitFor(() => expect((mocks.transports[0] as { remembered: unknown[] }).remembered).toEqual([["bridge-1", address]]));
+    await vi.waitFor(() => expect((mocks.transports[0] as { remembered: unknown[] }).remembered).toEqual([["bridge-1", address, 42420]]));
     expect(asks()).toEqual([{ type: "get_direct_address", requestId: expect.any(String), payload: { bridgeId: "bridge-1" } }]);
     // Later trust changes do not ask again.
     act(() => trustState.ready());

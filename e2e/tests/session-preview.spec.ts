@@ -155,8 +155,8 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
     await expect(documentFrame(page, fileName).locator("#security")).toHaveAttribute("data-fetch", "blocked");
     expect(await page.locator("body").getAttribute("data-preview-escaped")).toBeNull();
     expect(prohibitedRequests).toBe(0);
-    await expect.poll(() => transport.reads.filter((entry) => entry.previewId === registration && entry.state === "chunk" && entry.transport === "cloud").length).toBeGreaterThan(1);
-    expect(transport.encryptedCloudPublications).toBeGreaterThan(0);
+    await expect.poll(() => transport.reads.filter((entry) => entry.previewId === registration && entry.state === "chunk" && entry.transport === "direct").length).toBeGreaterThan(1);
+    expect(transport.reads.some(entry => entry.transport === "cloud")).toBe(false);
     expect(transport.leaked).toBe(false);
 
     const count = documentFrame(page, fileName).getByRole("button", { name: /^Count:/ });

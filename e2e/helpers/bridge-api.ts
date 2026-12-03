@@ -172,3 +172,25 @@ export async function bridgeApiFetch(
     req.end();
   });
 }
+
+/** Read the owning bridge's session inventory, including when the relay carries no session channels. */
+async function listLocalSessions(bridgeHome?: string): Promise<{ id: string; name: string }[]> {
+  const result = await bridgeApiFetch("GET", "/api/sessions", { bridgeHome });
+  const { sessions } = result.body as { sessions?: { id: string; name: string }[] };
+  if (result.status !== 200 || !Array.isArray(sessions)) throw new Error("Could not read bridge session inventory");
+  return sessions;
+}
+
+export async function localSessionIds(bridgeHome?: string): Promise<Set<string>> {
+  return new Set((await listLocalSessions(bridgeHome)).map(session => session.id));
+}
+
+export async function waitForSessionId(name: string, bridgeHome?: string): Promise<string> {
+  const deadline = Date.now() + 20_000;
+  do {
+    const session = (await listLocalSessions(bridgeHome)).find(row => row.name === name);
+    if (session) return session.id;
+    await new Promise(resolve => setTimeout(resolve, 300));
+  } while (Date.now() < deadline);
+  throw new Error(`Timed out waiting for session ${name} on its owning bridge`);
+}

@@ -21,8 +21,7 @@ import { MAX_LINK_SDP_CHARS, PeerLinkError } from './peer-link.js';
  * to this bridge. The peer authorizes this bridge as a read + control principal (see BridgePolicyStore.projectLedger); admin
  * (security) operations are never available across bridges.
  *
- * The relay is the fallback path. The first request to a peer also asks it (one sealed request over the relay) to open a direct
- * bridge-to-bridge link (see peer-link.ts); once that is open, requests to the peer travel on it and the relay is not involved.
+ * The relay carries the handshake and WebRTC negotiation. Application requests wait for a direct link.
  */
 
 export const PEER_HTTP_METHODS = ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'] as const;
@@ -150,17 +149,30 @@ export class PeerControl {
     if (path === '/api/peers' || path.startsWith('/api/peers/') || path.startsWith('/api/peers?')) throw new PeerTargetError(400, 'Cross-bridge requests cannot be chained');
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new PeerTargetError(400, 'Invalid timeout');
     const peer = this.resolve(target);
-    const linked = this.directPath(peer);
-    if (!linked) {
-      this.link(peer);
-      return this.request(peer, this.relay(peer), method as PeerHttpMethod, path, body, timeoutMs);
-    }
-    try { return await this.request(peer, linked, method as PeerHttpMethod, path, body, timeoutMs); }
-    catch (error) {
-      if (!(error instanceof PeerLinkError)) throw error;
-      // Nothing left this bridge, or a read went unanswered: the relay can carry it. A lost change is reported, never repeated.
-      if (error.reason === 'lost' && method !== 'GET') throw new Error('Direct link lost before the peer answered');
-      return this.request(peer, this.relay(peer), method as PeerHttpMethod, path, body, timeoutMs);
+    const deadline = performance.now() + timeoutMs;
+    for (let attempt = 0; ; attempt++) {
+      let route = this.directPath(peer);
+      if (!route) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([this.connectDirect(peer.bridgeId), new Promise<void>(resolve => {
+            timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+          })]);
+        } finally { clearTimeout(timer); }
+        route = this.directPath(peer);
+      }
+      const remaining = Math.ceil(deadline - performance.now());
+      if (!route || remaining <= 0) throw new PeerTargetError(503, `No data connection to ${peer.label || peer.bridgeId}; request not sent`);
+      try { return await this.request(peer, route, method as PeerHttpMethod, path, body, remaining); }
+      catch (error) {
+        if (!(error instanceof PeerLinkError)) throw error;
+        if (error.reason === 'lost' && method !== 'GET') {
+          throw new PeerTargetError(504, 'Direct link lost before confirmation; the change may have been applied');
+        }
+        if (attempt > 0 || performance.now() >= deadline) {
+          throw new PeerTargetError(503, error.reason === 'lost' ? 'Direct read lost before the peer answered' : 'Direct request was not sent');
+        }
+      }
     }
   }
 
@@ -179,14 +191,27 @@ export class PeerControl {
     const peer = this.resolve(target);
     const route = this.directPath(peer);
     if (!route) throw new PeerTargetError(503, 'Direct bridge link unavailable');
-    return this.request(peer, route, 'POST', path, body, TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS);
+    // A forwarded dashboard request may hold a preview read or await a command for up to 40 seconds.
+    const timeoutMs = path === PEER_BROWSER_PACKET ? DEFAULT_TIMEOUT_MS : TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS;
+    return this.request(peer, route, 'POST', path, body, timeoutMs);
   }
 
   private async request(peer: LedgerBridge, route: PeerPath, method: PeerHttpMethod, path: string, body: unknown,
     timeoutMs: number): Promise<{ status: number; body: ApplicationJson }> {
+    const deadline = performance.now() + timeoutMs;
     for (let attempt = 0; ; attempt++) {
-      const epoch = this.epochs.get(peer.bridgeId) ?? await this.hello(peer, route, HELLO_TIMEOUT_MS);
-      const result = await this.exchange(peer, route, epoch, method, path, body, timeoutMs);
+      let epoch = this.epochs.get(peer.bridgeId);
+      if (!epoch) {
+        try { epoch = await this.hello(peer, route, Math.min(HELLO_TIMEOUT_MS, timeoutMs)); }
+        catch (error) {
+          // A lost handshake precedes dispatch of the user's request.
+          if (error instanceof PeerLinkError) throw new PeerLinkError('unsent');
+          throw error;
+        }
+      }
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new PeerTargetError(504, 'Request expired before it could be sent');
+      const result = await this.exchange(peer, route, epoch, method, path, body, remaining);
       const answer = result.body;
       const code = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer.code : undefined;
       // The peer restarted since our handshake: it refused before dispatching anything, so one retry with a fresh epoch is safe.
@@ -225,7 +250,7 @@ export class PeerControl {
     return { direct: true, channel, send: (packet, timeoutMs) => direct.exchange(peer.bridgeId, packet, timeoutMs) };
   }
 
-  /** Asks the peer, over the relay, to open a direct link. Runs beside the request that triggered it and never fails it. */
+  /** Shares one relay-signaled dial among concurrent callers. */
   private link(peer: LedgerBridge): void {
     if (!this.direct || !this.transport.peerChannel() || this.linking.has(peer.bridgeId)) return;
     const attempt = this.direct.ensure(peer, async offer => {

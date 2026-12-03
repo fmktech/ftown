@@ -1126,6 +1126,81 @@ describe("structured attention questions", () => {
       payload: { bridgeId: "bridge", sessionId: "agent", eventId: "other-item" } }));
   });
 
+  it.each(["answerSessionAttention", "answerAttentionItem"] as const)("confirms a lost %s receipt from the owning bridge without sending another answer", async method => {
+    const isChild = method === "answerAttentionItem";
+    const item = { ...saved, prompt: mailPrompt };
+    const eventId = isChild ? "other-open-question" : saved.id;
+    const delivery = isChild ? "mail" : "waiter";
+    const h = durableSetup(async command => {
+      if (command.type === "answer_session_attention") {
+        if (isChild) throw Object.assign(new Error("late"), { code: "outcome_unknown" });
+        return { requestId: "r", success: false, data: { code: "outcome_unknown" } };
+      }
+      if (command.type === "get_session_attention_result") return respond(isChild ? item : null, {
+        bridgeId: "bridge", eventId, state: "resolved", answeredBy: { kind: "human" },
+        answer: { answers, answeredAt: saved.createdAt, ...(isChild ? { delivery } : {}) }, delivery,
+      });
+      return respond(item);
+    });
+    await settle();
+    h.rpc.sendCommand.mockClear();
+    const notice = { ...h.current()!.attention!, attentionId: eventId };
+    let result: unknown;
+    await act(async () => { result = await h.result.current[method]("agent", notice, answers); });
+    expect(result).toEqual({ ok: true, delivery });
+    expect(h.rpc.sendCommand.mock.calls.map(([command]) => command.type)).toEqual(["answer_session_attention", "get_session_attention_result"]);
+    expect(h.rpc.sendCommand.mock.calls[1][0].payload).toEqual({ bridgeId: "bridge", sessionId: "agent", eventId });
+    expect(h.current()?.attention?.attentionId).toBe(isChild ? saved.id : undefined);
+  });
+
+  it("checks an unconfirmed attempt before a later send and preserves an open question for an explicit retry", async () => {
+    const item = { ...saved, prompt: mailPrompt };
+    let ready = false;
+    const h = durableSetup(async command => {
+      if (command.type === "answer_session_attention") return ready ? respond(null, { delivery: "mail" })
+        : { requestId: "r", success: false, data: { code: "outcome_unknown" } };
+      if (command.type === "get_session_attention_result") return ready ? respond(item, { bridgeId: "bridge", eventId: item.id, state: "open" })
+        : { requestId: "r", success: false, data: { code: "no_data_connection" } };
+      return respond(item);
+    });
+    await settle();
+    h.rpc.sendCommand.mockClear();
+    const notice = h.current()!.attention!;
+    const submit = () => h.result.current.answerSessionAttention("agent", notice, answers);
+    await act(async () => {
+      expect(await submit()).toMatchObject({ ok: false, code: "outcome_unknown" });
+      expect(await submit()).toMatchObject({ ok: false, code: "outcome_unknown" });
+    });
+    expect(h.current()?.attention?.attentionId).toBe(item.id);
+    expect(h.rpc.sendCommand.mock.calls.map(([command]) => command.type)).toEqual(["answer_session_attention", "get_session_attention_result", "get_session_attention_result"]);
+    ready = true;
+    await act(async () => { expect(await submit()).toEqual({ ok: true, delivery: "mail" }); });
+    expect(h.rpc.sendCommand.mock.calls.slice(-2).map(([command]) => command.type)).toEqual(["get_session_attention_result", "answer_session_attention"]);
+  });
+
+  it.each([
+    [{ bridgeId: "another-host" }, "outcome_unknown"],
+    [{ eventId: "another-question" }, "outcome_unknown"],
+    [{ sessionId: "another-session" }, "outcome_unknown"],
+    [{ sequence: -1 }, "outcome_unknown"],
+    [{ delivery: "invalid" }, "outcome_unknown"],
+    [{ answeredBy: { kind: "session" } }, "attention_already_resolved"],
+    [{ answer: { answers: [{ selected: [0] }], answeredAt: saved.createdAt } }, "attention_already_resolved"],
+    [{ state: "open", answer: undefined, delivery: undefined, answeredBy: undefined }, "answer_still_open"],
+  ] as const)("never confirms an unrelated, different or open receipt %o", async (fields, code) => {
+    const item = { ...saved, prompt: mailPrompt };
+    const h = durableSetup(async command => {
+      if (command.type === "answer_session_attention") return { requestId: "r", success: false, data: { code: "outcome_unknown" } };
+      if (command.type === "get_session_attention_result") return respond(null, { bridgeId: "bridge", eventId: item.id,
+        state: "resolved", answeredBy: { kind: "human" }, delivery: "waiter", answer: { answers, answeredAt: saved.createdAt }, ...fields });
+      return respond(item);
+    });
+    await settle();
+    const notice = h.current()!.attention!;
+    await act(async () => { expect(await h.result.current.answerSessionAttention("agent", notice, answers)).toMatchObject({ ok: false, code }); });
+    expect(h.rpc.sendCommand.mock.calls.filter(([command]) => command.type === "answer_session_attention")).toHaveLength(1);
+  });
+
   it("does not send without an attentionId or a prompt", async () => {
     const h = durableSetup(async () => respond({ ...saved, prompt: mailPrompt }));
     await settle();

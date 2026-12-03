@@ -65,10 +65,9 @@ export async function clickPreviewLinkAndExpectSelected(page: Page, fromFileName
 }
 
 export interface CliOutput { code: number; stdout: string; stderr: string }
-export interface PreviewReadObservation { state: string; previewId: string; transport: "cloud" | "local"; offset?: number; encoding?: "gzip" }
+export interface PreviewReadObservation { state: string; previewId: string; transport: "cloud" | "direct" | "local"; offset?: number; encoding?: "gzip" }
 export interface PreviewTransportObservation {
   reads: PreviewReadObservation[];
-  encryptedCloudPublications: number;
   encryptedLocalRequests: number;
   leaked: boolean;
   markers: Set<string>;
@@ -203,14 +202,13 @@ export function previewSimpleHtml(marker: string, version: number): string {
 
 /** Passive crypto observation keeps real authentication and every native result intact. */
 export async function observePreviewTransport(page: Page, localPort: number): Promise<PreviewTransportObservation> {
-  const observation: PreviewTransportObservation = { reads: [], encryptedCloudPublications: 0, encryptedLocalRequests: 0, leaked: false, markers: new Set() };
+  const observation: PreviewTransportObservation = { reads: [], encryptedLocalRequests: 0, leaked: false, markers: new Set() };
   const inspect = (text: string) => { if ([...observation.markers].some((marker) => text.includes(marker))) observation.leaked = true; };
   page.on("websocket", (socket) => {
-    if (!socket.url().includes("/connection/websocket")) return;
+    if (!["/connection/websocket", "/ws"].includes(new URL(socket.url()).pathname)) return;
     socket.on("framereceived", (frame) => {
       const text = typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8");
       inspect(text);
-      if (text.includes('"ftown_encrypted"')) observation.encryptedCloudPublications++;
     });
     socket.on("framesent", (frame) => inspect(typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8")));
   });
@@ -243,7 +241,7 @@ export async function observePreviewTransport(page: Page, localPort: number): Pr
         if (typeof value.state !== "string" || typeof value.previewId !== "string") return result;
         const binding = globalThis as typeof globalThis & { __recordSessionPreviewRead: (entry: PreviewReadObservation) => Promise<void> };
         await binding.__recordSessionPreviewRead({ state: value.state, previewId: value.previewId,
-          transport: header[7].startsWith("local-http:") ? "local" : "cloud", ...(value.encoding === "gzip" ? { encoding: "gzip" } : {}),
+          transport: header[7].startsWith("direct:") ? "direct" : header[7].startsWith("local-http:") ? "local" : "cloud", ...(value.encoding === "gzip" ? { encoding: "gzip" } : {}),
           ...(typeof value.offset === "number" ? { offset: value.offset } : {}) });
       } catch { /* Observing cannot alter successful native decryption. */ }
       return result;

@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { UI_BASE_URL } from "./config";
 import { createShellSessionWhenAccepted, getCentrifugoToken, waitForBridgeOnline } from "./app";
-import { tryReadBridgePointer, type BridgePointer } from "./bridge-api";
-import { sessionIdsFor, waitForBridgePresence, waitForNewSessionId } from "./centrifugo";
+import { tryReadBridgePointer, type BridgePointer, waitForSessionId } from "./bridge-api";
+import { waitForBridgePresence } from "./centrifugo";
 import { startIsolatedBridge, type IsolatedBridge } from "./ledger-bridge";
 import { startReadinessProbe, type ReadinessProbe } from "./readiness";
 import { approvePairLink, browserEndpointId, createAccountViaUi, readRunAccount, virtualAuthenticator, type RunAccount } from "./passkey";
@@ -132,12 +132,12 @@ export async function createSecondAccount(browser: Browser, options: { name?: st
         const bridgeId = paired.bridgeId;
         await page.goto("/dashboard");
         await waitForBridgeOnline(page);
-        const before = await sessionIdsFor(accountId);
+
         // The computer was just paired: its first encrypted requests from this browser may be refused for a few seconds.
         try {
           await createShellSessionWhenAccepted(page, sessionName, bridgeId, probe ? { probe, origin: "pairing approved" } : undefined);
         } finally { probe?.stop(); probe = null; }
-        return waitForNewSessionId(accountId, before);
+        return waitForSessionId(sessionName, paired.bridge.home);
       },
       relayToken: () => getCentrifugoToken(page),
       stopBridge,

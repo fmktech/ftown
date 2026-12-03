@@ -9,9 +9,8 @@ import { signWithBrowserDeviceKey } from "../helpers/browser-proof";
 import { withDb } from "../helpers/db";
 import { test } from "../helpers/fixtures";
 import { createShellSessionWhenAccepted, getCentrifugoToken, login, openSession, runMarkerInTerminal, sharedAccountId, waitForBridgeOnline } from "../helpers/app";
-import { readBridgePointer } from "../helpers/bridge-api";
+import { readBridgePointer, waitForSessionId, localSessionIds } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR, UI_BASE_URL } from "../helpers/config";
-import { sessionIdsFor, waitForNewSessionId } from "../helpers/centrifugo";
 import { attemptPublish, attemptSubscribe, type CentrifugoAttempt } from "../helpers/centrifugo-raw";
 import {
   browserDevice, channelsLib, importAuthKey, ledgerCredentialId, ledgerLib, passkeyAssertion, requestRelayToken, revokeDevices, serverLedger,
@@ -200,16 +199,14 @@ test.describe("account isolation: two real accounts on one server", () => {
     const sessionName = `iso-A-${hex()}`;
     const hostBridgeId = readBridgePointer().bridgeId;
     let computers: number;
-    let before: Set<string>;
     try {
       await waitForBridgeOnline(page);
       await expect.poll(() => computerCount(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
       computers = await computerCount(page);
-      before = await sessionIdsFor(accountId);
       // This browser was just added to A: the computer may refuse its first encrypted requests for a few seconds.
       await createShellSessionWhenAccepted(page, sessionName, hostBridgeId, { probe, origin: "browser added" });
     } finally { probe.stop(); }
-    const sid = await waitForNewSessionId(accountId, before);
+    const sid = await waitForSessionId(sessionName);
     await openSession(page, sessionName);
     await runMarkerInTerminal(page, `iso-a-baseline-${hex()}`);
     const { ledger, checkpoint } = await serverLedger(account);
@@ -554,7 +551,7 @@ test.describe("account isolation: two real accounts on one server", () => {
     const errors = a.pageErrors.length;
     const { accountChannel } = await channelsLib();
     const channel = accountChannel("commands:rpc", a.accountId);
-    const before = await sessionIdsFor(a.accountId);
+    const before = await localSessionIds();
     const spoof = `iso-B-spawned-${hex()}`;
     const marker = `XACCTCMD${hex()}`;
     await publishAsB(channel, [
@@ -565,7 +562,7 @@ test.describe("account isolation: two real accounts on one server", () => {
       garbageEnvelope(channel),
     ]);
     await a.page.waitForTimeout(SETTLE_MS);
-    expect([...await sessionIdsFor(a.accountId)].sort(), "SECURITY: B's command changed A's sessions").toEqual([...before].sort());
+    expect([...await localSessionIds()].sort(), "SECURITY: B's command changed A's sessions").toEqual([...before].sort());
     expect(await sharedHasSession(a.sid), "SECURITY: B killed A's session").toBe(true);
     expect(await sharedPane(a.sid)).not.toContain(marker);
     expect(await sidebarText(a.page)).not.toContain(spoof);
@@ -599,7 +596,7 @@ test.describe("account isolation: two real accounts on one server", () => {
     const errors = a.pageErrors.length;
     const { accountChannel } = await channelsLib();
     const channel = accountChannel("sessions:updates", a.accountId);
-    const idsBefore = await sessionIdsFor(a.accountId);
+    const idsBefore = await localSessionIds();
     const now = new Date().toISOString();
     const fake = `iso-B-fake-${hex()}`;
     const renamed = `iso-B-renamed-${hex()}`;
@@ -615,7 +612,7 @@ test.describe("account isolation: two real accounts on one server", () => {
     expect(sidebar, "SECURITY: B injected a session row into A's list").not.toContain(fake);
     expect(sidebar, "SECURITY: B renamed A's session").not.toContain(renamed);
     await expect(a.page.getByRole("button", { name: new RegExp(a.sessionName) }), "SECURITY: B removed A's session from A's list").toBeVisible();
-    expect([...await sessionIdsFor(a.accountId)].sort()).toEqual([...idsBefore].sort());
+    expect([...await localSessionIds()].sort()).toEqual([...idsBefore].sort());
     expect(a.pageErrors.slice(errors)).toEqual([]);
   });
 
@@ -699,7 +696,7 @@ test.describe("account isolation: two real accounts on one server", () => {
     await showASession();
     await runMarkerInTerminal(a.page, `iso-a-after-B-${hex()}`);
     expect(await sharedHasSession(a.sid)).toBe(true);
-    const ids = await sessionIdsFor(a.accountId);
+    const ids = await localSessionIds();
     expect(ids.has(a.sid)).toBe(true);
     expect(ids.has(b.sid)).toBe(false);
     const { checkpoint } = await serverLedger(a.account);

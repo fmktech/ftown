@@ -621,6 +621,28 @@ async function announceHarness(t: { after(fn: () => Promise<void>): void }, stic
   fetches.count = 0;
   return { w, security, fetches, serve: (ledger: Ledger) => { served = ledger; } };
 }
+test('an account bridge delivers live dashboard events by cursor and recovers a reader after a restart or missed history', async t => {
+  const { security, w } = await announceHarness(t);
+  const server = new LocalApiServer();
+  server.setSecurity(security, { protocolVersion: 1, ownerId: w.accountId, bridgeId: 'studio', endpoint: w.bridge.endpoint,
+    relayUserId: w.accountId }, async () => null);
+  const relay = new CentrifugoClient('ws://127.0.0.1:1', '', async () => '');
+  relay.setSecurity(security);
+  relay.onLocalPublication((channel, data) => server.recordPublication(channel, data));
+  const read = (cursor: number, epoch: string | null) => server.dashboardEvents(cursor, epoch) as Promise<LocalEventPage & {epoch: string}>;
+  const first = await read(0, null);
+  assert.equal(first.reset, true);
+  const next = read(first.cursor, first.epoch);
+  await relay.publishHookEvent(w.accountId, 'child', { type: 'hook_event', eventName: 'AttentionSnapshot' });
+  const page = await next;
+  assert.deepEqual(page.events, [{ cursor: 1, channel: 'events:child#'+w.accountId, data: { type: 'hook_event', eventName: 'AttentionSnapshot' } }]);
+  assert.equal(page.reset, false);
+  server.recordPublication('commands:rpc#'+w.accountId, { type: 'webrtc_offer' });
+  server.recordPublication('events:child#'+w.accountId, { type: 'hook_event', data: 'a'.repeat(250_001) });
+  const gap = await read(page.cursor, first.epoch);
+  assert.deepEqual(gap, { events: [], cursor: 3, reset: true, epoch: first.epoch });
+  assert.deepEqual(await read(1, 'previous-boot'), gap);
+});
 /** Counts ECDSA verifications (WebCrypto) while installed. */
 function countVerifications(t: { after(fn: () => void | Promise<void>): void }): { count: number } {
   const counter = { count: 0 };

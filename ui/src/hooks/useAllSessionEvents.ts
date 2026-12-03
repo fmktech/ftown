@@ -6,6 +6,7 @@ import { sessionChannel } from "@security/ledger/channels";
 import { Session } from "@/types";
 import { clearsManualInputNotice, isAskUserQuestionTool, parseLenientPrompt, hookEventToActivity, extractManualInputNotice, extractToolLabel, isDurableNotice, isWithParentNotice, type ManualInputNotice } from "@/lib/hook-events";
 import type { AnswerSessionAttentionPayload, AttentionAnswerDelivery, AttentionAnswerEntry, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
+import { validateAttentionAnswer } from "../../../bridge/src/attention-prompt";
 import { TokenUsage } from "./useSessionEvents";
 import type { BridgeRpc } from "./useBridgeRpc";
 import type { CommandResponse, PersistedSessionAttention, SessionAttentionResponse } from "@/types";
@@ -77,6 +78,67 @@ function answerResponse(value: unknown, sessionId: string): { snapshot: SessionA
   const delivery = (value as Record<string, unknown> | null)?.delivery;
   if (!snapshot || typeof delivery !== "string" || !ANSWER_DELIVERIES.has(delivery)) return null;
   return { snapshot, delivery: delivery as AttentionAnswerDelivery };
+}
+
+/** An interrupted transport can lose a receipt after the bridge has already delivered the answer. */
+async function submitAttentionAnswer(
+  send: BridgeRpc["sendCommand"], payload: AnswerSessionAttentionPayload, prompt: AttentionPrompt,
+  uncertain: Set<string>, key: string, sameOwner: () => boolean,
+): Promise<CommandResponse> {
+  const { bridgeId, sessionId, eventId } = payload;
+  const requestId = uuidv4();
+  const failure = (code: string, error: string): CommandResponse => ({ requestId, success: false, data: { code }, error });
+  const unconfirmed = () => failure("outcome_unknown", "Your answer is saved in this form. Reconnect and submit again to check whether the bridge received it.");
+  async function checkReceipt(): Promise<CommandResponse> {
+    if (!sameOwner()) return unconfirmed();
+    const result = await send({ type: "get_session_attention_result", requestId: uuidv4(), payload: { bridgeId, sessionId, eventId } }).catch(() => null);
+    if (!sameOwner()) return unconfirmed();
+    if (!result?.success) {
+      const code = (result?.data as { code?: string } | undefined)?.code;
+      if (code === "unknown_command" || code === "unsupported_command" || result?.error === "Unknown command type: get_session_attention_result") {
+        return failure("outcome_unknown", "Update this computer’s ftown bridge, then submit again to check whether it received your answer.");
+      }
+      return unconfirmed();
+    }
+    if (!snapshotResponse(result.data, sessionId)) return unconfirmed();
+    const receipt = result.data as Record<string, unknown>;
+    if (receipt.bridgeId !== bridgeId || receipt.eventId !== eventId) return unconfirmed();
+    if (receipt.state === "open") {
+      if (receipt.answer !== undefined || receipt.answeredBy !== undefined || receipt.delivery !== undefined) return unconfirmed();
+      return failure("answer_still_open", "The bridge still shows this question as open. Submit your answer again.");
+    }
+    if (receipt.state !== "resolved") return unconfirmed();
+    const answer = receipt.answer as { answers?: unknown; answeredAt?: unknown; delivery?: unknown } | undefined;
+    const author = receipt.answeredBy as { kind?: unknown } | undefined;
+    const resolved = () => failure("attention_already_resolved", "This question was dismissed or answered differently.");
+    if (!answer || author?.kind === "session") return resolved();
+    if (author?.kind !== "human" || typeof answer.answeredAt !== "string" || !Number.isFinite(Date.parse(answer.answeredAt))) return unconfirmed();
+    const recorded = validateAttentionAnswer(prompt, answer.answers);
+    const submitted = validateAttentionAnswer(prompt, payload.answers);
+    if (!recorded.ok || !submitted.ok) return unconfirmed();
+    if (JSON.stringify(recorded.value) !== JSON.stringify(submitted.value)) return resolved();
+    if (receipt.delivery !== "mail" && receipt.delivery !== "waiter") return unconfirmed();
+    if (answer.delivery !== undefined && answer.delivery !== receipt.delivery) return unconfirmed();
+    return result;
+  }
+  const retainUnknown = (response: CommandResponse) => {
+    if (sameOwner() && (response.data as { code?: string } | undefined)?.code !== "outcome_unknown") uncertain.delete(key);
+    return response;
+  };
+  if (uncertain.has(key)) {
+    const checked = retainUnknown(await checkReceipt());
+    // A user explicitly tried again. Send only if the previous attempt is known to be open.
+    if (checked.success || (checked.data as { code?: string })?.code !== "answer_still_open") return checked;
+  }
+  if (!sameOwner()) return unconfirmed();
+  try {
+    const result = await send({ type: "answer_session_attention", requestId, payload });
+    if (result.success || (result.data as { code?: string } | undefined)?.code !== "outcome_unknown") return result;
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code !== "outcome_unknown") throw error;
+  }
+  uncertain.add(key);
+  return retainUnknown(await checkReceipt());
 }
 
 /** Routing fields are part of the item's identity: an escalate/answer keeps the id and sequence but changes these. */
@@ -193,6 +255,7 @@ export function useAllSessionEvents(
   const dismissedThrough = useRef(new Map<string, number>());
   const retries = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const retried = useRef(new Set<string>());
+  const uncertainAnswers = useRef(new Set<string>());
   const canonical = useRef(new Map<string, { sequence: number; activeId: string | null }>());
   /** With-parent snapshot items yielded to a displayed item that needs the human (per session). */
   const yieldedItems = useRef(new Map<string, Set<string>>());
@@ -817,7 +880,7 @@ export function useAllSessionEvents(
     for (const bridgeId of bridgeIds) {
       // A synthetic command subscription for a direct-only bridge may arrive on either side of the route change render.
       // Its direct route effect below also covers sessions discovered after that notification.
-      if (!directOnly.current?.has(bridgeId)) reconcileBridge(bridgeId);
+      if (client?.securityRuntime?.accountManaged || !directOnly.current?.has(bridgeId)) reconcileBridge(bridgeId);
     }
   }), [rpc?.onSubscribed, client, userId, reconcileBridge]);
 
@@ -933,19 +996,20 @@ export function useAllSessionEvents(
     });
   }, []);
 
-  const answerSessionAttention = useCallback(async (
-    sessionId: string, expected: ManualInputNotice, answers: AttentionAnswerEntry[],
+  const answerAttention = useCallback(async (
+    sessionId: string, expected: ManualInputNotice, answers: AttentionAnswerEntry[], displayed: boolean,
   ): Promise<AnswerSessionAttentionResult> => {
     const fail = (code: string, message: string): AnswerSessionAttentionResult => ({ ok: false, code, message });
     if (!expected.attentionId || !expected.prompt) return fail("attention_not_answerable", "This question cannot be answered here.");
     const currentNotice = activityRef.current.get(sessionId)?.attention;
-    if (!sameNotice(currentNotice, expected)) return fail("attention_changed", "This message has changed. Review the latest notice.");
+    if (displayed && !sameNotice(currentNotice, expected)) return fail("attention_changed", "This message has changed. Review the latest notice.");
     const session = sessionsRef.current.find(row => row.id === sessionId);
     const owner = subsRef.current.get(sessionId);
     const user = userIdRef.current;
     const activeClient = clientRef.current;
-    if (!session || !owner || !rpcRef.current || owner.client !== activeClient || owner.user !== user
-      || activityOwner.current.client !== activeClient || activityOwner.current.user !== user) {
+    const activeRpc = rpcRef.current;
+    if (!session || !activeRpc || (displayed && (!owner || owner.client !== activeClient || owner.user !== user
+      || activityOwner.current.client !== activeClient || activityOwner.current.user !== user))) {
       return fail("session_unavailable", "The session is unavailable. Reconnect and try again.");
     }
     const eventId = expected.attentionId;
@@ -953,28 +1017,31 @@ export function useAllSessionEvents(
     observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
     const observation = observations.current.get(sessionId);
     const payload: AnswerSessionAttentionPayload = { bridgeId: session.bridgeId, sessionId, eventId, answers };
-    let response;
-    try { response = await rpcRef.current.sendCommand({ type: "answer_session_attention", requestId: uuidv4(), payload }); }
-    catch { hydrate(sessionId, true); return fail("rpc_failed", "Could not send the answer. Reconnect and try again."); }
-    if (response.success && (userIdRef.current !== user || clientRef.current !== owner.client || subsRef.current.get(sessionId) !== owner
-      || !sessionsRef.current.some(row => row.id === sessionId && row.bridgeId === session.bridgeId))) {
-      // The answer was delivered; only the local view moved on. Remember it so a replay stays hidden,
-      // but only for the user and client the request was sent for.
-      if (userIdRef.current === user && clientRef.current === owner.client) {
-        dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
-      }
+    const sameOwner = () => userIdRef.current === user && clientRef.current === activeClient
+      && sessionsRef.current.some(row => row.id === sessionId && row.bridgeId === session.bridgeId);
+    const key = JSON.stringify([user, session.bridgeId, sessionId, eventId]);
+    let response: CommandResponse;
+    try { response = await submitAttentionAnswer(activeRpc.sendCommand, payload, expected.prompt, uncertainAnswers.current, key, sameOwner); }
+    catch (error) {
+      if (sameOwner()) hydrate(sessionId, true);
+      return fail("rpc_failed", error instanceof Error ? error.message : "Could not send the answer. Reconnect and try again.");
+    }
+    if (!sameOwner() || subsRef.current.get(sessionId) !== owner) {
+      if (!response.success) return fail("session_unavailable", "The session changed while checking your answer.");
       const delivered = answerResponse(response.data, sessionId);
+      if (delivered && sameOwner() && displayed) dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
       return delivered ? { ok: true, delivery: delivered.delivery } : fail("invalid_response", "Could not confirm the answer. Try again.");
     }
     if (!response.success) {
       const data = response.data && typeof response.data === "object" ? response.data as Record<string, unknown> : {};
       const code = typeof data.code === "string" ? data.code : "command_failed";
       const bridgeMessage = response.error || "Could not send the answer. Try again.";
+      if (code === "outcome_unknown" || code === "answer_still_open" || code === "no_data_connection") return fail(code, bridgeMessage);
       if (code === "unknown_command" || code === "unsupported_command" || response.error === "Unknown command type: answer_session_attention") {
         hydrate(sessionId, true);
         return fail(code === "command_failed" ? "unsupported_command" : code, "Update this computer's ftown bridge to answer questions.");
       }
-      if (code === "attention_already_resolved" || code === "attention_not_found") {
+      if (displayed && (code === "attention_already_resolved" || code === "attention_not_found")) {
         dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
       }
       // The observation bump fenced any in-flight snapshot; read a fresh one.
@@ -984,21 +1051,30 @@ export function useAllSessionEvents(
     const parsed = answerResponse(response.data, sessionId);
     if (!parsed) { hydrate(sessionId, true); return fail("invalid_response", "Could not confirm the answer. Try again."); }
     const { snapshot, delivery } = parsed;
-    dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
+    if (displayed) dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
     if (observations.current.get(sessionId) !== observation) return { ok: true, delivery };
     const known = canonical.current.get(sessionId);
-    if (!known || snapshot.sequence >= known.sequence) canonical.current.set(sessionId, { sequence: snapshot.sequence, activeId: snapshot.attention?.id ?? null });
-    observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
+    if (known && snapshot.sequence < known.sequence) return { ok: true, delivery };
+    canonical.current.set(sessionId, { sequence: snapshot.sequence, activeId: snapshot.attention?.id ?? null });
+    const appliedObservation = (observation ?? 0) + 1;
+    observations.current.set(sessionId, appliedObservation);
     setActivityMap(prev => {
-      if (userIdRef.current !== user || clientRef.current !== owner.client || subsRef.current.get(sessionId) !== owner) return prev;
-      const current = prev.get(sessionId);
-      if (!current || !sameNotice(current.attention, expected)) return prev;
+      if (!sameOwner() || subsRef.current.get(sessionId) !== owner || observations.current.get(sessionId) !== appliedObservation) return prev;
+      const current = prev.get(sessionId) ?? { activity: "idle" as const };
+      if (displayed && !sameNotice(current.attention, expected)) return prev;
+      if (!displayed && current.attention && (!isDurableNotice(current.attention) || (current.attention.attentionSequence ?? 0) > snapshot.sequence)) return prev;
       const attention = snapshot.attention ? restoredNotice(snapshot.attention) : undefined;
       pruneYielded(sessionId, snapshot.attention, attention?.attentionId);
       return new Map(prev).set(sessionId, { ...current, attention });
     });
     return { ok: true, delivery };
   }, [hydrate]);
+
+  const answerSessionAttention = useCallback((sessionId: string, expected: ManualInputNotice, answers: AttentionAnswerEntry[]) =>
+    answerAttention(sessionId, expected, answers, true), [answerAttention]);
+
+  const answerAttentionItem = useCallback((sessionId: string, expected: ManualInputNotice, answers: AttentionAnswerEntry[]) =>
+    answerAttention(sessionId, expected, answers, false), [answerAttention]);
 
   // Status guard at the source: activity is only meaningful for live sessions.
   // A session that completed/errored/stopped keeps its last hook activity in
@@ -1015,40 +1091,6 @@ export function useAllSessionEvents(
     }
     return effective;
   }, [activityMap, sessions]);
-
-  const answerAttentionItem = useCallback(async (
-    sessionId: string, expected: ManualInputNotice, answers: AttentionAnswerEntry[],
-  ): Promise<AnswerSessionAttentionResult> => {
-    const fail = (code: string, message: string): AnswerSessionAttentionResult => ({ ok: false, code, message });
-    if (!expected.attentionId || !expected.prompt) return fail("attention_not_answerable", "This question cannot be answered here.");
-    const session = sessionsRef.current.find(row => row.id === sessionId);
-    if (!session || !rpcRef.current) return fail("session_unavailable", "The session is unavailable. Reconnect and try again.");
-    const eventId = expected.attentionId;
-    const sequence = expected.attentionSequence ?? 0;
-    const payload: AnswerSessionAttentionPayload = { bridgeId: session.bridgeId, sessionId, eventId, answers };
-    let response;
-    try { response = await rpcRef.current.sendCommand({ type: "answer_session_attention", requestId: uuidv4(), payload }); }
-    catch { void hydrate(sessionId, true); return fail("rpc_failed", "Could not send the answer. Reconnect and try again."); }
-    if (!response.success) {
-      const data = response.data && typeof response.data === "object" ? response.data as Record<string, unknown> : {};
-      const code = typeof data.code === "string" ? data.code : "command_failed";
-      const bridgeMessage = response.error || "Could not send the answer. Try again.";
-      if (code === "unknown_command" || code === "unsupported_command" || response.error === "Unknown command type: answer_session_attention") {
-        void hydrate(sessionId, true);
-        return fail(code === "command_failed" ? "unsupported_command" : code, "Update this computer's ftown bridge to answer questions.");
-      }
-      if (code === "attention_already_resolved" || code === "attention_not_found") {
-        dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
-      }
-      void hydrate(sessionId, true);
-      return fail(code, bridgeMessage);
-    }
-    const parsed = answerResponse(response.data, sessionId);
-    if (!parsed) { void hydrate(sessionId, true); return fail("invalid_response", "Could not confirm the answer. Try again."); }
-    dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
-    await readSnapshot(sessionId, true);
-    return { ok: true, delivery: parsed.delivery };
-  }, [hydrate, readSnapshot]);
 
   const dismissAttentionItem = useCallback(async (sessionId: string, eventId: string) => {
     const session = sessionsRef.current.find(row => row.id === sessionId);

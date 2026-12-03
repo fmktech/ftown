@@ -58,6 +58,54 @@ async function ledgerSetup(allowed: () => boolean) {
 }
 
 describe('secure broker adapter', () => {
+  it.each([true, false])('delivers buffered direct hooks only while the owner is still authorized (approved=%s)', async stillApproved => {
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('sessionStorage', undefined);
+    let approved = true;
+    const { client, runtime, raw } = await ledgerSetup(() => approved);
+    const updates = `sessions:updates#${userId}`, hooks = `events:child#${userId}`;
+    const sessions = client.newSubscription(updates);
+    const events = client.newSubscription(hooks);
+    const received = vi.fn();
+    events.on('publication', received);
+    const row = (id: string) => ({ type: 'session_update', session: { id: 'child', bridgeId: id } });
+    const seen = vi.fn(); sessions.on('publication', seen);
+    let polls = 0;
+    const requests: unknown[] = [];
+    client.setDirectCommands(async (_id, route, command) => {
+      let data: unknown;
+      if (route.command === 'list_sessions') {
+        data = { sessions: [], eventPosition: { cursor: 2, epoch: 'boot' } };
+      } else {
+        polls++;
+        requests.push((command as { payload: unknown }).payload);
+        data = { cursor: 5, epoch: 'boot', reset: false, events: [
+          { cursor: 3, channel: updates, data: row('other-owner') }, { cursor: 4, channel: updates, data: row('bridge-a') },
+          { cursor: 5, channel: hooks, data: { type: 'hook_event', eventName: 'AttentionSnapshot' } },
+        ] };
+      }
+      return { answer: Promise.resolve(applicationJson({ type: 'command_response', response: { requestId: route.requestId, success: true, data } })) };
+    });
+    await client.request({ type: 'list_sessions', requestId: crypto.randomUUID(), payload: { bridgeId: 'bridge-a' } });
+    const stop = client.dashboardEvents(() => polls < 1 ? ['bridge-a'] : []);
+    try {
+      expect(polls).toBe(0);
+      page.hidden = true;
+      sessions.subscribe(); page.dispatchEvent(new Event('visibilitychange'));
+      expect(polls).toBe(0);
+      page.hidden = false; page.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+      expect(requests).toEqual([{ bridgeId: 'bridge-a', after: 2, epoch: 'boot' }]);
+      approved = stillApproved;
+      events.subscribe(); // React attaches the hook consumer after installing its parent session row.
+      expect(received).toHaveBeenCalledTimes(stillApproved ? 1 : 0);
+      expect(seen.mock.calls.map(([ctx]) => ctx.data)).toEqual([row('bridge-a')]);
+      if (stillApproved) expect(received.mock.calls[0][0].data.eventName).toBe('AttentionSnapshot');
+      expect(raw.subscriptions.has(hooks) || raw.subscriptions.has(updates)).toBe(false);
+      expect(raw.publish).not.toHaveBeenCalled();
+    } finally { stop(); client.dispose(); runtime.dispose(); vi.unstubAllGlobals(); }
+  });
   it('forwards fresh positioned subscriptions without since and preserves an exact known resume position', async () => {
     const f = await setup();
     const subscribe = vi.spyOn(f.raw, 'newSubscription');
@@ -324,6 +372,30 @@ describe('secure broker adapter', () => {
     await expect(pending).resolves.toMatchObject({ requestId: 'stop-one', success: true });
     client.dispose(); runtime.dispose();
   });
+  it('keeps account data off a connected broker and distinguishes unsent changes from lost receipts', async () => {
+    const { runtime, raw, client } = await ledgerSetup(() => true);
+    raw.state = 'connected';
+    try {
+      const write = { type: 'mutate_project_discussion', payload: { bridgeId: 'bridge-a', text: 'private discussion' } };
+      const seen: unknown[] = [];
+      client.getSubscription(channel)!.on('publication', event => seen.push(event.data));
+      await client.publish(channel, { ...write, requestId: 'unreachable' });
+      expect(raw.publish).not.toHaveBeenCalled();
+      expect(seen).toMatchObject([{ response: { requestId: 'unreachable', success: false, data: { code: 'no_data_connection' } } }]);
+      client.setDirectCommands(async () => ({ answer: Promise.reject(new Error('Connection lost after send')) }));
+      await expect(client.request({ ...write, requestId: 'lost-receipt' }))
+        .resolves.toMatchObject({ success: false, data: { code: 'outcome_unknown' } });
+      await expect(client.request({ type: 'session_preview_chunk', requestId: 'lost-read',
+        payload: { bridgeId: 'bridge-a', sessionId: 's', offset: 0 } }))
+        .resolves.toMatchObject({ success: false, data: { code: 'no_data_connection' } });
+      await expect(client.publish(channel, { type: 'terminal_watch', bridgeId: 'bridge-a', sessionId: 's' })).rejects.toThrow(/data connection/);
+      await expect(client.publish('terminal-input:s#' + userId, { type: 'input', bridgeId: 'bridge-a', data: 'private' })).rejects.toThrow(/data connection/);
+      expect(raw.publish).not.toHaveBeenCalled();
+      await client.publish(channel, { type: 'webrtc_offer', bridgeId: 'bridge-a', clientId: 'client', pairId: 'pair', payload: 'sdp' });
+      expect(raw.publish).toHaveBeenCalledTimes(1);
+    } finally { client.dispose(); runtime.dispose(); }
+  });
+
   it('rechecks the account ledger immediately before raw publication after awaited encryption', async () => {
     let approved = true;
     const f = await ledgerSetup(() => approved);
@@ -331,7 +403,7 @@ describe('secure broker adapter', () => {
     vi.spyOn(f.runtime, 'sealApplication').mockImplementation(async (...args) => {
       const packet = await original(...args); approved = false; return packet;
     });
-    await expect(f.client.publish(channel, { type: 'stop_session', requestId: 'expired-after-encrypt', payload: { bridgeId: 'bridge-a' } })).rejects.toMatchObject({ code: 'endpoint_revoked' });
+    await expect(f.client.publish(channel, { type: 'ledger_head', requestId: 'expired-after-encrypt', payload: { bridgeId: 'bridge-a' } })).rejects.toMatchObject({ code: 'endpoint_revoked' });
     expect(f.raw.publish).not.toHaveBeenCalled();
     approved = true; f.client.dispose(); f.runtime.dispose();
   });

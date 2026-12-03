@@ -100,14 +100,9 @@ ftown sessions create --bridge my-laptop --project "App" --shell codex --workdir
 ftown sessions screen <session-id> --bridge my-laptop --limit 100
 ```
 
-Commands and `ftown bridges --probe` prefer an existing direct link. If the
-bridges have no link yet, they use the relay for discovery and signaling.
-The `direct` field identifies an open bridge-to-bridge link.
+Account-mode CLI commands wait for a direct data link to the target. The hosted relay handles discovery, trust and connection signaling. A successful `--probe` can confirm a bridge is online while the data connection is unavailable. The `direct` field reports an open bridge link. If a write loses its confirmation, read the target state before resubmitting.
 
-In Computers, **Online via** names a bridge that can reach another paired
-computer. With compatible bridges, the dashboard can list the destination’s
-sessions and answer or dismiss attention questions through that computer. The
-destination verifies the browser’s permissions and confirms the answer.
+In Computers, **Online via** names the gateway for dashboard operations such as sessions, project tickets, previews and attention. The destination verifies the browser’s permissions and confirms delivery. If the browser reaches the owner on an authenticated local socket, it switches to that socket and the gateway label clears. A terminal and a bridge update need a direct browser connection to their owner. **Online · no data connection** means relay presence is visible but the dashboard has no usable route for application commands.
 
 Use `ftown bridges --resources --json` to choose a host. Compare the local `resources` with each entry’s `peers[].resources`. Check `cpuPercent` (average utilization between samples), `freeRamBytes`, `totalRamBytes`, `freeDiskBytes` (bridge data volume), and `sampledAt` (Unix milliseconds). On macOS, `availableRamBytes` estimates capacity from free, speculative, and inactive VM pages. The kernel reports `memoryPressure` independently. A `normal` reading can accompany low free RAM because macOS reuses cached memory. A `warning` or `critical` reading favors a different host even when the available estimate looks large. Each field is optional on bridges that cannot supply it. A null reading means unknown capacity. The dashboard’s new-session picker refreshes these readings every 15 seconds while open. The caller chooses the destination.
 

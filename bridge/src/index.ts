@@ -1353,9 +1353,9 @@ program
         return { type: 'command_response', response: { requestId: route.requestId, success: true } };
       }
       let result: CommandResponse | undefined;
-      await createCommandHandler({ bridgeId, peerControl, hostResources, projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
+      await createCommandHandler({ bridgeId, peerControl, hostResources, dashboardEventPosition: () => localApiServer.dashboardEventPosition(), dashboardEvents: (after, epoch) => localApiServer.dashboardEvents(after, epoch), projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
         discussionSession: findDiscussionSession, observeProject, security, sessionController, attentionStore, updates, updateEffects, pullRequestStatuses,
-        directAddress: () => addressed?.address() ?? null, pullRequestReview,
+        directAddress: () => addressed?.address() ?? null, loopbackPort: hookPort, pullRequestReview,
         modelRouting: () => modelRouting,
         // Commands may arrive during bootstrap; only board reads resolve this late-bound source.
         get sessionBoard() { return sessionBoard; },

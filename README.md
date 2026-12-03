@@ -1,6 +1,6 @@
 # ftown
 
-A remote CLI agent orchestrator that lets you manage and stream **Claude Code, Cursor Agent, Codex, Grok, Muse Code, Antigravity, Pi, Oh My Pi (OMP), Kimi Code, opencode,** and shell sessions through a web dashboard. Terminal streaming climbs a transport ladder — local loopback, then WebRTC P2P, then Centrifugo — so output stays on your machine or network whenever possible, and automatically upgrades back to a direct connection once it can.
+A remote CLI agent orchestrator that lets you manage and stream **Claude Code, Cursor Agent, Codex, Grok, Muse Code, Antigravity, Pi, Oh My Pi (OMP), Kimi Code, opencode,** and shell sessions through a web dashboard. Account terminals connect directly to the computer running the session, using a local WebSocket on the same machine or WebRTC across machines.
 
 ## Demo
 
@@ -18,19 +18,19 @@ The [design structure matrix](docs/design/design-structure-matrix.md) maps direc
 
 The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Keep bridge filesystem state and browser UI state in their respective implementations.
 
-Prefer a local connection or an established peer link for data traffic. A dashboard connected to a bridge over loopback or WebRTC can use it to discover other paired computers and carry session lists and attention replies to them. The destination authenticates the browser and confirms delivery. The relay remains available for discovery, signaling and commands without a usable peer route.
+Account bridges exchange session data over loopback or authenticated WebRTC. The dashboard can forward supported commands through one directly connected bridge to an owner on another bridge. The destination authenticates the browser and confirms delivery. Centrifugo provides presence, trust updates and signaling. A bridge can appear online while it has no data connection.
 
 ```mermaid
 flowchart TB
   Browser["Browser / PWA<br/>Separate non-extractable HPKE + ECDSA keys<br/>Pinned signed account history"]
-  Relay["Centrifugo relay<br/>Opaque application content<br/>Visible routing metadata"]
+  Relay["Centrifugo relay<br/>Presence, trust and WebRTC setup"]
   Bridge["Bridge: trusted plaintext endpoint<br/>Local identity + approved-device policy<br/>Sessions, terminal history and mail"]
   Account["Account login / approval<br/>Pending requests + signed public roster<br/>Service orders and delivers updates"]
   Push["Push provider<br/>Generic notice + opaque routing references"]
   Agent["Local agents, tools and files"]
   Provider["External model providers"]
-  Browser <-->|"HPKE Auth application encryption"| Relay
-  Relay <-->|"HPKE Auth application encryption"| Bridge
+  Browser <-->|"Presence, trust and connection setup"| Relay
+  Relay <-->|"Presence, trust and connection setup"| Bridge
   Browser <-->|"Same application encryption over local HTTP/WS or WebRTC"| Bridge
   Browser <-->|"HTTPS: account/approval metadata"| Account
   Bridge <-->|"HTTPS: pending requests + signed public history"| Account
@@ -40,9 +40,9 @@ flowchart TB
   Agent <-->|"Provider's own protocol/trust boundary"| Provider
 ```
 
-- **UI** (`/ui`) — Next.js 15 web dashboard with real-time terminal streaming, climbing the transport ladder (local → P2P → Centrifugo) to reach the bridge
-- **Bridge** (`/bridge`) — CLI tool that runs on remote machines, spawns processes via PTY, serves a loopback WebSocket for same-machine access, and relays I/O directly to the browser over WebRTC (or through Centrifugo when neither direct rung is possible)
-- **Centrifugo** (`/centrifugo`) — WebSocket messaging server handling sessions, presence, and signaling, and serving as the last-resort (rung 3) data plane for terminal I/O
+- **UI** (`/ui`) connects to account bridges over loopback or WebRTC for terminal I/O, commands and live session events.
+- **Bridge** (`/bridge`) owns the PTYs and session state. Bridges signal through the relay to open peer links for remote operations, file copies and project moves.
+- **Centrifugo** (`/centrifugo`) introduces endpoints and distributes account trust updates. The separate Solo deployment can carry application traffic through its own LAN hub.
 
 ## Encryption and device trust
 
@@ -130,13 +130,12 @@ Prints a local access link. Open it on trustworthy localhost, or configure an HT
 
 Full guide: [docs/solo.md](docs/solo.md)
 
-### Direct transport ladder
+### Direct connections
 
-- Every session tries three rungs in order, falling through automatically: **Local** (loopback WebSocket, same machine, plain TCP so it survives VPNs/endpoint filters like Cloudflare WARP that block UDP/WebRTC) → **P2P** (WebRTC DataChannel over LAN/localhost, STUN only, no TURN) → **Cloud** (Centrifugo relay, the reliable fallback used only when both direct rungs fail)
-- Live **Local / P2P / Cloud** badges in the terminal UI, each with a hoverable diagnostic tooltip explaining exactly why you're on that rung (e.g. "P2P unavailable — connection blocked (VPN or firewall may be interfering)")
-- **Self-healing auto-upgrade**: while on Cloud, the browser keeps retrying the ladder in the background (backoff 15s → 30s → 60s → 120s with jitter, plus immediate retry on network-online / tab-visible events) and seamlessly flips a live session from Cloud to Local/P2P with a full screen resync — no reload
-- Local-first, private transport: terminal output never touches the cloud while you're on the same machine or network; Centrifugo relays only while a remote viewer is actively watching
-- Loopback WS requires an approved HPKE endpoint and authenticated pair binding, with Origin/Host checks retained; localPort is discovery metadata only, and presence adverts are scoped to the owning user's JWT
+- A terminal attaches through a same-machine loopback WebSocket or a WebRTC data channel. When neither connects, the dashboard shows the connection state and retries. A direct terminal link to the owner is required.
+- Dashboard commands can also reach the owner through one paired bridge. A missing data path leaves cached state visible. If a submitted change loses its confirmation, refresh the owner’s state before trying it again. For structured attention questions, the dashboard checks the answer recorded by the owner and keeps the draft if it cannot confirm delivery.
+- Account-mode peers use Centrifugo for discovery, signaling and trust. Terminal frames, commands, previews, project data and session events travel directly. Solo can still use its own LAN hub.
+- Loopback access requires an approved endpoint and authenticated pair binding. An approved bridge can also tell the browser its loopback port through a gateway. When the owner authenticates on that local socket, the browser switches to it automatically.
 
 ### Live file previews
 

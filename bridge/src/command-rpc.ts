@@ -5,7 +5,7 @@ import { ProjectBoardChanged } from './project-board-store.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, PEER_ROUTE_LIMIT, peerRouteChannel } from './protocol/peer-routing.js';
 import type { PeerControl } from './peer-control.js';
-import type { VerifiedApplication } from './security/protocol.js';
+import type { ApplicationJson, DashboardEventPosition, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { ledgerChainPage, ledgerHeadAnswer, parseLedgerChainQuery, parseLedgerHeadQuery, type HeldLedger } from './security/bridge/ledger-rpc.js';
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -83,6 +83,8 @@ interface ExecError {
 }
 
 export interface CommandRpcDeps extends BoardCommandDeps {
+  dashboardEventPosition?: () => DashboardEventPosition;
+  dashboardEvents?: (after: number, epoch: string | null) => Promise<ApplicationJson>;
   peerControl?: Pick<PeerControl, 'list' | 'directHttp'>;
   hostResources?: ReturnType<typeof import('./host-resources.js').hostResourceSampler>;
   sessionController: SessionController;
@@ -97,6 +99,7 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   updates?: BridgeUpdateCoordinator;
   /** Where browsers can reach this bridge without signaling; null while the fixed-address listener is off. */
   directAddress?: () => DirectAddress | null;
+  loopbackPort?: number;
   updateEffects?: UpdateEffects;
   /** The bridge's long-lived model-routing service (get_model_routing / set_model_routing); resolved only when one of those commands runs. */
   modelRouting?: () => ModelRoutingService;
@@ -177,7 +180,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
   const { bridgeId, sessionController } = deps;
 
   return async function handleCommand(command: Command, verified?: VerifiedApplication): Promise<void> {
-    console.log(`[Bridge] Received command: ${command.type} (requestId: ${command.requestId})`);
+    if (command.type !== 'get_dashboard_events') console.log(`[Bridge] Received command: ${command.type} (requestId: ${command.requestId})`);
 
     const payloadBridgeId = command.payload && typeof command.payload === 'object' && !Array.isArray(command.payload)
       ? (command.payload as Record<string, unknown>).bridgeId as string | undefined : undefined;
@@ -357,6 +360,16 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           response = { requestId: command.requestId, success: true, data };
           break;
         }
+        case 'get_dashboard_events': {
+          const { after, epoch } = command.payload as Record<string, unknown>;
+          if (!verified || verified.principal.endpoint.kind !== 'browser' || !deps.dashboardEvents
+            || typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0
+            || !(epoch === null || typeof epoch === 'string' && epoch.length <= 100)) throw new Error('Invalid event cursor');
+          const data = await deps.dashboardEvents(after, epoch);
+          await revalidateAttentionRead(deps, verified);
+          response = { requestId: command.requestId, success: true, data };
+          break;
+        }
         case 'get_peer_routes': {
           if (!verified || verified.principal.endpoint.kind !== 'browser' || !deps.peerControl) throw new BridgeSecurityError('permission_denied');
           const peers = (await deps.peerControl.list()).filter(peer => peer.direct).slice(0, PEER_ROUTE_LIMIT).map(({ bridgeId, label }) => ({ bridgeId, label }));
@@ -382,7 +395,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           const payload = command.payload as Record<string, unknown>;
           if (!verified || payloadBridgeId !== bridgeId || Object.keys(payload).some(key => key !== 'bridgeId')) throw new Error('approval_required');
           const address = deps.directAddress?.() ?? null;
-          response = { requestId: command.requestId, success: true, data: { bridgeId, address } };
+          response = { requestId: command.requestId, success: true, data: { bridgeId, address, ...(deps.loopbackPort && { localPort: deps.loopbackPort }) } };
           break;
         }
         case 'get_bridge_update':
@@ -481,15 +494,27 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           break;
         }
         case 'get_session_attention':
+        case 'get_session_attention_result':
         case 'resolve_session_attention': {
           const payload = command.payload as Record<string, unknown>;
-          const allowed = command.type === 'resolve_session_attention' ? ['bridgeId', 'sessionId', 'eventId'] : ['bridgeId', 'sessionId'];
+          const allowed = command.type !== 'get_session_attention' ? ['bridgeId', 'sessionId', 'eventId'] : ['bridgeId', 'sessionId'];
           if (payload.bridgeId !== bridgeId || typeof payload.sessionId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(payload.sessionId)
             || Object.keys(payload).some(key => !allowed.includes(key))) throw new AttentionError('invalid_attention_request', 'Invalid attention target', 400);
-          if (command.type === 'resolve_session_attention' && (typeof payload.eventId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(payload.eventId))) throw new AttentionError('invalid_attention_request', 'Invalid attention eventId', 400);
+          if (command.type !== 'get_session_attention' && (typeof payload.eventId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(payload.eventId))) throw new AttentionError('invalid_attention_request', 'Invalid attention eventId', 400);
           const session = await sessionController.get(payload.sessionId);
           if (!session || session.bridgeId !== bridgeId) throw new AttentionError('session_unavailable', 'This session is no longer available', 404);
           if (!deps.attentionStore) throw new AttentionError('attention_not_ready', 'Attention store is not ready', 503);
+          if (command.type === 'get_session_attention_result') {
+            const item = await deps.attentionStore.readItem(payload.sessionId, payload.eventId as string);
+            const snapshot = await deps.attentionStore.explicitSnapshot(payload.sessionId);
+            await revalidateAttentionRead(deps, verified);
+            response = { requestId: command.requestId, success: true, data: {
+              bridgeId, sessionId: payload.sessionId, eventId: item.id, state: item.resolvedAt ? 'resolved' : 'open',
+              ...(item.answer && { answer: item.answer, answeredBy: item.answeredBy, delivery: item.answer.delivery ?? 'waiter' }),
+              ...snapshot,
+            } };
+            break;
+          }
           const snapshot = command.type === 'get_session_attention'
             ? await deps.attentionStore.explicitSnapshot(payload.sessionId)
             : await deps.attentionStore.resolveExplicitThrough(payload.sessionId, payload.eventId as string);
@@ -595,10 +620,12 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           break;
         }
         case 'list_sessions': {
+          // Capture before starting the snapshot so live changes during/after the read remain replayable.
+          const eventPosition = deps.dashboardEventPosition?.();
           // Only this bridge's own sessions: a data dir can still hold records of another bridge identity (a shared dir, or one left
           // from before an identity reset), and browsers reject a whole list that names any other bridge.
           const sessions = (await sessionController.list()).filter(session => session.bridgeId === bridgeId);
-          response = { requestId: command.requestId, success: true, data: { bridgeId, sessions: sessions.map(toDashboardWireSession) } };
+          response = { requestId: command.requestId, success: true, data: { bridgeId, sessions: sessions.map(toDashboardWireSession), ...(eventPosition && { eventPosition }) } };
           break;
         }
 
