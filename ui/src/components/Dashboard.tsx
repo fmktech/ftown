@@ -30,7 +30,8 @@ import { SecurityLockIcon } from "./SecurityLockIcon";
 import { SessionList, SessionAccountBadge } from "./SessionList";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, queueSessionReply, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
+import { queueSessionReply } from "@/lib/session-reply";
+import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./ChildrenAttentionPanel";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionWorkspace } from "./SessionWorkspace";
@@ -681,7 +682,7 @@ PY`;
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
     if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
-    await queueSessionReply(rpc.sendCommand, { ...entry, session: current }, message);
+    await queueSessionReply(rpc.sendCommand, accountId ?? userId, { ...entry, session: current }, message);
     if (entry.notice.attentionId) await refreshSessionAttention(current.id);
   };
   const answerInbox = async (entry: InboxEntry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => {
@@ -723,7 +724,7 @@ PY`;
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
     if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
-    await queueSessionReply(rpc.sendCommand, { ...entry, session: current }, message);
+    await queueSessionReply(rpc.sendCommand, accountId ?? userId, { ...entry, session: current }, message);
     await refreshSessionAttention(current.id);
   };
 

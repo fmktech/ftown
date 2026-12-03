@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { PullRequestObservation } from './pull-request-status.js';
 
-import type { MailMessage } from './types.js';
+import type { MailMessage, Session } from './types.js';
 import { NON_WAKING_MAIL_TYPES } from './coordination/contract.js';
 import { isSettledStamp, sameStamp, toFileStamp, type FileStamp } from './file-stamp.js';
 
@@ -36,9 +36,17 @@ export function createNudgeToken(nowMs: number = Date.now()): string {
 }
 
 type PrCheckpoint = { _ftown: 'pr-event-checkpoint'; version: 1; linkId: string; headOid?: string; state: 'in_progress' | 'failed' | 'passed' | 'merged'; ordinal: number };
-type Inbox = { messages: MailMessage[]; checkpoint?: PrCheckpoint };
+type ReplyReceipt = { _ftown: 'reply-receipt'; id: string; digest: string };
+const browserReplyMessageId = /^browser-reply-[0-9a-f]{64}$/;
+
+type Inbox = { messages: MailMessage[]; checkpoint?: PrCheckpoint; receipts?: readonly ReplyReceipt[] };
+
+function replyDigest(message: MailMessage): string {
+  return createHash('sha256').update(JSON.stringify([message.threadId ?? null, message.body])).digest('hex');
+}
+
 /** Deep-frozen parse result shared between readers; mutators copy before changing it. */
-type CachedInbox = { readonly messages: readonly MailMessage[]; readonly checkpoint?: Readonly<PrCheckpoint> };
+type CachedInbox = { readonly messages: readonly MailMessage[]; readonly checkpoint?: Readonly<PrCheckpoint>; readonly receipts?: readonly ReplyReceipt[] };
 
 /** Filesystem seam so tests can count the calls a read performs. */
 export interface MailStoreIo {
@@ -105,12 +113,14 @@ export class MailStore {
     const raw = await this.io.readFile(filePath);
     const messages: MailMessage[] = [];
     let state: PrCheckpoint | undefined;
+    const receipts: ReplyReceipt[] = [];
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue;
       let value: unknown;
       try { value = JSON.parse(line); } catch {
         // A broken recognizable metadata record must not silently reset deduplication.
         if (line.includes('pr-event-checkpoint')) throw new Error('Invalid PR event checkpoint');
+        if (line.includes('reply-receipt')) throw new Error('Invalid reply receipt');
         continue;
       }
       if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
@@ -118,9 +128,15 @@ export class MailStore {
       if (item._ftown === 'pr-event-checkpoint') {
         if (state) throw new Error('Duplicate PR event checkpoint');
         state = checkpoint(item);
+      } else if (item._ftown === 'reply-receipt') {
+        if (typeof item.id !== 'string' || !browserReplyMessageId.test(item.id) ||
+          typeof item.digest !== 'string' || !/^[0-9a-f]{64}$/.test(item.digest)) {
+          throw new Error('Invalid reply receipt');
+        }
+        receipts.push(item as ReplyReceipt);
       } else if (typeof item.id === 'string' && typeof item.body === 'string') messages.push(item as unknown as MailMessage);
     }
-    return { messages, checkpoint: state };
+    return { messages, checkpoint: state, receipts };
   }
 
   /**
@@ -132,8 +148,12 @@ export class MailStore {
     const filePath = this.inboxPath(sessionId);
     const startedAt = this.io.now();
     let stamp: FileStamp;
-    // Any stat failure reads as "no inbox", exactly like the previous existsSync check.
-    try { stamp = toFileStamp(await this.io.stat(filePath)); } catch { inboxCache.delete(filePath); return EMPTY_INBOX; }
+    try { stamp = toFileStamp(await this.io.stat(filePath)); }
+    catch (error) {
+      inboxCache.delete(filePath);
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return EMPTY_INBOX;
+      throw error;
+    }
     const cached = inboxCache.get(filePath);
     if (cached && sameStamp(cached.stamp, stamp)) return cached.inbox;
     inboxCache.delete(filePath);
@@ -154,7 +174,8 @@ export class MailStore {
   private async replaceInbox(sessionId: string, inbox: Inbox): Promise<void> {
     const filePath = this.inboxPath(sessionId);
     const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    const lines = [...(inbox.checkpoint ? [JSON.stringify(inbox.checkpoint)] : []), ...inbox.messages.map(message => JSON.stringify(message))];
+    const records = [...(inbox.checkpoint ? [inbox.checkpoint] : []), ...(inbox.receipts ?? []), ...inbox.messages];
+    const lines = records.map(record => JSON.stringify(record));
     try {
       await writeFile(tmp, lines.join('\n') + '\n', { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
       await rename(tmp, filePath);
@@ -168,7 +189,7 @@ export class MailStore {
     if (observation.stale || !observation.checkedAt || observation.reason || !['in_progress', 'failed', 'passed', 'merged'].includes(observation.state) || (observation.state !== 'merged' && !observation.headOid)) return { enqueued: false };
     return this.withLock(sessionId, async () => {
       const current = await this.readInbox(sessionId);
-      const inbox: Inbox = { messages: [...current.messages], ...(current.checkpoint ? { checkpoint: { ...current.checkpoint } } : {}) };
+      const inbox: Inbox = { ...current, messages: [...current.messages] };
       const old = inbox.checkpoint?.linkId === linkId ? inbox.checkpoint : undefined;
       if (old?.state === 'merged' || (old && old.state === observation.state && old.headOid === observation.headOid)) return { enqueued: false };
       const ordinal = (old?.ordinal ?? 0) + 1;
@@ -192,15 +213,47 @@ export class MailStore {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const inbox = await this.readInbox(msg.to);
       if (msg.idempotencyKey && inbox.messages.some((existing) => existing.idempotencyKey === msg.idempotencyKey)) return;
-      // Mail can carry task details; owner-only like the session registry.
-      const filePath = this.inboxPath(msg.to);
-      try {
-        await appendFile(filePath, `${JSON.stringify(msg)}\n`, {
-          encoding: 'utf-8',
-          mode: 0o600,
-        });
-      } finally { inboxCache.delete(filePath); }
+      await this.appendMessage(msg);
     });
+  }
+
+  private async appendMessage(msg: MailMessage): Promise<void> {
+    const filePath = this.inboxPath(msg.to);
+    try {
+      await appendFile(filePath, JSON.stringify(msg) + '\n', { encoding: 'utf-8', mode: 0o600 });
+    } finally { inboxCache.delete(filePath); }
+  }
+
+  /** An owner can confirm a committed reply even after the session stops and after inbox compaction. */
+  async appendBrowserReply(session: Session, replyId: string, text: string, eventId?: string) {
+    const sessionId = session.id;
+    const id = 'browser-reply-' + createHash('sha256').update(JSON.stringify([session.bridgeId, sessionId, replyId.toLowerCase()])).digest('hex');
+    const msg: MailMessage = { id, ts: new Date().toISOString(), from: 'browser', fromName: 'You', to: sessionId, type: 'message', body: text, ...(eventId && { threadId: eventId }) };
+    return this.withLock(sessionId, async () => {
+      const inbox = await this.readInbox(sessionId);
+      const original = inbox.messages.find(message => message.id === id);
+      const digest = original ? replyDigest(original) : inbox.receipts?.find(r => r.id === id)?.digest;
+      if (digest !== undefined) {
+        return digest === replyDigest(msg) ? { ok: true, id } as const : { ok: false, error: 'Reply ID conflict' } as const;
+      }
+      if (session.status !== 'running') return { ok: false, error: 'Session unavailable' } as const;
+      // The session owns this directory. Never recreate it after removal.
+      await this.appendMessage(msg);
+      return { ok: true, id, appended: msg } as const;
+    });
+  }
+
+  /** Keep a digest when the original reply body ages out so stale retries cannot recreate the mail. */
+  private async compact(sessionId: string, inbox: CachedInbox, messages: MailMessage[]): Promise<void> {
+    let toDrop = messages.length - MAX_STORED_MESSAGES;
+    const receipts = [...(inbox.receipts ?? [])];
+    const kept = messages.filter(message => {
+      if (toDrop <= 0 || !message.deliveredAt) return true;
+      toDrop--;
+      if (browserReplyMessageId.test(message.id)) receipts.push({ _ftown: 'reply-receipt', id: message.id, digest: replyDigest(message) });
+      return false;
+    });
+    await this.replaceInbox(sessionId, { ...inbox, receipts, messages: kept });
   }
 
   async listUndelivered(sessionId: string): Promise<MailMessage[]> {
@@ -253,18 +306,7 @@ export class MailStore {
       if (marked.length === 0) {
         return [];
       }
-      let toDrop = all.length - MAX_STORED_MESSAGES;
-      const kept = all.filter((m) => {
-        if (toDrop > 0 && m.deliveredAt) {
-          toDrop--;
-           return false;
-        }
-        return true;
-      });
-      await this.replaceInbox(sessionId, {
-        ...(inbox.checkpoint ? { checkpoint: { ...inbox.checkpoint } } : {}),
-        messages: kept,
-      });
+      await this.compact(sessionId, inbox, all);
       return marked;
     });
   }
@@ -293,8 +335,7 @@ export class MailStore {
         return [];
       }
       await this.replaceInbox(sessionId, {
-        ...(inbox.checkpoint ? { checkpoint: { ...inbox.checkpoint } } : {}),
-        messages: all,
+        ...inbox, messages: all,
       });
       return unmarked;
     });
@@ -328,15 +369,7 @@ export class MailStore {
       }
       // Cap drops oldest DELIVERED messages only — undelivered mail must survive
       // until a session reads it, even if the file temporarily exceeds the cap.
-      let toDrop = all.length - MAX_STORED_MESSAGES;
-      const kept = all.filter((m) => {
-        if (toDrop > 0 && m.deliveredAt) {
-          toDrop--;
-          return false;
-        }
-        return true;
-      });
-      await this.replaceInbox(sessionId, { ...(inbox.checkpoint ? { checkpoint: { ...inbox.checkpoint } } : {}), messages: kept });
+      await this.compact(sessionId, inbox, all);
       return marked;
     });
   }

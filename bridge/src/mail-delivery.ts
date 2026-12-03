@@ -561,6 +561,12 @@ export class MailDeliveryService {
     const msg = createMailMessage({ from, fromName, to: session.id, type, threadId, idempotencyKey, body: text,
       ...(discussion?.success && { discussion: discussion.data }) });
     await this.mailStore.append(msg);
+    await this.notifyAccepted(session, msg);
+    return { ok: true, id: msg.id };
+  }
+
+  /** Emit delivery events and wake the recipient only for newly committed mail. */
+  async notifyAccepted(session: Session, msg: MailMessage): Promise<void> {
     if (this.eventSink) {
       const sink = this.eventSink;
       try {
@@ -571,8 +577,7 @@ export class MailDeliveryService {
         console.error('[MailDelivery] Event sink failed:', err instanceof Error ? err.message : String(err));
       }
     }
-    await this.notifyCommittedMail(session, fromName ?? from);
-    return { ok: true, id: msg.id };
+    await this.notifyCommittedMail(session, msg.fromName ?? msg.from);
   }
 
   /** Wake existing consumers for committed unread mail without appending it again. */

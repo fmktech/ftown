@@ -12,6 +12,7 @@ export function commandTimeoutMessage(command: string, delivery: CommandDelivery
 }
 export function commandTimeoutError(command: string, delivery: CommandDelivery): Error {
   const error = new Error(commandTimeoutMessage(command, delivery));
+  if (delivery.phase === "queued") return Object.assign(error, { code: "unsent" });
   return delivery.phase === "attempted" ? Object.assign(error, { code: "outcome_unknown" }) : error;
 }
 

@@ -2,10 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { queueSessionReply } from "@/lib/session-reply";
 import type { Command, Session } from "@/types";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { attentionAnswerSubmitResult, inboxEntries, isWithParent, waitingInboxCount, queueSessionReply, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
+import { attentionAnswerSubmitResult, inboxEntries, isWithParent, waitingInboxCount, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
 const session = (id: string, extra: Partial<Session> = {}): Session => ({ id, bridgeId: "b", name: id, status: "running", createdAt: "2026-01-01", updatedAt: "2026-01-01", ...extra });
 const entry = (id: string, timestamp = 1): InboxEntry => ({ session: session(id), bridgeName: "Laptop", notice: { type: "agent_needs_input", title: "Review", message: "Full message\n" + "x".repeat(300), receivedAt: timestamp } });
 const base = { onOpenSession: vi.fn(), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn(async (_entry: InboxEntry, _answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => ({ ok: true, message: "Answer sent to first." })) };
@@ -84,17 +85,45 @@ it("disables reply for offline and read-only sessions without removing notices",
   const entries = inboxEntries(rows, activity, [], new Set(), new Set(), new Set(["c"]), () => false); render(<Fixture entries={entries}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
   expect(screen.getByText(/Reconnect this computer/)).toBeTruthy(); expect(screen.getByText(/does not have control permission/)).toBeTruthy(); expect(screen.getAllByRole("button", { name: "Send reply" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
 });
-it("validates queued reply acknowledgements and distinguishes unsupported, denial, and uncertain failure", async () => {
-  const item = entry("first"); const call = vi.fn(async (_command: Command) => ({ requestId: "r", success: true, data: { sessionId: "first", messageId: "m", status: "queued" } }));
-  await queueSessionReply(call, item, "Hi"); expect(call.mock.calls[0][0]).toMatchObject({ type: "send_message", payload: { bridgeId: "b", sessionId: "first", message: "Hi" } });
-  expect(call.mock.calls[0][0].payload).not.toHaveProperty("eventId");
-  const stamped = promptEntry("first", "mail");
-  await queueSessionReply(call, stamped, "Hi"); expect(call.mock.calls[1][0]).toMatchObject({ type: "send_message", payload: { bridgeId: "b", sessionId: "first", message: "Hi", eventId: "att-1" } });
-  await expect(queueSessionReply(async () => ({ requestId: "r", success: false, error: "Unknown command type: send_message" }), item, "x")).rejects.toThrow("bridge upgrade");
-  await expect(queueSessionReply(async () => ({ requestId: "r", success: false, data: { code: "permission_denied" } }), item, "x")).rejects.toThrow("permission");
-  await expect(queueSessionReply(async () => ({ requestId: "r", success: false, data: { code: "enqueue_failed" } }), item, "x")).rejects.toThrow("may have been queued");
-  await expect(queueSessionReply(async () => ({ requestId: "r", success: true, data: { sessionId: "wrong", messageId: "m", status: "queued" } }), item, "x")).rejects.toThrow("may have been queued");
-  await expect(queueSessionReply(async () => { throw new Error("timeout"); }, item, "x")).rejects.toThrow("may have been queued");
+it("confirms a lost acknowledgement using the same reply ID across the inbox and session views", async () => {
+  const item = promptEntry("first", "mail");
+  const send = vi.fn(async (command: Command) => {
+    const payload = command.payload as { replyId?: string };
+    return { requestId: command.requestId, success: true, data: { sessionId: "first", replyId: payload.replyId, messageId: "m", status: "queued" } };
+  });
+  send.mockRejectedValueOnce(Object.assign(new Error("Lost acknowledgement"), { code: "outcome_unknown" }))
+    .mockRejectedValueOnce(Object.assign(new Error("Disconnected"), { code: "no_data_connection" }));
+  await expect(queueSessionReply(send, "account", item, "Hi")).rejects.toThrow("same reply");
+  await queueSessionReply(send, "account", { ...item }, "Hi");
+  const commands = send.mock.calls.map(([command]) => command);
+  expect(commands).toHaveLength(3);
+  const id = (commands[0].payload as { replyId: string }).replyId;
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  for (const command of commands) expect(command.payload).toEqual({ bridgeId: "b", sessionId: "first", eventId: "att-1", message: "Hi", replyId: id });
+  expect(new Set(commands.map(command => command.requestId)).size).toBe(3);
+});
+
+it("sends a legacy reply once after definite rejection of the new payload and guards an ambiguous legacy enqueue", async () => {
+  const item = entry("legacy");
+  const send = vi.fn(async (_command: Command) => ({ requestId: "r", success: false, data: { code: "invalid_request" } }));
+  send.mockImplementationOnce(async () => ({ requestId: "r", success: false, data: { code: "invalid_request" } }))
+    .mockRejectedValueOnce(new Error("connection lost"));
+  await expect(queueSessionReply(send, "account", item, "Legacy reply")).rejects.toThrow("Open the session");
+  expect(send.mock.calls[1][0].payload).toEqual({ bridgeId: "b", sessionId: "legacy", message: "Legacy reply" });
+  await expect(queueSessionReply(send, "account", item, "Legacy reply")).rejects.toThrow("Open the session");
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("distinguishes a missing route, permission denial, an old bridge and an invalid receipt", async () => {
+  const call = (code: string) => vi.fn(async () => ({ requestId: "r", success: false, data: { code } }));
+  const item = entry("errors");
+  for (const [code, expected] of [["no_data_connection", "was not sent"], ["permission_denied", "permission"], ["unknown_command", "bridge upgrade"]]) {
+    const send = call(code);
+    await expect(queueSessionReply(send, "account", item, code)).rejects.toThrow(expected);
+    expect(send).toHaveBeenCalledTimes(1);
+  }
+  const wrongReceipt = async () => ({ requestId: "r", success: true, data: { sessionId: "errors", replyId: "someone-elses", messageId: "m", status: "queued" } });
+  await expect(queueSessionReply(wrongReceipt, "account", item, "x")).rejects.toThrow("same reply");
 });
 
 it("keeps one pending reply and its draft across close and reopen", async () => {

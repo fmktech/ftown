@@ -2,6 +2,7 @@ import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalApiServer } from './local-api-server.js';
@@ -245,6 +246,44 @@ describe('inbox reply resolves exactly its item', () => {
     assert.equal(open.events[0].id, second.id, 'second item must remain');
     const all = await f.attention.list('s1', { includeResolved: true });
     assert.equal(all.events.find((e) => e.id === first.id)?.resolution, 'replied');
+  });
+
+  it('replays a browser reply receipt across concurrent requests, inbox compaction and owner restart', async (t) => {
+    const f = await fixture(t);
+    const { req, q } = await openTwo(f);
+    const accepted: string[] = [];
+    f.mail.setEventSink({ onAccepted: message => { accepted.push(message.id); } });
+    const { handler, verified, responses } = replyHandler(f, (...args) => f.server.enqueueSessionMessage(...args));
+    const replyId = '83d79736-a9b2-4e9e-88c6-2cebebbb3640';
+    const payload = { bridgeId: 'machine-a', sessionId: 's1', replyId, eventId: req.id, message: 'f' };
+    const send = (fields = payload) => handler({ type: 'send_message', requestId: crypto.randomUUID(), payload: fields }, verified);
+
+    await Promise.all([send(), send()]);
+    assert.equal(responses[0]?.success, true, JSON.stringify(responses[0]));
+    const receipt = responses[0].data as { messageId: string; replyId: string };
+    assert.equal(receipt.replyId, replyId);
+    assert.deepEqual(responses[1]?.data, receipt);
+    assert.deepEqual(accepted, [receipt.messageId]);
+    assert.deepEqual((await f.mailStore.listUndelivered('s1')).map(m => m.body), ['f']);
+
+    await f.mailStore.markDelivered('s1', [receipt.messageId], 'cli');
+    // Force the delivered reply past the inbox retention limit.
+    const more = Array.from({ length: 500 }, (_, i) => JSON.stringify({ id: 'other-' + i, body: 'pending' }));
+    await appendFile(join(f.store.sessionDir('s1'), 'inbox.jsonl'), more.join('\n') + '\n');
+    await f.mailStore.markNudged('s1', ['other-0']);
+    f.server.setMailStore(new MailStore(id => f.store.sessionDir(id)));
+    assert.equal((await f.mailStore.listAll('s1', 0)).length, 500);
+    f.session.status = 'completed';
+    await send();
+    assert.deepEqual(responses.at(-1)?.data, receipt);
+    for (const other of [{ ...payload, message: 'edited' }, { ...payload, eventId: q.id }]) {
+      await send(other);
+      assert.deepEqual(responses.at(-1)?.data, { code: 'reply_conflict' });
+    }
+    await send({ ...payload, replyId: crypto.randomUUID() });
+    assert.deepEqual(responses.at(-1)?.data, { code: 'session_unavailable' });
+    assert.deepEqual(accepted, [receipt.messageId]);
+    assert.deepEqual((await f.attention.list('s1')).events.map(e => e.id), [q.id]);
   });
 
   it('dismiss (resolve_session_attention) publishes the attention-changed signal', async (t) => {

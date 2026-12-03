@@ -339,6 +339,8 @@ wait. After a timeout the question stays open. Check it later with
 `ftown sessions attention-status <event-id> --wait`. The command prints the
 event ID.
 
+On a notice without a question, **Send reply** queues the text as a session message. The dashboard and an updated bridge use a reply ID to confirm a retry. “Queued” means the owner saved the message in the session inbox.
+
 Delivery: a live waiter receives the answer; otherwise it arrives as ftown mail
 from "You" starting with `[ftown attention answer id=...]`. When the parent
 answers, the same delivery applies but the mail sender is the parent session.

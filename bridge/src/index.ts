@@ -1359,7 +1359,7 @@ program
         modelRouting: () => modelRouting,
         // Commands may arrive during bootstrap; only board reads resolve this late-bound source.
         get sessionBoard() { return sessionBoard; },
-        enqueueSessionMessage: (session, message) => localApiServer.enqueueSessionMessage(session, message),
+        enqueueSessionMessage: (...args) => localApiServer.enqueueSessionMessage(...args),
         acceptSessionMail: (session, body) => localApiServer.acceptSessionMail(session, body),
         handoffSession: runHandoff,
         publishAttentionChanged: (sessionId) => { localApiServer.emit('event', { sessionId, eventName: 'AttentionSnapshot', data: {} }); },
