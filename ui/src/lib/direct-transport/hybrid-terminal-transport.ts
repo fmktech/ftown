@@ -625,7 +625,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   /**
    * Sends one dashboard command over the bridge's direct channel, connecting to the bridge first if needed. Resolves once the
    * command has left, with a handle on the bridge's answer; resolves null when the bridge cannot be reached directly or does not
-   * serve commands there (the caller then uses the relay). The answer rejects with DirectUnsentError when the command never left,
+   * serve commands there. The answer rejects with DirectUnsentError when the command never left,
    * and with another error when the channel closed or stayed silent for `timeoutMs` after it was sent.
    */
   async directCommand(bridgeId: string, route: DirectCommandRoute, data: unknown, timeoutMs = DIRECT_COMMAND_TIMEOUT_MS, attachedOnly = false, beforeSend?: () => void): Promise<{ answer: Promise<ApplicationJson> } | null> {
@@ -671,8 +671,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
    *
    * Commands wait for the connection: from the first attempt (or from the moment an attached channel was lost) there is a window
    * of DIRECT_CONNECT_WAIT_MS in which failed attempts are retried quickly and commands are held. A bridge that has only just
-   * learned about this browser, or is restarting, connects within it. After the window the caller is no longer held up: the relay
-   * carries the command, and a new attempt is started in the background at most every DIRECT_RETRY_MS.
+   * learned about this browser, or is restarting, connects within it. After the window the caller may select a gateway.
+   * Further commands start a background attempt at most every DIRECT_RETRY_MS.
    */
   private async commandPeer(bridgeId: string): Promise<DirectPeerApi | null> {
     for (;;) {
@@ -740,7 +740,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     return pe;
   }
 
-  /** Initial pairing: loopback (if advertised) → WebRTC → Centrifugo, per bridge. */
+  /** Initial direct connection to this bridge, preferring its authenticated loopback socket. */
   private async runLadder(bridgeId: string): Promise<void> {
     const result = await this.climbLadder(bridgeId, this.initialCtx(bridgeId));
     if (result) {
@@ -1175,7 +1175,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     if (pe.upgradeInFlight) return;
     pe.upgradeInFlight = true;
     try {
-      const online = !documentHidden() && await this.isBridgeOnlineForUpgrade(bridgeId);
+      const online = (this.localOnly || this.soloHub || !documentHidden()) && await this.isBridgeOnlineForUpgrade(bridgeId);
       const still = this.peers.get(bridgeId);
       if (this.disposed || !still || still.status !== 'failed' || !this.needsDirectConnection(still)) {
         if (still) this.stopUpgradeLoop(still);

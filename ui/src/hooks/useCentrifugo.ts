@@ -305,9 +305,11 @@ export function useCentrifugo(
         const ask = addressAsks.get(bridgeId) ?? { done: false, asking: false, attempts: 0, timer: null };
         addressAsks.set(bridgeId, ask);
         const viaGateway = bridgeId === newlyReachable;
-        if (viaGateway && !ask.asking && Date.now() - (lastGatewayAsk.get(bridgeId) ?? -Infinity) >= 60_000) {
+        if (viaGateway && Date.now() - (lastGatewayAsk.get(bridgeId) ?? -Infinity) >= 60_000) {
           if (ask.timer) clearTimeout(ask.timer);
-          ask.timer = null; ask.attempts = 0; ask.done = false;
+          ask.timer = null;
+          ask.attempts = ask.asking ? 1 : 0;
+          ask.done = false;
           lastGatewayAsk.set(bridgeId, Date.now());
         }
         if (ask.done || ask.asking || ask.timer || ask.attempts >= ADDRESS_ASK_ATTEMPTS || (!secureClient.hasPeerRoute(bridgeId) && securityRuntime.state(bridgeId).status !== "ready")) continue;
