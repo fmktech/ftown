@@ -1,6 +1,6 @@
 # FTown design structure matrix
 
-Source snapshot [da3f1ae4](https://github.com/fmktech/ftown/tree/da3f1ae4168e412dc6dafeecb20473f9522cd9de). 435 production source files, 21 subsystems and 1336 direct file pairs, including 844 across subsystem boundaries. Of the 1336 pairs, 946 contain a value import and 390 are explicitly type-only.
+Source snapshot [f73044bb](https://github.com/fmktech/ftown/tree/f73044bbc97aab03ecfb6faf8cd35a75b19db767). 441 production source files, 21 subsystems and 1350 direct file pairs, including 851 across subsystem boundaries. Of the 1350 pairs, 956 contain a value import and 394 are explicitly type-only.
 
 Rows depend on columns. Each cell counts distinct ordered source-file pairs. Repeated imports of the same file count once. A pair is type-only when every reference is explicitly type-only. The diagonal counts pairs within the same subsystem. Zero means no detected direct import. The counts describe static dependencies.
 
@@ -14,19 +14,19 @@ File pairs per cell — · zero, 🟨 1, 🟧 2–4, 🟥 5–15, 🟪 16+.
 
 | Importing subsystem ↓ / imported subsystem → | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | 09 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 01 Dashboard | 🟪 **25** | 🟥 15 | 🟧 2 | 🟥 11 | 🟪 16 | 🟧 3 | · | · | · | · | · | · | 🟧 2 | 🟧 2 | · | 🟨 1 | · | · | · | 🟨 1 | 🟥 11 |
+| 01 Dashboard | 🟪 **25** | 🟥 15 | 🟧 2 | 🟥 11 | 🟪 17 | 🟧 3 | · | · | · | · | · | · | 🟧 2 | 🟧 2 | · | 🟨 1 | · | · | · | 🟨 1 | 🟥 11 |
 | 02 Session workspace | 🟥 14 | 🟪 **42** | 🟧 2 | 🟥 14 | · | · | · | · | · | 🟧 2 | · | · | 🟥 7 | 🟥 6 | · | · | · | 🟥 5 | · | · | 🟪 36 |
 | 03 Project workspace | · | · | 🟥 **10** | · | · | · | · | · | · | · | 🟧 2 | · | · | · | · | · | · | · | · | · | 🟥 6 |
 | 04 Browser transport | 🟨 1 | · | · | 🟪 **16** | 🟥 9 | · | · | · | · | · | · | · | · | · | · | · | 🟧 2 | 🟥 9 | · | · | 🟥 13 |
-| 05 Browser identity | · | · | · | · | 🟪 **45** | 🟧 4 | · | · | · | · | · | · | · | · | · | · | · | 🟥 15 | · | 🟨 1 | 🟪 21 |
+| 05 Browser identity | · | · | · | · | 🟪 **46** | 🟧 4 | · | · | · | · | · | · | · | · | · | · | · | 🟥 15 | · | 🟨 1 | 🟪 22 |
 | 06 Web API & storage | 🟧 2 | · | · | · | 🟧 4 | 🟪 **65** | · | · | · | · | · | · | · | · | · | · | · | 🟧 3 | · | 🟨 1 | 🟥 7 |
 | 07 FTown CLI | · | · | · | · | · | · | 🟪 **49** | 🟥 6 | 🟨 1 | 🟧 4 | 🟧 3 | 🟨 1 | 🟨 1 | 🟨 1 | 🟥 8 | 🟪 18 | · | 🟧 3 | 🟥 8 | · | 🟪 20 |
-| 08 Bridge control | · | · | · | · | · | · | 🟧 2 | 🟥 **13** | 🟪 26 | 🟪 27 | 🟥 9 | 🟧 4 | 🟧 2 | 🟥 5 | 🟥 10 | 🟧 2 | 🟥 13 | 🟪 18 | 🟥 14 | 🟧 4 | 🟪 28 |
-| 09 Session runtime | · | · | · | · | · | · | · | 🟧 3 | 🟪 **26** | 🟧 2 | · | · | 🟧 2 | 🟨 1 | 🟪 16 | · | 🟧 2 | · | 🟧 4 | · | 🟪 20 |
+| 08 Bridge control | · | · | · | · | · | · | 🟧 2 | 🟥 **13** | 🟪 26 | 🟪 27 | 🟥 9 | 🟧 4 | 🟧 3 | 🟥 5 | 🟥 10 | 🟧 2 | 🟥 13 | 🟪 18 | 🟥 14 | 🟧 4 | 🟪 27 |
+| 09 Session runtime | · | · | · | · | · | · | · | 🟧 3 | 🟪 **26** | 🟧 2 | · | · | 🟧 3 | 🟨 1 | 🟪 16 | · | 🟧 2 | · | 🟧 4 | · | 🟪 20 |
 | 10 Worker coordination | · | · | · | · | · | · | · | 🟧 2 | 🟧 3 | 🟪 **22** | · | · | · | 🟨 1 | 🟨 1 | · | 🟧 3 | · | · | · | 🟪 38 |
 | 11 Project database | · | · | · | · | · | · | · | · | · | 🟨 1 | 🟥 **7** | · | · | · | · | · | 🟧 3 | 🟧 2 | · | · | 🟥 11 |
 | 12 Files & instructions | · | · | · | · | · | · | · | 🟨 1 | · | · | · | 🟧 **2** | · | · | · | · | 🟨 1 | · | · | · | 🟨 1 |
-| 13 Session previews | · | 🟧 3 | · | 🟧 4 | · | · | · | 🟨 1 | · | · | · | · | 🟥 **7** | · | · | · | · | · | · | · | 🟥 13 |
+| 13 Session previews | · | 🟧 3 | · | 🟧 4 | · | · | · | 🟨 1 | · | · | · | · | 🟥 **9** | · | · | · | · | · | · | · | 🟥 14 |
 | 14 Pull requests | 🟧 2 | 🟨 1 | · | 🟧 4 | · | · | · | · | 🟧 2 | 🟨 1 | · | · | · | 🟪 **21** | · | · | · | · | · | · | 🟪 28 |
 | 15 Harness integrations | · | · | · | · | · | · | 🟨 1 | 🟥 5 | 🟥 5 | · | · | · | · | · | 🟥 **11** | · | · | · | 🟧 3 | · | 🟥 8 |
 | 16 Quota & routing | · | · | · | · | · | · | 🟨 1 | 🟥 6 | 🟨 1 | · | · | · | · | · | · | 🟥 **10** | · | · | · | · | 🟪 24 |
@@ -34,20 +34,19 @@ File pairs per cell — · zero, 🟨 1, 🟧 2–4, 🟥 5–15, 🟪 16+.
 | 18 Identity & ledger core | · | · | · | · | · | · | · | 🟧 3 | · | · | · | · | · | · | · | · | 🟧 4 | 🟪 **57** | 🟨 1 | · | 🟪 35 |
 | 19 Install & update | · | · | · | · | · | · | 🟨 1 | 🟧 3 | · | · | · | 🟨 1 | · | · | 🟥 11 | · | · | 🟧 2 | 🟥 **15** | · | 🟥 7 |
 | 20 Solo hosting | 🟧 2 | · | · | 🟨 1 | 🟨 1 | · | · | · | · | · | · | · | · | · | · | · | · | 🟨 1 | · | 🟥 **6** | 🟥 7 |
-| 21 Types & protocols | · | · | · | · | · | · | · | · | · | 🟧 3 | 🟨 1 | · | · | 🟨 1 | 🟨 1 | · | · | · | · | · | 🟪 **31** |
+| 21 Types & protocols | · | · | · | · | · | · | · | · | · | 🟧 3 | 🟨 1 | · | 🟧 3 | 🟨 1 | 🟨 1 | · | · | · | · | · | 🟪 **35** |
 
 ## Reading the results
 
-- Across the web and bridge packages, 109 file pairs point from ui/ into bridge/ (including 57 explicit type-only pairs). 0 point from bridge/ into ui/.
+- Across the web and bridge packages, 111 file pairs point from ui/ into bridge/ (including 58 explicit type-only pairs). 0 point from bridge/ into ui/.
 - Worker coordination → Types & protocols is the largest cross-subsystem cell, with 38 distinct file pairs.
-- Types & protocols has the widest reach. 228 distinct files outside the subsystem import it.
-- Value imports form 1 multi-subsystem strongly connected component and 3 multi-file strongly connected components. A subsystem cycle can span different files on each side.
+- Types & protocols has the widest reach. 230 distinct files outside the subsystem import it.
+- Value imports form 1 multi-subsystem strongly connected component and 2 multi-file strongly connected components. A subsystem cycle can span different files on each side.
 
 Each set below contains files that can reach one another through value imports.
 
-- [ui/src/components/ForkResolution.tsx](https://github.com/fmktech/ftown/blob/da3f1ae4168e412dc6dafeecb20473f9522cd9de/ui/src/components/ForkResolution.tsx), [ui/src/components/SecurityDevices.tsx](https://github.com/fmktech/ftown/blob/da3f1ae4168e412dc6dafeecb20473f9522cd9de/ui/src/components/SecurityDevices.tsx), [ui/src/components/SecurityPanel.tsx](https://github.com/fmktech/ftown/blob/da3f1ae4168e412dc6dafeecb20473f9522cd9de/ui/src/components/SecurityPanel.tsx)
-- [bridge/src/local-pair-cli.ts](https://github.com/fmktech/ftown/blob/da3f1ae4168e412dc6dafeecb20473f9522cd9de/bridge/src/local-pair-cli.ts), [bridge/src/security-cli.ts](https://github.com/fmktech/ftown/blob/da3f1ae4168e412dc6dafeecb20473f9522cd9de/bridge/src/security-cli.ts)
-- [ui/src/lib/auth.ts](https://github.com/fmktech/ftown/blob/da3f1ae4168e412dc6dafeecb20473f9522cd9de/ui/src/lib/auth.ts), [ui/src/lib/ledger-auth.ts](https://github.com/fmktech/ftown/blob/da3f1ae4168e412dc6dafeecb20473f9522cd9de/ui/src/lib/ledger-auth.ts)
+- [bridge/src/local-pair-cli.ts](https://github.com/fmktech/ftown/blob/f73044bbc97aab03ecfb6faf8cd35a75b19db767/bridge/src/local-pair-cli.ts), [bridge/src/security-cli.ts](https://github.com/fmktech/ftown/blob/f73044bbc97aab03ecfb6faf8cd35a75b19db767/bridge/src/security-cli.ts)
+- [ui/src/lib/auth.ts](https://github.com/fmktech/ftown/blob/f73044bbc97aab03ecfb6faf8cd35a75b19db767/ui/src/lib/auth.ts), [ui/src/lib/ledger-auth.ts](https://github.com/fmktech/ftown/blob/f73044bbc97aab03ecfb6faf8cd35a75b19db767/ui/src/lib/ledger-auth.ts)
 
 ## Subsystem boundaries
 
@@ -57,7 +56,7 @@ Each set below contains files that can reach one another through value imports.
 | 02 Session workspace | 34 | Browser session lists, terminals, session creation, inboxes, attention controls and their state. |
 | 03 Project workspace | 8 | Browser views and hooks for project boards, tickets, discussions, settings and the project directory. |
 | 04 Browser transport | 17 | Browser bridge discovery, command delivery, relay subscriptions, direct connections and keepalives. |
-| 05 Browser identity | 30 | Browser pairing, passkeys, local identity, account ledger replicas and device management views. |
+| 05 Browser identity | 31 | Browser pairing, passkeys, local identity, account ledger replicas and device management views. |
 | 06 Web API & storage | 33 | Next.js API endpoints, middleware, account storage, server authentication, registration and push delivery. |
 | 07 FTown CLI | 27 | Command entry points, argument handling, output formatting and the local API client. |
 | 08 Bridge control | 13 | Bridge startup and composition, command dispatch, the local API, host resources and shared host utilities. |
@@ -65,7 +64,7 @@ Each set below contains files that can reach one another through value imports.
 | 10 Worker coordination | 21 | Worker boards, plans, briefs, session cards, attention routing, mail and peer team state. |
 | 11 Project database | 7 | Bridge project boards, tickets, discussion delivery, database migration between hosts and notifications. |
 | 12 Files & instructions | 4 | Folder snapshots and transfers, transfer journals and synchronized bridge and global instructions. |
-| 13 Session previews | 12 | Preview file handling, asset bundling, HTML and Markdown rendering, interaction and preview chat. |
+| 13 Session previews | 14 | Preview file handling, asset bundling, HTML and Markdown rendering, interaction and preview chat. |
 | 14 Pull requests | 19 | GitHub pull request tracking and reviews, changed files, diffs and browser review state. |
 | 15 Harness integrations | 30 | Provider adapters, hooks, harness-specific setup, registered profiles, usage collection and environment handling. |
 | 16 Quota & routing | 22 | Provider quota and model collectors, routing configuration, snapshots and the browser routing editor. |
@@ -73,20 +72,20 @@ Each set below contains files that can reach one another through value imports.
 | 18 Identity & ledger core | 30 | Account ledger and cryptographic primitives shared with the browser, bridge identity, pairing and revocation. |
 | 19 Install & update | 17 | Bridge installation, setup readiness, migrations, managed assets and update orchestration. |
 | 20 Solo hosting | 12 | Standalone hub and panel processes, loopback access and the browser client for Solo mode. |
-| 21 Types & protocols | 33 | Message and data model definitions, protocol constants and validators, including feature wire contracts. |
+| 21 Types & protocols | 36 | Message and data model definitions, protocol constants and validators, including feature wire contracts. |
 
 ## Repository overview
 
-Across product code, tests and tooling, 959 tracked JS/TS files have 2,846 directed file pairs. The seven areas below include files with no incoming or outgoing imports. Generated outputs, declaration files and the matrix generator are excluded.
+Across product code, tests and tooling, 965 tracked JS/TS files have 2,863 directed file pairs. The seven areas below include files with no incoming or outgoing imports. Generated outputs, declaration files and the matrix generator are excluded.
 
 File pairs per cell — · zero, 🟨 1, 🟧 2–4, 🟥 5–15, 🟪 16+.
 
 | Importing area | Files | Bridge product | UI product | Bridge checks & tools | UI checks & tools | End-to-end | Chaos | Repository tooling |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Bridge product | 242 | 🟪 **783** | · | · | · | · | · | · |
-| UI product | 193 | 🟪 109 | 🟪 **444** | · | · | · | · | · |
-| Bridge checks & tools | 226 | 🟪 716 | · | 🟪 **23** | · | · | · | · |
-| UI checks & tools | 140 | 🟪 85 | 🟪 277 | 🟥 9 | · | · | · | · |
+| Bridge product | 247 | 🟪 **793** | · | · | · | · | · | · |
+| UI product | 194 | 🟪 111 | 🟪 **446** | · | · | · | · | · |
+| Bridge checks & tools | 226 | 🟪 718 | · | 🟪 **23** | · | · | · | · |
+| UI checks & tools | 140 | 🟪 85 | 🟪 278 | 🟥 9 | · | · | · | · |
 | End-to-end | 71 | 🟥 10 | · | 🟨 1 | · | 🟪 **235** | · | · |
 | Chaos | 76 | · | · | · | · | · | 🟪 **150** | · |
 | Repository tooling | 11 | · | · | · | · | · | · | 🟧 **4** |
