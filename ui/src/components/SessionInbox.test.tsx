@@ -114,6 +114,16 @@ it("sends a legacy reply once after definite rejection of the new payload and gu
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+it("never converts an unconfirmed keyed send into a legacy send after an owner downgrade", async () => {
+  const item = entry("downgrade");
+  const send = vi.fn(async (_command: Command) => ({ requestId: "r", success: false, data: { code: "invalid_request" } }));
+  send.mockRejectedValueOnce(Object.assign(new Error("lost acknowledgement"), { code: "outcome_unknown" }));
+  await expect(queueSessionReply(send, "account", item, "f")).rejects.toThrow("same reply");
+  await expect(queueSessionReply(send, "account", item, "f")).rejects.toThrow("same reply");
+  expect(send.mock.calls).toHaveLength(3);
+  expect(send.mock.calls.every(([c]) => "replyId" in c.payload)).toBe(true);
+});
+
 it("distinguishes a missing route, permission denial, an old bridge and an invalid receipt", async () => {
   const call = (code: string) => vi.fn(async () => ({ requestId: "r", success: false, data: { code } }));
   const item = entry("errors");
