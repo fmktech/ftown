@@ -192,7 +192,9 @@ test('presence probes remain independent of an unavailable data link', async t =
   transport.online = false;
   const peers = new PeerControl(studio, transport);
   await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), (error: unknown) => error instanceof PeerTargetError && error.status === 503);
-  assert.deepEqual((await peers.list(true)).map(peer => peer.online), [false]);
+  const probes = await Promise.all([peers.list(true), peers.list(true), peers.list(true)]);
+  assert.deepEqual(probes.map(result => result[0].online), [false, false, false]);
+  assert.equal(transport.sent, 1, 'overlapping callers share one relay probe');
   transport.online = true;
   assert.deepEqual((await peers.list(true)).map(peer => peer.online), [true]);
 });
@@ -481,7 +483,7 @@ test('a local instruction request reads the paired bridge file over the direct l
 
 test('the first request opens a direct link and later requests bypass the relay', async t => {
   const w = await world();
-  const { peers, transport, studioLinks, deskLinks, settle } = await linked(t, w);
+  const { peers, transport, studioLinks, deskLinks, connections, settle } = await linked(t, w);
 
   assert.equal((await peers.list())[0].direct, false);
   assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
@@ -491,12 +493,20 @@ test('the first request opens a direct link and later requests bypass the relay'
   assert.equal((await peers.list())[0].direct, true);
 
   const relayed = transport.sent;
+  transport.online = false;
   assert.equal((await peers.list(true))[0].online, true);
   const listed = await peers.http('Desk', 'GET', '/api/sessions?archived=1');
   assert.deepEqual(listed.body, { method: 'GET', path: '/api/sessions?archived=1', sender: 'bridge', permissions: ['read', 'control'], body: null });
   const created = await peers.http('Desk', 'POST', '/api/sessions', { prompt: 'x'.repeat(100_000) });
   assert.equal(((created.body as { body: { prompt: string } }).body.prompt).length, 100_000);
   assert.equal(transport.sent, relayed, 'nothing more went through the relay');
+
+  transport.online = true;
+  const probe = peers.list(true);
+  connections[0].channel!.close();
+  const [desk] = await probe;
+  assert.equal(desk.online, true, 'the relay answered after the direct link closed');
+  assert.equal(desk.direct, false, 'the probe reports the current link state');
 });
 
 test('a link accepts only envelopes sealed for it, only cross-bridge requests, and only from a bridge', async t => {

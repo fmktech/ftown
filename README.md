@@ -20,7 +20,9 @@ The [design structure matrix](docs/design/design-structure-matrix.md) maps direc
 
 The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Keep bridge filesystem state and browser UI state in their respective implementations.
 
-Account bridges exchange session data over loopback or authenticated WebRTC. The dashboard can forward supported commands through one directly connected bridge to an owner on another bridge. The destination authenticates the browser and confirms delivery. Centrifugo provides presence, trust updates and signaling. A bridge can appear online while it has no data connection.
+Account bridges exchange session data over loopback or authenticated WebRTC. The dashboard can forward supported commands through one directly connected bridge to an owner on another bridge. The destination authenticates the browser and confirms delivery. Centrifugo provides presence, trust updates and signaling. A bridge can appear online while it has no data connection. An already authenticated local or WebRTC connection stays usable during a relay outage. When Centrifugo returns, the dashboard resumes discovery and skips the relay handshake for owners it still reaches directly.
+
+The dashboard shares one presence snapshot across the Computers list, connection setup and ledger discovery. Join and leave events update it immediately. A visible dashboard reconciles it once a minute and refreshes it on return to the tab. Ledger agreement requests a fresh snapshot.
 
 ```mermaid
 flowchart TB

@@ -1,6 +1,8 @@
 # FTown communication map
 
-Centrifugo does three jobs in account mode. It helps endpoints find each other and open connections, distributes live updates to subscribers, and carries application data when a direct route is unavailable. A green P2P indicator tells you how one connection is routed. The same bridge can still be publishing events to the relay or serving another viewer there.
+> **Current account routing.** The dashboard uses Centrifugo for discovery, trust updates and connection signaling. Commands, responses, files, terminal frames and session events use direct links. The channel inventory and route explorer below describe the earlier revision linked here. See the [current connection guide](../../README.md#direct-connections).
+
+At the revision documented below, Centrifugo did three jobs in account mode. It helps endpoints find each other and open connections, distributes live updates to subscribers, and carries application data when a direct route is unavailable. A green P2P indicator tells you how one connection is routed. The same bridge can still be publishing events to the relay or serving another viewer there.
 
 The [interactive route explorer](./communications-map.html) shows how traffic changes for one operation at a time. Open the HTML file in a browser or select it in the FTown session preview.
 
