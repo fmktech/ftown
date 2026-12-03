@@ -175,6 +175,7 @@ export function useAllSessionEvents(
   sessions: Session[],
   userId: string,
   rpc?: Pick<BridgeRpc, "sendCommand" | "onSubscribed">,
+  directOnlyBridgeIds?: ReadonlySet<string>,
 ): AllSessionEvents {
   const [activityMap, setActivityMap] = useState<Map<string, SessionActivity>>(new Map());
   const subsRef = useRef(new Map<string, AttentionSubscription>());
@@ -182,6 +183,9 @@ export function useAllSessionEvents(
   const userIdRef = useRef(userId);
   const rpcRef = useRef(rpc);
   const sessionsRef = useRef(sessions);
+  const directOnly = useRef(directOnlyBridgeIds);
+  directOnly.current = directOnlyBridgeIds;
+  const directOwners = useRef(new Set<AttentionSubscription>());
   const activityRef = useRef(activityMap);
   const activityOwner = useRef({ client, user: userId });
   const observations = useRef(new Map<string, number>());
@@ -322,7 +326,8 @@ export function useAllSessionEvents(
       for (let offset = 0; offset < sessionsForBridge.length; offset += SUMMARY_BATCH_SIZE) batches.push(sessionsForBridge.slice(offset, offset + SUMMARY_BATCH_SIZE));
       return Promise.all(batches.map(batch => readBatch(batch)));
     };
-    const readiness = waitForSubscriptions(bridgeId, activeClient, user);
+    // A direct command can read the durable snapshot even while the relay event subscriptions cannot open.
+    const readiness = directOnly.current?.has(bridgeId) ? null : waitForSubscriptions(bridgeId, activeClient, user);
     const request: Promise<void> = (readiness ? readiness.then(ready => ready && isCurrent() ? startBatches() : null) : startBatches()).then(async pending => {
       if (userIdRef.current !== user || clientRef.current !== activeClient || rpcRef.current?.sendCommand !== send
         || attentionHydration.current.get(bridgeId) !== request) return;
@@ -791,26 +796,30 @@ export function useAllSessionEvents(
     setActivityMap(new Map());
   }, [client, userId, unsubscribe]);
 
+  const reconcileBridge = useCallback((bridgeId: string) => {
+    const owned = ownedBridgeSessions(bridgeId, client, userId);
+    if (!owned.length) return;
+    if (unsupportedSummaryBridges.current.has(bridgeId)) {
+      for (const session of owned) hydrate(session.id, true);
+      return;
+    }
+    for (const session of owned) reads.current.set(session.id, (reads.current.get(session.id) ?? 0) + 1);
+    attentionHydration.current.delete(bridgeId);
+    const waiting = subscriptionReadiness.current.get(bridgeId);
+    if (waiting) { subscriptionReadiness.current.delete(bridgeId); waiting.resolve(false); }
+    summaryStarted.current.add(`${bridgeId}:${userId}`);
+    void hydrateBridge(bridgeId, true).catch(() => {});
+  }, [client, userId, hydrate, hydrateBridge]);
+
   useEffect(() => rpc?.onSubscribed(readyBridgeIds => {
     if (clientRef.current !== client || userIdRef.current !== userId) return;
-    const bridgeIds = new Set(Array.from(subsRef.current.keys()).flatMap(id => {
-      const row = sessionsRef.current.find(session => session.id === id && session.status === "running");
-      return row && (!readyBridgeIds || readyBridgeIds.includes(row.bridgeId)) ? [row.bridgeId] : [];
-    }));
+    const bridgeIds = readyBridgeIds ?? new Set(Array.from(subsRef.current.values(), owner => owner.bridgeId));
     for (const bridgeId of bridgeIds) {
-      if (unsupportedSummaryBridges.current.has(bridgeId)) {
-        for (const [id, owner] of subsRef.current) if (owner.client === client && owner.user === userId
-          && sessionsRef.current.some(row => row.id === id && row.bridgeId === bridgeId && row.status === "running")) void hydrate(id, true);
-        continue;
-      }
-      for (const id of subsRef.current.keys()) if (sessionsRef.current.some(row => row.id === id && row.bridgeId === bridgeId && row.status === "running")) {
-        reads.current.set(id, (reads.current.get(id) ?? 0) + 1);
-      }
-      attentionHydration.current.delete(bridgeId);
-      summaryStarted.current.add(`${bridgeId}:${userId}`);
-      void hydrateBridge(bridgeId, true).catch(() => {});
+      // A synthetic command subscription for a direct-only bridge may arrive on either side of the route change render.
+      // Its direct route effect below also covers sessions discovered after that notification.
+      if (!directOnly.current?.has(bridgeId)) reconcileBridge(bridgeId);
     }
-  }), [rpc?.onSubscribed, client, userId, hydrate, hydrateBridge]);
+  }), [rpc?.onSubscribed, client, userId, reconcileBridge]);
 
   useEffect(() => {
     if (!client || !userId) return;
@@ -841,6 +850,18 @@ export function useAllSessionEvents(
       subscribe(id);
     }
   }, [client, userId, sessions, subscribe, unsubscribe]);
+
+  useEffect(() => {
+    const current = new Set<AttentionSubscription>();
+    const changed = new Set<string>();
+    for (const owner of subsRef.current.values()) {
+      if (!directOnlyBridgeIds?.has(owner.bridgeId)) continue;
+      current.add(owner);
+      if (!directOwners.current.has(owner)) changed.add(owner.bridgeId);
+    }
+    directOwners.current = current;
+    for (const bridgeId of changed) reconcileBridge(bridgeId);
+  }, [client, userId, sessions, directOnlyBridgeIds, reconcileBridge]);
 
   useEffect(() => {
     return () => {

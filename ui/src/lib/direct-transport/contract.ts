@@ -48,6 +48,8 @@ export interface TerminalTransportApi {
   getDirectlyReachableBridgeIds(): string[];
   /** Fires when a bridge gains or loses its direct Local/P2P path. */
   onBridgeReachabilityChange(cb: (bridgeId: string, reachable: boolean) => void): () => void;
+  /** Reports the current bridges offering dashboard commands over an attached Local/P2P channel, then every change. */
+  onDirectCommandBridgesChange(cb: (bridgeIds: readonly string[]) => void): () => void;
   /** Why the session is on the centrifugo path; `null` for direct/connecting. */
   getFallbackReason(sessionId: string): FallbackReason;
   dispose(): void;

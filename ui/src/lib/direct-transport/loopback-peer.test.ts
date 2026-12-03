@@ -158,8 +158,10 @@ describe('dashboard commands on the encrypted loopback peer', () => {
     await expect(closing.peer.whenCommandsKnown()).resolves.toBe(false); closing.runtime.dispose();
   });
 
-  it('seals a command for this channel, reports when it has left, and resolves with the bridge\'s answer', async () => {
+  it('seals and delivers a command on an attached channel after relay disconnect', async () => {
     const f = await fixture(); f.socket.open(); await f.connecting; await capabilities(f);
+    f.runtime.disconnected();
+    expect(f.runtime.state('bridge-one').status).toBe('offline');
     const handle = f.peer.command(route('read-one'), { type: 'list_sessions', requestId: 'read-one', payload: { bridgeId: 'bridge-one' } });
     await handle.sent;
     await vi.waitFor(() => expect(f.received).toHaveLength(1));

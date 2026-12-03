@@ -336,6 +336,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private readonly bridgeReachabilityCbs = new Set<
     (bridgeId: string, reachable: boolean) => void
   >();
+  private readonly directCommandBridges = new Set<string>();
+  private readonly commandBridgeListeners = new Set<(bridgeIds: readonly string[]) => void>();
   private disposed = false;
   private securityUnsubscribe: (() => void) | null = null;
 
@@ -503,6 +505,20 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     } catch { /* remembered for this page only */ }
   }
 
+  onDirectCommandBridgesChange(cb: (bridgeIds: readonly string[]) => void): () => void {
+    this.commandBridgeListeners.add(cb);
+    cb([...this.directCommandBridges]);
+    return () => { this.commandBridgeListeners.delete(cb); };
+  }
+
+  private setCommandsAvailable(bridgeId: string, available: boolean): void {
+    if (this.directCommandBridges.has(bridgeId) === available) return;
+    if (available) this.directCommandBridges.add(bridgeId);
+    else this.directCommandBridges.delete(bridgeId);
+    const ids = [...this.directCommandBridges];
+    for (const notify of this.commandBridgeListeners) notify(ids);
+  }
+
   onBridgeReachabilityChange(
     cb: (bridgeId: string, reachable: boolean) => void,
   ): () => void {
@@ -549,6 +565,11 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     this.localAdverts.clear();
     this.modeChangeCbs.clear();
     this.bridgeReachabilityCbs.clear();
+    if (this.directCommandBridges.size) {
+      this.directCommandBridges.clear();
+      for (const notify of this.commandBridgeListeners) notify([]);
+    }
+    this.commandBridgeListeners.clear();
 
     // Tear down the bridges:presence subscription only if WE created it (#4).
     if (this.ownedPresenceSub) {
@@ -581,7 +602,11 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     const answer = new Promise<ApplicationJson>((resolve, reject) => {
       const fail = (error: Error) => { clearTimeout(timer); waiters.delete(fail); reject(error); };
       // One unanswered command is enough to stop using this channel for commands; terminal traffic has its own keepalive.
-      const timer = setTimeout(() => { this.directUnanswered.add(peer); fail(new Error('Direct command timed out')); }, timeoutMs);
+      const timer = setTimeout(() => {
+        this.directUnanswered.add(peer);
+        if (this.peers.get(bridgeId)?.peer === peer) this.setCommandsAvailable(bridgeId, false);
+        fail(new Error('Direct command timed out'));
+      }, timeoutMs);
       waiters.add(fail);
       handle.answer.then(value => { clearTimeout(timer); waiters.delete(fail); resolve(value); },
         (error: unknown) => fail(error instanceof Error ? error : new Error('Direct command failed')));
@@ -885,6 +910,16 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     return !this.disposed && !!pe && pe.status === 'connecting';
   }
 
+  private observeAttachedPeer(bridgeId: string, peer: DirectPeerApi): void {
+    this.emitBridgeReachability(bridgeId, true);
+    // Legacy bridges can attach a working terminal without ever offering dashboard commands.
+    if (peer.command) void peer.whenCommandsKnown?.().then(offered => {
+      if (!this.disposed && this.peers.get(bridgeId)?.peer === peer && !this.directUnanswered.has(peer)) {
+        this.setCommandsAvailable(bridgeId, offered);
+      }
+    });
+  }
+
   private attachPeer(bridgeId: string, peer: DirectPeerApi, kind: 'local' | 'webrtc'): void {
     const pe = this.peers.get(bridgeId);
     if (!pe) return;
@@ -893,7 +928,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     pe.kind = kind;
     pe.reason = null;
     for (const done of pe.settleWaiters.splice(0)) done();
-    this.emitBridgeReachability(bridgeId, true);
+    this.observeAttachedPeer(bridgeId, peer);
 
     // An attached rung that later closes drops the session straight to Centrifugo
     // with reason 'peer_lost' — no retry of the other rung (matches R1 philosophy).
@@ -1108,7 +1143,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     pe.status = 'attached';
     pe.kind = kind;
     pe.reason = null;
-    this.emitBridgeReachability(bridgeId, true);
+    this.observeAttachedPeer(bridgeId, peer);
     peer.onClose(() => this.onPeerDown(bridgeId, peer));
     this.stopUpgradeLoop(pe);
 
@@ -1252,6 +1287,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       pe.peer = null;
       pe.kind = null;
       pe.reason = 'pairing_failed';
+      this.emitBridgeReachability(state.bridgeId, false);
     }
     state.peer.close(); // onClose → onPeerDown no-ops (status already 'failed')
     // All sessions are still on cloud (their switches aborted). Try again later.
@@ -1695,6 +1731,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   }
 
   private emitBridgeReachability(bridgeId: string, reachable: boolean): void {
+    if (!reachable) this.setCommandsAvailable(bridgeId, false);
     for (const cb of this.bridgeReachabilityCbs) cb(bridgeId, reachable);
   }
 }

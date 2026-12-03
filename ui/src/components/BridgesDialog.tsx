@@ -12,7 +12,7 @@ interface Computer {
   id: string;
   label: string;
   number?: number;
-  online: boolean;
+  online: boolean | null;
   update?: Pick<UpdateView, "status" | "lastKnownVersion">;
   connection?: BridgeSecurityState["status"];
   ready: boolean;
@@ -59,7 +59,7 @@ export function BridgesDialog({ computers, resources, create, updates, security,
       const version = runningVersion ?? bridge.update?.lastKnownVersion;
       return <section key={bridge.id} data-bridge-row={bridge.id} aria-label={bridge.label} className="computer-card">
         <header><span className="bridge-index">{bridge.number ? bridgeLetter(bridge.number) : "—"}</span><strong title={bridge.label}>{bridge.label}</strong>
-          <span className="computer-status" data-online={bridge.online}>{bridge.online ? "Online" : "Offline"}</span></header>
+          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{bridge.online === null ? "Unreachable" : bridge.online ? "Online" : "Offline"}</span></header>
         <p className="computer-version">Bridge version <strong>{version ?? "Unknown"}</strong>{version && !runningVersion && " (last reported)"}</p>
         {sample && ram ? <dl className="computer-load" title={`Sampled at ${new Date(sample.sampledAt).toLocaleTimeString()}`}>
           <div><dt>CPU</dt><dd>{sample.cpuPercent === null ? "—" : sample.cpuPercent + "%"}</dd>

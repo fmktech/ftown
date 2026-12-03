@@ -174,6 +174,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const [directlyReachableBridgeIds, setDirectlyReachableBridgeIds] = useState<Set<string>>(
     () => new Set()
   );
+  const [directCommandBridgeIds, setDirectCommandBridgeIds] = useState<ReadonlySet<string>>(() => new Set());
   const terminalRef = useRef<TerminalHandle>(null);
   const inboxTriggerRef = useRef<HTMLButtonElement>(null);
   const workspaceFocusRef = useRef<HTMLDivElement>(null);
@@ -218,6 +219,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   useEffect(() => {
     if (!transport) {
       setDirectlyReachableBridgeIds(new Set());
+      setDirectCommandBridgeIds(new Set());
       return;
     }
 
@@ -232,7 +234,8 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
     });
     setDirectlyReachableBridgeIds(new Set(transport.getDirectlyReachableBridgeIds()));
     const unsubscribeMode = transport.onModeChange(() => setLocalityGeneration(value => value + 1));
-    return () => { unsubscribe(); unsubscribeMode(); };
+    const unsubscribeCommands = transport.onDirectCommandBridgesChange(ids => setDirectCommandBridgeIds(new Set(ids)));
+    return () => { unsubscribe(); unsubscribeMode(); unsubscribeCommands(); };
   }, [transport]);
 
   const scheduleTerminalRenderAdjustment = useCallback(() => {
@@ -294,7 +297,17 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const { bridges, prepareLocalAccess } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
   useEffect(() => securityRuntime?.onChange(() => setSecurityGeneration(value => value + 1)), [securityRuntime]);
-  const readyBridges = useMemo(() => bridges.filter(bridge => securityRuntime?.state(bridge.bridgeId).status === "ready"), [bridges, securityRuntime, securityGeneration]);
+  // Losing the relay marks its handshake offline even if an authenticated direct command channel is still open.
+  const readyBridges = useMemo(() => bridges.filter(({ bridgeId, directOnly }) => {
+    const status = securityRuntime?.state(bridgeId).status;
+    if (connectionStatus === "connected" && !directOnly && status === "ready") return true;
+    return directCommandBridgeIds.has(bridgeId) && !!securityRuntime?.bridge(bridgeId) &&
+      (status === "ready" || status === "connecting" || status === "offline");
+  }), [bridges, securityRuntime, securityGeneration, connectionStatus, directCommandBridgeIds]);
+  const commandReadyIds = useMemo(() => new Set(readyBridges.map(bridge => bridge.bridgeId)), [readyBridges]);
+  const directOnlyCommandIds = useMemo(() => new Set(readyBridges
+    .filter(bridge => connectionStatus !== "connected" || bridge.directOnly)
+    .map(bridge => bridge.bridgeId)), [readyBridges, connectionStatus]);
   const [resourcesByBridge, setResourcesByBridge] = useState(new Map<string, HostResources>());
   const statsCommand = useRef(rpc.sendCommand);
   statsCommand.current = rpc.sendCommand;
@@ -336,7 +349,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
       void refresh();
     }
   }, [statsTargets, client, userId]);
-  const updateIds = connectionStatus === "connected" ? readyBridges.map(bridge => bridge.bridgeId) : [];
+  const updateIds = [...commandReadyIds];
   const projectDirectory = useProjectDirectory(accountId ?? userId, updateIds, rpc.sendCommand, selectedBoard);
   const openBoard = selectedBoard && (projectDirectory.projects.find(p => p.id === selectedBoard.id) ?? selectedBoard);
   useEffect(() => {
@@ -357,7 +370,6 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const currentComputerIds = useMemo(() => deriveCurrentComputerIds({ localMode, connectionStatus,
     localBridgeId: client?.sessionSnapshotBridgeId, sessions: rawSessions, transport, bridges: securityBridges }),
   [localMode, connectionStatus, client, rawSessions, transport, securityBridges, localityGeneration]);
-  const bridgeSecurityStates = useMemo(() => new Map(securityBridges.map(bridge => [bridge.bridgeId, bridge.security.status])), [securityBridges]);
   const executeSecurity = useCallback(<C extends SecurityCommand>(command: C): Promise<SecurityCommandResults[C["type"]]> => {
     if (!client?.executeSecurity) return Promise.reject({ code: "security_setup_required" });
     return client.executeSecurity(command);
@@ -373,7 +385,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   }, [showNavigation, closeNavigation]);
   useEffect(() => { if (isDesktop) setShowNavigation(false); }, [isDesktop]);
 
-  const { sessionActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention } = useAllSessionEvents(client, rawSessions, userId, rpc);
+  const { sessionActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention } = useAllSessionEvents(client, rawSessions, userId, rpc, directOnlyCommandIds);
   // When each session's activity became idle: stamped from the live activity map
   // (hook events and optimistic interrupts) and kept for the Overview's `idle <n>m`.
   const [idleSince, setIdleSince] = useState<Record<string, string>>({});
@@ -467,9 +479,8 @@ PY`;
   useEffect(() => {
     if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
   }, [projectSessions, selectedSessionId]);
-  const inboxReady = connectionStatus === "connected" ? new Set(readyBridges.map(bridge => bridge.bridgeId)) : new Set<string>();
   const canReply = (bridgeId: string) => !!securityRuntime?.bridge(bridgeId)?.permissions.includes("control");
-  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), inboxReady, canReply);
+  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply);
   // Parent-routed non-escalated items wait "with parent": they never count toward needs-you counts or pushes.
   const waitingCount = waitingInboxCount(inbox);
   const inboxRef = useRef(inbox);
@@ -660,7 +671,7 @@ PY`;
     const notice = sessionActivity.get(entry.session.id)?.attention;
     if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) throw new Error("This message has changed. Review the latest notice.");
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!inboxReady.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
+    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
     await queueSessionReply(rpc.sendCommand, { ...entry, session: current }, message);
     if (entry.notice.attentionId) await refreshSessionAttention(current.id);
@@ -670,7 +681,7 @@ PY`;
     const notice = sessionActivity.get(entry.session.id)?.attention;
     if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) return { ok: false, message: "This message has changed. Review the latest notice." };
     if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!inboxReady.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
+    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
     if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
     const result = await answerSessionAttention(current.id, notice, answers);
     return attentionAnswerSubmitResult(current.name || current.prompt?.slice(0, 36) || "Session", result);
@@ -686,7 +697,7 @@ PY`;
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     if (!current) return { ok: false, message: "The session is unavailable. Reconnect and try again." };
     if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!inboxReady.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
+    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
     if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
     // Same answer_session_attention RPC the inbox uses; the bridge allows a human answer to a parent-routed item.
     const result = await answerAttentionItem(current.id, entry.notice, answers);
@@ -702,7 +713,7 @@ PY`;
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     if (!current) throw new Error("The session is unavailable. Reconnect and try again.");
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!inboxReady.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
+    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
     await queueSessionReply(rpc.sendCommand, { ...entry, session: current }, message);
     await refreshSessionAttention(current.id);
@@ -1458,7 +1469,7 @@ PY`;
           <SessionInboxPage entries={inbox} open={inboxOpen} onClose={() => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); }}
             onOpenSession={id => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }} onDismiss={entry => clearSessionAttention(entry.session.id, entry.notice)} onReply={replyToInbox} onAnswer={answerInbox} />
           <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
-          <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={connectionStatus === "connected" && !!selectedSession && activeBridgeIds.has(selectedSession.bridgeId) && bridgeSecurityStates.get(selectedSession.bridgeId) === "ready"} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
+          <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && commandReadyIds.has(selectedSession.bridgeId)} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
           <Terminal
             ref={terminalRef}
             transport={transport}
@@ -1485,10 +1496,10 @@ PY`;
       </div>
 
       {showBridges && <BridgesDialog computers={securityBridges.filter(b => b.security.status !== "revoked").map(b => ({
-        id: b.bridgeId, number: bridgeIdentities.get(b.bridgeId)?.number, label: bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId, connection: b.security.status,
+        id: b.bridgeId, number: bridgeIdentities.get(b.bridgeId)?.number, label: bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId, connection: commandReadyIds.has(b.bridgeId) ? "ready" : b.security.status,
         update: updates.get(b.bridgeId),
-        online: connectionStatus === "connected" && activeBridgeIds.has(b.bridgeId),
-        ready: connectionStatus === "connected" && readyBridges.some(bridge => bridge.bridgeId === b.bridgeId),
+        online: directlyReachableBridgeIds.has(b.bridgeId) ? true : connectionStatus === "connected" ? activeBridgeIds.has(b.bridgeId) : null,
+        ready: commandReadyIds.has(b.bridgeId),
       }))} resources={resourcesByBridge} close={() => setShowBridges(false)}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}
         instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}

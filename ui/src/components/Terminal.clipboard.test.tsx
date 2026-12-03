@@ -53,6 +53,7 @@ function makeTransport() {
     getMode: vi.fn(() => "centrifugo"),
     onModeChange: vi.fn(() => () => {}),
     getDirectlyReachableBridgeIds: vi.fn(() => []),
+    onDirectCommandBridgesChange: vi.fn(() => () => {}),
     onBridgeReachabilityChange: vi.fn(() => () => {}),
     getFallbackReason: vi.fn(() => null),
     dispose: vi.fn(),

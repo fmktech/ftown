@@ -41,11 +41,13 @@ function rememberNames(names: Map<string, string>, bridges: readonly BridgeInfo[
 export function withDirectBridges(relay: BridgeInfo[], direct: readonly string[], names: ReadonlyMap<string, string>): BridgeInfo[] {
   const seen = new Set(relay.map(bridge => bridge.bridgeId));
   const extra = direct.filter(bridgeId => !seen.has(bridgeId))
-    .map(bridgeId => ({ clientId: `direct:${bridgeId}`, bridgeId, hostname: names.get(bridgeId) ?? "unknown", connectedAt: "" }));
+    .map(bridgeId => ({ clientId: `direct:${bridgeId}`, bridgeId, directOnly: true, hostname: names.get(bridgeId) ?? "unknown", connectedAt: "" }));
   return extra.length ? [...relay, ...extra] : relay;
 }
 
 export interface BridgeInfo {
+  /** This bridge is attached directly and absent from the relay presence snapshot. */
+  directOnly?: boolean;
   clientId: string;
   bridgeId: string;
   hostname: string;

@@ -128,7 +128,7 @@ describe("withDirectBridges", () => {
   it("adds a directly reached bridge the relay does not report, under its remembered name", () => {
     expect(withDirectBridges([bridge()], ["bridge-2"], names)).toEqual([
       bridge(),
-      { clientId: "direct:bridge-2", bridgeId: "bridge-2", hostname: "studio", connectedAt: "" },
+      { clientId: "direct:bridge-2", bridgeId: "bridge-2", directOnly: true, hostname: "studio", connectedAt: "" },
     ]);
   });
 
