@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="386" viewBox="0 0 960 386" role="img" aria-labelledby="title desc">
+<title id="title">FTown communication paths</title>
+<desc id="desc">Six paths. CLI and hooks use loopback. Dashboard and bridge peers can connect directly. A gateway can forward six browser operations. Centrifugo carries relay publications and fallback traffic. Account and push use HTTPS services.</desc>
+<rect width="960" height="386" rx="12" fill="#f5f7f5"/>
+<g font-family="system-ui, sans-serif" fill="#172c30">
+<g font-size="13" font-weight="700" fill="#475c60">
+<text x="24" y="32">PATH</text><text x="144" y="32">ENDPOINT</text><text x="422" y="32">CONNECTION</text><text x="730" y="32">OTHER END</text>
+</g>
+<rect x="12" y="50" width="936" height="41" rx="6" fill="white"/>
+<text x="24" y="76" font-size="16" font-weight="650" fill="#17705f">Local</text>
+<text x="144" y="76" font-size="16" font-weight="500" fill="#172c30">CLI or agent hook</text>
+<text x="422" y="76" font-size="16" font-weight="500" fill="#17705f">Loopback HTTP</text>
+<text x="730" y="76" font-size="16" font-weight="500" fill="#172c30">Own bridge</text>
+<path d="M352 70 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<path d="M664 70 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<rect x="12" y="99" width="936" height="41" rx="6" fill="white"/>
+<text x="24" y="125" font-size="16" font-weight="650" fill="#17705f">Direct</text>
+<text x="144" y="125" font-size="16" font-weight="500" fill="#172c30">Dashboard</text>
+<text x="422" y="125" font-size="16" font-weight="500" fill="#17705f">Loopback WS or WebRTC</text>
+<text x="730" y="125" font-size="16" font-weight="500" fill="#172c30">Session’s bridge</text>
+<path d="M352 119 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<path d="M664 119 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<rect x="12" y="148" width="936" height="41" rx="6" fill="white"/>
+<text x="24" y="174" font-size="16" font-weight="650" fill="#17705f">One hop</text>
+<text x="144" y="174" font-size="16" font-weight="500" fill="#172c30">Dashboard</text>
+<text x="422" y="174" font-size="16" font-weight="500" fill="#17705f">Direct to gateway bridge</text>
+<text x="730" y="174" font-size="16" font-weight="500" fill="#172c30">Direct to owner¹</text>
+<path d="M352 168 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<path d="M664 168 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<rect x="12" y="197" width="936" height="41" rx="6" fill="white"/>
+<text x="24" y="223" font-size="16" font-weight="650" fill="#17705f">Peer</text>
+<text x="144" y="223" font-size="16" font-weight="500" fill="#172c30">Bridge A</text>
+<text x="422" y="223" font-size="16" font-weight="500" fill="#17705f">WebRTC data channel</text>
+<text x="730" y="223" font-size="16" font-weight="500" fill="#172c30">Bridge B</text>
+<path d="M352 217 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<path d="M664 217 h39 m-5 -4 5 4 -5 4" stroke="#17705f" stroke-width="2" fill="none"/>
+<rect x="12" y="246" width="936" height="41" rx="6" fill="white"/>
+<text x="24" y="272" font-size="16" font-weight="650" fill="#994f14">Relay</text>
+<text x="144" y="272" font-size="16" font-weight="500" fill="#172c30">Dashboard or bridge</text>
+<text x="422" y="272" font-size="16" font-weight="500" fill="#994f14">Centrifugo</text>
+<text x="730" y="272" font-size="16" font-weight="500" fill="#172c30">Subscribers or target</text>
+<path d="M352 266 h39 m-5 -4 5 4 -5 4" stroke="#994f14" stroke-width="2" fill="none"/>
+<path d="M664 266 h39 m-5 -4 5 4 -5 4" stroke="#994f14" stroke-width="2" fill="none"/>
+<rect x="12" y="295" width="936" height="41" rx="6" fill="white"/>
+<text x="24" y="321" font-size="16" font-weight="650" fill="#515898">Service</text>
+<text x="144" y="321" font-size="16" font-weight="500" fill="#172c30">Dashboard or bridge</text>
+<text x="422" y="321" font-size="16" font-weight="500" fill="#515898">Account / push HTTPS API</text>
+<text x="730" y="321" font-size="16" font-weight="500" fill="#172c30">Account DB / push service</text>
+<path d="M352 315 h39 m-5 -4 5 4 -5 4" stroke="#515898" stroke-width="2" fill="none"/>
+<path d="M664 315 h39 m-5 -4 5 4 -5 4" stroke="#515898" stroke-width="2" fill="none"/>
+<text x="24" y="365" font-size="14" fill="#475c60">¹ Session list, attention and message commands only. Rows show the initiating direction. Replies travel back.</text></g></svg>

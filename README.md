@@ -14,6 +14,8 @@ https://github.com/user-attachments/assets/e9c1ce70-70b0-4ba0-81d8-080d4eeef445
 
 ## Architecture
 
+The [communication map](docs/design/communications-map.md) traces browser, CLI and bridge traffic, lists every Centrifugo channel, and shows which operations still work during an outage.
+
 The [design structure matrix](docs/design/design-structure-matrix.md) maps direct dependencies between the FTown subsystems and traces the runtime connections between services.
 
 The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Keep bridge filesystem state and browser UI state in their respective implementations.
