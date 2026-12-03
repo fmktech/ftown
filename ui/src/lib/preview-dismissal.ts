@@ -1,4 +1,4 @@
-import type { SessionPreviewDescriptor } from '../../../bridge/src/preview-protocol';
+import type { SessionPreviewDescriptor } from '@ftown/protocol/session-preview';
 
 /**
  * Which session previews the owner closed, remembered per browser.

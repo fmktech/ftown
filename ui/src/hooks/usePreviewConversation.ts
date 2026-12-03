@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { PREVIEW_CHAT_AGENT_SHELLS, PREVIEW_CHAT_MAX_TURNS, PREVIEW_CHAT_PAGE_BYTES, PREVIEW_CHAT_PAGE_TURNS, PREVIEW_CHAT_POLL_MS, PREVIEW_CHAT_TEXT_BYTES, type PreviewChatTurn, type PreviewChatPage } from '../../../bridge/src/preview-chat-protocol';
+import { PREVIEW_CHAT_AGENT_SHELLS, PREVIEW_CHAT_MAX_TURNS, PREVIEW_CHAT_PAGE_BYTES, PREVIEW_CHAT_PAGE_TURNS, PREVIEW_CHAT_POLL_MS, PREVIEW_CHAT_TEXT_BYTES, type PreviewChatTurn, type PreviewChatPage } from '@ftown/protocol/preview-chat';
 import type { Session } from '@/types';
 import type { MessageClient } from '@/lib/message-client';
 import type { BridgeRpc } from '@/hooks/useBridgeRpc';

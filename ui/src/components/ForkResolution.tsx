@@ -4,7 +4,7 @@ import { useEffect, useId, useRef } from "react";
 import type { LedgerAuthority, LedgerBridge, LedgerCheckpoint, LedgerDevice, LedgerOperation, LedgerTransition } from "@security/ledger/protocol";
 import type { LedgerDivergence, LedgerDivergenceSide } from "@/lib/ledger-client";
 import type { AccountSecurity } from "@/hooks/useAccountSecurity";
-import { securityErrorMessage } from "./SecurityPanel";
+import { securityErrorMessage } from "@/lib/security-presentation";
 
 /*
  * The two-histories screen (CONTRACT §12): shown while snapshot.divergence is set. It lists what each history holds after the fork,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { PREVIEW_MAX_BYTES } from './preview-protocol.js';
+import { PREVIEW_MAX_BYTES } from './protocol/session-preview.js';
 import { PreviewAssetLimitError, renderPreviewAssets } from './preview-assets.js';
 
 test('resolves registered image candidates relative to the entry and preserves unrelated markup verbatim', () => {

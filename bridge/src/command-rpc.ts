@@ -37,7 +37,7 @@ import { queueAttentionAnswer } from './coordination/attention-routing.js';
 import { BridgeUpdateError, type BridgeUpdateCoordinator } from './bridge-update.js';
 import type { UpdateEffects } from './update-effects.js';
 import { validFileId, validPreviewId, validRevision } from './session-preview.js';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAIT_MS } from './preview-protocol.js';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAIT_MS } from './protocol/session-preview.js';
 import type { DirectAddress } from './direct-transport/contract.js';
 import type { ModelRoutingService } from './quota/routing-service.js';
 import type { ModelRoutingConfig } from './quota/types.js';

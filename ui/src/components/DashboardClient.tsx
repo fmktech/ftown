@@ -9,7 +9,7 @@ import type { LedgerClient } from "@/lib/ledger-client";
 import { SecureEndpointRuntime } from "@/lib/secure-endpoint-runtime";
 import { Dashboard } from "@/components/Dashboard";
 import { detachPushSubscription } from "./PushNotificationsControl";
-import { securityErrorMessage } from "./SecurityPanel";
+import { securityErrorMessage } from "@/lib/security-presentation";
 import { useLedger } from "@/hooks/useLedger";
 import { UnsavedRemovalRetryButton, unsavedRemovalState } from "./UnsavedRemovalRetry";
 

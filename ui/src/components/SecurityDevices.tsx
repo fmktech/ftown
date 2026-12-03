@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ApprovedEndpoint, BridgeInvitation } from "@security/protocol";
 import { LEDGER_LIMITS, type LedgerBridge, type LedgerCheckpoint, type LedgerDevice, type LedgerOperation, type LedgerTransition, type Signed } from "@security/ledger/protocol";
-import { securityErrorMessage, type SecurityBridge, type SecurityCommandExecutor } from "./SecurityPanel";
+import { securityErrorMessage, type SecurityBridge, type SecurityCommandExecutor } from "@/lib/security-presentation";
 import { SecurityAccessMap, accessBrowserLabel, type SecurityAccessBrowserNode, type SecurityAccessBridgeNode, type SecurityAccessSelection } from "./SecurityAccessMap";
 import type { SecurityLockState } from "./SecurityLockIcon";
 import { useDeviceDisplayNames } from "@/hooks/useDeviceDisplayNames";

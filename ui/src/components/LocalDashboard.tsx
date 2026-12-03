@@ -6,7 +6,7 @@ import { HybridTerminalTransport } from "@/lib/direct-transport/hybrid-terminal-
 import { LocalBrowserClient, bootstrapLocal, forgetDevice, localOrigin, localRequest, readDevice, rememberDevice, type LocalDevice } from "@/lib/local-browser-client";
 import { loadBrowserIdentity, readPinnedBridges } from "@/lib/browser-identity";
 import { SecureEndpointRuntime, accountManagedOwner } from "@/lib/secure-endpoint-runtime";
-import { securityErrorMessage } from "./SecurityPanel";
+import { securityErrorMessage } from "@/lib/security-presentation";
 
 type Runtime = { client: LocalBrowserClient; transport: HybridTerminalTransport; security: SecureEndpointRuntime; device: LocalDevice };
 /** The signed-in account dashboard, at the configured public URL when there is one (it reaches this computer itself, over loopback too). */

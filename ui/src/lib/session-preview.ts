@@ -1,6 +1,6 @@
 import { gunzipBounded } from '../../../bridge/src/gzip';
 import { PREVIEW_SCROLL_CHANNEL, PREVIEW_SCROLL_MAX, PREVIEW_SCROLL_REPORT_MS, PREVIEW_SCROLL_RESTORE_MS, PREVIEW_LINK_CHANNEL } from './preview-scroll-protocol';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_FILES, type SessionPreviewDescriptor, type PreviewUnavailableReason, type SessionPreviewStatus } from '../../../bridge/src/preview-protocol';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_FILES, type SessionPreviewDescriptor, type PreviewUnavailableReason, type SessionPreviewStatus } from '@ftown/protocol/session-preview';
 import { previewZoomMarkup } from './preview-zoom';
 import { markdownDocument } from './session-preview-markdown';
 
@@ -10,8 +10,8 @@ const reasons: PreviewUnavailableReason[] = ['missing', 'too_large', 'invalid_ut
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const size = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= PREVIEW_MAX_BYTES;
 
-export { PREVIEW_MAX_FILES } from '../../../bridge/src/preview-protocol';
-export type { SessionPreviewKind, SessionPreviewFile, SessionPreviewDescriptor } from '../../../bridge/src/preview-protocol';
+export { PREVIEW_MAX_FILES } from '@ftown/protocol/session-preview';
+export type { SessionPreviewKind, SessionPreviewFile, SessionPreviewDescriptor } from '@ftown/protocol/session-preview';
 
 function isBaseName(fileName: string): boolean {
   return fileName.length > 0 && new TextEncoder().encode(fileName).length <= 255 && !/[\x00-\x1f\x7f-\x9f/\\]/.test(fileName) && fileName !== '.' && fileName !== '..';

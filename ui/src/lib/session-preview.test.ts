@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES } from '../../../bridge/src/preview-protocol';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES } from '@ftown/protocol/session-preview';
 import { clampPreviewRatio, isPreviewDescriptor, markdownPreviewDocument, parseChunk, parseStatus, previewDocument, previewRatioBounds, verifyPreview } from './session-preview';
 const id = '12345678-1234-4234-8234-123456789abc';
 const fileId = '22345678-2234-4234-8234-123456789abc';

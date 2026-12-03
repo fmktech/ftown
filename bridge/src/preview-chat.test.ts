@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { SessionStore } from './session-store.js';
 import { SessionController } from './session-controller.js';
 import { PreviewChatStore, validateChatInput } from './preview-chat.js';
-import { PREVIEW_CHAT_PAGE_BYTES } from './preview-chat-protocol.js';
+import { PREVIEW_CHAT_PAGE_BYTES } from './protocol/preview-chat.js';
 import type { Session } from './types.js';
 import { createCommandHandler } from './command-rpc.js';
 import type { CommandResponse } from './types.js';

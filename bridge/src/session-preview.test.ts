@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { toWireSession } from './session-wire.js';
-import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_FILES, previewKindForPath } from './preview-protocol.js';
+import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_BYTES, PREVIEW_MAX_FILES } from './protocol/session-preview.js';
+import { previewKindForPath } from './session-preview-source.js';
 import { currentPreview, preparePreview, preparePreviewAdd, PreviewError, previewChunk, previewStatus, SessionPreviewReader, validPreviewId } from './session-preview.js';
-import type { SessionPreviewSource } from './preview-protocol.js';
+import type { SessionPreviewSource } from './session-preview-source.js';
 import type { Session } from './types.js';
 import { SessionStore } from './session-store.js';
 

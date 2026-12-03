@@ -25,6 +25,7 @@ export const groups = [
 ];
 
 function bridgeGroup(path) {
+  if (path.startsWith('protocol/')) return 'contracts';
   // Shared wire contracts take precedence over the feature that owns their directory.
   if (/(?:^|\/)(?:contract(?:-[bc])?|types|wire-types|protocol)\.ts$|(?:-protocol|-runtime-contract)\.ts$/.test(path)) return 'contracts';
   if (path.startsWith('solo/')) return 'solo';
@@ -60,7 +61,7 @@ function webGroup(path) {
   if (/^app\/(?:login|pair)\//.test(path) ||
       /^components\/(?:BrowserInvitation|DeviceDisplayNameEditor|EncryptionDiagram|ForkResolution|ReplicaAgreement|Security|UnsavedRemovalRetry)/.test(path) ||
       /^hooks\/use(?:AccountSecurity|BrowserIdentity|DeviceDisplayNames|Ledger)/.test(path) ||
-      /^lib\/(?:auth-mode|browser-identity|checkpoint-mac|device-auth-key|ledger-|passkey|secure-endpoint-runtime|security-store|signed-out-flag)/.test(path)) return 'browser-identity';
+      /^lib\/(?:auth-mode|browser-identity|checkpoint-mac|device-auth-key|ledger-|passkey|secure-endpoint-runtime|security-(?:presentation|store)|signed-out-flag)/.test(path)) return 'browser-identity';
 
   if (/^components\/Project|^hooks\/useProject/.test(path)) return 'project-ui';
   if (/^components\/(?:PullRequest|pr-review\/)|^hooks\/use(?:PrViewedFiles|PullRequest)|^lib\/(?:pr-diff|pull-request)/.test(path)) return 'review';

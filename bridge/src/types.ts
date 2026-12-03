@@ -9,7 +9,8 @@ import type { ShellType } from './harness-registry.js';
 import type { GetBridgeUpdatePayload, UpdateBridgePayload } from './update-protocol.js';
 import type { GetPullRequestStatusesPayload } from './pull-request-status-protocol.js';
 import type { SendSessionMessagePayload } from './session-inbox-protocol.js';
-import type { SessionPreviewDescriptor, SessionPreviewSource, SessionPreviewStatusRequest, SessionPreviewChunkRequest } from './preview-protocol.js';
+import type { SessionPreviewDescriptor, SessionPreviewStatusRequest, SessionPreviewChunkRequest } from './protocol/session-preview.js';
+import type { SessionPreviewSource } from './session-preview-source.js';
 
 export type SessionRuntime = 'tmux' | 'direct';
 

@@ -16,7 +16,6 @@ vi.mock('@/lib/secure-endpoint-runtime', async importOriginal => ({
 }));
 vi.mock('./Dashboard', () => ({ Dashboard: (props: unknown) => { mocks.dashboard(props); return <section aria-label="Encrypted dashboard" />; } }));
 vi.mock('./PushNotificationsControl', () => ({ detachPushSubscription: mocks.detach }));
-vi.mock('./SecurityPanel', () => ({ securityErrorMessage: () => 'Encrypted access is unavailable' }));
 import { DashboardClient } from './DashboardClient';
 
 const accountId = 'A'.repeat(43);

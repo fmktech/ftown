@@ -20,6 +20,7 @@
     ],
     "paths": {
       "@/*": ["./src/*"],
+      "@ftown/protocol/*": ["../bridge/src/protocol/*"],
       "@security/*": ["../bridge/src/security/*"],
       "@hpke/core": ["./node_modules/@hpke/core/esm/mod.d.ts"],
       "@hpke/common": ["./node_modules/@hpke/common/esm/mod.d.ts"],

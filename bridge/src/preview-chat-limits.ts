@@ -1,0 +1,1 @@
+export const PREVIEW_CHAT_STORE_BYTES = 4 * 1024 * 1024;

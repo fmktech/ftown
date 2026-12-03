@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { SessionPreviewDescriptor } from '../../../bridge/src/preview-protocol';
+import type { SessionPreviewDescriptor } from '@ftown/protocol/session-preview';
 import { usePreviewDismissal } from './usePreviewDismissal';
 
 const descriptor: SessionPreviewDescriptor = { id: 'p1', files: [{ id: 'f1', fileName: 'index.html', kind: 'html' }] };

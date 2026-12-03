@@ -5,7 +5,7 @@ import { createHash, webcrypto } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import type { MessageClient } from '@/lib/message-client';
 import type { Command, CommandResponse } from '@/types';
-import type { SessionPreviewFile } from '../../../bridge/src/preview-protocol';
+import type { SessionPreviewFile } from '@ftown/protocol/session-preview';
 import { useSessionPreview } from './useSessionPreview';
 import { usePreviewScroll } from './usePreviewScroll';
 import { previewScrollOwnerKey } from '@/lib/preview-scroll-protocol';

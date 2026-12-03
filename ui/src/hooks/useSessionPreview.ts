@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { PREVIEW_POLL_MS, PREVIEW_WAIT_MS, type PreviewUnavailableReason, type SessionPreviewDescriptor, type SessionPreviewFile } from '../../../bridge/src/preview-protocol';
+import { PREVIEW_POLL_MS, PREVIEW_WAIT_MS, type PreviewUnavailableReason, type SessionPreviewDescriptor, type SessionPreviewFile } from '@ftown/protocol/session-preview';
 import type { MessageClient } from '@/lib/message-client';
 import type { BridgeRpc } from '@/hooks/useBridgeRpc';
 import { isPreviewDescriptor, parseChunk, parseStatus, verifyPreview } from '@/lib/session-preview';
