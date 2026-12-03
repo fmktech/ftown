@@ -6,6 +6,7 @@ import type { Session } from "@/types";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { Dashboard, trackIdleSince } from "./Dashboard";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
+import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import type { MessageClient } from "@/lib/message-client";
 import type { ReactNode } from "react";
 import { useBridgeUpdates } from "@/hooks/useBridgeUpdates";
@@ -999,6 +1000,31 @@ describe("mobile inbox badge", () => {
 });
 
 describe("inbox answers", () => {
+  it("shows a directly reachable computer online and enables its pending answer when direct commands become available", async () => {
+    const notice = { type: "agent_needs_input" as const, title: "Codex quota", message: "Choose a budget", receivedAt: 10, attentionId: "quota-1",
+      prompt: { channel: "mail" as const, questions: [{ question: "When should I pause?", options: [{ label: "At 40%" }], multiSelect: false, allowText: false }] } };
+    state.activity = new Map([["ordinary", { activity: "idle", attention: notice }]]);
+    let reportCommands: (ids: readonly string[]) => void = () => {};
+    const transport = { getDirectlyReachableBridgeIds: () => ["bridge-a"], getMode: () => "direct",
+      onModeChange: () => () => {}, onBridgeReachabilityChange: () => () => {},
+      onDirectCommandBridgesChange: (listener: typeof reportCommands) => { reportCommands = listener; listener([]); return () => {}; },
+    } as unknown as TerminalTransportApi;
+    const client = { securityRuntime: { state: () => ({ status: "offline" }), snapshot: () => [], onChange: () => () => {},
+      bridge: () => ({ permissions: ["control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
+    render(<Dashboard client={client} connectionStatus="disconnected" connectionError={null} userId="user" token="test"
+      centrifugoUrl="ws://localhost" transport={transport} onDisconnect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    expect(within(screen.getByRole("dialog", { name: "Bridges" })).getByText("Online")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
+    fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
+    const inbox = within(screen.getByRole("region", { name: "Inbox" }));
+    expect(inbox.getByText("Reconnect this computer before replying.")).toBeTruthy();
+    act(() => reportCommands(["bridge-a"]));
+    fireEvent.click(inbox.getByLabelText("At 40%"));
+    fireEvent.click(inbox.getByRole("button", { name: "Send answer" }));
+    expect(await inbox.findByText("Answer delivered to Regular shell.")).toBeTruthy();
+    expect(state.answerSessionAttention).toHaveBeenCalledExactlyOnceWith("ordinary", notice, [{ selected: [0] }]);
+  });
   it("submits a prompted answer through answerSessionAttention and maps the delivery", async () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     state.answerSessionAttention.mockResolvedValue({ ok: true, delivery: "waiter" });

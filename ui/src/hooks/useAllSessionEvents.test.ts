@@ -124,7 +124,7 @@ function deferred() {
   const promise = new Promise<CommandResponse>(done => { resolve = done; });
   return { promise, resolve };
 }
-function durableClient(sessionSnapshotBridgeId?: string) {
+function durableClient(sessionSnapshotBridgeId?: string, eventState = "subscribed") {
   const publications: Array<(event: MessageEvents["publication"]) => void> = [];
   const subscribed: Array<() => void> = [];
   const client: MessageClient = {
@@ -132,7 +132,7 @@ function durableClient(sessionSnapshotBridgeId?: string) {
     getSubscription: () => null, removeSubscription: () => {},
     newSubscription: () => {
       const sub: MessageSubscription = {
-        state: "subscribed", subscribe: () => {}, unsubscribe: () => {},
+        state: eventState, subscribe: () => {}, unsubscribe: () => {},
         publish: async () => {}, presence: async () => ({ clients: {} }),
         on: <K extends keyof MessageEvents>(event: K, listener: (value: MessageEvents[K]) => void) => {
           if (event === "publication") publications.push(listener as (event: MessageEvents["publication"]) => void);
@@ -175,6 +175,33 @@ function durableSetup(handle: (command: Command) => Promise<CommandResponse> = a
 async function settle() { await act(async () => { await Promise.resolve(); }); }
 
 describe("durable explicit attention restoration", () => {
+  it("reads open questions and reconciles resolved ones over direct commands while relay events are unavailable", async () => {
+    const { client } = durableClient(undefined, "subscribing");
+    const offlinePeer = { ...sessions[0], bridgeId: "other", id: "other-session" };
+    const rows = [...sessions, offlinePeer];
+    let attention: typeof saved | null = saved;
+    const rpc = {
+      onSubscribed: () => () => {},
+      sendCommand: vi.fn(async () => ({ requestId: "reply", success: true,
+        data: { summary: { agent: { attention, sequence: attention ? 1 : 2 } } } })),
+    };
+    const hook = renderHook(({ connected, rows }) =>
+      useAllSessionEvents(client, rows, "user", rpc, new Set(connected ? ["bridge"] : [])),
+      { initialProps: { connected: false, rows } });
+    hook.rerender({ connected: true, rows });
+    await settle();
+    expect(hook.result.current.sessionActivity.get("agent")?.attention?.attentionId).toBe(saved.id);
+    hook.rerender({ connected: true, rows: [...rows] });
+    await settle();
+    expect(rpc.sendCommand).toHaveBeenCalledTimes(1);
+    expect(rpc.sendCommand).toHaveBeenCalledWith(expect.objectContaining({ payload: { bridgeId: "bridge", sessionIds: ["agent"] } }));
+    hook.rerender({ connected: false, rows });
+    attention = null; // Another client resolves the item while this one's direct link is down.
+    hook.rerender({ connected: true, rows });
+    await settle();
+    expect(hook.result.current.sessionActivity.get("agent")?.attention).toBeUndefined();
+  });
+
   it.each([
     { separate: false, rpcResubscribesFirst: false },
     { separate: true, rpcResubscribesFirst: false },

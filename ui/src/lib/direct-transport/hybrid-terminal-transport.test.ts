@@ -2642,10 +2642,27 @@ describe('HybridTerminalTransport direct commands', () => {
   });
 
   it('reuses the channel a terminal already opened', async () => {
-    const { transport, peerFactory } = makeTransport(serving);
+    let announce!: (offered: boolean) => void;
+    const capabilities = new Promise<boolean>(resolve => { announce = resolve; });
+    const { transport, peerFactory } = makeTransport(opts => {
+      const peer = serving(opts);
+      peer.whenCommandsKnown = () => capabilities;
+      return peer;
+    });
+    const ready = vi.fn();
+    const unsubscribe = transport.onDirectCommandBridgesChange(ready);
     transport.subscribeTerminal('session-1', 'bridge-1', handlers());
     await flush();
-    await transport.directCommand('bridge-1', route, {});
+    expect(transport.getDirectlyReachableBridgeIds()).toEqual(['bridge-1']);
+    expect(ready).toHaveBeenLastCalledWith([]);
+    announce(true);
+    const handle = await transport.directCommand('bridge-1', route, {});
+    expect(ready).toHaveBeenLastCalledWith(['bridge-1']);
+    FakePeer.instances[0].commandCalls[0].resolve({});
+    await handle!.answer;
+    FakePeer.instances[0].simulateClose();
+    expect(ready).toHaveBeenLastCalledWith([]);
+    unsubscribe();
     expect(peerFactory).toHaveBeenCalledTimes(1);
     expect(FakePeer.instances[0].commandCalls).toHaveLength(1);
   });
@@ -2714,9 +2731,13 @@ describe('HybridTerminalTransport direct commands', () => {
   it('stops using a channel for commands after one goes unanswered', async () => {
     const { transport } = makeTransport(serving);
     const handle = (await transport.directCommand('bridge-1', route, {}, 8_000))!;
+    const ready = vi.fn();
+    transport.onDirectCommandBridgesChange(ready);
+    expect(ready).toHaveBeenLastCalledWith(['bridge-1']);
     const outcome = handle.answer.then(() => 'answered', (error: Error) => error.message);
     await vi.advanceTimersByTimeAsync(8_000);
     expect(await outcome).toBe('Direct command timed out');
+    expect(ready).toHaveBeenLastCalledWith([]);
     await expect(transport.directCommand('bridge-1', route, {})).resolves.toBeNull();
     expect(FakePeer.instances[0].commandCalls).toHaveLength(1);
   });
