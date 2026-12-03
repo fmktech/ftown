@@ -87,6 +87,8 @@ const linkAnswerSchema = z.object({ sdp: z.string().min(1).max(MAX_LINK_SDP_CHAR
 export class PeerControl {
   /** Receiver epoch per peer bridgeId, learned by handshake; a peer restart changes it (answered `epoch_changed`, then re-learned). */
   private readonly epochs = new Map<string, string>();
+  /** Concurrent handshakes share a challenge only for the same peer, channel and timeout. */
+  private readonly handshakes = new Map<string, Promise<string>>();
   /** Link attempts in progress, by peer bridgeId. */
   private readonly linking = new Map<string, Promise<boolean>>();
 
@@ -95,21 +97,24 @@ export class PeerControl {
   /** The other bridges of this account (ledger order). With `probe`, each is sent a handshake (in parallel) to report reachability. */
   async list(probe = false, probeTimeoutMs = 4_000): Promise<PeerSummary[]> {
     const peers = this.security.peerBridges();
-    const summaries = peers.map(peer => ({ bridgeId: peer.bridgeId, label: peer.label, endpointId: peer.endpoint.id,
-      approvedAt: new Date(peer.approvedAt).toISOString(), ...(this.direct ? { direct: this.direct.channel(peer.bridgeId) !== null } : {}) } as PeerSummary));
-    if (!probe) return summaries;
-    const results = await Promise.all(peers.map(async peer => {
+    const reachability = probe ? await Promise.all(peers.map(async peer => {
       const direct = this.directPath(peer);
-      const deadline = performance.now() + probeTimeoutMs;
+      let remaining = probeTimeoutMs;
       if (direct) {
-        try { await this.hello(peer, direct, probeTimeoutMs); return true; }
+        const deadline = performance.now() + remaining;
+        try { await this.hello(peer, direct, remaining); return true; }
         catch (error) { if (!(error instanceof PeerLinkError)) return false; }
+        remaining = Math.ceil(deadline - performance.now());
       }
-      const remaining = Math.ceil(deadline - performance.now());
       if (remaining <= 0) return false;
       try { await this.hello(peer, this.relay(peer), remaining); return true; } catch { return false; }
+    })) : null;
+    return peers.map((peer, index) => ({
+      bridgeId: peer.bridgeId, label: peer.label, endpointId: peer.endpoint.id,
+      approvedAt: new Date(peer.approvedAt).toISOString(),
+      ...(this.direct ? { direct: this.direct.channel(peer.bridgeId) !== null } : {}),
+      ...(reachability ? { online: reachability[index] } : {}),
     }));
-    return summaries.map((summary, index) => ({ ...summary, online: results[index] }));
   }
 
   /**
@@ -268,15 +273,22 @@ export class PeerControl {
     return (this.direct?.channel(peer.bridgeId) ?? null) !== null;
   }
 
-  private async hello(peer: LedgerBridge, route: PeerPath, timeoutMs: number): Promise<string> {
+  private hello(peer: LedgerBridge, route: PeerPath, timeoutMs: number): Promise<string> {
     const channel = route.channel;
-    const challenge = gzipHandshakeToken(randomUUID());
-    const messageId = randomUUID();
-    const packet = await this.security.sealToPeer(peer, 'hello', { type: 'hello', challenge }, channel, messageId, null);
-    const answer = await route.send(packet, timeoutMs);
-    const welcome = welcomeSchema(challenge).parse(await this.security.openFromPeer(peer, answer, 'welcome', channel));
-    this.epochs.set(peer.bridgeId, welcome.receiverEpoch);
-    return welcome.receiverEpoch;
+    const key = JSON.stringify([peer.bridgeId, peer.endpoint.id, channel, timeoutMs]);
+    const pending = this.handshakes.get(key);
+    if (pending) return pending;
+    const handshake = (async () => {
+      const challenge = gzipHandshakeToken(randomUUID());
+      const messageId = randomUUID();
+      const packet = await this.security.sealToPeer(peer, 'hello', { type: 'hello', challenge }, channel, messageId, null);
+      const answer = await route.send(packet, timeoutMs);
+      const welcome = welcomeSchema(challenge).parse(await this.security.openFromPeer(peer, answer, 'welcome', channel));
+      this.epochs.set(peer.bridgeId, welcome.receiverEpoch);
+      return welcome.receiverEpoch;
+    })().finally(() => { this.handshakes.delete(key); });
+    this.handshakes.set(key, handshake);
+    return handshake;
   }
 
   private async exchange(peer: LedgerBridge, route: PeerPath, epoch: string, method: PeerHttpMethod, path: string, body: unknown,

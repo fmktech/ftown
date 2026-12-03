@@ -1215,6 +1215,18 @@ describe('HybridTerminalTransport — default presence-based getLocalAdvert', ()
     return { transport, peerFactory, loopbackPeerFactory, loopbackPeers };
   }
 
+  it('attaches via the shared account advert without opening a second relay presence subscription', async () => {
+    const centrifuge = Object.assign(new PresenceFakeClient(), {
+      bridgePresence: { read: async () => ({ clients: { air: { connInfo: ADVERT_CONN_INFO } } }) },
+    });
+    const { transport } = makeDefaultAdvertTransport(centrifuge);
+    transport.subscribeTerminal('session-1', 'bridge-1', handlers());
+    await flush();
+    expect(transport.getMode('session-1')).toBe('local');
+    expect(centrifuge.getSubscription(PRESENCE_CHANNEL)).toBeNull();
+    transport.dispose();
+  });
+
   it('finds a matching connInfo advert in presence and attempts loopback with its discovery port without a bearer nonce', async () => {
     const centrifuge = new PresenceFakeClient();
     centrifuge.seedPresenceSub(() =>

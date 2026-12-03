@@ -62,23 +62,33 @@ test('secure readiness is bound to current connected and subscribed transport', 
   f.subscriptions.get(`commands:rpc#${email}`)!.emit('subscribed'); await f.client.waitUntilSecureCommandsReady(50);
 });
 
-test('disconnect releases outstanding peer exchanges and prevents queued requests from publishing', async t => {
-  const f = await fixture(t);
-  f.client.subscribeSecureCommands(email, async () => ({}));
-  const channel = f.client.peerChannel()!;
-  const packet = await f.packet(channel, { type: 'application', route: { kind: 'http', requestId: randomUUID(), method: 'GET', path: '/api/sessions' }, data: {}, mcp: null });
-  const published = Promise.withResolvers<void>();
-  let sends = 0;
-  f.transport.publish = async () => { sends++; published.resolve(); };
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const sent = f.client.peerExchange(packet, packet.recipientId, 60_000);
-  await published.promise;
-  const queued = f.client.peerExchange({ ...packet, messageId: randomUUID() }, packet.recipientId, 60_000);
-  f.client.disconnect();
-  assert.equal(f.client.peerChannel(), null);
-  await Promise.all([sent, queued].map(p => assert.rejects(p, /bridge_offline/)));
-  assert.equal(sends, 1);
-});
+for (const cause of ['shutdown', 'resubscribing'] as const) {
+  test(`${cause} releases outstanding peer exchanges and prevents queued signaling from publishing`, async t => {
+    const f = await fixture(t);
+    f.client.subscribeSecureCommands(email, async () => ({}));
+    const channel = f.client.peerChannel()!;
+    const packet = await f.packet(channel, { type: 'application', route: { kind: 'http', requestId: randomUUID(), method: 'GET', path: '/api/sessions' }, data: {}, mcp: null });
+    const published = Promise.withResolvers<void>();
+    let sends = 0;
+    f.transport.publish = async () => { sends++; published.resolve(); };
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sent = f.client.peerExchange(packet, packet.recipientId, 60_000);
+    await published.promise;
+    const queued = f.client.peerExchange({ ...packet, messageId: randomUUID() }, packet.recipientId, 60_000);
+    if (cause === 'shutdown') {
+      f.client.disconnect();
+      assert.equal(f.client.peerChannel(), null);
+    } else {
+      f.transport.state = 'connecting';
+      f.subscriptions.get(channel)!.emit('subscribing', { reason: 'transport closed' });
+    }
+    t.after(() => f.client.disconnect());
+    const settled = Promise.all([sent, queued].map(p => assert.rejects(p, /bridge_offline/))).then(() => true);
+    assert.equal(await Promise.race([settled, new Promise(resolve => setImmediate(() => resolve(false)))]), true,
+      'requests settle without waiting for their 60-second relay timeout');
+    assert.equal(sends, 1);
+  });
+}
 
 test('cloud delivery starts a verified ticket only after publish resolves and cancels on rejection', async t => {
   for (const reject of [false, true]) {

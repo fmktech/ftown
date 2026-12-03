@@ -79,6 +79,7 @@ describe('secure broker adapter', () => {
         data = { sessions: [], eventPosition: { cursor: 2, epoch: 'boot' } };
       } else {
         polls++;
+        client.setDirectCommandBridges([]);
         requests.push((command as { payload: unknown }).payload);
         data = { cursor: 5, epoch: 'boot', reset: false, events: [
           { cursor: 3, channel: updates, data: row('other-owner') }, { cursor: 4, channel: updates, data: row('bridge-a') },
@@ -88,7 +89,8 @@ describe('secure broker adapter', () => {
       return { answer: Promise.resolve(applicationJson({ type: 'command_response', response: { requestId: route.requestId, success: true, data } })) };
     });
     await client.request({ type: 'list_sessions', requestId: crypto.randomUUID(), payload: { bridgeId: 'bridge-a' } });
-    const stop = client.dashboardEvents(() => polls < 1 ? ['bridge-a'] : []);
+    client.setDirectCommandBridges(['bridge-a']);
+    const stop = client.dashboardEvents();
     try {
       expect(polls).toBe(0);
       page.hidden = true;
@@ -171,6 +173,29 @@ describe('secure broker adapter', () => {
     release();
     await vi.waitFor(() => expect(seen).toEqual(['sub:old', 'pub:old:2', 'sub:new', 'pub:new:1']));
     f.client.dispose(); f.runtime.dispose();
+  });
+
+  it('keeps an authenticated account owner ready across a relay outage and resumes discovery after the direct link closes', async () => {
+    const { client, runtime, raw } = await ledgerSetup(() => true);
+    const event = (name: string, ctx?: unknown) => raw.on.mock.calls.find(([event]) => event === name)![1](ctx);
+    const handshake = vi.spyOn(runtime, 'handshake');
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
+    try {
+      client.setDirectCommandBridges(['bridge-a']);
+      raw.state = 'disconnected'; event('disconnected');
+      expect(runtime.state('bridge-a').status).toBe('ready');
+      raw.state = 'connected'; event('connected');
+      expect(runtime.state('bridge-a').status).toBe('ready');
+      expect(handshake).not.toHaveBeenCalled();
+      // A dropped WebSocket enters connecting while the SDK attempts to reconnect.
+      raw.state = 'connecting'; event('state', { oldState: 'connected', newState: 'connecting' });
+      expect(runtime.state('bridge-a').status).toBe('ready');
+      client.setDirectCommandBridges([]);
+      expect(runtime.state('bridge-a').status).toBe('offline');
+      raw.state = 'connected'; event('connected');
+      await vi.waitFor(() => expect(raw.publish).toHaveBeenCalledTimes(1));
+      expect(raw.publish.mock.calls[0][1]).toMatchObject({ purpose: 'hello', bridgeId: 'bridge-a' });
+    } finally { client.dispose(); runtime.dispose(); vi.unstubAllGlobals(); }
   });
 
   it('raises the command-ready signal when a bridge becomes ready while the relay is not connected', () => {

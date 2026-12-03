@@ -7,6 +7,7 @@ import { accountChannel } from "@security/ledger/channels";
 import { parseHeadAnnouncement } from "@security/ledger/announce";
 import { presentBridgeIds, type LedgerPeersFeed } from "@/lib/ledger-peers";
 import { ledgerPeersFor } from "@/lib/ledger-runtime";
+import { startBridgePresence } from "@/lib/bridge-presence";
 import type { MessageClient } from "@/lib/message-client";
 import { SecureMessageClient } from "@/lib/secure-message-client";
 import type { SecureEndpointRuntime } from "@/lib/secure-endpoint-runtime";
@@ -80,8 +81,6 @@ export function parseLedgerMessage(data: unknown): LedgerMessage | null {
 
 /** Clock-skew buffer so a token on the verge of expiry is treated as expired. */
 const TOKEN_EXPIRY_SKEW_MS = 5_000;
-/** Account mode: how often the computers present on the relay are re-read for the ledger agreement step (as useBridges does). */
-export const LEDGER_PRESENCE_POLL_MS = 10_000;
 
 function isTokenExpired(token: string): boolean {
   const expMs = decodeJwtExpMs(token);
@@ -268,6 +267,8 @@ export function useCentrifugo(
 
     clientRef.current = client;
     const secureClient = new SecureMessageClient(client, userId, securityRuntime);
+    const presence = ledger || securityRuntime.accountManaged ? startBridgePresence(client, userId) : undefined;
+    secureClient.bridgePresence = presence;
     secureClientRef.current = secureClient;
 
     // Signaling/watch commands ride the same commands:rpc#{userId} channel
@@ -332,9 +333,8 @@ export function useCentrifugo(
       learnAddresses(target);
     });
     learnAddresses();
-    let commandBridges: readonly string[] = [];
-    const stopReachability = securityRuntime.accountManaged ? hybridTransport.onDirectCommandBridgesChange(ids => { commandBridges = ids; }) : undefined;
-    const stopEvents = securityRuntime.accountManaged ? secureClient.dashboardEvents(() => commandBridges) : undefined;
+    const stopReachability = securityRuntime.accountManaged ? hybridTransport.onDirectCommandBridgesChange(ids => secureClient.setDirectCommandBridges(ids)) : undefined;
+    const stopEvents = securityRuntime.accountManaged ? secureClient.dashboardEvents() : undefined;
     const stopConnectLocal = securityRuntime.onChange(() => { connectLocal(); learnAddresses(); });
 
     // Inbound signaling (webrtc_answer/webrtc_ice/webrtc_close) arrives as
@@ -365,7 +365,7 @@ export function useCentrifugo(
     // malformed is dropped. A (re)subscribe may follow missed pushes, so it refreshes.
     let ledgerSub: Subscription | null = null;
     let detachPeers: (() => void) | null = null;
-    let presenceTimer: ReturnType<typeof setInterval> | null = null;
+    let stopPresence: (() => void) | undefined;
     /** Pending transport.ready() calls of the agreement step (dropped with the connection; its own budget ends their wait). */
     let waiters: (() => void)[] = [];
     if (ledger) {
@@ -392,7 +392,7 @@ export function useCentrifugo(
       });
       sub.subscribe();
       ledgerSub = sub;
-      if (peers) {
+      if (peers && presence) {
         // Usable = a request can go out and its answer come back: relay connected, commands channel (answers) and ledger channel
         // (announcements) subscribed. ready() resolves at once when usable, else at the first event that makes it so.
         const usable = () => client.state === "connected" && commandsSub.state === "subscribed" && sub.state === "subscribed";
@@ -405,9 +405,6 @@ export function useCentrifugo(
         client.on("connected", wake);
         commandsSub.on("subscribed", wake);
         sub.on("subscribed", wake);
-        // Which computers are online: the relay's presence of bridges:presence#<userId> (useBridges holds that subscription on this
-        // same connection; a read before it is subscribed fails: the agreement step then asks every member computer).
-        const presenceChannel = accountChannel("bridges:presence", userId);
         // This connection's end-to-end encrypted request/response RPC to one computer (the same path as executeSecurity), the
         // ledger channel for this browser's own signed announcements, its readiness, and a fresh presence read.
         detachPeers = peers.attach({
@@ -415,14 +412,9 @@ export function useCentrifugo(
           request: (_bridgeId, type, payload) => secureClient.request({ type, requestId: uuidv4(), payload }),
           publish: announcement => sub.publish(announcement),
           ready: () => (usable() ? Promise.resolve() : new Promise<void>(resolve => { waiters.push(resolve); })),
-          presence: () => client.presence(presenceChannel).then(presentBridgeIds),
+          presence: () => presence.refresh().then(presentBridgeIds),
         });
-        const readPresence = () => {
-          void client.presence(presenceChannel).then(result => { peers.setOnline(presentBridgeIds(result)); }, () => {});
-        };
-        client.on("connected", readPresence);
-        client.on("disconnected", () => { peers.setOnline([]); });
-        presenceTimer = setInterval(readPresence, LEDGER_PRESENCE_POLL_MS);
+        stopPresence = presence.observe(snapshot => peers.setOnline(presentBridgeIds(snapshot)));
       }
     }
 
@@ -432,7 +424,8 @@ export function useCentrifugo(
       stopEvents?.(); stopReachability?.();
       stopConnectLocal();
       for (const ask of addressAsks.values()) if (ask.timer) clearTimeout(ask.timer);
-      if (presenceTimer !== null) clearInterval(presenceTimer);
+      stopPresence?.();
+      presence?.dispose();
       waiters = [];
       detachPeers?.();
       commandsSub.off("publication", handleInboundSignal);

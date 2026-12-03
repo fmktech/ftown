@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SecureEndpointRuntime } from "@/lib/secure-endpoint-runtime";
 
-type Handler = (ctx: { data?: unknown; info?: { user?: string } }) => void;
+type Handler = (ctx: { data?: unknown; info?: { user?: string; client?: string; connInfo?: unknown } }) => void;
 interface FakeSub { channel: string; state: string; handlers: Map<string, Handler[]>; subscribe: () => void; unsubscribe: () => void; removeAllListeners: () => void; publish: (data: unknown) => Promise<unknown> }
 type ClientHandler = (ctx: unknown) => void;
 interface FakeCommands { state: string; handlers: Map<string, (() => void)[]> }
@@ -18,11 +18,11 @@ vi.mock("centrifuge", () => ({
     state = "disconnected";
     constructor(_url: string, options: { getToken: () => Promise<string> }) { mocks.getToken.push(options.getToken); mocks.clients.push(this); }
     on(event: string, handler: ClientHandler) { mocks.clientOn.push([event, handler]); return this; } off() { return this; } connect() {} disconnect() {}
-    presence(channel: string) { mocks.presence.push(channel); return Promise.resolve(mocks.presenceResult); }
+    presence(channel: string) { mocks.presence.push(channel); return mocks.presenceResult instanceof Error ? Promise.reject(mocks.presenceResult) : Promise.resolve(mocks.presenceResult); }
     newSubscription(channel: string) {
       const handlers = new Map<string, Handler[]>();
       const sub = { channel, handlers, state: "unsubscribed", on(event: string, handler: Handler) { handlers.set(event, [...(handlers.get(event) ?? []), handler]); return sub; },
-        subscribe: vi.fn(), unsubscribe: vi.fn(), removeAllListeners: vi.fn(), publish: vi.fn(async () => ({})) };
+        presence: () => this.presence(channel), subscribe: vi.fn(), unsubscribe: vi.fn(), removeAllListeners: vi.fn(), publish: vi.fn(async () => ({})) };
       mocks.subs.push(sub); return sub;
     }
     removeSubscription(sub: FakeSub) { mocks.removed.push(sub.channel); }
@@ -48,7 +48,8 @@ vi.mock("@/lib/direct-transport/hybrid-terminal-transport", () => ({ HybridTermi
   constructor() { mocks.transports.push(this); }
   dispose() {} connectRemembered() {} rememberAddress(bridgeId: string, address: unknown, localPort?: unknown) { this.remembered.push([bridgeId, address, localPort]); }
 } }));
-import { LEDGER_PRESENCE_POLL_MS, parseLedgerMessage, useCentrifugo } from "./useCentrifugo";
+import { parseLedgerMessage, useCentrifugo } from "./useCentrifugo";
+import { useBridges } from "./useBridges";
 import type { LedgerPeersTransport } from "@/lib/ledger-peers";
 
 const accountId = "A".repeat(43);
@@ -223,13 +224,16 @@ describe("account ledger agreement step (LedgerPeers)", () => {
     // The bare head hint is still the client's.
     fire(sub, "publication", { data: { type: "ledger_head", head: "h".repeat(43), revision: 3 }, info: { user: accountId } });
     expect(ledger.noteHead).toHaveBeenCalledOnce(); expect(peers.receive).toHaveBeenCalledOnce();
-    // Presence of bridges:presence#<accountId> on connect (and every 10 s); a disconnect means nobody is reachable.
+    // The presence subscription supplies the connected set and invalidates it immediately when reconnecting.
     mocks.presenceResult = { clients: { c1: { connInfo: { bridgeId: "studio" } }, c2: { connInfo: { user: "x" } } } };
-    fireClient("connected");
+    const presence = mocks.subs.find(s => s.channel === `bridges:presence#${accountId}`)!;
+    presence.state = "subscribed";
+    fire(presence, "subscribed");
     await act(async () => { await Promise.resolve(); });
     expect(mocks.presence).toEqual([`bridges:presence#${accountId}`]);
     expect(peers.setOnline).toHaveBeenLastCalledWith(["studio"]);
-    fireClient("disconnected", { code: 0, reason: "clean disconnect" });
+    presence.state = "subscribing";
+    fire(presence, "subscribing");
     expect(peers.setOnline).toHaveBeenLastCalledWith([]);
     unmount();
     expect(peers.detach).toHaveBeenCalledOnce();
@@ -251,26 +255,105 @@ describe("account ledger agreement step (LedgerPeers)", () => {
     commands.state = "subscribed"; for (const handler of commands.handlers.get("subscribed") ?? []) handler(); await flush();
     expect(ready).toBe(2);
     await expect(transport.ready()).resolves.toBeUndefined();
+    const presence = mocks.subs.find(s => s.channel === `bridges:presence#${accountId}`)!;
+    await expect(transport.presence()).rejects.toThrow();
+    presence.state = "subscribed";
     mocks.presence.length = 0;
     mocks.presenceResult = { clients: { c1: { connInfo: { bridgeId: "studio" } }, c2: { connInfo: { bridgeId: "studio" } }, c3: { connInfo: { user: "x" } } } };
     await expect(transport.presence()).resolves.toEqual(["studio"]);
     expect(mocks.presence).toEqual([`bridges:presence#${accountId}`]);
   });
 
-  it("re-reads presence every 10 s while mounted, never after unmount", async () => {
+  it("shares event-driven bridge discovery with the dashboard and repairs a missed leave within a minute", async () => {
     vi.useFakeTimers();
     try {
       const peers = fakePeers(); const ledger = fakeLedger();
-      mocks.presenceResult = { clients: {} };
-      const { unmount } = renderHook(() => useCentrifugo(jwt, "wss://relay.test", accountId, { securityRuntime: accountRuntime, ledger, ledgerPeers: peers }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(LEDGER_PRESENCE_POLL_MS * 2); });
+      mocks.presenceResult = { clients: { a: { connInfo: { bridgeId: "studio" } } } };
+      const hook = renderHook(() => {
+        const connection = useCentrifugo(jwt, "wss://relay.test", accountId, { securityRuntime: accountRuntime, ledger, ledgerPeers: peers });
+        return useBridges(connection.client, accountId);
+      });
+      const presence = mocks.subs.find(s => s.channel === `bridges:presence#${accountId}`)!;
+      presence.state = "subscribed";
+      await act(async () => { fire(presence, "subscribed"); });
+      const ids = () => hook.result.current.bridges.map(bridge => bridge.bridgeId);
+      expect(ids()).toEqual(["studio"]);
+      await act(async () => { fire(presence, "join", { info: { client: "b", connInfo: { bridgeId: "air" } } }); });
+      expect(ids()).toEqual(["air", "studio"]);
+      expect(peers.setOnline).toHaveBeenLastCalledWith(["studio", "air"]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+      expect(mocks.presence).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(ids()).toEqual(["studio"]);
+      expect(peers.setOnline).toHaveBeenLastCalledWith(["studio"]);
       expect(mocks.presence).toHaveLength(2);
-      unmount();
-      await vi.advanceTimersByTimeAsync(LEDGER_PRESENCE_POLL_MS * 3);
+      hook.unmount();
+      await vi.advanceTimersByTimeAsync(120_000);
       expect(mocks.presence).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("preserves joins and leaves during discovery and ignores a pre-disconnect reply after reconnect", async () => {
+    const peers = fakePeers(); const ledger = fakeLedger();
+    const hook = renderHook(() => {
+      const connection = useCentrifugo(jwt, "wss://relay.test", accountId, { securityRuntime: accountRuntime, ledger, ledgerPeers: peers });
+      return useBridges(connection.client, accountId);
+    });
+    const presence = mocks.subs.find(sub => sub.channel === `bridges:presence#${accountId}`)!;
+    const ids = () => hook.result.current.bridges.map(bridge => bridge.bridgeId);
+    const initial = Promise.withResolvers<unknown>();
+    mocks.presenceResult = initial.promise;
+    presence.state = "subscribed";
+    await act(async () => {
+      fire(presence, "subscribed");
+      fire(presence, "join", { info: { client: "air", connInfo: { bridgeId: "air" } } });
+      fire(presence, "leave", { info: { client: "gone" } });
+      initial.resolve({ clients: { gone: { connInfo: { bridgeId: "gone" } }, studio: { connInfo: { bridgeId: "studio" } } } });
+    });
+    expect(ids()).toEqual(["air", "studio"]);
+
+    const stale = Promise.withResolvers<unknown>();
+    mocks.presenceResult = stale.promise;
+    const agreement = peers.attach.mock.calls[0][0].presence();
+    presence.state = "subscribing";
+    act(() => fire(presence, "subscribing"));
+    expect(ids()).toEqual([]);
+    presence.state = "subscribed";
+    mocks.presenceResult = { clients: { other: { connInfo: { bridgeId: "other" } } } };
+    await act(async () => { fire(presence, "subscribed"); });
+    await act(async () => {
+      stale.resolve({ clients: { air: { connInfo: { bridgeId: "air" } } } });
+      await expect(agreement).rejects.toThrow();
+    });
+    expect(ids()).toEqual(["other"]);
+    expect(peers.setOnline).toHaveBeenLastCalledWith(["other"]);
+    hook.unmount();
+  });
+
+  it("skips background polling, refreshes on return and expires relay-only evidence after repeated failures", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get");
+    try {
+      const peers = fakePeers(); const ledger = fakeLedger();
+      const hook = renderHook(() => useCentrifugo(jwt, "wss://relay.test", accountId, { securityRuntime: accountRuntime, ledger, ledgerPeers: peers }));
+      const presence = mocks.subs.find(sub => sub.channel === `bridges:presence#${accountId}`)!;
+      mocks.presenceResult = { clients: { a: { connInfo: { bridgeId: "studio" } } } };
+      presence.state = "subscribed";
+      await act(async () => { fire(presence, "subscribed"); });
+      hidden.mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(mocks.presence).toHaveLength(1);
+      mocks.presenceResult = { clients: { b: { connInfo: { bridgeId: "air" } } } };
+      hidden.mockReturnValue(false);
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(peers.setOnline).toHaveBeenLastCalledWith(["air"]);
+      mocks.presenceResult = Error("presence failed");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(peers.setOnline).toHaveBeenLastCalledWith(["air"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(peers.setOnline).toHaveBeenLastCalledWith([]);
+      hook.unmount();
+    } finally { hidden.mockRestore(); vi.useRealTimers(); }
   });
 
   it("a ledger client without an agreement step (not the page's) attaches nothing; announcements are still never given to the client", () => {

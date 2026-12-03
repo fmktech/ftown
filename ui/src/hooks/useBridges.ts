@@ -126,6 +126,20 @@ export function applyBridgeLeave(allClients: BridgeInfo[], clientId: string): Br
   return allClients.filter((b) => b.clientId !== clientId);
 }
 
+function presenceBridges(result: Awaited<ReturnType<MessageSubscription["presence"]>>): BridgeInfo[] {
+  return Object.entries(result.clients)
+    .filter(([, info]) => info.connInfo && typeof info.connInfo === "object" && "bridgeId" in (info.connInfo as Record<string, unknown>))
+    .map(([clientId, info]) => {
+      const data = info.connInfo as { bridgeId: string; hostname?: string; connectedAt?: string };
+      return {
+        clientId,
+        bridgeId: data.bridgeId,
+        hostname: data.hostname ?? "unknown",
+        connectedAt: data.connectedAt ?? "",
+      };
+    });
+}
+
 export function useBridges(client: MessageClient | null, userId: string | null,
   transport: Pick<TerminalTransportApi, "getDirectlyReachableBridgeIds" | "onBridgeReachabilityChange"> | null = null): UseBridgesResult {
   const [relayBridges, setBridges] = useState<BridgeInfo[]>([]);
@@ -165,20 +179,9 @@ export function useBridges(client: MessageClient | null, userId: string | null,
       const result = await sub.presence();
       if (!current() || disconnected()) return;
       localAdvertsRef.current = Object.values(result.clients).map(info => info.connInfo);
-      const bridgeList: BridgeInfo[] = Object.entries(result.clients)
-        .filter(([, info]) => info.connInfo && typeof info.connInfo === "object" && "bridgeId" in (info.connInfo as Record<string, unknown>))
-        .map(([clientId, info]) => {
-          const data = info.connInfo as { bridgeId: string; hostname?: string; connectedAt?: string };
-          return {
-            clientId,
-            bridgeId: data.bridgeId,
-            hostname: data.hostname ?? "unknown",
-            connectedAt: data.connectedAt ?? "",
-          };
-        });
       // The presence snapshot is authoritative: replace the full known-client set.
-      allClientsRef.current = bridgeList;
-      setBridges(dedupeBridges(bridgeList));
+      allClientsRef.current = presenceBridges(result);
+      setBridges(dedupeBridges(allClientsRef.current));
     } catch {
       // Presence reads can fail while the relay subscription is healthy.
       if (current()) disconnected();
@@ -200,6 +203,11 @@ export function useBridges(client: MessageClient | null, userId: string | null,
       allClientsRef.current = [];
       setBridges([]);
       return;
+    }
+
+    if (client.bridgePresence) {
+      const stop = client.bridgePresence.observe(snapshot => setBridges(dedupeBridges(presenceBridges(snapshot))));
+      return () => { stop(); setBridges([]); };
     }
 
     const channel = accountChannel("bridges:presence", userId);
@@ -260,14 +268,16 @@ export function useBridges(client: MessageClient | null, userId: string | null,
   const prepareLocalAccess = useCallback(async () => {
     // A click can precede the first presence snapshot. Give it a bounded chance
     // to discover this computer without trapping navigation during an outage.
-    if (!localAdvertsRef.current.length && subRef.current) {
+    const read = client?.bridgePresence ? client.bridgePresence.read(3000).catch(() => {}) :
+      !localAdvertsRef.current.length && subRef.current ? fetchPresence(subRef.current) : null;
+    if (read) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([fetchPresence(subRef.current), new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); })]);
+        await Promise.race([read, new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); })]);
       } finally { if (timer) clearTimeout(timer); }
     }
     // Local discovery grants no authority: Solo/--local bridges need an explicit invitation, account bridges trust only the ledger.
-  }, [fetchPresence]);
+  }, [client, fetchPresence]);
 
   return {
     prepareLocalAccess,

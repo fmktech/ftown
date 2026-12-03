@@ -1,5 +1,5 @@
 import { DashboardEventPositions, startDashboardEvents } from "./dashboard-event-feed";
-import type { Centrifuge, PublicationContext, SubscribedContext, Subscription } from "centrifuge";
+import type { Centrifuge, PublicationContext, StateContext, SubscribedContext, Subscription } from "centrifuge";
 import type { ApplicationRoute, EndpointDirectory, SecureApplication, SecurityCommand, SecurityCommandResults } from "@security/protocol";
 import { SecurityError } from "@security/crypto";
 import { accountChannel, isDashboardEventChannel } from "@security/ledger/channels";
@@ -141,6 +141,7 @@ export function heldReadMs(command: string, payload: unknown): number {
 
 /** The raw broker is private to this adapter, including signaling and terminal I/O. */
 export class SecureMessageClient implements MessageClient {
+  bridgePresence?: import("./bridge-presence").BridgePresence;
   readonly commandTimeoutMs = 40_000;
   private subscriptions = new Map<string, SecureSubscription>();
   private sessionOwners = new Map<string, string>();
@@ -162,6 +163,16 @@ export class SecureMessageClient implements MessageClient {
   setDirectCommands(sender: DirectCommandSender | null, onGatewayAvailable?: (target: string) => void): void {
     this.direct = sender;
     this.onGatewayAvailable = onGatewayAvailable;
+  }
+  private directCommandBridges = new Set<string>();
+  setDirectCommandBridges(ids: readonly string[]): void {
+    const previous = this.directCommandBridges;
+    this.directCommandBridges = new Set(ids);
+    if (this.securityRuntime.accountManaged && this.raw.state !== "connected") {
+      for (const id of previous) if (!this.directCommandBridges.has(id) && this.securityRuntime.state(id).status === "ready") {
+        this.securityRuntime.disconnected(id);
+      }
+    }
   }
   private peerRoutes = new Map<string, string>();
   hasPeerRoute(bridgeId: string): boolean { return this.peerRoutes.has(bridgeId); }
@@ -297,6 +308,7 @@ export class SecureMessageClient implements MessageClient {
     commands.subscribe();
     raw.on("connected", this.connected);
     raw.on("disconnected", this.disconnected);
+    raw.on("state", this.onRelayState);
     this.stopTrustObserver = securityRuntime.onChange(() => {
       if (this.closed) return;
       const becameReady = this.noteReadyBridges();
@@ -331,7 +343,7 @@ export class SecureMessageClient implements MessageClient {
     if (this.closed || !this.securityRuntime.accountManaged) return;
     const code = record(error) && typeof error.code === "string" ? error.code : error instanceof Error ? error.message : "";
     if (NEVER_RETRY.includes(code) || !this.securityRuntime.bridge(bridgeId)) { this.resetRetry(bridgeId); return; }
-    if (this.raw.state !== "connected") return; // the next "connected" handshakes every computer anyway
+    if (this.raw.state !== "connected") return; // The next connection retries owners that still need a handshake.
     const now = Date.now();
     const entry = this.retries.get(bridgeId) ?? { started: now, attempts: 0, timer: null, exhausted: false };
     this.retries.set(bridgeId, entry);
@@ -348,7 +360,11 @@ export class SecureMessageClient implements MessageClient {
   }
   private connected = () => {
     this.resetRetry();
-    for (const pin of this.securityRuntime.pinnedBridges()) void this.ensureReady(pin.bridgeId, true).catch(() => {});
+    for (const { bridgeId } of this.securityRuntime.pinnedBridges()) {
+      // Local and WebRTC peers have already exchanged a signed hello with this owner.
+      if (this.securityRuntime.accountManaged && this.directCommandBridges.has(bridgeId) && this.securityRuntime.state(bridgeId).status === "ready") continue;
+      void this.ensureReady(bridgeId, true).catch(() => {});
+    }
     void fetch("/api/security/endpoints", { credentials: "include", cache: "no-store", signal: this.abort.signal })
       .then(async response => {
         if (!response.ok) return;
@@ -357,7 +373,19 @@ export class SecureMessageClient implements MessageClient {
         for (const entry of directory.endpoints) if (entry.bridgeId && entry.endpoint.kind === "bridge") this.securityRuntime.discover(entry.bridgeId, entry.endpoint);
       }).catch(() => {});
   };
-  private disconnected = () => { this.generation++; this.handshakes.clear(); this.recovering.clear(); this.securityRuntime.disconnected(); };
+  private onRelayState = ({ oldState, newState }: StateContext) => {
+    // Centrifuge enters connecting immediately when an established socket drops.
+    if (this.securityRuntime.accountManaged && oldState === "connected" && newState === "connecting") this.disconnected();
+  };
+  private disconnected = () => {
+    this.generation++;
+    this.handshakes.clear();
+    this.recovering.clear();
+    if (!this.securityRuntime.accountManaged) { this.securityRuntime.disconnected(); return; }
+    for (const { bridgeId } of this.securityRuntime.pinnedBridges()) {
+      if (!this.directCommandBridges.has(bridgeId)) this.securityRuntime.disconnected(bridgeId);
+    }
+  };
   // Session rows and their React subscriptions can be installed one render after their first hook.
   private recentHooks: { channel: string; data: ApplicationJson; bridgeId: string; epoch: string; at: number; sequence: number }[] = [];
   private resumeCursor(owner: string, epoch: string, cursor: number): number {
@@ -390,11 +418,11 @@ export class SecureMessageClient implements MessageClient {
     }
   }
 
-  dashboardEvents(directBridges: () => readonly string[]): () => void {
+  dashboardEvents(): () => void {
     return startDashboardEvents(this.userId, this.eventPositions, () => {
       for (const sub of this.subscriptions.values()) {
         if (sub.state === "subscribed" && isDashboardEventChannel(sub.channel, this.userId)) {
-          return new Set([...directBridges(), ...this.peerRoutes.keys()]);
+          return new Set([...this.directCommandBridges, ...this.peerRoutes.keys()]);
         }
       }
       return new Set();
@@ -660,6 +688,7 @@ export class SecureMessageClient implements MessageClient {
   dispose(): void {
     this.recentHooks = []; this.closed = true; this.abort.abort(); this.generation++; this.recovering.clear(); this.resetRetry();
     this.stopTrustObserver(); this.stopLedgerObserver?.();
+    this.raw.off("state", this.onRelayState);
     this.raw.off("connected", this.connected); this.raw.off("disconnected", this.disconnected);
     for (const subscription of this.subscriptions.values()) subscription.destroy();
     this.subscriptions.clear(); this.outbound.clear(); this.handshakes.clear(); this.sessionOwners.clear();

@@ -171,7 +171,7 @@ export class CentrifugoClient {
     });
 
     this.client.on('connecting', (ctx) => {
-      this.secureCommandReady = false;
+      this.invalidateSecureCommands();
       console.log(`[Centrifugo] Connecting: ${ctx.reason}`);
     });
 
@@ -191,7 +191,7 @@ export class CentrifugoClient {
     });
 
     this.client.on('disconnected', (ctx) => {
-      this.secureCommandReady = false;
+      this.invalidateSecureCommands();
       console.log(`[Centrifugo] Disconnected: code=${ctx.code} reason=${ctx.reason}`);
       if (!this.disabled && ctx.code === 3) {
         console.log(`[Centrifugo] Reconnecting after message size limit disconnect...`);
@@ -281,13 +281,18 @@ export class CentrifugoClient {
     this.client.connect();
   }
 
+  // The commands channel has no history. An answer missed across resubscription cannot be recovered.
+  private invalidateSecureCommands(): void {
+    this.secureCommandReady = false;
+    for (const pending of this.peerPending.values()) pending.reject(new BridgeSecurityError('bridge_offline'));
+  }
+
   disconnect(): void {
     this.shutdown.abort();
     this.secureCommandChannel = null;
-    for (const pending of this.peerPending.values()) pending.reject(new BridgeSecurityError('bridge_offline'));
+    this.invalidateSecureCommands();
     for (const pending of this.sessionReconciliations.values()) clearTimeout(pending.timer);
     this.sessionReconciliations.clear();
-    this.secureCommandReady = false;
     for (const [channel, sub] of this.subscriptions) {
       sub.unsubscribe();
       this.subscriptions.delete(channel);
@@ -448,13 +453,15 @@ export class CentrifugoClient {
     const channel = accountChannel('commands:rpc', userId);
     const existing = this.subscriptions.get(channel);
     this.secureCommandSubscription = null;
-    this.secureCommandReady = false;
+    this.invalidateSecureCommands();
     if (existing) { existing.unsubscribe(); this.client.removeSubscription(existing); }
     const sub = this.client.newSubscription(channel);
     this.secureCommandSubscription = sub;
     this.secureCommandChannel = channel;
     sub.on('subscribed', () => { if (this.secureCommandSubscription === sub && this.client.state === 'connected') this.secureCommandReady = true; });
-    sub.on('unsubscribed', () => { if (this.secureCommandSubscription === sub) this.secureCommandReady = false; });
+    const unavailable = () => { if (this.secureCommandSubscription === sub) this.invalidateSecureCommands(); };
+    sub.on('subscribing', unavailable);
+    sub.on('unsubscribed', unavailable);
     sub.on('publication', (ctx: PublicationContext) => {
       if (!isOwnerPublication(ctx, userId) || !this.security) return;
       const packet = ctx.data as SecureEnvelope;
@@ -499,7 +506,7 @@ export class CentrifugoClient {
     const channel = this.peerChannel();
     if (!channel || packet.channel !== channel) throw new BridgeSecurityError('bridge_offline');
     await this.waitUntilSecureCommandsReady(Math.min(timeoutMs, 10000)).catch(() => { throw new BridgeSecurityError('bridge_offline'); });
-    if (this.peerChannel() !== channel) throw new BridgeSecurityError('bridge_offline');
+    if (this.peerChannel() !== channel || !this.secureCommandReady) throw new BridgeSecurityError('bridge_offline');
     if (this.peerPending.has(packet.messageId) || this.peerPending.size >= 256) throw new BridgeSecurityError('capacity_exceeded');
     return new Promise<SecureEnvelope>((resolve, reject) => {
       const fail = (error: Error) => {

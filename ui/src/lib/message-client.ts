@@ -50,6 +50,7 @@ export interface MessageSubscription {
   streamPosition?(): { offset: number; epoch: string } | null;
 }
 export interface MessageClient {
+  readonly bridgePresence?: import("./bridge-presence").BridgePresence;
   readonly securityRuntime?: SecureEndpointRuntime;
   readonly executeSecurity?: <C extends SecurityCommand>(command: C) => Promise<SecurityCommandResults[C["type"]]>;
   readonly commandTimeoutMs?: number;

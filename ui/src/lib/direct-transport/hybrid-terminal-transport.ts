@@ -63,6 +63,7 @@ export interface CentrifugoSubscriptionLike {
 }
 
 export interface CentrifugoClientLike {
+  readonly bridgePresence?: { read(waitMs: number): Promise<CentrifugoPresenceResult> };
   newSubscription(channel: string): CentrifugoSubscriptionLike;
   getSubscription(channel: string): CentrifugoSubscriptionLike | null;
   removeSubscription(sub: CentrifugoSubscriptionLike | null): void;
@@ -896,7 +897,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
    * the no-advert ladder synchronous through to the WebRTC rung.
    */
   private hasLoopbackAdvertChance(): boolean {
-    if (this.advertInjected) return true;
+    if (this.advertInjected || this.client.bridgePresence) return true;
     return typeof this.ensurePresenceSub().presence === 'function';
   }
 
@@ -1246,9 +1247,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     // Let the authenticated loopback handshake determine local reachability,
     // even when Fly cannot answer presence queries.
     if (this.localAdverts.has(bridgeId) || this.rememberedPorts.has(bridgeId) || this.rememberedAddresses.has(bridgeId)) return true;
-    const sub = this.ensurePresenceSub();
-    if (typeof sub.presence !== 'function') return false;
-    const result = await this.readPresenceBounded(sub);
+    const result = await this.readPresenceBounded();
     if (!result) return false;
     for (const info of Object.values(result.clients)) {
       const ci = info.connInfo as { bridgeId?: string } | undefined;
@@ -1710,9 +1709,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
 
   private async defaultGetLocalAdvert(bridgeId: string): Promise<BridgeLocalAdvert | null> {
     const cached = this.localAdverts.get(bridgeId) ?? null;
-    const sub = this.ensurePresenceSub();
-    if (typeof sub.presence !== 'function') return cached;
-    const result = await this.readPresenceBounded(sub);
+    const result = await this.readPresenceBounded();
     if (!result) return cached;
     for (const info of Object.values(result.clients)) {
       const ci = info.connInfo as
@@ -1736,9 +1733,10 @@ export class HybridTerminalTransport implements TerminalTransportApi {
    * calls issued while the subscription is still subscribing, so a rejection
    * genuinely means failure (⇒ no advert), and the timer bounds a hang.
    */
-  private readPresenceBounded(
-    sub: CentrifugoSubscriptionLike,
-  ): Promise<CentrifugoPresenceResult | null> {
+  private readPresenceBounded(): Promise<CentrifugoPresenceResult | null> {
+    const shared = this.client.bridgePresence;
+    const read = shared ? shared.read(LOOPBACK_TIMEOUT_MS) : this.ensurePresenceSub().presence?.();
+    if (!read) return Promise.resolve(null);
     return new Promise<CentrifugoPresenceResult | null>((resolve) => {
       let done = false;
       const finish = (result: CentrifugoPresenceResult | null): void => {
@@ -1748,8 +1746,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
         resolve(result);
       };
       const timer = setTimeout(() => finish(null), LOOPBACK_TIMEOUT_MS);
-      sub
-        .presence!()
+      read
         .then((result) => finish(result))
         .catch(() => finish(null));
     });
