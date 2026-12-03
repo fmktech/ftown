@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FTown · Design structure matrix</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #192d31;
+        --muted: #466167;
+        --line: #cad7d6;
+        --paper: #f5f8f7;
+        --accent: #006858;
+        --base: #fff;
+        --c0: #f1f3f4;
+        --c1: #ffdd75;
+        --c2: #ffa15b;
+        --c3: #ad3649;
+        --c4: #592664;
+        font-family: "Inter", system-ui, sans-serif;
+        color: var(--ink);
+        background: var(--paper);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      main {
+        max-width: 1450px;
+        margin: auto;
+        padding: clamp(14px, 3vw, 44px);
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(28px, 4vw, 54px);
+        line-height: 1.05;
+        letter-spacing: -0.045em;
+      }
+      h2 {
+        font-size: clamp(20px, 2vw, 28px);
+        letter-spacing: -0.025em;
+      }
+      h3 {
+        font-size: 17px;
+      }
+      a {
+        color: var(--accent);
+        overflow-wrap: anywhere;
+      }
+      p,
+      li,
+      summary {
+        line-height: 1.48;
+      }
+      header {
+        padding: 0 0 18px;
+        border-bottom: 2px solid var(--ink);
+      }
+      header p {
+        color: var(--muted);
+        margin-top: 8px;
+      }
+      section {
+        margin-top: 24px;
+      }
+      button,
+      select,
+      summary {
+        font: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+        border: 1px solid #9fb5af;
+        background: var(--base);
+        color: var(--ink);
+        border-radius: 5px;
+        padding: 6px 10px;
+      }
+      button:hover,
+      select:hover {
+        border-color: var(--accent);
+      }
+      :focus-visible {
+        outline: 3px solid #e28125;
+        outline-offset: 1px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 650;
+      }
+      .bar,
+      .legend,
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 9px 16px;
+        flex-wrap: wrap;
+      }
+      .bar {
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .tools {
+        font-size: 0.88rem;
+        gap: 8px;
+      }
+      .legend {
+        font-size: 0.82rem;
+        color: var(--muted);
+        margin: 8px 0;
+      }
+      .key {
+        display: inline-block;
+        width: 13px;
+        height: 13px;
+        border: 1px solid #94aea5;
+        vertical-align: -2px;
+        margin-right: 4px;
+      }
+      .legend span {
+        white-space: nowrap;
+      }
+      .l0 {
+        background: var(--c0);
+      }
+      .l1 {
+        background: var(--c1);
+      }
+      .l2 {
+        background: var(--c2);
+      }
+      .l3 {
+        color: white;
+        background: var(--c3);
+      }
+      .l4 {
+        background: var(--c4);
+        color: white;
+      }
+      .scroll {
+        overflow: auto;
+        background: var(--base);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        max-height: 68vh;
+        overscroll-behavior: contain;
+      }
+      .scroll:has(> .matrix) {
+        width: fit-content;
+        max-width: 100%;
+      }
+      table {
+        border-collapse: separate;
+        border-spacing: 0;
+      }
+      .matrix {
+        --square: clamp(32px, 3.7vw, 54px);
+        border-spacing: 2px;
+        font-size: 0.77rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .matrix th,
+      .matrix td {
+        padding: 0;
+      }
+      .matrix thead th {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: #ebf1ef;
+        vertical-align: bottom;
+      }
+      .matrix thead th:not(:first-child) {
+        height: 124px;
+      }
+      .matrix thead th span {
+        display: inline-block;
+        writing-mode: vertical-rl;
+        transform: rotate(180deg);
+        line-height: 1;
+        text-align: left;
+        white-space: nowrap;
+        font-weight: 550;
+        padding: 5px 0;
+      }
+      .matrix th:first-child {
+        position: sticky;
+        left: 0;
+        padding: 0 9px;
+        background: var(--base);
+        text-align: left;
+        white-space: nowrap;
+        z-index: 1;
+        font-weight: 600;
+        max-width: 175px;
+      }
+      .matrix thead th:first-child {
+        z-index: 3;
+        vertical-align: bottom;
+        padding-bottom: 7px;
+        background: #ebf1ef;
+        color: var(--muted);
+      }
+      .tile {
+        width: var(--square);
+        height: var(--square);
+        display: grid;
+        place-items: center;
+        padding: 0;
+        border: 0;
+        border-radius: 3px;
+        font: inherit;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+      }
+      .tile.l0 {
+        color: #62717a;
+      }
+      button.tile:hover {
+        box-shadow: inset 0 0 0 2px var(--ink);
+      }
+      .tile:focus-visible,
+      .selected .tile {
+        outline: 2px solid #132f4c;
+        outline-offset: -2px;
+        box-shadow: inset 0 0 0 4px white;
+      }
+      .self {
+        background-image: repeating-linear-gradient(
+          135deg,
+          transparent 0 6px,
+          #11182722 6px 8px
+        );
+      }
+      .inspector,
+      details.notes {
+        background: var(--base);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 15px 18px;
+      }
+      .inspector {
+        margin-top: 10px;
+      }
+      .inspector .bar {
+        margin-bottom: 3px;
+      }
+      .inspector p,
+      .guide {
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      .pairs {
+        max-height: 230px;
+        overflow: auto;
+        padding: 0;
+        margin: 8px 0 0;
+        list-style: none;
+      }
+      .pairs li {
+        padding: 4px 0;
+        border-top: 1px solid #e6eeec;
+        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-size: 0.79rem;
+        overflow-wrap: anywhere;
+      }
+      .pairs a {
+        color: #16584d;
+      }
+      .small {
+        font-size: 0.79rem;
+        color: var(--muted);
+      }
+      .extra {
+        margin-top: 7px;
+      }
+      .section-list {
+        padding-left: 20px;
+      }
+      .section-list li {
+        margin: 5px 0;
+      }
+      .notes {
+        margin: 12px 0;
+      }
+      .notes summary {
+        padding: 2px 0;
+      }
+      .notes[open] summary {
+        margin-bottom: 10px;
+      }
+      .runtime,
+      .bounds {
+        width: 100%;
+        font-size: 0.88rem;
+      }
+      .runtime td,
+      .runtime th,
+      .bounds td,
+      .bounds th {
+        padding: 7px 8px 7px 0;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+      .runtime a {
+        font-size: 0.78rem;
+        margin-right: 7px;
+      }
+      .bounds {
+        margin-top: 6px;
+      }
+      dialog {
+        width: min(660px, 92vw);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        color: var(--ink);
+      }
+      dialog::backdrop {
+        background: #122e3170;
+      }
+      textarea {
+        width: 100%;
+        margin-top: 9px;
+        font:
+          13px/1.4 ui-monospace,
+          monospace;
+      }
+      #repository {
+        --square: 44px;
+      }
+      #repository .file-count {
+        padding: 0 8px;
+        text-align: center;
+        color: var(--muted);
+      }
+      .caption {
+        margin: 6px 0;
+      }
+      .runtime th,
+      .bounds th {
+        color: var(--muted);
+      }
+      @media (max-width: 640px) {
+        main {
+          padding: 14px 10px;
+        }
+        .matrix th:first-child {
+          font-size: 0.68rem;
+          padding-left: 5px;
+          padding-right: 5px;
+        }
+        .matrix thead th:not(:first-child) {
+          height: 120px;
+        }
+        .runtime,
+        .bounds {
+          font-size: 0.81rem;
+        }
+        .inspector,
+        details.notes {
+          padding: 10px;
+        }
+        .tools {
+          width: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>FTown design structure matrix</h1>
+        <p id="overview"></p>
+      </header>
+      <section aria-labelledby="matrix-title">
+        <div class="bar">
+          <h2 id="matrix-title">Source dependencies</h2>
+          <div class="tools">
+            <label for="kind">Include</label
+            ><select id="kind">
+              <option value="all">All imports</option>
+              <option value="value">Value imports</option>
+              <option value="type">Type-only imports</option></select
+            ><button id="export" type="button">View matrix CSV</button>
+          </div>
+        </div>
+        <p class="guide">
+          Read across a row to see what a subsystem imports. Read down a column
+          to see what depends on it. Select a cell to inspect its file pairs.
+        </p>
+        <div class="legend">
+          <span><i class="key l0"></i>0</span
+          ><span><i class="key l1"></i>1</span
+          ><span><i class="key l2"></i>2–4</span
+          ><span><i class="key l3"></i>5–15</span
+          ><span><i class="key l4"></i>16+ file pairs</span
+          ><span><i class="key l1 self"></i>Within the same subsystem</span>
+        </div>
+        <div
+          class="scroll"
+          tabindex="0"
+          aria-label="Scrollable dependency matrix"
+        >
+          <table
+            class="matrix"
+            id="matrix"
+            aria-label="Direct file dependencies by subsystem"
+          ></table>
+        </div>
+        <div class="inspector">
+          <div class="bar">
+            <h3 id="pair"></h3>
+            <span class="small" id="counter" aria-live="polite"></span>
+          </div>
+          <ul class="pairs" id="pairs"></ul>
+          <button class="extra" id="more" type="button" hidden>
+            Show more file pairs
+          </button>
+        </div>
+      </section>
+      <section aria-labelledby="results-title">
+        <h2 id="results-title">What stands out</h2>
+        <ul id="findings" class="section-list"></ul>
+        <details class="notes">
+          <summary>Value-import cycles</summary>
+          <div id="cycles"></div>
+        </details>
+        <details class="notes">
+          <summary>Subsystem boundaries and coverage</summary>
+          <p id="scope" class="guide"></p>
+          <table id="groups" class="bounds"></table>
+        </details>
+      </section>
+      <section aria-labelledby="repository-title">
+        <h2 id="repository-title">Repository overview</h2>
+        <p class="guide caption" id="repo-scope"></p>
+        <div
+          class="scroll"
+          tabindex="0"
+          aria-label="Scrollable repository matrix"
+        >
+          <table class="matrix" id="repository" aria-label="Direct file dependencies by repository area"></table>
+        </div>
+      </section>
+      <section aria-labelledby="runtime-title">
+        <h2 id="runtime-title">Runtime connections</h2>
+        <p class="guide caption">
+          These interactions cross a process, machine or storage boundary. Each
+          has separate source evidence.
+        </p>
+        <table id="runtime" class="runtime"></table>
+      </section>
+    </main>
+    <dialog id="copy-view" aria-labelledby="copy-title">
+      <div class="bar">
+        <h3 id="copy-title"></h3>
+        <button type="button" id="dismiss">Close</button>
+      </div>
+      <textarea
+        id="copy-text"
+        aria-labelledby="copy-title"
+        readonly
+        spellcheck="false"
+      ></textarea>
+    </dialog>
+    <script>
+      const d = "__DSM_DATA__";
+      const el = (id) => document.getElementById(id);
+      function node(tag, text) {
+        const n = document.createElement(tag);
+        if (text !== undefined) n.textContent = text;
+        return n;
+      }
+      function link(label, path, line, rev = d.revision) {
+        const a = node("a", label);
+        a.href =
+          "https://github.com/fmktech/ftown/blob/" +
+          rev +
+          "/" +
+          path.split("/").map(encodeURIComponent).join("/") +
+          (line ? "#L" + line : "");
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        return a;
+      }
+      const commit = node("a", d.revision.slice(0, 8));
+      commit.href = "https://github.com/fmktech/ftown/tree/" + d.revision;
+      el("overview").append(
+        d.files.length +
+          " files · " +
+          d.groups.length +
+          " subsystems · " +
+          d.edges.length.toLocaleString("en-US") +
+          " direct file pairs · ",
+        commit,
+      );
+      const groups = d.groups,
+        kind = el("kind"),
+        table = el("matrix");
+      let selected, limit, cells;
+      const cellButtons = [];
+      function heading(row, text, scope) {
+        const h = node("th", text);
+        h.scope = scope;
+        row.append(h);
+        return h;
+      }
+      const head = table.createTHead().insertRow();
+      heading(head, "Imports →", "col");
+      for (const group of groups)
+        heading(head, "", "col").append(node("span", group.label));
+      const body = table.createTBody();
+      groups.forEach((group, i) => {
+        const row = body.insertRow();
+        heading(row, group.label, "row");
+        cellButtons[i] = [];
+        groups.forEach((_, j) => {
+          const td = row.insertCell(),
+            btn = node("button");
+          btn.type = "button";
+          td.append(btn);
+          btn.onclick = () => choose(i, j);
+          cellButtons[i][j] = btn;
+        });
+      });
+      function choose(i, j) {
+        if (selected) {
+          const prev = cellButtons[selected[0]][selected[1]];
+          prev.parentElement.classList.remove("selected");
+          prev.setAttribute("aria-pressed", "false");
+        }
+        selected = [i, j];
+        limit = 40;
+        const btn = cellButtons[i][j];
+        btn.parentElement.classList.add("selected");
+        btn.setAttribute("aria-pressed", "true");
+        el("pair").textContent = groups[i].label + " → " + groups[j].label;
+        showPairs();
+      }
+      function showPairs() {
+        const [i, j] = selected,
+          edges = cells[i][j],
+          list = el("pairs");
+        list.replaceChildren();
+        el("counter").textContent =
+          edges.length + " direct file pair" + (edges.length === 1 ? "" : "s");
+        for (const [a, b, line, type] of edges.slice(0, limit)) {
+          const li = node("li");
+          li.append(
+            link(d.files[a] + ":" + line, d.files[a], line),
+            " → ",
+            link(d.files[b], d.files[b]),
+            " · " + (type ? "type only" : "value"),
+          );
+          list.append(li);
+        }
+        el("more").hidden = edges.length <= limit;
+      }
+      el("more").onclick = () => {
+        limit += 40;
+        showPairs();
+      };
+      function tileClass(count, diagonal) {
+        const level = count === 0 ? 0 : count === 1 ? 1 : count <= 4 ? 2 : count <= 15 ? 3 : 4;
+        return "tile l" + level + (diagonal ? " self" : "");
+      }
+      function refresh() {
+        cells = groups.map(() => groups.map(() => []));
+        let best = [0, 0],
+          max = 0;
+        for (const edge of d.edges) {
+          const [a, b, , t] = edge;
+          if ((kind.value === "type" && !t) || (kind.value === "value" && t))
+            continue;
+          cells[d.owners[a]][d.owners[b]].push(edge);
+        }
+        cells.forEach((row, i) =>
+          row.forEach((entries, j) => {
+            const n = entries.length,
+              btn = cellButtons[i][j];
+            btn.textContent = n ? String(n) : "·";
+            btn.title =
+              groups[i].label + " → " + groups[j].label + " (" + n + ")";
+            btn.setAttribute("aria-label", btn.title);
+            btn.setAttribute("aria-pressed", "false");
+            btn.className = tileClass(n, i === j);
+            if (i !== j && n > max) {
+              max = n;
+              best = [i, j];
+            }
+          }),
+        );
+        choose(...(selected || best));
+      }
+      kind.onchange = refresh;
+      refresh();
+      function showCopy(title, value, rows) {
+        el("copy-title").textContent = title;
+        const field = el("copy-text");
+        field.value = value;
+        field.rows = rows;
+        el("copy-view").showModal();
+        field.select();
+      }
+      el("dismiss").onclick = () => el("copy-view").close();
+      el("export").onclick = () => {
+        const quote = (value) =>
+          '"' + String(value).replaceAll('"', '""') + '"';
+        const lines = [
+          ["Importer / imported", ...groups.map((x) => x.label)],
+          ...cells.map((r, i) => [groups[i].label, ...r.map((c) => c.length)]),
+        ];
+        showCopy(
+          "Matrix CSV",
+          lines.map((r) => r.map(quote).join(",")).join("\r\n"),
+          12,
+        );
+      };
+      for (const finding of d.findings)
+        el("findings").append(node("li", finding));
+      el("scope").textContent = d.scope + " " + d.method;
+      const groupHead = el("groups").createTHead().insertRow();
+      for (const h of ["Subsystem", "Files", "Responsibility"])
+        heading(groupHead, h, "col");
+      const groupBody = el("groups").createTBody();
+      groups.forEach((g, i) => {
+        const row = groupBody.insertRow();
+        heading(row, g.label, "row");
+        row.insertCell().textContent = d.owners.filter((n) => n === i).length;
+        row.insertCell().textContent = g.description;
+      });
+      const cycles = el("cycles");
+      cycles.append(
+        node(
+          "p",
+          "A strongly connected component is a set of nodes that can reach one another through directed imports. Only groups of two or more are shown.",
+        ),
+      );
+      for (const [label, sets, isFile] of [
+        ["Subsystems", d.moduleCycles, false],
+        ["Files", d.cycles, true],
+      ]) {
+        cycles.append(node("h3", label));
+        const list = node("ul");
+        for (const set of sets) {
+          const li = node("li");
+          set.forEach((v, i) => {
+            if (i) li.append(" · ");
+            li.append(isFile ? link(d.files[v], d.files[v]) : groups[v].label);
+          });
+          list.append(li);
+        }
+        if (!sets.length) list.append(node("li", "None"));
+        cycles.append(list);
+      }
+      el("repo-scope").textContent = d.repoScope;
+      const repo = el("repository"),
+        repoHead = repo.createTHead().insertRow();
+      heading(repoHead, "Imports →", "col");
+      heading(repoHead, "Files", "col");
+      for (const label of d.repoMatrix.labels)
+        heading(repoHead, "", "col").append(node("span", label));
+      const repoBody = repo.createTBody();
+      d.repoMatrix.matrix.forEach((counts, i) => {
+        const row = repoBody.insertRow();
+        heading(row, d.repoMatrix.labels[i], "row");
+        const files = row.insertCell();
+        files.className = "file-count";
+        files.textContent = d.repoMatrix.fileCounts[i];
+        counts.forEach((count, j) => {
+          const tile = node("span", String(count));
+          tile.className = tileClass(count, i === j);
+          row.insertCell().append(tile);
+        });
+      });
+      const rt = el("runtime");
+      for (const h of ["From → to", "Interaction and evidence"])
+        heading(rt.tHead?.rows[0] || rt.createTHead().insertRow(), h, "col");
+      const rtBody = rt.createTBody();
+      for (const r of d.runtime.connections) {
+        const row = rtBody.insertRow();
+        heading(row, r.from + " → " + r.to, "row");
+        const td = row.insertCell();
+        td.append(node("p", r.via));
+        for (const e of r.evidence) {
+          const [path, line] = e.split(":");
+          td.append(
+            link(
+              path.split("/").pop() + ":" + line,
+              path,
+              line,
+              d.runtime.revision,
+            ),
+            " ",
+          );
+        }
+      }
+    </script>
+  </body>
+</html>

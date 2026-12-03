@@ -14,6 +14,8 @@ https://github.com/user-attachments/assets/e9c1ce70-70b0-4ba0-81d8-080d4eeef445
 
 ## Architecture
 
+The [design structure matrix](docs/design/design-structure-matrix.md) maps direct dependencies between the FTown subsystems and traces the runtime connections between services.
+
 ```mermaid
 flowchart TB
   Browser["Browser / PWA<br/>Separate non-extractable HPKE + ECDSA keys<br/>Pinned signed account history"]

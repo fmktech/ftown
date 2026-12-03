@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FTown · Design structure matrix</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #192d31;
+        --muted: #466167;
+        --line: #cad7d6;
+        --paper: #f5f8f7;
+        --accent: #006858;
+        --base: #fff;
+        --c0: #f1f3f4;
+        --c1: #ffdd75;
+        --c2: #ffa15b;
+        --c3: #ad3649;
+        --c4: #592664;
+        font-family: "Inter", system-ui, sans-serif;
+        color: var(--ink);
+        background: var(--paper);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      main {
+        max-width: 1450px;
+        margin: auto;
+        padding: clamp(14px, 3vw, 44px);
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(28px, 4vw, 54px);
+        line-height: 1.05;
+        letter-spacing: -0.045em;
+      }
+      h2 {
+        font-size: clamp(20px, 2vw, 28px);
+        letter-spacing: -0.025em;
+      }
+      h3 {
+        font-size: 17px;
+      }
+      a {
+        color: var(--accent);
+        overflow-wrap: anywhere;
+      }
+      p,
+      li,
+      summary {
+        line-height: 1.48;
+      }
+      header {
+        padding: 0 0 18px;
+        border-bottom: 2px solid var(--ink);
+      }
+      header p {
+        color: var(--muted);
+        margin-top: 8px;
+      }
+      section {
+        margin-top: 24px;
+      }
+      button,
+      select,
+      summary {
+        font: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+        border: 1px solid #9fb5af;
+        background: var(--base);
+        color: var(--ink);
+        border-radius: 5px;
+        padding: 6px 10px;
+      }
+      button:hover,
+      select:hover {
+        border-color: var(--accent);
+      }
+      :focus-visible {
+        outline: 3px solid #e28125;
+        outline-offset: 1px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 650;
+      }
+      .bar,
+      .legend,
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 9px 16px;
+        flex-wrap: wrap;
+      }
+      .bar {
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .tools {
+        font-size: 0.88rem;
+        gap: 8px;
+      }
+      .legend {
+        font-size: 0.82rem;
+        color: var(--muted);
+        margin: 8px 0;
+      }
+      .key {
+        display: inline-block;
+        width: 13px;
+        height: 13px;
+        border: 1px solid #94aea5;
+        vertical-align: -2px;
+        margin-right: 4px;
+      }
+      .legend span {
+        white-space: nowrap;
+      }
+      .l0 {
+        background: var(--c0);
+      }
+      .l1 {
+        background: var(--c1);
+      }
+      .l2 {
+        background: var(--c2);
+      }
+      .l3 {
+        color: white;
+        background: var(--c3);
+      }
+      .l4 {
+        background: var(--c4);
+        color: white;
+      }
+      .scroll {
+        overflow: auto;
+        background: var(--base);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        max-height: 68vh;
+        overscroll-behavior: contain;
+      }
+      .scroll:has(> .matrix) {
+        width: fit-content;
+        max-width: 100%;
+      }
+      table {
+        border-collapse: separate;
+        border-spacing: 0;
+      }
+      .matrix {
+        --square: clamp(32px, 3.7vw, 54px);
+        border-spacing: 2px;
+        font-size: 0.77rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .matrix th,
+      .matrix td {
+        padding: 0;
+      }
+      .matrix thead th {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: #ebf1ef;
+        vertical-align: bottom;
+      }
+      .matrix thead th:not(:first-child) {
+        height: 124px;
+      }
+      .matrix thead th span {
+        display: inline-block;
+        writing-mode: vertical-rl;
+        transform: rotate(180deg);
+        line-height: 1;
+        text-align: left;
+        white-space: nowrap;
+        font-weight: 550;
+        padding: 5px 0;
+      }
+      .matrix th:first-child {
+        position: sticky;
+        left: 0;
+        padding: 0 9px;
+        background: var(--base);
+        text-align: left;
+        white-space: nowrap;
+        z-index: 1;
+        font-weight: 600;
+        max-width: 175px;
+      }
+      .matrix thead th:first-child {
+        z-index: 3;
+        vertical-align: bottom;
+        padding-bottom: 7px;
+        background: #ebf1ef;
+        color: var(--muted);
+      }
+      .tile {
+        width: var(--square);
+        height: var(--square);
+        display: grid;
+        place-items: center;
+        padding: 0;
+        border: 0;
+        border-radius: 3px;
+        font: inherit;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+      }
+      .tile.l0 {
+        color: #62717a;
+      }
+      button.tile:hover {
+        box-shadow: inset 0 0 0 2px var(--ink);
+      }
+      .tile:focus-visible,
+      .selected .tile {
+        outline: 2px solid #132f4c;
+        outline-offset: -2px;
+        box-shadow: inset 0 0 0 4px white;
+      }
+      .self {
+        background-image: repeating-linear-gradient(
+          135deg,
+          transparent 0 6px,
+          #11182722 6px 8px
+        );
+      }
+      .inspector,
+      details.notes {
+        background: var(--base);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 15px 18px;
+      }
+      .inspector {
+        margin-top: 10px;
+      }
+      .inspector .bar {
+        margin-bottom: 3px;
+      }
+      .inspector p,
+      .guide {
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      .pairs {
+        max-height: 230px;
+        overflow: auto;
+        padding: 0;
+        margin: 8px 0 0;
+        list-style: none;
+      }
+      .pairs li {
+        padding: 4px 0;
+        border-top: 1px solid #e6eeec;
+        font-family: "IBM Plex Mono", ui-monospace, monospace;
+        font-size: 0.79rem;
+        overflow-wrap: anywhere;
+      }
+      .pairs a {
+        color: #16584d;
+      }
+      .small {
+        font-size: 0.79rem;
+        color: var(--muted);
+      }
+      .extra {
+        margin-top: 7px;
+      }
+      .section-list {
+        padding-left: 20px;
+      }
+      .section-list li {
+        margin: 5px 0;
+      }
+      .notes {
+        margin: 12px 0;
+      }
+      .notes summary {
+        padding: 2px 0;
+      }
+      .notes[open] summary {
+        margin-bottom: 10px;
+      }
+      .runtime,
+      .bounds {
+        width: 100%;
+        font-size: 0.88rem;
+      }
+      .runtime td,
+      .runtime th,
+      .bounds td,
+      .bounds th {
+        padding: 7px 8px 7px 0;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+      .runtime a {
+        font-size: 0.78rem;
+        margin-right: 7px;
+      }
+      .bounds {
+        margin-top: 6px;
+      }
+      dialog {
+        width: min(660px, 92vw);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        color: var(--ink);
+      }
+      dialog::backdrop {
+        background: #122e3170;
+      }
+      textarea {
+        width: 100%;
+        margin-top: 9px;
+        font:
+          13px/1.4 ui-monospace,
+          monospace;
+      }
+      #repository {
+        --square: 44px;
+      }
+      #repository .file-count {
+        padding: 0 8px;
+        text-align: center;
+        color: var(--muted);
+      }
+      .caption {
+        margin: 6px 0;
+      }
+      .runtime th,
+      .bounds th {
+        color: var(--muted);
+      }
+      @media (max-width: 640px) {
+        main {
+          padding: 14px 10px;
+        }
+        .matrix th:first-child {
+          font-size: 0.68rem;
+          padding-left: 5px;
+          padding-right: 5px;
+        }
+        .matrix thead th:not(:first-child) {
+          height: 120px;
+        }
+        .runtime,
+        .bounds {
+          font-size: 0.81rem;
+        }
+        .inspector,
+        details.notes {
+          padding: 10px;
+        }
+        .tools {
+          width: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>FTown design structure matrix</h1>
+        <p id="overview"></p>
+      </header>
+      <section aria-labelledby="matrix-title">
+        <div class="bar">
+          <h2 id="matrix-title">Source dependencies</h2>
+          <div class="tools">
+            <label for="kind">Include</label
+            ><select id="kind">
+              <option value="all">All imports</option>
+              <option value="value">Value imports</option>
+              <option value="type">Type-only imports</option></select
+            ><button id="export" type="button">View matrix CSV</button>
+          </div>
+        </div>
+        <p class="guide">
+          Read across a row to see what a subsystem imports. Read down a column
+          to see what depends on it. Select a cell to inspect its file pairs.
+        </p>
+        <div class="legend">
+          <span><i class="key l0"></i>0</span
+          ><span><i class="key l1"></i>1</span
+          ><span><i class="key l2"></i>2–4</span
+          ><span><i class="key l3"></i>5–15</span
+          ><span><i class="key l4"></i>16+ file pairs</span
+          ><span><i class="key l1 self"></i>Within the same subsystem</span>
+        </div>
+        <div
+          class="scroll"
+          tabindex="0"
+          aria-label="Scrollable dependency matrix"
+        >
+          <table
+            class="matrix"
+            id="matrix"
+            aria-label="Direct file dependencies by subsystem"
+          ></table>
+        </div>
+        <div class="inspector">
+          <div class="bar">
+            <h3 id="pair"></h3>
+            <span class="small" id="counter" aria-live="polite"></span>
+          </div>
+          <ul class="pairs" id="pairs"></ul>
+          <button class="extra" id="more" type="button" hidden>
+            Show more file pairs
+          </button>
+        </div>
+      </section>
+      <section aria-labelledby="results-title">
+        <h2 id="results-title">What stands out</h2>
+        <ul id="findings" class="section-list"></ul>
+        <details class="notes">
+          <summary>Value-import cycles</summary>
+          <div id="cycles"></div>
+        </details>
+        <details class="notes">
+          <summary>Subsystem boundaries and coverage</summary>
+          <p id="scope" class="guide"></p>
+          <table id="groups" class="bounds"></table>
+        </details>
+      </section>
+      <section aria-labelledby="repository-title">
+        <h2 id="repository-title">Repository overview</h2>
+        <p class="guide caption" id="repo-scope"></p>
+        <div
+          class="scroll"
+          tabindex="0"
+          aria-label="Scrollable repository matrix"
+        >
+          <table class="matrix" id="repository" aria-label="Direct file dependencies by repository area"></table>
+        </div>
+      </section>
+      <section aria-labelledby="runtime-title">
+        <h2 id="runtime-title">Runtime connections</h2>
+        <p class="guide caption">
+          These interactions cross a process, machine or storage boundary. Each
+          has separate source evidence.
+        </p>
+        <table id="runtime" class="runtime"></table>
+      </section>
+    </main>
+    <dialog id="copy-view" aria-labelledby="copy-title">
+      <div class="bar">
+        <h3 id="copy-title"></h3>
+        <button type="button" id="dismiss">Close</button>
+      </div>
+      <textarea
+        id="copy-text"
+        aria-labelledby="copy-title"
+        readonly
+        spellcheck="false"
+      ></textarea>
+    </dialog>
+    <script>
+      const d = {"repoMatrix":{"labels":["Bridge product","UI product","Bridge checks & tools","UI checks & tools","End-to-end","Chaos","Repository tooling"],"files":959,"edges":2846,"matrix":[[783,0,0,0,0,0,0],[109,444,0,0,0,0,0],[716,0,23,0,0,0,0],[85,277,9,0,0,0,0],[10,0,1,0,235,0,0],[0,0,0,0,0,150,0],[0,0,0,0,0,0,4]],"fileCounts":[242,193,226,140,71,76,11],"unresolved":[]},"repoScope":"Across product code, tests and tooling, 959 tracked JS/TS files have 2,846 directed file pairs. The seven areas below include files with no incoming or outgoing imports. Generated outputs, declaration files and the matrix generator are excluded.","revision":"da3f1ae4168e412dc6dafeecb20473f9522cd9de","groups":[{"id":"dashboard","label":"Dashboard","description":"Web app entry points, dashboard composition, bridge controls, service worker and shared view utilities."},{"id":"workspace-ui","label":"Session workspace","description":"Browser session lists, terminals, session creation, inboxes, attention controls and their state."},{"id":"project-ui","label":"Project workspace","description":"Browser views and hooks for project boards, tickets, discussions, settings and the project directory."},{"id":"browser-transport","label":"Browser transport","description":"Browser bridge discovery, command delivery, relay subscriptions, direct connections and keepalives."},{"id":"browser-identity","label":"Browser identity","description":"Browser pairing, passkeys, local identity, account ledger replicas and device management views."},{"id":"web-api","label":"Web API & storage","description":"Next.js API endpoints, middleware, account storage, server authentication, registration and push delivery."},{"id":"cli","label":"FTown CLI","description":"Command entry points, argument handling, output formatting and the local API client."},{"id":"bridge","label":"Bridge control","description":"Bridge startup and composition, command dispatch, the local API, host resources and shared host utilities."},{"id":"sessions","label":"Session runtime","description":"Session lifecycle and persistence, terminal processes and output, shell selection, scheduling and worktrees."},{"id":"coordination","label":"Worker coordination","description":"Worker boards, plans, briefs, session cards, attention routing, mail and peer team state."},{"id":"projects","label":"Project database","description":"Bridge project boards, tickets, discussion delivery, database migration between hosts and notifications."},{"id":"transfer","label":"Files & instructions","description":"Folder snapshots and transfers, transfer journals and synchronized bridge and global instructions."},{"id":"preview","label":"Session previews","description":"Preview file handling, asset bundling, HTML and Markdown rendering, interaction and preview chat."},{"id":"review","label":"Pull requests","description":"GitHub pull request tracking and reviews, changed files, diffs and browser review state."},{"id":"harness","label":"Harness integrations","description":"Provider adapters, hooks, harness-specific setup, registered profiles, usage collection and environment handling."},{"id":"quota","label":"Quota & routing","description":"Provider quota and model collectors, routing configuration, snapshots and the browser routing editor."},{"id":"bridge-transport","label":"Bridge transport","description":"Centrifugo, addressed WebRTC connections, peer links, outbound routing and delivery."},{"id":"bridge-identity","label":"Identity & ledger core","description":"Account ledger and cryptographic primitives shared with the browser, bridge identity, pairing and revocation."},{"id":"install","label":"Install & update","description":"Bridge installation, setup readiness, migrations, managed assets and update orchestration."},{"id":"solo","label":"Solo hosting","description":"Standalone hub and panel processes, loopback access and the browser client for Solo mode."},{"id":"contracts","label":"Types & protocols","description":"Message and data model definitions, protocol constants and validators, including feature wire contracts."}],"files":["bridge/claude-mod/hooks/register.js","bridge/opencode-plugin/ftown.js","bridge/pi-extension/ftown.js","bridge/pi-extension/omp.js","bridge/src/accounts-cli.ts","bridge/src/accounts.ts","bridge/src/agent-commands.ts","bridge/src/antigravity-hook-installer.ts","bridge/src/antigravity-trust.ts","bridge/src/ask-question-hook.ts","bridge/src/attention-cli.ts","bridge/src/attention-events.ts","bridge/src/attention-prompt-protocol.ts","bridge/src/attention-prompt.ts","bridge/src/attention-store.ts","bridge/src/attention-summary-protocol.ts","bridge/src/board-columns.ts","bridge/src/bounded-regex.ts","bridge/src/bridge-instance.ts","bridge/src/bridge-update.ts","bridge/src/brief-cli.ts","bridge/src/browser-access.ts","bridge/src/centrifugo-client.ts","bridge/src/claude-mod-installer.ts","bridge/src/claude-runner.ts","bridge/src/cli-client.ts","bridge/src/cli-entry.ts","bridge/src/codex-installer.ts","bridge/src/command-rpc.ts","bridge/src/config-dirs.ts","bridge/src/coordination-cli.ts","bridge/src/coordination/attention-routing.ts","bridge/src/coordination/board.ts","bridge/src/coordination/card-store.ts","bridge/src/coordination/contract-b.ts","bridge/src/coordination/contract-c.ts","bridge/src/coordination/contract.ts","bridge/src/coordination/format.ts","bridge/src/coordination/peer-team.ts","bridge/src/coordination/plan.ts","bridge/src/coordination/routes-brief.ts","bridge/src/coordination/routes-plan.ts","bridge/src/coordination/routes-worktrees.ts","bridge/src/coordination/tree-events.ts","bridge/src/coordination/wiring.ts","bridge/src/create-ftown-session.ts","bridge/src/cursor-hook-installer.ts","bridge/src/direct-shell.ts","bridge/src/direct-transport/addressed-listener.ts","bridge/src/direct-transport/addressed-setup.ts","bridge/src/direct-transport/contract.ts","bridge/src/direct-transport/dtls-identity.ts","bridge/src/direct-transport/framing.ts","bridge/src/direct-transport/loopback-server.ts","bridge/src/direct-transport/peer-manager.ts","bridge/src/direct-transport/publish-router.ts","bridge/src/direct-transport/watch-registry.ts","bridge/src/discussion-cli.ts","bridge/src/ensure-ftown-path.ts","bridge/src/env-commands.ts","bridge/src/file-stamp.ts","bridge/src/folder-snapshot.ts","bridge/src/folder-transfer-journal.ts","bridge/src/folder-transfer-protocol.ts","bridge/src/folder-transfer.ts","bridge/src/ftown-cli.ts","bridge/src/ftown-env-cli.ts","bridge/src/ftown-home.ts","bridge/src/ftown-sessions-cli.ts","bridge/src/grok-hook-adapter.ts","bridge/src/grok-hook-installer.ts","bridge/src/gzip.ts","bridge/src/harness-cli.ts","bridge/src/harness-commands.ts","bridge/src/harness-format.ts","bridge/src/harness-installer.ts","bridge/src/harness-limits.ts","bridge/src/harness-registry.ts","bridge/src/hook-adapters.ts","bridge/src/hook-cli.ts","bridge/src/hook-contract.ts","bridge/src/hook-installer.ts","bridge/src/hook-transport.ts","bridge/src/hook-usage.ts","bridge/src/host-resources-protocol.ts","bridge/src/host-resources.ts","bridge/src/identity-reset.ts","bridge/src/index.ts","bridge/src/install-ftown-command-cli.ts","bridge/src/install-ftown-skill.ts","bridge/src/install-notify-script.ts","bridge/src/installation-manifest.ts","bridge/src/instructions-cli.ts","bridge/src/instructions-protocol.ts","bridge/src/instructions.ts","bridge/src/jsonl-fold-cache.ts","bridge/src/ledger-pairing-client.ts","bridge/src/ledger-relay.ts","bridge/src/ledger-reoffer.ts","bridge/src/ledger-startup.ts","bridge/src/local-api-server.ts","bridge/src/local-pair-cli.ts","bridge/src/mail-delivery.ts","bridge/src/mail-store.ts","bridge/src/muse-plugin-installer.ts","bridge/src/native-mail.ts","bridge/src/native-session-list.ts","bridge/src/opencode-plugin-installer.ts","bridge/src/outbound-pipeline-types.ts","bridge/src/outbound-pipeline.ts","bridge/src/peer-control.ts","bridge/src/peer-link.ts","bridge/src/peer-session-cache.ts","bridge/src/peers-cli.ts","bridge/src/pi-extension-installer.ts","bridge/src/plan-cli.ts","bridge/src/preview-assets.ts","bridge/src/preview-chat-protocol.ts","bridge/src/preview-chat.ts","bridge/src/preview-protocol.ts","bridge/src/production-dependencies.ts","bridge/src/project-board-commands.ts","bridge/src/project-board-store.ts","bridge/src/project-cli.ts","bridge/src/project-directory-protocol.ts","bridge/src/project-discussion-delivery.ts","bridge/src/project-discussion-protocol.ts","bridge/src/project-discussion.ts","bridge/src/project-storage-move.ts","bridge/src/provider-env-store.ts","bridge/src/pull-request-events.ts","bridge/src/pull-request-review-protocol.ts","bridge/src/pull-request-review.ts","bridge/src/pull-request-status-protocol.ts","bridge/src/pull-request-status.ts","bridge/src/pull-request-url.ts","bridge/src/push-notifier.ts","bridge/src/quota-cli.ts","bridge/src/quota/agy.ts","bridge/src/quota/annotate.ts","bridge/src/quota/cache.ts","bridge/src/quota/claude.ts","bridge/src/quota/codex.ts","bridge/src/quota/format.ts","bridge/src/quota/grok.ts","bridge/src/quota/models-agy.ts","bridge/src/quota/models-claude.ts","bridge/src/quota/models-codex.ts","bridge/src/quota/models-grok.ts","bridge/src/quota/models-muse.ts","bridge/src/quota/models-opencode.ts","bridge/src/quota/muse.ts","bridge/src/quota/omp.ts","bridge/src/quota/opencode.ts","bridge/src/quota/routing-config.ts","bridge/src/quota/routing-service.ts","bridge/src/quota/routing.ts","bridge/src/quota/types.ts","bridge/src/relay-token.ts","bridge/src/remote-child-plan.ts","bridge/src/remove-ftown-session.ts","bridge/src/retired-automation.ts","bridge/src/retired-skill-assets.ts","bridge/src/revocation-gating.ts","bridge/src/revoked-restart.ts","bridge/src/security-cli.ts","bridge/src/security/application-compression.ts","bridge/src/security/bridge/direct.ts","bridge/src/security/bridge/errors.ts","bridge/src/security/bridge/execute.ts","bridge/src/security/bridge/execution-observer.ts","bridge/src/security/bridge/identity.ts","bridge/src/security/bridge/ledger-identity.ts","bridge/src/security/bridge/ledger-rpc.ts","bridge/src/security/bridge/ledger-store.ts","bridge/src/security/bridge/local-client.ts","bridge/src/security/bridge/metadata.ts","bridge/src/security/bridge/native-wake.ts","bridge/src/security/bridge/permissions.ts","bridge/src/security/bridge/policy.ts","bridge/src/security/bridge/security.ts","bridge/src/security/bridge/snapshot.ts","bridge/src/security/crypto.ts","bridge/src/security/ledger/announce.ts","bridge/src/security/ledger/channels.ts","bridge/src/security/ledger/ledger.ts","bridge/src/security/ledger/pairing.ts","bridge/src/security/ledger/proof.ts","bridge/src/security/ledger/protocol.ts","bridge/src/security/ledger/webauthn.ts","bridge/src/security/protocol.ts","bridge/src/session-block.ts","bridge/src/session-board-cache.ts","bridge/src/session-board-protocol.ts","bridge/src/session-board-snapshot.ts","bridge/src/session-controller.ts","bridge/src/session-handoff.ts","bridge/src/session-ids.ts","bridge/src/session-inbox-protocol.ts","bridge/src/session-parent.ts","bridge/src/session-preview.ts","bridge/src/session-registry.ts","bridge/src/session-resurrection.ts","bridge/src/session-shell.ts","bridge/src/session-store.ts","bridge/src/session-wire.ts","bridge/src/sessions-commands.ts","bridge/src/setup-migrations.ts","bridge/src/setup-preflight.ts","bridge/src/setup-state.ts","bridge/src/setup.ts","bridge/src/solo/contract.ts","bridge/src/solo/hub-manager.ts","bridge/src/solo/panel-manager.ts","bridge/src/solo/solo-auth.ts","bridge/src/solo/solo-server.ts","bridge/src/solo/ws-proxy.ts","bridge/src/spawn-stagger.ts","bridge/src/start-commands.ts","bridge/src/terminal-manager.ts","bridge/src/terminal-output.ts","bridge/src/terminal-pump.ts","bridge/src/ticket-notification-protocol.ts","bridge/src/ticket-notifications.ts","bridge/src/tmux.ts","bridge/src/token-provider.ts","bridge/src/transfer-cli.ts","bridge/src/types.ts","bridge/src/update-admission.ts","bridge/src/update-effects.ts","bridge/src/update-handoff.ts","bridge/src/update-options.ts","bridge/src/update-protocol.ts","bridge/src/update-release.ts","bridge/src/update-runtime-contract.ts","bridge/src/usage-collector.ts","bridge/src/wire-types.ts","bridge/src/worktrees-cli.ts","bridge/src/worktrees.ts","bridge/src/wsl2.ts","bridge/src/xterm-theme.ts","bridge/src/zod-compat.ts","ui/public/sw.js","ui/src/app/api/account/ledger/route.ts","ui/src/app/api/auth/[...nextauth]/route.ts","ui/src/app/api/auth/nonce/route.ts","ui/src/app/api/auth/relay-token/route.ts","ui/src/app/api/auth/token/route.ts","ui/src/app/api/pair/[requestId]/route.ts","ui/src/app/api/push/events/route.ts","ui/src/app/api/push/route.ts","ui/src/app/api/security/device-names/route.ts","ui/src/app/api/security/endpoints/route.ts","ui/src/app/api/version/route.ts","ui/src/app/connect/page.tsx","ui/src/app/dashboard/page.tsx","ui/src/app/layout.tsx","ui/src/app/local/page.tsx","ui/src/app/login/page.tsx","ui/src/app/page.tsx","ui/src/app/pair/PairClient.tsx","ui/src/app/pair/page.tsx","ui/src/app/providers.tsx","ui/src/app/sw-register.tsx","ui/src/components/AppUpdateNotice.tsx","ui/src/components/AttentionAnswerForm.tsx","ui/src/components/BridgeBadge.tsx","ui/src/components/BridgeUpdatesDialog.tsx","ui/src/components/BridgesDialog.tsx","ui/src/components/BrowserInvitation.tsx","ui/src/components/ChildrenAttentionPanel.tsx","ui/src/components/ClaudeSessionPicker.tsx","ui/src/components/CloudConnectionNotice.tsx","ui/src/components/ConnectionDiagnostics.tsx","ui/src/components/ContextMenu.tsx","ui/src/components/CursorSessionPicker.tsx","ui/src/components/Dashboard.tsx","ui/src/components/DashboardClient.tsx","ui/src/components/DeviceDisplayNameEditor.tsx","ui/src/components/EncryptionDiagram.tsx","ui/src/components/EnvVarsEditor.tsx","ui/src/components/ForkResolution.tsx","ui/src/components/HarnessIcon.tsx","ui/src/components/HeaderTooltip.tsx","ui/src/components/InstructionsDialog.tsx","ui/src/components/LocalDashboard.tsx","ui/src/components/MobileControlBar.tsx","ui/src/components/ModelRoutingDialog.tsx","ui/src/components/NewSessionModal.tsx","ui/src/components/PreviewConversation.tsx","ui/src/components/ProductScreenshots.tsx","ui/src/components/ProductWalkthrough.tsx","ui/src/components/ProjectBoardPanel.tsx","ui/src/components/ProjectBoardSettingsDialog.tsx","ui/src/components/ProjectDatabaseUpdate.tsx","ui/src/components/ProjectDiscussion.tsx","ui/src/components/ProjectIcon.tsx","ui/src/components/ProjectSettingsDialog.tsx","ui/src/components/ProjectTicketDetail.tsx","ui/src/components/PullRequestLink.tsx","ui/src/components/PullRequestReview.tsx","ui/src/components/PullRequestStatusProvider.tsx","ui/src/components/PushNotificationsControl.tsx","ui/src/components/ReplicaAgreement.tsx","ui/src/components/SecurityAccessMap.tsx","ui/src/components/SecurityDevices.tsx","ui/src/components/SecurityLockIcon.tsx","ui/src/components/SecurityPanel.tsx","ui/src/components/SessionBlockBadge.tsx","ui/src/components/SessionCardChip.tsx","ui/src/components/SessionHeaderActions.tsx","ui/src/components/SessionInbox.tsx","ui/src/components/SessionList.tsx","ui/src/components/SessionOverview.tsx","ui/src/components/SessionStateIndicator.tsx","ui/src/components/SessionStream.tsx","ui/src/components/SessionWorkspace.tsx","ui/src/components/SidebarFormDialog.tsx","ui/src/components/Terminal.tsx","ui/src/components/TerminalCopySheet.tsx","ui/src/components/UnsavedRemovalRetry.tsx","ui/src/components/local/KeyEntry.tsx","ui/src/components/local/SoloLocalPage.tsx","ui/src/components/local/StartingState.tsx","ui/src/components/pr-review/DiffTable.tsx","ui/src/components/pr-review/FileDiff.tsx","ui/src/components/pr-review/FileList.tsx","ui/src/components/pr-review/FilesView.tsx","ui/src/components/pr-review/ReviewHeader.tsx","ui/src/components/pr-review/ReviewStatusView.tsx","ui/src/hooks/useAccountSecurity.ts","ui/src/hooks/useAllSessionEvents.ts","ui/src/hooks/useBridgeIdentities.ts","ui/src/hooks/useBridgeRpc.ts","ui/src/hooks/useBridgeUpdates.ts","ui/src/hooks/useBridges.ts","ui/src/hooks/useBrowserIdentity.ts","ui/src/hooks/useCentrifugo.ts","ui/src/hooks/useDeviceDisplayNames.ts","ui/src/hooks/useLedger.ts","ui/src/hooks/useModelRouting.ts","ui/src/hooks/usePrViewedFiles.ts","ui/src/hooks/usePreviewConversation.ts","ui/src/hooks/usePreviewDismissal.ts","ui/src/hooks/usePreviewScroll.ts","ui/src/hooks/useProjectDirectory.ts","ui/src/hooks/usePullRequestReview.ts","ui/src/hooks/usePullRequestStatuses.ts","ui/src/hooks/useSessionBoard.ts","ui/src/hooks/useSessionEvents.ts","ui/src/hooks/useSessionPreview.ts","ui/src/hooks/useSessionStream.ts","ui/src/hooks/useSessions.ts","ui/src/hooks/useTerminal.ts","ui/src/lib/StatusDot.tsx","ui/src/lib/account-ledger-store.ts","ui/src/lib/account-limits.ts","ui/src/lib/auth-mode.tsx","ui/src/lib/auth-nonce-store.ts","ui/src/lib/auth.config.ts","ui/src/lib/auth.ts","ui/src/lib/bounded-json.ts","ui/src/lib/bridge-command.ts","ui/src/lib/bridge-label.ts","ui/src/lib/bridge-order.ts","ui/src/lib/browser-identity.ts","ui/src/lib/centrifugo-token-provider.ts","ui/src/lib/checkpoint-mac.ts","ui/src/lib/client-ip.ts","ui/src/lib/cloud-local-access.ts","ui/src/lib/connection-history.ts","ui/src/lib/copy-text.ts","ui/src/lib/db.ts","ui/src/lib/device-auth-key.ts","ui/src/lib/device-display-name-contract.ts","ui/src/lib/device-display-name-store.ts","ui/src/lib/direct-transport/contract.ts","ui/src/lib/direct-transport/hybrid-terminal-transport.ts","ui/src/lib/direct-transport/loopback-peer.ts","ui/src/lib/direct-transport/peer-heartbeat.ts","ui/src/lib/direct-transport/webrtc-peer.ts","ui/src/lib/format-usage.ts","ui/src/lib/hook-events.ts","ui/src/lib/host-resources.ts","ui/src/lib/ledger-auth.ts","ui/src/lib/ledger-client.ts","ui/src/lib/ledger-limits.ts","ui/src/lib/ledger-peers.ts","ui/src/lib/ledger-publish.ts","ui/src/lib/ledger-replica.ts","ui/src/lib/ledger-runtime.ts","ui/src/lib/live-usage-polling.ts","ui/src/lib/local-advert.ts","ui/src/lib/local-browser-client.ts","ui/src/lib/login-rate-limit.ts","ui/src/lib/message-client.ts","ui/src/lib/model-routing.ts","ui/src/lib/pair-mailbox-store.ts","ui/src/lib/passkey.ts","ui/src/lib/pr-diff-split.ts","ui/src/lib/pr-diff-types.ts","ui/src/lib/pr-diff.ts","ui/src/lib/pr-review-types.ts","ui/src/lib/preview-dismissal.ts","ui/src/lib/preview-scroll-protocol.ts","ui/src/lib/preview-zoom.ts","ui/src/lib/public-origin.ts","ui/src/lib/pull-request-url.ts","ui/src/lib/push-store.ts","ui/src/lib/push.ts","ui/src/lib/registration.ts","ui/src/lib/relative-time.ts","ui/src/lib/relay-auth.ts","ui/src/lib/relay-jwt.ts","ui/src/lib/request-origin.ts","ui/src/lib/secrets.ts","ui/src/lib/secure-endpoint-runtime.ts","ui/src/lib/secure-message-client.ts","ui/src/lib/security-store.ts","ui/src/lib/session-authority.ts","ui/src/lib/session-drop.ts","ui/src/lib/session-lineage.ts","ui/src/lib/session-preview-markdown.ts","ui/src/lib/session-preview.ts","ui/src/lib/session-reachability.ts","ui/src/lib/session-relaunch.ts","ui/src/lib/sidebar-width.ts","ui/src/lib/signed-out-flag.ts","ui/src/lib/solo-client.ts","ui/src/lib/terminal-link-types.ts","ui/src/lib/terminal-links.ts","ui/src/lib/terminal-text.ts","ui/src/lib/use-persistent-state.ts","ui/src/middleware.ts","ui/src/types.ts"],"owners":[14,14,14,14,6,14,14,14,14,14,6,9,20,9,9,20,10,7,7,18,6,7,16,14,14,6,6,14,7,7,6,9,9,9,20,20,20,9,9,9,9,9,9,9,9,8,14,8,16,16,20,16,16,16,16,16,16,6,18,6,7,11,11,20,11,6,6,7,6,14,14,7,6,6,6,14,14,14,14,6,14,14,14,14,20,7,17,7,6,18,18,18,6,20,11,14,17,17,17,17,7,6,9,9,14,9,14,14,16,16,16,16,16,6,14,6,12,20,12,20,18,10,10,6,20,10,20,10,10,14,13,20,13,20,13,13,9,6,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,20,16,9,8,18,18,17,17,6,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,17,20,17,20,8,9,20,9,8,8,8,20,8,12,8,8,8,8,8,6,18,18,18,18,20,19,19,19,19,19,8,6,8,8,8,20,10,8,16,6,20,18,18,18,18,20,18,20,14,20,6,8,7,8,7,0,5,5,5,5,5,5,5,5,5,5,5,3,0,0,19,4,0,4,4,0,0,0,1,0,0,0,4,1,1,3,3,0,1,0,0,4,4,0,4,1,0,0,0,1,15,1,12,0,0,2,2,2,2,2,2,2,13,13,13,0,4,4,4,4,4,1,1,1,1,1,1,1,1,1,0,1,1,4,19,19,19,13,13,13,13,13,13,4,1,3,3,0,3,4,3,4,4,15,13,12,12,12,2,13,13,1,1,12,1,1,1,0,5,5,4,5,5,5,5,3,0,0,4,3,4,5,3,3,0,5,4,20,5,20,3,3,3,3,1,1,0,5,4,5,4,4,4,4,1,19,19,5,3,15,5,4,13,20,13,20,12,20,12,5,13,5,5,5,0,5,5,5,5,4,3,4,1,1,1,12,12,1,1,0,4,19,20,1,1,0,5,20],"edges":[[3,2,1,0],[4,5,2,0],[4,210,3,0],[6,77,7,0],[6,23,8,0],[6,227,11,1],[9,12,16,0],[9,25,17,0],[10,25,7,0],[10,11,8,1],[10,12,9,1],[10,34,10,0],[11,34,1,1],[11,12,3,0],[11,13,4,0],[13,12,9,0],[14,241,1,0],[14,136,6,1],[14,11,7,0],[14,12,8,0],[14,13,9,0],[14,34,10,0],[18,67,4,0],[19,190,2,1],[19,232,3,1],[19,234,4,1],[19,228,5,0],[19,233,6,0],[20,25,7,0],[20,30,8,0],[20,34,9,0],[21,161,1,0],[21,227,6,1],[21,178,7,0],[21,190,8,1],[22,180,2,0],[22,184,3,0],[22,183,4,0],[22,169,5,0],[22,170,6,1],[22,229,7,0],[22,190,8,1],[22,109,10,0],[22,168,11,0],[22,108,12,0],[22,227,18,1],[22,35,19,1],[22,205,20,0],[22,50,26,0],[24,224,14,0],[24,240,15,0],[24,47,16,0],[24,227,18,1],[25,175,3,0],[25,180,4,0],[25,190,5,1],[25,236,8,0],[25,67,9,0],[27,29,6,0],[27,90,8,0],[27,81,9,0],[28,94,1,0],[28,121,3,0],[28,122,4,0],[28,190,5,1],[28,168,6,0],[28,173,7,0],[28,106,12,0],[28,5,13,0],[28,29,14,0],[28,205,17,0],[28,135,18,0],[28,134,19,1],[28,131,21,0],[28,77,22,0],[28,45,23,0],[28,34,24,0],[28,194,25,0],[28,192,26,0],[28,193,27,0],[28,11,29,1],[28,161,30,0],[28,195,31,1],[28,227,32,1],[28,198,33,1],[28,14,34,0],[28,15,35,0],[28,31,36,0],[28,19,37,0],[28,229,38,1],[28,200,39,0],[28,119,40,0],[28,50,41,1],[28,155,42,1],[28,157,43,1],[28,85,83,1],[30,25,6,0],[30,36,20,0],[30,37,21,0],[31,11,5,1],[31,13,6,0],[31,203,7,0],[31,14,8,0],[31,227,9,1],[31,34,16,0],[32,36,13,0],[32,39,14,0],[32,37,15,0],[32,11,16,1],[32,227,17,1],[33,227,1,1],[33,36,14,0],[34,12,7,1],[34,11,8,1],[34,227,9,1],[35,36,6,1],[35,11,7,1],[36,11,6,1],[36,133,7,1],[36,35,8,1],[36,227,9,1],[37,36,7,0],[38,110,4,1],[38,159,5,0],[38,227,6,1],[38,36,7,0],[39,227,7,1],[39,35,17,0],[40,34,2,0],[40,227,3,1],[41,35,1,0],[41,39,2,0],[41,34,3,0],[42,34,9,0],[42,227,10,1],[43,36,9,0],[44,11,1,1],[44,133,2,1],[44,227,3,1],[44,31,4,0],[44,32,5,0],[44,33,6,0],[44,34,7,1],[44,36,21,1],[44,39,22,0],[44,43,23,0],[45,199,1,0],[45,161,2,0],[45,6,9,0],[45,8,10,0],[45,27,11,0],[45,77,23,0],[45,217,24,0],[45,129,25,0],[45,201,26,0],[45,238,27,0],[45,34,28,0],[45,35,29,1],[45,239,30,0],[45,5,31,0],[45,22,33,1],[45,24,34,1],[45,228,35,1],[45,204,36,1],[45,227,37,1],[46,90,19,0],[47,203,6,0],[48,50,4,0],[48,51,5,1],[48,54,6,1],[49,48,5,0],[49,50,6,0],[49,51,7,0],[53,180,2,1],[53,167,3,0],[53,50,13,0],[54,180,2,1],[54,167,3,0],[54,50,12,0],[55,50,1,0],[55,54,2,1],[55,56,3,1],[56,50,1,0],[57,25,3,0],[57,122,4,1],[59,129,7,0],[59,208,8,0],[64,61,6,0],[64,110,7,1],[64,62,8,0],[64,63,9,0],[65,206,2,0],[65,73,3,0],[65,59,4,0],[65,210,5,0],[65,218,6,0],[65,165,7,0],[65,137,8,0],[65,30,9,0],[65,10,10,0],[65,20,11,0],[65,237,12,0],[65,115,13,0],[65,4,14,0],[65,26,15,0],[65,25,16,0],[65,92,17,0],[65,123,18,0],[65,226,19,0],[65,113,20,0],[66,65,3,0],[66,26,4,0],[66,59,6,0],[68,65,3,0],[68,26,4,0],[69,236,1,0],[69,80,6,1],[72,65,3,0],[72,26,4,0],[73,25,9,0],[73,203,10,0],[73,9,11,0],[73,79,12,0],[73,74,13,0],[73,236,22,0],[77,23,11,0],[77,203,12,0],[78,236,1,0],[78,69,5,0],[78,80,24,1],[79,80,11,0],[79,78,12,0],[79,82,13,0],[81,29,4,0],[81,90,9,0],[81,12,10,0],[82,80,13,0],[83,100,1,1],[83,204,2,1],[83,227,3,1],[85,84,2,0],[85,110,4,1],[87,125,2,0],[87,223,3,0],[87,18,13,0],[87,231,14,0],[87,22,16,0],[87,56,17,0],[87,54,18,0],[87,55,19,0],[87,53,20,0],[87,205,21,0],[87,24,22,0],[87,128,23,0],[87,122,24,0],[87,204,25,0],[87,103,26,0],[87,14,27,0],[87,11,28,1],[87,118,29,0],[87,136,30,0],[87,100,31,0],[87,112,32,0],[87,85,33,0],[87,199,34,0],[87,159,35,0],[87,110,36,0],[87,111,37,0],[87,77,38,0],[87,49,39,0],[87,169,40,0],[87,21,41,0],[87,101,42,0],[87,227,43,1],[87,219,44,0],[87,209,45,0],[87,90,46,0],[87,201,47,0],[87,45,48,0],[87,171,49,0],[87,172,50,0],[87,180,51,0],[87,168,52,0],[87,190,53,1],[87,28,54,0],[87,155,55,0],[87,134,56,0],[87,132,57,0],[87,130,58,0],[87,194,59,0],[87,38,60,0],[87,44,61,0],[87,160,62,0],[87,202,63,0],[87,220,64,0],[87,191,65,0],[87,196,66,0],[87,224,67,0],[87,235,68,0],[87,197,69,0],[87,83,70,0],[87,164,71,0],[87,163,72,0],[87,99,73,0],[87,97,75,0],[87,96,76,0],[87,67,77,0],[87,195,78,0],[87,214,80,0],[87,211,81,0],[87,212,82,0],[87,213,89,0],[87,215,90,0],[87,26,91,0],[87,228,92,0],[87,229,93,0],[87,19,94,0],[87,233,95,0],[87,230,97,0],[87,234,98,1],[87,239,99,0],[87,36,867,1],[88,91,4,0],[88,120,5,0],[89,162,2,0],[89,29,20,0],[92,25,1,0],[92,113,2,0],[92,93,3,0],[92,94,4,0],[94,29,5,0],[96,190,7,1],[96,172,8,1],[96,174,9,0],[96,186,12,0],[96,188,13,0],[97,22,18,1],[97,185,19,1],[97,183,20,0],[97,180,21,1],[97,190,22,1],[97,98,23,0],[97,158,24,0],[97,225,25,0],[98,180,19,1],[99,86,8,0],[99,163,9,1],[99,172,10,0],[99,174,11,0],[99,190,12,1],[99,97,13,0],[100,119,1,0],[100,159,2,0],[100,121,3,0],[100,122,4,0],[100,168,5,0],[100,223,6,1],[100,222,7,0],[100,124,8,0],[100,93,9,0],[100,94,10,0],[100,85,11,0],[100,62,13,0],[100,64,14,0],[100,63,15,0],[100,199,16,0],[100,21,17,1],[100,190,22,1],[100,180,23,0],[100,169,24,0],[100,170,25,1],[100,229,26,0],[100,177,27,0],[100,17,28,0],[100,204,32,1],[100,103,33,1],[100,136,34,1],[100,14,35,0],[100,11,36,0],[100,13,37,0],[100,12,38,0],[100,227,39,1],[100,102,40,0],[100,24,41,1],[100,22,42,1],[100,219,43,1],[100,161,44,0],[100,195,45,0],[100,201,50,0],[100,45,63,0],[100,160,64,0],[100,235,65,0],[100,205,66,0],[100,77,67,0],[100,36,68,0],[100,34,76,0],[100,31,82,0],[100,40,83,0],[100,38,84,0],[100,32,85,0],[100,41,86,0],[100,42,87,0],[100,44,88,0],[100,238,89,0],[100,110,90,0],[100,111,91,0],[101,236,2,1],[101,190,3,1],[101,25,4,0],[101,165,5,0],[101,67,10,0],[102,103,2,0],[102,77,4,0],[102,105,5,0],[102,36,15,0],[102,227,17,1],[103,134,4,1],[103,227,6,1],[103,36,7,0],[103,60,8,0],[105,227,2,1],[106,235,6,0],[107,29,7,0],[109,108,13,0],[110,222,1,0],[110,124,2,0],[110,93,3,0],[110,63,4,0],[110,166,6,0],[110,190,8,1],[110,188,9,1],[110,168,10,0],[110,180,11,0],[110,111,12,0],[111,50,4,0],[111,190,5,1],[111,188,6,1],[111,182,7,0],[111,52,8,0],[112,36,4,0],[112,124,5,0],[112,190,6,1],[112,110,7,1],[113,85,1,1],[113,25,2,0],[115,25,6,0],[115,30,7,0],[115,35,15,0],[116,119,6,0],[118,117,5,0],[121,122,1,0],[121,168,2,0],[121,180,3,1],[121,190,4,1],[121,128,6,1],[121,124,7,1],[122,16,6,0],[122,227,7,1],[122,124,8,1],[122,14,9,1],[122,127,10,0],[122,126,11,1],[122,222,12,1],[123,57,1,0],[123,25,4,0],[123,124,5,1],[123,122,6,1],[123,16,7,0],[123,222,8,0],[125,126,1,0],[125,122,2,1],[125,110,3,1],[125,227,4,1],[127,126,4,1],[128,122,11,0],[128,124,12,0],[128,110,13,1],[130,135,2,0],[130,204,3,1],[130,227,4,1],[130,134,5,1],[130,103,6,1],[131,190,1,1],[132,135,3,0],[132,205,4,0],[132,131,5,0],[132,190,7,1],[132,227,8,1],[134,135,2,0],[134,133,3,1],[137,5,5,0],[137,26,6,0],[137,140,20,0],[137,157,39,0],[137,141,692,0],[137,142,693,0],[137,144,694,0],[137,151,695,0],[137,138,696,0],[137,153,697,0],[137,152,698,0],[137,146,699,0],[137,147,700,0],[137,148,701,0],[137,149,702,0],[137,145,703,0],[137,150,704,0],[137,156,705,0],[137,143,706,0],[137,154,707,0],[137,139,708,0],[138,157,15,1],[139,156,1,0],[139,157,12,1],[140,157,5,0],[141,29,5,0],[141,157,14,1],[142,29,6,0],[142,157,8,1],[143,157,1,1],[144,203,7,0],[144,157,14,1],[145,138,3,0],[145,157,4,1],[146,29,3,0],[146,157,5,1],[147,29,1,0],[147,157,6,1],[148,157,4,1],[149,29,3,0],[149,157,5,1],[150,29,6,0],[150,157,7,1],[151,157,9,1],[152,157,6,1],[153,150,6,0],[153,157,7,1],[154,157,13,0],[155,139,4,0],[155,154,11,0],[155,157,21,0],[155,137,149,0],[156,138,1,0],[156,143,2,0],[156,157,3,0],[158,187,2,0],[159,39,2,1],[159,45,3,1],[159,110,4,1],[159,199,5,0],[159,227,6,1],[160,22,1,1],[160,24,2,1],[160,204,3,1],[160,227,4,1],[161,236,1,0],[164,86,1,0],[165,101,2,0],[165,25,3,0],[165,190,4,1],[166,71,1,0],[166,182,2,0],[167,50,1,1],[167,190,2,1],[167,52,3,0],[167,169,4,0],[167,170,5,1],[167,229,6,0],[167,182,7,0],[167,180,8,0],[168,190,1,1],[169,190,1,1],[169,180,2,0],[169,168,3,0],[169,170,4,1],[170,190,1,1],[171,182,4,0],[171,190,5,1],[171,176,6,0],[171,181,7,0],[171,168,8,0],[172,182,17,0],[172,187,18,0],[172,190,19,1],[172,168,20,0],[172,176,21,0],[173,188,13,0],[174,185,33,0],[174,186,35,0],[174,188,37,0],[174,168,39,0],[174,172,40,0],[175,236,3,1],[175,190,4,1],[175,182,5,0],[175,166,6,0],[175,171,7,0],[175,168,8,0],[176,241,1,0],[177,227,2,1],[177,168,3,0],[178,222,1,0],[178,124,2,0],[178,93,3,0],[178,63,4,0],[178,190,5,1],[178,168,6,0],[178,193,7,0],[179,241,1,0],[179,190,7,1],[179,168,8,0],[179,176,9,0],[179,181,10,0],[179,188,11,0],[180,63,1,0],[180,182,4,0],[180,166,5,0],[180,190,8,1],[180,179,9,0],[180,168,10,0],[180,178,11,0],[180,176,12,0],[180,185,13,0],[180,188,15,1],[180,183,16,0],[180,174,17,0],[181,168,6,0],[182,190,5,1],[183,188,1,0],[183,187,2,0],[185,190,11,1],[185,188,12,0],[185,189,17,0],[186,182,10,0],[186,190,11,1],[186,185,12,0],[186,188,13,0],[187,188,1,1],[188,190,1,1],[189,188,1,1],[191,11,5,0],[191,76,6,0],[191,227,7,1],[191,236,8,0],[192,35,2,1],[192,193,7,0],[193,35,1,1],[194,11,2,1],[194,35,3,0],[194,36,4,1],[194,227,5,1],[194,108,6,0],[195,199,1,0],[195,161,4,0],[195,45,10,0],[195,160,12,1],[195,227,13,1],[195,34,14,1],[195,238,15,0],[195,135,16,0],[195,200,18,0],[195,119,20,0],[195,118,21,0],[195,117,22,0],[195,102,24,1],[195,191,25,0],[196,35,9,1],[196,45,10,1],[196,77,11,0],[196,191,12,0],[196,227,13,1],[197,100,1,1],[197,204,2,1],[197,227,3,1],[199,190,2,1],[199,77,4,0],[199,227,5,1],[200,119,9,0],[200,116,11,0],[200,227,12,1],[202,161,1,0],[202,227,2,1],[202,204,3,1],[202,24,4,1],[202,45,10,0],[202,129,11,0],[202,201,12,0],[202,224,13,0],[204,227,6,1],[204,60,7,0],[204,77,8,0],[205,227,2,1],[206,77,7,0],[206,135,9,0],[206,11,10,0],[206,13,14,0],[206,12,15,0],[206,117,16,0],[206,118,17,0],[206,25,18,0],[206,236,26,0],[207,67,1,0],[207,89,3,0],[207,209,4,0],[209,91,3,0],[209,89,5,0],[210,88,5,0],[210,90,6,0],[210,114,7,0],[210,23,8,0],[210,81,9,0],[210,46,10,0],[210,70,11,0],[210,7,12,0],[210,27,13,0],[210,107,14,0],[210,104,15,0],[210,89,16,0],[210,75,17,0],[210,58,18,0],[210,209,19,0],[210,207,20,0],[210,5,21,0],[210,94,22,0],[210,29,23,0],[210,230,24,0],[210,208,31,0],[212,211,31,0],[213,211,37,0],[214,211,8,0],[215,211,36,0],[215,214,37,0],[215,216,38,0],[218,18,5,0],[218,67,6,0],[218,86,8,0],[218,230,9,0],[218,209,10,0],[218,210,11,0],[218,87,183,0],[219,240,4,0],[220,24,1,1],[220,204,2,1],[220,219,3,1],[220,221,4,0],[221,24,1,1],[221,204,2,1],[221,219,3,1],[221,227,4,1],[222,16,2,0],[223,110,4,1],[223,122,5,1],[223,222,6,0],[224,203,11,0],[226,25,3,0],[226,63,4,0],[226,113,5,0],[227,36,1,1],[227,34,2,1],[227,35,3,1],[227,77,7,1],[227,232,9,1],[227,133,10,1],[227,198,11,1],[227,119,12,1],[227,126,127,1],[227,12,159,1],[227,157,249,1],[229,178,1,0],[229,170,2,1],[229,190,3,1],[229,228,4,0],[230,234,6,1],[233,234,6,1],[234,232,1,1],[235,29,7,0],[235,95,8,0],[235,227,9,1],[236,126,2,0],[236,190,8,1],[237,25,6,0],[237,34,11,0],[238,34,14,0],[243,368,2,0],[243,394,3,0],[243,356,4,0],[243,355,5,0],[243,386,7,0],[243,361,8,0],[243,388,9,0],[244,360,1,0],[245,358,2,0],[245,368,3,0],[245,394,4,0],[246,358,2,0],[246,355,3,0],[246,368,4,0],[246,394,5,0],[246,384,6,0],[246,413,7,0],[246,363,8,0],[246,361,9,0],[246,392,10,0],[246,187,11,0],[246,188,12,1],[247,384,2,0],[247,394,3,0],[247,413,4,0],[248,361,2,0],[248,368,3,0],[248,384,4,0],[248,394,5,0],[248,397,6,0],[249,409,3,0],[249,408,4,0],[250,384,2,0],[250,409,3,0],[250,408,4,0],[251,384,2,0],[251,394,3,0],[251,414,4,0],[251,418,5,0],[251,375,6,0],[251,374,7,1],[252,384,2,0],[252,412,3,0],[252,418,4,0],[252,414,5,0],[254,269,1,0],[255,384,2,0],[255,413,3,0],[255,277,4,0],[256,357,2,0],[256,262,3,0],[256,263,4,0],[257,285,1,0],[257,322,2,0],[258,339,6,0],[258,385,7,0],[258,390,8,0],[258,427,9,0],[259,360,2,0],[259,362,4,0],[259,279,5,0],[259,290,6,0],[260,186,4,0],[260,339,5,0],[261,384,2,0],[261,260,3,0],[262,357,5,0],[265,12,4,1],[265,13,5,0],[267,334,4,1],[268,266,4,0],[268,334,5,1],[268,383,6,0],[268,190,8,1],[268,306,9,0],[269,190,6,1],[269,365,7,0],[269,416,8,0],[269,307,9,0],[270,434,4,1],[270,382,6,0],[270,411,7,0],[270,12,8,1],[270,265,9,1],[270,311,10,0],[270,313,11,1],[271,434,5,1],[271,411,6,0],[272,337,4,1],[272,273,5,0],[272,370,6,0],[273,337,4,0],[275,434,5,1],[275,411,6,0],[276,266,3,0],[276,332,4,0],[276,284,5,0],[276,292,6,0],[276,345,7,0],[276,268,8,0],[276,383,9,0],[276,395,11,1],[276,423,12,0],[276,337,13,0],[276,376,14,0],[276,434,15,0],[276,352,16,0],[276,333,17,0],[276,335,18,0],[276,421,19,0],[276,334,20,0],[276,267,21,0],[276,287,22,0],[276,264,23,0],[276,331,24,0],[276,190,25,1],[276,307,26,0],[276,306,27,0],[276,312,28,0],[276,12,29,1],[276,265,30,1],[276,311,31,0],[276,270,32,0],[276,301,33,0],[276,316,34,0],[276,313,35,0],[276,407,36,0],[276,343,37,0],[276,318,38,0],[276,286,39,0],[276,319,40,0],[276,288,41,0],[276,272,42,0],[276,283,43,0],[276,310,44,0],[276,302,45,0],[276,362,46,0],[276,354,47,0],[276,432,48,0],[276,425,49,0],[276,426,57,0],[277,357,4,0],[277,337,5,0],[277,336,6,0],[277,190,7,1],[277,385,8,1],[277,416,9,0],[277,276,10,0],[277,302,11,0],[277,307,12,0],[277,339,13,0],[277,320,14,0],[278,374,4,0],[281,188,4,1],[281,385,5,1],[281,330,6,1],[281,307,7,0],[282,434,1,1],[284,434,4,1],[285,276,4,0],[285,377,5,0],[285,393,6,0],[285,365,7,0],[285,416,8,0],[285,307,9,0],[287,434,4,1],[287,340,5,0],[287,396,7,0],[287,157,8,0],[288,421,3,0],[288,383,4,0],[288,434,6,0],[288,335,7,0],[288,352,8,0],[288,271,10,0],[288,275,11,0],[288,280,12,0],[289,434,3,1],[289,331,4,1],[289,342,5,1],[290,291,2,0],[292,434,4,1],[292,298,6,0],[292,294,7,0],[292,296,8,0],[292,293,10,0],[292,295,11,0],[292,126,12,1],[292,16,13,0],[293,16,4,1],[293,298,5,1],[295,434,4,1],[295,126,5,1],[295,294,6,0],[295,298,7,1],[295,296,8,0],[298,434,4,1],[298,296,5,0],[299,407,2,0],[299,301,3,0],[299,133,4,1],[300,434,4,1],[300,395,5,1],[300,333,6,1],[300,346,7,0],[300,407,8,0],[300,401,9,0],[300,411,10,0],[300,402,11,0],[300,301,12,0],[300,328,13,0],[300,329,14,0],[300,327,15,0],[301,434,4,1],[301,133,5,1],[301,347,6,0],[302,283,3,0],[303,188,3,1],[303,385,4,1],[304,306,4,0],[305,190,4,1],[305,188,5,0],[305,307,6,0],[305,304,7,0],[305,306,8,1],[305,338,9,0],[305,320,10,0],[305,278,11,0],[305,281,12,0],[305,303,13,0],[305,330,14,0],[305,385,15,1],[306,190,1,1],[307,190,4,1],[307,305,5,0],[308,434,5,1],[309,434,1,1],[310,283,3,0],[311,382,5,0],[311,331,6,1],[311,335,7,1],[311,434,8,1],[311,12,10,1],[311,265,12,0],[312,345,3,1],[312,317,4,0],[312,297,5,0],[312,266,6,0],[312,434,9,0],[312,331,10,0],[312,421,11,0],[312,420,12,0],[312,354,13,0],[312,432,14,0],[312,407,15,0],[312,282,16,0],[312,314,17,0],[312,308,18,0],[312,309,19,0],[312,299,20,0],[312,335,42,1],[313,434,4,1],[313,308,5,0],[313,423,6,0],[313,411,7,0],[313,331,8,1],[313,12,9,1],[313,265,11,1],[313,311,12,1],[313,270,13,0],[313,309,14,0],[313,299,15,0],[314,331,1,1],[314,354,2,0],[314,434,3,1],[315,434,4,0],[316,395,4,1],[316,333,5,1],[316,434,6,1],[316,350,7,0],[316,344,8,0],[316,342,9,0],[316,289,10,0],[316,300,11,0],[316,331,12,1],[316,12,13,1],[316,265,14,1],[316,311,15,0],[316,313,16,0],[316,270,17,0],[316,348,18,0],[316,423,19,0],[316,404,20,0],[318,266,3,0],[318,349,8,0],[318,434,9,0],[318,353,10,0],[318,376,11,0],[318,381,12,0],[318,431,13,0],[318,430,14,0],[318,282,15,0],[318,299,16,0],[319,371,6,0],[320,385,4,1],[322,190,5,1],[322,277,6,0],[322,321,7,0],[322,323,8,0],[322,428,18,0],[324,399,4,0],[324,400,5,1],[324,402,6,0],[325,400,5,0],[325,402,7,0],[325,324,8,0],[326,400,4,1],[326,402,5,0],[327,325,4,0],[327,326,5,0],[327,341,6,0],[327,400,7,1],[327,402,15,0],[328,402,8,0],[328,411,9,0],[329,402,2,0],[330,385,4,1],[330,339,5,0],[331,395,4,1],[331,184,5,0],[331,434,6,0],[331,382,7,0],[331,12,8,1],[331,349,9,0],[331,333,10,1],[331,15,13,0],[332,266,2,1],[333,434,5,0],[333,395,6,1],[333,184,7,0],[334,434,4,1],[334,232,5,1],[335,395,4,1],[335,184,5,0],[335,376,6,1],[336,190,4,1],[336,365,5,0],[336,385,6,1],[336,416,7,0],[336,339,8,0],[337,184,6,0],[337,183,7,0],[337,387,8,0],[337,390,9,0],[337,395,10,1],[337,417,11,0],[337,416,12,1],[337,377,13,0],[337,370,14,0],[337,366,15,0],[337,376,20,0],[338,374,4,1],[339,385,4,1],[339,390,5,0],[340,434,4,1],[340,396,5,0],[340,157,6,1],[341,402,4,0],[342,117,4,0],[342,434,5,1],[342,395,6,1],[342,333,7,1],[342,350,8,1],[342,419,9,0],[343,119,4,1],[343,403,5,0],[344,404,4,0],[345,434,4,1],[346,131,5,0],[346,333,6,1],[346,395,7,1],[346,402,8,1],[346,419,9,0],[346,407,10,0],[346,434,11,1],[347,407,5,0],[347,434,6,1],[347,133,7,1],[348,434,6,0],[348,184,7,0],[348,395,8,1],[348,333,9,1],[348,313,10,1],[348,193,11,0],[349,395,4,1],[349,184,5,0],[349,382,6,0],[350,119,5,0],[350,395,6,1],[350,333,7,1],[350,423,8,0],[350,419,9,0],[351,395,4,1],[351,184,5,0],[351,434,6,0],[352,395,4,1],[352,434,18,0],[352,333,19,1],[352,184,20,0],[352,391,21,0],[352,423,22,0],[352,407,23,0],[353,376,4,0],[354,434,1,1],[354,337,2,1],[355,356,1,0],[355,367,2,0],[355,372,3,0],[355,386,4,0],[355,406,5,0],[355,410,6,0],[355,185,7,0],[355,188,8,1],[357,427,6,0],[357,428,10,0],[358,372,2,0],[360,415,2,0],[360,384,3,0],[360,359,4,0],[365,182,1,0],[365,190,2,1],[367,415,2,0],[369,182,1,0],[373,187,1,0],[375,372,1,0],[375,355,2,0],[375,188,3,1],[375,374,5,0],[377,184,1,0],[377,416,2,1],[377,190,3,1],[377,380,23,0],[377,376,17,0],[377,378,28,0],[378,379,1,0],[378,416,2,0],[378,190,3,1],[378,52,4,0],[378,376,15,0],[379,376,1,0],[380,379,1,0],[380,416,2,0],[380,190,3,1],[380,52,4,0],[380,376,21,0],[381,434,1,0],[382,13,1,0],[382,12,2,1],[383,84,1,0],[384,358,2,0],[384,406,3,0],[384,355,4,0],[384,188,5,1],[384,187,6,0],[384,360,59,0],[385,185,4,0],[385,186,6,0],[385,187,7,0],[385,188,8,0],[385,190,10,1],[385,398,11,1],[385,389,12,1],[387,185,1,0],[387,183,3,0],[387,188,5,0],[387,190,7,1],[387,385,8,1],[388,415,4,0],[388,184,5,0],[388,185,6,0],[388,188,7,1],[389,185,3,0],[389,188,5,1],[390,373,2,0],[390,365,3,0],[390,385,4,0],[390,387,5,0],[390,389,6,0],[390,398,7,0],[391,434,1,1],[393,434,1,1],[393,395,2,0],[393,190,3,1],[393,182,4,0],[393,416,5,0],[394,372,1,0],[395,190,1,1],[395,416,2,1],[396,157,6,0],[397,372,1,0],[398,185,1,0],[398,188,2,1],[399,400,1,1],[401,400,8,0],[402,131,10,1],[402,133,11,1],[402,407,12,1],[402,400,13,1],[403,119,1,1],[408,372,2,0],[408,409,3,0],[409,363,4,0],[409,384,5,0],[409,412,6,0],[409,414,7,0],[412,355,2,0],[412,188,3,1],[412,384,4,0],[412,413,5,0],[412,415,6,0],[413,415,2,0],[416,166,1,0],[416,182,2,0],[416,190,5,1],[416,188,6,1],[416,365,7,0],[417,190,2,1],[417,182,3,0],[417,184,4,0],[417,178,5,0],[417,119,7,0],[417,395,8,0],[417,416,9,0],[418,372,2,0],[418,182,3,0],[418,190,4,1],[419,395,1,1],[421,434,1,1],[423,71,1,0],[423,404,2,0],[423,119,3,0],[423,405,4,0],[423,422,5,0],[424,434,1,1],[425,434,1,1],[430,429,12,0],[433,359,2,0],[434,117,1,1],[434,119,2,1],[434,232,167,1],[434,133,168,1],[434,198,169,1],[434,12,171,1]],"runtime":{"revision":"da3f1ae4168e412dc6dafeecb20473f9522cd9de","connections":[{"from":"Browser dashboard","to":"Next.js account API","via":"HTTP GET reads the account ledger. HTTP POST submits an updated ledger.","evidence":["ui/src/lib/ledger-client.ts:595","ui/src/lib/ledger-client.ts:1524","ui/src/app/api/account/ledger/route.ts:54","ui/src/app/api/account/ledger/route.ts:82"]},{"from":"Next.js account API","to":"PostgreSQL","via":"The hosted account store uses the Neon client to read and write account ledger rows.","evidence":["ui/src/app/api/account/ledger/route.ts:64","ui/src/lib/db.ts:8","ui/src/lib/account-ledger-store.ts:196","ui/src/lib/account-ledger-store.ts:263"]},{"from":"Browser dashboard","to":"Centrifugo","via":"The dashboard opens a real-time connection, publishes commands and uses relay channels for terminal I/O when a direct connection is unavailable.","evidence":["ui/src/hooks/useCentrifugo.ts:221","ui/src/hooks/useCentrifugo.ts:278","ui/src/lib/direct-transport/hybrid-terminal-transport.ts:1414","ui/src/lib/direct-transport/hybrid-terminal-transport.ts:1507"]},{"from":"Bridge daemon","to":"Centrifugo","via":"The bridge connects to the relay, joins bridge presence and publishes responses to WebRTC signaling.","evidence":["bridge/src/centrifugo-client.ts:278","bridge/src/centrifugo-client.ts:553","bridge/src/index.ts:726"]},{"from":"Browser dashboard","to":"Bridge daemon","via":"Direct terminal traffic can use a loopback WebSocket on the same computer or a WebRTC data channel across computers.","evidence":["ui/src/lib/direct-transport/loopback-peer.ts:77","bridge/src/direct-transport/loopback-server.ts:273","ui/src/lib/direct-transport/webrtc-peer.ts:180","bridge/src/direct-transport/peer-manager.ts:155"]},{"from":"Bridge daemon","to":"Peer bridge","via":"Cross-bridge control requests can travel over a WebRTC data channel or through the relay. Binary file transfers require a direct link.","evidence":["bridge/src/peer-link.ts:344","bridge/src/peer-control.ts:147","bridge/src/peer-control.ts:152","bridge/src/peer-control.ts:164"]},{"from":"Project CLI","to":"Project home bridge","via":"Board commands use the local bridge HTTP API and resolve the project directory to target the bridge that owns the project.","evidence":["bridge/src/project-cli.ts:18","bridge/src/project-cli.ts:39","bridge/src/project-cli.ts:42","bridge/src/project-board-store.ts:467"]},{"from":"Project home bridge","to":"Per-project SQLite database","via":"The home bridge opens board.sqlite under the project ID. Board edits and discussions use this database.","evidence":["bridge/src/project-board-store.ts:251","bridge/src/project-board-store.ts:253","bridge/src/project-board-store.ts:351","bridge/src/project-board-store.ts:472"]},{"from":"Bridge session runner","to":"Local shell or harness process","via":"A session gets a pseudo-terminal. The runner can attach to a tmux session or spawn the shell directly.","evidence":["bridge/src/tmux.ts:157","bridge/src/claude-runner.ts:334","bridge/src/claude-runner.ts:425"]}]},"findings":["Across the web and bridge packages, 109 file pairs point from ui/ into bridge/ (including 57 explicit type-only pairs). 0 point from bridge/ into ui/.","Worker coordination → Types & protocols is the largest cross-subsystem cell, with 38 distinct file pairs.","Types & protocols has the widest reach. 228 distinct files outside the subsystem import it.","Value imports form 1 multi-subsystem strongly connected component and 3 multi-file strongly connected components. A subsystem cycle can span different files on each side."],"scope":"Tracked production JavaScript and TypeScript in the bridge, browser and web API, shipped harness adapters and service worker. Counts cover literal imports, re-exports and require calls that resolve to another in-scope file. Computed module names, external packages, tests and chaos tooling, styles, schemas, shell scripts and deployment tooling are outside the production matrix. Unmarked imports used solely as TypeScript types are counted with value imports.","method":"Rows depend on columns. Each cell counts distinct ordered source-file pairs. Repeated imports of the same file count once. A pair is type-only when every reference is explicitly type-only. The diagonal counts pairs within the same subsystem. Zero means no detected direct import. The counts describe static dependencies.","cycles":[[281,305,307],[101,165],[360,384]],"moduleCycles":[[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]]};
+      const el = (id) => document.getElementById(id);
+      function node(tag, text) {
+        const n = document.createElement(tag);
+        if (text !== undefined) n.textContent = text;
+        return n;
+      }
+      function link(label, path, line, rev = d.revision) {
+        const a = node("a", label);
+        a.href =
+          "https://github.com/fmktech/ftown/blob/" +
+          rev +
+          "/" +
+          path.split("/").map(encodeURIComponent).join("/") +
+          (line ? "#L" + line : "");
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        return a;
+      }
+      const commit = node("a", d.revision.slice(0, 8));
+      commit.href = "https://github.com/fmktech/ftown/tree/" + d.revision;
+      el("overview").append(
+        d.files.length +
+          " files · " +
+          d.groups.length +
+          " subsystems · " +
+          d.edges.length.toLocaleString("en-US") +
+          " direct file pairs · ",
+        commit,
+      );
+      const groups = d.groups,
+        kind = el("kind"),
+        table = el("matrix");
+      let selected, limit, cells;
+      const cellButtons = [];
+      function heading(row, text, scope) {
+        const h = node("th", text);
+        h.scope = scope;
+        row.append(h);
+        return h;
+      }
+      const head = table.createTHead().insertRow();
+      heading(head, "Imports →", "col");
+      for (const group of groups)
+        heading(head, "", "col").append(node("span", group.label));
+      const body = table.createTBody();
+      groups.forEach((group, i) => {
+        const row = body.insertRow();
+        heading(row, group.label, "row");
+        cellButtons[i] = [];
+        groups.forEach((_, j) => {
+          const td = row.insertCell(),
+            btn = node("button");
+          btn.type = "button";
+          td.append(btn);
+          btn.onclick = () => choose(i, j);
+          cellButtons[i][j] = btn;
+        });
+      });
+      function choose(i, j) {
+        if (selected) {
+          const prev = cellButtons[selected[0]][selected[1]];
+          prev.parentElement.classList.remove("selected");
+          prev.setAttribute("aria-pressed", "false");
+        }
+        selected = [i, j];
+        limit = 40;
+        const btn = cellButtons[i][j];
+        btn.parentElement.classList.add("selected");
+        btn.setAttribute("aria-pressed", "true");
+        el("pair").textContent = groups[i].label + " → " + groups[j].label;
+        showPairs();
+      }
+      function showPairs() {
+        const [i, j] = selected,
+          edges = cells[i][j],
+          list = el("pairs");
+        list.replaceChildren();
+        el("counter").textContent =
+          edges.length + " direct file pair" + (edges.length === 1 ? "" : "s");
+        for (const [a, b, line, type] of edges.slice(0, limit)) {
+          const li = node("li");
+          li.append(
+            link(d.files[a] + ":" + line, d.files[a], line),
+            " → ",
+            link(d.files[b], d.files[b]),
+            " · " + (type ? "type only" : "value"),
+          );
+          list.append(li);
+        }
+        el("more").hidden = edges.length <= limit;
+      }
+      el("more").onclick = () => {
+        limit += 40;
+        showPairs();
+      };
+      function tileClass(count, diagonal) {
+        const level = count === 0 ? 0 : count === 1 ? 1 : count <= 4 ? 2 : count <= 15 ? 3 : 4;
+        return "tile l" + level + (diagonal ? " self" : "");
+      }
+      function refresh() {
+        cells = groups.map(() => groups.map(() => []));
+        let best = [0, 0],
+          max = 0;
+        for (const edge of d.edges) {
+          const [a, b, , t] = edge;
+          if ((kind.value === "type" && !t) || (kind.value === "value" && t))
+            continue;
+          cells[d.owners[a]][d.owners[b]].push(edge);
+        }
+        cells.forEach((row, i) =>
+          row.forEach((entries, j) => {
+            const n = entries.length,
+              btn = cellButtons[i][j];
+            btn.textContent = n ? String(n) : "·";
+            btn.title =
+              groups[i].label + " → " + groups[j].label + " (" + n + ")";
+            btn.setAttribute("aria-label", btn.title);
+            btn.setAttribute("aria-pressed", "false");
+            btn.className = tileClass(n, i === j);
+            if (i !== j && n > max) {
+              max = n;
+              best = [i, j];
+            }
+          }),
+        );
+        choose(...(selected || best));
+      }
+      kind.onchange = refresh;
+      refresh();
+      function showCopy(title, value, rows) {
+        el("copy-title").textContent = title;
+        const field = el("copy-text");
+        field.value = value;
+        field.rows = rows;
+        el("copy-view").showModal();
+        field.select();
+      }
+      el("dismiss").onclick = () => el("copy-view").close();
+      el("export").onclick = () => {
+        const quote = (value) =>
+          '"' + String(value).replaceAll('"', '""') + '"';
+        const lines = [
+          ["Importer / imported", ...groups.map((x) => x.label)],
+          ...cells.map((r, i) => [groups[i].label, ...r.map((c) => c.length)]),
+        ];
+        showCopy(
+          "Matrix CSV",
+          lines.map((r) => r.map(quote).join(",")).join("\r\n"),
+          12,
+        );
+      };
+      for (const finding of d.findings)
+        el("findings").append(node("li", finding));
+      el("scope").textContent = d.scope + " " + d.method;
+      const groupHead = el("groups").createTHead().insertRow();
+      for (const h of ["Subsystem", "Files", "Responsibility"])
+        heading(groupHead, h, "col");
+      const groupBody = el("groups").createTBody();
+      groups.forEach((g, i) => {
+        const row = groupBody.insertRow();
+        heading(row, g.label, "row");
+        row.insertCell().textContent = d.owners.filter((n) => n === i).length;
+        row.insertCell().textContent = g.description;
+      });
+      const cycles = el("cycles");
+      cycles.append(
+        node(
+          "p",
+          "A strongly connected component is a set of nodes that can reach one another through directed imports. Only groups of two or more are shown.",
+        ),
+      );
+      for (const [label, sets, isFile] of [
+        ["Subsystems", d.moduleCycles, false],
+        ["Files", d.cycles, true],
+      ]) {
+        cycles.append(node("h3", label));
+        const list = node("ul");
+        for (const set of sets) {
+          const li = node("li");
+          set.forEach((v, i) => {
+            if (i) li.append(" · ");
+            li.append(isFile ? link(d.files[v], d.files[v]) : groups[v].label);
+          });
+          list.append(li);
+        }
+        if (!sets.length) list.append(node("li", "None"));
+        cycles.append(list);
+      }
+      el("repo-scope").textContent = d.repoScope;
+      const repo = el("repository"),
+        repoHead = repo.createTHead().insertRow();
+      heading(repoHead, "Imports →", "col");
+      heading(repoHead, "Files", "col");
+      for (const label of d.repoMatrix.labels)
+        heading(repoHead, "", "col").append(node("span", label));
+      const repoBody = repo.createTBody();
+      d.repoMatrix.matrix.forEach((counts, i) => {
+        const row = repoBody.insertRow();
+        heading(row, d.repoMatrix.labels[i], "row");
+        const files = row.insertCell();
+        files.className = "file-count";
+        files.textContent = d.repoMatrix.fileCounts[i];
+        counts.forEach((count, j) => {
+          const tile = node("span", String(count));
+          tile.className = tileClass(count, i === j);
+          row.insertCell().append(tile);
+        });
+      });
+      const rt = el("runtime");
+      for (const h of ["From → to", "Interaction and evidence"])
+        heading(rt.tHead?.rows[0] || rt.createTHead().insertRow(), h, "col");
+      const rtBody = rt.createTBody();
+      for (const r of d.runtime.connections) {
+        const row = rtBody.insertRow();
+        heading(row, r.from + " → " + r.to, "row");
+        const td = row.insertCell();
+        td.append(node("p", r.via));
+        for (const e of r.evidence) {
+          const [path, line] = e.split(":");
+          td.append(
+            link(
+              path.split("/").pop() + ":" + line,
+              path,
+              line,
+              d.runtime.revision,
+            ),
+            " ",
+          );
+        }
+      }
+    </script>
+  </body>
+</html>
