@@ -298,14 +298,16 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const securityRuntime = client?.securityRuntime;
   useEffect(() => securityRuntime?.onChange(() => setSecurityGeneration(value => value + 1)), [securityRuntime]);
   // Losing the relay marks its handshake offline even if an authenticated direct command channel is still open.
-  const readyBridges = useMemo(() => bridges.filter(({ bridgeId }) => {
+  const readyBridges = useMemo(() => bridges.filter(({ bridgeId, directOnly }) => {
     const status = securityRuntime?.state(bridgeId).status;
-    if (connectionStatus === "connected" && status === "ready") return true;
+    if (connectionStatus === "connected" && !directOnly && status === "ready") return true;
     return directCommandBridgeIds.has(bridgeId) && !!securityRuntime?.bridge(bridgeId) &&
       (status === "ready" || status === "connecting" || status === "offline");
   }), [bridges, securityRuntime, securityGeneration, connectionStatus, directCommandBridgeIds]);
   const commandReadyIds = useMemo(() => new Set(readyBridges.map(bridge => bridge.bridgeId)), [readyBridges]);
-  const directOnlyCommandIds = connectionStatus === "connected" ? undefined : commandReadyIds;
+  const directOnlyCommandIds = useMemo(() => new Set(readyBridges
+    .filter(bridge => connectionStatus !== "connected" || bridge.directOnly)
+    .map(bridge => bridge.bridgeId)), [readyBridges, connectionStatus]);
   const [resourcesByBridge, setResourcesByBridge] = useState(new Map<string, HostResources>());
   const statsCommand = useRef(rpc.sendCommand);
   statsCommand.current = rpc.sendCommand;

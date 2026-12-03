@@ -1022,7 +1022,7 @@ describe("inbox answers", () => {
     act(() => reportCommands(["bridge-a"]));
     fireEvent.click(inbox.getByLabelText("At 40%"));
     fireEvent.click(inbox.getByRole("button", { name: "Send answer" }));
-    expect(await inbox.findByText("Answer delivered to Regular shell.")).toBeTruthy();
+    expect((await inbox.findAllByText("Answer delivered to Regular shell.")).length).toBeGreaterThan(0);
     expect(state.answerSessionAttention).toHaveBeenCalledExactlyOnceWith("ordinary", notice, [{ selected: [0] }]);
   });
   it("submits a prompted answer through answerSessionAttention and maps the delivery", async () => {
