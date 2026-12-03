@@ -58,6 +58,17 @@ function setup(immediate = false, commandTimeoutMs?: number, usageView: string |
   const setUsageView = (selectedUsageView: string | null) => hook.rerender({ userId: "user", selectedUsageView });
   return { ...h, ...hook, refresh, ids, setUsageView };
 }
+it("refreshes only the new route's owner and preserves the other computers' sessions", () => {
+  const h = setup();
+  h.publication(row("existing", "other"));
+  act(() => h.result.current.refreshSessions("air"));
+  const request = h.commands.at(-1)!;
+  expect(request).toMatchObject({ type: "list_sessions", payload: { bridgeId: "air" } });
+  h.reply(request.requestId, [], "other");
+  h.reply(request.requestId, [row("fps", "air")], "air");
+  expect(h.ids().sort()).toEqual(["existing", "fps"]);
+});
+
 describe("structured session creation through the actual hook", () => {
   const shellTypes: ShellType[] = ["claude", "cursor", "codex", "shell", "zai", "kimi", "opencode", "deepseek", "fireworks", "grok", "pi", "omp", "kimi-code", "muse", "antigravity"];
 

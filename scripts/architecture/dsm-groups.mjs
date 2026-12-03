@@ -70,7 +70,7 @@ function webGroup(path) {
 
   if (path.startsWith('app/connect/') ||
       /^components\/(?:ConnectionDiagnostics|CloudConnectionNotice)/.test(path) ||
-      /^hooks\/use(?:BridgeIdentities|BridgeRpc|Bridges|Centrifugo)\./.test(path) ||
+      /^hooks\/use(?:BridgeIdentities|BridgeRpc|Bridges|Centrifugo|PeerRoutes)\./.test(path) ||
       /^lib\/(?:direct-transport\/|bridge-command|centrifugo-token-provider|cloud-local-access|connection-history|message-client|secure-message-client)/.test(path)) return 'browser-transport';
 
   if (/^components\/(?:Attention|ChildrenAttention|ClaudeSessionPicker|CursorSessionPicker|HarnessIcon|MobileControlBar|NewSession|Session|Terminal)/.test(path) ||

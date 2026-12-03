@@ -15,7 +15,12 @@ import { cleanup, PeerConnection } from 'node-datachannel';
 import { LocalApiServer } from './local-api-server.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder-transfer-protocol.js';
-import { generateEndpoint } from './security/crypto.js';
+import { generateEndpoint, open, seal } from './security/crypto.js';
+import { createCommandHandler } from './command-rpc.js';
+import { AttentionStore } from './attention-store.js';
+import type { Command, CommandResponse } from './types.js';
+import type { SessionController } from './session-controller.js';
+import { PEER_BROWSER_PACKET, peerRouteChannel } from './protocol/peer-routing.js';
 import { accountIdOf, ledgerChallenge, ledgerLastIssuedAt, ledgerRevocations, nextTransition, verifyLedger } from './security/ledger/ledger.js';
 import { generateAuthKey } from './security/ledger/proof.js';
 import type { Ledger, LedgerBridge, LedgerGenesis, LedgerOperation, LedgerTransition, Signed } from './security/ledger/protocol.js';
@@ -490,6 +495,7 @@ test('the first request opens a direct link and later requests bypass the relay'
   assert.equal((await peers.list())[0].direct, true);
 
   const relayed = transport.sent;
+  assert.equal((await peers.list(true))[0].online, true);
   const listed = await peers.http('Desk', 'GET', '/api/sessions?archived=1');
   assert.deepEqual(listed.body, { method: 'GET', path: '/api/sessions?archived=1', sender: 'bridge', permissions: ['read', 'control'], body: null });
   const created = await peers.http('Desk', 'POST', '/api/sessions', { prompt: 'x'.repeat(100_000) });
@@ -739,11 +745,80 @@ test('the encrypted relay cannot admit direct-only requests', async t => {
   const channel = CHANNEL(w);
   const route = { transport: 'cloud' as const, channel, bridgeId: recipient.bridgeId, pairId: null };
   const id = crypto.randomUUID();
-  for (const path of [TRANSFER_WIRE, TRANSFER_LOCAL, INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE, PROJECT_DIRECTORY, TICKET_NOTIFICATION_WIRE]) {
+  for (const path of [TRANSFER_WIRE, TRANSFER_LOCAL, INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE, PROJECT_DIRECTORY, TICKET_NOTIFICATION_WIRE, PEER_BROWSER_PACKET]) {
     const packet = await sender.sealToPeer(peer, 'application',
       { type: 'application', route: { kind: 'http', method: 'POST', path, requestId: id }, data: {}, mcp: null },
       channel, id, recipient.receiverEpoch, TRANSFER_REQUEST_TTL_MS);
     await assert.rejects(recipient.acceptApplication(packet, route), (error: unknown) =>
       error instanceof BridgeSecurityError && error.code === 'wrong_context');
   }
+});
+
+test('a browser resolves attention through an authenticated peer with the relay offline; the destination still requires its own browser membership', async t => {
+  const w = await world();
+  const browser = await generateEndpoint(w.root.accountId, 'browser');
+  const other = await generateEndpoint(w.root.accountId, 'browser');
+  const add = async (chain: Chain, who: EndpointIdentity) => append(chain, w.passkey, { type: 'add_device',
+    device: { endpoint: who.endpoint, authPublicKey: (await generateAuthKey(false)).publicKey, label: 'Browser', approvedAt: T0 } });
+  const atDestination = await add(w.both, browser);
+  const remote = new LocalApiServer();
+  const { studio, desk, peers, transport } = await linked(t, { ...w, both: await add(atDestination, other) }, atDestination, remote);
+  t.after(() => remote.stop());
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-routed-attention-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const attention = new AttentionStore(id => join(dir, id));
+  const sessionId = 'session-1';
+  await mkdir(join(dir, sessionId));
+  const event = await attention.record(sessionId, 'Notification', { notification_type: 'agent_needs_input', message: 'Budget?' });
+  assert.ok(event);
+
+  const dispatch = (security: BridgeSecurityService) => async (message: VerifiedApplication): Promise<ApplicationJson> => {
+    let response: CommandResponse | undefined;
+    await createCommandHandler({ bridgeId: security.bridgeId, security, peerControl: peers, attentionStore: attention,
+      sessionController: { get: async () => ({ id: sessionId, bridgeId: desk.bridgeId, status: 'running' }) } as unknown as SessionController,
+      publishCommandResponse: async value => { response = value; } })(message.application.data as unknown as Command, message);
+    assert.ok(response);
+    return JSON.parse(JSON.stringify({ type: 'command_response', response }));
+  };
+  remote.setSecurity(desk, { protocolVersion: 1, ownerId: w.root.accountId, bridgeId: desk.bridgeId, endpoint: desk.endpoint,
+    relayUserId: w.root.accountId }, dispatch(desk));
+  assert.equal(await peers.connectDirect(desk.bridgeId), true);
+  transport.online = false;
+  const relayCount = transport.sent;
+  const innerChannel = peerRouteChannel(studio.bridgeId, desk.bridgeId);
+  const local = { transport: 'loopback-ws' as const, channel: 'direct:loopback-ws:studio:test', pairId: 'test', bridgeId: studio.bridgeId };
+  const encrypt = (who: EndpointIdentity, to: BridgeSecurityService, channel: string, purpose: 'hello' | 'application', message: unknown, epoch: string | null) =>
+    seal(who, to.endpoint, { type: 'ftown_encrypted', version: 1, senderId: who.endpoint.id, recipientId: to.endpoint.id,
+      bridgeId: to.bridgeId, ownerId: w.root.accountId, channel, purpose, messageId: crypto.randomUUID(), receiverEpoch: epoch,
+      createdAt: NOW, expiresAt: NOW + 60000 }, new TextEncoder().encode(JSON.stringify(message)));
+  const decrypt = async (who: EndpointIdentity, from: BridgeSecurityService, envelope: SecureEnvelope, channel: string, purpose: 'application' | 'welcome') =>
+    JSON.parse(new TextDecoder().decode(await open(who, from.endpoint, envelope, { channel, purpose, ownerId: w.root.accountId,
+      bridgeId: from.bridgeId, recipientId: who.endpoint.id })));
+  const command = (type: string, payload: Record<string, unknown>) => {
+    const requestId = crypto.randomUUID();
+    return { type: 'application', route: { kind: 'command', requestId, command: type, sessionId: payload.sessionId ?? null },
+      data: { type, requestId, payload }, mcp: null };
+  };
+  const forward = async (who: EndpointIdentity, packet: SecureEnvelope) => {
+    const outer = command('forward_peer_packet', { bridgeId: studio.bridgeId, targetBridgeId: desk.bridgeId, packet });
+    const req = await encrypt(who, studio, local.channel, 'application', outer, studio.receiverEpoch);
+    const reply = await executeSecurePacket(studio, req, local, dispatch(studio));
+    return (await decrypt(who, studio, reply, local.channel, 'application')).data.response;
+  };
+  const hello = (who: EndpointIdentity) => encrypt(who, desk, innerChannel, 'hello', { type: 'hello', challenge: 'testhello' }, null);
+  const rejected = await forward(other, await hello(other));
+  assert.equal(rejected.success, false);
+  const welcome = await forward(browser, await hello(browser));
+  assert.equal(welcome.success, true);
+  const epoch = (await decrypt(browser, desk, welcome.data.packet, innerChannel, 'welcome')).receiverEpoch;
+  const send = async (type: string, payload: Record<string, unknown>) => {
+    const req = await encrypt(browser, desk, innerChannel, 'application', command(type, { bridgeId: desk.bridgeId, ...payload }), epoch);
+    return forward(browser, req);
+  };
+  assert.equal((await send('get_peer_routes', {})).success, false);
+  const resolved = await send('resolve_session_attention', { sessionId, eventId: event.id });
+  assert.equal(resolved.success, true);
+  assert.equal((await decrypt(browser, desk, resolved.data.packet, innerChannel, 'application')).data.response.success, true);
+  assert.equal((await attention.list(sessionId)).openCount, 0);
+  assert.equal(transport.sent, relayCount);
 });

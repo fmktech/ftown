@@ -13,6 +13,8 @@ interface Computer {
   label: string;
   number?: number;
   online: boolean | null;
+  via?: string;
+  lastSeen?: number;
   update?: Pick<UpdateView, "status" | "lastKnownVersion">;
   connection?: BridgeSecurityState["status"];
   ready: boolean;
@@ -59,7 +61,8 @@ export function BridgesDialog({ computers, resources, create, updates, security,
       const version = runningVersion ?? bridge.update?.lastKnownVersion;
       return <section key={bridge.id} data-bridge-row={bridge.id} aria-label={bridge.label} className="computer-card">
         <header><span className="bridge-index">{bridge.number ? bridgeLetter(bridge.number) : "—"}</span><strong title={bridge.label}>{bridge.label}</strong>
-          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{bridge.online === null ? "Unreachable" : bridge.online ? "Online" : "Offline"}</span></header>
+          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{bridge.via ? `Online via ${bridge.via}` : bridge.online === null ? "Unreachable" : bridge.online ? "Online" : "Offline"}</span></header>
+        {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
         <p className="computer-version">Bridge version <strong>{version ?? "Unknown"}</strong>{version && !runningVersion && " (last reported)"}</p>
         {sample && ram ? <dl className="computer-load" title={`Sampled at ${new Date(sample.sampledAt).toLocaleTimeString()}`}>
           <div><dt>CPU</dt><dd>{sample.cpuPercent === null ? "—" : sample.cpuPercent + "%"}</dd>

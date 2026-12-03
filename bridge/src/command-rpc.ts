@@ -2,6 +2,9 @@ import { readRevision, saveInstructions } from './instructions.js';
 import { exec } from 'node:child_process';
 import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-commands.js';
 import { ProjectBoardChanged } from './project-board-store.js';
+import { parseSecureEnvelope } from './security/crypto.js';
+import { PEER_BROWSER_PACKET, PEER_ROUTE_LIMIT, peerRouteChannel } from './protocol/peer-routing.js';
+import type { PeerControl } from './peer-control.js';
 import type { VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { ledgerChainPage, ledgerHeadAnswer, parseLedgerChainQuery, parseLedgerHeadQuery, type HeldLedger } from './security/bridge/ledger-rpc.js';
@@ -80,6 +83,7 @@ interface ExecError {
 }
 
 export interface CommandRpcDeps extends BoardCommandDeps {
+  peerControl?: Pick<PeerControl, 'list' | 'directHttp'>;
   hostResources?: ReturnType<typeof import('./host-resources.js').hostResourceSampler>;
   sessionController: SessionController;
   pullRequestStatuses?: PullRequestStatusService;
@@ -351,6 +355,27 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           if (writing && typeof text !== 'string') throw new Error('Expected Markdown text');
           const data = writing ? saveInstructions(scope, text as string) : readRevision(scope);
           response = { requestId: command.requestId, success: true, data };
+          break;
+        }
+        case 'get_peer_routes': {
+          if (!verified || verified.principal.endpoint.kind !== 'browser' || !deps.peerControl) throw new BridgeSecurityError('permission_denied');
+          const peers = (await deps.peerControl.list()).filter(peer => peer.direct).slice(0, PEER_ROUTE_LIMIT).map(({ bridgeId, label }) => ({ bridgeId, label }));
+          response = { requestId: command.requestId, success: true, data: { bridgeId, peers } };
+          break;
+        }
+        case 'forward_peer_packet': {
+          if (!verified || verified.principal.endpoint.kind !== 'browser' || !deps.peerControl) throw new BridgeSecurityError('permission_denied');
+          const payload = command.payload as Record<string, unknown>;
+          const packet = parseSecureEnvelope(payload.packet);
+          const target = payload.targetBridgeId;
+          if (typeof target !== 'string' || target === bridgeId || packet.bridgeId !== target
+            || packet.senderId !== verified.principal.endpoint.id || packet.ownerId !== verified.principal.endpoint.ownerId
+            || packet.channel !== peerRouteChannel(bridgeId, target) || !['hello', 'application'].includes(packet.purpose)) {
+            throw new BridgeSecurityError('wrong_context');
+          }
+          const reply = await deps.peerControl.directHttp(target, PEER_BROWSER_PACKET, { packet });
+          if (reply.status !== 200) throw new Error('Peer did not confirm a response');
+          response = { requestId: command.requestId, success: true, data: reply.body };
           break;
         }
         case 'get_direct_address': {

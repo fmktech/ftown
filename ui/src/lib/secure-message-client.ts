@@ -4,6 +4,7 @@ import { SecurityError } from "@security/crypto";
 import { accountChannel } from "@security/ledger/channels";
 import { classifyCommand } from "@security/bridge/permissions";
 import type { ApplicationJson } from "@security/protocol";
+import { isPeerRoutedCommand, peerRouteChannel } from "@ftown/protocol/peer-routing";
 import { PREVIEW_MAX_WAIT_MS } from "@ftown/protocol/session-preview";
 import { UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from "./message-client";
 import { applicationJson, SecureEndpointRuntime } from "./secure-endpoint-runtime";
@@ -99,7 +100,7 @@ interface ReadyRetry { started: number; attempts: number; timer: ReturnType<type
  * with a handle on the answer, or null when the bridge cannot be reached directly (the relay is used then). `timeoutMs` bounds the
  * wait for the answer.
  */
-export type DirectCommandSender = (bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: unknown, timeoutMs: number)
+export type DirectCommandSender = (bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: unknown, timeoutMs: number, attachedOnly?: boolean)
   => Promise<{ answer: Promise<ApplicationJson> } | null>;
 /** Connection setup and terminal watch commands always use the relay: they are how a direct channel comes to exist. */
 const RELAY_ONLY = new Set(["terminal_watch", "terminal_unwatch", "webrtc_offer", "webrtc_answer", "webrtc_ice", "webrtc_close"]);
@@ -149,6 +150,83 @@ export class SecureMessageClient implements MessageClient {
   private direct: DirectCommandSender | null = null;
   /** Dashboard commands go to a bridge over this sender (its direct channel); the relay carries them only when it returns null. */
   setDirectCommands(sender: DirectCommandSender | null): void { this.direct = sender; }
+  private peerRoutes = new Map<string, string>();
+  setPeerRoutes(routes: ReadonlyMap<string, string>): void {
+    const next = new Map<string, string>();
+    for (const [target, gateway] of routes) {
+      if (target === gateway || !this.securityRuntime.bridge(target) || !this.securityRuntime.bridge(gateway)) continue;
+      next.set(target, gateway);
+    }
+    this.peerRoutes = next;
+  }
+  /** Both gateway operations require an existing direct channel. No signaling or relay fallback here. */
+  private async gatewayCommand(gateway: string, command: "get_peer_routes" | "forward_peer_packet", payload: Record<string, unknown>, timeoutMs: number) {
+    this.securityRuntime.assertCanSend(gateway);
+    const requestId = crypto.randomUUID();
+    const handle = await this.direct?.(gateway, { kind: "command", command, sessionId: null, requestId },
+      { type: command, payload: { ...payload, bridgeId: gateway }, requestId }, timeoutMs, true);
+    if (!handle) throw new Error("No direct command connection to gateway");
+    return { answer: handle.answer.then(reply => {
+      if (!record(reply) || reply.type !== "command_response" || !record(reply.response) ||
+          reply.response.requestId !== requestId || reply.response.success !== true) throw new Error("Gateway did not confirm forwarding");
+      return reply.response.data;
+    }) };
+  }
+  async readPeerRoutes(gateway: string): Promise<unknown> {
+    return (await this.gatewayCommand(gateway, "get_peer_routes", {}, DIRECT_READ_TIMEOUT_MS)).answer;
+  }
+  /** The gateway only sees the destination and ciphertext. Only a response opened as the destination can complete a command. */
+  private async peerCommand(target: string, gateway: string, route: Extract<ApplicationRoute, { kind: "command" }>,
+    data: unknown, timeoutMs: number, admit: () => void) {
+    const channel = peerRouteChannel(gateway, target);
+    const deadline = Date.now() + timeoutMs;
+    const exchange = (packet: unknown) => {
+      admit();
+      if (this.peerRoutes.get(target) !== gateway || Date.now() >= deadline) throw new Error("Peer route expired");
+      this.securityRuntime.assertCanSend(target);
+      return this.gatewayCommand(gateway, "forward_peer_packet", { targetBridgeId: target, packet }, deadline - Date.now());
+    };
+    const receive = async (outerData: unknown, purpose: "welcome" | "application") => {
+      if (!record(outerData) || !record(outerData.packet) || outerData.packet.bridgeId !== target ||
+          outerData.packet.purpose !== purpose) throw new Error("Missing destination reply");
+      return this.securityRuntime.receive(outerData.packet, channel);
+    };
+    const handshake = async () => {
+      admit();
+      await this.securityRuntime.handshake(target, channel, async packet => {
+        const handle = await exchange(packet);
+        await receive(await handle.answer, "welcome");
+      }, Math.max(1, Math.min(deadline - Date.now(), DIRECT_READ_TIMEOUT_MS)));
+    };
+    const forward = async (id: string) => {
+      if (!record(data)) throw new Error("Invalid command");
+      const packet = await this.securityRuntime.sealApplication(target, channel, { type: "application", route: { ...route, requestId: id },
+        data: applicationJson({ ...data, requestId: id }), mcp: null });
+      const handle = await exchange(packet);
+      return { answer: handle.answer.then(async outerData => {
+        const messages = await receive(outerData, "application");
+        const reply = messages.find(({ bridgeId, application }) => bridgeId === target &&
+          application.route.kind === "response" && application.route.requestId === id);
+        if (!reply) throw new Error("Destination did not confirm delivery");
+        const value = reply.application.data;
+        if (!record(value) || value.type !== "command_response") return value;
+        if (!record(value.response) || value.response.requestId !== id) throw new Error("Invalid destination response");
+        return applicationJson({ ...value, response: { ...value.response, requestId: route.requestId } });
+      }, () => {
+        // The gateway already accepted the packet. A later transport failure cannot prove whether the owner executed it.
+        throw new Error("Destination did not confirm delivery");
+      }) };
+    };
+    if (this.securityRuntime.state(target).status !== "ready") await handshake();
+    const first = await forward(route.requestId);
+    return { answer: first.answer.then(async value => {
+      // An authenticated pre-dispatch refusal after a restart permits exactly one retry with a fresh epoch and replay ID.
+      if (!record(value) || value.status !== 403 || !record(value.body) ||
+          value.body.code !== "epoch_changed" || value.body.outcomeUnknown !== false || Date.now() >= deadline) return value;
+      await handshake();
+      return (await forward(crypto.randomUUID())).answer;
+    }) };
+  }
   /** Hands an answer that arrived on a direct channel to the commands subscribers, under the caller's request id. */
   private deliverDirect(bridgeId: string, requestId: string, response: Record<string, unknown>): boolean {
     const application: SecureApplication = { type: "application", route: { kind: "response", requestId },
@@ -165,16 +243,16 @@ export class SecureMessageClient implements MessageClient {
    * once it has left: its failure is reported to the caller as uncertain delivery.
    */
   private async viaDirect(bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: Record<string, unknown>,
-    deadline: number, relay: () => Promise<void>): Promise<boolean> {
+    deadline: number, relay: () => Promise<void>, sender: DirectCommandSender | null = this.direct): Promise<boolean> {
     const payload = record(data.payload) ? data.payload : data;
-    if (!this.direct || !isDirectCommand(route.command, payload)) return false;
+    if (!sender || !isDirectCommand(route.command, payload)) return false;
     const read = isDirectRead(route.command, payload);
     // A separate request id: a later relay attempt must not look like a replay of this one.
     const directId = crypto.randomUUID();
     let handle: { answer: Promise<ApplicationJson> } | null;
     try {
-      handle = await this.direct(bridgeId, { ...route, requestId: directId }, { ...data, requestId: directId },
-        read ? DIRECT_READ_TIMEOUT_MS + heldReadMs(route.command, payload) : Math.max(1, deadline - Date.now()));
+      handle = await sender(bridgeId, { ...route, requestId: directId }, { ...data, requestId: directId },
+        Math.max(1, Math.min(deadline - Date.now(), read ? DIRECT_READ_TIMEOUT_MS + heldReadMs(route.command, payload) : this.commandTimeoutMs)));
     } catch { return false; }
     if (!handle) return false;
     const again = () => { if (!this.closed) void relay().catch(() => {}); };
@@ -211,7 +289,7 @@ export class SecureMessageClient implements MessageClient {
         if (becameReady.length) this.signalReady(becameReady);
         return;
       }
-      for (const pin of securityRuntime.pinnedBridges()) if (securityRuntime.state(pin.bridgeId).status === "offline" && !this.retries.has(pin.bridgeId)) {
+      for (const pin of securityRuntime.pinnedBridges()) if (securityRuntime.state(pin.bridgeId).status === "offline" && !this.retries.has(pin.bridgeId) && !this.peerRoutes.has(pin.bridgeId)) {
         this.recoverBridge(pin.bridgeId);
       }
     });
@@ -349,9 +427,21 @@ export class SecureMessageClient implements MessageClient {
           this.securityRuntime.assertCanSend(bridgeId);
           await this.raw.publish(channel, encrypted);
         };
-        // A command that leaves on the bridge's direct channel never reaches the relay.
-        if (route.kind === "command" && typeof packet.requestId === "string" && await this.viaDirect(bridgeId, route, data, deadline, relay)) return;
-        await relay();
+        if (route.kind === "command" && typeof packet.requestId === "string") {
+          const gateway = isPeerRoutedCommand(route.command) ? this.peerRoutes.get(bridgeId) : undefined;
+          const next = async () => {
+            admit();
+            if (gateway && this.peerRoutes.get(bridgeId) === gateway && await this.viaDirect(bridgeId, route, data, deadline, relay,
+              (target, request, body, timeoutMs) => this.peerCommand(target, gateway, request, body, timeoutMs, admit))) return;
+            await relay();
+          };
+          // Prefer an attached route to the destination. An available gateway also avoids signaling to open a new peer.
+          const direct = this.direct;
+          const first: DirectCommandSender | null = gateway && direct
+            ? (id, request, body, timeoutMs) => direct(id, request, body, timeoutMs, true) : direct;
+          if (await this.viaDirect(bridgeId, route, data, deadline, next, first)) return;
+          await next();
+        } else await relay();
         });
         this.outbound.set(key, next);
         void next.finally(() => { if (this.outbound.get(key) === next) this.outbound.delete(key); }).catch(() => {});

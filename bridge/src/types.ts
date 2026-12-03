@@ -1,3 +1,4 @@
+import type { ForwardPeerPacketPayload } from './protocol/peer-routing.js';
 import type { SessionCardDeclared } from './coordination/contract.js';
 import type { SessionBrief, SessionWorktree } from './coordination/contract-b.js';
 import type { SessionPlan } from './coordination/contract-c.js';
@@ -151,7 +152,7 @@ export interface Command {
   requestId: string;
 }
 
-export type CommandType = 'get_pull_request_review' | 'get_pull_request_review_chunk' | 'preview_chat_list' | 'preview_chat_send' | 'preview_chat_reply' | 'get_pull_request_statuses' | 'session_preview_status' | 'session_preview_chunk' | 'list_projects' | 'get_project_board' | 'get_project_discussion' | 'mutate_project_discussion' | 'get_ticket_comments' | 'mutate_project_board' | 'get_instructions' | 'set_instructions' | 'get_bridge_update' | 'get_direct_address' | 'update_bridge' | 'security_devices' | 'security_invite' | 'security_revoke' | 'ledger_head' | 'ledger_chain' | 'create_session' | 'stop_session' | 'list_sessions' | 'get_host_resources' | 'get_history' | 'dismiss_session_block' | 'retry_session' | 'send_message' | 'rename_session' | 'remove_session' | 'bridge_exec' | 'clear_terminal' | 'update_session_parent' | 'move_session_to_project' | 'get_session_usage' | 'get_sessions_usage' | 'get_session_attention' | 'get_attention_summary' | 'resolve_session_attention' | 'answer_session_attention' | 'get_session_board'
+export type CommandType = 'get_pull_request_review' | 'get_pull_request_review_chunk' | 'preview_chat_list' | 'preview_chat_send' | 'preview_chat_reply' | 'get_pull_request_statuses' | 'session_preview_status' | 'session_preview_chunk' | 'list_projects' | 'get_project_board' | 'get_project_discussion' | 'mutate_project_discussion' | 'get_ticket_comments' | 'mutate_project_board' | 'get_instructions' | 'set_instructions' | 'get_bridge_update' | 'get_direct_address' | 'get_peer_routes' | 'forward_peer_packet' | 'update_bridge' | 'security_devices' | 'security_invite' | 'security_revoke' | 'ledger_head' | 'ledger_chain' | 'create_session' | 'stop_session' | 'list_sessions' | 'get_host_resources' | 'get_history' | 'dismiss_session_block' | 'retry_session' | 'send_message' | 'rename_session' | 'remove_session' | 'bridge_exec' | 'clear_terminal' | 'update_session_parent' | 'move_session_to_project' | 'get_session_usage' | 'get_sessions_usage' | 'get_session_attention' | 'get_attention_summary' | 'resolve_session_attention' | 'answer_session_attention' | 'get_session_board'
   | 'get_model_routing' | 'set_model_routing' | 'get_accounts' | 'handoff_session' | 'list_native_sessions';
 
 export interface GetSessionAttentionPayload { bridgeId: string; sessionId: string }
@@ -246,7 +247,7 @@ export interface GetSessionsUsagePayload {
   bridgeId?: string;
 }
 
-export type CommandPayload = SendSessionMessagePayload | GetPullRequestStatusesPayload | SessionPreviewStatusRequest | SessionPreviewChunkRequest | GetBridgeUpdatePayload | UpdateBridgePayload | GetSessionAttentionPayload | GetAttentionSummaryPayload | ResolveSessionAttentionPayload | AnswerSessionAttentionPayload | CreateSessionPayload | StopSessionPayload | HandoffSessionPayload | GetHistoryPayload | RenameSessionPayload | RemoveSessionPayload | BridgeExecPayload | ClearTerminalPayload | UpdateSessionParentPayload | GetSessionUsagePayload | GetSessionsUsagePayload | Record<string, unknown>
+export type CommandPayload = ForwardPeerPacketPayload | SendSessionMessagePayload | GetPullRequestStatusesPayload | SessionPreviewStatusRequest | SessionPreviewChunkRequest | GetBridgeUpdatePayload | UpdateBridgePayload | GetSessionAttentionPayload | GetAttentionSummaryPayload | ResolveSessionAttentionPayload | AnswerSessionAttentionPayload | CreateSessionPayload | StopSessionPayload | HandoffSessionPayload | GetHistoryPayload | RenameSessionPayload | RemoveSessionPayload | BridgeExecPayload | ClearTerminalPayload | UpdateSessionParentPayload | GetSessionUsagePayload | GetSessionsUsagePayload | Record<string, unknown>
   | import('./quota/types.js').GetModelRoutingPayload | import('./quota/types.js').SetModelRoutingPayload;
 
 export interface CommandResponse {

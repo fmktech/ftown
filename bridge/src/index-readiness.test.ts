@@ -90,6 +90,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const security = { revalidate: async () => {}, endpoint: { id: 'inert' } };
     const updates = {}; const updateEffects = {};
     const sessionController = {};
+    const peerControl = {};
     const hostResources = async () => ({});
     const projectBoards = {}; const storageMoves = {};
     const findDiscussionSession = async () => null;

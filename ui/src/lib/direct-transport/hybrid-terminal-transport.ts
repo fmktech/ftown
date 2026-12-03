@@ -588,8 +588,10 @@ export class HybridTerminalTransport implements TerminalTransportApi {
    * serve commands there (the caller then uses the relay). The answer rejects with DirectUnsentError when the command never left,
    * and with another error when the channel closed or stayed silent for `timeoutMs` after it was sent.
    */
-  async directCommand(bridgeId: string, route: DirectCommandRoute, data: unknown, timeoutMs = DIRECT_COMMAND_TIMEOUT_MS): Promise<{ answer: Promise<ApplicationJson> } | null> {
-    const peer = await this.commandPeer(bridgeId);
+  async directCommand(bridgeId: string, route: DirectCommandRoute, data: unknown, timeoutMs = DIRECT_COMMAND_TIMEOUT_MS, attachedOnly = false): Promise<{ answer: Promise<ApplicationJson> } | null> {
+    const peer = attachedOnly
+      ? (this.directCommandBridges.has(bridgeId) ? this.peers.get(bridgeId)?.peer : null)
+      : await this.commandPeer(bridgeId);
     if (!peer?.command) return null;
     let waiting = this.directWaiters.get(peer);
     if (!waiting) {

@@ -60,11 +60,11 @@ export function noticeKey(sessionId: string, notice: ManualInputNotice): string 
 export function inboxItemKey(entry: InboxEntry): string {
   return entry.notice.attentionId ? `att:${entry.notice.attentionId}` : `sess:${entry.session.id}@${entry.notice.receivedAt}`;
 }
-export function inboxEntries(sessions: readonly Session[], activity: ReadonlyMap<string, SessionActivity>, bridges: readonly BridgeInfo[], hiddenSessions: ReadonlySet<string>, hiddenBridges: ReadonlySet<string>, ready: ReadonlySet<string>, canControl: (bridgeId: string) => boolean): InboxEntry[] {
+export function inboxEntries(sessions: readonly Session[], activity: ReadonlyMap<string, SessionActivity>, bridges: readonly BridgeInfo[], hiddenSessions: ReadonlySet<string>, hiddenBridges: ReadonlySet<string>, ready: ReadonlySet<string>, canControl: (bridgeId: string) => boolean, peerRoutes?: ReadonlyMap<string, { label: string }>): InboxEntry[] {
   return sessions.flatMap(session => {
     const notice = activity.get(session.id)?.attention;
     if (!notice || hiddenSessions.has(session.id) || hiddenBridges.has(session.bridgeId)) return [];
-    const bridgeName = bridges.find(bridge => bridge.bridgeId === session.bridgeId)?.hostname || session.bridgeId;
+    const bridgeName = bridges.find(bridge => bridge.bridgeId === session.bridgeId)?.hostname || peerRoutes?.get(session.bridgeId)?.label || session.bridgeId;
     const replyDisabledReason = session.status !== "running" ? "This session is not running." : !ready.has(session.bridgeId) ? "Reconnect this computer before replying." : !canControl(session.bridgeId) ? "This browser does not have control permission for this computer." : undefined;
     const routedParent = notice.route === "parent" && notice.routedTo ? sessions.find(candidate => candidate.id === notice.routedTo) : undefined;
     const parentName = notice.route === "parent" && notice.routedTo
