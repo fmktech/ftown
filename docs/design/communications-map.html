@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FTown · Communication map</title>
+<style>
+:root{color-scheme:dark;--paper:#101c22;--panel:#14242b;--ink:#eff7f5;--muted:#a6b9ba;--rule:#34474c;--peer:#68e2c2;--relay:#ffbb75;--service:#bbafff;--local:#8ccaff}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.48 Geist,system-ui,sans-serif}
+main{max-width:1320px;margin:auto;padding:clamp(16px,3vw,42px)}header{display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--rule);padding-bottom:16px}header strong{font:700 1.3rem ui-monospace,monospace}a{color:var(--peer);text-underline-offset:.24em}h1,h2,p{margin:0}h1{margin:26px 0 24px;font-size:clamp(2rem,4.2vw,4.2rem);letter-spacing:-.06em;line-height:1.02}h2{font-size:clamp(1.35rem,2.6vw,2.2rem);letter-spacing:-.045em;line-height:1.12}
+.layout{display:grid;grid-template-columns:minmax(145px,205px) minmax(0,1fr);gap:clamp(16px,3vw,40px)}.cap{font:600 .75rem/1.3 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+nav{border-right:1px solid var(--rule);padding-right:16px}nav .cap{margin:3px 0 14px}button,select{font:inherit;color:inherit;cursor:pointer}nav button{display:block;background:transparent;text-align:left;border:0;border-left:3px solid transparent;padding:10px 12px;width:100%;color:var(--muted)}
+nav button[aria-pressed=true]{color:var(--peer);border-color:var(--peer);background:#1c3337;font-weight:650}button:hover{color:var(--ink);background:#293d42}button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--local);outline-offset:3px}select{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:8px}.picker{display:none}
+#variants{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 17px}#variants button{background:transparent;color:var(--muted);border:1px solid #55686c;border-radius:99px;padding:5px 13px;font-size:.88rem}#variants button[aria-pressed=true]{background:#d8f6eb;color:#102821;border-color:#d8f6eb;font-weight:650}#variants button:hover:not([aria-pressed=true]){background:#283b40}
+figure{margin:0 0 14px;border:1px solid var(--rule);border-radius:12px;background:radial-gradient(circle,#2c4045 1px,transparent 1.3px) 2px 2px / 17px 17px,var(--panel);overflow:hidden}.chart-title{padding:20px 22px 0}.chart-title .cap{display:block;margin-bottom:5px}svg{display:block;width:100%;height:auto}figcaption{display:flex;column-gap:20px;row-gap:6px;align-items:center;flex-wrap:wrap;padding:12px 20px;background:#15262d;border-top:1px solid var(--rule);font:500 .8rem/1.35 ui-monospace,monospace}
+.key{display:inline-flex;align-items:center;gap:7px}.key i{width:20px;height:0;border-top:3px solid}.direct,.kind-direct{color:var(--peer)}.relay,.kind-relay{color:var(--relay)}.service,.kind-service{color:var(--service)}.local,.kind-local{color:var(--local)}.quiet i{border-top-style:dashed}
+.relay-detail{display:grid;grid-template-columns:clamp(105px,14vw,160px) 1fr;gap:14px;margin:15px 2px 10px}.relay-detail .cap{color:var(--relay);padding-top:4px}.notes{color:var(--muted);margin-top:8px;font-size:.93rem}.channels{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}.channels code{font:.8rem ui-monospace,monospace;background:#312d27;color:#ffd09e;border:1px solid #5b4733;padding:3px 7px;border-radius:4px;overflow-wrap:anywhere}.node-title{font-family:Geist,system-ui,sans-serif;fill:var(--ink);font-weight:650}.node-role{font:12px ui-monospace,monospace;fill:var(--muted)}.wire-label{font:12px ui-monospace,monospace;fill:var(--ink);paint-order:stroke;stroke:var(--panel);stroke-width:5;stroke-linejoin:round}
+footer{margin-top:22px;border-top:1px solid var(--rule);padding-top:10px;color:var(--muted);font-size:.82rem}noscript{display:block;padding:18px}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:740px){.layout{display:block}nav{display:none}.picker{display:flex;align-items:center;gap:12px;margin-bottom:12px}h1{margin:18px 0}.chart-title{padding:14px 14px 0}figcaption{padding:10px}.relay-detail{display:block}.relay-detail .cap{margin-bottom:5px}main{padding:13px}header{padding-bottom:10px}header a{font-size:.87rem}#variants{margin-bottom:10px;gap:5px}#variants button{padding:5px 10px}footer{margin-top:15px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>ftown</strong><a href="communications-map.md">Detailed channel reference ↗</a></header>
+<h1>Communication map</h1>
+<div class="layout">
+<nav id="actions" aria-label="Choose an operation"><p class="cap">Operation</p></nav>
+<section aria-label="Traffic explorer">
+<label class="picker"><span class="cap">Operation</span><select id="mobile-actions"></select></label>
+<div id="variants" role="group" aria-label="Route or connection state"></div>
+<figure>
+<div class="chart-title"><span class="cap" id="action-name"></span><h2 id="scene-name"></h2></div>
+<svg id="diagram" role="img" aria-labelledby="graph-title graph-desc"></svg>
+<figcaption id="legend"></figcaption>
+</figure>
+<div class="relay-detail" aria-live="polite"><h3 class="cap">On Centrifugo</h3><div><p id="relay"></p><div class="channels" id="channels"></div><p class="notes" id="note"></p></div></div>
+</section></div>
+<noscript>Open the detailed channel reference above for the diagram and route inventory.</noscript>
+<footer>Routing behavior at revision <a href="https://github.com/fmktech/ftown/tree/05835065a3cfea50b8adbf2e08fccd1d45957ae7">0583506</a>. Scenarios illustrate traffic paths.</footer>
+</main>
+<script>
+const nodes = {
+  browser:['Dashboard','browser / PWA','screen'], owner:['Owner bridge','session host','bridge'],
+  broker:['Centrifugo','account relay','hub'], gateway:['Gateway bridge','paired peer','bridge'],
+  directViewer:['Direct viewer','browser / PWA','screen'], fallbackViewer:['Relay viewer','browser / PWA','screen'],
+  from:['Bridge A','initiator','bridge'], to:['Bridge B','target','bridge'],
+  home:['Project home','board.sqlite','bridge'], newHome:['New home','board.sqlite','bridge'],
+  cli:['CLI or hook','same machine','terminal'], account:['Account API','hosted HTTPS','service'],
+  push:['Push service','browser wake','service'], ledger:['Account API','signed ledger','service']
+};
+const edge=(path,kind,label,both=false,background=false)=>({path,kind,label,both,background});
+const scene=(tab,title,left,right,top,bottom,edges,relay,channels=[],note='')=>({tab,title,left,right,top,bottom,edges,relay,channels,note});
+const feeds=['sessions:updates','session-board:updates','events:<session>'];
+const termChannels=['commands:rpc','terminal:<session>','terminal-input:<session>'];
+const groups = [
+  ['Terminal',[
+    scene('Direct viewer','A direct terminal with live updates','browser','owner','broker',null,[
+      edge('lr','direct','Terminal I/O',true),edge('rt','relay','Publish updates',false,true),edge('tl','relay','Deliver updates',false,true)
+    ],'Session changes and attention events still reach subscribed dashboards. The terminal bytes travel on the direct link.',feeds,'Assumes an established loopback or WebRTC connection and no relay watcher.'),
+    scene('Relay viewer','Terminal fallback','fallbackViewer','owner','broker',null,[
+      edge('lt','relay','Watch + input',true),edge('tr','relay','Output + screen',true)
+    ],'The viewer starts a relay watch. Encrypted keystrokes, resize events, screen snapshots and terminal output pass through the broker.',termChannels),
+    scene('Both viewers','Two viewers on different paths','fallbackViewer','owner','broker','directViewer',[
+      edge('lt','relay','Fallback I/O',true),edge('tr','relay','Fallback I/O',true),edge('br','direct','Direct I/O',true)
+    ],'The active fallback watch sends a copy of the terminal output through the relay. The direct viewer keeps its own connection.',termChannels)
+  ]],
+  ['Dashboard command',[
+    scene('Direct','Query the owner directly','browser','owner',null,null,[edge('lr','direct','Request / reply',true)],'This request and reply stay on the direct connection.',[],'Examples include host load, ticket reads and preview chunks. Independent dashboard feeds can continue.'),
+    scene('Via gateway','Answer attention through a peer','browser','owner',null,'gateway',[edge('lb','direct','Sealed request',true),edge('br','direct','Forward packet',true)],'This exchange uses two established direct links. The gateway forwards a packet encrypted for the owner.',[],'One hop supports listing sessions, reading the attention summary or item, answering or resolving attention, and sending a message.'),
+    scene('Via relay','Fetch a preview through the relay','browser','owner','broker',null,[edge('lt','relay','Encrypted RPC',true),edge('tr','relay','Preview chunks',true)],'Encrypted request and reply payloads pass through the broker, including packaged HTML, image, CSS or JavaScript bytes.',['commands:rpc'])
+  ]],
+  ['Bridge command',[
+    scene('Cold link','The first peer request uses the relay','from','to','broker',null,[edge('lt','relay','RPC + setup',true),edge('tr','relay','RPC + setup',true)],'Without an open peer link, the initiating bridge sends its ordinary request through the relay while WebRTC setup starts.',['commands:rpc']),
+    scene('Open link','Later requests use the peer link','from','to',null,null,[edge('lr','direct','WebRTC data channel',true)],'An established bridge-to-bridge data channel carries the request and reply.',[],'If delivery of a write becomes uncertain, FTown reports the uncertainty rather than automatically repeating it.')
+  ]],
+  ['File & project transfer',[
+    scene('Copy folder','File bytes cross the peer link','from','to',null,null,[edge('lr','direct','Transfer frames',true)],'The relay may help negotiate WebRTC before the transfer. Folder-transfer frames require a direct link.',[]),
+    scene('Move project','Move the project database','home','newHome',null,null,[edge('lr','direct','Database batches')],'The migration payload travels between the old and new home over a direct link. Ordinary remote ticket queries can separately use relay RPC.',[])
+  ]],
+  ['Discovery & trust',[
+    scene('Open WebRTC','Negotiate a new connection','browser','owner','broker',null,[edge('lt','relay','Offer / ICE',true),edge('tr','relay','Answer / ICE',true)],'The relay carries encrypted offers, answers and ICE candidates during negotiated setup. The endpoints can then exchange data directly.',['commands:rpc'],'A browser with a usable remembered address can also try reaching its bridge without this signaling exchange.'),
+    scene('Ledger update','Publish an account trust change','ledger','browser','broker',null,[edge('lt','relay','Publish ledger'),edge('tr','relay','Notify replicas')],'The hosted service publishes the signed ledger when it fits in 60 KiB, or its head and revision. The broker can read the signed publication.',['bridges:ledger']),
+    scene('Presence','Discover account bridges','browser','owner','broker',null,[edge('rt','relay','Join / leave'),edge('tl','relay','Presence')],'The broker tracks membership. Connection information can include the bridge ID, hostname and loopback port. CPU, RAM and disk are fetched separately.',['bridges:presence'])
+  ]],
+  ['Local CLI',[
+    scene('Same machine','A local command stays on the host','cli','owner',null,null,[edge('lr','local','Loopback HTTP',true)],'The local CLI reads its bridge pointer and uses the bridge’s authenticated loopback API.',[],'With a remote target, the local bridge initiates a second leg. Select Bridge command to see its route.')
+  ]],
+  ['Push notification',[
+    scene('Web Push','Wake a background browser','owner','browser','account','push',[edge('lt','service','Notice'),edge('tb','service','Dispatch'),edge('br','service','Wake device')],'The push notification takes a separate HTTPS path. The bridge sends generic text and routing IDs to the hosted API for delivery through Web Push.',[],'Detailed attention content is retrieved from FTown when the dashboard opens.')
+  ]]
+];
+const icons = {
+  screen:'M3 4h18v12H3z M8 20h8 M12 16v4',
+  bridge:'M3 3h18v7H3z M3 14h18v7H3z M6 6.5h2 M6 17.5h2',
+  hub:'M9 3h6v6H9z M2 16h6v5H2z M16 16h6v5h-6z M12 9v3 M5 16v-4h14v4',
+  terminal:'M2 4h20v16H2z M6 9l3 3-3 3 M12 15h5',
+  service:'M6 18h12a4 4 0 0 0 0-8 6 6 0 0 0-11.5-2A5 5 0 0 0 6 18z'
+};
+const kinds={direct:'Direct link',relay:'Centrifugo',local:'Host loopback',service:'Hosted service'};
+const $=id=>document.getElementById(id);
+const svg=$('diagram');
+const ns='http://www.w3.org/2000/svg';
+function element(parent,tag,attrs={},text){
+  const node=document.createElementNS(ns,tag);
+  for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);
+  if(text!==undefined)node.textContent=text;
+  parent.append(node);return node;
+}
+const motionPreference=window.matchMedia('(prefers-reduced-motion: reduce)');
+let group=0, variant=0;
+function draw(){
+  const current=groups[group][1][variant];
+  const width=Math.max(296,Math.min(880,Math.round(svg.getBoundingClientRect().width)));
+  const compact=width<550, nodeWidth=compact?116:162, nodeHeight=80;
+  const mid=current.top?176:67, top=52, bottom=mid+128;
+  const height=(current.bottom?bottom:mid)+62;
+  svg.setAttribute('viewBox','0 0 '+width+' '+height);
+  svg.replaceChildren();
+  element(svg,'title',{id:'graph-title'},current.title);
+  const positions={l:[nodeWidth/2+12,mid],r:[width-nodeWidth/2-12,mid],t:[width/2,top],b:[width/2,bottom]};
+  const ids={l:current.left,r:current.right,t:current.top,b:current.bottom};
+  const description=current.edges.map(e=>nodes[ids[e.path[0]]][0]+(e.both?' ↔ ':' → ')+nodes[ids[e.path[1]]][0]+': '+e.label).join('. ');
+  element(svg,'desc',{id:'graph-desc'},description);
+  const defs=element(svg,'defs');
+  for(const kind of Object.keys(kinds)){
+    const marker=element(defs,'marker',{id:'arrow-'+kind,orient:'auto-start-reverse',viewBox:'0 0 10 10',refX:8,refY:5,markerWidth:6,markerHeight:6});
+    element(marker,'path',{d:'M1 1 L8 5 L1 9',fill:'none',stroke:'var(--'+(kind==='direct'?'peer':kind)+')','stroke-width':1.7});
+  }
+  const halfW=nodeWidth/2+4, halfH=nodeHeight/2+4;
+  const port=(a,b)=>{
+    const [x,y]=positions[a], [dx,dy]=positions[b];
+    if(a==='t'&&b==='b'||a==='b'&&b==='t')return [x,y+Math.sign(dy-y)*halfH];
+    if(y===dy||a==='t'||a==='b')return [x+Math.sign(dx-x)*halfW,y];
+    return [x,y+Math.sign(dy-y)*halfH];
+  };
+  const animate=!motionPreference.matches;
+  for(const e of current.edges){
+    const [a,b]=e.path;
+    const [x,y]=port(a,b), [u,v]=port(b,a);
+    // Corners bend away from the centre, leaving the straight route clear.
+    const aHorizontal=a==='t'||a==='b';
+    const d=(x===u||y===v)?'M '+x+' '+y+' L '+u+' '+v:
+      'M '+x+' '+y+' Q '+(aHorizontal?u:x)+' '+(aHorizontal?y:v)+' '+u+' '+v;
+    const color='var(--'+(e.kind==='direct'?'peer':e.kind)+')';
+    const attrs={d,fill:'none',stroke:color,'stroke-width':e.background?2:3,'marker-end':'url(#arrow-'+e.kind+')'};
+    if(e.both)attrs['marker-start']='url(#arrow-'+e.kind+')';
+    if(e.background)attrs['stroke-dasharray']='4 6';
+    element(svg,'path',attrs);
+    if(animate){
+      const packet=element(svg,'circle',{r:e.background?3:4,fill:color,'aria-hidden':'true'});
+      element(packet,'animateMotion',{path:d,dur:'2.6s',repeatCount:'2',fill:'freeze'});
+    }
+    if(!compact && x!==u){
+      let lx=(x+u)/2,ly=(y+v)/2;
+      if(y!==v){lx=(x+u+2*(aHorizontal?u:x))/4;ly=(y+v+2*(aHorizontal?y:v))/4;}
+      element(svg,'text',{x:lx,y:ly-10,class:'wire-label','text-anchor':'middle'},e.label);
+    }
+  }
+  for(const [slot,key] of Object.entries(ids)){
+    if(!key)continue;
+    const [name,role,icon]=nodes[key], [x,y]=positions[slot];
+    const accent=key==='broker'?'relay':['account','push','ledger'].includes(key)?'service':key==='cli'?'local':'peer';
+    const color='var(--'+accent+')';
+    const node=element(svg,'g',{transform:'translate('+x+' '+y+')'});
+    element(node,'rect',{x:-nodeWidth/2,y:-nodeHeight/2,width:nodeWidth,height:nodeHeight,rx:10,fill:'#192b32',stroke:color,'stroke-width':1.6});
+    element(node,'path',{d:icons[icon],transform:'translate(-10 -32) scale(.83)',stroke:color,fill:'none','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round'});
+    element(node,'text',{y:6,'text-anchor':'middle',class:'node-title','font-size':compact?14:17},name);
+    element(node,'text',{y:25,'text-anchor':'middle',class:'node-role'},role);
+  }
+  const legend=$('legend');legend.replaceChildren();
+  const seen=new Set();
+  for(const e of current.edges){
+    const label=compact?e.label:kinds[e.kind]+(e.background?' · background':'');
+    const key=e.kind+label;
+    if(seen.has(key))continue;
+    seen.add(key);
+    const item=document.createElement('span');item.className='key '+e.kind+(e.background?' quiet':'');
+    item.append(document.createElement('i'),label);legend.append(item);
+  }
+}
+function button(parent,label,active,select){
+  const b=document.createElement('button');b.type='button';b.textContent=label;
+  b.setAttribute('aria-pressed',String(active));b.addEventListener('click',select);parent.append(b);
+}
+function updateVariant(index){
+  variant=index;const current=groups[group][1][index];
+  Array.from($('variants').children).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===index)));
+  $('action-name').textContent=groups[group][0];$('scene-name').textContent=current.title;
+  $('relay').textContent=current.relay;$('note').textContent=current.note;
+  $('channels').replaceChildren(...current.channels.map(name=>{const c=document.createElement('code');c.textContent=name;return c}));
+  draw();
+}
+function updateGroup(index){
+  group=index;$('mobile-actions').value=String(index);
+  Array.from($('actions').querySelectorAll('button')).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===index)));
+  const variants=$('variants');variants.replaceChildren();
+  if(groups[group][1].length>1)groups[group][1].forEach((v,i)=>button(variants,v.tab,i===0,()=>updateVariant(i)));
+  updateVariant(0);
+}
+groups.forEach(([name],index)=>{
+  button($('actions'),name,index===0,()=>updateGroup(index));
+  const option=document.createElement('option');option.value=String(index);option.textContent=name;$('mobile-actions').append(option);
+});
+$('mobile-actions').addEventListener('change',e=>updateGroup(Number(e.target.value)));
+updateGroup(0);
+motionPreference.addEventListener('change',draw);
+let lastWidth=0;
+new ResizeObserver(([entry])=>{if(entry.contentRect.width!==lastWidth){lastWidth=entry.contentRect.width;draw()}}).observe(svg);
+</script>
+</body>
+</html>

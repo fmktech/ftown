@@ -2,7 +2,9 @@
 
 Centrifugo does three jobs in account mode. It helps endpoints find each other and open connections, distributes live updates to subscribers, and carries application data when a direct route is unavailable. A green P2P indicator tells you how one connection is routed. The same bridge can still be publishing events to the relay or serving another viewer there.
 
-![Six paths connect dashboards, bridges, agents and services. The local, direct-peer, gateway, relay and HTTPS routes are detailed below.](./communications-map.svg)
+The [interactive route explorer](./communications-map.html) shows how traffic changes for one operation at a time. Open the HTML file in a browser or select it in the FTown session preview.
+
+![Network topology linking dashboards and bridges directly, through Centrifugo, and to hosted HTTPS services.](./communications-map.svg)
 
 This map follows the shipping browser/PWA, CLI, harness and bridge code at [revision 0583506](https://github.com/fmktech/ftown/tree/05835065a3cfea50b8adbf2e08fccd1d45957ae7). It describes when traffic can take each route. Traffic volumes and the routes active on a particular computer require runtime observation.
 
