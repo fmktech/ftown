@@ -6,6 +6,7 @@ import { accountChannel, isDashboardEventChannel } from "@security/ledger/channe
 import { classifyCommand } from "@security/bridge/permissions";
 import type { ApplicationJson } from "@security/protocol";
 import { isPeerRoutedCommand, isRelayControlCommand, peerRouteChannel } from "@ftown/protocol/peer-routing";
+import { RequestRouteError, startPeerRequest } from "@ftown/protocol/comms";
 import { isSignalMessage } from "@ftown/protocol/direct-transport";
 import { PREVIEW_MAX_WAIT_MS } from "@ftown/protocol/session-preview";
 import { commandTimeoutMessage, type CommandDelivery, UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from "./message-client";
@@ -267,38 +268,84 @@ export class SecureMessageClient implements MessageClient {
     this.getSubscription(accountChannel("commands:rpc", this.userId))?.emit("publication", { data: application.data, info: { user: this.userId } });
     return true;
   }
-  /** A read or a proven-unsent write may use another path. Other writes need the owner's confirmation. */
-  private async viaDirect(bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: Record<string, unknown>,
-    deadline: number, admit: () => void, fallback: () => Promise<void>, sender: DirectCommandSender | null = this.direct): Promise<boolean> {
+  private async routeCommand(bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: Record<string, unknown>,
+    deadline: number, admit: () => void, beforeSend: () => void, broker?: () => Promise<void>): Promise<void> {
     const payload = record(data.payload) ? data.payload : data;
-    if (!sender || !isDirectCommand(route.command, payload)) return false;
-    const read = isDirectRead(route.command, payload);
-    // Give each path its own replay ID while retaining the original request ID for the caller.
-    const directId = crypto.randomUUID();
-    let handle: { answer: Promise<ApplicationJson> } | null;
-    try {
-      handle = await sender(bridgeId, { ...route, requestId: directId }, { ...data, requestId: directId },
-        Math.max(1, Math.min(deadline - Date.now(), read ? DIRECT_READ_TIMEOUT_MS + heldReadMs(route.command, payload) : this.commandTimeoutMs)), undefined, admit);
-    } catch { return false; }
-    if (!handle) return false;
-    const again = () => { if (!this.closed) void fallback().catch(() => {}); };
-    const uncertain = (code: string, message: string) => this.deliverDirect(bridgeId, route.requestId, { success: false, error: message, data: { code } });
-    void handle.answer.then(reply => {
-      if (record(reply) && reply.type === "command_response" && record(reply.response) && reply.response.requestId === directId) {
-        if (!this.deliverDirect(bridgeId, route.requestId, reply.response) && read) again();
-        return;
+    const readOnly = isDirectRead(route.command, payload);
+    const timeout = readOnly ? DIRECT_READ_TIMEOUT_MS + heldReadMs(route.command, payload) : this.commandTimeoutMs;
+    const direct = this.direct;
+    const canForward = isPeerRoutedCommand(route.command);
+    const send = async (path: "attached" | "gateway" | "owner", remaining: number) => {
+      if (!direct) return null;
+      const gateway = path === "gateway" ? this.peerRoutes.get(bridgeId) : undefined;
+      if (path === "gateway" && !gateway) return null;
+      const id = crypto.randomUUID(); // A fresh replay ID per attempt. The subscriber keeps its original ID.
+      let attempted = false;
+      let handle: Awaited<ReturnType<DirectCommandSender>>;
+      try {
+        const mark = () => { beforeSend(); attempted = true; };
+        const request = { ...route, requestId: id };
+        const body = { ...data, requestId: id };
+        const ms = Math.min(remaining, timeout);
+        handle = gateway
+          ? await this.peerCommand(bridgeId, gateway, request, body, ms, admit, mark)
+          : await direct(bridgeId, request, body, ms, path === "attached", mark);
+      } catch (error) {
+        if (!attempted && error instanceof SecurityError && !error.retryable) throw error;
+        throw new RequestRouteError(attempted ? "unconfirmed" : "unsent", "The connection to the bridge was lost before it answered.");
       }
-      // An authenticated pre-dispatch refusal is authoritative for reads and writes.
-      const body = record(reply) && record(reply.body) ? reply.body : {};
-      const refused = record(reply) && reply.status === 403 && body.outcomeUnknown !== true && typeof body.code === "string";
-      if (read && !refused) { again(); return; }
-      uncertain(refused ? String(body.code) : "outcome_unknown", refused ? "Encrypted request rejected" : "The bridge did not confirm this action. Refresh before retrying.");
-    }, (error: unknown) => {
-      // The next path is safe only for reads and requests that provably never left the browser.
-      if (read || (error instanceof Error && error.name === "DirectUnsentError")) { again(); return; }
-      uncertain("outcome_unknown", "The connection to the bridge was lost before it answered. Delivery may be uncertain; refresh before retrying.");
+      if (!handle) {
+        if (attempted) throw new RequestRouteError("unconfirmed", "The bridge did not confirm this action.");
+        return null;
+      }
+      return { answer: handle.answer.then(reply => {
+        if (record(reply) && reply.type === "command_response" && record(reply.response) && reply.response.requestId === id
+            && this.deliverDirect(bridgeId, route.requestId, reply.response)) return;
+        const body = record(reply) && record(reply.body) ? reply.body : {};
+        if (record(reply) && reply.status === 403 && body.outcomeUnknown !== true && typeof body.code === "string") {
+          this.deliverDirect(bridgeId, route.requestId, { success: false, error: "Encrypted request rejected", data: { code: body.code } });
+          return;
+        }
+        throw new RequestRouteError("unconfirmed", "The bridge did not confirm this action.");
+      }, (error: unknown) => {
+        const unsent = error instanceof Error && error.name === "DirectUnsentError";
+        throw new RequestRouteError(unsent ? "unsent" : "unconfirmed", "The connection to the bridge was lost before it answered.");
+      }) };
+    };
+
+    const routes: Array<(remaining: number) => Promise<{ answer: Promise<void> } | null>> = [];
+    const hasGateway = canForward && this.peerRoutes.has(bridgeId);
+    if (direct) {
+      routes.push(remaining => send(hasGateway ? "attached" : "owner", remaining));
+      // Look up the gateway when the attempt starts. Its reachability may change while the owner connects.
+      if (canForward) routes.push(remaining => send("gateway", remaining));
+      if (hasGateway) routes.push(remaining => send("owner", remaining));
+    }
+    if (broker) routes.push(async () => {
+      await broker(); // Broker replies arrive separately on the authenticated command subscription.
+      return { answer: Promise.resolve() };
     });
-    return true;
+
+    const reportRouteFailure = (error: RequestRouteError) => {
+      const unknown = !readOnly && error.delivery === "unconfirmed";
+      this.deliverDirect(bridgeId, route.requestId, {
+        success: false,
+        error: unknown ? error.message + " Delivery may be uncertain; refresh before retrying." : "No data connection to the bridge. Reconnect a direct link and try again.",
+        data: { code: unknown ? "outcome_unknown" : "no_data_connection" },
+      });
+    };
+    try {
+      const handle = await startPeerRequest({ readOnly, remainingMs: () => { admit(); return deadline - Date.now(); }, routes });
+      // Publish releases the per-owner send queue after acceptance. The eventual reply settles the original request.
+      void handle.answer.catch(error => {
+        if (error instanceof RequestRouteError) reportRouteFailure(error);
+        else if (!this.closed) this.deliverDirect(bridgeId, route.requestId, { success: false,
+          error: error instanceof Error ? error.message : "Request failed", data: { code: error instanceof SecurityError ? error.code : "request_failed" } });
+      });
+    } catch (error) {
+      if (!(error instanceof RequestRouteError)) throw error;
+      reportRouteFailure(error);
+    }
   }
   private readonly eventPositions: DashboardEventPositions;
   constructor(private raw: Centrifuge, readonly userId: string, readonly securityRuntime: SecureEndpointRuntime, options: { retry?: ReadyRetryPolicy } = {}) {
@@ -539,17 +586,10 @@ export class SecureMessageClient implements MessageClient {
         const { type, ...frame } = packet;
         const data = terminal ? { ...frame, kind: type, sessionId: route.kind === "terminal" ? route.sessionId : "" }
           : record(packet.payload) ? { ...packet, payload: { ...packet.payload, bridgeId } } : { ...packet, bridgeId };
-        const fallback = async () => {
+        const canUseBroker = !this.securityRuntime.accountManaged || (route.kind === "command" && isRelayControlCommand(route.command)
+          && channel === accountChannel("commands:rpc", this.userId));
+        const publishBroker = async () => {
           admit();
-          if (this.securityRuntime.accountManaged && (route.kind !== "command" || !isRelayControlCommand(route.command)
-              || channel !== accountChannel("commands:rpc", this.userId))) {
-            const message = "No data connection to the bridge. Reconnect a direct link and try again.";
-            if (route.kind === "command" && typeof packet.requestId === "string") {
-              this.deliverDirect(bridgeId, route.requestId, { success: false, error: message, data: { code: "no_data_connection" } });
-              return;
-            }
-            throw new Error(message);
-          }
           await this.ensureReady(bridgeId);
           admit();
           const encrypted = await this.securityRuntime.sealApplication(bridgeId, channel, { type: "application", route, data: applicationJson(data), mcp: null });
@@ -558,27 +598,15 @@ export class SecureMessageClient implements MessageClient {
           beforeSend();
           await this.raw.publish(channel, encrypted);
         };
-        if (route.kind === "command" && typeof packet.requestId === "string") {
-          const gateway = isPeerRoutedCommand(route.command) ? this.peerRoutes.get(bridgeId) : undefined;
-          const direct = this.direct;
-          // A stale gateway report must not prevent opening a fresh connection to the owner.
-          const tryOwner = async () => {
-            admit();
-            if (gateway && direct && await this.viaDirect(bridgeId, route, data, deadline, beforeSend, fallback, direct)) return;
-            await fallback();
-          };
-          const next = async () => {
-            admit();
-            const current = isPeerRoutedCommand(route.command) ? this.peerRoutes.get(bridgeId) : undefined;
-            if (current && await this.viaDirect(bridgeId, route, data, deadline, beforeSend, tryOwner,
-              (target, request, body, timeoutMs) => this.peerCommand(target, current, request, body, timeoutMs, admit, beforeSend))) return;
-            await tryOwner();
-          };
-          const first: DirectCommandSender | null = gateway && direct
-            ? (id, request, body, timeoutMs) => direct(id, request, body, timeoutMs, true, beforeSend) : direct;
-          if (await this.viaDirect(bridgeId, route, data, deadline, beforeSend, next, first)) return;
-          await next();
-        } else await fallback();
+        if (route.kind === "command" && typeof packet.requestId === "string" && isDirectCommand(route.command, payload)) {
+          await this.routeCommand(bridgeId, route, data, deadline, admit, beforeSend, canUseBroker ? publishBroker : undefined);
+        } else if (canUseBroker) {
+          await publishBroker();
+        } else {
+          const message = "No data connection to the bridge. Reconnect a direct link and try again.";
+          if (route.kind !== "command" || typeof packet.requestId !== "string") throw new Error(message);
+          this.deliverDirect(bridgeId, route.requestId, { success: false, error: message, data: { code: "no_data_connection" } });
+        }
         });
         this.outbound.set(key, next);
         void next.finally(() => { if (this.outbound.get(key) === next) this.outbound.delete(key); }).catch(() => {});

@@ -745,6 +745,24 @@ describe('dashboard commands over a direct channel', () => {
     }
   });
 
+  it.each(['throws', 'returns null'])('does not repeat an attention answer when the transport %s after dispatch', async failure => {
+    const { runtime, raw, client } = await setup();
+    const direct = vi.fn<DirectCommandSender>(async (_bridge, _route, _data, _timeout, _attachedOnly, beforeSend) => {
+      beforeSend!();
+      if (failure === 'returns null') return null;
+      throw new Error('connection closed');
+    });
+    client.setDirectCommands(direct);
+    try {
+      const seen = publications(client);
+      await client.publish(channel, { type: 'answer_session_attention', requestId: 'answer-once',
+        payload: { bridgeId: 'bridge-a', sessionId: 'session-one', eventId: 'prompt', answers: ['yes'] } });
+      expect(direct).toHaveBeenCalledOnce();
+      expect(raw.publish).not.toHaveBeenCalled();
+      expect(seen).toMatchObject([{ response: { requestId: 'answer-once', success: false, data: { code: 'outcome_unknown' } } }]);
+    } finally { client.dispose(); runtime.dispose(); }
+  });
+
   it('uses the relay for a command that never left the browser, and when the bridge cannot be reached directly', async () => {
     for (const sender of [
       async (): Promise<Handle> => ({ answer: Promise.reject(unsent()) }),

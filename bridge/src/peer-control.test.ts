@@ -539,23 +539,27 @@ test('a link accepts only envelopes sealed for it, only cross-bridge requests, a
     (error: unknown) => error instanceof BridgeSecurityError && error.code === 'wrong_context');
 });
 
-test('a dropped link reports an unconfirmed write and reconnects for the next request', async t => {
-  const w = await world();
-  const { peers, transport, connections, studioLinks, settle } = await linked(t, w);
-  await peers.http('Desk', 'GET', '/api/sessions'); await settle();
-  assert.equal(studioLinks.status().length, 1);
+test('a lost owner reply stops a write but a read can recover on a fresh direct link', async t => {
+  const { peers, transport, connections, studioLinks } = await linked(t, await world());
+  await peers.http('Desk', 'GET', '/api/sessions');
+  // Drop the link as the owner sends its encrypted reply, with time left to retry.
+  const loseNextReply = () => {
+    const owner = connections.at(-1)!.channel!;
+    owner.sendMessage = () => { owner.close(); return false; };
+  };
 
-  // The peer stops answering on the link: the change is in doubt, so it is not sent again over the relay.
-  const before = transport.sent;
-  connections[0].channel!.drop = true;
-  const pending = peers.http('Desk', 'POST', '/api/sessions', { prompt: 'once' }, 50);
-  await assert.rejects(pending, /Direct link lost/);
-  assert.equal(transport.sent, before);
-  assert.equal(studioLinks.status().length, 0, 'the unanswered link is closed');
+  const beforeWrite = transport.sent;
+  loseNextReply();
+  await assert.rejects(peers.http('Desk', 'POST', '/api/sessions', { prompt: 'once' }),
+    (error: unknown) => error instanceof PeerTargetError && error.status === 504 && /may have been applied/.test(error.message));
+  assert.equal(transport.sent, beforeWrite, 'an uncertain write must not negotiate a retry');
+  assert.equal(studioLinks.status().length, 0);
 
-  // The next request negotiates a new direct link.
+  assert.ok(await peers.connectDirect('Desk'));
+  const beforeRead = transport.sent;
+  loseNextReply();
   assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
-  assert.ok(transport.sent > before);
+  assert.ok(transport.sent > beforeRead, 'the read negotiated a replacement direct link');
 });
 
 test('an unanswered read reports loss without putting its request on the relay', async t => {

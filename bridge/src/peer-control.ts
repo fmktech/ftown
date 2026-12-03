@@ -1,3 +1,4 @@
+import { RequestRouteError, startPeerRequest } from './protocol/comms.js';
 import { PEER_BROWSER_PACKET } from './protocol/peer-routing.js';
 import { TICKET_NOTIFICATION_WIRE } from './ticket-notification-protocol.js';
 import { PROJECT_DIRECTORY, PROJECT_MOVE } from './project-directory-protocol.js';
@@ -155,29 +156,36 @@ export class PeerControl {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new PeerTargetError(400, 'Invalid timeout');
     const peer = this.resolve(target);
     const deadline = performance.now() + timeoutMs;
-    for (let attempt = 0; ; attempt++) {
+    const remainingMs = () => Math.ceil(deadline - performance.now());
+    const directAttempt = async (budget: number) => {
       let route = this.directPath(peer);
       if (!route) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([this.connectDirect(peer.bridgeId), new Promise<void>(resolve => {
-            timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+            timer = setTimeout(resolve, budget);
           })]);
         } finally { clearTimeout(timer); }
         route = this.directPath(peer);
       }
-      const remaining = Math.ceil(deadline - performance.now());
+      const remaining = remainingMs();
       if (!route || remaining <= 0) throw new PeerTargetError(503, `No data connection to ${peer.label || peer.bridgeId}; request not sent`);
-      try { return await this.request(peer, route, method as PeerHttpMethod, path, body, remaining); }
-      catch (error) {
+      const answer = this.request(peer, route, method as PeerHttpMethod, path, body, remaining).catch((error: unknown) => {
         if (!(error instanceof PeerLinkError)) throw error;
-        if (error.reason === 'lost' && method !== 'GET') {
-          throw new PeerTargetError(504, 'Direct link lost before confirmation; the change may have been applied');
-        }
-        if (attempt > 0 || performance.now() >= deadline) {
-          throw new PeerTargetError(503, error.reason === 'lost' ? 'Direct read lost before the peer answered' : 'Direct request was not sent');
-        }
-      }
+        if (error.reason === 'unsent') throw new RequestRouteError('unsent', 'Direct request was not sent');
+        throw new RequestRouteError('unconfirmed', method === 'GET' ? 'Direct read lost before the peer answered'
+          : 'Direct link lost before confirmation; the change may have been applied');
+      });
+      return { answer };
+    };
+    try {
+      // The next attempt reacquires the owner's current link, including a freshly negotiated connection.
+      const request = await startPeerRequest({ readOnly: method === 'GET', remainingMs, routes: [directAttempt, directAttempt] });
+      return await request.answer;
+    } catch (error) {
+      if (!(error instanceof RequestRouteError)) throw error;
+      const status = error.delivery === 'unconfirmed' && method !== 'GET' ? 504 : 503;
+      throw new PeerTargetError(status, error.message);
     }
   }
 
