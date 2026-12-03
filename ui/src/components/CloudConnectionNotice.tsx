@@ -125,7 +125,7 @@ export function CloudConnectionNotice(props: Props) {
         {props.children ?? (connected ? "Cloud connected" : "Cloud reconnecting")}
       </button>
       {open && <div role="region" aria-label="Connection diagnostics" style={{ position: "fixed", top: 52, right: 12, zIndex: 100, width: "min(440px, calc(100vw - 24px))", maxHeight: "70vh", overflowY: "auto", padding: 16, borderRadius: 8, background: "var(--bg-surface)", border: "1px solid var(--border-muted)", fontSize: 12 }}>
-        <p>{connected ? "Cloud connected. Recent outage history is available below." : "Cloud disconnected — reconnecting automatically. Reachable Local/P2P terminals remain available; cloud controls resume after reconnecting."}</p>
+        <p>{connected ? "Cloud connected. Recent outage history is available below." : "Cloud disconnected. Established direct connections remain available while FTown reconnects for discovery."}</p>
         <p style={{ overflowWrap: "anywhere" }}>Endpoint: {diagnosticEndpoint(props.centrifugoUrl)}</p>
         <p>Browser: {navigator.onLine ? "online" : "offline"} · Direct bridges: {props.directBridgeCount ?? 0}</p>
         <div className="flex flex-wrap gap-2" style={{ margin: "8px 0" }}>

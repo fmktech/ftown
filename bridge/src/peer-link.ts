@@ -74,7 +74,7 @@ export interface LinkPeerConnection {
 export type LinkConnectionFactory = (name: string, config: { iceServers: string[] }) => LinkPeerConnection;
 const defaultFactory: LinkConnectionFactory = (name, config) => new PeerConnection(name, config) as unknown as LinkPeerConnection;
 
-/** `unsent`: nothing left this bridge, so the relay may carry the request instead. `lost`: it was sent and no answer arrived. */
+/** `unsent`: nothing left this bridge, so the caller may reconnect and retry. `lost`: it was sent and no answer arrived. */
 export class PeerLinkError extends Error {
   constructor(readonly reason: 'unsent' | 'lost') { super(`Peer link ${reason}`); this.name = 'PeerLinkError'; }
 }
@@ -352,7 +352,7 @@ export class PeerLinks {
       if (!await link.whenOpen()) throw new Error('the connection did not open');
       return true;
     } catch (error) {
-      // The request that asked for the link has already gone over the relay; the reason is only visible here.
+      // Preserve the negotiation failure for diagnostics when callers have no data connection.
       this.log(`[Peers] Direct link to ${peer.label || peer.bridgeId} not opened: ${error instanceof Error ? error.message : String(error)}`);
       link?.close();
       return false;

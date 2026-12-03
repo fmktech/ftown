@@ -6,6 +6,11 @@ export type ChannelKind =
   | 'bridges:security'
   | 'bridges:ledger';
 
+export function isDashboardEventChannel(channel: string, userId: string): boolean {
+  return channel === accountChannel('sessions:updates', userId) || channel === accountChannel('session-board:updates', userId)
+    || (/^events:[A-Za-z0-9_-]+#/.test(channel) && channel.slice(channel.indexOf('#') + 1) === userId);
+}
+
 type SessionChannelKind = 'terminal' | 'terminal-input' | 'events' | 'stream';
 
 const ACCOUNT_ID_FORBIDDEN = /[#:,\s]/;

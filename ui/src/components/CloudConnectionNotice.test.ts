@@ -20,10 +20,10 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it('shows the explanation only on interaction and retains history after recovery', async () => {
   const view = render(createElement(CloudConnectionNotice, props));
-  expect(screen.queryByText(/Reachable Local/)).toBeNull();
+  expect(screen.queryByText(/Established direct connections/)).toBeNull();
   await act(async () => {});
   fireEvent.click(screen.getByRole('button', { name: 'Connection status and diagnostics' }));
-  expect(screen.getByText(/Reachable Local/)).toBeTruthy();
+  expect(screen.getByText(/Established direct connections/)).toBeTruthy();
   expect(screen.getByText(/Endpoint:/).textContent).not.toContain('secret');
   expect(getConnectionHistory().some((e) => e.event === 'WebSocket probe')).toBe(true);
   view.rerender(createElement(CloudConnectionNotice, { ...props, connectionStatus: 'connected' }));

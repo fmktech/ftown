@@ -73,6 +73,8 @@ export interface HybridTerminalTransportOptions {
   securityRuntime?: SecureEndpointRuntime;
   /** Local pairing mode: loopback only, never WebRTC or relay. */
   localOnly?: boolean;
+  /** The self-hosted Solo hub can carry terminal data on the LAN. */
+  soloHub?: boolean;
   userId: string;
   clientId: string;
   publishCommand: (msg: DirectCommandMessage) => void;
@@ -177,6 +179,8 @@ interface PeerEntry {
   /** Which rung is currently attached; null while connecting/failed. */
   kind: 'local' | 'webrtc' | null;
   sessions: Set<string>;
+  /** The account dashboard depends on this link even when no terminal is mounted. */
+  keepForCommands: boolean;
   /** Why this bridge's peer is on the failed/fallback path; null while connecting/attached. */
   reason: FallbackReason;
   /**
@@ -298,9 +302,8 @@ interface SessionEntry {
 
 /**
  * Hybrid terminal transport with a per-bridge transport ladder
- * (loopback WS → WebRTC DataChannel → Centrifugo). One peer per bridge, shared
- * across that bridge's sessions. Falls back to Centrifugo per R1/R3 once both
- * direct rungs are exhausted, or when an attached rung closes mid-session.
+ * (loopback WS → WebRTC DataChannel). One peer per bridge, shared across its sessions.
+ * Account sessions wait for a direct link. Solo sessions can also use the LAN hub.
  * Input/resize issued during the connecting window are buffered and flushed once
  * on activation so the first paint is correctly sized and no keystrokes are lost.
  */
@@ -311,6 +314,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private readonly directUnanswered = new WeakSet<DirectPeerApi>();
   private readonly directWaiters = new WeakMap<DirectPeerApi, Set<(error: Error) => void>>();
   private readonly localOnly: boolean;
+  private readonly soloHub: boolean;
   private readonly userId: string;
   private readonly clientId: string;
   private readonly publishCommand: (msg: DirectCommandMessage) => void;
@@ -358,6 +362,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     this.client = opts.centrifuge;
     this.securityRuntime = opts.securityRuntime;
     this.localOnly = opts.localOnly ?? false;
+    this.soloHub = !this.localOnly && opts.soloHub === true;
     this.userId = opts.userId;
     this.clientId = opts.clientId;
     this.publishCommand = opts.publishCommand;
@@ -374,6 +379,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     this.upgradeJitter = typeof opts.upgradeJitter === 'number' ? opts.upgradeJitter : 0.2;
     this.securityUnsubscribe = this.securityRuntime?.onChange(() => {
       for (const [bridgeId, peer] of this.peers) if (["revoked", "key_changed"].includes(this.securityRuntime!.state(bridgeId).status)) {
+        peer.keepForCommands = false;
         peer.peer?.close(); peer.upgradePeer?.close();
         if (peer.upgradeTimer) clearTimeout(peer.upgradeTimer);
         for (const entry of this.sessions.values()) if (entry.bridgeId === bridgeId) { entry.pendingInput = []; entry.pendingInputChars = 0; entry.outQueue = []; }
@@ -422,7 +428,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     if (pe.status === 'attached' && pe.peer) {
       this.goDirect(entry, pe.peer, this.modeForKind(pe.kind));
     } else if (pe.status === 'failed') {
-      this.goCentrifugo(entry, pe.reason);
+      this.onNoDirectPath(entry, pe.reason);
       // T2: a fresh subscribe for an already-fallen-back bridge resets the
       // backoff and triggers an immediate upgrade attempt.
       this.ensureUpgradeLoop(bridgeId, true);
@@ -437,7 +443,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     if (!entry || entry.disposed) return;
     if (this.hasActivePath(entry)) {
       this.dispatchInput(entry, data);
-    } else if (!this.localOnly) {
+    } else if (!this.localOnly && entry.mode === 'connecting') {
       this.bufferInput(entry, data);
     }
   }
@@ -588,7 +594,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
    * serve commands there (the caller then uses the relay). The answer rejects with DirectUnsentError when the command never left,
    * and with another error when the channel closed or stayed silent for `timeoutMs` after it was sent.
    */
-  async directCommand(bridgeId: string, route: DirectCommandRoute, data: unknown, timeoutMs = DIRECT_COMMAND_TIMEOUT_MS, attachedOnly = false): Promise<{ answer: Promise<ApplicationJson> } | null> {
+  async directCommand(bridgeId: string, route: DirectCommandRoute, data: unknown, timeoutMs = DIRECT_COMMAND_TIMEOUT_MS, attachedOnly = false, beforeSend?: () => void): Promise<{ answer: Promise<ApplicationJson> } | null> {
     const peer = attachedOnly
       ? (this.directCommandBridges.has(bridgeId) ? this.peers.get(bridgeId)?.peer : null)
       : await this.commandPeer(bridgeId);
@@ -600,14 +606,19 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       peer.onClose(() => { for (const reject of [...created]) reject(new Error('Direct channel closed')); created.clear(); });
     }
     const waiters = waiting;
-    const handle = peer.command(route, data);
+    const handle = peer.command(route, data, beforeSend);
     const answer = new Promise<ApplicationJson>((resolve, reject) => {
       const fail = (error: Error) => { clearTimeout(timer); waiters.delete(fail); reject(error); };
       // One unanswered command is enough to stop using this channel for commands; terminal traffic has its own keepalive.
       const timer = setTimeout(() => {
         this.directUnanswered.add(peer);
-        if (this.peers.get(bridgeId)?.peer === peer) this.setCommandsAvailable(bridgeId, false);
         fail(new Error('Direct command timed out'));
+        if (this.peers.get(bridgeId)?.peer === peer) {
+          this.setCommandsAvailable(bridgeId, false);
+          // Account commands have no broker fallback. A new channel restores commands and
+          // subscriptions after a silent disconnect. The unanswered command stays failed.
+          if (!this.localOnly && !this.soloHub) peer.close();
+        }
       }, timeoutMs);
       waiters.add(fail);
       handle.answer.then(value => { clearTimeout(timer); waiters.delete(fail); resolve(value); },
@@ -631,10 +642,11 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     for (;;) {
       if (this.disposed) return null;
       const pe = this.peers.get(bridgeId) ?? this.ensurePeer(bridgeId);
+      if (!this.localOnly && !this.soloHub) pe.keepForCommands = true;
       const inWindow = Date.now() - pe.windowStartedAt < DIRECT_CONNECT_WAIT_MS;
       if (pe.status === 'failed') {
         // Sessions on the cloud path have their own upgrade loop; it must not race a second ladder.
-        const owned = pe.upgradeInFlight || pe.upgradeTimer !== null || this.hasCentrifugoSessions(pe);
+        const owned = pe.upgradeInFlight || pe.upgradeTimer !== null;
         const since = Date.now() - pe.failedAt;
         const delay = inWindow ? DIRECT_QUICK_RETRY_MS : DIRECT_RETRY_MS;
         if (!owned && since >= delay) {
@@ -673,6 +685,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       status: 'connecting',
       kind: null,
       sessions: new Set(),
+      keepForCommands: false,
       reason: null,
       upgradePeer: null,
       settleWaiters: [],
@@ -822,7 +835,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       },
       aborted: () => {
         const pe = this.peers.get(bridgeId);
-        return this.disposed || !pe || pe.status !== 'failed' || !this.hasCentrifugoSessions(pe);
+        return this.disposed || !pe || pe.status !== 'failed' || !this.needsDirectConnection(pe);
       },
     };
   }
@@ -932,8 +945,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     for (const done of pe.settleWaiters.splice(0)) done();
     this.observeAttachedPeer(bridgeId, peer);
 
-    // An attached rung that later closes drops the session straight to Centrifugo
-    // with reason 'peer_lost' — no retry of the other rung (matches R1 philosophy).
+    // A lost peer re-enters the same direct retry loop as a failed initial connection.
     peer.onClose(() => this.onPeerDown(bridgeId, peer));
 
     const mode = this.modeForKind(kind);
@@ -972,10 +984,10 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     for (const sessionId of pe.sessions) {
       const entry = this.sessions.get(sessionId);
       if (entry && !entry.disposed) {
-        this.goCentrifugo(entry, reason);
+        this.onNoDirectPath(entry, reason);
       }
     }
-    // T1: any session now on the cloud path arms the per-bridge upgrade loop.
+    // One backoff timer serves all the terminals waiting for this bridge.
     this.ensureUpgradeLoop(bridgeId, false);
   }
 
@@ -985,11 +997,12 @@ export class HybridTerminalTransport implements TerminalTransportApi {
 
   // --- upgrade loop (T1/T2/T7) -------------------------------------------
 
-  /** True if the bridge has at least one live session still on the cloud path. */
-  private hasCentrifugoSessions(pe: PeerEntry): boolean {
+  /** Retry when a terminal is waiting, or an account dashboard still needs commands and live events. */
+  private needsDirectConnection(pe: PeerEntry): boolean {
+    if (pe.keepForCommands) return true;
     for (const sessionId of pe.sessions) {
       const entry = this.sessions.get(sessionId);
-      if (entry && !entry.disposed && (entry.mode === 'centrifugo' || (this.localOnly && entry.mode === 'connecting'))) return true;
+      if (entry && !entry.disposed && !entry.direct) return true;
     }
     return false;
   }
@@ -1003,7 +1016,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private ensureUpgradeLoop(bridgeId: string, reset: boolean): void {
     const pe = this.peers.get(bridgeId);
     if (!pe || this.disposed) return;
-    if (pe.status !== 'failed' || !this.hasCentrifugoSessions(pe)) return;
+    if (pe.status !== 'failed' || !this.needsDirectConnection(pe)) return;
 
     if (reset) {
       // -1 so the immediate attempt's failure-reschedule (post-increment) lands
@@ -1067,7 +1080,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private async runUpgradeAttempt(bridgeId: string): Promise<void> {
     const pe = this.peers.get(bridgeId);
     if (!pe || this.disposed) return;
-    if (pe.status !== 'failed' || !this.hasCentrifugoSessions(pe)) {
+    if (pe.status !== 'failed' || !this.needsDirectConnection(pe)) {
       if (pe) this.stopUpgradeLoop(pe);
       return;
     }
@@ -1076,7 +1089,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     try {
       const online = await this.isBridgeOnlineForUpgrade(bridgeId);
       const still = this.peers.get(bridgeId);
-      if (this.disposed || !still || still.status !== 'failed' || !this.hasCentrifugoSessions(still)) {
+      if (this.disposed || !still || still.status !== 'failed' || !this.needsDirectConnection(still)) {
         if (still) this.stopUpgradeLoop(still);
         return;
       }
@@ -1091,7 +1104,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
 
       const result = await this.climbLadder(bridgeId, this.upgradeCtx(bridgeId));
       const pe2 = this.peers.get(bridgeId);
-      if (this.disposed || !pe2 || pe2.status !== 'failed' || !this.hasCentrifugoSessions(pe2)) {
+      if (this.disposed || !pe2 || pe2.status !== 'failed' || !this.needsDirectConnection(pe2)) {
         result?.peer.close();
         if (pe2) this.stopUpgradeLoop(pe2);
         return;
@@ -1117,7 +1130,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     if (this.advertInjected) return true;
     // Let the authenticated loopback handshake determine local reachability,
     // even when Fly cannot answer presence queries.
-    if (this.localAdverts.has(bridgeId)) return true;
+    if (this.localAdverts.has(bridgeId) || this.rememberedPorts.has(bridgeId) || this.rememberedAddresses.has(bridgeId)) return true;
     const sub = this.ensurePresenceSub();
     if (typeof sub.presence !== 'function') return false;
     const result = await this.readPresenceBounded(sub);
@@ -1155,13 +1168,10 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     for (const sessionId of [...pe.sessions]) {
       const entry = this.sessions.get(sessionId);
       if (!entry || entry.disposed) continue;
-      if (this.localOnly && entry.mode === 'connecting') {
-        this.goDirect(entry, peer, this.modeForKind(kind));
-      } else if (entry.mode === 'centrifugo') {
+      if (entry.mode === 'centrifugo') {
         switching.push(entry);
       } else if (!entry.direct) {
-        // Edge: a session still in the connecting window when the upgrade landed —
-        // no active cloud path to preserve, so attach it directly.
+        // A session waiting for a data connection can attach to the new peer immediately.
         this.goDirect(entry, peer, mode);
       }
     }
@@ -1404,13 +1414,13 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     this.flushPending(entry);
   }
 
-  private goCentrifugo(entry: SessionEntry, reason: FallbackReason): void {
+  private onNoDirectPath(entry: SessionEntry, reason: FallbackReason): void {
     entry.reason = reason;
-    if (this.localOnly) {
+    if (!this.soloHub) {
       entry.direct = false;
       entry.pendingInput = [];
       entry.pendingInputChars = 0;
-      this.setMode(entry, 'connecting');
+      this.setMode(entry, this.localOnly ? 'connecting' : 'unavailable');
       return;
     }
     // Abandon any in-flight upgrade switchover (the new peer is gone/superseded).
@@ -1667,7 +1677,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       pe.sessions.delete(sessionId);
       // T7: no cloud session left to upgrade → cancel the retry loop. (Peer
       // teardown rules are unchanged: the peer itself is left as-is.)
-      if (!this.hasCentrifugoSessions(pe)) this.stopUpgradeLoop(pe);
+      if (!this.needsDirectConnection(pe)) this.stopUpgradeLoop(pe);
     }
   }
 

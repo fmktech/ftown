@@ -218,6 +218,9 @@ export class CentrifugoClient {
         console.error('[Centrifugo] Local publication listener failed:', err);
       }
     }
+    // Account subscribers read ordinary publications from the owner's direct event feed.
+    if (this.security?.options?.ledger && !(channel.startsWith('commands:rpc#')
+      && ['webrtc_offer', 'webrtc_answer', 'webrtc_ice', 'webrtc_close'].includes(String(data.type)))) return Promise.resolve();
     // Mutations have already committed to the local store. Cloud delivery must
     // not delay their acknowledgement or make a successful mutation look failed.
     // Disconnected updates are reconciled by the existing reconnect snapshot.
@@ -399,7 +402,7 @@ export class CentrifugoClient {
     onResize: TerminalResizeHandler,
     onInit?: TerminalInitHandler,
   ): void {
-    if (this.disabled) return;
+    if (this.disabled || this.security?.options?.ledger) return;
     const channel = sessionChannel('terminal-input', sessionId, userId);
     if (this.subscriptions.has(channel)) {
       return;

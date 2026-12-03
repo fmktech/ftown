@@ -8,7 +8,7 @@ import type { ApplicationJson, ApplicationRoute, ApprovedEndpoint, BridgeInvitat
   SecureApplication, SecureEnvelope, SecurePublication, VerifiedApplication, VerifiedPrincipal } from '../protocol.js';
 import { BridgePolicyStore, type LedgerOwnStatus, type PolicyOptions } from './policy.js';
 import { BridgeSecurityError } from './errors.js';
-import { isPeerRoutedCommand, peerRouteChannel, PEER_BROWSER_PACKET } from '../../protocol/peer-routing.js';
+import { isRelayControlCommand, isPeerRoutedCommand, peerRouteChannel, PEER_BROWSER_PACKET } from '../../protocol/peer-routing.js';
 import { classifyCommand, classifyHttp, classifyTerminal, type OperationPermission } from './permissions.js';
 import { endpointSchema } from './metadata.js';
 import { accountIdOf, ledgerHead, ledgerHeads, parseLedger, relateHead } from '../ledger/ledger.js';
@@ -240,6 +240,11 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
   }
   private requirement(application: SecureApplication, transport: InboundTransportContext): OperationPermission {
     const route = application.route;
+    if (this.options.ledger && transport.transport === 'cloud') {
+      const permitted = route.kind === 'command' && isRelayControlCommand(route.command)
+        || route.kind === 'http' && route.method === 'POST' && route.path === '/api/peers/link';
+      if (!permitted) throw new BridgeSecurityError('wrong_context');
+    }
     // A direct browser channel carries terminal frames and dashboard commands. Connection setup and HTTP routes stay off it.
     const directBrowser = transport.transport === 'webrtc' || transport.transport === 'loopback-ws';
     if (transport.transport === 'peer-hop' && (route.kind !== 'command' || !isPeerRoutedCommand(route.command))) throw new BridgeSecurityError('wrong_context');

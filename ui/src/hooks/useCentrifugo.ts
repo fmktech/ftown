@@ -280,6 +280,7 @@ export function useCentrifugo(
 
     const hybridTransport = new HybridTerminalTransport({
       centrifuge: secureClient,
+      soloHub: securityRuntime.ownerId?.startsWith("solo:"),
       securityRuntime,
       userId,
       clientId: clientIdRef.current,
@@ -289,7 +290,7 @@ export function useCentrifugo(
     setTransport(hybridTransport);
     // Dashboard commands go to a bridge over its direct channel, which is opened on first use; the relay carries them only when
     // the bridge cannot be reached directly.
-    secureClient.setDirectCommands((bridgeId, route, data, timeoutMs, attachedOnly) => hybridTransport.directCommand(bridgeId, route, data, timeoutMs, attachedOnly));
+    secureClient.setDirectCommands((...args) => hybridTransport.directCommand(...args));
     // A bridge on this machine is opened from its remembered localhost port right away, whatever the relay is doing. Approved
     // bridges may only become known after the ledger loads, so this runs again on every trust change (it skips bridges it has).
     const connectLocal = () => hybridTransport.connectRemembered(securityRuntime.pinnedBridges()
@@ -321,6 +322,9 @@ export function useCentrifugo(
       }
     };
     learnAddresses();
+    let commandBridges: readonly string[] = [];
+    const stopReachability = securityRuntime.accountManaged ? hybridTransport.onDirectCommandBridgesChange(ids => { commandBridges = ids; }) : undefined;
+    const stopEvents = securityRuntime.accountManaged ? secureClient.dashboardEvents(() => commandBridges) : undefined;
     const stopConnectLocal = securityRuntime.onChange(() => { connectLocal(); learnAddresses(); });
 
     // Inbound signaling (webrtc_answer/webrtc_ice/webrtc_close) arrives as
@@ -415,6 +419,7 @@ export function useCentrifugo(
     client.connect();
 
     return () => {
+      stopEvents?.(); stopReachability?.();
       stopConnectLocal();
       for (const ask of addressAsks.values()) if (ask.timer) clearTimeout(ask.timer);
       if (presenceTimer !== null) clearInterval(presenceTimer);

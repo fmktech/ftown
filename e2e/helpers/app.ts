@@ -106,8 +106,7 @@ export async function runMarkerInTerminal(page: Page, marker: string): Promise<v
   const term = page.locator(".xterm").first();
   await expect(term).toBeVisible({ timeout: 30_000 });
   // Wait for the shell prompt to render before typing. The prompt only appears
-  // once the data plane is fully up (direct DataChannel opened, or the Centrifugo
-  // fallback subscribed after the 4s pair timeout) and the PTY has spawned — so
+  // once the terminal data link is up and the PTY has spawned, so
   // this also guards against typing into a not-yet-attached terminal.
   const rows = page.locator(".xterm-rows").first();
   await expect(rows).toContainText(/[$%#>]/, { timeout: 30_000 });

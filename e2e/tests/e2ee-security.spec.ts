@@ -1,10 +1,9 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
 import { join } from "node:path";
-import { createShellSession, getCentrifugoToken, login, openSession, runMarkerInTerminal, sharedAccountId, waitForBridgeOnline } from "../helpers/app";
-import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
+import { createShellSession, getCentrifugoToken, login, openSession, runMarkerInTerminal, waitForBridgeOnline } from "../helpers/app";
+import { bridgeApiFetch, readBridgePointer, waitForSessionId } from "../helpers/bridge-api";
 import { bridgeSecurityCommand, browserEndpointId } from "../helpers/secure-browser";
-import { sessionIdsFor, waitForNewSessionId } from "../helpers/centrifugo";
 import { E2E_DIR, UI_BASE_URL } from "../helpers/config";
 
 test.setTimeout(180000);
@@ -38,29 +37,29 @@ async function listedBrowsers(home?: string): Promise<Map<string, string | undef
 async function expectListed(endpointId: string, listed: boolean, home?: string) {
   await expect.poll(async () => (await listedBrowsers(home)).has(endpointId), { timeout: 30_000, intervals: [250, 500, 1000], message: `bridge ${home ?? "primary"} listing of ${endpointId}` }).toBe(listed);
 }
-function captureBroker(page: Page): string[] {
+function captureLoopback(page: Page, port: number): string[] {
   const frames: string[] = [];
   page.on("websocket", socket => {
+    const url = new URL(socket.url());
+    if (url.hostname !== "127.0.0.1" || url.port !== String(port) || url.pathname !== "/ws") return;
     socket.on("framesent", ({ payload }) => frames.push(typeof payload === "string" ? payload : payload.toString()));
     socket.on("framereceived", ({ payload }) => frames.push(typeof payload === "string" ? payload : payload.toString()));
   });
   return frames;
 }
 
-test("a signed-in browser persists its non-extractable key; cloud terminal frames stay opaque; another signed-in browser can remove it", async ({ page, browser }) => {
-  const pointer = readBridgePointer(); const accountId = sharedAccountId();
-  const frames = captureBroker(page);
-  await page.addInitScript(() => { Object.defineProperty(window, "RTCPeerConnection", { configurable: true, value: class { constructor() { throw new Error("Force the encrypted relay path for this test"); } } }); });
-  await page.routeWebSocket(url => url.hostname === "127.0.0.1" && url.port === String(pointer.port) && url.pathname === "/ws", socket => socket.close());
+test("a signed-in browser persists its non-extractable key; loopback terminal frames stay encrypted; another signed-in browser can remove it", async ({ page, browser }) => {
+  const frames = captureLoopback(page, readBridgePointer().port);
+  await page.addInitScript(() => { Object.defineProperty(window, "RTCPeerConnection", { value: undefined }); });
   await login(page, { browserLabel: "E2E sec browser" }); await waitForBridgeOnline(page);
   const endpointId = await browserEndpointId(page); // asserts the private key is a non-extractable CryptoKey
-  const before = await sessionIdsFor(accountId); const name = `E2EESESSION${Date.now()}`;
+  const name = `E2EESESSION${Date.now()}`;
   let sessionId: string | undefined;
   const remover = await browser.newContext({ viewport: { width: 390, height: 844 } });
   try {
-    await createShellSession(page, name); sessionId = await waitForNewSessionId(accountId, before); await openSession(page, name);
+    await createShellSession(page, name); sessionId = await waitForSessionId(name); await openSession(page, name);
     const marker = `E2EECONTENT${Date.now()}`; await runMarkerInTerminal(page, marker);
-    await expect(page.locator("text=/^(P2P|Local|Cloud)$/").first()).toHaveText("Cloud", { timeout: 15000 });
+    await expect(page.getByTestId("terminal-header").getByText("Local", { exact: true })).toBeVisible();
     expect(frames.join("\n")).not.toContain(marker); expect(frames.join("\n")).not.toContain(name);
     expect(frames.some(frame => frame.includes("ftown_encrypted"))).toBe(true);
     await page.reload(); await waitForBridgeOnline(page); expect(await browserEndpointId(page)).toBe(endpointId);
@@ -90,7 +89,6 @@ test("a signed-in browser persists its non-extractable key; cloud terminal frame
 });
 
 test("two isolated browser installations signed in with the same passkey retain distinct keys and both open a terminal on each bridge", async ({ page, browser }) => {
-  const accountId = sharedAccountId();
   await login(page, { browserLabel: "E2E browser" }); await waitForBridgeOnline(page);
   const firstId = await browserEndpointId(page);
   const second = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -102,7 +100,7 @@ test("two isolated browser installations signed in with the same passkey retain 
     for (const home of [undefined, secondHome]) { await expectListed(firstId, true, home); await expectListed(secondId, true, home); }
     for (const [who, client] of [["desk", page], ["phone", phone]] as const) {
       for (const home of [undefined, secondHome]) {
-        const bridgeId = readBridgePointer(home).bridgeId; const before = await sessionIdsFor(accountId); const name = `E2EDISTINCT${who}${home ? "B" : "A"}${Date.now()}`;
+        const bridgeId = readBridgePointer(home).bridgeId; const name = `E2EDISTINCT${who}${home ? "B" : "A"}${Date.now()}`;
         await client.getByRole("button", { name: "Create a new session", exact: true }).click();
         await expect(client.getByText("New Session", { exact: true })).toBeVisible();
         await client.getByLabel("Project", { exact: true }).fill("E2E");
@@ -110,7 +108,7 @@ test("two isolated browser installations signed in with the same passkey retain 
         await client.locator("#ns-bridge").selectOption(bridgeId);
         await client.locator('input[placeholder="Optional name for this session"]').fill(name);
         await client.getByRole("button", { name: "Create Session" }).click();
-        sessions.push({ id: await waitForNewSessionId(accountId, before), home });
+        sessions.push({ id: await waitForSessionId(name, home), home });
         // On a phone-width layout creating a session already opens its Terminal tab; the sidebar row is not on screen.
         if (who === "desk") await openSession(client, name);
         await expect(client.locator(".xterm").first()).toBeVisible({ timeout: 30_000 }); await runMarkerInTerminal(client, `E2EMARK${who}${Date.now()}`);

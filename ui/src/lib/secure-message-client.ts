@@ -1,12 +1,14 @@
+import { startDashboardEvents } from "./dashboard-event-feed";
 import type { Centrifuge, PublicationContext, SubscribedContext, Subscription } from "centrifuge";
 import type { ApplicationRoute, EndpointDirectory, SecureApplication, SecurityCommand, SecurityCommandResults } from "@security/protocol";
 import { SecurityError } from "@security/crypto";
-import { accountChannel } from "@security/ledger/channels";
+import { accountChannel, isDashboardEventChannel } from "@security/ledger/channels";
 import { classifyCommand } from "@security/bridge/permissions";
 import type { ApplicationJson } from "@security/protocol";
-import { isPeerRoutedCommand, peerRouteChannel } from "@ftown/protocol/peer-routing";
+import { isPeerRoutedCommand, isRelayControlCommand, peerRouteChannel } from "@ftown/protocol/peer-routing";
+import { isSignalMessage } from "@ftown/protocol/direct-transport";
 import { PREVIEW_MAX_WAIT_MS } from "@ftown/protocol/session-preview";
-import { UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from "./message-client";
+import { commandTimeoutMessage, type CommandDelivery, UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from "./message-client";
 import { applicationJson, SecureEndpointRuntime } from "./secure-endpoint-runtime";
 
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
@@ -36,7 +38,7 @@ class SecureSubscription implements MessageSubscription {
           value.application.data = applicationJson({ type: "command_response", response: { requestId: value.application.route.requestId, success: false,
             error: "Encrypted request rejected", data: { code: typeof body.code === "string" ? body.code : "permission_denied" } } });
         }
-        if (!this.owner.observe(value.bridgeId, value.application)) continue;
+        if (!this.owner.observe(value.bridgeId, value.application, true)) continue;
         this.emit("publication", { data: value.application.data, info: { user: this.owner.userId },
           ...(context.offset === undefined ? {} : { offset: context.offset }), ...(epoch ? { epoch } : {}) });
       }
@@ -61,16 +63,22 @@ class SecureSubscription implements MessageSubscription {
   };
   private joined = (context: MessageEvents["join"]) => this.emit("join", context);
   private left = (context: MessageEvents["leave"]) => this.emit("leave", context);
-  constructor(readonly channel: string, readonly raw: Subscription, private owner: SecureMessageClient) {
-    raw.on("publication", this.receiving);
-    raw.on("subscribed", this.subscribed);
-    raw.on("join", this.joined); raw.on("leave", this.left);
+  private localState = "unsubscribed";
+  constructor(readonly channel: string, readonly raw: Subscription | null, private owner: SecureMessageClient) {
+    raw?.on("publication", this.receiving);
+    raw?.on("subscribed", this.subscribed);
+    raw?.on("join", this.joined); raw?.on("leave", this.left);
   }
-  get state(): string { return this.raw.state; }
-  subscribe(): void { this.raw.subscribe(); }
-  unsubscribe(): void { this.raw.unsubscribe(); }
+  get state(): string { return this.raw?.state ?? this.localState; }
+  subscribe(): void {
+    if (this.raw) { this.raw.subscribe(); return; }
+    if (this.localState === "subscribed") return;
+    this.localState = "subscribed";
+    this.emit("subscribed", UNRECOVERED_SUBSCRIBED_CONTEXT);
+  }
+  unsubscribe(): void { this.localState = "unsubscribed"; this.raw?.unsubscribe(); }
   publish(data: unknown, options?: MessagePublishOptions): Promise<unknown> { return this.owner.publish(this.channel, data, options); }
-  presence() { return this.raw.presence(); }
+  presence() { return this.raw?.presence() ?? Promise.resolve({ clients: {} }); }
   streamPosition() { return this.latestStreamPosition ? { ...this.latestStreamPosition } : null; }
   on<E extends keyof MessageEvents>(event: E, listener: (ctx: MessageEvents[E]) => void): this {
     const listeners = this.listeners.get(event) ?? new Set<Listener>(); listeners.add(listener as Listener); this.listeners.set(event, listeners); return this;
@@ -79,8 +87,8 @@ class SecureSubscription implements MessageSubscription {
   emit<E extends keyof MessageEvents>(event: E, value: MessageEvents[E]): void { for (const listener of this.listeners.get(event) ?? []) listener(value as never); }
   removeAllListeners(): void { this.listeners.clear(); }
   destroy(): void {
-    this.listeners.clear(); this.raw.off("publication", this.receiving); this.raw.off("subscribed", this.subscribed);
-    this.raw.off("join", this.joined); this.raw.off("leave", this.left);
+    this.listeners.clear(); this.raw?.off("publication", this.receiving); this.raw?.off("subscribed", this.subscribed);
+    this.raw?.off("join", this.joined); this.raw?.off("leave", this.left);
   }
 }
 
@@ -97,14 +105,14 @@ interface ReadyRetry { started: number; attempts: number; timer: ReturnType<type
 
 /**
  * Sends one dashboard command to a bridge over its direct channel, connecting first if needed. Resolves once the command has left,
- * with a handle on the answer, or null when the bridge cannot be reached directly (the relay is used then). `timeoutMs` bounds the
+ * with a handle on the answer, or null when the bridge cannot be reached directly. `timeoutMs` bounds the
  * wait for the answer.
  */
-export type DirectCommandSender = (bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: unknown, timeoutMs: number, attachedOnly?: boolean)
+export type DirectCommandSender = (bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: unknown, timeoutMs: number, attachedOnly?: boolean, beforeSend?: () => void)
   => Promise<{ answer: Promise<ApplicationJson> } | null>;
 /** Connection setup and terminal watch commands always use the relay: they are how a direct channel comes to exist. */
 const RELAY_ONLY = new Set(["terminal_watch", "terminal_unwatch", "webrtc_offer", "webrtc_answer", "webrtc_ice", "webrtc_close"]);
-/** How long a read waits for its direct answer before it is repeated over the relay. */
+/** How long to wait for a directly connected bridge to answer a read. */
 export const DIRECT_READ_TIMEOUT_MS = 8_000;
 /**
  * Which commands go to a bridge's direct channel: every dashboard command the bridge knows, except connection setup and the
@@ -114,7 +122,7 @@ export function isDirectCommand(command: string, payload: unknown): boolean {
   if (RELAY_ONLY.has(command) || command.startsWith("security_")) return false;
   try { classifyCommand(command, applicationJson(payload)); return true; } catch { return false; }
 }
-/** A read can be repeated over the relay without changing anything twice; a command that changes something cannot. */
+/** Only reads may try another path after an unconfirmed delivery. */
 export function isDirectRead(command: string, payload: unknown): boolean {
   if (!isDirectCommand(command, payload)) return false;
   const operation = classifyCommand(command, applicationJson(payload));
@@ -123,7 +131,7 @@ export function isDirectRead(command: string, payload: unknown): boolean {
 
 /**
  * How long a read asks its bridge to hold the answer (a preview status waiting for the file to change), or 0. The direct answer
- * is given that much longer before the read is repeated over the relay.
+ * is given that much longer to accommodate the requested wait.
  */
 export function heldReadMs(command: string, payload: unknown): number {
   const wait = command === "session_preview_status" && record(payload) ? payload.waitMs : 0;
@@ -148,7 +156,7 @@ export class SecureMessageClient implements MessageClient {
   private retries = new Map<string, ReadyRetry>();
   private readonly retry: ReadyRetryPolicy;
   private direct: DirectCommandSender | null = null;
-  /** Dashboard commands go to a bridge over this sender (its direct channel); the relay carries them only when it returns null. */
+  /** Dashboard commands go to a bridge over this sender (its direct channel); a gateway may carry them if the owner is unreachable. */
   setDirectCommands(sender: DirectCommandSender | null): void { this.direct = sender; }
   private peerRoutes = new Map<string, string>();
   setPeerRoutes(routes: ReadonlyMap<string, string>): void {
@@ -160,11 +168,11 @@ export class SecureMessageClient implements MessageClient {
     this.peerRoutes = next;
   }
   /** Both gateway operations require an existing direct channel. No signaling or relay fallback here. */
-  private async gatewayCommand(gateway: string, command: "get_peer_routes" | "forward_peer_packet", payload: Record<string, unknown>, timeoutMs: number) {
+  private async gatewayCommand(gateway: string, command: "get_peer_routes" | "forward_peer_packet", payload: Record<string, unknown>, timeoutMs: number, beforeSend?: () => void) {
     this.securityRuntime.assertCanSend(gateway);
     const requestId = crypto.randomUUID();
     const handle = await this.direct?.(gateway, { kind: "command", command, sessionId: null, requestId },
-      { type: command, payload: { ...payload, bridgeId: gateway }, requestId }, timeoutMs, true);
+      { type: command, payload: { ...payload, bridgeId: gateway }, requestId }, timeoutMs, true, beforeSend);
     if (!handle) throw new Error("No direct command connection to gateway");
     return { answer: handle.answer.then(reply => {
       if (!record(reply) || reply.type !== "command_response" || !record(reply.response) ||
@@ -177,14 +185,18 @@ export class SecureMessageClient implements MessageClient {
   }
   /** The gateway only sees the destination and ciphertext. Only a response opened as the destination can complete a command. */
   private async peerCommand(target: string, gateway: string, route: Extract<ApplicationRoute, { kind: "command" }>,
-    data: unknown, timeoutMs: number, admit: () => void) {
+    data: unknown, timeoutMs: number, admit: () => void, beforeSend: () => void) {
     const channel = peerRouteChannel(gateway, target);
     const deadline = Date.now() + timeoutMs;
-    const exchange = (packet: unknown) => {
+    const checkRoute = () => {
       admit();
       if (this.peerRoutes.get(target) !== gateway || Date.now() >= deadline) throw new Error("Peer route expired");
       this.securityRuntime.assertCanSend(target);
-      return this.gatewayCommand(gateway, "forward_peer_packet", { targetBridgeId: target, packet }, deadline - Date.now());
+    };
+    const exchange = (packet: unknown, check: () => void) => {
+      checkRoute();
+      return this.gatewayCommand(gateway, "forward_peer_packet", { targetBridgeId: target, packet }, deadline - Date.now(),
+        () => { checkRoute(); check(); });
     };
     const receive = async (outerData: unknown, purpose: "welcome" | "application") => {
       if (!record(outerData) || !record(outerData.packet) || outerData.packet.bridgeId !== target ||
@@ -194,7 +206,7 @@ export class SecureMessageClient implements MessageClient {
     const handshake = async () => {
       admit();
       await this.securityRuntime.handshake(target, channel, async packet => {
-        const handle = await exchange(packet);
+        const handle = await exchange(packet, admit);
         await receive(await handle.answer, "welcome");
       }, Math.max(1, Math.min(deadline - Date.now(), DIRECT_READ_TIMEOUT_MS)));
     };
@@ -202,7 +214,7 @@ export class SecureMessageClient implements MessageClient {
       if (!record(data)) throw new Error("Invalid command");
       const packet = await this.securityRuntime.sealApplication(target, channel, { type: "application", route: { ...route, requestId: id },
         data: applicationJson({ ...data, requestId: id }), mcp: null });
-      const handle = await exchange(packet);
+      const handle = await exchange(packet, beforeSend);
       return { answer: handle.answer.then(async outerData => {
         const messages = await receive(outerData, "application");
         const reply = messages.find(({ bridgeId, application }) => bridgeId === target &&
@@ -212,7 +224,8 @@ export class SecureMessageClient implements MessageClient {
         if (!record(value) || value.type !== "command_response") return value;
         if (!record(value.response) || value.response.requestId !== id) throw new Error("Invalid destination response");
         return applicationJson({ ...value, response: { ...value.response, requestId: route.requestId } });
-      }, () => {
+      }, (error: unknown) => {
+        if (error instanceof Error && error.name === "DirectUnsentError") throw error;
         // The gateway already accepted the packet. A later transport failure cannot prove whether the owner executed it.
         throw new Error("Destination did not confirm delivery");
       }) };
@@ -235,40 +248,34 @@ export class SecureMessageClient implements MessageClient {
     this.getSubscription(accountChannel("commands:rpc", this.userId))?.emit("publication", { data: application.data, info: { user: this.userId } });
     return true;
   }
-  /**
-   * True when the command left on the bridge's direct channel; its answer is then delivered when it arrives. False when the bridge
-   * has no usable direct channel, and the caller sends it over the relay.
-   *
-   * A read that is not answered properly is repeated over the relay (`relay`). A command that changes something is never repeated
-   * once it has left: its failure is reported to the caller as uncertain delivery.
-   */
+  /** A read or a proven-unsent write may use another path. Other writes need the owner's confirmation. */
   private async viaDirect(bridgeId: string, route: Extract<ApplicationRoute, { kind: "command" }>, data: Record<string, unknown>,
-    deadline: number, relay: () => Promise<void>, sender: DirectCommandSender | null = this.direct): Promise<boolean> {
+    deadline: number, admit: () => void, fallback: () => Promise<void>, sender: DirectCommandSender | null = this.direct): Promise<boolean> {
     const payload = record(data.payload) ? data.payload : data;
     if (!sender || !isDirectCommand(route.command, payload)) return false;
     const read = isDirectRead(route.command, payload);
-    // A separate request id: a later relay attempt must not look like a replay of this one.
+    // Give each path its own replay ID while retaining the original request ID for the caller.
     const directId = crypto.randomUUID();
     let handle: { answer: Promise<ApplicationJson> } | null;
     try {
       handle = await sender(bridgeId, { ...route, requestId: directId }, { ...data, requestId: directId },
-        Math.max(1, Math.min(deadline - Date.now(), read ? DIRECT_READ_TIMEOUT_MS + heldReadMs(route.command, payload) : this.commandTimeoutMs)));
+        Math.max(1, Math.min(deadline - Date.now(), read ? DIRECT_READ_TIMEOUT_MS + heldReadMs(route.command, payload) : this.commandTimeoutMs)), undefined, admit);
     } catch { return false; }
     if (!handle) return false;
-    const again = () => { if (!this.closed) void relay().catch(() => {}); };
+    const again = () => { if (!this.closed) void fallback().catch(() => {}); };
     const uncertain = (code: string, message: string) => this.deliverDirect(bridgeId, route.requestId, { success: false, error: message, data: { code } });
     void handle.answer.then(reply => {
       if (record(reply) && reply.type === "command_response" && record(reply.response) && reply.response.requestId === directId) {
         if (!this.deliverDirect(bridgeId, route.requestId, reply.response) && read) again();
         return;
       }
-      if (read) { again(); return; }
-      // A refusal before anything ran names its reason; anything else leaves the outcome unknown.
+      // An authenticated pre-dispatch refusal is authoritative for reads and writes.
       const body = record(reply) && record(reply.body) ? reply.body : {};
       const refused = record(reply) && reply.status === 403 && body.outcomeUnknown !== true && typeof body.code === "string";
+      if (read && !refused) { again(); return; }
       uncertain(refused ? String(body.code) : "outcome_unknown", refused ? "Encrypted request rejected" : "The bridge did not confirm this action. Refresh before retrying.");
     }, (error: unknown) => {
-      // Never left this browser, or only a read: the relay may carry it.
+      // The next path is safe only for reads and requests that provably never left the browser.
       if (read || (error instanceof Error && error.name === "DirectUnsentError")) { again(); return; }
       uncertain("outcome_unknown", "The connection to the bridge was lost before it answered. Delivery may be uncertain; refresh before retrying.");
     });
@@ -341,15 +348,43 @@ export class SecureMessageClient implements MessageClient {
       }).catch(() => {});
   };
   private disconnected = () => { this.generation++; this.handshakes.clear(); this.recovering.clear(); this.securityRuntime.disconnected(); };
+  dashboardEvents(directBridges: () => readonly string[]): () => void {
+    return startDashboardEvents(this.userId, () => {
+      for (const sub of this.subscriptions.values()) {
+        if (sub.state === "subscribed" && isDashboardEventChannel(sub.channel, this.userId)) {
+          return new Set([...directBridges(), ...this.peerRoutes.keys()]);
+        }
+      }
+      return new Set();
+    },
+      (bridgeId, after, epoch) => this.request({ type: "get_dashboard_events", requestId: crypto.randomUUID(), payload: { bridgeId, after, epoch } }),
+      (id, channel, data) => {
+        const sub = this.getSubscription(channel);
+        if (sub?.state !== "subscribed") return;
+        if (channel.startsWith("events:") && this.sessionOwners.get(channel.slice(7, channel.indexOf("#"))) !== id) return;
+        if (this.observe(id, { type: "application", route: { kind: "publication" }, data, mcp: null })) {
+          sub.emit("publication", { data, info: { user: this.userId } });
+        }
+      },
+      id => {
+        this.signalReady([id]);
+        for (const sub of this.subscriptions.values()) {
+          if (sub.state !== "subscribed" || !isDashboardEventChannel(sub.channel, this.userId)) continue;
+          if (sub.channel.startsWith("events:") && this.sessionOwners.get(sub.channel.slice(7, sub.channel.indexOf("#"))) !== id) continue;
+          sub.emit("subscribed", { ...UNRECOVERED_SUBSCRIBED_CONTEXT, readyBridgeIds: [id] });
+        }
+      });
+  }
   newSubscription(channel: string, options?: { since?: { offset: number; epoch: string }; recoverable?: boolean; positioned?: boolean }): SecureSubscription {
     if (this.subscriptions.has(channel)) throw new Error(`Duplicate subscription: ${channel}`);
-    const raw = this.raw.getSubscription(channel) ?? this.raw.newSubscription(channel, options);
+    const directFeed = this.securityRuntime.accountManaged && isDashboardEventChannel(channel, this.userId);
+    const raw = directFeed ? null : this.raw.getSubscription(channel) ?? this.raw.newSubscription(channel, options);
     const sub = new SecureSubscription(channel, raw, this); this.subscriptions.set(channel, sub); return sub;
   }
   getSubscription(channel: string): SecureSubscription | null { return this.subscriptions.get(channel) ?? null; }
   removeSubscription(sub: MessageSubscription | null): void {
     for (const [channel, existing] of this.subscriptions) if (existing === sub) {
-      existing.destroy(); this.raw.removeSubscription(existing.raw); this.subscriptions.delete(channel);
+      existing.destroy(); if (existing.raw) this.raw.removeSubscription(existing.raw); this.subscriptions.delete(channel);
     }
   }
   async ensureReady(bridgeId: string, force = false): Promise<void> {
@@ -387,15 +422,22 @@ export class SecureMessageClient implements MessageClient {
   }
   publish(channel: string, input: unknown, options: MessagePublishOptions = {}): Promise<unknown> {
     try {
+      if (options.delivery) options.delivery.phase = "queued";
       const value = applicationJson(input);
       const targets = this.targets(value, channel);
       if (!targets.length) throw new SecurityError("approval_required", "No approved bridge is available");
+      // Relay reconnection invalidates queued relay work, while established direct links have a separate lifetime.
+      const relayBound = !this.securityRuntime.accountManaged || (record(value) && typeof value.type === "string" && isRelayControlCommand(value.type));
       const generation = this.generation;
       const deadline = Math.min(options.deadline ?? Date.now() + this.commandTimeoutMs, Date.now() + this.commandTimeoutMs);
       const admit = () => {
-        if (this.closed || generation !== this.generation || options.signal?.aborted || !Number.isFinite(deadline) || Date.now() >= deadline) {
+        if (this.closed || (relayBound && generation !== this.generation) || options.signal?.aborted || !Number.isFinite(deadline) || Date.now() >= deadline) {
           throw new SecurityError("expired", "Encrypted request expired or was cancelled before publication");
         }
+      };
+      const beforeSend = () => {
+        admit();
+        if (options.delivery) options.delivery.phase = "attempted";
       };
       admit();
       for (const [id, expected] of this.expectations) if (expected.expiresAt <= Date.now()) this.expectations.delete(id);
@@ -405,7 +447,8 @@ export class SecureMessageClient implements MessageClient {
       return Promise.all(targets.map(bridgeId => {
         // Connection setup has its own queue: a command waiting for the direct channel must never hold up the offer that opens it.
         const setup = record(value) && typeof value.type === "string" && RELAY_ONLY.has(value.type);
-        const key = `${bridgeId}:${channel}${setup ? ":setup" : ""}`;
+        const lane = setup ? ":setup" : record(value) && value.type === "get_dashboard_events" ? ":events" : "";
+        const key = `${bridgeId}:${channel}${lane}`;
         const before = this.outbound.get(key) ?? Promise.resolve();
         const next = before.catch(() => {}).then(async () => {
         admit();
@@ -418,30 +461,46 @@ export class SecureMessageClient implements MessageClient {
         const { type, ...frame } = packet;
         const data = terminal ? { ...frame, kind: type, sessionId: route.kind === "terminal" ? route.sessionId : "" }
           : record(packet.payload) ? { ...packet, payload: { ...packet.payload, bridgeId } } : { ...packet, bridgeId };
-        const relay = async () => {
+        const fallback = async () => {
           admit();
+          if (this.securityRuntime.accountManaged && (route.kind !== "command" || !isRelayControlCommand(route.command)
+              || channel !== accountChannel("commands:rpc", this.userId))) {
+            const message = "No data connection to the bridge. Reconnect a direct link and try again.";
+            if (route.kind === "command" && typeof packet.requestId === "string") {
+              this.deliverDirect(bridgeId, route.requestId, { success: false, error: message, data: { code: "no_data_connection" } });
+              return;
+            }
+            throw new Error(message);
+          }
           await this.ensureReady(bridgeId);
           admit();
           const encrypted = await this.securityRuntime.sealApplication(bridgeId, channel, { type: "application", route, data: applicationJson(data), mcp: null });
           admit();
           this.securityRuntime.assertCanSend(bridgeId);
+          beforeSend();
           await this.raw.publish(channel, encrypted);
         };
         if (route.kind === "command" && typeof packet.requestId === "string") {
           const gateway = isPeerRoutedCommand(route.command) ? this.peerRoutes.get(bridgeId) : undefined;
+          const direct = this.direct;
+          // A stale gateway report must not prevent opening a fresh connection to the owner.
+          const tryOwner = async () => {
+            admit();
+            if (gateway && direct && await this.viaDirect(bridgeId, route, data, deadline, beforeSend, fallback, direct)) return;
+            await fallback();
+          };
           const next = async () => {
             admit();
-            if (gateway && this.peerRoutes.get(bridgeId) === gateway && await this.viaDirect(bridgeId, route, data, deadline, relay,
-              (target, request, body, timeoutMs) => this.peerCommand(target, gateway, request, body, timeoutMs, admit))) return;
-            await relay();
+            const current = isPeerRoutedCommand(route.command) ? this.peerRoutes.get(bridgeId) : undefined;
+            if (current && await this.viaDirect(bridgeId, route, data, deadline, beforeSend, tryOwner,
+              (target, request, body, timeoutMs) => this.peerCommand(target, current, request, body, timeoutMs, admit, beforeSend))) return;
+            await tryOwner();
           };
-          // Prefer an attached route to the destination. An available gateway also avoids signaling to open a new peer.
-          const direct = this.direct;
           const first: DirectCommandSender | null = gateway && direct
-            ? (id, request, body, timeoutMs) => direct(id, request, body, timeoutMs, true) : direct;
-          if (await this.viaDirect(bridgeId, route, data, deadline, next, first)) return;
+            ? (id, request, body, timeoutMs) => direct(id, request, body, timeoutMs, true, beforeSend) : direct;
+          if (await this.viaDirect(bridgeId, route, data, deadline, beforeSend, next, first)) return;
           await next();
-        } else await relay();
+        } else await fallback();
         });
         this.outbound.set(key, next);
         void next.finally(() => { if (this.outbound.get(key) === next) this.outbound.delete(key); }).catch(() => {});
@@ -482,8 +541,15 @@ export class SecureMessageClient implements MessageClient {
       if (this.recovering.get(bridgeId) === cycle) this.recovering.delete(bridgeId);
     });
   }
-  observe(bridgeId: string, application: SecureApplication): boolean {
+  observe(bridgeId: string, application: SecureApplication, fromRelay = false): boolean {
     const value = application.data;
+    if (fromRelay && this.securityRuntime.accountManaged) {
+      if (application.route.kind === "response") {
+        const expected = this.expectations.get(application.route.requestId);
+        if (!expected || !isRelayControlCommand(expected.command)) return false;
+      } else if (application.route.kind !== "publication" || !record(value)
+        || typeof value.type !== "string" || !isSignalMessage({ type: value.type }) || value.bridgeId !== bridgeId) return false;
+    }
     if (!record(value)) return true;
     const register = (session: unknown) => {
       if (record(session) && session.bridgeId === bridgeId && typeof session.id === "string") this.sessionOwners.set(session.id, bridgeId);
@@ -523,9 +589,13 @@ export class SecureMessageClient implements MessageClient {
     const requestId = command.requestId;
     return new Promise((resolve, reject) => {
       const cancellation = new AbortController(); const deadline = Date.now() + this.commandTimeoutMs;
-      const timer = setTimeout(() => { cancellation.abort(); this.pending.delete(requestId); reject(new SecurityError("outcome_unknown", "Bridge delivery is uncertain")); }, this.commandTimeoutMs);
+      const delivery: CommandDelivery = {};
+      const timer = setTimeout(() => {
+        cancellation.abort(); this.pending.delete(requestId);
+        reject(new SecurityError(delivery.phase === "queued" ? "expired" : "outcome_unknown", commandTimeoutMessage(String(command.type), delivery)));
+      }, this.commandTimeoutMs);
       this.pending.set(requestId, { resolve: value => { cancellation.abort(); resolve(value); }, reject: error => { cancellation.abort(); reject(error); }, timer });
-      void this.publish(accountChannel("commands:rpc", this.userId), command, { deadline, signal: cancellation.signal }).catch(error => {
+      void this.publish(accountChannel("commands:rpc", this.userId), command, { deadline, signal: cancellation.signal, delivery }).catch(error => {
         clearTimeout(timer); cancellation.abort(); this.pending.delete(requestId); reject(error);
       });
     });

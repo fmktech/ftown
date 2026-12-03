@@ -77,10 +77,12 @@ interface ReceivedHook { channel: string; eventName: string; gzip: boolean; orig
 async function observeHooks(page: Page): Promise<{ received: ReceivedHook[]; brokerFrames: string[] }> {
   const received: ReceivedHook[] = [];
   const brokerFrames: string[] = [];
-  page.on("websocket", socket => socket.on("framereceived", frame => {
-    const payload = typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8");
-    brokerFrames.push(payload);
-  }));
+  page.on("websocket", socket => {
+    if (new URL(socket.url()).pathname !== "/connection/websocket") return;
+    socket.on("framereceived", frame => {
+      brokerFrames.push(typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8"));
+    });
+  });
   await page.exposeFunction("__recordDecryptedHook", (event: ReceivedHook) => { received.push(event); });
   await page.addInitScript(() => {
     const subtle = crypto.subtle;
@@ -99,7 +101,7 @@ async function observeHooks(page: Page): Promise<{ received: ReceivedHook[]; bro
         const header: unknown = JSON.parse(new TextDecoder().decode(additionalData));
         if (!Array.isArray(header) || header.length !== 13 || header[0] !== "ftown/e2ee/v1"
           || header[1] !== "ftown_encrypted" || header[2] !== 1 || header[8] !== "application"
-          || typeof header[7] !== "string" || !/^events:[^#]+#.+$/.test(header[7])) return result;
+          || typeof header[7] !== "string" || !header[7].startsWith("direct:")) return result;
         const bytes = new Uint8Array(result);
         const gzip = bytes[0] === 0x1f && bytes[1] === 0x8b;
         const plaintext = gzip
@@ -107,13 +109,18 @@ async function observeHooks(page: Page): Promise<{ received: ReceivedHook[]; bro
           : new TextDecoder().decode(result);
         const application: unknown = JSON.parse(plaintext);
         if (!object(application) || application.type !== "application" || !object(application.route)
-          || application.route.kind !== "publication" || !object(application.data)) return result;
-        const event = application.data;
-        if (event.type !== "hook_event" || typeof event.eventName !== "string" || !object(event.data)) return result;
+          || application.route.kind !== "response" || !object(application.data) || !object(application.data.response)) return result;
+        const page = application.data.response.data;
+        if (!object(page) || !Array.isArray(page.events)) return result;
         const observer = globalThis as unknown as { __recordDecryptedHook: (event: ReceivedHook) => Promise<void> };
-        await observer.__recordDecryptedHook({ channel: header[7], eventName: event.eventName, gzip, originalBytes: new TextEncoder().encode(plaintext).byteLength,
-          notificationType: typeof event.data.notification_type === "string" ? event.data.notification_type : undefined,
-          toolName: typeof event.data.tool_name === "string" ? event.data.tool_name : undefined });
+        for (const item of page.events) {
+          if (!object(item) || typeof item.channel !== "string" || !object(item.data)) continue;
+          const event = item.data;
+          if (event.type !== "hook_event" || typeof event.eventName !== "string" || !object(event.data)) continue;
+          await observer.__recordDecryptedHook({ channel: item.channel, eventName: event.eventName, gzip, originalBytes: new TextEncoder().encode(plaintext).byteLength,
+            notificationType: typeof event.data.notification_type === "string" ? event.data.notification_type : undefined,
+            toolName: typeof event.data.tool_name === "string" ? event.data.tool_name : undefined });
+        }
       } catch { /* Observer parsing/binding failures cannot change native crypto behavior. */ }
       return result;
     } });
@@ -310,19 +317,7 @@ for (const viewport of [
           && event.notificationType === hook.data.notification_type && event.toolName === hook.data.tool_name,
         )).toBe(true);
         const wire = brokerFrames.slice(beforeFrames).join("\n");
-        const encryptedPublication = wire.split("\n").some(line => {
-          try {
-            const reply = JSON.parse(line) as { push?: { pub?: { data?: unknown } } } | null;
-            const packet = reply?.push?.pub?.data;
-            const envelope = (value: unknown): boolean => value !== null && typeof value === "object"
-              && "type" in value && value.type === "ftown_encrypted" && "version" in value && value.version === 1
-              && "enc" in value && typeof value.enc === "string" && "ciphertext" in value && typeof value.ciphertext === "string";
-            return envelope(packet) || (packet !== null && typeof packet === "object" && "type" in packet
-              && packet.type === "ftown_encrypted_batch" && "version" in packet && packet.version === 1
-              && "envelopes" in packet && Array.isArray(packet.envelopes) && packet.envelopes.length > 0 && packet.envelopes.every(envelope));
-          } catch { return false; }
-        });
-        expect(encryptedPublication, "Browser received an encrypted hook publication").toBe(true);
+        expect(wire).not.toContain(`events:${targetId}#`);
         expect(wire).not.toContain("hook_event");
         expect(wire).not.toContain("notification_type");
         expect(wire).not.toContain("tool_name");

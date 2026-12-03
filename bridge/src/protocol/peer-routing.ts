@@ -14,11 +14,19 @@ export function peerRouteChannel(gatewayId: string, targetId: string): string {
   return `direct:peer-hop:${gatewayId}:${targetId}`;
 }
 
-const routableCommands = new Set([
-  'list_sessions', 'get_attention_summary', 'get_session_attention',
-  'answer_session_attention', 'resolve_session_attention', 'send_message',
+/** Commands permitted to cross the account rendezvous service, including trust recovery. */
+const relayControls = new Set([
+  'webrtc_offer', 'webrtc_answer', 'webrtc_ice', 'webrtc_close',
+  'ledger_head', 'ledger_chain', 'security_devices', 'security_invite', 'security_revoke',
 ]);
 
+export function isRelayControlCommand(command: string): boolean {
+  return relayControls.has(command);
+}
+
+/** The owner still classifies and authorizes every command using the original browser principal. */
 export function isPeerRoutedCommand(command: string): boolean {
-  return routableCommands.has(command);
+  // A bridge update starts only after delivery on the owner's own transport.
+  return command !== 'update_bridge' && !isRelayControlCommand(command) && command !== 'terminal_watch' && command !== 'terminal_unwatch'
+    && command !== 'get_peer_routes' && command !== 'forward_peer_packet';
 }

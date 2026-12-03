@@ -9,7 +9,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanup, PeerConnection } from 'node-datachannel';
 import { LocalApiServer } from './local-api-server.js';
@@ -123,21 +123,14 @@ test('a bridge lists the other bridges of its account, never itself', async t =>
   assert.deepEqual((await peers.list()).map(peer => [peer.bridgeId, peer.label]), [['desk-0001', 'Desk']]);
 });
 
-test('a peer bridge drives another bridge\'s local API over the sealed relay as a read + control principal', async t => {
-  const w = await world();
-  const studio = await bridge(t, w, w.studio, w.both);
-  const desk = await bridge(t, w, w.desk, w.both);
-  const transport = relay(w, desk, echo);
-  const peers = new PeerControl(studio, transport);
-
+test('a peer bridge drives another bridge over a direct link as a read + control principal', async t => {
+  const { peers } = await linked(t, await world());
   const listed = await peers.http('Desk', 'GET', '/api/sessions');
   assert.equal(listed.status, 200);
   assert.deepEqual(listed.body, { method: 'GET', path: '/api/sessions', sender: 'bridge', permissions: ['read', 'control'], body: null });
 
   const created = await peers.http('desk-0001', 'POST', '/api/sessions', { shellType: 'claude', prompt: 'hi' });
   assert.deepEqual((created.body as { body: ApplicationJson }).body, { shellType: 'claude', prompt: 'hi' });
-  // One handshake, then reuse of the learned receiver epoch: hello + 2 requests.
-  assert.equal(transport.sent, 3);
 
   // Resolution by id prefix too.
   assert.equal((await peers.http('desk', 'GET', '/api/archive')).status, 200);
@@ -148,11 +141,12 @@ test('a peer restart (new receiver epoch) is retried once with a fresh handshake
   const studio = await bridge(t, w, w.studio, w.both);
   const first = await bridge(t, w, w.desk, w.both);
   let target = first;
-  const transport: PeerTransport = {
-    peerChannel: () => CHANNEL(w),
-    peerExchange: packet => executeSecurePacket(target, packet, { transport: 'cloud', channel: CHANNEL(w), bridgeId: target.bridgeId, pairId: null }, echo),
-  };
-  const peers = new PeerControl(studio, transport);
+  const pairId = randomUUID();
+  const channel = peerLinkChannel(target.bridgeId, pairId);
+  const peers = new PeerControl(studio, relay(w, first, echo), {
+    channel: () => channel, ensure: async () => true,
+    exchange: (_id, packet) => executeSecurePacket(target, packet, { transport: 'bridge-link', channel, bridgeId: target.bridgeId, pairId }, echo),
+  });
   assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
   target = await bridge(t, w, w.desk, w.both); // same keys, new process: new receiverEpoch
   assert.notEqual(target.receiverEpoch, first.receiverEpoch);
@@ -169,10 +163,8 @@ test('admin (security) operations are refused to peer bridges', async t => {
 
 test('a bridge revoked in the ledger can no longer drive its former peers', async t => {
   const w = await world();
-  const studio = await bridge(t, w, w.studio, w.both);
-  const desk = await bridge(t, w, w.desk, w.deskRevokedStudio);
-  const peers = new PeerControl(studio, relay(w, desk, echo));
-  await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'));
+  const { peers } = await linked(t, w, w.deskRevokedStudio);
+  await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), /No data connection/);
   // And the revoked bridge sees no peers of its own once it holds that ledger.
   const revoked = await bridge(t, w, w.studio, w.deskRevokedStudio);
   assert.deepEqual(revoked.peerBridges(), []);
@@ -192,14 +184,14 @@ test('targets are validated before anything is sent', async t => {
   assert.equal(transport.sent, 0);
 });
 
-test('an unreachable peer is reported as such (504) and probed as offline', async t => {
+test('presence probes remain independent of an unavailable data link', async t => {
   const w = await world();
   const studio = await bridge(t, w, w.studio, w.both);
   const desk = await bridge(t, w, w.desk, w.both);
   const transport = relay(w, desk, echo);
   transport.online = false;
   const peers = new PeerControl(studio, transport);
-  await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), (error: unknown) => error instanceof PeerTargetError && error.status === 504);
+  await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), (error: unknown) => error instanceof PeerTargetError && error.status === 503);
   assert.deepEqual((await peers.list(true)).map(peer => peer.online), [false]);
   transport.online = true;
   assert.deepEqual((await peers.list(true)).map(peer => peer.online), [true]);
@@ -307,7 +299,11 @@ async function linked(t: TestContext, w: World, deskChain: Chain = w.both, api?:
   const studioLinks = new PeerLinks({ ...quiet, bridgeId: studio.bridgeId, endpointId: studio.endpoint.id, peers: () => studio.peerBridges(),
     execute: (packet, route) => executeSecurePacket(studio, packet, route, echo) });
   t.after(() => { studioLinks.closeAll(); deskLinks.closeAll(); });
-  const transport = relay(w, desk, serve);
+  const transport = relay(w, desk, async message => {
+    const route = message.application.route;
+    assert.ok(route.kind === 'http' && route.method === 'POST' && route.path === '/api/peers/link', 'Only the WebRTC offer may cross the relay');
+    return serve(message);
+  });
   const peers = new PeerControl(studio, transport, studioLinks);
   // The link is opened beside the first request; wait for that attempt itself to finish.
   const settle = async () => { await peers.linked('Desk').catch(() => false); };
@@ -533,7 +529,7 @@ test('a link accepts only envelopes sealed for it, only cross-bridge requests, a
     (error: unknown) => error instanceof BridgeSecurityError && error.code === 'wrong_context');
 });
 
-test('a dropped link falls back to the relay; an unanswered change is reported, never repeated', async t => {
+test('a dropped link reports an unconfirmed write and reconnects for the next request', async t => {
   const w = await world();
   const { peers, transport, connections, studioLinks, settle } = await linked(t, w);
   await peers.http('Desk', 'GET', '/api/sessions'); await settle();
@@ -547,19 +543,19 @@ test('a dropped link falls back to the relay; an unanswered change is reported, 
   assert.equal(transport.sent, before);
   assert.equal(studioLinks.status().length, 0, 'the unanswered link is closed');
 
-  // With no link, the next request travels over the relay again.
+  // The next request negotiates a new direct link.
   assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
   assert.ok(transport.sent > before);
 });
 
-test('a read that goes unanswered on the link is retried over the relay', async t => {
+test('an unanswered read reports loss without putting its request on the relay', async t => {
   const w = await world();
   const { peers, transport, connections, settle } = await linked(t, w);
   await peers.http('Desk', 'GET', '/api/sessions'); await settle();
   const before = transport.sent;
   connections[0].channel!.drop = true;
-  assert.equal((await peers.http('Desk', 'GET', '/api/sessions', undefined, 50)).status, 200);
-  assert.ok(transport.sent > before);
+  await assert.rejects(peers.http('Desk', 'GET', '/api/sessions', undefined, 50), /Direct read lost/);
+  assert.equal(transport.sent, before);
 });
 
 test('a bridge revoked in the ledger gets no link', async t => {
@@ -592,11 +588,11 @@ test('a failed link attempt backs off instead of retrying on every request', asy
   t.after(() => links.closeAll());
   const peers = new PeerControl(studio, relay(w, desk, serve), links);
   for (let i = 0; i < 3; i++) {
-    assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
+    await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), /No data connection/);
     assert.equal(await peers.linked('Desk'), false);
   }
   assert.equal(offers, 1);
-  // The one attempt says why it failed: nothing else reports it, the request itself succeeded over the relay.
+  // The one negotiation records the failure reason.
   assert.deepEqual(logged, ['[Peers] Direct link to Desk not opened: Link refused (403)']);
 });
 
@@ -775,6 +771,7 @@ test('a browser resolves attention through an authenticated peer with the relay 
   const dispatch = (security: BridgeSecurityService) => async (message: VerifiedApplication): Promise<ApplicationJson> => {
     let response: CommandResponse | undefined;
     await createCommandHandler({ bridgeId: security.bridgeId, security, peerControl: peers, attentionStore: attention,
+      hostResources: async () => ({ sampledAt: 123, cpuPercent: 25, freeRamBytes: 50, totalRamBytes: 100, freeDiskBytes: 200 }),
       sessionController: { get: async () => ({ id: sessionId, bridgeId: desk.bridgeId, status: 'running' }) } as unknown as SessionController,
       publishCommandResponse: async value => { response = value; } })(message.application.data as unknown as Command, message);
     assert.ok(response);
@@ -816,6 +813,9 @@ test('a browser resolves attention through an authenticated peer with the relay 
     return forward(browser, req);
   };
   assert.equal((await send('get_peer_routes', {})).success, false);
+  const resources = await send('get_host_resources', {});
+  assert.equal(resources.success, true);
+  assert.equal((await decrypt(browser, desk, resources.data.packet, innerChannel, 'application')).data.response.data.hostResources.cpuPercent, 25);
   const resolved = await send('resolve_session_attention', { sessionId, eventId: event.id });
   assert.equal(resolved.success, true);
   assert.equal((await decrypt(browser, desk, resolved.data.packet, innerChannel, 'application')).data.response.success, true);

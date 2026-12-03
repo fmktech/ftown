@@ -817,7 +817,7 @@ export function useAllSessionEvents(
     for (const bridgeId of bridgeIds) {
       // A synthetic command subscription for a direct-only bridge may arrive on either side of the route change render.
       // Its direct route effect below also covers sessions discovered after that notification.
-      if (!directOnly.current?.has(bridgeId)) reconcileBridge(bridgeId);
+      if (client?.securityRuntime?.accountManaged || !directOnly.current?.has(bridgeId)) reconcileBridge(bridgeId);
     }
   }), [rpc?.onSubscribed, client, userId, reconcileBridge]);
 

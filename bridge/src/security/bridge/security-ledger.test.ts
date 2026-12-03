@@ -702,14 +702,17 @@ test('an account device application is admitted while it is in the trusted roste
   const w = await world();
   const h = await harness(t, w, w.withPhone);
   await h.security.startLedger();
-  const route: InboundTransportContext = { transport: 'cloud', bridgeId: BRIDGE, channel: `commands:rpc#${w.accountId}`, pairId: null };
-  const packet = async () => {
+  const route: InboundTransportContext = { transport: 'webrtc', bridgeId: BRIDGE, channel: `direct:webrtc:${BRIDGE}:pair`, pairId: 'pair' };
+  const relay: InboundTransportContext = { transport: 'cloud', bridgeId: BRIDGE, channel: `commands:rpc#${w.accountId}`, pairId: null };
+  const packet = async (context = route) => {
     const requestId = randomUUID();
-    const application: SecureApplication = { type: 'application', route: { kind: 'http', requestId, method: 'GET', path: '/api/sessions' }, data: {}, mcp: null };
+    const application: SecureApplication = { type: 'application', route: { kind: 'command', command: 'list_sessions', requestId, sessionId: null },
+      data: { type: 'list_sessions', requestId, payload: { bridgeId: BRIDGE } }, mcp: null };
     return seal(w.laptop.identity, w.bridge.endpoint, { type: 'ftown_encrypted', version: 1, senderId: w.laptop.identity.endpoint.id,
-      recipientId: w.bridge.endpoint.id, ownerId: w.accountId, bridgeId: BRIDGE, channel: route.channel, purpose: 'application', messageId: requestId,
+      recipientId: w.bridge.endpoint.id, ownerId: w.accountId, bridgeId: BRIDGE, channel: context.channel, purpose: 'application', messageId: requestId,
       createdAt: START, expiresAt: START + 60_000, receiverEpoch: h.security.receiverEpoch }, new TextEncoder().encode(JSON.stringify(application)));
   };
+  await assert.rejects(h.security.acceptApplication(await packet(relay), relay), code('wrong_context'));
   const accepted = await h.security.acceptApplication(await packet(), route);
   assert.equal(accepted.principal.endpoint.id, w.laptop.identity.endpoint.id);
   assert.equal(await h.security.offerLedger(w.revokeLaptop.ledger, 'relay'), 'adopt');

@@ -72,9 +72,14 @@ const TRANSPORT_MODE_BADGES: Record<TerminalTransportMode, TransportModeBadgeCon
     glow: "var(--accent-glow)",
   },
   centrifugo: {
-    label: "Cloud",
-    title: "Terminal relayed through the cloud (Centrifugo).",
+    label: "Solo hub",
+    title: "Terminal connected through your self-hosted Solo hub.",
     color: "var(--text-muted)",
+  },
+  unavailable: {
+    label: "No terminal connection",
+    title: "Waiting for a direct connection to the session’s bridge. Terminal input is paused.",
+    color: "var(--status-pending)",
   },
   connecting: {
     label: "…",
@@ -83,11 +88,11 @@ const TRANSPORT_MODE_BADGES: Record<TerminalTransportMode, TransportModeBadgeCon
   },
 };
 
-/** Cloud-mode tooltip text, varied by why the fallback happened — label stays "Cloud" always. */
+/** Show how this Solo terminal reached the LAN hub. */
 const CENTRIFUGO_REASON_TITLES: Record<Exclude<FallbackReason, null>, string> = {
   pairing_failed:
-    "P2P unavailable — connection blocked (VPN or firewall may be interfering). Terminal relayed through the cloud.",
-  peer_lost: "P2P connection lost — terminal relayed through the cloud.",
+    "Direct connection unavailable. Terminal connected through your Solo hub.",
+  peer_lost: "Direct connection lost. Terminal connected through your Solo hub.",
 };
 
 function TransportModeBadge({
@@ -163,7 +168,11 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
   const { subscribe, sendInput, sendResize, mode, fallbackReason } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen);
   const sendInputRef = useRef(sendInput);
-  sendInputRef.current = sendInput;
+  sendInputRef.current = (data) => {
+    if (!transport || !sessionId || transport.getMode(sessionId) === "unavailable") return;
+    sendInput(data);
+    if (isLoneInterrupt(data)) onInterruptRef.current?.();
+  };
   const sendResizeRef = useRef(sendResize);
   sendResizeRef.current = sendResize;
 
@@ -198,7 +207,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   useImperativeHandle(ref, () => ({
     sendInput(data: string) {
       sendInputRef.current(data);
-      if (isLoneInterrupt(data)) onInterruptRef.current?.();
     },
     focus() {
       const term = xtermRef.current as unknown as { focus?: () => void } | null;
@@ -428,7 +436,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     // Wire xterm input to the transport
     const dataDisposable = term.onData((data) => {
       sendInputRef.current(data);
-      if (isLoneInterrupt(data)) onInterruptRef.current?.();
     });
 
     const resizeDisposable = term.onResize(({ cols, rows }) => {

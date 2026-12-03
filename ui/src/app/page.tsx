@@ -138,12 +138,12 @@ const TRANSPORT_LADDER = [
   {
     rung: "P2P",
     glow: true,
-    desc: "WebRTC DataChannel over LAN or localhost, STUN only. Data stays on your network.",
+    desc: "WebRTC DataChannel over LAN or localhost, STUN only. Terminal data travels directly between the endpoints.",
   },
   {
-    rung: "Cloud",
+    rung: "Discovery",
     glow: false,
-    desc: "Centrifugo relay — the reliable fallback used only when both direct rungs fail.",
+    desc: "Centrifugo introduces paired devices and carries WebRTC setup and trust updates.",
   },
 ] as const;
 
@@ -427,7 +427,7 @@ export default async function LandingPage() {
         {/* Transport ladder */}
         <div className="mt-8 w-full max-w-[720px]">
           <div className="text-[11px] font-semibold tracking-[0.08em] uppercase text-[var(--text-muted)] mb-4 text-center">
-            Every session tries the ladder, in order
+            How your dashboard reaches a bridge
           </div>
           <div className="grid sm:grid-cols-3 gap-3">
             {TRANSPORT_LADDER.map((t) => (
@@ -455,8 +455,7 @@ export default async function LandingPage() {
             ))}
           </div>
           <div className="mt-3 text-[11px] text-[var(--text-faint)] text-center">
-            While on Cloud, the browser keeps retrying Local and P2P in the background and
-            seamlessly flips a live session back up the ladder with a full screen resync — no reload.
+            If the direct connection drops, the browser reconnects and requests a fresh terminal screen.
           </div>
         </div>
 

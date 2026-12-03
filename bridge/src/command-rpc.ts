@@ -5,7 +5,7 @@ import { ProjectBoardChanged } from './project-board-store.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, PEER_ROUTE_LIMIT, peerRouteChannel } from './protocol/peer-routing.js';
 import type { PeerControl } from './peer-control.js';
-import type { VerifiedApplication } from './security/protocol.js';
+import type { ApplicationJson, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { ledgerChainPage, ledgerHeadAnswer, parseLedgerChainQuery, parseLedgerHeadQuery, type HeldLedger } from './security/bridge/ledger-rpc.js';
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -83,6 +83,7 @@ interface ExecError {
 }
 
 export interface CommandRpcDeps extends BoardCommandDeps {
+  dashboardEvents?: (after: number, epoch: string | null) => Promise<ApplicationJson>;
   peerControl?: Pick<PeerControl, 'list' | 'directHttp'>;
   hostResources?: ReturnType<typeof import('./host-resources.js').hostResourceSampler>;
   sessionController: SessionController;
@@ -177,7 +178,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
   const { bridgeId, sessionController } = deps;
 
   return async function handleCommand(command: Command, verified?: VerifiedApplication): Promise<void> {
-    console.log(`[Bridge] Received command: ${command.type} (requestId: ${command.requestId})`);
+    if (command.type !== 'get_dashboard_events') console.log(`[Bridge] Received command: ${command.type} (requestId: ${command.requestId})`);
 
     const payloadBridgeId = command.payload && typeof command.payload === 'object' && !Array.isArray(command.payload)
       ? (command.payload as Record<string, unknown>).bridgeId as string | undefined : undefined;
@@ -354,6 +355,16 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           if (scope !== 'bridge' && scope !== 'global') throw new Error('Invalid instruction scope');
           if (writing && typeof text !== 'string') throw new Error('Expected Markdown text');
           const data = writing ? saveInstructions(scope, text as string) : readRevision(scope);
+          response = { requestId: command.requestId, success: true, data };
+          break;
+        }
+        case 'get_dashboard_events': {
+          const { after, epoch } = command.payload as Record<string, unknown>;
+          if (!verified || verified.principal.endpoint.kind !== 'browser' || !deps.dashboardEvents
+            || typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0
+            || !(epoch === null || typeof epoch === 'string' && epoch.length <= 100)) throw new Error('Invalid event cursor');
+          const data = await deps.dashboardEvents(after, epoch);
+          await revalidateAttentionRead(deps, verified);
           response = { requestId: command.requestId, success: true, data };
           break;
         }

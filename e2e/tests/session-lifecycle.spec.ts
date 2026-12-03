@@ -4,15 +4,13 @@ import { mkdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "../helpers/fixtures";
 import {
-  sharedAccountId,
   login,
   waitForBridgeOnline,
   createShellSession,
   openSession,
   runMarkerInTerminal,
 } from "../helpers/app";
-import { sessionIdsFor, waitForNewSessionId } from "../helpers/centrifugo";
-import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
+import { bridgeApiFetch, readBridgePointer, waitForSessionId } from "../helpers/bridge-api";
 import { restartBridge } from "../helpers/bridge-process";
 import { BRIDGE_HOME, seedClaudeTranscript } from "../helpers/bridge-fixtures";
 
@@ -313,7 +311,6 @@ test.describe("session lifecycle", () => {
   });
 
   test("drag a root between two children to enter their subgroup", async ({ page }) => {
-    const accountId = sharedAccountId();
     await login(page);
     await waitForBridgeOnline(page);
 
@@ -348,7 +345,6 @@ test.describe("session lifecycle", () => {
   });
 
   test("drag a child to another parent and back to the project root", async ({ page }) => {
-    const accountId = sharedAccountId();
     await login(page);
     await waitForBridgeOnline(page);
 
@@ -390,15 +386,14 @@ test.describe("session lifecycle", () => {
 
   test("create → interact → stop → remove (controller CRUD round-trip)", async ({ page }, testInfo) => {
     test.setTimeout(150_000);
-    const accountId = sharedAccountId();
     await login(page);
     await waitForBridgeOnline(page);
 
     // --- CREATE + INTERACT (data plane up) ---
     const name = `crud-long-session-name-for-header-layout-and-truncation-${Date.now()}`;
-    const before = await sessionIdsFor(accountId);
+
     await createShellSession(page, name);
-    const sid = await waitForNewSessionId(accountId, before);
+    const sid = await waitForSessionId(name);
     await openSession(page, name);
     await runMarkerInTerminal(page, `CRUD${Date.now()}`);
 
@@ -468,15 +463,14 @@ test.describe("session lifecycle", () => {
     // Restart (≤40s presence wait) + two marker round-trips need headroom over the 90s default.
     test.setTimeout(180_000);
 
-    const accountId = sharedAccountId();
     await login(page);
     await waitForBridgeOnline(page);
 
     // --- CREATE + confirm running (marker round-trips) ---
     const name = `resurrect-${Date.now()}`;
-    const before = await sessionIdsFor(accountId);
+
     await createShellSession(page, name);
-    const sid = await waitForNewSessionId(accountId, before);
+    const sid = await waitForSessionId(name);
     await openSession(page, name);
     await runMarkerInTerminal(page, `PRE${Date.now()}`);
     await expect

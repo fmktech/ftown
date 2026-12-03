@@ -2,7 +2,14 @@ import type { SecurityCommand, SecurityCommandResults } from "@security/protocol
 import type { SecureEndpointRuntime } from "./secure-endpoint-runtime";
 
 /** Shared authenticated message transport used by cloud and local dashboards. */
-export interface MessagePublishOptions { deadline?: number; signal?: AbortSignal }
+export interface CommandDelivery { phase?: "queued" | "attempted" }
+export interface MessagePublishOptions { deadline?: number; signal?: AbortSignal; delivery?: CommandDelivery }
+
+export function commandTimeoutMessage(command: string, delivery: CommandDelivery): string {
+  if (delivery.phase === "queued") return `${command} timed out before it was sent. Reconnect a data path and try again.`;
+  if (delivery.phase === "attempted") return `${command} timed out after transmission. The bridge did not confirm delivery. Refresh before retrying.`;
+  return `${command} timed out`;
+}
 export interface MessageEvents {
   publication: { data: unknown; info?: { user?: string }; offset?: number; epoch?: string };
   /** Synthetic command-ready signals identify the bridges that recovered. Broker resubscriptions cover all bridges. */

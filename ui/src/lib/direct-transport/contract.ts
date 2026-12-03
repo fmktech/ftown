@@ -18,10 +18,10 @@ export interface BridgeLocalAdvert {
   localNonce?: string;
 }
 
-export type TerminalTransportMode = 'direct' | 'local' | 'centrifugo' | 'connecting';
+export type TerminalTransportMode = 'direct' | 'local' | 'centrifugo' | 'connecting' | 'unavailable';
 
 /**
- * Why a session ended up on the centrifugo fallback path. `null` when direct
+ * Why a terminal lost or could not establish its direct connection. `null` when direct
  * (or not yet resolved). UI-only diagnostic — additive extension to the
  * frozen wire contract above (no wire-format change), following the same
  * precedent as `onNewWatcher`.
@@ -50,7 +50,7 @@ export interface TerminalTransportApi {
   onBridgeReachabilityChange(cb: (bridgeId: string, reachable: boolean) => void): () => void;
   /** Reports the current bridges offering dashboard commands over an attached Local/P2P channel, then every change. */
   onDirectCommandBridgesChange(cb: (bridgeIds: readonly string[]) => void): () => void;
-  /** Why the session is on the centrifugo path; `null` for direct/connecting. */
+  /** Why the direct connection is unavailable; `null` for direct/connecting. */
   getFallbackReason(sessionId: string): FallbackReason;
   dispose(): void;
 }

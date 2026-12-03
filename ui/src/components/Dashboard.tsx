@@ -298,20 +298,24 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const { bridges, prepareLocalAccess } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
   useEffect(() => securityRuntime?.onChange(() => setSecurityGeneration(value => value + 1)), [securityRuntime]);
-  // Losing the relay marks its handshake offline even if an authenticated direct command channel is still open.
-  const readyBridges = useMemo(() => bridges.filter(({ bridgeId, directOnly }) => {
-    const status = securityRuntime?.state(bridgeId).status;
-    if (connectionStatus === "connected" && !directOnly && status === "ready") return true;
-    return directCommandBridgeIds.has(bridgeId) && !!securityRuntime?.bridge(bridgeId) &&
-      (status === "ready" || status === "connecting" || status === "offline");
-  }), [bridges, securityRuntime, securityGeneration, connectionStatus, directCommandBridgeIds]);
   const { routes: peerRoutes, lastSeen: peerLastSeen } = usePeerRoutes(client, directCommandBridgeIds, securityGeneration, refreshSessions);
+  const readyBridges = useMemo(() => {
+    const ready = bridges.filter(({ bridgeId, directOnly }) => {
+      const status = securityRuntime?.state(bridgeId).status;
+      if (!accountId && connectionStatus === "connected" && !directOnly && status === "ready") return true;
+      return (directCommandBridgeIds.has(bridgeId) || peerRoutes.has(bridgeId)) && !!securityRuntime?.bridge(bridgeId) &&
+        (status === "ready" || status === "connecting" || status === "offline");
+    });
+    const present = new Set(ready.map(bridge => bridge.bridgeId));
+    for (const [bridgeId, route] of peerRoutes) if (!present.has(bridgeId)) {
+      ready.push({ bridgeId, clientId: bridgeId, hostname: route.label, connectedAt: "", directOnly: true });
+    }
+    return ready;
+  }, [accountId, bridges, securityRuntime, securityGeneration, connectionStatus, directCommandBridgeIds, peerRoutes]);
   const commandReadyIds = useMemo(() => new Set(readyBridges.map(bridge => bridge.bridgeId)), [readyBridges]);
-  const attentionReadyIds = useMemo(() => new Set([...commandReadyIds, ...peerRoutes.keys()]), [commandReadyIds, peerRoutes]);
-  const directOnlyCommandIds = useMemo(() => new Set([
-    ...readyBridges.filter(bridge => connectionStatus !== "connected" || bridge.directOnly).map(bridge => bridge.bridgeId),
-    ...[...peerRoutes.keys()].filter(id => connectionStatus !== "connected" || !commandReadyIds.has(id)),
-  ]), [readyBridges, commandReadyIds, connectionStatus, peerRoutes]);
+  const directOnlyCommandIds = useMemo(() => new Set(readyBridges.filter(bridge =>
+    accountId || connectionStatus !== "connected" || bridge.directOnly || peerRoutes.has(bridge.bridgeId)).map(bridge => bridge.bridgeId)
+  ), [accountId, readyBridges, connectionStatus, peerRoutes]);
   const [resourcesByBridge, setResourcesByBridge] = useState(new Map<string, HostResources>());
   const statsCommand = useRef(rpc.sendCommand);
   statsCommand.current = rpc.sendCommand;
@@ -484,7 +488,7 @@ PY`;
     if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
   }, [projectSessions, selectedSessionId]);
   const canReply = (bridgeId: string) => !!securityRuntime?.bridge(bridgeId)?.permissions.includes("control");
-  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), attentionReadyIds, canReply, peerRoutes);
+  const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply, peerRoutes);
   // Parent-routed non-escalated items wait "with parent": they never count toward needs-you counts or pushes.
   const waitingCount = waitingInboxCount(inbox);
   const inboxRef = useRef(inbox);
@@ -599,12 +603,12 @@ PY`;
     // is online; otherwise the remove_session command is dropped (no command
     // history) and the session genuinely persists, so the row must stay put.
     const ownerBridgeId = rawSessions.find((s) => s.id === sessionId)?.bridgeId;
-    const ownerOnline = ownerBridgeId !== undefined && activeBridgeIds.has(ownerBridgeId);
+    const ownerOnline = ownerBridgeId !== undefined && (commandReadyIds.has(ownerBridgeId) || (!accountId && activeBridgeIds.has(ownerBridgeId)));
     removeSession(sessionId, onlyIfFinished, ownerOnline);
     if (selectedSessionId === sessionId) {
       setSelectedSessionId(null);
     }
-  }, [removeSession, selectedSessionId, rawSessions, activeBridgeIds]);
+  }, [removeSession, selectedSessionId, rawSessions, activeBridgeIds, commandReadyIds, accountId]);
 
   const handleCreateSessionOnBridge = useCallback((bridgeId: string) => {
     setSessionDefaults({ bridgeId });
@@ -675,7 +679,7 @@ PY`;
     const notice = sessionActivity.get(entry.session.id)?.attention;
     if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) throw new Error("This message has changed. Review the latest notice.");
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!attentionReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
+    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
     await queueSessionReply(rpc.sendCommand, { ...entry, session: current }, message);
     if (entry.notice.attentionId) await refreshSessionAttention(current.id);
@@ -685,7 +689,7 @@ PY`;
     const notice = sessionActivity.get(entry.session.id)?.attention;
     if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) return { ok: false, message: "This message has changed. Review the latest notice." };
     if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!attentionReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
+    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
     if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
     const result = await answerSessionAttention(current.id, notice, answers);
     return attentionAnswerSubmitResult(current.name || current.prompt?.slice(0, 36) || "Session", result);
@@ -701,7 +705,7 @@ PY`;
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     if (!current) return { ok: false, message: "The session is unavailable. Reconnect and try again." };
     if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!attentionReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
+    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
     if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
     // Same answer_session_attention RPC the inbox uses; the bridge allows a human answer to a parent-routed item.
     const result = await answerAttentionItem(current.id, entry.notice, answers);
@@ -717,7 +721,7 @@ PY`;
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     if (!current) throw new Error("The session is unavailable. Reconnect and try again.");
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!attentionReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
+    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
     await queueSessionReply(rpc.sendCommand, { ...entry, session: current }, message);
     await refreshSessionAttention(current.id);
@@ -913,7 +917,7 @@ PY`;
   }, []);
 
   return (
-    <PullRequestStatusProvider send={rpc.sendCommand} sessions={projectSessions} readyBridgeIds={readyBridges.map(b => b.bridgeId)} connected={connectionStatus === "connected"}>
+    <PullRequestStatusProvider send={rpc.sendCommand} sessions={projectSessions} readyBridgeIds={readyBridges.map(b => b.bridgeId)} connected={connectionStatus === "connected" || commandReadyIds.size > 0}>
     <div
       ref={rootRef}
       className="h-dvh flex flex-col"
@@ -1040,7 +1044,7 @@ PY`;
             <PushNotificationsControl localMode={localMode} accountId={userId} presentation="responsive" />
             <HeaderTooltip label="Security: computer and browser access" className="flex"><button type="button" className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center" style={{ padding: "4px 6px" }} aria-label="Open security" onClick={() => openSecurity()}><SecurityLockIcon state="unknown" /><span className="md:sr-only">Security</span></button></HeaderTooltip>
             {!accountId && <HeaderTooltip label={localMode ? "Switch to cloud" : "Switch to this computer"} className="flex"><a href={localMode ? "/dashboard" : "/local"} style={{ padding: "4px 6px" }} aria-label={localMode ? "Use Cloud" : "Use This computer"} onClick={localMode ? () => closeNavigation() : event => { event.preventDefault(); closeNavigation(); void prepareLocalAccess().then(() => { window.location.href = "/local"; }); }} className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center"><NavigationIcon kind="switch" /><span className="md:sr-only">{localMode ? "Cloud" : "This computer"}</span></a></HeaderTooltip>}
-            <p className="text-xs text-[var(--text-muted)] md:hidden">{localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`} · Selected terminal: {selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Cloud" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
+            <p className="text-xs text-[var(--text-muted)] md:hidden">{localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`} · Selected terminal: {selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"
@@ -1453,7 +1457,7 @@ PY`;
         {/* Terminal area */}
         <main aria-hidden={!isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 flex-col min-h-0 min-w-0 ${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}>
           {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
-            unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? "Waiting for a secure connection to the home bridge" : "Home bridge offline"}
+            unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home bridge online · no data connection" : "Waiting for a secure connection to the home bridge") : "Home bridge offline"}
             online={updateIds.includes(openBoard.bridgeId)}
             bridgeNames={new Map(securityBridges.filter(b => b.security.status !== "revoked").map(b => [b.bridgeId, bridgeIdentities.get(b.bridgeId)?.name ?? (b.label || b.bridgeId)]))}
             onOpenSession={handleSelectSession}
@@ -1507,6 +1511,7 @@ PY`;
           via: gateway && (bridgeIdentities.get(gateway)?.name || gateway), lastSeen: peerLastSeen?.get(b.bridgeId),
           online: directlyReachableBridgeIds.has(b.bridgeId) || gateway ? true : connectionStatus === "connected" ? activeBridgeIds.has(b.bridgeId) : null,
           ready: commandReadyIds.has(b.bridgeId),
+          noDataConnection: !!accountId && activeBridgeIds.has(b.bridgeId) && !directlyReachableBridgeIds.has(b.bridgeId) && !commandReadyIds.has(b.bridgeId),
         };
       })} resources={resourcesByBridge} close={() => setShowBridges(false)}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}

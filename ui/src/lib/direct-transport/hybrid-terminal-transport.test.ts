@@ -209,16 +209,18 @@ async function flush(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
 }
 
-function makeTransport(peerFactory: (opts: PeerFactoryOpts) => WebRtcPeerLike) {
+function makeTransport(peerFactory: (opts: PeerFactoryOpts) => WebRtcPeerLike,
+  options: Partial<ConstructorParameters<typeof HybridTerminalTransport>[0]> = {}) {
   const centrifuge = new FakeCentrifugeClient();
   const publishCommand = vi.fn<(msg: DirectCommandMessage) => void>();
   const wrappedFactory = vi.fn(peerFactory);
   const deps = {
     centrifuge,
-    userId: USER_ID,
+    userId: USER_ID, soloHub: true,
     clientId: CLIENT_ID,
     publishCommand,
     peerFactory: wrappedFactory,
+    ...options,
   };
   const transport = new HybridTerminalTransport(
     deps as unknown as ConstructorParameters<typeof HybridTerminalTransport>[0],
@@ -784,7 +786,7 @@ describe('HybridTerminalTransport — loopback ladder (loopback-transport-addend
     const getLocalAdvert = vi.fn(async () => opts.advert);
     const deps = {
       centrifuge,
-      userId: USER_ID,
+      userId: USER_ID, soloHub: true,
       clientId: CLIENT_ID,
       publishCommand,
       peerFactory,
@@ -1206,7 +1208,7 @@ describe('HybridTerminalTransport — default presence-based getLocalAdvert', ()
       return p;
     });
     // NOTE: no getLocalAdvert — the default presence query is the code under test.
-    const deps = { centrifuge, userId: USER_ID, clientId: CLIENT_ID, publishCommand, peerFactory, loopbackPeerFactory };
+    const deps = { centrifuge, userId: USER_ID, soloHub: true, clientId: CLIENT_ID, publishCommand, peerFactory, loopbackPeerFactory };
     const transport = new HybridTerminalTransport(
       deps as unknown as ConstructorParameters<typeof HybridTerminalTransport>[0],
     );
@@ -1568,7 +1570,7 @@ describe('HybridTerminalTransport — flush onto a still-subscribing input chann
       p.connectMode = 'reject';
       return p;
     });
-    const deps = { centrifuge, userId: USER_ID, clientId: CLIENT_ID, publishCommand, peerFactory };
+    const deps = { centrifuge, userId: USER_ID, soloHub: true, clientId: CLIENT_ID, publishCommand, peerFactory };
     const transport = new HybridTerminalTransport(
       deps as unknown as ConstructorParameters<typeof HybridTerminalTransport>[0],
     );
@@ -1669,7 +1671,7 @@ describe('HybridTerminalTransport — centrifugo input path keystroke ordering',
       p.connectMode = 'reject';
       return p;
     });
-    const deps = { centrifuge, userId: USER_ID, clientId: CLIENT_ID, publishCommand, peerFactory };
+    const deps = { centrifuge, userId: USER_ID, soloHub: true, clientId: CLIENT_ID, publishCommand, peerFactory };
     const transport = new HybridTerminalTransport(
       deps as unknown as ConstructorParameters<typeof HybridTerminalTransport>[0],
     );
@@ -1932,6 +1934,7 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
     advert: { value: UpgradeAdvert | null };
     backoff?: number[];
     jitter?: number;
+    soloHub?: boolean;
   }) {
     const centrifuge = new FakeCentrifugeClient();
     const publishCommand = vi.fn<(msg: DirectCommandMessage) => void>();
@@ -1948,7 +1951,7 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
     const getLocalAdvert = vi.fn(async () => state.advert.value);
     const deps = {
       centrifuge,
-      userId: USER_ID,
+      userId: USER_ID, soloHub: state.soloHub ?? true,
       clientId: CLIENT_ID,
       publishCommand,
       peerFactory,
@@ -1968,6 +1971,33 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
   function emitPublication(sub: FakeSubscription, data: unknown): void {
     for (const cb of sub.listeners['publication'] ?? []) cb({ data });
   }
+
+  it('keeps account terminal I/O off the relay through link failure and recovery', async () => {
+    const webrtcMode: { value: 'resolve' | 'reject' } = { value: 'reject' };
+    const { transport, centrifuge, publishCommand } = makeUpgradeTransport({
+      webrtcMode, loopbackMode: { value: 'reject' }, advert: { value: null }, soloHub: false,
+    });
+    const screen = vi.fn();
+    transport.subscribeTerminal('session', 'bridge-1', { onScreen: screen, onOutput: vi.fn() });
+    await flush();
+    expect(transport.getMode('session')).toBe('unavailable');
+    transport.sendInput('session', 'typed before reconnect');
+    transport.sendResize('session', 90, 33);
+    webrtcMode.value = 'resolve';
+    await vi.advanceTimersByTimeAsync(1000);
+    const peer = FakePeer.instances.at(-1)!;
+    expect(transport.getMode('session')).toBe('direct');
+    expect(peer.sendInputCalls).toEqual([]);
+    expect(peer.sendResizeCalls).toContainEqual(['session', 90, 33]);
+    peer.attachCalls[0][1].onScreen('current screen');
+    expect(screen).toHaveBeenCalledWith('current screen');
+    transport.sendInput('session', 'live');
+    expect(peer.sendInputCalls).toEqual([['session', 'live']]);
+    peer.simulateClose();
+    expect(transport.getMode('session')).toBe('unavailable');
+    expect(centrifuge.subs.size).toBe(0);
+    expect(publishCommand).not.toHaveBeenCalled();
+  });
 
   it('(T1) lands on centrifugo, both rungs failing: backoff re-runs the ladder and walks/repeats the array', async () => {
     const webrtcMode: { value: 'resolve' | 'reject' } = { value: 'reject' };
@@ -2430,7 +2460,7 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
     // NOTE: no getLocalAdvert — the default presence query is the online/advert seam.
     const deps = {
       centrifuge,
-      userId: USER_ID,
+      userId: USER_ID, soloHub: true,
       clientId: CLIENT_ID,
       publishCommand,
       peerFactory,
@@ -2726,6 +2756,26 @@ describe('HybridTerminalTransport direct commands', () => {
     const outcomes = Promise.allSettled([first.answer, second.answer]);
     FakePeer.instances[0].simulateClose();
     expect((await outcomes).map(outcome => outcome.status)).toEqual(['rejected', 'rejected']);
+  });
+
+  it('reconnects a silent account command channel even with no terminal open', async () => {
+    const { transport } = makeTransport(opts => {
+      const peer = serving(opts);
+      peer.close = () => peer.simulateClose();
+      return peer;
+    }, { soloHub: false, getLocalAdvert: async () => null, upgradeBackoffMs: [1000], upgradeJitter: 0 });
+    try {
+      const ready = vi.fn();
+      transport.onDirectCommandBridgesChange(ready);
+      const first = (await transport.directCommand('bridge-1', route, {}, 8000))!;
+      const outcome = first.answer.catch((error: Error) => error.message);
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(await outcome).toBe('Direct command timed out');
+      expect(ready).toHaveBeenLastCalledWith([]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ready).toHaveBeenLastCalledWith(['bridge-1']);
+      expect(FakePeer.instances[1].commandCalls).toHaveLength(0); // The old request was never replayed.
+    } finally { transport.dispose(); }
   });
 
   it('stops using a channel for commands after one goes unanswered', async () => {

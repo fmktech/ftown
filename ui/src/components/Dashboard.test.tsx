@@ -1000,6 +1000,13 @@ describe("mobile inbox badge", () => {
 });
 
 describe("inbox answers", () => {
+  it("shows relay presence without enabling data actions until an account bridge has a route", () => {
+    dashboard(false, "paired-account");
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    const computer = within(screen.getByRole("region", { name: "alpha" }));
+    expect(computer.getByText("Online · no data connection")).toBeTruthy();
+    expect((computer.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
+  });
   it("shows a directly reachable computer online and enables its pending answer when direct commands become available", async () => {
     const notice = { type: "agent_needs_input" as const, title: "Codex quota", message: "Choose a budget", receivedAt: 10, attentionId: "quota-1",
       prompt: { channel: "mail" as const, questions: [{ question: "When should I pause?", options: [{ label: "At 40%" }], multiSelect: false, allowText: false }] } };
@@ -1046,7 +1053,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
     const card = within(await screen.findByRole("region", { name: "MacBook Air" }));
     expect(card.getByText("Online via alpha")).toBeTruthy();
-    expect((card.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((card.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(false);
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "bridge-a"]]));
     fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
