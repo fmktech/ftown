@@ -143,11 +143,11 @@ Full guide: [docs/solo.md](docs/solo.md)
 
 ### Post-quantum protection for bridge links
 
-Updated account bridges carry commands and binary transfers over TLS 1.3 with X25519MLKEM768 inside their ordered WebRTC channel. Run `ftown bridges --json` on a bridge to see how it reaches each peer.
+Updated account bridges carry commands and binary transfers over TLS 1.3 with hybrid key exchange inside their ordered WebRTC channel. Run `ftown bridges --json` on a bridge to see how it reaches each peer.
 
 | Active link protection | Key establishment | Authentication |
 | --- | --- | --- |
-| `pinned-pq-tls` | X25519 plus ML-KEM-768 | Both bridges prove possession of an ML-DSA-87 certificate pinned by the operator |
+| `pinned-pq-tls` | P-384 plus ML-KEM-1024 | Both bridges prove possession of an ML-DSA-87 certificate pinned by the operator |
 | `hybrid-tls` | X25519 plus ML-KEM-768 | Classical device identities authenticate the certificate fingerprints during signaling |
 | `classical` | Existing WebRTC transport | Existing device identities |
 | `null` | No open data link | |

@@ -15,7 +15,7 @@ const MAX_BUFFER = 8 * 1024 * 1024;
 const READY = 0, TEXT = 1, BINARY = 2;
 
 function tlsProfile(requireMlDsa: boolean): SecureContextOptions {
-  return requireMlDsa ? { ...profile, sigalgs: 'mldsa87' } : profile;
+  return requireMlDsa ? { ...profile, ecdhCurve: 'SecP384r1MLKEM1024', sigalgs: 'mldsa87' } : profile;
 }
 
 export function peerHybridTlsAvailable(requireMlDsa = false): boolean {
