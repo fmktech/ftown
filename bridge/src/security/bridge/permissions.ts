@@ -9,7 +9,7 @@ import { SESSION_BOARD_CHUNK_BYTES } from '../../session-board-protocol.js';
 
 export interface OperationPermission { permission: EndpointPermission; mutating: boolean; operation: string; sessionId: string | null }
 const session = /^[A-Za-z0-9_-]+$/;
-const readCommands = new Set(['get_project_discussion', 'list_projects', 'get_project_board', 'get_ticket_comments', 'get_instructions', 'get_direct_address', 'get_dashboard_events', 'get_peer_routes', 'get_pull_request_statuses', 'session_preview_status', 'session_preview_chunk', 'get_bridge_update', 'list_sessions', 'get_host_resources', 'get_history', 'get_session_usage', 'get_sessions_usage', 'get_session_attention', 'get_attention_summary',
+const readCommands = new Set(['get_project_discussion', 'list_projects', 'get_project_board', 'get_ticket_comments', 'get_instructions', 'get_direct_address', 'get_dashboard_events', 'get_peer_routes', 'get_pull_request_statuses', 'session_preview_status', 'session_preview_chunk', 'get_bridge_update', 'list_sessions', 'get_host_resources', 'get_history', 'get_session_usage', 'get_sessions_usage', 'get_session_attention', 'get_session_attention_result', 'get_attention_summary',
   'ledger_head', 'ledger_chain',
   'get_model_routing', 'get_accounts', 'get_session_board', 'list_native_sessions']);
 const controlCommands = new Set(['mutate_project_discussion', 'mutate_project_board', 'set_instructions', 'update_bridge', 'create_session', 'stop_session', 'dismiss_session_block', 'retry_session', 'handoff_session', 'send_message', 'rename_session', 'remove_session',

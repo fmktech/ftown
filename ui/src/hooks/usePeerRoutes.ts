@@ -91,6 +91,16 @@ export function usePeerRoutes(client: MessageClient | null, direct: ReadonlySet<
     }
     return result;
   }, [client, direct, gateways, securityGeneration, state]);
+  // The enrollment handshake can finish while list_sessions still has no data path.
+  // Snapshot each direct owner when its channel opens, establishing the cursor for subsequent updates.
+  const directOwners = useRef(new Set<string>());
+  useEffect(() => () => { directOwners.current.clear(); }, [client]);
+  useEffect(() => {
+    const previous = directOwners.current;
+    const next = new Set([...direct].filter(id => isReadable(client, id)));
+    directOwners.current = next;
+    for (const id of next) if (!previous.has(id)) refreshSessions(id);
+  }, [client, direct, securityGeneration, refreshSessions]);
   const installed = useRef<ReadonlyMap<string, string>>(new Map());
   useEffect(() => () => { client?.setPeerRoutes?.(new Map()); installed.current = new Map(); }, [client]);
   useEffect(() => {

@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { Command, CommandResponse, BridgeExecPayload } from "@/types";
-import { commandTimeoutMessage, type CommandDelivery, type MessageEvents, type MessagePublishOptions } from "@/lib/message-client";
+import { commandTimeoutError, type CommandDelivery, type MessageEvents, type MessagePublishOptions } from "@/lib/message-client";
 import { accountChannel } from "@security/ledger/channels";
 
 /** How long a request/response RPC waits before rejecting. */
@@ -117,6 +117,8 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
         const retryable = data?.retryable === true && response.error === "Bridge is starting";
         if (options.retryBridgeStarting !== false && !response.success && code === "bridge_starting" && retryable && delay !== undefined && deadline - Date.now() > delay) {
           retryIndex++;
+          // The owner confirmed it had not started this attempt.
+          if (delivery.phase) delivery.phase = "queued";
           retryTimer = setTimeout(() => {
             retryTimer = undefined;
             if (settled) return;
@@ -133,7 +135,7 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
         settled = true; if (retryTimer !== undefined) clearTimeout(retryTimer);
         cancellation.abort();
         pendingCallbacks.delete(activeCommand.requestId);
-        reject(new Error(commandTimeoutMessage(command.type, delivery)));
+        reject(commandTimeoutError(command.type, delivery));
       }, timeoutMs);
 
       pendingCallbacks.set(activeCommand.requestId, onResponse);
@@ -174,7 +176,7 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
       const timeout = setTimeout(() => {
         cancellation.abort();
         pendingCallbacks.delete(requestId);
-        reject(new Error(commandTimeoutMessage("bridge_exec", delivery)));
+        reject(commandTimeoutError("bridge_exec", delivery));
       }, timeoutMs);
 
       pendingCallbacks.set(requestId, (resp) => {

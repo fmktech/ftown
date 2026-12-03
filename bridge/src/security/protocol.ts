@@ -237,6 +237,8 @@ export interface BridgeSecurityInfo {
   relayUserId: string;
 }
 
+export interface DashboardEventPosition { cursor: number; epoch: string }
+
 export interface LocalEventPage {
   events: { channel: string; data: ApplicationJson; cursor: number }[];
   cursor: number;

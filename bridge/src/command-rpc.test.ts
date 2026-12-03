@@ -263,15 +263,15 @@ test('targeted update commands validate payloads and bind an accepted ticket to 
 test('get_direct_address answers an authenticated request for this bridge with where it listens, or null when it does not', async () => {
   const responses: CommandResponse[] = [];
   let address: { port: number; fingerprint: string; addresses: string[] } | null = { port: 47001, fingerprint: 'AA:BB', addresses: ['192.168.1.20'] };
-  const handler = createCommandHandler({ bridgeId: 'bridge', directAddress: () => address,
+  const handler = createCommandHandler({ bridgeId: 'bridge', directAddress: () => address, loopbackPort: 41800,
     sessionController: {} as SessionController, publishCommandResponse: async response => { responses.push(response); } });
   const verified = (requestId: string, payload: Record<string, unknown>) => ({ envelope: { messageId: requestId }, principal: {},
     application: { route: { kind: 'command', requestId, command: 'get_direct_address', sessionId: null }, data: { payload } } }) as unknown as Parameters<typeof handler>[1];
   await handler({ type: 'get_direct_address', requestId: 'r1', payload: { bridgeId: 'bridge' } }, verified('r1', { bridgeId: 'bridge' }));
-  assert.deepEqual(responses.at(-1), { requestId: 'r1', success: true, data: { bridgeId: 'bridge', address: { port: 47001, fingerprint: 'AA:BB', addresses: ['192.168.1.20'] } } });
+  assert.deepEqual(responses.at(-1), { requestId: 'r1', success: true, data: { bridgeId: 'bridge', localPort: 41800, address: { port: 47001, fingerprint: 'AA:BB', addresses: ['192.168.1.20'] } } });
   address = null;
   await handler({ type: 'get_direct_address', requestId: 'r2', payload: { bridgeId: 'bridge' } }, verified('r2', { bridgeId: 'bridge' }));
-  assert.deepEqual(responses.at(-1), { requestId: 'r2', success: true, data: { bridgeId: 'bridge', address: null } });
+  assert.deepEqual(responses.at(-1), { requestId: 'r2', success: true, data: { bridgeId: 'bridge', localPort: 41800, address: null } });
   // Never without authenticated dispatch, never with extra fields, never for another bridge.
   address = { port: 47001, fingerprint: 'AA:BB', addresses: [] };
   await handler({ type: 'get_direct_address', requestId: 'r3', payload: { bridgeId: 'bridge' } });
@@ -495,12 +495,24 @@ test('answer_session_attention: live waiter on mail channel skips mail; missing 
   assert.equal((responses.at(-1)?.data as { delivery: string }).delivery, 'waiter');
   assert.equal(mails.length, 0);
   assert.equal((await waiting).resolution, 'answered');
+  const check = (eventId: string) => withMail({ type: 'get_session_attention_result', requestId: 'verify',
+    payload: { bridgeId: 'owner', sessionId: 'session', eventId } });
+  await check(live.id);
+  assert.deepEqual(responses.at(-1)?.data, { bridgeId: 'owner', sessionId: 'session', eventId: live.id,
+    state: 'resolved', answer: (await waiting).answer, answeredBy: { kind: 'human' }, delivery: 'waiter',
+    ...await attentionStore.explicitSnapshot('session') });
 
   const orphan = await ask();
   await send(noMail, orphan.id);
   assert.equal(responses.at(-1)?.success, false);
   assert.equal((responses.at(-1)?.data as { code: string }).code, 'attention_delivery_failed');
-  assert.equal((await attentionStore.explicitSnapshot('session')).attention?.id, orphan.id);
+  await check(orphan.id);
+  assert.deepEqual(responses.at(-1)?.data, { bridgeId: 'owner', sessionId: 'session', eventId: orphan.id,
+    state: 'open', ...await attentionStore.explicitSnapshot('session') });
+  await send(withMail, orphan.id);
+  await check(orphan.id);
+  assert.equal((responses.at(-1)?.data as { delivery: string }).delivery, 'mail');
+  assert.equal(mails.length, 1);
 });
 
 test('move_session_to_project routes to the owning bridge and returns the updated session', async () => {

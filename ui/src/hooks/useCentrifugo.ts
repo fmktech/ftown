@@ -288,25 +288,29 @@ export function useCentrifugo(
     });
     transportRef.current = hybridTransport;
     setTransport(hybridTransport);
-    // Dashboard commands go to a bridge over its direct channel, which is opened on first use; the relay carries them only when
-    // the bridge cannot be reached directly.
-    secureClient.setDirectCommands((...args) => hybridTransport.directCommand(...args));
     // A bridge on this machine is opened from its remembered localhost port right away, whatever the relay is doing. Approved
     // bridges may only become known after the ledger loads, so this runs again on every trust change (it skips bridges it has).
     const connectLocal = () => hybridTransport.connectRemembered(securityRuntime.pinnedBridges()
       .filter(pin => !["revoked", "key_changed"].includes(securityRuntime.state(pin.bridgeId).status)).map(pin => pin.bridgeId));
     connectLocal();
     // Each ready bridge is asked where it listens for connections made without signaling, and the answer is remembered, so the
-    // next connection to it (after a reload, or with the relay down) needs no introduction. One answer per page load is enough;
+    // next connection to it (after a reload, or with the relay down) needs no introduction. Discovering a gateway refreshes the address;
     // a failed ask (the bridge is still starting, or unreachable for a moment) is repeated a few times with a growing pause. A
     // bridge too old to know the command fails every time and ends with nothing remembered.
     const addressAsks = new Map<string, { done: boolean; asking: boolean; attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
-    const learnAddresses = () => {
+    const lastGatewayAsk = new Map<string, number>();
+    const learnAddresses = (newlyReachable?: string) => {
       for (const pin of securityRuntime.pinnedBridges()) {
         const bridgeId = pin.bridgeId;
         const ask = addressAsks.get(bridgeId) ?? { done: false, asking: false, attempts: 0, timer: null };
         addressAsks.set(bridgeId, ask);
-        if (ask.done || ask.asking || ask.timer || ask.attempts >= ADDRESS_ASK_ATTEMPTS || securityRuntime.state(bridgeId).status !== "ready") continue;
+        const viaGateway = bridgeId === newlyReachable;
+        if (viaGateway && !ask.asking && Date.now() - (lastGatewayAsk.get(bridgeId) ?? -Infinity) >= 60_000) {
+          if (ask.timer) clearTimeout(ask.timer);
+          ask.timer = null; ask.attempts = 0; ask.done = false;
+          lastGatewayAsk.set(bridgeId, Date.now());
+        }
+        if (ask.done || ask.asking || ask.timer || ask.attempts >= ADDRESS_ASK_ATTEMPTS || (!secureClient.hasPeerRoute(bridgeId) && securityRuntime.state(bridgeId).status !== "ready")) continue;
         ask.asking = true; ask.attempts++;
         const retry = () => {
           ask.asking = false;
@@ -317,10 +321,14 @@ export function useCentrifugo(
           const { success, data } = (response && typeof response === "object" ? response : {}) as { success?: unknown; data?: unknown };
           if (success !== true || !data || typeof data !== "object" || (data as { bridgeId?: unknown }).bridgeId !== bridgeId) { retry(); return; }
           ask.asking = false; ask.done = true;
-          if (transportRef.current === hybridTransport) hybridTransport.rememberAddress(bridgeId, (data as { address?: unknown }).address);
+          if (transportRef.current === hybridTransport) hybridTransport.rememberAddress(bridgeId, (data as { address?: unknown }).address, (data as { localPort?: unknown }).localPort);
         }, retry);
       }
     };
+    secureClient.setDirectCommands((...args) => hybridTransport.directCommand(...args), target => {
+      hybridTransport.preferOwner(target);
+      learnAddresses(target);
+    });
     learnAddresses();
     let commandBridges: readonly string[] = [];
     const stopReachability = securityRuntime.accountManaged ? hybridTransport.onDirectCommandBridgesChange(ids => { commandBridges = ids; }) : undefined;

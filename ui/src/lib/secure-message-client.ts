@@ -1,4 +1,4 @@
-import { startDashboardEvents } from "./dashboard-event-feed";
+import { DashboardEventPositions, startDashboardEvents } from "./dashboard-event-feed";
 import type { Centrifuge, PublicationContext, SubscribedContext, Subscription } from "centrifuge";
 import type { ApplicationRoute, EndpointDirectory, SecureApplication, SecurityCommand, SecurityCommandResults } from "@security/protocol";
 import { SecurityError } from "@security/crypto";
@@ -75,6 +75,7 @@ class SecureSubscription implements MessageSubscription {
     if (this.localState === "subscribed") return;
     this.localState = "subscribed";
     this.emit("subscribed", UNRECOVERED_SUBSCRIBED_CONTEXT);
+    this.owner.flushRecentHooks(this.channel);
   }
   unsubscribe(): void { this.localState = "unsubscribed"; this.raw?.unsubscribe(); }
   publish(data: unknown, options?: MessagePublishOptions): Promise<unknown> { return this.owner.publish(this.channel, data, options); }
@@ -157,15 +158,22 @@ export class SecureMessageClient implements MessageClient {
   private readonly retry: ReadyRetryPolicy;
   private direct: DirectCommandSender | null = null;
   /** Dashboard commands go to a bridge over this sender (its direct channel); a gateway may carry them if the owner is unreachable. */
-  setDirectCommands(sender: DirectCommandSender | null): void { this.direct = sender; }
+  private onGatewayAvailable?: (target: string) => void;
+  setDirectCommands(sender: DirectCommandSender | null, onGatewayAvailable?: (target: string) => void): void {
+    this.direct = sender;
+    this.onGatewayAvailable = onGatewayAvailable;
+  }
   private peerRoutes = new Map<string, string>();
+  hasPeerRoute(bridgeId: string): boolean { return this.peerRoutes.has(bridgeId); }
   setPeerRoutes(routes: ReadonlyMap<string, string>): void {
     const next = new Map<string, string>();
     for (const [target, gateway] of routes) {
       if (target === gateway || !this.securityRuntime.bridge(target) || !this.securityRuntime.bridge(gateway)) continue;
       next.set(target, gateway);
     }
+    const previous = this.peerRoutes;
     this.peerRoutes = next;
+    for (const [target, gateway] of next) if (previous.get(target) !== gateway) this.onGatewayAvailable?.(target);
   }
   /** Both gateway operations require an existing direct channel. No signaling or relay fallback here. */
   private async gatewayCommand(gateway: string, command: "get_peer_routes" | "forward_peer_packet", payload: Record<string, unknown>, timeoutMs: number, beforeSend?: () => void) {
@@ -281,7 +289,9 @@ export class SecureMessageClient implements MessageClient {
     });
     return true;
   }
+  private readonly eventPositions: DashboardEventPositions;
   constructor(private raw: Centrifuge, readonly userId: string, readonly securityRuntime: SecureEndpointRuntime, options: { retry?: ReadyRetryPolicy } = {}) {
+    this.eventPositions = new DashboardEventPositions(securityRuntime.ownerId);
     this.retry = options.retry ?? READY_RETRY;
     const commands = this.newSubscription(accountChannel("commands:rpc", userId));
     commands.subscribe();
@@ -348,8 +358,40 @@ export class SecureMessageClient implements MessageClient {
       }).catch(() => {});
   };
   private disconnected = () => { this.generation++; this.handshakes.clear(); this.recovering.clear(); this.securityRuntime.disconnected(); };
+  // Session rows and their React subscriptions can be installed one render after their first hook.
+  private recentHooks: { channel: string; data: ApplicationJson; bridgeId: string; epoch: string; at: number; sequence: number }[] = [];
+  private resumeCursor(owner: string, epoch: string, cursor: number): number {
+    const cutoff = Date.now() - 15_000;
+    for (const hook of this.recentHooks) {
+      if (hook.bridgeId === owner && hook.epoch === epoch && hook.at >= cutoff) cursor = Math.min(cursor, hook.sequence - 1);
+    }
+    return cursor;
+  }
+  flushRecentHooks(channel: string): void {
+    if (!channel.startsWith("events:") || !this.recentHooks.length) return;
+    const sub = this.getSubscription(channel);
+    const owner = this.sessionOwners.get(channel.slice(7, channel.indexOf("#")));
+    const position = owner && this.eventPositions.get(owner);
+    const epoch = position && position.epoch;
+    if (owner) {
+      try { this.securityRuntime.assertCanSend(owner); }
+      catch { this.recentHooks = this.recentHooks.filter(hook => hook.bridgeId !== owner); return; }
+    }
+    const cutoff = Date.now() - 15_000;
+    const count = this.recentHooks.length;
+    this.recentHooks = this.recentHooks.filter(hook => {
+      if (hook.at < cutoff) return false;
+      if (hook.channel !== channel || !epoch || sub?.state !== "subscribed") return true;
+      if (hook.bridgeId === owner && hook.epoch === epoch) sub.emit("publication", { data: hook.data, info: { user: this.userId } });
+      return false;
+    });
+    if (owner && position && count !== this.recentHooks.length) {
+      this.eventPositions.save(owner, position, this.resumeCursor(owner, position.epoch, position.cursor));
+    }
+  }
+
   dashboardEvents(directBridges: () => readonly string[]): () => void {
-    return startDashboardEvents(this.userId, () => {
+    return startDashboardEvents(this.userId, this.eventPositions, () => {
       for (const sub of this.subscriptions.values()) {
         if (sub.state === "subscribed" && isDashboardEventChannel(sub.channel, this.userId)) {
           return new Set([...directBridges(), ...this.peerRoutes.keys()]);
@@ -358,10 +400,18 @@ export class SecureMessageClient implements MessageClient {
       return new Set();
     },
       (bridgeId, after, epoch) => this.request({ type: "get_dashboard_events", requestId: crypto.randomUUID(), payload: { bridgeId, after, epoch } }),
-      (id, channel, data) => {
+      (id, channel, data, epoch, sequence) => {
         const sub = this.getSubscription(channel);
+        if (channel.startsWith("events:")) {
+          const owner = this.sessionOwners.get(channel.slice(7, channel.indexOf("#")));
+          if (owner && owner !== id) return;
+          if (!owner || sub?.state !== "subscribed") {
+            this.recentHooks.push({ bridgeId: id, channel, data, epoch, sequence, at: Date.now() });
+            if (this.recentHooks.length > 64) this.recentHooks.shift();
+            return;
+          }
+        }
         if (sub?.state !== "subscribed") return;
-        if (channel.startsWith("events:") && this.sessionOwners.get(channel.slice(7, channel.indexOf("#"))) !== id) return;
         if (this.observe(id, { type: "application", route: { kind: "publication" }, data, mcp: null })) {
           sub.emit("publication", { data, info: { user: this.userId } });
         }
@@ -373,7 +423,7 @@ export class SecureMessageClient implements MessageClient {
           if (sub.channel.startsWith("events:") && this.sessionOwners.get(sub.channel.slice(7, sub.channel.indexOf("#"))) !== id) continue;
           sub.emit("subscribed", { ...UNRECOVERED_SUBSCRIBED_CONTEXT, readyBridgeIds: [id] });
         }
-      });
+      }, (owner, epoch, cursor) => this.resumeCursor(owner, epoch, cursor));
   }
   newSubscription(channel: string, options?: { since?: { offset: number; epoch: string }; recoverable?: boolean; positioned?: boolean }): SecureSubscription {
     if (this.subscriptions.has(channel)) throw new Error(`Duplicate subscription: ${channel}`);
@@ -546,13 +596,18 @@ export class SecureMessageClient implements MessageClient {
     if (fromRelay && this.securityRuntime.accountManaged) {
       if (application.route.kind === "response") {
         const expected = this.expectations.get(application.route.requestId);
-        if (!expected || !isRelayControlCommand(expected.command)) return false;
+        if (!expected || expected.expiresAt <= Date.now() || !expected.bridgeIds.has(bridgeId) || !isRelayControlCommand(expected.command)
+          || !record(value) || value.type !== "command_response" || !record(value.response)
+          || value.response.requestId !== application.route.requestId) return false;
       } else if (application.route.kind !== "publication" || !record(value)
         || typeof value.type !== "string" || !isSignalMessage({ type: value.type }) || value.bridgeId !== bridgeId) return false;
     }
     if (!record(value)) return true;
     const register = (session: unknown) => {
-      if (record(session) && session.bridgeId === bridgeId && typeof session.id === "string") this.sessionOwners.set(session.id, bridgeId);
+      if (record(session) && session.bridgeId === bridgeId && typeof session.id === "string") {
+        this.sessionOwners.set(session.id, bridgeId);
+        this.flushRecentHooks(`events:${session.id}#${this.userId}`);
+      }
     };
     if (value.type === "session_update") {
       if (!record(value.session) || value.session.bridgeId !== bridgeId) return false;
@@ -574,6 +629,7 @@ export class SecureMessageClient implements MessageClient {
             if (!response.data.sessions.every(isNativeSessionSummary)) return false;
           } else {
             if (response.data.sessions.some(session => !record(session) || session.bridgeId !== bridgeId)) return false;
+            if (expected.command === "list_sessions") this.eventPositions.snapshot(bridgeId, response.data.eventPosition);
             for (const session of response.data.sessions) register(session);
           }
         }
@@ -602,7 +658,7 @@ export class SecureMessageClient implements MessageClient {
   }
   executeSecurity = <C extends SecurityCommand>(command: C): Promise<SecurityCommandResults[C["type"]]> => this.securityRuntime.command(command, value => this.request(value));
   dispose(): void {
-    this.closed = true; this.abort.abort(); this.generation++; this.recovering.clear(); this.resetRetry();
+    this.recentHooks = []; this.closed = true; this.abort.abort(); this.generation++; this.recovering.clear(); this.resetRetry();
     this.stopTrustObserver(); this.stopLedgerObserver?.();
     this.raw.off("connected", this.connected); this.raw.off("disconnected", this.disconnected);
     for (const subscription of this.subscriptions.values()) subscription.destroy();

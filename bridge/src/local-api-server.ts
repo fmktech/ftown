@@ -20,7 +20,7 @@ import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
-import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
+import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, DashboardEventPosition, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService, applicationJson, type LedgerStatus } from './security/bridge/security.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, peerRouteChannel } from './protocol/peer-routing.js';
@@ -458,6 +458,11 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       events.push(event); bytes += size; cursor = event.cursor;
     }
     return { events, cursor: this.localEvents.length ? cursor : this.localEventSequence, reset };
+  }
+
+  dashboardEventPosition(): DashboardEventPosition {
+    if (!this.security) throw new Error('Security is starting');
+    return { cursor: this.localEventSequence, epoch: this.security.receiverEpoch };
   }
 
   async dashboardEvents(after: number, epoch: string | null): Promise<ApplicationJson> {

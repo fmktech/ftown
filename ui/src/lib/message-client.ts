@@ -10,6 +10,11 @@ export function commandTimeoutMessage(command: string, delivery: CommandDelivery
   if (delivery.phase === "attempted") return `${command} timed out after transmission. The bridge did not confirm delivery. Refresh before retrying.`;
   return `${command} timed out`;
 }
+export function commandTimeoutError(command: string, delivery: CommandDelivery): Error {
+  const error = new Error(commandTimeoutMessage(command, delivery));
+  return delivery.phase === "attempted" ? Object.assign(error, { code: "outcome_unknown" }) : error;
+}
+
 export interface MessageEvents {
   publication: { data: unknown; info?: { user?: string }; offset?: number; epoch?: string };
   /** Synthetic command-ready signals identify the bridges that recovered. Broker resubscriptions cover all bridges. */

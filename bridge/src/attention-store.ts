@@ -538,7 +538,7 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       }
     } finally { listeners.delete(listener); if (!listeners.size) this.listeners.delete(id); }
   }
-  private async readItem(id: string, eventId: string): Promise<AttentionItem> {
+  async readItem(id: string, eventId: string): Promise<AttentionItem> {
     return this.withLock(id, async () => {
       const event = (await this.load(id)).events.find(candidate => candidate.id === eventId);
       if (!event) throw new AttentionError('attention_not_found', 'Unknown attention request', 404);

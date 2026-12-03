@@ -181,12 +181,12 @@ const FEATURES = [
   {
     icon: <ShieldIcon />,
     title: "Self-hosted & private",
-    desc: "Your stack: Next.js UI, Centrifugo for sessions and signaling, PostgreSQL auth, and bridges on your own hardware or cloud.",
+    desc: "Run the Next.js dashboard, Centrifugo for discovery and signaling, PostgreSQL for accounts, and bridges on your own hardware or cloud.",
   },
   {
     icon: <LockIcon />,
-    title: "Terminal data stays on your network",
-    desc: "On localhost or LAN, terminal I/O pairs peer-to-peer and never touches the cloud. Centrifugo only relays it while a remote viewer is actively watching.",
+    title: "Direct terminal connections",
+    desc: "Terminal input and output travel between your browser and the session’s bridge over loopback or WebRTC.",
   },
 ] as const;
 

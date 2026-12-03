@@ -1,6 +1,6 @@
 # ftown
 
-A remote CLI agent orchestrator that lets you manage and stream **Claude Code, Cursor Agent, Codex, Grok, Muse Code, Antigravity, Pi, Oh My Pi (OMP), Kimi Code, opencode,** and shell sessions through a web dashboard. Terminal streaming climbs a transport ladder — local loopback, then WebRTC P2P, then Centrifugo — so output stays on your machine or network whenever possible, and automatically upgrades back to a direct connection once it can.
+A remote CLI agent orchestrator that lets you manage and stream **Claude Code, Cursor Agent, Codex, Grok, Muse Code, Antigravity, Pi, Oh My Pi (OMP), Kimi Code, opencode,** and shell sessions through a web dashboard. Account terminals connect directly to the computer running the session, using a local WebSocket on the same machine or WebRTC across machines.
 
 ## Demo
 
@@ -133,9 +133,9 @@ Full guide: [docs/solo.md](docs/solo.md)
 ### Direct connections
 
 - A terminal attaches through a same-machine loopback WebSocket or a WebRTC data channel. When neither connects, the dashboard shows the connection state and retries. A direct terminal link to the owner is required.
-- Dashboard commands can also reach the owner through one paired bridge. A missing data path leaves cached state visible. If a submitted change loses its confirmation, refresh the owner’s state before trying it again.
+- Dashboard commands can also reach the owner through one paired bridge. A missing data path leaves cached state visible. If a submitted change loses its confirmation, refresh the owner’s state before trying it again. For structured attention questions, the dashboard checks the answer recorded by the owner and keeps the draft if it cannot confirm delivery.
 - Account-mode peers use Centrifugo for discovery, signaling and trust. Terminal frames, commands, previews, project data and session events travel directly. Solo can still use its own LAN hub.
-- Loopback access requires an approved endpoint and authenticated pair binding. A presence advert supplies discovery metadata.
+- Loopback access requires an approved endpoint and authenticated pair binding. An approved bridge can also tell the browser its loopback port through a gateway. When the owner authenticates on that local socket, the browser switches to it automatically.
 
 ### Live file previews
 

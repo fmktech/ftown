@@ -153,14 +153,17 @@ class PeerLink {
 
   exchange(packet: SecureEnvelope, timeoutMs: number): Promise<SecureEnvelope> {
     if (!this.isOpen || this.pending.has(packet.messageId) || this.pending.size >= MAX_PENDING) return Promise.reject(new PeerLinkError('unsent'));
+    const message = JSON.stringify(packet);
+    if (message.length > MAX_MESSAGE_CHARS) return Promise.reject(new PeerLinkError('unsent'));
     return new Promise<SecureEnvelope>((resolve, reject) => {
       const timer = setTimeout(() => {
         // An unanswered request means the link can no longer be relied on.
         if (this.pending.delete(packet.messageId)) { reject(new PeerLinkError('lost')); this.close(); }
       }, timeoutMs);
       this.pending.set(packet.messageId, { resolve, reject, timer });
-      if (!this.write(JSON.stringify(packet))) {
-        clearTimeout(timer); this.pending.delete(packet.messageId); reject(new PeerLinkError('unsent')); this.close();
+      if (!this.write(message)) {
+        // The channel may have closed after accepting the final frame.
+        clearTimeout(timer); this.pending.delete(packet.messageId); reject(new PeerLinkError('lost')); this.close();
       }
     });
   }

@@ -58,31 +58,50 @@ async function ledgerSetup(allowed: () => boolean) {
 }
 
 describe('secure broker adapter', () => {
-  it('streams only the authenticated owner’s dashboard events to subscribers while the relay is disconnected', async () => {
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
-    const { client, runtime, raw } = await ledgerSetup(() => true);
+  it.each([true, false])('delivers buffered direct hooks only while the owner is still authorized (approved=%s)', async stillApproved => {
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('sessionStorage', undefined);
+    let approved = true;
+    const { client, runtime, raw } = await ledgerSetup(() => approved);
     const updates = `sessions:updates#${userId}`, hooks = `events:child#${userId}`;
     const sessions = client.newSubscription(updates);
     const events = client.newSubscription(hooks);
     const received = vi.fn();
     events.on('publication', received);
-    sessions.subscribe(); events.subscribe();
     const row = (id: string) => ({ type: 'session_update', session: { id: 'child', bridgeId: id } });
     const seen = vi.fn(); sessions.on('publication', seen);
     let polls = 0;
-    client.setDirectCommands(async (_id, route) => {
-      const page = polls++ === 0 ? { cursor: 0, epoch: 'boot', reset: true, events: [] }
-        : { cursor: 3, epoch: 'boot', reset: false, events: [
-          { cursor: 1, channel: updates, data: row('other-owner') }, { cursor: 2, channel: updates, data: row('bridge-a') },
-          { cursor: 3, channel: hooks, data: { type: 'hook_event', eventName: 'AttentionSnapshot' } },
+    const requests: unknown[] = [];
+    client.setDirectCommands(async (_id, route, command) => {
+      let data: unknown;
+      if (route.command === 'list_sessions') {
+        data = { sessions: [], eventPosition: { cursor: 2, epoch: 'boot' } };
+      } else {
+        polls++;
+        requests.push((command as { payload: unknown }).payload);
+        data = { cursor: 5, epoch: 'boot', reset: false, events: [
+          { cursor: 3, channel: updates, data: row('other-owner') }, { cursor: 4, channel: updates, data: row('bridge-a') },
+          { cursor: 5, channel: hooks, data: { type: 'hook_event', eventName: 'AttentionSnapshot' } },
         ] };
-      return { answer: Promise.resolve(applicationJson({ type: 'command_response', response: { requestId: route.requestId, success: true, data: page } })) };
+      }
+      return { answer: Promise.resolve(applicationJson({ type: 'command_response', response: { requestId: route.requestId, success: true, data } })) };
     });
-    const stop = client.dashboardEvents(() => polls < 2 ? ['bridge-a'] : []);
+    await client.request({ type: 'list_sessions', requestId: crypto.randomUUID(), payload: { bridgeId: 'bridge-a' } });
+    const stop = client.dashboardEvents(() => polls < 1 ? ['bridge-a'] : []);
     try {
-      await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(1));
+      expect(polls).toBe(0);
+      page.hidden = true;
+      sessions.subscribe(); page.dispatchEvent(new Event('visibilitychange'));
+      expect(polls).toBe(0);
+      page.hidden = false; page.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+      expect(requests).toEqual([{ bridgeId: 'bridge-a', after: 2, epoch: 'boot' }]);
+      approved = stillApproved;
+      events.subscribe(); // React attaches the hook consumer after installing its parent session row.
+      expect(received).toHaveBeenCalledTimes(stillApproved ? 1 : 0);
       expect(seen.mock.calls.map(([ctx]) => ctx.data)).toEqual([row('bridge-a')]);
-      expect(received.mock.calls[0][0].data.eventName).toBe('AttentionSnapshot');
+      if (stillApproved) expect(received.mock.calls[0][0].data.eventName).toBe('AttentionSnapshot');
       expect(raw.subscriptions.has(hooks) || raw.subscriptions.has(updates)).toBe(false);
       expect(raw.publish).not.toHaveBeenCalled();
     } finally { stop(); client.dispose(); runtime.dispose(); vi.unstubAllGlobals(); }

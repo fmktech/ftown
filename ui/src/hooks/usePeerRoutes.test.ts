@@ -23,12 +23,31 @@ it("expires a silent gateway, switches to another fresh report and stops using a
   try {
     await act(async () => {});
     expect(hook.result.current.routes.get("air")?.gateway).toBe("a");
-    expect(refresh.mock.calls).toEqual([["air"]]);
+    expect(refresh.mock.calls).toEqual([["a"], ["b"], ["air"]]);
     await act(async () => { await vi.advanceTimersByTimeAsync(46_000); });
     expect(hook.result.current.routes.get("air")?.gateway).toBe("b");
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "b"]]));
     revoked = true; hook.rerender({ generation: 1 });
     expect(hook.result.current.routes.size).toBe(0);
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map());
+  } finally { hook.unmount(); }
+});
+
+it("loads a direct owner's session snapshot when its data channel opens after enrollment and again on reconnect", async () => {
+  const client = { readPeerRoutes: async (bridgeId: string) => ({ bridgeId, peers: [] }), setPeerRoutes: vi.fn(),
+    securityRuntime: { bridge: () => ({ permissions: ["read"] }), state: () => ({ status: "ready" }) },
+  } as unknown as MessageClient;
+  const refresh = vi.fn();
+  const hook = renderHook(({ ids }) => usePeerRoutes(client, new Set(ids), 0, refresh), { initialProps: { ids: [] as string[] } });
+  try {
+    expect(refresh).not.toHaveBeenCalled();
+    hook.rerender({ ids: ["air"] });
+    await act(async () => {});
+    hook.rerender({ ids: ["air"] });
+    expect(refresh.mock.calls).toEqual([["air"]]);
+    hook.rerender({ ids: [] });
+    hook.rerender({ ids: ["air"] });
+    await act(async () => {});
+    expect(refresh.mock.calls).toEqual([["air"], ["air"]]);
   } finally { hook.unmount(); }
 });

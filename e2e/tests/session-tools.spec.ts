@@ -86,6 +86,7 @@ async function observeHooks(page: Page): Promise<{ received: ReceivedHook[]; bro
   await page.exposeFunction("__recordDecryptedHook", (event: ReceivedHook) => { received.push(event); });
   await page.addInitScript(() => {
     const subtle = crypto.subtle;
+    if (!subtle) return; // The test also navigates through about:blank.
     const decrypt = subtle.decrypt.bind(subtle);
     const object = (value: unknown): value is Record<string, unknown> =>
       value !== null && typeof value === "object" && !Array.isArray(value);
