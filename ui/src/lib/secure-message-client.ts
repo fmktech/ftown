@@ -191,23 +191,40 @@ export class SecureMessageClient implements MessageClient {
           outerData.packet.purpose !== purpose) throw new Error("Missing destination reply");
       return this.securityRuntime.receive(outerData.packet, channel);
     };
-    if (this.securityRuntime.state(target).status !== "ready") {
+    const handshake = async () => {
+      admit();
       await this.securityRuntime.handshake(target, channel, async packet => {
         const handle = await exchange(packet);
         await receive(await handle.answer, "welcome");
-      }, Math.min(timeoutMs, DIRECT_READ_TIMEOUT_MS));
-    }
-    const packet = await this.securityRuntime.sealApplication(target, channel, { type: "application", route, data: applicationJson(data), mcp: null });
-    const handle = await exchange(packet);
-    return { answer: handle.answer.then(async outerData => {
-      const messages = await receive(outerData, "application");
-      const reply = messages.find(({ bridgeId, application }) => bridgeId === target &&
-        application.route.kind === "response" && application.route.requestId === route.requestId);
-      if (!reply) throw new Error("Destination did not confirm delivery");
-      return reply.application.data;
-    }, () => {
-      // The gateway already accepted the packet. A later transport failure cannot prove whether the owner executed it.
-      throw new Error("Destination did not confirm delivery");
+      }, Math.max(1, Math.min(deadline - Date.now(), DIRECT_READ_TIMEOUT_MS)));
+    };
+    const forward = async (id: string) => {
+      if (!record(data)) throw new Error("Invalid command");
+      const packet = await this.securityRuntime.sealApplication(target, channel, { type: "application", route: { ...route, requestId: id },
+        data: applicationJson({ ...data, requestId: id }), mcp: null });
+      const handle = await exchange(packet);
+      return { answer: handle.answer.then(async outerData => {
+        const messages = await receive(outerData, "application");
+        const reply = messages.find(({ bridgeId, application }) => bridgeId === target &&
+          application.route.kind === "response" && application.route.requestId === id);
+        if (!reply) throw new Error("Destination did not confirm delivery");
+        const value = reply.application.data;
+        if (!record(value) || value.type !== "command_response") return value;
+        if (!record(value.response) || value.response.requestId !== id) throw new Error("Invalid destination response");
+        return applicationJson({ ...value, response: { ...value.response, requestId: route.requestId } });
+      }, () => {
+        // The gateway already accepted the packet. A later transport failure cannot prove whether the owner executed it.
+        throw new Error("Destination did not confirm delivery");
+      }) };
+    };
+    if (this.securityRuntime.state(target).status !== "ready") await handshake();
+    const first = await forward(route.requestId);
+    return { answer: first.answer.then(async value => {
+      // An authenticated pre-dispatch refusal after a restart permits exactly one retry with a fresh epoch and replay ID.
+      if (!record(value) || value.status !== 403 || !record(value.body) ||
+          value.body.code !== "epoch_changed" || value.body.outcomeUnknown !== false || Date.now() >= deadline) return value;
+      await handshake();
+      return (await forward(crypto.randomUUID())).answer;
     }) };
   }
   /** Hands an answer that arrived on a direct channel to the commands subscribers, under the caller's request id. */
@@ -272,7 +289,7 @@ export class SecureMessageClient implements MessageClient {
         if (becameReady.length) this.signalReady(becameReady);
         return;
       }
-      for (const pin of securityRuntime.pinnedBridges()) if (securityRuntime.state(pin.bridgeId).status === "offline" && !this.retries.has(pin.bridgeId)) {
+      for (const pin of securityRuntime.pinnedBridges()) if (securityRuntime.state(pin.bridgeId).status === "offline" && !this.retries.has(pin.bridgeId) && !this.peerRoutes.has(pin.bridgeId)) {
         this.recoverBridge(pin.bridgeId);
       }
     });

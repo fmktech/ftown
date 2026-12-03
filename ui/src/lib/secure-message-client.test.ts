@@ -496,9 +496,10 @@ describe('dashboard commands over a direct channel', () => {
     for (const command of ['stop_session', 'send_message', 'create_session', 'update_bridge', 'terminal_watch', 'no_such_command']) expect(isDirectRead(command, { sessionId: 's' })).toBe(false);
   });
 
-  it('reads topology on an attached gateway and accepts a forwarded answer only from its destination', async () => {
+  it('reads topology and recovers a restarted destination over the gateway, accepting only owner-confirmed writes', async () => {
     const { runtime, raw, client, browser, a, b } = await setup();
-    runtime.disconnected('bridge-b');
+    raw.state = 'connected'; // The relay could carry a retry, but the owner still has a direct gateway.
+    const epoch = 'new-destination-boot';
     let deliveries = 0;
     let substituteGateway = false;
     const commands: string[] = [];
@@ -514,7 +515,9 @@ describe('dashboard commands over a direct channel', () => {
       const context = { ownerId, bridgeId: 'bridge-b', channel: 'direct:peer-hop:bridge-a:bridge-b', recipientId: b.endpoint.id, purpose: packet.purpose };
       const body = JSON.parse(new TextDecoder().decode(await open(b, browser.endpoint, packet, context)));
       let result;
-      if (packet.purpose === 'hello') result = { type: 'welcome', challenge: body.challenge, receiverEpoch: 'boot-bridge-b' };
+      if (packet.purpose === 'hello') result = { type: 'welcome', challenge: body.challenge, receiverEpoch: epoch };
+      else if (packet.receiverEpoch !== epoch) result = { type: 'application', route: { kind: 'response', requestId: body.route.requestId },
+        data: { status: 403, body: { code: 'epoch_changed', outcomeUnknown: false } }, mcp: null };
       else {
         deliveries++;
         expect(body.route.command).toBe('send_message');
@@ -524,7 +527,7 @@ describe('dashboard commands over a direct channel', () => {
       }
       const signer = substituteGateway ? a : b;
       const reply = await seal(signer, browser.endpoint, { ...packet, senderId: signer.endpoint.id, recipientId: browser.endpoint.id,
-        purpose: packet.purpose === 'hello' ? 'welcome' : 'application', messageId: crypto.randomUUID(), receiverEpoch: null },
+        purpose: packet.purpose === 'hello' ? 'welcome' : 'application', messageId: packet.messageId, receiverEpoch: null },
         new TextEncoder().encode(JSON.stringify(result)));
       return { answer: Promise.resolve(respond({ packet: reply })) };
     });
@@ -537,7 +540,7 @@ describe('dashboard commands over a direct channel', () => {
       substituteGateway = true;
       await expect(client.request({ ...message, requestId: 'uncertain' })).resolves.toMatchObject({ success: false, data: { code: 'outcome_unknown' } });
       expect(deliveries).toBe(2);
-      expect(commands).toEqual(['get_peer_routes', 'forward_peer_packet', 'forward_peer_packet', 'forward_peer_packet']);
+      expect(commands).toEqual(['get_peer_routes', 'forward_peer_packet', 'forward_peer_packet', 'forward_peer_packet', 'forward_peer_packet']);
       expect(raw.publish).not.toHaveBeenCalled();
     } finally { client.dispose(); runtime.dispose(); }
   });
