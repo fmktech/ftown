@@ -22,7 +22,7 @@ export { isCliEntry } from './cli-entry.js';
 
 export function usage(): string {
   return `Usage: ftown [bridge options]
-       ftown <init|join|invite|approve|workspace|setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
+       ftown <init|join|invite|approve|workspace|dashboard|setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
 
 With no subcommand, start the bridge. Run setup explicitly before the first start.
 Add --bridge <name|id> (or set FTOWN_BRIDGE) to run sessions, status, board, events, attention, brief,
@@ -36,6 +36,7 @@ Subcommands:
   workspace   Inspect membership, revoke a device, sync or recover a writer
   setup      Install or upgrade local CLI, hooks, plugins and skill (--repair to recheck)
   start      Start the bridge (--solo for a single-port LAN deployment)
+  dashboard   Open this workspace writer’s local browser dashboard
   client     Join and use a workspace with the trusted native client
   sessions   List, create, read and drive ftown agent sessions
   harness    Inspect and drive the local ftown-bridge harness
@@ -69,6 +70,7 @@ export async function runFtown(
     const { runWorkspaceCli } = await import('./workspace/cli.js');
     return runWorkspaceCli(argv, standalone);
   }
+  if (group === 'dashboard') return (await import('./workspace/local-dashboard-cli.js')).runLocalDashboard(rawArgs);
   if (group === 'client') return (await import('./workspace/native-client-cli.js')).runNativeClient(rawArgs);
   if (group === 'instructions') return runInstructions(rawArgs);
   if (group === 'transfer') return runTransfer(rawArgs);

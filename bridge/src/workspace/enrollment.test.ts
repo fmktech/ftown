@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import * as pty from 'node-pty';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { cpSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,6 +39,7 @@ import {
 import {
   joinNativeWorkspace,
   nativeLocator,
+  parseNativeLocator,
   startWorkspaceEnrollmentListener,
   refreshWorkspaceFromWriter,
 } from './listener.js';
@@ -71,6 +73,28 @@ async function pending(writer: string, device: string, label: string) {
   await submitWorkspaceProof(writer, { ...secret, requestId: first.requestId, proof });
   return { invite, member, query, first, proof, receipt: { ...secret, requestId: first.requestId } };
 }
+test('interactive invitations give native clients an enrollment command and a separate browser step', async t => {
+  const f = fixture(t);
+  const state = await initializeWorkspace(f.writer, f.kit, phrase, 'strict');
+  const child = pty.spawn(process.execPath,
+    ['--import', 'tsx', cli, 'invite', '--role', 'client', '--host', '127.0.0.1', '--data-dir', f.writer],
+    { cols: 300, rows: 24 });
+  let output = '';
+  child.onData(chunk => { output += chunk; });
+  const { exitCode } = await new Promise<{ exitCode: number }>(resolve => child.onExit(resolve));
+  assert.equal(exitCode, 0);
+  const command = /ftown client enroll '([^']+)'/.exec(output);
+  assert.ok(command, 'Expected a copyable client enrollment command');
+  assert.doesNotMatch(output, /https?:\/\//);
+  const invite = parseNativeLocator(command[1]);
+  assert.equal(invite.host, '127.0.0.1');
+  assert.equal(invite.workspaceId, state.workspaceId);
+  const secret = /one-use secret:\s+([A-Za-z0-9_-]{43})/.exec(output);
+  assert.ok(secret);
+  assert.ok(!command[0].includes(secret[1]));
+  assert.match(output, /ftown client dashboard/);
+});
+
 test('CLI enrolls a peer over pinned TLS, persists one approval, and enforces revocation on the replica', async (t) => {
   const f = fixture(t);
   const initial = await cliJson<{ workspaceId: string; writerId: string }>(

@@ -188,8 +188,8 @@ export function WorkspaceConnect() {
       <h1 className="text-xl font-semibold">{strict ? 'Open the installed FTown client' : device ? 'Unlock your workspace' : 'Connect to a workspace'}</h1>
       {error && <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>}
       {strict ? <>
-        <p>This workspace requires the installed FTown client. If this is your first connection, run the join command from the enrollment bridge in your terminal.</p>
-        <p>On an enrolled computer, launch the dashboard and open the local link it prints.</p>
+        <p>On the enrollment bridge, run <code>ftown dashboard</code> and open the private browser link it prints.</p>
+        <p>On another computer, enroll the installed client first, then launch its dashboard.</p>
         <code className="block rounded border border-[var(--border-muted)] bg-[var(--bg-base)] p-3">ftown client dashboard</code>
       </> : device ? <>
         {expired && <p role="status">Your workspace unlock expired. Confirm your passkey to resume.</p>}

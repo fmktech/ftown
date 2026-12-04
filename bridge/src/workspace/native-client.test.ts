@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { cp, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -53,11 +58,12 @@ test('an approved native client reads and controls a strict bridge through the l
   await store.saveSession(session);
   await store.saveSession({ ...session, id: 'session-foreign', bridgeId: 'another-bridge' });
   await store.appendTerminalData(session.id, 'local output');
-  const bridge = await startWorkspaceNativeControl({
+  const startControl = () => startWorkspaceNativeControl({
     dataDir: writerDir, bridgeId, bridgeEndpointId: writer.id, ready: () => true, policy: security.policy,
     sessionController: { list: () => store.listSessions(), get: id => store.loadSession(id) }, store,
     terminalManager: new TerminalManager(), localApiServer: { acceptSessionMail: (target, body) => mail.acceptMail(target, body) }, port: 0,
   });
+  let bridge = await startControl();
   t.after(() => bridge.close());
   const address = { host: bridge.host, port: bridge.port };
 
@@ -119,4 +125,63 @@ test('an approved native client reads and controls a strict bridge through the l
   const revoked = await post('/control', authorization, { operation: 'message', sessionId: 'session-1', text: 'after revocation' });
   assert.equal(revoked.status, 502);
   assert.deepEqual(await mailStore.listAll(session.id, 0), delivered);
+  await t.test('the writer can open and reopen a strict browser dashboard using one command', async () => {
+    const args = ['--import', 'tsx', fileURLToPath(new URL('../ftown-cli.ts', import.meta.url)), 'dashboard', '--data-dir', writerDir];
+    const command = promisify(execFile);
+    await assert.rejects(command(process.execPath, args), /Use --enroll-local to approve/);
+    async function openLocal(...extra: string[]) {
+      const proc = spawn(process.execPath, [...args, ...extra], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const closed = once(proc, 'close');
+      let stderr = '';
+      proc.stderr.on('data', chunk => { stderr += chunk; });
+      try {
+        const lines = createInterface({ input: proc.stdout });
+        for await (const line of lines) {
+          if (!line.startsWith('http://127.0.0.1:')) continue;
+          const url = new URL(line);
+          const html = await fetch(url.origin);
+          assert.equal(html.status, 200);
+          assert.match(await html.text(), /src="\/client.js"/);
+          const post = (path: string, bearer: string, body: object) => fetch(url.origin + path, {
+            method: 'POST', headers: { origin: url.origin, authorization: 'Bearer ' + bearer, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          const unlock = await post('/unlock', url.hash.slice('#open='.length), {});
+          assert.equal(unlock.status, 200);
+          const list = await post('/control', (await unlock.json() as { authorization: string }).authorization, { operation: 'sessions' });
+          assert.equal(list.status, 200);
+          assert.deepEqual((await list.json() as { sessions: { id: string }[] }).sessions.map(session => session.id), ['session-1']);
+          return;
+        }
+        assert.fail('Dashboard exited before printing a link: ' + stderr);
+      } finally {
+        proc.kill('SIGTERM');
+        await closed;
+      }
+    }
+    const profile = join(writerDir, 'workspace-v3', 'local-dashboard-client');
+    const beforeEnrollment = readWorkspace(writerDir)!.head;
+    await bridge.close();
+    await assert.rejects(command(process.execPath, [...args, '--enroll-local']), /Start the workspace bridge before enrolling/);
+    assert.equal(readWorkspace(writerDir)!.head, beforeEnrollment);
+    const beforeReceipt = join(root, 'profile-with-keys-only');
+    await cp(profile, beforeReceipt, { recursive: true, preserveTimestamps: true });
+    bridge = await startControl();
+    await openLocal('--enroll-local');
+    const approved = readWorkspace(writerDir)!;
+    const local = approved.members.find(member => member.role === 'client');
+    assert.ok(local);
+    // Recreate a client interrupted after writer approval but before its local receipt was committed.
+    await rename(profile, join(root, 'profile-with-receipt'));
+    await assert.rejects(command(process.execPath, [...args, '--enroll-local']), /Restore the original local dashboard client profile/);
+    await rm(profile, { recursive: true });
+    await rename(beforeReceipt, profile);
+    await openLocal();
+    assert.equal(readWorkspace(writerDir)!.head, approved.head);
+    revokeWorkspaceMember(writerDir, local.id, approved.head);
+    await assert.rejects(command(process.execPath, [...args, '--enroll-local']), /local dashboard client has been revoked/);
+    await writeFile(join(writerDir, 'workspace-v3', 'writer-only'), 'writer-only\n', { mode: 0o600 });
+    await assert.rejects(command(process.execPath, [...args, '--enroll-local']), /dedicated enrollment writer/);
+  });
+
 });

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,9 +12,9 @@ import { bindLedgerIdentity } from '../security/bridge/ledger-identity.js';
 import { BridgeSecurityService } from '../security/bridge/security.js';
 import { createSoftPasskey } from '../security/ledger/testing.js';
 import { append, createSigningKey, digest, exportWorkspaceState, importWorkspaceState, installWriter, readWorkspace, transaction, type WorkspacePolicy } from './authority.js';
-import { createWorkspaceInvite, approveWorkspaceJoin } from './enrollment.js';
+import { approveWorkspaceJoin } from './enrollment.js';
 import { WorkspaceBrowserAccess } from './browser-access.js';
-import { workspaceBrowserLink, parseWorkspaceBrowserLink, type WorkspaceBrowserDirectory } from './browser-invitation.js';
+import { parseWorkspaceBrowserLink, type WorkspaceBrowserDirectory } from './browser-invitation.js';
 import { openWorkspaceMessage, sealWorkspaceMessage } from './browser-exchange.js';
 import { localWorkspaceMember } from './device.js';
 import { WorkspaceRuntime } from './runtime.js';
@@ -56,8 +58,11 @@ for (const policy of ['standard', 'strict'] as WorkspacePolicy[]) {
       assert.deepEqual(await call({ op: 'unlock-challenge' }), { error: 'strict' });
       return;
     }
-    const invite = createWorkspaceInvite(dir, { role: 'browser', origin });
-    const link = new URL(workspaceBrowserLink(origin, port, invite));
+    writeFileSync(join(dir, 'bridge.json'), JSON.stringify({ port, apiUrl: origin }), { mode: 0o600 });
+    const cli = fileURLToPath(new URL('../ftown-cli.ts', import.meta.url));
+    const output = execFileSync(process.execPath, ['--import', 'tsx', cli, 'invite', '--role', 'browser', '--data-dir', dir], { encoding: 'utf8' });
+    const link = new URL(JSON.parse(output).url);
+    assert.equal(link.origin, origin);
     assert.equal(link.pathname + link.search, '/workspace/connect');
     const { inviteId, secret } = parseWorkspaceBrowserLink(link.hash, origin);
     const member = { role: 'browser', id: browser.endpoint.id, label: 'Laptop', endpoint: browser.endpoint,

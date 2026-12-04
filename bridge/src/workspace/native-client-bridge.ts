@@ -6,7 +6,7 @@ import type { BridgePolicyStore } from '../security/bridge/policy.js';
 import type { SessionController } from '../session-controller.js';
 import type { SessionStore } from '../session-store.js';
 import type { TerminalManager } from '../terminal-manager.js';
-import { readWorkspace } from './authority.js';
+import { put, readWorkspace, transaction } from './authority.js';
 import { DEFAULT_NATIVE_CLIENT_PORT, NATIVE_SCREEN_PAGE, NATIVE_SESSION_PAGE, NativeRequestRefusal, startNativeClientListener } from './native-client-protocol.js';
 
 function bindHost(signedHost?: string): string {
@@ -80,5 +80,8 @@ export async function startWorkspaceNativeControl(options: {
       return { operation: 'message', queued: true, messageId: result.id };
     },
   });
+  try {
+    transaction(options.dataDir, db => put(db, 'nativeControlAddress', { endpointId: options.bridgeEndpointId, host, port: listener.port }));
+  } catch (error) { await listener.close(); throw error; }
   return { host, ...listener };
 }

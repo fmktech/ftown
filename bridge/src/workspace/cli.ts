@@ -170,8 +170,9 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
   program
     .command('invite')
     .description('Create a one-use enrollment invitation')
+    .option('--json', 'Print the machine-readable invitation (automatic when output is piped)')
     .option('--role <role>', 'bridge, client, or browser (defaults to bridge)')
-    .option('--origin <origin>', 'Trusted HTTPS origin for a standard browser')
+    .option('--origin <origin>', 'Trusted HTTPS dashboard origin (defaults to the running bridge’s API origin)')
     .option('--host <private-ip>', 'Enrollment listener address')
     .option('--port <port>', 'Enrollment listener port')
     .option('--qr <file>', 'Write a local, owner-only standard browser invitation QR SVG')
@@ -205,18 +206,20 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
       if (options.broker || options.out || options.resume || options.publicIce) throw new Error('Use --remote-request for remote enrollment');
       if (options.qr && role !== 'browser') throw new Error('QR output requires a standard browser invitation');
       let browserPort: number | undefined;
+      let browserOrigin: string | undefined = options.origin;
       if (role === 'browser') {
         const pointer = join(resolveFtownHome(dir()), 'bridge.json');
-        browserPort = Number(
-          options.browserPort ?? (existsSync(pointer) ? JSON.parse(readFileSync(pointer, 'utf8')).port : 0),
-        );
+        const running = (!options.browserPort || !browserOrigin) && existsSync(pointer)
+          ? JSON.parse(readFileSync(pointer, 'utf8')) : undefined;
+        browserPort = Number(options.browserPort ?? running?.port);
+        if (!browserOrigin && typeof running?.apiUrl === 'string') browserOrigin = new URL(running.apiUrl).origin;
         if (!Number.isInteger(browserPort) || browserPort < 1 || browserPort > 65535)
           throw new Error('Start the enrollment bridge or provide --browser-port');
       }
-      const invite = createWorkspaceInvite(dir(), { role: role ?? 'bridge', origin: options.origin });
+      const invite = createWorkspaceInvite(dir(), { role: role ?? 'bridge', origin: browserOrigin });
       if (role === 'browser') {
         const url = workspaceBrowserLink(
-          options.origin,
+          browserOrigin!,
           browserPort!,
           invite,
           options.browserGateway ?? process.env.FTOWN_WORKSPACE_BROWSER_ORIGIN,
@@ -230,6 +233,12 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
             throw error;
           }
         }
+        if (process.stdout.isTTY && !options.json) {
+          console.log(`Open this private link in the browser you want to enroll:\n${url}`);
+          if (options.qr) console.log(`QR code: ${resolve(options.qr)}`);
+          console.log(`Invitation ID: ${invite.inviteId}. Compare the code on the enrollment bridge before approving.`);
+          return;
+        }
         print({
           inviteId: invite.inviteId,
           expiresAt: invite.expiresAt,
@@ -238,6 +247,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
         });
         return;
       }
+      const interactive = process.stdout.isTTY && !options.json;
       const locator = nativeLocator(
         {
           host: options.host ?? defaultHost(),
@@ -246,7 +256,17 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
           fingerprint: invite.writer.certFingerprint!,
         },
         invite.inviteId,
+        interactive ? 'cli' : 'https',
       );
+      if (interactive) {
+        const command = invite.role === 'client' ? 'ftown client enroll' : 'ftown join';
+        console.log(`Run this command in a terminal on the joining computer:\n  ${command} '${locator}'`);
+        console.log(`At the secret prompt, paste this one-use secret:\n  ${invite.secret}`);
+        console.log('Share the secret privately. Compare the codes on both computers before approving.');
+        if (invite.role === 'client') console.log('After approval, run ftown client dashboard and open the browser link it prints.');
+        else console.log('After approval, run ftown start on the new bridge.');
+        return;
+      }
       print({ inviteId: invite.inviteId, role: invite.role, locator, secret: invite.secret, expiresAt: invite.expiresAt });
     });
   program
