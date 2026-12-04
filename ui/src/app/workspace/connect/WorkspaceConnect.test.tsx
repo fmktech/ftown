@@ -7,11 +7,12 @@ import * as browser from '@/lib/workspace-browser';
 
 const router = { replace: (url: string) => window.history.replaceState(null, '', url) };
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
-vi.mock('@/components/LocalDashboard', () => ({ LocalDashboard: () => <div>Connected dashboard</div> }));
+vi.mock('@/components/LocalDashboard', () => ({ LocalDashboard: ({ workspacePeer }: { workspacePeer: { bridgeId: string } }) =>
+  <div>Connected dashboard for {workspacePeer.bridgeId}</div> }));
 vi.mock('@/lib/workspace-browser', () => ({
   enrollmentKey: 'pending', rememberedWorkspace: vi.fn(), checkBrowserPolicy: vi.fn(), createWorkspaceCredential: vi.fn(),
   beginBrowserEnrollment: vi.fn(), submitWorkspaceEnrollment: vi.fn(), checkWorkspaceApproval: vi.fn(),
-  getWorkspaceUnlockChallenge: vi.fn(), unlockWorkspace: vi.fn(),
+  getWorkspaceUnlockChallenge: vi.fn(), unlockWorkspace: vi.fn(), importWorkspaceGateway: vi.fn(),
 }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/'); });
 
@@ -47,8 +48,10 @@ it('resumes an unconfirmed remote passkey after reload and unlocks only after th
   });
   let approve!: (value: typeof device) => void;
   vi.mocked(browser.checkWorkspaceApproval).mockReturnValue(new Promise(resolve => { approve = resolve; }));
-  vi.mocked(browser.getWorkspaceUnlockChallenge).mockResolvedValue('challenge');
-  vi.mocked(browser.unlockWorkspace).mockResolvedValue(Date.now() + 60_000);
+  const alternate = { ...device, bridgeId: 'alternate', gatewayOrigin: 'https://alternate.vpn.test' };
+  const selection = { peer: alternate, challenge: 'challenge' };
+  vi.mocked(browser.getWorkspaceUnlockChallenge).mockResolvedValue(selection);
+  vi.mocked(browser.unlockWorkspace).mockResolvedValue({ until: Date.now() + 60_000, device });
   const mounted = openInvite();
   const create = await screen.findByRole('button', { name: 'Create passkey' });
   await vi.waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
@@ -65,7 +68,7 @@ it('resumes an unconfirmed remote passkey after reload and unlocks only after th
   const unlock = await screen.findByRole('button', { name: 'Unlock with passkey' });
   await vi.waitFor(() => expect((unlock as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(unlock);
-  expect(await screen.findByText('Connected dashboard')).toBeDefined();
+  expect(await screen.findByText('Connected dashboard for alternate')).toBeDefined();
   expect(browser.createWorkspaceCredential).toHaveBeenCalledTimes(1);
-  expect(browser.unlockWorkspace).toHaveBeenCalledWith(device, 'challenge');
+  expect(browser.unlockWorkspace).toHaveBeenCalledWith(device, selection);
 });

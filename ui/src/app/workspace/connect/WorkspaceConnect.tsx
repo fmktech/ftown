@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { parseWorkspaceBrowserLink, type WorkspaceBrowserInvitation } from '../../../../../bridge/src/workspace/browser-invitation';
+import { parseWorkspaceBrowserBookmark, parseWorkspaceBrowserLink, type WorkspaceBrowserInvitation } from '../../../../../bridge/src/workspace/browser-invitation';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
 import { useRouter } from 'next/navigation';
 import { LocalDashboard } from '@/components/LocalDashboard';
-import { beginBrowserEnrollment, checkBrowserPolicy, checkWorkspaceApproval, createWorkspaceCredential, enrollmentKey, getWorkspaceUnlockChallenge, rememberedWorkspace, submitWorkspaceEnrollment, unlockWorkspace,
-  type WorkspaceBrowserDevice, type WorkspaceEnrollment } from '@/lib/workspace-browser';
+import { beginBrowserEnrollment, checkBrowserPolicy, checkWorkspaceApproval, createWorkspaceCredential, enrollmentKey, getWorkspaceUnlockChallenge,
+  importWorkspaceGateway, rememberedWorkspace, submitWorkspaceEnrollment, unlockWorkspace,
+  type WorkspaceBrowserDevice, type WorkspaceBrowserUnlock, type WorkspaceEnrollment } from '@/lib/workspace-browser';
 
 const inviteKey = 'ftown.workspace.invitation.v1';
 const button = 'btn-accent inline-flex min-h-11 items-center justify-center px-4';
@@ -25,7 +26,7 @@ export function WorkspaceConnect() {
   const [checking, setChecking] = useState(false);
   const [until, setUntil] = useState(0);
   const [prepared, setPrepared] = useState(false);
-  const [challenge, setChallenge] = useState('');
+  const [selection, setSelection] = useState<WorkspaceBrowserUnlock | null>(null);
   const [retry, setRetry] = useState(0);
   const [offline, setOffline] = useState<'off' | 'saving' | 'on'>('off');
   const [strict, setStrict] = useState(false);
@@ -34,13 +35,24 @@ export function WorkspaceConnect() {
   const [expired, setExpired] = useState(false);
   const loaded = useRef(false);
   const router = useRouter();
-  const lock = useCallback(() => setUntil(0), []);
+  const lock = useCallback(() => { setSelection(null); setUntil(0); }, []);
+  const openBookmark = useCallback((fragment: string) => {
+    router.replace(window.location.pathname, { scroll: false });
+    const enrolled = rememberedWorkspace();
+    if (!enrolled) throw new Error('Enroll this browser before importing a workspace gateway.');
+    setDevice(importWorkspaceGateway(enrolled, parseWorkspaceBrowserBookmark(fragment)));
+    setError('');
+  }, [router]);
 
   useEffect(() => {
     if (loaded.current) return;
     loaded.current = true;
     try {
       const incoming = window.location.hash;
+      if (incoming.startsWith('#gateway=')) {
+        openBookmark(incoming);
+        return;
+      }
       const old = JSON.parse(sessionStorage.getItem(enrollmentKey) ?? 'null') as WorkspaceEnrollment | null;
       if (!incoming && old && old.invite.origin === window.location.origin && (old.invite.expiresAt > Date.now() || old.proof)) {
         setInvite(old.invite); setAttempt(old); setLabel(old.label); setChecking(!!old.proof); return;
@@ -61,7 +73,16 @@ export function WorkspaceConnect() {
       try { sessionStorage.removeItem(inviteKey); } catch { /* Storage can be disabled on this device. */ }
       setDevice(rememberedWorkspace()); setError(feedback(failure));
     }
-  }, [router]);
+  }, [openBookmark, router]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      if (!device || busy || until || !window.location.hash.startsWith('#gateway=')) return;
+      try { openBookmark(window.location.hash); } catch (failure) { setError(feedback(failure)); }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [busy, device, openBookmark, until]);
 
   useEffect(() => {
     if (!checking || !attempt) return;
@@ -86,15 +107,15 @@ export function WorkspaceConnect() {
     if ((!invite && !device) || until) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    setPrepared(false); setChallenge('');
+    setPrepared(false); setSelection(null);
     const prepare = async () => {
       try {
         if (invite) await checkBrowserPolicy(invite, controller.signal);
         else if (device) {
           const next = await getWorkspaceUnlockChallenge(device, controller.signal);
           if (controller.signal.aborted) return;
-          setChallenge(next);
-          timer = setTimeout(() => { setChallenge(''); setPrepared(false); }, 110_000);
+          setSelection(next);
+          timer = setTimeout(() => { setSelection(null); setPrepared(false); }, 110_000);
         }
         if (!controller.signal.aborted) setPrepared(true);
       } catch (failure) {
@@ -143,22 +164,25 @@ export function WorkspaceConnect() {
     } finally { setBusy(false); }
   }
   async function unlock() {
-    if (!device || !challenge || busy) return;
+    if (!device || !selection || busy) return;
     setBusy(true); setError('');
-    try { setUntil(await unlockWorkspace(device, challenge)); setExpired(false); }
+    try {
+      const unlocked = await unlockWorkspace(device, selection);
+      setDevice(unlocked.device); setUntil(unlocked.until); setExpired(false);
+    }
     catch (failure) {
       if (failure instanceof Error && failure.message === 'strict') setStrict(true);
-      else { setError(feedback(failure, device.gatewayOrigin)); setRetry(value => value + 1); }
+      else { setError(feedback(failure, selection.peer.gatewayOrigin)); setRetry(value => value + 1); }
     } finally { setBusy(false); }
   }
   useEffect(() => {
     if (!until) return;
-    const relock = () => { if (Date.now() >= until) { setUntil(0); setExpired(true); } };
+    const relock = () => { if (Date.now() >= until) { lock(); setExpired(true); } };
     const timer = setTimeout(relock, Math.max(0, until - Date.now()));
     document.addEventListener('visibilitychange', relock);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', relock); };
-  }, [until]);
-  if (until > Date.now() && device) return <LocalDashboard workspacePeer={device} onWorkspaceDisconnect={lock} />;
+  }, [until, lock]);
+  if (until > Date.now() && selection) return <LocalDashboard workspacePeer={selection.peer} onWorkspaceDisconnect={lock} />;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8">
     <section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">{strict ? 'Open the installed FTown client' : device ? 'Unlock your workspace' : 'Connect to a workspace'}</h1>
@@ -169,8 +193,9 @@ export function WorkspaceConnect() {
         <code className="block rounded border border-[var(--border-muted)] bg-[var(--bg-base)] p-3">ftown client dashboard</code>
       </> : device ? <>
         {expired && <p role="status">Your workspace unlock expired. Confirm your passkey to resume.</p>}
-        <p>Use the passkey for <strong>{device.label}</strong> to connect to {device.gatewayOrigin ? new URL(device.gatewayOrigin).host : 'the workspace bridge on this computer'}.</p>
-        <button className={button} disabled={busy || !challenge} onClick={() => void unlock()}>{busy ? 'Unlocking…' : 'Unlock with passkey'}</button>
+        <p>Use the passkey for <strong>{device.label}</strong>{selection ? ` to connect to ${selection.peer.gatewayOrigin ? new URL(selection.peer.gatewayOrigin).host : 'the workspace bridge on this computer'}` : ' to connect to your workspace'}.</p>
+        <button className={button} disabled={busy || !selection} onClick={() => void unlock()}>{busy ? 'Unlocking…' : 'Unlock with passkey'}</button>
+        {error && !busy && !selection && <button className="btn-ghost min-h-11" onClick={() => { setError(''); setRetry(value => value + 1); }}>Check gateways again</button>}
         <div className="border-t border-[var(--border-muted)] pt-4">
           {offline === 'on' ? <>
             <p className="text-sm text-[var(--text-muted)]" role="status">Saved for offline use. Bookmark this page to reopen it while the bridge is reachable.</p>

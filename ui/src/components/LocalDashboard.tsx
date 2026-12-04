@@ -41,7 +41,7 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
     active.current = null; setRuntime(null); setBusy(false);
   }, []);
   const connect = useCallback(async (device: LocalDevice, signal: AbortSignal, save = true) => {
-    // The approved invitation already pins this workspace bridge. Its gateway exposes encrypted operations only.
+    // Workspace unlock supplies the verified endpoint for the selected gateway.
     const boot: BrowserBootstrap = workspacePeer ? {
       version: 1, protocolVersion: 1, ownerId: workspacePeer.workspaceId, relayUserId: workspacePeer.workspaceId,
       userId: workspacePeer.workspaceId, bridgeId: workspacePeer.bridgeId, hostname: workspacePeer.bridgeId,
@@ -99,6 +99,14 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
   if (accountBridge && !runtime) return <AccountManagedComputer onBack={() => { attempt.current?.abort(); setAccountBridge(false); setBusy(false); setError(null); }} />;
   if (runtime) return <Dashboard client={runtime.client} connectionStatus={connected ? "connected" : "connecting"} connectionError={error}
     userId={runtime.client.boot.userId} token={""} centrifugoUrl={""} transport={runtime.transport} onDisconnect={onWorkspaceDisconnect ?? disconnect} localMode />;
+  if (workspacePeer) return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4">
+    <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
+      <h1 className="text-xl font-semibold">Workspace gateway</h1>
+      {error ? <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>
+        : <p role="status" className="text-sm">Connecting to the selected workspace gateway…</p>}
+      <button className="btn-ghost min-h-11" onClick={onWorkspaceDisconnect ?? disconnect}>Return to workspace unlock</button>
+    </section>
+  </main>;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
     <h1 className="text-xl font-semibold">This computer</h1>
     <p className="text-sm text-[var(--text-muted)]">Connect directly with this browser's approved encryption identity. For first approval, run <code>ftown security invite</code> on the bridge and open its private invitation.</p>
