@@ -187,6 +187,7 @@ interface HookEventMessage {
 
 interface AttentionSubscription {
   client: MessageClient; user: string; bridgeId: string; sub: MessageSubscription;
+  summaryRead?: number;
   initialHydration: boolean; queued: boolean; inFlight: boolean; dirty: boolean;
   dirtyResolving: boolean; pendingResolving: boolean;
 }
@@ -382,9 +383,11 @@ export function useAllSessionEvents(
     }
     const startBatches = (): Promise<Array<AttentionSummaryBatch | null>> => {
       sessionsForBridge = ownedBridgeSessions(bridgeId, activeClient, user);
-      readBySession = new Map(sessionsForBridge.map(session => [session.id, {
-        read: reads.current.get(session.id) ?? 0, observation: observations.current.get(session.id) ?? 0,
-      }]));
+      readBySession = new Map(sessionsForBridge.map(session => {
+        const read = reads.current.get(session.id) ?? 0;
+        subsRef.current.get(session.id)!.summaryRead = read;
+        return [session.id, { read, observation: observations.current.get(session.id) ?? 0 }];
+      }));
       const batches: Session[][] = [];
       for (let offset = 0; offset < sessionsForBridge.length; offset += SUMMARY_BATCH_SIZE) batches.push(sessionsForBridge.slice(offset, offset + SUMMARY_BATCH_SIZE));
       return Promise.all(batches.map(batch => readBatch(batch)));
@@ -572,14 +575,17 @@ export function useAllSessionEvents(
         });
         summaryAttempts.current.set(summaryKey, attempt);
         void attempt.finally(() => { if (summaryAttempts.current.get(summaryKey) === attempt) summaryAttempts.current.delete(summaryKey); }).catch(() => {});
-        if (await attempt) return;
+        if (await attempt && owner.summaryRead === read) return;
       } else if (!unsupportedSummaryBridges.current.has(session.bridgeId)) {
         // A read already in flight may have started before the change this read is meant to show (a reply, a dismissal). It is
         // waited for, so answers are not applied out of order, but a resolving read then reads again instead of trusting it.
         const attempt = summaryAttempts.current.get(summaryKey);
-        if (attempt && await attempt && !resolving) return;
+        if (attempt && await attempt && !resolving && owner.summaryRead === read) return;
         const inFlight = attentionHydration.current.get(session.bridgeId);
-        if (inFlight) { await inFlight; if (!resolving) return; }
+        if (inFlight) {
+          await inFlight;
+          if (!resolving && owner.summaryRead === read) return;
+        }
       }
       const release = await acquireRead();
       try {
