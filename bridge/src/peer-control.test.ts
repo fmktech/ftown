@@ -1,4 +1,5 @@
 import { createPeerPqIdentity } from './peer-pq-identity.js';
+import { startPeerLan } from './peer-lan.js';
 import { trustPeer } from './peer-pq-trust.js';
 import { loadPeerTlsPolicy } from './peer-tls-policy.js';
 import { ProjectStorageMoves } from './project-storage-move.js';
@@ -615,7 +616,8 @@ test('a failed link attempt backs off instead of retrying on every request', asy
 
 after(() => cleanup());
 
-test('two paired bridges read a board and copy a multi-MiB snapshot over an independently pinned post-quantum link', { timeout: 60_000 }, async t => {
+for (const path of ['WebRTC', 'LAN cold restart'] as const) test(`two paired bridges read a board and copy a multi-MiB snapshot over a pinned ${path} link`, { timeout: 60_000 }, async t => {
+  const lan = path === 'LAN cold restart';
   const w = await world();
   const sender = await bridge(t, w, w.studio, w.both);
   const recipient = await bridge(t, w, w.desk, w.both);
@@ -626,7 +628,7 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
   const target = join(dir, 'target');
   await mkdir(join(source, 'sub', 'empty'), { recursive: true });
   const file = join(source, 'sub', 'fixture');
-  const fixtureMiB = 64;
+  const fixtureMiB = lan ? 4 : 64;
   const fixture = randomBytes(fixtureMiB * 1024 ** 2);
   const expected = createHash('sha256').update(fixture).digest('hex');
   await writeFile(file, fixture);
@@ -650,6 +652,7 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
   };
   const sourceCLI = await setup(sender, sourceApi);
   const targetCLI = await setup(recipient, targetApi);
+  const authenticatedSenders = new Set<string | undefined>();
   let highWater = 0;
   let textFrames = 0, fileBytesExposed = false;
   const filePrefix = fixture.subarray(0, 32);
@@ -663,6 +666,7 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
       hybridTls: loadPeerTlsPolicy(dataDir, security.endpoint.id, 'pinned'),
       log: message => t.diagnostic(message),
       factory: name => {
+        assert.equal(lan, false, 'LAN cold restart must not initialize ICE or STUN');
         const pc = new PeerConnection(name, { iceServers: [] });
         return {
           setRemoteDescription: (sdp, type) => pc.setRemoteDescription(sdp, type as 'offer' | 'answer'),
@@ -699,11 +703,32 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
           close: () => pc.close(),
         };
       },
-      execute: (packet, route) => executeSecurePacket(security, packet, route, message => api.dispatchSecure(message)),
+      execute: (packet, route) => {
+        authenticatedSenders.add(route.authenticatedEndpointId);
+        return executeSecurePacket(security, packet, route, message => api.dispatchSecure(message));
+      },
     });
   }
-  const sourceLinks = links(sender, sourceApi, senderDir);
-  const targetLinks = links(recipient, targetApi, recipientDir);
+  let sourceLinks = links(sender, sourceApi, senderDir);
+  let targetLinks = links(recipient, targetApi, recipientDir);
+  if (lan) {
+    const base = { host: '127.0.0.1', scope: w.root.accountId, discovery: false };
+    const startSource = (port: number, bootstrapPort?: number) => startPeerLan({ ...base, port,
+      dataDir: senderDir, links: sourceLinks, peers: () => sender.peerBridges(),
+      bootstrap: () => bootstrapPort ? { host: base.host, port: bootstrapPort } : undefined });
+    const startTarget = (port: number) => startPeerLan({ ...base, port,
+      dataDir: recipientDir, links: targetLinks, peers: () => recipient.peerBridges() });
+    const firstTarget = await startTarget(0);
+    const firstSource = await startSource(0, firstTarget.port);
+    assert.equal(await firstSource.dial(sender.peerBridges()[0]), true);
+    sourceLinks.closeAll();
+    targetLinks.closeAll();
+    sourceLinks = links(sender, sourceApi, senderDir);
+    targetLinks = links(recipient, targetApi, recipientDir);
+    // Fresh link managers and empty in-memory routing state. Only the verified on-disk addresses survive.
+    await startTarget(firstTarget.port);
+    await startSource(firstSource.port);
+  }
   t.after(async () => {
     await Promise.all([sourceApi.closeTransfers(), targetApi.closeTransfers()]);
     sourceLinks.closeAll();
@@ -712,6 +737,11 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
   });
   const toTarget = relay(w, recipient, message => targetApi.dispatchSecure(message));
   const toSource = relay(w, sender, message => sourceApi.dispatchSecure(message));
+  if (lan) {
+    toTarget.peerChannel = () => null;
+    toSource.peerChannel = () => null;
+    toTarget.online = toSource.online = false;
+  }
   const peers = new PeerControl(sender, toTarget, sourceLinks);
   sourceApi.setPeerControl(peers, sourceLinks, join(dir, 'sender-journal'));
   targetApi.setPeerControl(new PeerControl(recipient, toSource, targetLinks), targetLinks, join(dir, 'recipient-journal'));
@@ -732,7 +762,7 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
   assert.equal(last.state, 'installed', last.error);
   assert.equal(last.entries, 4);
   assert.equal((await targetCLI({ action: 'status', id: invitation.id })).bytes, last.bytes);
-  assert.equal(toTarget.sent, 2, 'relay carried only hello and link signaling');
+  assert.equal(toTarget.sent, lan ? 0 : 2, 'only the remote WebRTC route used public signaling');
   assert.equal(toSource.sent, 0);
   const projectBoards = new ProjectBoardStore(join(dir, 'boards'), recipient.bridgeId);
   const projectId = randomUUID(), ticketId = randomUUID();
@@ -744,6 +774,8 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
   const response = await peers.http('Desk', 'POST', '/api/project-board/get_project_board', { projectId });
   assert.equal(response.status, 200);
   assert.deepEqual(response.body, JSON.parse(JSON.stringify(projectBoards.read(projectId))));
+  assert.deepEqual([...authenticatedSenders], [sender.endpoint.id]);
+  assert.equal((await peers.list())[0].network, lan ? 'lan' : 'webrtc');
   assert.equal(sourceLinks.protection(recipient.bridgeId), 'pinned-pq-tls');
   assert.equal(targetLinks.protection(sender.bridgeId), 'pinned-pq-tls');
   assert.equal(textFrames, 0, 'the data channel should carry TLS records for the board request and the transfer controls');
@@ -770,7 +802,7 @@ test('two paired bridges read a board and copy a multi-MiB snapshot over an inde
   }
   assert.equal((await targetCLI({ action: 'status', id: second.id })).state, 'cancelled');
   assert.ok(!(await readdir(dir)).some(name => name.startsWith('.ftown-transfer-')));
-  assert.equal(toTarget.sent, 2, 'a second transfer reused the direct link');
+  assert.equal(toTarget.sent, lan ? 0 : 2, 'a second transfer reused the direct link');
 });
 
 test('the encrypted relay cannot admit direct-only requests', async t => {

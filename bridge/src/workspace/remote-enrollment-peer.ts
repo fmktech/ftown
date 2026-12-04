@@ -1,0 +1,121 @@
+import { createSecureContext, connect, TLSSocket } from 'node:tls';
+import { PeerConnection, type DataChannel } from 'node-datachannel';
+import { STUN_SERVERS } from '../direct-transport/contract.js';
+import type { PeerPqIdentity } from '../peer-pq-identity.js';
+import { openPeerDataStream } from '../peer-tls-channel.js';
+import { nativePeerCertificate, nativeTlsProfile, NativeWire } from './native-client-tls.js';
+
+const channelName = 'ftown-remote-enrollment';
+const enrollmentAlpn = 'ftown-native-enrollment/1';
+
+export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: boolean, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const pc = new PeerConnection(channelName + '-' + name, { iceServers: publicIce ? [...STUN_SERVERS] : [] });
+  let dc: DataChannel | undefined;
+  let abortGather: (() => void) | undefined;
+  let abortOpen: (() => void) | undefined;
+  const close = () => {
+    abortGather?.();
+    abortOpen?.();
+    signal.removeEventListener('abort', close);
+    pc.close();
+  };
+  const channel = new Promise<DataChannel>((resolve, reject) => {
+    abortOpen = () => reject(new Error(publicIce
+      ? 'No direct path. Use a private VPN or try again from another network.'
+      : 'No direct path. Public ICE is disabled. Use a private VPN or opt in on both devices.'));
+    const bind = (candidate: DataChannel) => {
+      if (dc || candidate.getLabel() !== channelName) {
+        candidate.close();
+        return;
+      }
+      dc = candidate;
+      const opened = () => {
+        abortOpen = undefined;
+        resolve(candidate);
+      };
+      dc.onError(() => abortOpen?.());
+      dc.onClosed(() => abortOpen?.());
+      if (dc.isOpen()) opened();
+      else dc.onOpen(opened);
+    };
+    pc.onStateChange(state => {
+      if (state === 'failed' || state === 'closed') abortOpen?.();
+    });
+    if (server) pc.onDataChannel(bind);
+    else pc.onDataChannel(candidate => candidate.close());
+    if (!server) {
+      // Create the channel after registering the gathering callback below.
+      queueMicrotask(() => {
+        if (signal.aborted || !abortOpen) return;
+        try { bind(pc.createDataChannel(channelName)); }
+        catch (error) { reject(error); }
+      });
+    }
+  });
+  void channel.catch(() => {});
+  signal.addEventListener('abort', close, { once: true });
+  function gather(type: 'offer' | 'answer'): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer);
+        abortGather = undefined;
+        const description = pc.localDescription();
+        if (description?.type !== type) reject(new Error('No direct path. Unable to gather ICE candidates.'));
+        else resolve(description.sdp);
+      };
+      const timer = setTimeout(finish, 3_000);
+      abortGather = () => {
+        abortGather = undefined;
+        clearTimeout(timer);
+        reject(new Error('Remote enrollment ended before ICE completed'));
+      };
+      pc.onGatheringStateChange(state => {
+        if (state === 'complete' && abortGather) finish();
+      });
+      if (pc.gatheringState() === 'complete') finish();
+    });
+  }
+  return { pc, channel, gather, close };
+}
+
+export async function openRemoteEnrollmentTls(
+  dc: DataChannel, local: PeerPqIdentity, pin: string, server: boolean, signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const secureContext = createSecureContext({ ...nativeTlsProfile, cert: local.cert, key: local.key });
+  const stream = openPeerDataStream(dc);
+  const options = { secureContext, ALPNProtocols: [enrollmentAlpn], rejectUnauthorized: false };
+  const socket = server
+    ? new TLSSocket(stream, { ...options, isServer: true, requestCert: true })
+    : connect({ ...options, socket: stream });
+  const abort = () => socket.destroy(new Error('Remote enrollment ended'));
+  signal.addEventListener('abort', abort, { once: true });
+  socket.once('close', () => {
+    signal.removeEventListener('abort', abort);
+    stream.destroy();
+  });
+  socket.on('error', () => socket.destroy());
+  stream.on('error', () => socket.destroy());
+  try {
+    const cert = await new Promise<ReturnType<typeof nativePeerCertificate>>((resolve, reject) => {
+      const timer = setTimeout(() => socket.destroy(new Error('Remote enrollment TLS timed out')), 5_000);
+      socket.once('close', () => {
+        clearTimeout(timer);
+        reject(new Error('Remote enrollment failed pinned TLS verification'));
+      });
+      socket.once(server ? 'secure' : 'secureConnect', () => {
+        clearTimeout(timer);
+        try {
+          const peer = nativePeerCertificate(socket, enrollmentAlpn);
+          if (peer.fingerprint256 !== pin) throw new Error('Remote enrollment certificate pin mismatch');
+          resolve(peer);
+        } catch (error) { reject(error); }
+      });
+    });
+    return { wire: new NativeWire(socket), cert, close: () => socket.destroy() };
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
+}

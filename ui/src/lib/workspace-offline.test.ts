@@ -1,0 +1,63 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { expect, it, vi } from 'vitest';
+
+const source = readFileSync(new URL('../../public/workspace/sw.js', import.meta.url), 'utf8');
+const origin = 'https://workspace.example';
+const shell = '/workspace/connect';
+const css = '/_next/static/css/styles.css';
+const js = '/_next/static/chunks/dashboard.js?dpl=current';
+const font = '/_next/static/media/interface.woff2';
+const html = `<meta name="ftown-workspace-build" content="fixture"><script src="${js}"></script>
+<link rel="stylesheet" href="${css}"><a href="/dashboard">Account</a><img src="/api/private-session">`;
+function worker() {
+  const files = new Map([[shell, html], [css, `@font-face{src:url(${font})}`], [js, 'dashboard'], [font, 'font']]);
+  const stored = new Map<string,Response>();
+  const address = (v: string | Request) => new URL(typeof v === 'string' ? v : v.url, origin).href;
+  const fetch = vi.fn(async (v: Request) => {
+    const { pathname, search } = new URL(address(v));
+    const data = files.get(pathname + search);
+    if (!data) throw new Error('Offline');
+    return new Response(data, { headers: { 'content-type': pathname === shell ? 'text/html' : 'application/octet-stream' } });
+  });
+  const listeners = new Map<string, (event: unknown) => void>();
+  const cache = {
+    match: async (v: string | Request) => stored.get(address(v))?.clone(),
+    put: async (v: string | Request, response: Response) => { stored.set(address(v), response.clone()); },
+    addAll: async (inputs: Request[]) => { for (const req of inputs) stored.set(address(req), await fetch(req)); },
+  };
+  runInNewContext(source, { self: { location: new URL(origin + '/workspace/sw.js?build=fixture'), skipWaiting() {}, clients: { claim() {} },
+    addEventListener(type: string, cb: (event: unknown) => void) { listeners.set(type, cb); } },
+    URL, Request: class extends Request { constructor(url: string, init: RequestInit) { super(address(url), init); } },
+    AbortSignal, Response, fetch, caches: { open: async () => cache, delete: async () => stored.clear() } });
+  function navigate(path: string, method = 'GET', mode = 'navigate'): Promise<Response> | undefined {
+    let answer: Promise<Response> | undefined;
+    listeners.get('fetch')!({ request: { method, mode, url: address(path) }, respondWith(result: Promise<Response>) { answer = result; } });
+    return answer;
+  }
+  async function install() {
+    let work: Promise<void> | undefined;
+    listeners.get('install')!({ waitUntil(p: Promise<void>) { work = p; } });
+    await work;
+  }
+  return { files, stored, fetch, navigate, install };
+}
+
+it('saves anonymous shell assets from one build and restores them with the host offline', async () => {
+  const w = worker();
+  await w.install();
+  expect([...w.stored.keys()].map(url => url.slice(origin.length)).sort()).toEqual([shell, css, js, font].sort());
+  expect(w.fetch.mock.calls.every(([req]) => req.credentials === 'omit')).toBe(true);
+  w.files.clear();
+  expect(await (await w.navigate(shell))?.text()).toBe(html);
+  expect(await (await w.navigate(js, 'GET', 'cors'))?.text()).toBe('dashboard');
+  for (const path of ['/dashboard', '/login', shell + '?invite=other', '/api/security/info', '/api/workspace/browser']) expect(w.navigate(path)).toBeUndefined();
+  expect(w.navigate('https://gateway.example/api/security/envelope', 'POST', 'cors')).toBeUndefined();
+});
+
+it('keeps partial offline installs unavailable when a referenced asset cannot be fetched', async () => {
+  const w = worker();
+  w.files.delete(js);
+  await expect(w.install()).rejects.toThrow();
+  expect(w.stored.size).toBe(0);
+});

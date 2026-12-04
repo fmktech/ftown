@@ -162,13 +162,17 @@ async function spawnCommand(command: string, args: string[], env: NodeJS.Process
   });
 }
 
-async function reserveStartupUpgrade(args: string[]): Promise<UpgradeTransaction> {
+function startupDataDir(args: string[]): string {
   let dataDir = resolveDefaultDataDir();
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--data-dir' && args[i + 1]) dataDir = resolve(args[++i]);
     else if (args[i].startsWith('--data-dir=')) dataDir = resolve(args[i].slice('--data-dir='.length));
   }
-  const instance = await acquireBridgeInstance(dataDir);
+  return dataDir;
+}
+
+async function reserveStartupUpgrade(args: string[]): Promise<UpgradeTransaction> {
+  const instance = await acquireBridgeInstance(startupDataDir(args));
   try {
     const upgrade = beginUpgrade();
     return {
@@ -188,7 +192,11 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
   const env = deps.env ?? process.env;
   const args = argv.filter(arg => arg !== '--no-update');
   const helpOnly = args.length === 1 && (args[0] === '--help' || args[0] === '-h');
-  const skipUpdate = ['pair', 'devices', 'revoke'].includes(argv[0]) || argv.includes('--rotate-key') || argv.includes('--no-update') || argv.includes('--help') || argv.includes('-h')
+  // A workspace installs verified software independently of the legacy registry updater.
+  const dataDir = startupDataDir(args);
+  const workspaceState = ['workspace-v3/trust.sqlite', 'security/workspace-continuity.sqlite', '.workspace-cutover-v3']
+    .some(path => existsSync(join(dataDir, path)));
+  const skipUpdate = args.includes('--local-only') || workspaceState || ['pair', 'devices', 'revoke'].includes(argv[0]) || argv.includes('--rotate-key') || argv.includes('--no-update') || argv.includes('--help') || argv.includes('-h')
     || env.FTOWN_NO_AUTO_UPDATE === '1' || env.FTOWN_UPGRADE_DONE === '1' || !!env.FTOWN_VERSION
     || !!env.CI || !!env.NODE_TEST_CONTEXT || env.NODE_ENV === 'test';
   if (!skipUpdate) {

@@ -1,0 +1,80 @@
+import { getDb } from '@/lib/db';
+import {
+  rendezvousCapabilityDigest, rendezvousNamespace, SIGNAL_BATCH_SIZE, type BrokerRequest, type SignalFrame,
+} from '../../../../../../bridge/src/workspace/rendezvous-wire';
+
+export interface GrantIdentity { namespace: string; peer: string; revision: number }
+const dbNow = 'FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint';
+
+export async function updateGrant(request: Extract<BrokerRequest, { type: 'grant' }>): Promise<boolean> {
+  const rows = await getDb().query(
+    `INSERT INTO workspace_rendezvous_grants AS stored (namespace, peer, revision, digest, expires_at)
+       VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (namespace, peer) DO UPDATE SET revision = EXCLUDED.revision, digest = EXCLUDED.digest, expires_at = EXCLUDED.expires_at
+       WHERE EXCLUDED.digest IS NULL OR (stored.digest IS NOT NULL AND
+         (stored.revision < EXCLUDED.revision OR
+          (stored.revision = EXCLUDED.revision AND stored.digest = EXCLUDED.digest
+           AND stored.expires_at = EXCLUDED.expires_at)))
+     RETURNING 1`,
+    [rendezvousNamespace(request.authority), request.peer, request.revision, request.grant?.digest ?? null, request.grant?.expiresAt ?? null],
+  );
+  return rows.length === 1;
+}
+
+export async function getGrant(request: Extract<BrokerRequest, { type: 'credential' }>): Promise<{ revision: number; expiresAt: number } | null> {
+  const rows = await getDb().query(
+    `SELECT revision, expires_at FROM workspace_rendezvous_grants
+       WHERE namespace = $1 AND peer = $2 AND digest = $3 AND expires_at > ${dbNow}`,
+    [request.namespace, request.peer, rendezvousCapabilityDigest(request.secret)],
+  ) as { revision: string; expires_at: string }[];
+  if (!rows.length) return null;
+  return { revision: Number(rows[0].revision), expiresAt: Number(rows[0].expires_at) };
+}
+
+const activeCaller = `SELECT 1 FROM workspace_rendezvous_grants
+  WHERE namespace = $1 AND peer = $2 AND revision = $3 AND expires_at > ${dbNow}`;
+const discardExpired = `DELETE FROM workspace_rendezvous_signals WHERE ctid IN (
+  SELECT ctid FROM workspace_rendezvous_signals WHERE expires_at <= ${dbNow} AND EXISTS (SELECT 1 FROM caller)
+    ORDER BY expires_at LIMIT 128 FOR UPDATE SKIP LOCKED
+)`;
+
+export async function enqueueSignal(grant: GrantIdentity, frame: SignalFrame): Promise<'accepted' | 'unauthorized' | 'unavailable'> {
+  const rows = await getDb().query(
+    `WITH caller AS (${activeCaller}), expired AS (${discardExpired}), inserted AS (
+       INSERT INTO workspace_rendezvous_signals AS existing (namespace, sender, recipient, id, kind, expires_at, sealed)
+       SELECT $1, $2, $4, $5, $6, $7, $8 FROM caller
+       WHERE $7::bigint > ${dbNow} AND EXISTS (SELECT 1 FROM workspace_rendezvous_grants
+         WHERE namespace = $1 AND peer = $4 AND expires_at > ${dbNow})
+       AND ($6::text = 'offer' OR EXISTS (SELECT 1 FROM workspace_rendezvous_signals
+         WHERE namespace = $1 AND sender = $4 AND recipient = $2 AND id = $5 AND kind = 'offer' AND expires_at = $7))
+       ON CONFLICT (namespace, sender, recipient, id, kind) DO UPDATE SET sealed = EXCLUDED.sealed
+         WHERE existing.sealed = EXCLUDED.sealed AND existing.expires_at = EXCLUDED.expires_at
+       RETURNING 1
+     ) SELECT EXISTS (SELECT 1 FROM caller) AS authorized, EXISTS (SELECT 1 FROM inserted) AS queued`,
+    [grant.namespace, grant.peer, grant.revision, frame.to, frame.id, frame.type, frame.expiresAt, frame.sealed],
+  ) as { authorized: boolean; queued: boolean }[];
+  return rows[0].queued ? 'accepted' : rows[0].authorized ? 'unavailable' : 'unauthorized';
+}
+
+export async function readSignals(grant: GrantIdentity, request: Extract<BrokerRequest, { type: 'poll' }>): Promise<SignalFrame[] | null> {
+  const rows = await getDb().query(
+    `WITH caller AS (${activeCaller}), expired AS (${discardExpired}), acknowledged AS (
+       UPDATE workspace_rendezvous_signals signal SET delivered = TRUE
+       FROM caller, jsonb_to_recordset($5::jsonb) AS receipts("from" TEXT, id TEXT)
+       WHERE signal.namespace = $1 AND signal.recipient = $2 AND signal.kind = $4 AND NOT signal.delivered AND signal.expires_at > ${dbNow}
+         AND signal.sender = receipts."from" AND signal.id = receipts.id
+       RETURNING signal.sender, signal.id
+     ), inbox AS (
+       SELECT signal.* FROM caller, workspace_rendezvous_signals signal
+       WHERE signal.namespace = $1 AND signal.recipient = $2 AND signal.kind = $4 AND signal.expires_at > ${dbNow}
+         AND NOT signal.delivered AND NOT EXISTS (SELECT 1 FROM acknowledged ack WHERE ack.sender = signal.sender AND ack.id = signal.id)
+         AND EXISTS (SELECT 1 FROM workspace_rendezvous_grants sender
+           WHERE sender.namespace = $1 AND sender.peer = signal.sender AND sender.expires_at > ${dbNow})
+       ORDER BY signal.expires_at, signal.sender, signal.id LIMIT $6
+     ) SELECT EXISTS (SELECT 1 FROM caller) AS authorized,
+       (SELECT COALESCE(jsonb_agg(jsonb_build_object('type', kind, 'from', sender, 'to', recipient,
+         'id', id, 'expiresAt', expires_at, 'sealed', sealed) ORDER BY expires_at, sender, id), '[]'::jsonb) FROM inbox) AS frames`,
+    [grant.namespace, grant.peer, grant.revision, request.kind, JSON.stringify(request.received), SIGNAL_BATCH_SIZE],
+  ) as { authorized: boolean; frames: SignalFrame[] }[];
+  return rows[0].authorized ? rows[0].frames : null;
+}

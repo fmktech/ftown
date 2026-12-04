@@ -1,3 +1,4 @@
+import { workspaceGatewayOrigin } from '../../../bridge/src/workspace/browser-invitation';
 import type { Command, CommandResponse } from '@/types';
 import { UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from './message-client';
 import type { BridgeSecurityInfo, LocalEventPage, SecurityCommand, SecurityCommandResults } from '@security/protocol';
@@ -9,7 +10,7 @@ export interface BrowserBootstrap extends BridgeSecurityInfo {
   /** Legacy structural compatibility; no authorization value. */
   localNonce?: string;
 }
-export interface LocalDevice { port: number; bridgeId: string; credential?: string }
+export interface LocalDevice { port: number; bridgeId: string; credential?: string; gatewayOrigin?: string }
 export interface Pairing { id: string; code: string; pollToken: string; expiresAt: string }
 export class LocalAccessError extends Error {
   constructor(message: string, readonly status: number, readonly code?: 'invalid_command') { super(message); }
@@ -18,9 +19,13 @@ export function localOrigin(port: string | number): string {
   if (!/^\d{1,5}$/.test(String(port)) || Number(port) < 1 || Number(port) > 65535) throw new Error('Enter the local bridge port.');
   return `http://127.0.0.1:${Number(port)}`;
 }
-export async function localRequest<T>(port: number, path: string, _credential?: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export function browserBridgeOrigin(address: Pick<LocalDevice, 'port' | 'gatewayOrigin'>): string {
+  return address.gatewayOrigin === undefined ? localOrigin(address.port) : workspaceGatewayOrigin(address.gatewayOrigin);
+}
+export async function localRequest<T>(address: number | Pick<LocalDevice, 'port' | 'gatewayOrigin'>, path: string, _credential?: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (!path.startsWith('/api/security/')) throw new LocalAccessError('Upgrade required: plaintext browser commands are disabled.', 426);
-  const response = await fetch(`${localOrigin(port)}${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+  const target = typeof address === 'number' ? localOrigin(address) : browserBridgeOrigin(address);
+  const response = await fetch(`${target}${path}`, { method: body === undefined ? 'GET' : 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(40_000)]) : AbortSignal.timeout(40_000) });
   if (!response.ok) {
@@ -34,7 +39,7 @@ export async function localRequest<T>(port: number, path: string, _credential?: 
   return await response.json() as T;
 }
 export async function bootstrapLocal(device: LocalDevice, signal?: AbortSignal): Promise<BrowserBootstrap> {
-  const info = await localRequest<BridgeSecurityInfo>(device.port, '/api/security/info', undefined, undefined, signal);
+  const info = await localRequest<BridgeSecurityInfo>(device, '/api/security/info', undefined, undefined, signal);
   if (info.protocolVersion !== 1 || !info.bridgeId || !info.ownerId || !info.relayUserId || info.endpoint?.kind !== 'bridge') throw new LocalAccessError('Upgrade this bridge for encrypted access.', 426);
   if (device.bridgeId && device.bridgeId !== info.bridgeId) throw new LocalAccessError('A different bridge is using this port. Verify a fresh invitation.', 401);
   return { ...info, version: 1, userId: info.relayUserId, hostname: info.bridgeId, localPort: device.port };
@@ -128,7 +133,7 @@ export class LocalBrowserClient implements MessageClient {
     this.admit(options);
     const remaining = (options?.deadline ?? Date.now() + this.commandTimeoutMs) - Date.now();
     const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(Math.max(1, remaining)), ...(options?.signal ? [options.signal] : [])]);
-    const reply = await localRequest<unknown>(this.device.port, path, undefined, packet, signal);
+    const reply = await localRequest<unknown>(this.device, path, undefined, packet, signal);
     await this.securityRuntime!.receive(reply, channel);
   };
   private admit(options?: MessagePublishOptions): void {

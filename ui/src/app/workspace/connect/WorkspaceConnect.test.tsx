@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { workspaceBrowserLink } from '../../../../../bridge/src/workspace/browser-invitation';
+import { WorkspaceConnect } from './WorkspaceConnect';
+import * as browser from '@/lib/workspace-browser';
+
+const router = { replace: (url: string) => window.history.replaceState(null, '', url) };
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
+vi.mock('@/components/LocalDashboard', () => ({ LocalDashboard: () => <div>Connected dashboard</div> }));
+vi.mock('@/lib/workspace-browser', () => ({
+  enrollmentKey: 'pending', rememberedWorkspace: vi.fn(), checkBrowserPolicy: vi.fn(), createWorkspaceCredential: vi.fn(),
+  beginBrowserEnrollment: vi.fn(), submitWorkspaceEnrollment: vi.fn(), checkWorkspaceApproval: vi.fn(),
+  getWorkspaceUnlockChallenge: vi.fn(), unlockWorkspace: vi.fn(),
+}));
+afterEach(() => { cleanup(); vi.resetAllMocks(); sessionStorage.clear(); window.history.replaceState(null, '', '/'); });
+
+const workspaceId = 'A'.repeat(43);
+const writer = { bridgeId: 'writer', endpoint: { version: 1 as const, id: 'B'.repeat(43), ownerId: workspaceId,
+  kind: 'bridge' as const, publicKey: 'B'.repeat(87) } };
+const device = { workspaceId, ...writer, credentialId: 'credential', label: 'Phone', port: 38888, gatewayOrigin: 'https://bridge.vpn.test' };
+function openInvite() {
+  const url = workspaceBrowserLink(window.location.origin, device.port, { workspaceId, writer, origin: window.location.origin,
+    inviteId: crypto.randomUUID(), secret: 'C'.repeat(43), expiresAt: Date.now() + 60_000, role: 'browser', policy: 'standard' }, device.gatewayOrigin);
+  window.history.replaceState(null, '', url);
+  return render(<WorkspaceConnect />);
+}
+
+it('offers the installed client when the authenticated bridge requires strict access', async () => {
+  vi.mocked(browser.checkBrowserPolicy).mockRejectedValue(new Error('strict'));
+  openInvite();
+  expect(await screen.findByRole('heading', { name: 'Open the installed FTown client' })).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Create passkey' })).toBeNull();
+  expect(browser.createWorkspaceCredential).not.toHaveBeenCalled();
+  expect(window.location.hash).toBe('');
+});
+
+it('resumes an unconfirmed remote passkey after reload and unlocks only after the writer approves it', async () => {
+  vi.mocked(browser.checkBrowserPolicy).mockResolvedValue();
+  const pending = { requestId: 'request', challenge: 'D'.repeat(43), comparison: 'ABCDE12345' };
+  vi.mocked(browser.createWorkspaceCredential).mockImplementation(async (invite, label) => ({ invite, label, nonce: 'N'.repeat(43),
+    passkey: { credentialId: device.credentialId, publicKey: 'P'.repeat(87) } }));
+  vi.mocked(browser.beginBrowserEnrollment).mockImplementation(async attempt => ({ ...attempt, pending }));
+  vi.mocked(browser.submitWorkspaceEnrollment).mockImplementation(async (attempt, persist) => {
+    const next = { ...attempt, proof: { authenticatorData: 'data', clientDataJSON: 'json', signature: 'sig' } };
+    persist(next); return next;
+  });
+  let approve!: (value: typeof device) => void;
+  vi.mocked(browser.checkWorkspaceApproval).mockReturnValue(new Promise(resolve => { approve = resolve; }));
+  vi.mocked(browser.getWorkspaceUnlockChallenge).mockResolvedValue('challenge');
+  vi.mocked(browser.unlockWorkspace).mockResolvedValue(Date.now() + 60_000);
+  const mounted = openInvite();
+  const create = await screen.findByRole('button', { name: 'Create passkey' });
+  await vi.waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(create);
+  await screen.findByRole('button', { name: 'Confirm with passkey' });
+  mounted.unmount();
+  render(<WorkspaceConnect />);
+  const confirm = await screen.findByRole('button', { name: 'Confirm with passkey' });
+  await vi.waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(confirm);
+  expect((await screen.findByLabelText('Confirmation code')).textContent).toBe(pending.comparison);
+  expect(screen.queryByRole('button', { name: 'Unlock with passkey' })).toBeNull();
+  approve(device);
+  const unlock = await screen.findByRole('button', { name: 'Unlock with passkey' });
+  await vi.waitFor(() => expect((unlock as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(unlock);
+  expect(await screen.findByText('Connected dashboard')).toBeDefined();
+  expect(browser.createWorkspaceCredential).toHaveBeenCalledTimes(1);
+  expect(browser.unlockWorkspace).toHaveBeenCalledWith(device, 'challenge');
+});

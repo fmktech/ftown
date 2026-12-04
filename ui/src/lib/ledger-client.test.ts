@@ -15,7 +15,6 @@ import { LedgerClient, sanitizeLabel } from "./ledger-client";
 import type { AttemptStorage, LedgerClientDeps } from "./ledger-client";
 import { LedgerReplica, memoryReplicaStorage } from "./ledger-replica";
 import type { LedgerReplicaStorage, ReplicaRecord } from "./ledger-replica";
-import type * as PasskeyModule from "./passkey";
 
 /*
  * Deterministic time. Timers and Date are fake (fakeTime()); the real asynchronous work (WebCrypto, which completes off the main
@@ -247,7 +246,7 @@ class FakeAuthenticator {
   calls: Call[] = [];
   /** Runs while a ledger signature prompt is open (before it returns). */
   beforeSign: (() => Promise<void>) | null = null;
-  readonly module: typeof PasskeyModule = {
+  readonly module: LedgerClientDeps["passkey"] = {
     passkeySupported: () => true,
     createPasskey: async (input: CreateInput) => {
       this.calls.push({ name: "create", options: input });

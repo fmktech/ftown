@@ -22,15 +22,21 @@ export { isCliEntry } from './cli-entry.js';
 
 export function usage(): string {
   return `Usage: ftown [bridge options]
-       ftown <setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
+       ftown <init|join|invite|approve|workspace|setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
 
 With no subcommand, start the bridge. Run setup explicitly before the first start.
 Add --bridge <name|id> (or set FTOWN_BRIDGE) to run sessions, status, board, events, attention, brief,
 worktrees, plan, projects, boards, tickets or discuss commands on another bridge of your account.
 
 Subcommands:
+  init        Create an independent workspace and recovery kit
+  invite      Issue a one-use workspace invitation
+  join        Enroll this device in a workspace
+  approve     Approve an enrollment after comparing both screens
+  workspace   Inspect membership, revoke a device, sync or recover a writer
   setup      Install or upgrade local CLI, hooks, plugins and skill (--repair to recheck)
   start      Start the bridge (--solo for a single-port LAN deployment)
+  client     Join and use a workspace with the trusted native client
   sessions   List, create, read and drive ftown agent sessions
   harness    Inspect and drive the local ftown-bridge harness
   security   Pair browsers and inspect/revoke encrypted endpoints
@@ -57,6 +63,11 @@ export async function runFtown(argv: string[], start: (argv: string[]) => Promis
   const [group, ...rawArgs] = argv;
   if (['--help', '-h', 'help'].includes(group)) { console.log(usage()); return 0; }
   if (!group || group.startsWith('-')) return start(argv);
+  if (['init', 'join', 'invite', 'approve', 'workspace'].includes(group)) {
+    const { runWorkspaceCli } = await import('./workspace/cli.js');
+    return runWorkspaceCli(argv);
+  }
+  if (group === 'client') return (await import('./workspace/native-client-cli.js')).runNativeClient(rawArgs);
   if (group === 'instructions') return runInstructions(rawArgs);
   if (group === 'transfer') return runTransfer(rawArgs);
   let args = rawArgs;

@@ -97,5 +97,5 @@ export function useSoloRequired(): AuthModeValue {
 /** Invitation fragments are captured on a telemetry-free route. */
 export function InvitationSafeAnalytics() {
   const pathname = usePathname();
-  return pathname === "/connect" || pathname === "/pair" ? null : <Analytics />;
+  return pathname === "/connect" || pathname === "/pair" || pathname === "/workspace/connect" ? null : <Analytics />;
 }

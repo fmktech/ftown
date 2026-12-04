@@ -113,6 +113,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
   private readonly transferReplay = new Map<string, number>();
   private transferReplaySweep = -Infinity;
   private readonly revoked = new Set<(endpointId: string) => void>();
+  private readonly observedWorkspaceEndpoints = new Set<string>();
   private readonly bridgeRevokedListeners = new Set<() => void>();
   private readonly bridgeRevokedNotified = new WeakSet<() => void>();
   private bridgeRevokedEmitted = false;
@@ -206,6 +207,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
   async handleHandshake(packet: SecureEnvelope | EnrollmentPacket, route: InboundTransportContext): Promise<SecureEnvelope> {
     this.context(route);
     if (packet.type === 'ftown_enrollment') {
+      if (this.options.workspace) throw new BridgeSecurityError('account_managed');
       if (route.transport === 'peer-hop') throw new BridgeSecurityError('wrong_context');
       const wrapper = z.object({ type: z.literal('ftown_enrollment'), version: z.literal(1), candidate: endpointSchema, envelope: z.unknown().optional() }).strict().parse(packet);
       const envelope = parseSecureEnvelope(wrapper.envelope);
@@ -220,13 +222,16 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     const envelope = parseSecureEnvelope(packet);
     if (envelope.purpose !== 'hello') throw new BridgeSecurityError('wrong_context');
     this.freshness(envelope, false);
-    const principal = await this.senderPrincipal(envelope.senderId);
-    if (route.transport === 'peer-hop' && principal.endpoint.kind !== 'browser') throw new BridgeSecurityError('permission_denied');
+    const principal = await this.senderPrincipal(envelope.senderId, route);
     const hello = z.object({ type: z.literal('hello'), challenge: token }).strict().parse(await this.decode(principal.endpoint, envelope, route));
     const welcome = await this.reply(principal.endpoint, 'welcome', { type: 'welcome', challenge: hello.challenge, receiverEpoch: this.receiverEpoch }, route, envelope.messageId);
-    const current = await this.policy.principal(principal.endpoint.id);
-    if (current.endpoint.publicKey !== principal.endpoint.publicKey) throw new BridgeSecurityError('wrong_context');
-    const id = current.endpoint.id;
+    if (this.options.workspace) await this.policy.revalidate(principal);
+    else {
+      const current = await this.policy.principal(principal.endpoint.id);
+      if (current.endpoint.publicKey !== principal.endpoint.publicKey) throw new BridgeSecurityError('wrong_context');
+    }
+    const id = principal.endpoint.id;
+    this.observeWorkspaceEndpoint(principal);
     // Tabs and CLI processes can share a key, with overlapping requests. After a legacy
     // hello, that key and any untracked recipients receive plain JSON for this bridge lifetime.
     if (this.gzipRecipients.has(id) || this.gzipRecipients.size < 1024) {
@@ -271,6 +276,8 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
       if (Object.keys(data).some(key => key !== 'body' && key !== 'timeoutMs' && key !== 'callerSessionId')
         || (data.timeoutMs !== undefined && (typeof data.timeoutMs !== 'number' || !Number.isInteger(data.timeoutMs) || data.timeoutMs < 1 || data.timeoutMs > 60000))) throw new BridgeSecurityError('invalid_envelope');
       const operation = classifyHttp(route.method, route.path);
+      if (operation.operation === 'peer_rendezvous' && (!this.options.workspace || transport.transport !== 'bridge-link' ||
+        transport.authenticatedEndpointId === undefined)) throw new BridgeSecurityError('wrong_context');
       if (route.path.split('?')[0] === PEER_BROWSER_PACKET && transport.transport !== 'bridge-link') throw new BridgeSecurityError('wrong_context');
       if ((operation.operation === 'instructions_wire' || operation.operation === 'instructions_sync' || operation.operation === 'project_move' || operation.operation === 'project_directory' || operation.operation === 'ticket_notify') && transport.transport !== 'bridge-link') throw new BridgeSecurityError('wrong_context');
       if (operation.operation === 'instructions_local' && transport.transport !== 'local-http') throw new BridgeSecurityError('wrong_context');
@@ -288,11 +295,10 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     throw new BridgeSecurityError('permission_denied');
   }
   async acceptApplication(packet: SecureEnvelope, route: InboundTransportContext): Promise<VerifiedApplication> {
+    this.context(route);
     const envelope = parseSecureEnvelope(packet);
     if (envelope.purpose !== 'application') throw new BridgeSecurityError('wrong_context');
-    const principal = await this.senderPrincipal(envelope.senderId);
-    if (route.transport === 'peer-hop' && principal.endpoint.kind !== 'browser') throw new BridgeSecurityError('permission_denied');
-    if (route.transport === 'bridge-link' && principal.endpoint.kind !== 'bridge') throw new BridgeSecurityError('permission_denied');
+    const principal = await this.senderPrincipal(envelope.senderId, route);
     const app = this.parseApplication(await this.decode(principal.endpoint, envelope, route));
     if (app.route.kind === 'http') {
       const data = object(app.data);
@@ -307,10 +313,14 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     if (transfer && envelope.expiresAt - envelope.createdAt > TRANSFER_REQUEST_TTL_MS) throw new BridgeSecurityError('expired');
     this.claim(envelope, transfer);
     await this.policy.revalidate(principal, operation.permission);
+    this.observeWorkspaceEndpoint(principal);
     const message = { principal, envelope, application: app };
     this.verified.add(message); return message;
   }
-  async revalidate(principal: VerifiedPrincipal): Promise<void> { await this.policy.revalidate(principal); }
+  async revalidate(principal: VerifiedPrincipal): Promise<void> {
+    if (this.closed) throw new BridgeSecurityError('wrong_context');
+    await this.policy.revalidate(principal);
+  }
   /** One non-content receipt, prepared while authorized and released only after durable self-removal. */
   async revokeSelfWithReceipt(message: VerifiedApplication, route: InboundTransportContext): Promise<SecureEnvelope | null> {
     const application = message.application;
@@ -332,50 +342,70 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     this.verified.delete(message);
     return receipt;
   }
-  /** Cross-bridge control: the other bridges of this account's current trusted ledger (revocations applied), never this one. Empty
-   *  outside account mode, while no trusted ledger is held, or while this bridge is not itself active in it. */
+  /** Whether this principal can look up sessions on currently trusted peer bridges. */
   permitsPeerLookup(principal: VerifiedPrincipal): boolean {
     const endpoint = principal.endpoint;
+    if (this.options.workspace) {
+      if (this.closed || principal.bridgeId !== this.bridgeId || endpoint.ownerId !== this.endpoint.ownerId) return false;
+      return endpoint.kind === 'local-cli' || this.policy.workspaceEndpoint(endpoint.id)?.endpoint.publicKey === endpoint.publicKey;
+    }
     if (endpoint.kind === 'local-cli') return true;
     const view = this.trustedView;
     return !this.closed && this.status.own === 'active' && !!view &&
       [...view.devices, ...view.bridges].some(member => member.endpoint.id === endpoint.id && member.endpoint.publicKey === endpoint.publicKey);
   }
   peerBridges(): LedgerBridge[] {
+    if (this.closed) return [];
+    if (this.options.workspace) {
+      const peers = this.options.workspace.peerBridges().filter(({ endpoint }) => endpoint.kind === 'bridge'
+        && endpoint.ownerId === this.endpoint.ownerId && endpoint.id !== this.endpoint.id);
+      for (const peer of peers) this.observedWorkspaceEndpoints.add(peer.endpoint.id);
+      return peers;
+    }
     const trusted = this.trustedView;
-    if (this.closed || trusted === null || this.status.own !== 'active') return [];
+    if (trusted === null || this.status.own !== 'active') return [];
     return trusted.bridges.filter(peer => peer.endpoint.id !== this.endpoint.id);
   }
-  /** Seals one request from this bridge to a peer bridge for the relay `channel`. The header names the PEER's bridgeId: that bridge
+  /** Seals one request from this bridge to a peer bridge for the transport channel. The header names the PEER's bridgeId: that bridge
    *  decrypts and executes it under its own policy (a peer is a read + control principal there). */
   async sealToPeer(peer: LedgerBridge, purpose: 'hello' | 'application', body: unknown, channel: string, messageId: string,
     receiverEpoch: string | null, ttlMs = 120_000): Promise<SecureEnvelope> {
-    if (this.closed || !this.peerBridges().some(item => item.bridgeId === peer.bridgeId && item.endpoint.id === peer.endpoint.id)) {
-      throw new BridgeSecurityError('permission_denied');
-    }
+    this.checkPeer(peer);
     const now = this.now();
     const raw = new TextEncoder().encode(JSON.stringify(body));
     const plaintext = purpose === 'application' ? await encodeApplicationBytes(raw, acceptsApplicationGzip(receiverEpoch)) : raw;
-    return seal(this.identity, peer.endpoint, { type: 'ftown_encrypted', version: 1, senderId: this.endpoint.id, recipientId: peer.endpoint.id,
+    const packet = await seal(this.identity, peer.endpoint, { type: 'ftown_encrypted', version: 1, senderId: this.endpoint.id, recipientId: peer.endpoint.id,
       ownerId: this.endpoint.ownerId, bridgeId: peer.bridgeId, channel, purpose, messageId, createdAt: now, expiresAt: now + ttlMs,
       receiverEpoch }, plaintext);
+    if (this.options.workspace) this.checkPeer(peer);
+    return packet;
   }
   /** Opens a peer bridge's answer to a request sealed by sealToPeer (same channel; `welcome` answers a hello). */
   async openFromPeer(peer: LedgerBridge, packet: SecureEnvelope, purpose: 'welcome' | 'application', channel: string): Promise<unknown> {
+    if (this.options.workspace) this.checkPeer(peer);
     const envelope = parseSecureEnvelope(packet);
     const bytes = await open(this.identity, peer.endpoint, envelope, { ownerId: this.endpoint.ownerId, bridgeId: peer.bridgeId, channel,
       recipientId: this.endpoint.id, purpose });
     const now = this.now();
     if (envelope.expiresAt <= now || envelope.createdAt > now + 30000) throw new BridgeSecurityError('expired');
     const plaintext = envelope.purpose === 'application' ? await decodeApplicationBytes(bytes) : bytes;
+    if (this.options.workspace) this.checkPeer(peer);
     try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)); }
     catch { throw new BridgeSecurityError('invalid_envelope'); }
   }
-  async sealTo(recipientId: string, application: SecureApplication, route: InboundTransportContext): Promise<SecureEnvelope> {
-    const principal = await this.policy.principal(recipientId);
+  private checkPeer(peer: LedgerBridge): void {
+    if (this.closed || !this.peerBridges().some(item => item.bridgeId === peer.bridgeId && item.endpoint.id === peer.endpoint.id
+      && item.endpoint.publicKey === peer.endpoint.publicKey && item.endpoint.ownerId === peer.endpoint.ownerId)) {
+      throw new BridgeSecurityError('permission_denied');
+    }
+  }
+  async sealTo(recipientId: string, application: SecureApplication, route: InboundTransportContext, admitted?: VerifiedPrincipal): Promise<SecureEnvelope> {
+    if (admitted && admitted.endpoint.id !== recipientId) throw new BridgeSecurityError('wrong_context');
+    const principal = await this.policy.principal(recipientId, route);
     const envelope = await this.reply(principal.endpoint, 'application', application, route,
       application.route.kind === 'response' ? application.route.requestId : randomUUID());
     await this.policy.revalidate(principal);
+    if (this.options.workspace && admitted) await this.policy.revalidate(admitted);
     return envelope;
   }
   /**
@@ -387,6 +417,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
    * the packet of a recipient that stopped being one.
    */
   async sealPublication(channel: string, application: SecureApplication): Promise<(SecureEnvelope | SecurePublication)[]> {
+    if (this.options.workspace) return [];
     // Peer bridges read by request (cross-bridge control), never by fan-out: sealing every publication to them would only add relay load.
     const readers = (await this.policy.readers()).filter(reader => reader.endpoint.kind === 'browser');
     const route: InboundTransportContext = { transport: 'cloud', channel, bridgeId: this.bridgeId, pairId: null };
@@ -694,7 +725,24 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     }
   }
   private emitRevoked(endpointIds: string[]): void {
-    for (const id of endpointIds) for (const listener of this.revoked) listener(id);
+    for (const id of endpointIds) for (const listener of this.revoked) {
+      try { listener(id); } catch (error) { console.error('[Security] Revocation listener failed:', error); }
+    }
+  }
+  private observeWorkspaceEndpoint(principal: VerifiedPrincipal): void {
+    if (this.options.workspace && principal.endpoint.kind !== 'local-cli') this.observedWorkspaceEndpoints.add(principal.endpoint.id);
+  }
+  /** Called after the workspace installs a new view, including when its membership lease expires. */
+  workspaceChanged(): void {
+    if (!this.options.workspace || this.closed) return;
+    const removed: string[] = [];
+    for (const id of this.observedWorkspaceEndpoints) {
+      if (this.policy.workspaceEndpoint(id)) continue;
+      this.observedWorkspaceEndpoints.delete(id);
+      this.gzipRecipients.delete(id);
+      removed.push(id);
+    }
+    this.emitRevoked(removed);
   }
   private emitBridgeRevoked(): void {
     if (this.bridgeRevokedEmitted) return;
@@ -721,9 +769,13 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     this.approvalListeners.add(listener);
     return () => { this.approvalListeners.delete(listener); };
   }
-  private async senderPrincipal(endpointId: string): Promise<VerifiedPrincipal> {
-    try { return await this.policy.principal(endpointId); }
-    catch (error) {
+  private async senderPrincipal(endpointId: string, route: InboundTransportContext): Promise<VerifiedPrincipal> {
+    try {
+      const principal = await this.policy.principal(endpointId, route);
+      if ((route.transport === 'peer-hop' && principal.endpoint.kind !== 'browser')
+        || (route.transport === 'bridge-link' && principal.endpoint.kind !== 'bridge')) throw new BridgeSecurityError('permission_denied');
+      return principal;
+    } catch (error) {
       if (error instanceof BridgeSecurityError && error.code === 'approval_required') this.noteApprovalRequired(endpointId);
       throw error;
     }
@@ -758,6 +810,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     await this.ledgerTail.catch(() => undefined);
     this.revoked.clear(); this.bridgeRevokedListeners.clear(); this.approvalListeners.clear(); this.approvalEmitted.clear(); this.replay.clear(); this.transferReplay.clear();
     this.headListeners.clear(); this.gzipRecipients.clear();
+    this.observedWorkspaceEndpoints.clear();
     await this.policy.close();
   }
 }

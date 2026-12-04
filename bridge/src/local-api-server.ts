@@ -15,6 +15,8 @@ import { TransferJournal } from './folder-transfer-journal.js';
 import { FolderTransfers, transferError } from './folder-transfer.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE } from './folder-transfer-protocol.js';
 import { ParentLookupError, sessionRequestPrincipal } from './session-parent.js';
+import type { WorkspaceBrowserAccess } from './workspace/browser-access.js';
+import type { WorkspaceRendezvous } from './workspace/rendezvous.js';
 import type { BrowserAccess } from './browser-access.js';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
@@ -23,7 +25,7 @@ import { Readable } from 'node:stream';
 import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, DashboardEventPosition, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService, applicationJson, type LedgerStatus } from './security/bridge/security.js';
 import { parseSecureEnvelope } from './security/crypto.js';
-import { PEER_BROWSER_PACKET, peerRouteChannel } from './protocol/peer-routing.js';
+import { PEER_BROWSER_PACKET, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import type { SecureExecutionObserver } from './security/bridge/execution-observer.js';
 import { observeHttpDelivery, scopedUpdateObserver } from './update-effects.js';
@@ -247,6 +249,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private attention: AttentionStore | null = null;
   private userId: string = '';
   private authToken: string = '';
+  private workspaceBrowserAccess?: WorkspaceBrowserAccess;
   private security: BridgeSecurityService | null = null;
   private securityInfo: BridgeSecurityInfo | null = null;
   private secureCommand: ((message: VerifiedApplication) => Promise<ApplicationJson>) | null = null;
@@ -273,6 +276,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private hostResources?: () => Promise<HostResources>;
   private rememberedPeerSessions?: () => Promise<unknown[]>;
   private peerLinks: PeerLinks | null = null;
+  private rendezvous?: WorkspaceRendezvous;
   private transfers: FolderTransfers | null = null;
 
   setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>): void {
@@ -285,6 +289,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   }
 
   async closeTransfers(): Promise<void> { await this.transfers?.close(); }
+
+  setWorkspaceRendezvous(rendezvous: WorkspaceRendezvous): void { this.rendezvous = rendezvous; }
 
   private instructionTimer?: NodeJS.Timeout;
 
@@ -355,6 +361,14 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private async dispatchPeers(message: VerifiedApplication, method: string, path: string): Promise<ApplicationJson> {
     const url = new URL(path, 'http://localhost');
     if (url.pathname === '/api/peers/link') return this.dispatchPeerLink(message, method);
+    if (path === PEER_RENDEZVOUS_PATH && method === 'POST') {
+      if (!this.rendezvous || !this.security || message.principal.endpoint.kind !== 'bridge')
+        return { status: 403, body: { error: 'permission_denied' } };
+      await this.security.revalidate(message.principal);
+      const wire = (message.application.data as { body?: ApplicationJson } | null)?.body;
+      const answer = await this.rendezvous.receiveIntroduction(message.principal.endpoint.id, wire);
+      return answer ? { status: 200, body: applicationJson(answer) } : { status: 409, body: { error: 'signal_unavailable' } };
+    }
     if (message.principal.endpoint.kind !== 'local-cli') return { status: 403, body: { error: 'permission_denied', code: 'permission_denied' } };
     if (!this.peerControl || !this.security) return { status: 503, body: { error: 'Cross-bridge control is starting', code: 'peers_starting' } };
     await this.security.revalidate(message.principal);
@@ -413,6 +427,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     try { return { status: 200, body: applicationJson(await this.peerLinks.accept(peer, offer.pairId, offer.sdp)) }; }
     catch { return { status: 503, body: { error: 'Direct link unavailable', code: 'link_unavailable' } }; }
   }
+
+  setWorkspaceBrowserAccess(access?: WorkspaceBrowserAccess): void { this.workspaceBrowserAccess = access; }
 
   setSecurity(security: BridgeSecurityService, info: BridgeSecurityInfo,
     command: (message: VerifiedApplication) => Promise<ApplicationJson>, observer?: SecureExecutionObserver): void {
@@ -1358,6 +1374,25 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     catch { jsonResponse(res, 400, { error: 'Invalid request URL' }); return; }
     const path = url.pathname;
     const securityOrigin = req.headers.origin;
+    if (path === '/api/workspace/browser') {
+      const access = this.workspaceBrowserAccess;
+      if (!access || !securityOrigin || securityOrigin !== access.origin) { jsonResponse(res, 403, { error: 'Forbidden' }); return; }
+      res.setHeader('Access-Control-Allow-Origin', securityOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'OPTIONS') {
+        res.setHeader('Access-Control-Allow-Methods', 'POST');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('Access-Control-Allow-Private-Network', 'true');
+        res.writeHead(204); res.end(); return;
+      }
+      if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0] !== 'application/json') {
+        jsonResponse(res, 400, { error: 'Invalid request' }); return;
+      }
+      void parseBody(req).then(body => access.handle(securityOrigin, body))
+        .then(reply => jsonResponse(res, 200, reply)).catch(() => jsonResponse(res, 403, { error: 'Forbidden' }));
+      return;
+    }
     if (path.startsWith('/api/security/')) {
       if (securityOrigin && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(securityOrigin)
         && securityOrigin !== this.security?.options.browserOrigin) { jsonResponse(res, 403, { error: 'Forbidden origin' }); return; }

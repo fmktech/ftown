@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dashboard } from "./Dashboard";
+import { LoopbackPeer } from "@/lib/direct-transport/loopback-peer";
 import { HybridTerminalTransport } from "@/lib/direct-transport/hybrid-terminal-transport";
-import { LocalBrowserClient, bootstrapLocal, forgetDevice, localOrigin, localRequest, readDevice, rememberDevice, type LocalDevice } from "@/lib/local-browser-client";
+import { LocalBrowserClient, bootstrapLocal, forgetDevice, localOrigin, localRequest, readDevice, rememberDevice, type LocalDevice, type BrowserBootstrap } from "@/lib/local-browser-client";
 import { loadBrowserIdentity, readPinnedBridges } from "@/lib/browser-identity";
 import { SecureEndpointRuntime, accountManagedOwner } from "@/lib/secure-endpoint-runtime";
 import { securityErrorMessage } from "@/lib/security-presentation";
+
+import type { WorkspaceBrowserPeer } from '../../../bridge/src/workspace/browser-invitation';
 
 type Runtime = { client: LocalBrowserClient; transport: HybridTerminalTransport; security: SecureEndpointRuntime; device: LocalDevice };
 /** The signed-in account dashboard, at the configured public URL when there is one (it reaches this computer itself, over loopback too). */
@@ -22,7 +25,7 @@ function AccountManagedComputer({ onBack }: { onBack: () => void }) {
     <button className="btn-ghost min-h-11" onClick={onBack}>Use another port</button>
   </section></main>;
 }
-export function LocalDashboard() {
+export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { workspacePeer?: WorkspaceBrowserPeer; onWorkspaceDisconnect?: () => void } = {}) {
   const [port, setPort] = useState("");
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -38,10 +41,14 @@ export function LocalDashboard() {
     active.current = null; setRuntime(null); setBusy(false);
   }, []);
   const connect = useCallback(async (device: LocalDevice, signal: AbortSignal, save = true) => {
-    const boot = await bootstrapLocal(device, signal);
+    // The approved invitation already pins this workspace bridge. Its gateway exposes encrypted operations only.
+    const boot: BrowserBootstrap = workspacePeer ? {
+      version: 1, protocolVersion: 1, ownerId: workspacePeer.workspaceId, relayUserId: workspacePeer.workspaceId,
+      userId: workspacePeer.workspaceId, bridgeId: workspacePeer.bridgeId, hostname: workspacePeer.bridgeId,
+      localPort: workspacePeer.port, endpoint: workspacePeer.endpoint,
+    } : await bootstrapLocal(device, signal);
     if (signal.aborted) return;
-    // Account bridge: no invitation, pin or handshake from here; the account dashboard is the way in.
-    if (accountManagedOwner(boot.ownerId)) { setAccountBridge(true); return; }
+    if (!workspacePeer && accountManagedOwner(boot.ownerId)) { setAccountBridge(true); return; }
     setAccountBridge(false);
     const [identity, pins] = await Promise.all([loadBrowserIdentity(boot.ownerId), readPinnedBridges(boot.ownerId)]);
     if (signal.aborted) return;
@@ -50,27 +57,29 @@ export function LocalDashboard() {
     try {
       const channel = `local-http:${boot.bridgeId}`;
       await security.handshake(boot.bridgeId, channel, async packet => {
-        const response = await localRequest(device.port, "/api/security/envelope", undefined, packet, signal);
+        const response = await localRequest(device, "/api/security/envelope", undefined, packet, signal);
         await security.receive(response, channel);
       });
       if (signal.aborted) { security.dispose(); return; }
-      const verified = { port: device.port, bridgeId: boot.bridgeId };
-      rememberDevice(verified, save);
+      const verified = { port: device.port, bridgeId: boot.bridgeId, gatewayOrigin: device.gatewayOrigin };
+      if (!workspacePeer) rememberDevice(verified, save);
       const client = new LocalBrowserClient(verified, boot, (ok, message) => { setConnected(ok); setError(message ?? null); },
-        () => { disconnect(); setError("Access was revoked or the bridge key changed. Open a fresh verified invitation."); }, undefined, security);
+        () => { disconnect(); onWorkspaceDisconnect?.(); setError("Access was revoked or the bridge key changed. Open a fresh verified invitation."); }, undefined, security);
       const transport = new HybridTerminalTransport({ centrifuge: client, userId: boot.userId, clientId: crypto.randomUUID(), localOnly: true,
-        securityRuntime: security, publishCommand: () => {}, getLocalAdvert: async id => id === boot.bridgeId ? { localPort: boot.localPort } : null,
+        securityRuntime: security, publishCommand: () => {},
+        ...(device.gatewayOrigin ? { loopbackPeerFactory: options => new LoopbackPeer({ ...options, gatewayOrigin: device.gatewayOrigin }) } : {}),
+        getLocalAdvert: async id => id === boot.bridgeId ? { localPort: boot.localPort } : null,
         upgradeBackoffMs: [2000, 5000, 10000] });
       active.current?.transport.dispose(); active.current?.client.close(); active.current?.security.dispose();
       active.current = { client, transport, security, device: verified };
       setConnected(true); setRuntime(active.current); setError(null); client.start();
     } catch (failure) { security.dispose(); throw failure; }
-  }, [disconnect]);
+  }, [disconnect, workspacePeer, onWorkspaceDisconnect]);
   useEffect(() => {
     const requested = new URLSearchParams(window.location.search).get("port");
     const stored = readDevice();
-    let device = stored;
-    if (requested) try { localOrigin(requested); setPort(requested); device = stored?.port === Number(requested) ? stored : { port: Number(requested), bridgeId: "" }; }
+    let device = workspacePeer ?? stored;
+    if (requested && !workspacePeer) try { localOrigin(requested); setPort(requested); device = stored?.port === Number(requested) ? stored : { port: Number(requested), bridgeId: "" }; }
     catch { setError("Invalid local bridge port."); }
     if (device) {
       setPort(String(device.port)); setBusy(true);
@@ -79,7 +88,7 @@ export function LocalDashboard() {
         .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     }
     return () => { attempt.current?.abort(); active.current?.transport.dispose(); active.current?.client.close(); active.current?.security.dispose(); active.current = null; };
-  }, [connect]);
+  }, [connect, workspacePeer]);
   async function submit(event: React.FormEvent) {
     event.preventDefault(); attempt.current?.abort(); setBusy(true); setError(null);
     const controller = new AbortController(); attempt.current = controller;
@@ -89,7 +98,7 @@ export function LocalDashboard() {
   }
   if (accountBridge && !runtime) return <AccountManagedComputer onBack={() => { attempt.current?.abort(); setAccountBridge(false); setBusy(false); setError(null); }} />;
   if (runtime) return <Dashboard client={runtime.client} connectionStatus={connected ? "connected" : "connecting"} connectionError={error}
-    userId={runtime.client.boot.userId} token={""} centrifugoUrl={""} transport={runtime.transport} onDisconnect={disconnect} localMode />;
+    userId={runtime.client.boot.userId} token={""} centrifugoUrl={""} transport={runtime.transport} onDisconnect={onWorkspaceDisconnect ?? disconnect} localMode />;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
     <h1 className="text-xl font-semibold">This computer</h1>
     <p className="text-sm text-[var(--text-muted)]">Connect directly with this browser's approved encryption identity. For first approval, run <code>ftown security invite</code> on the bridge and open its private invitation.</p>

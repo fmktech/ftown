@@ -19,11 +19,11 @@ class Socket implements WebSocketLike {
   receive(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }
 }
 afterEach(() => vi.useRealTimers());
-async function fixture() {
+async function fixture(gatewayOrigin?: string) {
   const browser = await generateEndpoint(ownerId, 'browser'); const bridge = await generateEndpoint(ownerId, 'bridge');
   const runtime = new SecureEndpointRuntime(browser, [{ bridgeId: 'bridge-one', endpoint: bridge.endpoint, permissions: ['read', 'control', 'admin'] }]);
   let socket!: Socket;
-  const peer = new LoopbackPeer({ bridgeId: 'bridge-one', clientId: 'tab', port: 43127, nonce: 'legacy-capability', securityRuntime: runtime,
+  const peer = new LoopbackPeer({ bridgeId: 'bridge-one', clientId: 'tab', port: 43127, gatewayOrigin, nonce: 'legacy-capability', securityRuntime: runtime,
     wsFactory: url => socket = new Socket(url) });
   const connecting = peer.connect();
   const pairId = new URL(socket.url).searchParams.get('pairId')!;
@@ -51,8 +51,9 @@ describe('encrypted loopback peer', () => {
     expect(connected).toBe(false); f.socket.open(); await f.connecting; expect(connected).toBe(true);
     expect(f.socket.sent[0]).toMatchObject({ type: 'ftown_encrypted', purpose: 'hello' }); f.peer.close(); f.runtime.dispose();
   });
-  it('encrypts ordered attach/input/resize and authenticates output before delivery', async () => {
-    const f = await fixture(); f.socket.open(); await f.connecting;
+  it.each([undefined, 'https://bridge.vpn.example'])('encrypts ordered terminal frames and authenticates output on %s', async gateway => {
+    const f = await fixture(gateway);
+    expect(new URL(f.socket.url).origin).toBe(gateway ? 'wss://bridge.vpn.example' : 'ws://127.0.0.1:43127'); f.socket.open(); await f.connecting;
     const output = vi.fn(); f.peer.attach('session-one', { onOutput: output, onScreen: vi.fn() });
     f.peer.sendInput('session-one', 'PRIVATE-INPUT'); f.peer.sendResize('session-one', 90, 30);
     await vi.waitFor(() => expect(f.received).toHaveLength(3));

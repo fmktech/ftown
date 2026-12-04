@@ -3,12 +3,12 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import type { ApprovedEndpoint, BridgeInvitation, EndpointPermission, EndpointPublic, EnrollmentMessage, InvitationOptions,
-  LocalRecoveryAuthority, VerifiedPrincipal } from '../protocol.js';
+import type { ApprovedEndpoint, BridgeInvitation, EndpointPermission, EndpointPublic, EnrollmentMessage, InboundTransportContext,
+  InvitationOptions, LocalRecoveryAuthority, VerifiedPrincipal } from '../protocol.js';
 import { BridgeSecurityError } from './errors.js';
 import { approvedSchema, boundedId, displayLabel, endpointSchema, permissionSchema } from './metadata.js';
 import { AtomicSnapshot } from './snapshot.js';
-import { LEDGER_LIMITS, type LedgerCheckpoint } from '../ledger/protocol.js';
+import { LEDGER_LIMITS, type LedgerBridge, type LedgerCheckpoint } from '../ledger/protocol.js';
 
 const FIVE_MINUTES = 300_000;
 const MAX_ENDPOINTS = 1000;
@@ -59,7 +59,14 @@ type Policy = z.infer<typeof policySchema>;
 /** Identity comparison matters: request JSON cannot manufacture this recovery capability. */
 export const LOCAL_RECOVERY_AUTHORITY: LocalRecoveryAuthority = Object.freeze({ source: 'os-local-recovery' });
 
-export interface PolicyOptions { now?: () => number; relayUrl?: string; localOrigin?: string }
+/** Current verified workspace membership and route policy. Every check consults the live view. */
+export interface WorkspaceAuthority {
+  approvedEndpoint(id: string): ApprovedEndpoint | null;
+  peerBridges(): LedgerBridge[];
+  allowRoute(senderId: string, route: InboundTransportContext): boolean;
+}
+
+export interface PolicyOptions { now?: () => number; relayUrl?: string; localOrigin?: string; workspace?: WorkspaceAuthority }
 
 /** This bridge in its trusted ledger: 'unpaired' = no ledger stored, 'absent' = not listed with exactly its keys (or another
  *  account's ledger), 'revoked' = its bridgeId is revoked (signed in the stored chain, or sticky from a chain the replica adopted;
@@ -133,6 +140,7 @@ export class BridgePolicyStore {
   private readonly snapshot: AtomicSnapshot<Policy>;
   private readonly now: () => number;
   private readonly clockFile: string;
+  private readonly workspaceRoutes = new WeakMap<VerifiedPrincipal, InboundTransportContext>();
   /** Account mode (enableLedger): null for Solo and --local, whose devices come only from invitations and the local CLI. */
   private ledger: LedgerGate | null = null;
   constructor(dataDir: string, readonly bridgeId: string, readonly bridge: EndpointPublic, private readonly options: PolicyOptions = {}) {
@@ -140,7 +148,8 @@ export class BridgePolicyStore {
     if (bridge.kind !== 'bridge') throw new BridgeSecurityError('wrong_context');
     this.now = options.now ?? Date.now;
     this.clockFile = join(dataDir, 'security', 'ledger-clock.json');
-    this.snapshot = new AtomicSnapshot<Policy>(join(dataDir, 'security', 'policy.json'), policySchema, () => ({
+    const filename = options.workspace ? `workspace-local-policy-${digest(bridge.ownerId)}.json` : 'policy.json';
+    this.snapshot = new AtomicSnapshot<Policy>(join(dataDir, 'security', filename), policySchema, () => ({
       version: 1, ownerId: bridge.ownerId, bridgeId, bridgeEndpointId: bridge.id, generation: 0,
       devices: [], invitations: [], mcp: [], provenance: {},
     }));
@@ -152,13 +161,47 @@ export class BridgePolicyStore {
   }
   private active(state: Policy, endpointId: string): ApprovedEndpoint {
     this.check(state);
-    const record = state.devices.find(device => device.endpoint.id === endpointId);
-    if (this.ledger) this.ledgerAccess(state, endpointId, record);
+    let record = state.devices.find(device => device.endpoint.id === endpointId);
+    if (this.options.workspace) {
+      if (record?.endpoint.kind !== 'local-cli' || state.provenance[endpointId] !== 'local-cli') {
+        record = this.workspaceEndpoint(endpointId) ?? undefined;
+      }
+    } else if (this.ledger) this.ledgerAccess(state, endpointId, record);
     // Without a ledger nothing vouches for a projected account device: it never authorizes.
     else if (state.provenance[endpointId] === 'account') throw new BridgeSecurityError('approval_required');
     if (!record) throw new BridgeSecurityError('approval_required');
     if (record.expiresAt && Date.parse(record.expiresAt) <= this.now()) throw new BridgeSecurityError('expired');
     return record;
+  }
+  workspaceEndpoint(endpointId: string): ApprovedEndpoint | null {
+    const workspace = this.options.workspace;
+    if (!workspace) return null;
+    let record: ApprovedEndpoint | null;
+    try { record = workspace.approvedEndpoint(endpointId); }
+    catch { return null; }
+    if (!record || record.endpoint.id !== endpointId || record.endpoint.ownerId !== this.bridge.ownerId
+      || record.endpoint.kind === 'local-cli' || record.endpoint.id === this.bridge.id
+      || (record.expiresAt !== null && !(Date.parse(record.expiresAt) > this.now()))) return null;
+    return record;
+  }
+  private checkWorkspaceRoute(endpoint: EndpointPublic, route: InboundTransportContext | undefined): void {
+    const workspace = this.options.workspace;
+    if (!workspace) return;
+    if (!route) {
+      if (endpoint.kind === 'local-cli') throw new BridgeSecurityError('wrong_context');
+      return;
+    }
+    if (route.bridgeId !== this.bridgeId || route.transport === 'cloud'
+      || ((route.transport === 'bridge-link' || route.authenticatedEndpointId !== undefined)
+        && route.authenticatedEndpointId !== endpoint.id)) {
+      throw new BridgeSecurityError('wrong_context');
+    }
+    if (endpoint.kind === 'local-cli') {
+      if ((route.transport !== 'local-http' && route.transport !== 'local-events') || route.pairId !== null
+        || route.channel !== `${route.transport}:${this.bridgeId}` || route.authenticatedEndpointId !== undefined) {
+        throw new BridgeSecurityError('wrong_context');
+      }
+    } else if (!workspace.allowRoute(endpoint.id, route)) throw new BridgeSecurityError('wrong_context');
   }
   /** Account mode. A revoked id is never trusted again. The OS-local CLI stays outside the ledger; every other endpoint must be a
    *  projected ledger device that the CURRENT trusted view lists with the same key, while this bridge is active and in offline grace. */
@@ -218,8 +261,8 @@ export class BridgePolicyStore {
     gate.clockWrite = write.catch(() => undefined);
     await write;
   }
-  private refuseInAccountMode(): void {
-    if (this.ledger) throw new BridgeSecurityError('account_managed');
+  private refuseLegacyEnrollment(): void {
+    if (this.ledger || this.options.workspace) throw new BridgeSecurityError('account_managed');
   }
   private principalFrom(state: Policy, record: ApprovedEndpoint): VerifiedPrincipal {
     return { endpoint: record.endpoint, bridgeId: this.bridgeId, permissions: record.permissions,
@@ -234,8 +277,15 @@ export class BridgePolicyStore {
     }
     return record;
   }
-  async principal(endpointId: string): Promise<VerifiedPrincipal> {
-    return this.snapshot.read(state => this.principalFrom(state, this.active(state, endpointId)));
+  async principal(endpointId: string, route?: InboundTransportContext): Promise<VerifiedPrincipal> {
+    const workspaceRoute = this.options.workspace && route ? { ...route } : undefined;
+    const principal = await this.snapshot.read(state => {
+      const record = this.active(state, endpointId);
+      this.checkWorkspaceRoute(record.endpoint, workspaceRoute);
+      return this.principalFrom(state, record);
+    });
+    if (workspaceRoute) this.workspaceRoutes.set(principal, workspaceRoute);
+    return principal;
   }
   async revalidate(actor: VerifiedPrincipal, permission?: EndpointPermission): Promise<void> {
     await this.snapshot.read(state => {
@@ -244,6 +294,9 @@ export class BridgePolicyStore {
       const record = this.active(state, actor.endpoint.id);
       if (record.endpoint.publicKey !== actor.endpoint.publicKey || record.grantId !== actor.grantId) throw new BridgeSecurityError('wrong_context');
       if (permission && !record.permissions.includes(permission)) throw new BridgeSecurityError('permission_denied');
+      this.checkWorkspaceRoute(record.endpoint, this.workspaceRoutes.get(actor));
+      if (this.options.workspace && (record.endpoint.kind !== actor.endpoint.kind || record.permissions.length !== actor.permissions.length
+        || !actor.permissions.every(value => record.permissions.includes(value)))) throw new BridgeSecurityError('endpoint_revoked');
     });
   }
   async createInvitation(actor: VerifiedPrincipal | LocalRecoveryAuthority, options: InvitationOptions): Promise<BridgeInvitation> {
@@ -252,8 +305,8 @@ export class BridgePolicyStore {
     const expiresAt = new Date(this.now() + FIVE_MINUTES).toISOString();
     await this.snapshot.transact(state => {
       this.check(state);
-      // Account mode: browsers join only through the ledger, whoever asks.
-      this.refuseInAccountMode();
+      // A configured authority manages enrollment even for callers with OS-local recovery access.
+      this.refuseLegacyEnrollment();
       if (actor !== LOCAL_RECOVERY_AUTHORITY) this.authorize(state, actor as VerifiedPrincipal, 'admin');
       state.invitations = state.invitations.filter(invitation => Date.parse(invitation.expiresAt) > this.now());
       if (state.invitations.length >= 256) throw new BridgeSecurityError('capacity_exceeded');
@@ -271,7 +324,7 @@ export class BridgePolicyStore {
       || !/^[A-Za-z0-9_-]{43}$/.test(message.invitationSecret)) throw new BridgeSecurityError('invitation_invalid');
     return this.snapshot.transact(state => {
       this.check(state);
-      this.refuseInAccountMode();
+      this.refuseLegacyEnrollment();
       const invitation = state.invitations.find(item => item.id === message.invitationId);
       if (!invitation || !timingSafeEqual(Buffer.from(invitation.secretHash), Buffer.from(digest(message.invitationSecret)))) {
         throw new BridgeSecurityError('invitation_invalid');
@@ -294,6 +347,7 @@ export class BridgePolicyStore {
     });
   }
   async list(actor: VerifiedPrincipal): Promise<ApprovedEndpoint[]> {
+    if (this.options.workspace) throw new BridgeSecurityError('account_managed');
     return this.snapshot.read(state => {
       this.authorize(state, actor, 'admin');
       return state.devices.map(device => {
@@ -305,6 +359,7 @@ export class BridgePolicyStore {
     });
   }
   async recipients(): Promise<ApprovedEndpoint[]> {
+    if (this.options.workspace) return [];
     return this.snapshot.read(state => {
       this.check(state);
       return state.devices.filter(device => {
@@ -315,6 +370,7 @@ export class BridgePolicyStore {
   /** recipients() as principals, from ONE snapshot read: everything a publication needs to seal to each current reader. The result
    *  is only as fresh as that read, so whoever sends what was sealed for it re-checks each recipient with principal() first. */
   async readers(): Promise<VerifiedPrincipal[]> {
+    if (this.options.workspace) return [];
     return this.snapshot.read(state => {
       this.check(state);
       const readers: VerifiedPrincipal[] = [];
@@ -328,6 +384,7 @@ export class BridgePolicyStore {
     });
   }
   async revoke(actor: VerifiedPrincipal, endpointId: string): Promise<void> {
+    if (this.options.workspace) throw new BridgeSecurityError('account_managed');
     await this.snapshot.transact(state => {
       this.authorize(state, actor, 'admin');
       // A ledger device leaves only by a passkey-signed revoke_device; the bridge never drops it on request.
@@ -353,6 +410,7 @@ export class BridgePolicyStore {
   /** Enters account mode for this instance (irreversible): until projectLedger supplies a view, every non-local endpoint fails closed,
    *  and invitations are refused. Only BridgeSecurityService calls this, with a ledger configured. */
   enableLedger(now: () => number, monotonic: () => number): void {
+    if (this.options.workspace) throw new BridgeSecurityError('wrong_context');
     this.ledger ??= { view: { trusted: null, own: 'unpaired' }, now, monotonic, loaded: false, lastServerReadAt: null, contactAt: null,
       highWater: 0, persisted: 0, clock: 'loading', clockLoad: null, clockWrite: Promise.resolve() };
   }

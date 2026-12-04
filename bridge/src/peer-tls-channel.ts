@@ -1,6 +1,6 @@
 import { constants, X509Certificate } from 'node:crypto';
 import { Duplex } from 'node:stream';
-import { connect, createSecureContext, TLSSocket, type SecureContextOptions } from 'node:tls';
+import { connect, createSecureContext, TLSSocket, type SecureContext, type SecureContextOptions } from 'node:tls';
 import type { LinkDataChannel } from './peer-link.js';
 import { isPeerPqCertificate } from './peer-pq-identity.js';
 
@@ -30,18 +30,26 @@ export function wrapPeerTlsChannel(dc: LinkDataChannel, opts: {
     throw new Error('Invalid hybrid TLS peer channel or certificate fingerprint');
   }
   const expected = opts.peerFingerprint.toUpperCase();
-  const requireMlDsa = opts.requireMlDsa === true;
-  if (requireMlDsa && !isPeerPqCertificate(new X509Certificate(opts.cert))) throw new Error('The pinned TLS profile requires an ML-DSA-87 identity');
-  const secureContext = createSecureContext({ ...tlsProfile(requireMlDsa), cert: opts.cert, key: opts.key });
-  let socket: TLSSocket | undefined;
-  let closed = false, verified = false, ready = false;
+  const context = peerContext(opts.cert, opts.key, opts.requireMlDsa === true);
+  const { wire, ...transport } = peerDataTransport(dc);
+  return secureChannel(wire, context, { ...opts, accepts: fingerprint => fingerprint === expected }, transport);
+}
+
+/** Ordered SCTP byte stream for protocols which manage and verify their own TLS socket. */
+export function openPeerDataStream(dc: LinkDataChannel): Duplex {
+  const transport = peerDataTransport(dc);
+  const { wire } = transport;
+  wire.once('close', () => transport.close());
+  transport.bind(() => {}, reason => wire.destroy(reason ? new Error(reason) : undefined));
+  return wire;
+}
+
+function peerDataTransport(dc: LinkDataChannel) {
+  if (!dc.sendMessageBinary) throw new Error('Binary peer channel required');
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   let blockedWrite: ((error?: Error | null) => void) | undefined;
-  let onOpen: (() => void) | undefined, onClosed: (() => void) | undefined;
-  let onError: ((reason: string) => void) | undefined, onMessage: ((message: string | Buffer) => void) | undefined;
-
   // Node TLS expects a byte stream. SCTP delivers ordered, reliable binary messages, each with a size limit.
-  const wire = new Duplex({
+  const wire: Duplex = new Duplex({
     read() {},
     write(chunk: Buffer, _encoding, done) {
       let offset = 0;
@@ -50,7 +58,7 @@ export function wrapPeerTlsChannel(dc: LinkDataChannel, opts: {
         blockedWrite = undefined;
         try {
           while (offset < chunk.length) {
-            if (closed || !dc.isOpen()) throw new Error('Peer channel closed');
+            if (wire.destroyed || !dc.isOpen()) throw new Error('Peer channel closed');
             if ((dc.bufferedAmount?.() ?? 0) > DRAIN_THRESHOLD) {
               blockedWrite = done;
               drainTimer = setTimeout(flush, 4);
@@ -71,15 +79,62 @@ export function wrapPeerTlsChannel(dc: LinkDataChannel, opts: {
     },
   });
 
+  return {
+    wire,
+    bufferedAmount: () => dc.bufferedAmount?.() ?? 0,
+    close() {
+      clearTimeout(drainTimer);
+      blockedWrite?.(new Error('Peer channel closed'));
+      blockedWrite = undefined;
+      try { dc.close(); } catch { /* Underlying channel may already have closed. */ }
+    },
+    bind(start: () => void, close: (reason?: string) => void) {
+      dc.onClosed(() => close());
+      dc.onError(() => close('Peer transport failed'));
+      dc.onMessage(message => {
+        if (wire.destroyed) return;
+        if (typeof message === 'string' || message.byteLength > WIRE_CHUNK || wire.readableLength + message.byteLength > MAX_BUFFER) {
+          return close('Invalid peer TLS transport data');
+        }
+        wire.push(Buffer.isBuffer(message) ? message : Buffer.from(message));
+      });
+      dc.onOpen(start);
+      if (dc.isOpen()) queueMicrotask(start);
+    },
+  };
+}
+
+function peerContext(cert: string, key: string, strict: boolean): SecureContext {
+  if (strict && !isPeerPqCertificate(new X509Certificate(cert))) throw new Error('The pinned TLS profile requires an ML-DSA-87 identity');
+  return createSecureContext({ ...tlsProfile(strict), cert, key });
+}
+
+/** Prepare one strict TLS context for a listener and all its outbound connections. */
+export function createPeerLanTls(cert: string, key: string) {
+  const context = peerContext(cert, key, true);
+  return (wire: Duplex, opts: { server: boolean; accepts: (fingerprint: string) => boolean }): LinkDataChannel =>
+    secureChannel(wire, context, { ...opts, requireMlDsa: true }, {
+      bind: start => queueMicrotask(start), close: () => wire.destroy(), bufferedAmount: () => 0,
+    });
+}
+
+function secureChannel(wire: Duplex, secureContext: SecureContext, opts: {
+  server: boolean; requireMlDsa?: boolean; accepts: (fingerprint: string) => boolean;
+}, transport: {
+  bufferedAmount(): number; close(): void; bind(start: () => void, close: (reason?: string) => void): void;
+}): LinkDataChannel {
+  const requireMlDsa = opts.requireMlDsa === true;
+  let socket: TLSSocket | undefined;
+  let closed = false, verified = false, ready = false;
+  let onOpen: (() => void) | undefined, onClosed: (() => void) | undefined;
+  let onError: ((reason: string) => void) | undefined, onMessage: ((message: string | Buffer) => void) | undefined;
+
   function close(reason?: string) {
     if (closed) return;
     closed = true;
-    clearTimeout(drainTimer);
     socket?.destroy();
     wire.destroy();
-    blockedWrite?.(new Error('Peer channel closed'));
-    blockedWrite = undefined;
-    try { dc.close(); } catch { /* Underlying channel may already have closed. */ }
+    try { transport.close(); } catch { /* Underlying channel may already have closed. */ }
     try { if (reason) onError?.(reason); } finally { onClosed?.(); }
   }
   wire.on('error', () => close('Peer TLS transport failed'));
@@ -121,8 +176,8 @@ export function wrapPeerTlsChannel(dc: LinkDataChannel, opts: {
     if (!socket || closed) return close('Peer TLS handshake failed');
     try {
       const peer = socket.getPeerX509Certificate();
-      if (socket.getProtocol() !== 'TLSv1.3' || !peer || peer.fingerprint256 !== expected
-        || (requireMlDsa && !isPeerPqCertificate(peer))) {
+      if (socket.getProtocol() !== 'TLSv1.3' || !peer || (requireMlDsa && !isPeerPqCertificate(peer))
+        || !opts.accepts(peer.fingerprint256)) {
         return close('Peer TLS certificate verification failed');
       }
     } catch { return close('Peer TLS certificate verification failed'); }
@@ -131,7 +186,7 @@ export function wrapPeerTlsChannel(dc: LinkDataChannel, opts: {
     socket.write(Buffer.alloc(5));
   }
   function start() {
-    if (closed || socket || !dc.isOpen()) return;
+    if (closed || socket || wire.destroyed) return;
     try {
       if (opts.server) {
         socket = new TLSSocket(wire, { secureContext, isServer: true, requestCert: true, rejectUnauthorized: false });
@@ -145,20 +200,10 @@ export function wrapPeerTlsChannel(dc: LinkDataChannel, opts: {
       socket.on('data', receive);
     } catch { close('Peer TLS setup failed'); }
   }
-  dc.onClosed(() => close());
-  dc.onError(() => close('Peer transport failed'));
-  dc.onMessage(message => {
-    if (closed) return;
-    if (typeof message === 'string' || message.byteLength > WIRE_CHUNK || wire.readableLength + message.byteLength > MAX_BUFFER) {
-      return close('Invalid peer TLS transport data');
-    }
-    wire.push(Buffer.isBuffer(message) ? message : Buffer.from(message));
-  });
-  dc.onOpen(start);
-  if (dc.isOpen()) queueMicrotask(start);
+  transport.bind(start, close);
 
   function bufferedAmount() {
-    return wire.writableLength + (socket?.writableLength ?? 0) + (dc.bufferedAmount?.() ?? 0);
+    return wire.writableLength + (socket?.writableLength ?? 0) + transport.bufferedAmount();
   }
   function send(type: number, data: string | Buffer) {
     if (!ready || closed || !socket) return false;

@@ -166,6 +166,10 @@ During a rolling upgrade the default `prefer` policy permits first contact with 
 
 These modes protect the bridge-to-bridge hop. Browser envelopes, account enrollment and recovery, passkeys and release verification have their own trust paths.
 
+### Bridge-owned workspaces
+
+Create the first workspace with `ftown init`, start its bridge, and use `ftown invite` to enroll another computer. Peers on a LAN or VPN can reconnect without the hosted relay. Run `ftown start --local-only` to disable public rendezvous and STUN. Strict workspaces use independently enrolled post-quantum device credentials. Standard workspaces can also accept a WebAuthn browser through a private gateway. See [setup, browser pairing and recovery](docs/runbooks/bridge-workspace.md).
+
 ### Live file previews
 
 Open a static site beside a session's terminal by passing its output directory. HTML pages can share local images, JavaScript, and CSS.

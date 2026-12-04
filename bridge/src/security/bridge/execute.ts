@@ -13,9 +13,9 @@ async function refusal(security: BridgeSecurityService, packet: SecureEnvelope, 
   const bridgeStarting = error instanceof BridgeStartingError;
   const code = error instanceof BridgeSecurityError ? error.code : bridgeStarting ? 'bridge_starting' : dispatchStarted ? 'outcome_unknown' : 'permission_denied';
   if (bridgeStarting) return security.sealTo(packet.senderId, { type: 'application', route: { kind: 'response', requestId: packet.messageId },
-    data: { type: 'command_response', response: { requestId: packet.messageId, success: false, error: 'Bridge is starting', data: { code, retryable: true } } }, mcp: null }, route);
+    data: { type: 'command_response', response: { requestId: packet.messageId, success: false, error: 'Bridge is starting', data: { code, retryable: true } } }, mcp: null }, route, verified?.principal);
   return security.sealTo(packet.senderId, { type: 'application', route: { kind: 'response', requestId: packet.messageId },
-    data: { status: dispatchStarted ? 500 : 403, body: { error: code, code, outcomeUnknown: dispatchStarted } }, mcp: null }, route);
+    data: { status: dispatchStarted ? 500 : 403, body: { error: code, code, outcomeUnknown: dispatchStarted } }, mcp: null }, route, verified?.principal);
 }
 
 /**
@@ -37,7 +37,7 @@ export async function executeVerified(security: BridgeSecurityService, packet: S
     const body = result?.body && typeof result.body === 'object' && !Array.isArray(result.body) ? result.body : null;
     const failedHttp = typeof result?.status === 'number' && result.status >= 400;
     const unknown = body?.outcomeUnknown === true;
-    const sealing = security.sealTo(packet.senderId, { type: 'application', route: { kind: 'response', requestId: packet.messageId }, data, mcp: null }, route);
+    const sealing = security.sealTo(packet.senderId, { type: 'application', route: { kind: 'response', requestId: packet.messageId }, data, mcp: null }, route, verified.principal);
     if (!observer) return sealing;
     const sealed = await sealing;
     if (unknown || failedHttp || response?.success === false) observer?.failed(verified.envelope.messageId);
