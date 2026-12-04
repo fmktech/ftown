@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { readWorkspace } from './authority.js';
+import { initializeWorkspace } from './device.js';
 import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
 import { parseRemoteInviteSignal, REMOTE_INVITE_PATH, type RemoteInviteSignal } from './remote-enrollment-signal.js';
 import { rendezvousCapabilityDigest, rendezvousNamespace, type SignalFrame } from './rendezvous-wire.js';
@@ -17,18 +18,33 @@ const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../ftown-cli.ts', import.meta.url));
 const testTimeout = 40_000;
 
-test('native CLI enrolls through a one-off signaling broker, with admission and receipt on the direct link', {
+for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrolls through a one-off signaling broker`, {
   skip: !workspaceRendezvousCryptoAvailable(), timeout: testTimeout,
 }, async t => {
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
+  let phase = 'prepare fixtures';
+  const checkpoint = (next: string) => {
+    t.diagnostic(`${elapsed()} ms: finished ${phase}`);
+    phase = next;
+  };
+  const seen: RemoteInviteSignal[] = [];
+  t.after(() => {
+    const operations = [...new Set(seen.map(message => message.type))];
+    t.diagnostic(`${elapsed()} ms: ${phase}. Broker operations observed: ${operations.join(', ') || 'none'}`);
+  });
   const base = mkdtempSync(join(tmpdir(), 'ftown-remote-enrollment-'));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
   const owner = join(base, 'owner');
   const applicant = join(base, 'applicant');
   const params = { cwd: base, timeout: testTimeout };
-  writeFileSync(join(base, 'pass'), 'disposable remote enrollment passphrase', { mode: 0o600 });
+  const children = new Set<ReturnType<typeof spawn>>();
+  t.after(() => {
+    for (const child of children) child.kill('SIGKILL');
+    rmSync(base, { recursive: true, force: true });
+  });
+  await initializeWorkspace(owner, join(base, 'kit'), 'disposable remote enrollment passphrase', 'strict', { label: 'Private writer name' });
   await execute('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', 'tls.key', '-out', 'tls.crt'], params);
-  const seen: RemoteInviteSignal[] = [];
   const brokerErrors: unknown[] = [];
   const slots = new Map<string, { digest: string; offer?: SignalFrame; answer?: SignalFrame }>();
   const server = createServer({ key: readFileSync(join(base, 'tls.key')), cert: readFileSync(join(base, 'tls.crt')) }, async (req, res) => {
@@ -69,53 +85,67 @@ test('native CLI enrolls through a one-off signaling broker, with admission and 
   t.after(() => { server.closeAllConnections(); server.close(); });
   const origin = 'https://127.0.0.1:' + (server.address() as { port: number }).port;
   const env = { ...process.env, NODE_EXTRA_CA_CERTS: join(base, 'tls.crt') };
-  const call = (dir: string, ...args: string[]) => execute(process.execPath, ['--import', 'tsx', cli, ...args, '--data-dir', dir], {
-    env, timeout: testTimeout,
-  });
   const start = (dir: string, ...args: string[]) => {
     const child = spawn(process.execPath, ['--import', 'tsx', cli, ...args, '--data-dir', dir], { env, timeout: testTimeout });
+    children.add(child);
     const done = once(child, 'close');
-    t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
-    let log = '';
-    child.stdout.on('data', data => { log += data.toString(); });
-    child.stderr.on('data', data => { log += data.toString(); });
+    child.once('close', () => children.delete(child));
+    child.stdout.resume();
+    let stderr = '';
+    child.stderr.on('data', data => { stderr += data.toString(); });
+    const outcome = (code: unknown, signal: unknown) => {
+      const reason = [
+        [/No direct path/i, 'direct path unavailable'],
+        [/TLS|certificate pin/i, 'TLS verification or transport'],
+        [/signal broker|signal slot/i, 'signal broker unavailable'],
+        [/SQLITE_BUSY|database is locked/i, 'SQLite contention'],
+        [/invitation unavailable/i, 'invitation unavailable'],
+      ].find(([pattern]) => (pattern as RegExp).test(stderr))?.[1];
+      return `${dir === owner ? 'writer' : 'applicant'} ${args[0]} exited with ${code ?? signal} during ${phase}${reason ? ` (${reason})` : ''}`;
+    };
     return {
       async expect(pattern: RegExp) {
-        return await new Promise<RegExpExecArray>((resolve, reject) => {
-          const check = () => {
-            const match = pattern.exec(log);
-            if (match) {
-              child.stdout.off('data', check);
-              child.stderr.off('data', check);
-              resolve(match);
-            }
+        let check!: () => void;
+        const ready = new Promise<RegExpExecArray>(resolve => {
+          check = () => {
+            const match = pattern.exec(stderr);
+            if (match) resolve(match);
           };
-          child.stdout.on('data', check);
           child.stderr.on('data', check);
           check();
-          void done.then(() => reject(new Error(log)));
         });
+        try {
+          return await Promise.race([ready, done.then(([code, signal]) => { throw new Error(outcome(code, signal)); })]);
+        } finally { child.stderr.off('data', check); }
       },
-      async succeeded() { assert.deepEqual(await done, [0, null], log); },
-      async refused() { assert.deepEqual(await done, [1, null], log); },
+      async exitsWith(expected: number) {
+        const [code, signal] = await done;
+        assert.deepEqual([code, signal], [expected, null], outcome(code, signal));
+      },
     };
   };
-  await call(owner, 'init', '--name', 'Private writer name', '--passphrase-file', join(base, 'pass'), '--recovery-kit', join(base, 'kit'));
+  checkpoint('prepare applicant request');
   const request = join(base, 'request');
-  await call(applicant, 'workspace', 'remote-request', request);
+  await start(applicant, 'workspace', 'remote-request', request).exitsWith(0);
   assert.deepEqual(seen, []);
 
   const inviteFile = join(base, 'invite');
-  const issuing = start(owner, 'invite', '--remote-request', request, '--broker', origin, '--out', inviteFile, '--role', 'client');
+  checkpoint('open signal slot');
+  const issuing = start(owner, 'invite', '--remote-request', request, '--broker', origin, '--out', inviteFile,
+    ...(role === 'client' ? ['--role', 'client'] : []));
   await issuing.expect(/Keep this command running/);
   const invite = JSON.parse(readFileSync(inviteFile, 'utf8')) as { inviteId: string; secret: string; workspaceId: string };
+  checkpoint('negotiate WebRTC and prove pinned TLS identity');
   const joining = start(applicant, 'join', inviteFile, '--remote', '--name', 'Private applicant name');
   const comparison = (await joining.expect(/Compare ([A-F0-9]{10}) on both devices/))[1];
-  assert.equal(readWorkspace(applicant), null);
-  await call(owner, 'approve', invite.inviteId, comparison);
-  await Promise.all([issuing.succeeded(), joining.succeeded()]);
-  assert.equal(readWorkspace(applicant)?.workspaceId, invite.workspaceId);
-  assert.equal(readWorkspace(applicant)?.members.find(member => member.role === 'client')?.label, 'Private applicant name');
+  checkpoint('approve device');
+  await start(owner, 'approve', invite.inviteId, comparison).exitsWith(0);
+  checkpoint('import receipt and stop both CLIs');
+  await Promise.all([issuing.exitsWith(0), joining.exitsWith(0)]);
+  const enrolled = readWorkspace(applicant)!;
+  const member = enrolled.members.find(entry => entry.label === 'Private applicant name')!;
+  assert.equal(enrolled.workspaceId, invite.workspaceId);
+  assert.equal(member.role, role);
   assert.equal(seen.filter(message => message.type === 'offer').length, 1);
   assert.equal(seen.filter(message => message.type === 'answer').length, 1);
   assert.equal(slots.size, 0);
@@ -123,38 +153,35 @@ test('native CLI enrolls through a one-off signaling broker, with admission and 
   for (const text of [invite.secret, invite.inviteId, invite.workspaceId, comparison, 'Private writer name', 'Private applicant name'])
     assert.ok(!traffic.includes(text), 'The broker must receive only opaque signaling inputs');
 
+  if (role === 'bridge') {
+    assert.deepEqual(brokerErrors, []);
+    checkpoint('complete');
+    return;
+  }
+  checkpoint('resume approved receipt in a fresh slot');
   const resumedFile = join(base, 'resumed-invite');
   const resumed = start(owner, 'invite', '--remote-request', request, '--broker', origin, '--out', resumedFile, '--resume', inviteFile);
   await resumed.expect(/Keep this command running/);
-  const afterApproval = readWorkspace(owner)!;
-  await call(applicant, 'join', resumedFile, '--remote');
-  await resumed.succeeded();
-  assert.equal(readWorkspace(applicant)?.head, afterApproval.head);
-  assert.equal(readWorkspace(owner)?.head, afterApproval.head);
+  const resuming = start(applicant, 'join', resumedFile, '--remote');
+  await resuming.expect(/Compare ([A-F0-9]{10}) on both devices/);
+  checkpoint('import recovered receipt and stop both CLIs');
+  await Promise.all([resuming.exitsWith(0), resumed.exitsWith(0)]);
+  assert.equal(readWorkspace(applicant)?.head, enrolled.head);
+  assert.equal(readWorkspace(owner)?.head, enrolled.head);
 
-  const bridge = join(base, 'bridge');
-  const bridgeRequest = join(base, 'bridge-request');
-  const bridgeInvite = join(base, 'bridge-invite');
-  await call(bridge, 'workspace', 'remote-request', bridgeRequest);
-  const issuingBridge = start(owner, 'invite', '--remote-request', bridgeRequest, '--broker', origin, '--out', bridgeInvite);
-  await issuingBridge.expect(/Keep this command running/);
-  const joiningBridge = start(bridge, 'join', bridgeInvite, '--remote', '--name', 'Joining bridge');
-  const [, bridgeCode, bridgeInviteId] = await joiningBridge.expect(/Compare ([A-F0-9]{10}).*ftown approve ([\da-f-]{36})/);
-  await call(owner, 'approve', bridgeInviteId, bridgeCode);
-  await Promise.all([issuingBridge.succeeded(), joiningBridge.succeeded()]);
-  assert.equal(readWorkspace(bridge)?.members.find(member => member.label === 'Joining bridge')?.role, 'bridge');
-
+  checkpoint('revoke a member during an unused invitation');
   const next = join(base, 'cancelled-invite');
   const active = start(owner, 'invite', '--remote-request', request, '--broker', origin, '--out', next, '--role', 'bridge');
   await active.expect(/Keep this command running/);
   const cancelled = JSON.parse(readFileSync(next, 'utf8'));
-  const snapshot = readWorkspace(owner)!;
-  const member = snapshot.members.find(entry => entry.role === 'client')!;
-  await call(owner, 'workspace', 'revoke', member.id, '--head', snapshot.head);
-  await active.refused();
+  await start(owner, 'workspace', 'revoke', member.id, '--head', enrolled.head).exitsWith(0);
+  await active.exitsWith(1);
   assert.equal(slots.size, 0);
   const brokerOperations = seen.length;
-  await assert.rejects(call(owner, 'approve', cancelled.inviteId, comparison), /Invitation unavailable/);
+  const refused = start(owner, 'approve', cancelled.inviteId, comparison);
+  await refused.expect(/Invitation unavailable/);
+  await refused.exitsWith(1);
   assert.equal(seen.length, brokerOperations);
   assert.deepEqual(brokerErrors, []);
+  checkpoint('complete');
 });

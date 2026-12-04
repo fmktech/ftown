@@ -41,8 +41,9 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
         abortOpen = undefined;
         resolve(stream);
       };
+      // The native SCTP thread can open the channel as soon as it is created.
+      dc.onOpen(opened);
       if (dc.isOpen()) opened();
-      else dc.onOpen(opened);
     };
     pc.onStateChange(state => {
       if (state === 'failed' || state === 'closed') abortOpen?.();
