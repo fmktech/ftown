@@ -192,6 +192,21 @@ describe("durable explicit attention restoration", () => {
     expect(h.rpc.sendCommand.mock.calls.map(([cmd]) => cmd.type)).toEqual(["get_attention_summary", "get_session_attention"]);
   });
 
+  it("restores already subscribed direct sessions in one startup summary", async () => {
+    const { client } = durableClient();
+    const second = { ...sessions[0], id: "second" };
+    const rpc = {
+      onSubscribed: () => () => {},
+      sendCommand: vi.fn(async () => ({ requestId: "summary", success: true,
+        data: { summary: { agent: { attention: saved, sequence: saved.sequence }, second: { attention: newer, sequence: newer.sequence } } } })),
+    };
+    const hook = renderHook(() => useAllSessionEvents(client, [...sessions, second], "user", rpc, new Set(["bridge"])));
+    await settle();
+    expect(rpc.sendCommand).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.sessionActivity.get("agent")?.attention?.attentionId).toBe(saved.id);
+    expect(hook.result.current.sessionActivity.get("second")?.attention?.attentionId).toBe(newer.id);
+  });
+
   it("restores a pending question when an already subscribed session first appears on a direct bridge", async () => {
     const { client } = durableClient();
     const directBridges = new Set(["bridge"]);

@@ -392,8 +392,9 @@ export function useAllSessionEvents(
       for (let offset = 0; offset < sessionsForBridge.length; offset += SUMMARY_BATCH_SIZE) batches.push(sessionsForBridge.slice(offset, offset + SUMMARY_BATCH_SIZE));
       return Promise.all(batches.map(batch => readBatch(batch)));
     };
-    // Subscriptions queue their initial session reads in this turn. Let those reads join the direct
-    // summary before it captures their counters, even when relay subscriptions are unavailable.
+    // A direct command can read the durable snapshot even while the relay event subscriptions cannot open.
+    // Direct subscriptions queue their initial reads in this render. Capture those
+    // read generations together after the queue drains.
     const readiness = directOnly.current?.has(bridgeId) ? Promise.resolve(true) : waitForSubscriptions(bridgeId, activeClient, user);
     const request: Promise<void> = (readiness ? readiness.then(ready => ready && isCurrent() ? startBatches() : null) : startBatches()).then(async pending => {
       if (userIdRef.current !== user || clientRef.current !== activeClient || rpcRef.current?.sendCommand !== send
