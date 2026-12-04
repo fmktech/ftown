@@ -109,6 +109,7 @@ const lease = z.strictObject({
   head: id,
   issuedAt: stamp,
   expiresAt: stamp,
+  order: stamp.min(1).optional(),
 });
 const signed = <T extends z.ZodType>(body: T) =>
   z.strictObject({
@@ -134,6 +135,7 @@ export interface WorkspaceSnapshot {
   policy: WorkspacePolicy;
   writerId: string;
   leaseUntil: number;
+  leaseOrder?: number;
   rendezvousNamespace?: string;
   members: WorkspaceMember[];
   revoked: string[];
@@ -359,13 +361,25 @@ export function verifyWorkspaceState(value: unknown, expectedWorkspaceId: string
     members,
     revoked,
     leaseUntil: l.expiresAt,
+    ...(l.order !== undefined ? { leaseOrder: l.order } : {}),
     ...(d.rendezvousNamespace ? { rendezvousNamespace: d.rendezvousNamespace } : {}),
   };
 }
-function issueLease(bundle: Pick<WorkspaceBundle, 'records' | 'delegation'>, writer: string) {
+// Older checkpoints use the signed expiry as their broker revision. Start new counters
+// above all legacy millisecond timestamps and keep the actual authorization deadline independent.
+const INITIAL_LEASE_ORDER = 2 ** 50;
+export function leaseOrdering(state: { leaseOrder?: number; leaseUntil: number }): number {
+  return state.leaseOrder ?? state.leaseUntil;
+}
+function issueLease(
+  bundle: Pick<WorkspaceBundle, 'records' | 'delegation'> & Partial<Pick<WorkspaceBundle, 'lease'>>,
+  writer: string,
+) {
   const d = bundle.delegation.body,
     last = bundle.records.at(-1)?.body;
   const issuedAt = Date.now();
+  const prior = bundle.lease?.body;
+  const order = Math.max(INITIAL_LEASE_ORDER, (prior?.order ?? prior?.expiresAt ?? 0) + 1);
   return signedRecord(
     {
       type: 'lease' as const,
@@ -374,6 +388,7 @@ function issueLease(bundle: Pick<WorkspaceBundle, 'records' | 'delegation'>, wri
       revision: last?.revision ?? 0,
       head: digest(canonical(last ?? d)),
       issuedAt,
+      order,
       expiresAt: issuedAt + DAY,
     },
     writer,
@@ -434,7 +449,9 @@ export function put(db: DatabaseSync, k: string, v: unknown): void {
   const wire = JSON.stringify(v);
   if (k === 'bundle') {
     if (Buffer.byteLength(wire) > MAX_CHECKPOINT_BYTES)
-      throw new Error('Workspace checkpoint reached its transport limit. Use workspace transfer-out and transfer-in to start a compact generation, or recover with the offline kit.');
+      throw new Error(
+        'Workspace checkpoint reached its transport limit. Use workspace transfer-out and transfer-in to start a compact generation, or recover with the offline kit.',
+      );
     const b = v as WorkspaceBundle;
     const state = verifyWorkspaceState(b, readGuard(db)?.workspaceId ?? b.delegation.body.workspaceId);
     advanceGuard(db, state, (revision) =>
@@ -546,7 +563,9 @@ export function append(
   const writer = activeWriter(db);
   if (b.lease.body.head !== expectedHead) throw new Error('Workspace head changed; inspect and approve again');
   if (b.records.length >= 4096)
-    throw new Error('Workspace generation is full. Transfer its writer to compact the signed membership history.');
+    throw new Error(
+      'Workspace generation is full. Transfer its writer to compact the signed membership history.',
+    );
   b.records.push(
     signedRecord(
       {
@@ -564,9 +583,13 @@ export function append(
   b.lease = issueLease(b, writer);
   const s = verifyWorkspaceState(b, d.workspaceId);
   if (s.members.length > 512)
-    throw new Error('Workspace membership limit reached. Revoke unused memberships before approving another device.');
+    throw new Error(
+      'Workspace membership limit reached. Revoke unused memberships before approving another device.',
+    );
   if (s.revoked.length + s.members.length > 10000)
-    throw new Error('Lifetime workspace identity limit reached. Initialize a new workspace before enrolling additional identities.');
+    throw new Error(
+      'Lifetime workspace identity limit reached. Initialize a new workspace before enrolling additional identities.',
+    );
   put(db, 'bundle', b);
   return s;
 }
@@ -613,7 +636,7 @@ export function importWorkspaceState(
             throw new Error('Conflicting workspace history requires root recovery');
           if (
             next.revision < old.revision ||
-            (next.revision === old.revision && next.leaseUntil <= old.leaseUntil)
+            (next.revision === old.revision && leaseOrdering(next) <= leaseOrdering(old))
           ) {
             checkStoredHead(db, previous);
             return old;

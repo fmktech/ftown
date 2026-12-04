@@ -1,4 +1,4 @@
-import { MAX_ROSTER_BYTES, canonical, digest, exportWorkspaceState, importWorkspaceState, readWorkspace, verifyWorkspaceState, workspaceForkEvidence, type WorkspaceSnapshot } from './authority.js';
+import { MAX_ROSTER_BYTES, leaseOrdering, canonical, digest, exportWorkspaceState, importWorkspaceState, readWorkspace, verifyWorkspaceState, workspaceForkEvidence, type WorkspaceSnapshot } from './authority.js';
 
 export const ROSTER_PREFIX = '@ftown-roster/1 ';
 export { MAX_ROSTER_BYTES } from './authority.js';
@@ -6,22 +6,23 @@ const CHUNK = 96 * 1024;
 const MAX_RECEIVERS = 2;
 const STALL_MS = 10_000;
 
-export function workspaceVersion(s: Pick<WorkspaceSnapshot, 'generation' | 'revision' | 'head' | 'leaseUntil'>) {
-  return { generation: s.generation, revision: s.revision, head: s.head, leaseUntil: s.leaseUntil };
+export function workspaceVersion(s: Pick<WorkspaceSnapshot, 'generation' | 'revision' | 'head' | 'leaseUntil' | 'leaseOrder'>) {
+  return { generation: s.generation, revision: s.revision, head: s.head, leaseUntil: s.leaseUntil, ...(s.leaseOrder === undefined ? {} : {leaseOrder:s.leaseOrder}) };
 }
 type Version = ReturnType<typeof workspaceVersion>;
 function version(value: unknown): value is Version {
   if (!value || typeof value !== 'object') return false;
   const v = value as Version;
   return Number.isSafeInteger(v.generation) && v.generation >= 0 && Number.isSafeInteger(v.revision) && v.revision >= 0
+    && (v.leaseOrder === undefined || Number.isSafeInteger(v.leaseOrder) && v.leaseOrder > 0)
     && typeof v.head === 'string' && /^[\w-]{43}$/.test(v.head) && Number.isSafeInteger(v.leaseUntil) && v.leaseUntil > 0;
 }
 export function sameVersion(a: Version, b: Version): boolean {
-  return a.generation === b.generation && a.revision === b.revision && a.head === b.head && a.leaseUntil === b.leaseUntil;
+  return a.generation === b.generation && a.revision === b.revision && a.head === b.head && a.leaseUntil === b.leaseUntil && leaseOrdering(a) === leaseOrdering(b);
 }
 function advertisedAdvance(local: Version, remote: Version): boolean {
   if (local.generation !== remote.generation) return remote.generation > local.generation;
-  return remote.revision > local.revision || (remote.revision === local.revision && (remote.head !== local.head || remote.leaseUntil > local.leaseUntil));
+  return remote.revision > local.revision || (remote.revision === local.revision && (remote.head !== local.head || leaseOrdering(remote) > leaseOrdering(local)));
 }
 
 export interface RosterSyncLink { receive(frame: string): void; draining(): boolean; close(): void }

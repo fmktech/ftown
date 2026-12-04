@@ -8,6 +8,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
+  activeWriter,
+  challenge,
+  put,
+  transaction,
   exportWorkspaceState,
   importWorkspaceState,
   prepareWorkspaceHandoff,
@@ -292,4 +296,47 @@ test('a partitioned replica enforces its absolute signed lease, renews at the sa
   assert.equal(requireWorkspaceMember(f.peer, p.member.id).id, p.member.id);
   t.mock.timers.setTime(start);
   assert.throws(() => requireWorkspaceMember(f.peer, p.member.id), /clock moved backwards/);
+});
+
+test('signed lease order advances on a backwards writer clock without extending replica authority', async (t) => {
+  const f = fixture(t);
+  const writer = await initializeWorkspace(f.writer, f.kit, phrase, 'strict');
+  const device = await pending(f.writer, f.peer, 'Replica');
+  const before = exportWorkspaceState(f.writer);
+  let clock = before.lease.body.issuedAt - 1500;
+  t.mock.method(Date, 'now', () => clock);
+  approveWorkspaceJoin(f.writer, device.invite.inviteId, device.first.comparison);
+  const added = exportWorkspaceState(f.writer);
+  assert.ok(added.lease.body.order! > before.lease.body.order!);
+  assert.ok(added.lease.body.expiresAt < before.lease.body.expiresAt);
+  assert.equal(added.lease.body.expiresAt, clock + 24 * 60 * 60 * 1000);
+  importWorkspaceState(f.peer, added, writer.workspaceId);
+  clock -= 1000;
+  revokeWorkspaceMember(f.writer, device.member.id, added.lease.body.head);
+  const revoked = exportWorkspaceState(f.writer);
+  assert.ok(revoked.lease.body.order! > added.lease.body.order!);
+  assert.ok(revoked.lease.body.expiresAt < added.lease.body.expiresAt);
+  const installed = importWorkspaceState(f.peer, revoked, writer.workspaceId);
+  assert.equal(importWorkspaceState(f.peer, added).leaseUntil, installed.leaseUntil);
+  assert.throws(() => requireWorkspaceMember(f.peer, device.member.id), /revoked/);
+  clock = installed.leaseUntil + 1;
+  assert.equal(importWorkspaceState(f.peer, revoked).leaseUntil, installed.leaseUntil);
+  assert.throws(() => requireWorkspaceMember(f.peer, writer.writerId), /expired/);
+});
+
+test('a legacy signed lease upgrades at the same head and stale expiry-based grants cannot replace it', async (t) => {
+  const f = fixture(t);
+  const { workspaceId } = await initializeWorkspace(f.writer, f.kit, phrase, 'strict');
+  const previous = exportWorkspaceState(f.writer);
+  const writerKey = transaction(f.writer, activeWriter);
+  delete previous.lease.body.order;
+  previous.lease.signature = signPq(writerKey, challenge('record', previous.lease.body));
+  const original = importWorkspaceState(f.peer, previous, workspaceId);
+  assert.equal(original.leaseOrder, undefined);
+  transaction(f.peer, (db) => put(db, 'writer', writerKey));
+  t.mock.method(Date, 'now', () => previous.lease.body.issuedAt + 13 * 60 * 60 * 1000);
+  const upgraded = exportWorkspaceState(f.peer);
+  assert.equal(upgraded.lease.body.head, original.head);
+  assert.ok(upgraded.lease.body.order! > original.leaseUntil);
+  assert.equal(importWorkspaceState(f.peer, previous, workspaceId).leaseOrder, upgraded.lease.body.order);
 });

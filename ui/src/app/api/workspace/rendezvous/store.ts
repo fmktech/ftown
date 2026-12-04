@@ -10,7 +10,7 @@ export async function updateGrant(request: Extract<BrokerRequest, { type: 'grant
   const rows = await getDb().query(
     `INSERT INTO workspace_rendezvous_grants AS stored (namespace, peer, revision, digest, expires_at)
        VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (namespace, peer) DO UPDATE SET revision = EXCLUDED.revision, digest = EXCLUDED.digest, expires_at = EXCLUDED.expires_at
+     ON CONFLICT (namespace, peer) DO UPDATE SET revision = GREATEST(stored.revision, EXCLUDED.revision), digest = EXCLUDED.digest, expires_at = EXCLUDED.expires_at
        WHERE EXCLUDED.digest IS NULL OR (stored.digest IS NOT NULL AND
          (stored.revision < EXCLUDED.revision OR
           (stored.revision = EXCLUDED.revision AND stored.digest = EXCLUDED.digest

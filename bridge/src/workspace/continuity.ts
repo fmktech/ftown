@@ -8,6 +8,7 @@ interface Guard {
   generation: number;
   revision: number;
   head: string;
+  leaseOrder?: number;
   revoked: string[];
   quarantined: boolean;
   frozen?: WriterHandoff;
@@ -48,7 +49,8 @@ export function checkStoredHead(db: DatabaseSync, bundle: WorkspaceBundle | null
     guard.workspaceId !== l.workspaceId ||
     guard.generation !== l.generation ||
     guard.revision !== l.revision ||
-    guard.head !== l.head
+    guard.head !== l.head ||
+    (guard.leaseOrder !== undefined && l.order !== guard.leaseOrder)
   ) {
     throw new Error(
       'The local trust database does not match the retained workspace checkpoint. Restore or import a verified newer checkpoint.',
@@ -97,6 +99,14 @@ export function advanceGuard(
     ) {
       throw new Error('Workspace update conflicts with retained generation, head or quarantine');
     }
+    if (
+      guard.generation === next.generation &&
+      guard.leaseOrder !== undefined &&
+      (next.leaseOrder === undefined ||
+        next.leaseOrder < guard.leaseOrder ||
+        (next.revision > guard.revision && next.leaseOrder === guard.leaseOrder))
+    )
+      throw new Error('Workspace lease order conflicts with the retained checkpoint');
     if (guard.revoked.some((id) => !next.revoked.includes(id)))
       throw new Error('Workspace update omitted a known revocation');
   }
@@ -106,6 +116,7 @@ export function advanceGuard(
     generation: next.generation,
     revision: next.revision,
     head: next.head,
+    ...(next.leaseOrder !== undefined ? { leaseOrder: next.leaseOrder } : {}),
     revoked: next.revoked,
     quarantined: false,
   });

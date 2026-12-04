@@ -78,7 +78,8 @@ export class RendezvousBroker {
   }
 
   async grant(request: Extract<BrokerRequest, { type: 'grant' }>, signal: AbortSignal): Promise<void> {
-    await this.post(request, signal);
+    const response = await this.post(request, signal);
+    if (!exactRecord(response, ['accepted']) || response.accepted !== true) throw new RendezvousBrokerError(502);
   }
 
   async send(identity: BrokerIdentity, frame: SignalFrame, signal: AbortSignal): Promise<void> {

@@ -1,4 +1,4 @@
-import { activeWriter, transaction, type WorkspaceMember, type WorkspaceSnapshot } from './authority.js';
+import { activeWriter, leaseOrdering, transaction, type WorkspaceMember, type WorkspaceSnapshot } from './authority.js';
 import { openRendezvousDescription, sealRendezvousDescription, workspaceRendezvousCryptoAvailable, type RendezvousDescription } from './rendezvous-crypto.js';
 import { RendezvousBroker, RendezvousBrokerError, waitForRendezvous, type BrokerIdentity } from './rendezvous-client.js';
 import { loadWorkspaceRendezvousKey } from './device.js';
@@ -125,14 +125,15 @@ export class WorkspaceRendezvous {
     if (!context?.brokerIdentity || context.self.id !== context.roster.writerId) return;
     const { roster } = context;
     const namespace = context.brokerIdentity.namespace;
-    const state = `${namespace}:${roster.head}:${roster.leaseUntil}`;
+    const revision = leaseOrdering(roster);
+    const state = `${namespace}:${roster.head}:${revision}`;
     if (this.syncedState === state) return;
     if (Date.now() < this.grantRetryAt) throw new RendezvousBrokerError(503);
     const writer = transaction(this.options.dataDir, activeWriter);
     const authority = rendezvousAuthority(writer, context.roster.workspaceId);
     if (rendezvousNamespace(authority) !== namespace) return;
     // The ledger issues a new lease with each membership revision. Resending a current grant is idempotent.
-    const revision = roster.leaseUntil;
+    let conflict: RendezvousBrokerError | undefined;
     const revoke = roster.revoked.map(id => ({ id, grant: null }));
     const active = roster.members.flatMap(member => member.role === 'bridge' && signalId(member.rendezvousGrantDigest)
       ? [{ id: member.id, grant: { digest: member.rendezvousGrantDigest, expiresAt: roster.leaseUntil } }] : []);
@@ -147,8 +148,15 @@ export class WorkspaceRendezvous {
           this.grantRetryAt = Date.now() + (error instanceof RendezvousBrokerError && error.status === 429 ? 60_000 : 5_000);
           throw error;
         }
+        // A stale/conflicting acknowledgement does not confirm this operation. Drain other peers first.
+        conflict = error;
+        continue;
       }
       this.synced.set(key, update.grant ? revision : 0);
+    }
+    if (conflict) {
+      this.grantRetryAt = Date.now() + 5_000;
+      throw conflict;
     }
     this.syncedState = state;
   }
