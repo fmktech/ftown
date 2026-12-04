@@ -13,6 +13,7 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
   signal.throwIfAborted();
   const pc = new PeerConnection(channelName + '-' + name, { iceServers: publicIce ? [...STUN_SERVERS] : [] });
   let dc: DataChannel | undefined;
+  let carrier: Duplex | undefined;
   let abortGather: (() => void) | undefined;
   let abortOpen: (() => void) | undefined;
   let closed = false;
@@ -22,6 +23,7 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
     abortGather?.();
     abortOpen?.();
     signal.removeEventListener('abort', close);
+    carrier?.destroy();
     pc.close();
   };
   const channel = new Promise<Duplex>((resolve, reject) => {
@@ -34,15 +36,18 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
         return;
       }
       dc = candidate;
-      const stream = openPeerDataStream(candidate, wire => {
+      carrier = openPeerDataStream(candidate, wire => {
         abortOpen = undefined;
         resolve(wire);
       });
-      stream.on('error', () => abortOpen?.());
-      stream.once('close', () => abortOpen?.());
+      carrier.on('error', () => abortOpen?.());
+      carrier.once('close', () => abortOpen?.());
     };
     pc.onStateChange(state => {
-      if (state === 'failed' || state === 'closed') abortOpen?.();
+      if (state === 'failed' || state === 'closed') {
+        abortOpen?.();
+        carrier?.destroy();
+      }
     });
     if (server) pc.onDataChannel(bind);
     else pc.onDataChannel(candidate => candidate.close());
@@ -94,6 +99,7 @@ export async function openRemoteEnrollmentTls(
     ? new TLSSocket(stream, { ...options, isServer: true, requestCert: true })
     : connect({ ...options, socket: stream });
   const abort = () => socket.destroy(new Error('Remote enrollment ended'));
+  const closed = new Promise<void>(resolve => socket.once('close', resolve));
   signal.addEventListener('abort', abort, { once: true });
   socket.once('close', () => {
     signal.removeEventListener('abort', abort);
@@ -101,6 +107,7 @@ export async function openRemoteEnrollmentTls(
   });
   socket.on('error', () => socket.destroy());
   stream.on('error', () => socket.destroy());
+  stream.once('close', () => socket.destroy());
   try {
     const cert = await new Promise<ReturnType<typeof nativePeerCertificate>>((resolve, reject) => {
       const timer = setTimeout(() => socket.destroy(new Error('Remote enrollment TLS timed out')), 5_000);
@@ -117,7 +124,10 @@ export async function openRemoteEnrollmentTls(
         } catch (error) { reject(error); }
       });
     });
-    return { wire: new NativeWire(socket), cert, close: () => socket.destroy() };
+    // The applicant polls over this socket during approval. A silent carrier
+    // or an incomplete receipt must release both processes on its own.
+    socket.setTimeout(10_000, () => socket.destroy(new Error('Remote enrollment peer stopped responding')));
+    return { wire: new NativeWire(socket), cert, closed, close: () => socket.destroy() };
   } catch (error) {
     socket.destroy();
     throw error;

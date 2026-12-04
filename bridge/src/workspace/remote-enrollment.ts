@@ -196,10 +196,7 @@ async function serveEnrollment(
   let expected: '/begin' | '/proof' | '/receipt' | 'done' = '/begin';
   for (let requests = 0; requests < 800; requests++) {
     const request = await wire.receive(nativeMaxRequestBytes);
-    if (expected === 'done' && exactRecord(request, ['type']) && request.type === 'done') {
-      await wire.send({ type: 'done' }, nativeMaxRequestBytes);
-      return;
-    }
+    if (expected === 'done' && exactRecord(request, ['type']) && request.type === 'done') return;
     if (!exactRecord(request, ['route', 'body']) || request.route !== expected || expected === 'done' ||
         !request.body || typeof request.body !== 'object' || (request.body as { inviteId?: string }).inviteId !== invite.inviteId)
       throw new Error('Unexpected remote enrollment request');
@@ -328,15 +325,21 @@ export async function joinRemoteWorkspace(dir: string, file: string, options: Na
       throw new Error('Remote writer signal authentication failed');
     peer.pc.setRemoteDescription(description.sdp, 'answer');
     connection = await openRemoteEnrollmentTls(await awaitChannel(peer, signal, options.publicIce), local, writer.fingerprint256, false, signal);
-    const { wire } = connection;
+    const { wire, closed } = connection;
     const snapshot = await joinNativeWorkspaceWithTransport(dir, invite, invite.secret, async (route, body) => {
       await wire.send({ route, body }, nativeMaxRequestBytes);
       return wire.receive(MAX_ROSTER_BYTES);
     }, { ...options, role: invite.role, signal });
+    // The receipt is durable. Give the acknowledgment time to reach the
+    // writer, who closes the channel when it arrives.
+    const finishing = new AbortController();
     try {
-      await wire.send({ type: 'done' }, nativeMaxRequestBytes);
-      await wire.receive(nativeMaxRequestBytes);
+      await Promise.race([
+        wire.send({ type: 'done' }, nativeMaxRequestBytes).then(() => closed),
+        delay(2_000, undefined, { signal: AbortSignal.any([signal, finishing.signal]) }),
+      ]);
     } catch { /* The approved receipt is already imported. */ }
+    finally { finishing.abort(); }
     return snapshot;
   } finally {
     connection?.close();

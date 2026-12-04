@@ -126,7 +126,8 @@ async function withInterrupts<T>(action: (signal: AbortSignal) => Promise<T>): P
     process.off('SIGTERM', cancel);
   }
 }
-export async function runWorkspaceCli(argv: string[]): Promise<number> {
+export async function runWorkspaceCli(argv: string[], standalone = false): Promise<number> {
+  let usedRemoteEnrollment = false;
   const program = new Command()
     .name('ftown')
     .exitOverride()
@@ -188,6 +189,7 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
             options.qr || options.browserGateway || options.browserPort)
           throw new Error('Use a native role with --remote-request, --broker and --out');
         const { serveRemoteWorkspaceInvite } = await import('./remote-enrollment.js');
+        usedRemoteEnrollment = true;
         await withInterrupts(signal => serveRemoteWorkspaceInvite(dir(), {
           role, request: resolve(options.remoteRequest), out: resolve(options.out), origin: options.broker,
           resume: options.resume ? resolve(options.resume) : undefined,
@@ -270,9 +272,11 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
       if (opts.remote && opts.secretFile) throw new Error('The remote invitation file contains the enrollment secret');
       if (!opts.remote && opts.publicIce) throw new Error('Use --remote to allow public ICE during enrollment');
       const state = opts.remote
-        ? await withInterrupts(async signal => (await import('./remote-enrollment.js')).joinRemoteWorkspace(dir(), resolve(locator), {
-          ...options, publicIce: opts.publicIce, signal,
-        }))
+        ? await withInterrupts(async signal => {
+          const { joinRemoteWorkspace } = await import('./remote-enrollment.js');
+          usedRemoteEnrollment = true;
+          return joinRemoteWorkspace(dir(), resolve(locator), { ...options, publicIce: opts.publicIce, signal });
+        })
         : await joinNativeWorkspace(dir(), locator, await secretInput('Invitation secret', opts.secretFile), options);
       print({ workspaceId: state.workspaceId, revision: state.revision, policy: state.policy });
     });
@@ -472,5 +476,12 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
   } catch (e) {
     if (e instanceof CommanderError && e.code === 'commander.helpDisplayed') return 0;
     throw e;
+  } finally {
+    if (standalone && usedRemoteEnrollment) {
+      // A lost SCTP close event can leave native callback handles alive after
+      // the command prints its result. Only the CLI owns the whole addon.
+      try { (await import('node-datachannel')).cleanup(); }
+      catch { /* A native cleanup error does not undo a durable receipt. */ }
+    }
   }
 }

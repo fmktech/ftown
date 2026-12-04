@@ -59,13 +59,15 @@ Subcommands:
   transfer   Copy a folder once between paired bridges`;
 }
 
-export async function runFtown(argv: string[], start: (argv: string[]) => Promise<number> = runStart): Promise<number> {
+export async function runFtown(
+  argv: string[], start: (argv: string[]) => Promise<number> = runStart, standalone = false,
+): Promise<number> {
   const [group, ...rawArgs] = argv;
   if (['--help', '-h', 'help'].includes(group)) { console.log(usage()); return 0; }
   if (!group || group.startsWith('-')) return start(argv);
   if (['init', 'join', 'invite', 'approve', 'workspace'].includes(group)) {
     const { runWorkspaceCli } = await import('./workspace/cli.js');
-    return runWorkspaceCli(argv);
+    return runWorkspaceCli(argv, standalone);
   }
   if (group === 'client') return (await import('./workspace/native-client-cli.js')).runNativeClient(rawArgs);
   if (group === 'instructions') return runInstructions(rawArgs);
@@ -111,5 +113,5 @@ export async function runFtown(argv: string[], start: (argv: string[]) => Promis
 }
 
 if (isCliEntry(import.meta.url, process.argv[1])) {
-  void executeCli(() => runFtown(process.argv.slice(2)));
+  void executeCli(() => runFtown(process.argv.slice(2), runStart, true));
 }
