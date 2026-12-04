@@ -53,7 +53,7 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   await initializeWorkspace(owner, join(base, 'kit'), 'disposable remote enrollment passphrase', 'strict', { label: 'Private writer name' });
   await execute('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', 'tls.key', '-out', 'tls.crt'], params);
-  const brokerErrors: unknown[] = [];
+  const brokerErrors: string[] = [];
   const slots = new Map<string, { digest: string; offer?: SignalFrame; answer?: SignalFrame }>();
   server = createServer({ key: readFileSync(join(base, 'tls.key')), cert: readFileSync(join(base, 'tls.crt')) }, async (req, res) => {
     try {
@@ -84,7 +84,7 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
       }
       res.end(JSON.stringify(result));
     } catch (error) {
-      brokerErrors.push(error);
+      brokerErrors.push(error instanceof Error ? error.name : 'invalid broker request');
       res.writeHead(409).end();
     }
   });
@@ -95,7 +95,7 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   const start = (dir: string, ...args: string[]) => {
     const child = spawn(process.execPath, ['--import', 'tsx', cli, ...args, '--data-dir', dir], { env, timeout: testTimeout });
     children.add(child);
-    const done = once(child, 'close');
+    const done = once(child, 'close').catch(() => [null, 'spawn failed']);
     child.once('close', () => children.delete(child));
     child.stdout.resume();
     let stderr = '';
