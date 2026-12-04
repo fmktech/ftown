@@ -6,7 +6,7 @@ import { ProjectStorageMoves } from './project-storage-move.js';
 import { ProjectBoardStore } from './project-board-store.js';
 import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
 import { TICKET_NOTIFICATION_INBOX, TICKET_NOTIFICATION_WIRE } from './ticket-notification-protocol.js';
-import { startPeerProjectDirectory } from './peer-session-cache.js';
+import { startPeerProjectDirectory, startPeerSessionCache } from './peer-session-cache.js';
 import { PROJECT_DIRECTORY } from './project-directory-protocol.js';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -201,6 +201,33 @@ test('presence probes remain independent of an unavailable data link', async t =
   assert.equal(transport.sent, 1, 'overlapping callers share one relay probe');
   transport.online = true;
   assert.deepEqual((await peers.list(true)).map(peer => peer.online), [true]);
+});
+
+test('background workspace snapshot and presence refreshes use private discovery; an explicit dial can use hosted signaling', async t => {
+  const w = await world();
+  const studio = await bridge(t, w, w.studio, w.both);
+  const transport = relay(w, studio, echo);
+  let localDials = 0, hostedOffers = 0;
+  const control = new PeerControl(studio, transport, {
+    channel: () => null, exchange: async () => { throw new Error('No open route'); },
+    ensureLan: async () => { localDials++; return false; },
+    ensure: async (_peer, signal) => { await signal({ pairId: randomUUID(), sdp: 'offer' }); return false; },
+  });
+  control.setWorkspaceRendezvous({
+    available: (_id, path) => path === 'broker',
+    exchange: async () => { hostedOffers++; return { sdp: 'answer' }; },
+  });
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-passive-snapshots-'));
+  const sessions = await startPeerSessionCache(control, join(dir, 'sessions'));
+  const projects = await startPeerProjectDirectory(control, join(dir, 'projects'));
+  t.after(async () => { await Promise.all([sessions.stop(), projects.stop()]); await rm(dir, { recursive: true, force: true }); });
+  await Promise.all([sessions.refresh(), projects.refresh()]);
+  assert.equal((await control.list(true))[0].online, false);
+  assert.ok(localDials > 0);
+  assert.equal(hostedOffers, 0);
+  assert.equal(await control.connectDirect('Desk'), false);
+  assert.equal(hostedOffers, 1);
+  assert.equal(transport.sent, 0);
 });
 
 // ---- Direct bridge-to-bridge links ----
@@ -746,6 +773,7 @@ for (const path of ['WebRTC', 'LAN cold restart'] as const) test(`two paired bri
   sourceApi.setPeerControl(peers, sourceLinks, join(dir, 'sender-journal'));
   targetApi.setPeerControl(new PeerControl(recipient, toSource, targetLinks), targetLinks, join(dir, 'recipient-journal'));
 
+  if (lan) assert.equal((await peers.list(true))[0].online, true, 'a cold presence probe reaches the persisted LAN contact');
   await assert.rejects(peers.http('Desk', 'POST', TRANSFER_WIRE, { chunk: 'fixture' }), /dedicated direct/);
   assert.equal(toTarget.sent, 0);
   const invitation = await targetCLI({ action: 'receive', bridge: 'Studio', path: target });

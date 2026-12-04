@@ -25,7 +25,7 @@ export function parsePeerSessions(body: unknown, owner: string) {
   return rows;
 }
 export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http'>, path: string, changed?: (sessions: z.infer<typeof row>[]) => void) {
-  return startPeerCache(peers, path, 'sessions', row, id => peers.http(id, 'GET', '/api/sessions?boardAttention=1'), parsePeerSessions,
+  return startPeerCache(peers, path, 'sessions', row, id => peers.http(id, 'GET', '/api/sessions?boardAttention=1', undefined, undefined, 'background'), parsePeerSessions,
     changed && ((before, after) => {
       const previous = new Map(before.map(row => [row.id, row]));
       const current = new Map(after.map(row => [row.id, row]));
@@ -42,7 +42,7 @@ export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http'>,
 
 export async function startPeerProjectDirectory(peers: Pick<PeerControl, 'list' | 'directHttp' | 'connectDirect'>, path: string) {
   const cache = await startPeerCache(peers, path, 'projects', projectDirectoryEntry, async id => {
-    if (!await peers.connectDirect(id)) throw new Error('Peer is offline');
+    if (!await peers.connectDirect(id, 'background')) throw new Error('Peer is offline');
     return peers.directHttp(id, PROJECT_DIRECTORY, {});
   }, (body, owner) => {
     const { projects } = z.object({ projects: z.array(projectDirectoryEntry) }).parse(body);

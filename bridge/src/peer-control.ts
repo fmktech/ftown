@@ -99,20 +99,28 @@ export class PeerControl {
   private readonly handshakes = new Map<string, Promise<string>>();
   /** Link attempts in progress, by peer bridgeId. */
   private readonly linking = new Map<string, Promise<boolean>>();
-  private rendezvous?: WorkspaceRendezvous;
+  private rendezvous?: Pick<WorkspaceRendezvous, 'available' | 'exchange'>;
 
   constructor(private readonly security: PeerSecurity, private readonly transport: PeerTransport, private readonly direct?: PeerDirect) {}
 
-  setWorkspaceRendezvous(rendezvous: WorkspaceRendezvous): void { this.rendezvous = rendezvous; }
+  setWorkspaceRendezvous(rendezvous: Pick<WorkspaceRendezvous, 'available' | 'exchange'>): void { this.rendezvous = rendezvous; }
 
   /** The other bridges of this account (ledger order). With `probe`, each is sent a handshake (in parallel) to report reachability. */
   async list(probe = false, probeTimeoutMs = 4_000): Promise<PeerSummary[]> {
     const peers = this.security.peerBridges();
     const reachability = probe ? await Promise.all(peers.map(async peer => {
-      const direct = this.directPath(peer);
-      let remaining = probeTimeoutMs;
-      if (direct) {
-        const deadline = performance.now() + remaining;
+      const deadline = performance.now() + probeTimeoutMs;
+      let direct = this.directPath(peer, false);
+      if (!direct && this.direct?.ensureLan && probeTimeoutMs > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([this.direct.ensureLan(peer), new Promise<void>(resolve => { timer = setTimeout(resolve, probeTimeoutMs); })]);
+        } catch { /* An address can disappear while the private handshake is in progress. */ }
+        finally { clearTimeout(timer); }
+        direct = this.directPath(peer, false);
+      }
+      let remaining = Math.ceil(deadline - performance.now());
+      if (direct && remaining > 0) {
         try { await this.hello(peer, direct, remaining); return true; }
         catch (error) { if (!(error instanceof PeerLinkError)) return false; }
         remaining = Math.ceil(deadline - performance.now());
@@ -153,7 +161,7 @@ export class PeerControl {
   }
 
   /** Forwards one local-API request to a peer bridge and returns the peer's own HTTP status and JSON body. */
-  async http(target: string, method: string, path: string, body?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ status: number; body: ApplicationJson }> {
+  async http(target: string, method: string, path: string, body?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS, discovery: 'on-demand' | 'background' = 'on-demand'): Promise<{ status: number; body: ApplicationJson }> {
     if (!(PEER_HTTP_METHODS as readonly string[]).includes(method)) throw new PeerTargetError(400, 'Unsupported method');
     if (typeof path !== 'string' || !path.startsWith('/api/') || path.length > 16_384) throw new PeerTargetError(400, 'Invalid path');
     if (path.split('?')[0] === TICKET_NOTIFICATION_WIRE) throw new PeerTargetError(400, 'Ticket notification requires a direct link');
@@ -174,7 +182,7 @@ export class PeerControl {
       if (!route) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await Promise.race([this.connectDirect(peer.bridgeId), new Promise<void>(resolve => {
+          await Promise.race([this.connectDirect(peer.bridgeId, discovery), new Promise<void>(resolve => {
             timer = setTimeout(resolve, budget);
           })]);
         } finally { clearTimeout(timer); }
@@ -201,8 +209,13 @@ export class PeerControl {
     }
   }
 
-  async connectDirect(target: string): Promise<boolean> {
+  async connectDirect(target: string, discovery: 'on-demand' | 'background' = 'on-demand'): Promise<boolean> {
     const peer = this.resolve(target);
+    // Periodic workspace snapshots may reuse any established route or dial privately. Only user or delivery demand starts hosted signaling.
+    if (discovery === 'background' && this.rendezvous) {
+      if (!this.directPath(peer)) await this.direct?.ensureLan?.(peer);
+      return this.directPath(peer) !== null;
+    }
     if (!this.directPath(peer)) this.link(peer);
     return this.linked(peer.bridgeId);
   }
