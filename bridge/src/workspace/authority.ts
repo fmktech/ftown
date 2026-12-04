@@ -395,6 +395,18 @@ function issueLease(
   );
 }
 const dbPath = (dir: string) => join(dir, 'workspace-v3', 'trust.sqlite');
+function openWorkspaceDatabase(path: string, readOnly = false): DatabaseSync {
+  const db = new DatabaseSync(path, { readOnly });
+  try {
+    // SQLite busy handlers belong to each connection, including the long-lived data_version reader.
+    db.exec('PRAGMA busy_timeout=5000');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 export function workspaceExists(dir: string): boolean {
   // An interrupted join has a durable nonce before it has membership. Only an accepted
   // bundle or an independent retained checkpoint selects workspace mode at startup.
@@ -405,7 +417,7 @@ export function workspaceExists(dir: string): boolean {
     if (!existsSync(path)) continue;
     let db: DatabaseSync | undefined;
     try {
-      db = new DatabaseSync(path, { readOnly: true });
+      db = openWorkspaceDatabase(path, true);
       if (
         db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) &&
         db.prepare(query).get()
@@ -421,10 +433,9 @@ export function workspaceExists(dir: string): boolean {
 }
 export function transaction<T>(dir: string, fn: (db: DatabaseSync) => T, repair = false): T {
   mkdirSync(join(dir, 'workspace-v3'), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(dbPath(dir));
+  const db = openWorkspaceDatabase(dbPath(dir));
   try {
     chmodSync(dbPath(dir), 0o600);
-    db.exec('PRAGMA busy_timeout=5000');
     attachContinuity(db, dir);
     db.exec(
       'BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS continuity.checkpoint(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS continuity.clock(id INTEGER PRIMARY KEY CHECK(id=1),high INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS continuity.forks(generation INTEGER PRIMARY KEY, a TEXT NOT NULL,b TEXT NOT NULL)',
@@ -483,20 +494,25 @@ function checkClock(db: DatabaseSync): void {
     db.prepare('INSERT OR REPLACE INTO continuity.clock(id,high) VALUES(1,?)').run(now);
   }
 }
+function loadWorkspaceState(db: DatabaseSync): WorkspaceBundle | null {
+  const b = get<WorkspaceBundle>(db, 'bundle');
+  if (!b) return null;
+  checkClock(db);
+  if (readGuard(db)?.quarantined || get(db, 'quarantine'))
+    throw new Error('Workspace history requires recovery');
+  const writer = get<string>(db, 'writer');
+  if (writer && !frozenHandoff(db) && !get(db, 'handoff') && b.lease.body.expiresAt < Date.now() + DAY / 2) {
+    b.lease = issueLease(b, writer);
+    put(db, 'bundle', b);
+  }
+  return b;
+}
 export function exportWorkspaceState(dir: string): WorkspaceBundle {
-  if (!workspaceExists(dir)) throw new Error('Workspace not initialized');
-  return transaction(dir, (db) => {
-    const b = current(db);
-    checkClock(db);
-    if (readGuard(db)?.quarantined || get(db, 'quarantine'))
-      throw new Error('Workspace history requires recovery');
-    const writer = get<string>(db, 'writer');
-    if (writer && !frozenHandoff(db) && !get(db, 'handoff') && b.lease.body.expiresAt < Date.now() + DAY / 2) {
-      b.lease = issueLease(b, writer);
-      put(db, 'bundle', b);
-    }
-    return b;
-  });
+  if (!existsSync(dbPath(dir)) && !existsSync(continuityPath(dir)))
+    throw new Error('Workspace not initialized');
+  const bundle = transaction(dir, loadWorkspaceState);
+  if (!bundle) throw new Error('Workspace not initialized');
+  return bundle;
 }
 interface ReadCache {
   db: DatabaseSync;
@@ -522,9 +538,10 @@ export function readWorkspace(dir: string): WorkspaceSnapshot | null {
     inode = info.dev + '/' + info.ino + '/' + continuityStamp(dir);
   let cache = readers.get(path);
   if (!cache || cache.inode !== inode) {
+    const db = openWorkspaceDatabase(path, true);
     cache?.db.close();
     cache = {
-      db: new DatabaseSync(path, { readOnly: true }),
+      db,
       inode,
       version: -1,
       snapshot: null,
@@ -532,14 +549,14 @@ export function readWorkspace(dir: string): WorkspaceSnapshot | null {
     };
     readers.set(path, cache);
   }
-  if (!cache.snapshot && !cache.db.prepare("SELECT 1 FROM settings WHERE k='bundle'").get())
-    return transaction(dir, () => null);
   const now = Date.now();
   if (now + 30_000 < cache.checkedAt) throw new Error('Workspace clock moved backwards');
   const version = Number(cache.db.prepare('PRAGMA data_version').get()?.data_version);
   if (cache.snapshot && cache.version === version && now - cache.checkedAt < 30_000) return cache.snapshot;
   // Capture the version before loading: an intervening commit invalidates this snapshot on the next read.
-  const b = exportWorkspaceState(dir);
+  // Resolve a missing bundle and verify its continuity in the same transaction as the signed state.
+  const b = transaction(dir, loadWorkspaceState);
+  if (!b) return null;
   cache.snapshot = freeze(verifyWorkspaceState(b, b.delegation.body.workspaceId));
   cache.version = version;
   cache.checkedAt = now;
