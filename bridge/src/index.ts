@@ -169,7 +169,7 @@ export async function runBridge(argv: string[], commandName = 'ftown-bridge', de
 const isWsl2 = deps.isWsl2 ?? detectWsl2;
 const program = new Commander();
 // runBridge is also embedded in CLI callers. A rejected start must release its handles without exiting their process.
-const partialStartup: Array<() => unknown> = [];
+const partialStartup: Array<() => void | Promise<unknown>> = [];
 let releaseFailedInstance: (() => void) | undefined;
 program.exitOverride();
 configureUpdateOptions(program);
@@ -422,10 +422,11 @@ program
       let cancelled = false;
       let startingHub: ReturnType<typeof startHub> | undefined;
       let startingPanel: ReturnType<typeof startPanel> | undefined;
-      partialStartup.push(async () => {
-        cancelled = true;
-        await Promise.all([front.close(), startingHub?.then(() => stopHub(dataDir)), startingPanel?.then(() => stopPanel(dataDir))]);
-      });
+      partialStartup.push(
+        () => startingHub?.then(() => stopHub(dataDir)),
+        () => startingPanel?.then(() => stopPanel(dataDir)),
+        () => { cancelled = true; return front.close(); },
+      );
       // Children ensured asynchronously AFTER the front listens (L1). The hub
       // must be healthy before the Centrifugo client connects — gated below.
       const soloDir = join(dataDir, 'solo');
@@ -542,8 +543,8 @@ program
       if (!workspaceRuntime || !workspaceRendezvous || publishingGrants) return;
       let state: string;
       try {
-        const { generation, head, leaseUntil } = workspaceRuntime.snapshot;
-        state = JSON.stringify([generation, head, leaseUntil]);
+        const { generation, head, leaseUntil, leaseOrder } = workspaceRuntime.snapshot;
+        state = JSON.stringify([generation, head, leaseOrder ?? leaseUntil]);
       } catch { return; }
       if (state === publishedGrantState) return;
       publishingGrants = true;
@@ -1362,16 +1363,21 @@ program
     };
     localApiServer.setHandoff(runHandoff);
     const projectBoards = new ProjectBoardStore(dataDir, bridgeId);
+    const authoritativeRoster = () => {
+      if (!workspaceRuntime) return true;
+      const roster = workspaceRuntime.snapshot;
+      return roster.leaseUntil > Date.now() || roster.revoked.includes(security.endpoint.id);
+    };
     const peerCache = await startPeerSessionCache(peerControl, join(dataDir, "peer-sessions-" + security.endpoint.id + ".json"), rows => {
       for (const id of new Set(rows.filter(row => row.parentBridgeId === bridgeId).map(row => row.parentSessionId))) {
         if (id) scheduleBoard(id);
       }
-    });
+    }, authoritativeRoster);
     partialStartup.push(() => peerCache.stop());
     remoteChildren = async (managerId) => (await peerCache.list()).flatMap(child =>
         child.parentSessionId === managerId && child.parentBridgeId === bridgeId && child.status !== 'disconnected'
           ? [{ ...child, status: child.status }] : []);
-    const projectDirectory = await startPeerProjectDirectory(peerControl, join(dataDir, "peer-projects-" + security.endpoint.id + ".json"));
+    const projectDirectory = await startPeerProjectDirectory(peerControl, join(dataDir, "peer-projects-" + security.endpoint.id + ".json"), authoritativeRoster);
     partialStartup.push(() => projectDirectory.stop());
     const storageMoves = new ProjectStorageMoves(dataDir, bridgeId, projectBoards, peerControl, projectDirectory.rememberMove);
     localApiServer.setLocalProjects(() => projectBoards.list());

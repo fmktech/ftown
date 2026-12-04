@@ -24,7 +24,8 @@ export function parsePeerSessions(body: unknown, owner: string) {
   if (rows.some(session => session.bridgeId !== owner)) throw new Error('Invalid session owner');
   return rows;
 }
-export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http'>, path: string, changed?: (sessions: z.infer<typeof row>[]) => void) {
+export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http'>, path: string, changed?: (sessions: z.infer<typeof row>[]) => void,
+  authoritativeRoster?: () => boolean) {
   return startPeerCache(peers, path, 'sessions', row, id => peers.http(id, 'GET', '/api/sessions?boardAttention=1', undefined, undefined, 'background'), parsePeerSessions,
     changed && ((before, after) => {
       const previous = new Map(before.map(row => [row.id, row]));
@@ -37,10 +38,11 @@ export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http'>,
         if (next) rows.push(next);
       }
       if (rows.length) changed(rows);
-    }));
+    }), authoritativeRoster);
 }
 
-export async function startPeerProjectDirectory(peers: Pick<PeerControl, 'list' | 'directHttp' | 'connectDirect'>, path: string) {
+export async function startPeerProjectDirectory(peers: Pick<PeerControl, 'list' | 'directHttp' | 'connectDirect'>, path: string,
+  authoritativeRoster?: () => boolean) {
   const cache = await startPeerCache(peers, path, 'projects', projectDirectoryEntry, async id => {
     if (!await peers.connectDirect(id, 'background')) throw new Error('Peer is offline');
     return peers.directHttp(id, PROJECT_DIRECTORY, {});
@@ -48,14 +50,14 @@ export async function startPeerProjectDirectory(peers: Pick<PeerControl, 'list' 
     const { projects } = z.object({ projects: z.array(projectDirectoryEntry) }).parse(body);
     if (projects.some(project => project.bridgeId !== owner)) throw new Error('Invalid project owner');
     return projects;
-  });
+  }, undefined, authoritativeRoster);
   return { ...cache, rememberMove: (entry: z.infer<typeof projectDirectoryEntry>) =>
     cache.update(entry.bridgeId, rows => [...rows.filter(row => row.id !== entry.id), entry]) };
 }
 
 async function startPeerCache<T>(peers: Pick<PeerControl, 'list'>, path: string, kind: 'sessions' | 'projects',
   rowSchema: z.ZodType<T>, fetch: (owner: string) => Promise<{ status: number; body: ApplicationJson }>,
-  parse: (body: unknown, owner: string) => T[], changed?: (previous: T[], current: T[]) => void) {
+  parse: (body: unknown, owner: string) => T[], changed?: (previous: T[], current: T[]) => void, authoritativeRoster?: () => boolean) {
   const endpointFilename = new RegExp('^peer-' + kind + '-[A-Za-z0-9_-]{43}\\.json$');
   if (endpointFilename.test(basename(path))) {
     for (const name of await readdir(dirname(path))) {
@@ -78,6 +80,8 @@ async function startPeerCache<T>(peers: Pick<PeerControl, 'list'>, path: string,
   async function refresh() {
     const started = new Map(generation);
     const approved = await peers.list();
+    // A temporarily expired workspace denies reads. Keep the saved rows until a current roster can confirm removals.
+    if (!approved.length && authoritativeRoster && !authoritativeRoster()) return;
     const next = { ...saved };
     for (const key of Object.keys(next)) {
       if (!approved.some(peer => peer.endpointId === key)) delete next[key];
