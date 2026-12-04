@@ -4,7 +4,7 @@ import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { maxArtifactBytes, openRegular, verifyNativeClient } from './verify-native-client.mjs';
 
 const release = /^\.ftown-native\/versions\/([a-f0-9]{64})\.([1-9]\d{0,14})\.([a-f0-9]{128})$/;
@@ -26,6 +26,7 @@ function newest(left, right) {
 }
 async function current(root, db) {
   const recorded = db.prepare('SELECT pin, revision, digest FROM selected WHERE id=1').get() ?? null;
+  if (recorded && !release.test(targetOf(recorded))) throw new Error('Invalid recorded release state');
   let target;
   try { target = await readlink(join(root, 'ftown')); }
   catch (error) { if (error.code === 'ENOENT') return recorded; throw error; }
@@ -62,6 +63,7 @@ async function main(args) {
   const destination = resolve(args[repairing ? 1 : 0]);
   await privateDirectory(destination);
   const root = await realpath(destination);
+  await syncDirectory(dirname(root));
   const metadata = join(root, '.ftown-native');
   await privateDirectory(metadata);
   const versions = join(metadata, 'versions');
