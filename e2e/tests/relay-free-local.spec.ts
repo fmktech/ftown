@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../helpers/fixtures";
+import { bridgeApiFetch, readBridgePointer, waitForSessionId } from "../helpers/bridge-api";
 import { login, waitForBridgeOnline, createShellSession, openSession, runMarkerInTerminal } from "../helpers/app";
 
 /**
@@ -13,20 +14,28 @@ test("a local bridge is listed, read and driven while the relay is unreachable",
   test.setTimeout(180_000);
   await login(page);
   await waitForBridgeOnline(page);
+  const { bridgeId } = readBridgePointer();
+  await expect.poll(() => page.evaluate(id => JSON.parse(localStorage.getItem("ftown.bridgeLocalPorts.v1") ?? "{}")[id], bridgeId),
+    { timeout: 30_000 }).toEqual(expect.any(Number));
+
+  // Seed a session after closing the dashboard. Only a fresh inventory from this bridge can list it.
+  const dashboard = page.url();
+  await page.goto("about:blank");
   const name = `relay-free-${Date.now()}`;
-  await createShellSession(page, name);
-  await expect.poll(() => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("ftown.bridgeLocalPorts.v1") ?? "{}")).length),
-    { timeout: 30_000 }).toBeGreaterThan(0);
+  const created = await bridgeApiFetch("POST", "/api/sessions", {
+    body: { projectName: "E2E", shellType: "shell", name },
+  });
+  expect(created.status).toBe(201);
 
   let refused = 0;
   await page.routeWebSocket(/\/connection\/websocket/, socket => { refused++; void socket.close({ code: 1006, reason: "relay unreachable" }).catch(() => {}); });
-  await page.reload();
+  await page.goto(dashboard);
 
   // The relay really is out of reach for this page, and stays so.
   await expect(page.locator('[aria-label^="Cloud "]').first()).not.toHaveAttribute("aria-label", /^Cloud connected/, { timeout: 30_000 });
-  expect(refused).toBeGreaterThan(0);
+  await expect.poll(() => refused).toBeGreaterThan(0);
 
-  // Listed: the bridge and the session created before the reload.
+  // Listed: the bridge and the session created while the dashboard was closed.
   await openSession(page, name);
   await expect(page.getByRole("button", { name: "Create a new session", exact: true })).toBeEnabled({ timeout: 30_000 });
 
@@ -35,6 +44,9 @@ test("a local bridge is listed, read and driven while the relay is unreachable",
   await expect(page.locator('[aria-label="Selected terminal: Local"]')).toBeVisible();
 
   // A command that changes something works too.
-  await createShellSession(page, `${name}-second`);
+  const second = `${name}-second`;
+  await createShellSession(page, second, bridgeId);
+  await expect(page.getByRole("button", { name: new RegExp(second) })).toBeVisible();
+  await waitForSessionId(second);
   await expect(page.locator('[aria-label^="Cloud "]').first()).not.toHaveAttribute("aria-label", /^Cloud connected/);
 });
