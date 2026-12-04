@@ -512,12 +512,28 @@ test('a local instruction request reads the paired bridge file over the direct l
   assert.equal(transport.sent, signaled);
 });
 
-test('the first request opens a direct link and later requests bypass the relay', async t => {
+test('cold requests share one direct dial within their own deadline and later requests bypass the relay', async t => {
   const w = await world();
   const { peers, transport, studioLinks, deskLinks, connections, settle } = await linked(t, w);
 
   assert.equal((await peers.list())[0].direct, false);
-  assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
+  const signaling = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const exchange = transport.peerExchange;
+  transport.peerExchange = async (...args) => {
+    signaling.resolve();
+    await proceed.promise;
+    return exchange(...args);
+  };
+  const first = peers.http('Desk', 'GET', '/api/sessions');
+  const concurrent = peers.http('Desk', 'GET', '/api/archive');
+  try {
+    await signaling.promise;
+    await assert.rejects(peers.http('Desk', 'GET', '/api/sessions', undefined, 50),
+      (error: unknown) => error instanceof PeerTargetError && error.status === 503 && /request not sent/.test(error.message));
+  } finally { proceed.resolve(); }
+  assert.deepEqual((await Promise.all([first, concurrent])).map(result => result.status), [200, 200]);
+  assert.equal(transport.sent, 2, 'one relay handshake and one offer opened the shared direct link');
   await settle();
   assert.deepEqual(studioLinks.status().map(link => link.bridgeId), ['desk-0001']);
   assert.deepEqual(deskLinks.status().map(link => link.bridgeId), ['studio']);

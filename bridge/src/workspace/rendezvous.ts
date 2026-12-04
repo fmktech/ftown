@@ -214,18 +214,22 @@ export class WorkspaceRendezvous {
       }
       if (path === 'introduction' || !this.broker || !context.brokerIdentity || signal.aborted) throw new Error('No authenticated signal path');
       await this.refreshGrants().catch(() => undefined);
-      await this.broker.send(context.brokerIdentity, offer, signal);
-      const sdp = await new Promise<string>((resolve, reject) => {
-        const abort = () => reject(new Error('No direct path'));
-        if (signal.aborted) return abort();
-        signal.addEventListener('abort', abort, { once: true });
-        this.pending.set(offer.id, { offer, peerId, pairId: content.pairId,
-          resolve: value => { signal.removeEventListener('abort', abort); resolve(value); },
-          reject: error => { signal.removeEventListener('abort', abort); reject(error); },
-        });
-        if (!this.answerPolling) void this.pollAnswers();
+      signal.throwIfAborted();
+      // Another dial may already be polling this mailbox when the broker publishes our offer.
+      const answered = new Promise<string>((resolve, reject) => {
+        this.pending.set(offer.id, { offer, peerId, pairId: content.pairId, resolve, reject });
       });
-      return { sdp };
+      const abort = () => this.pending.get(offer.id)?.reject(new Error('No direct path'));
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        const published = this.broker.send(context.brokerIdentity, offer, signal).then(() => {
+          if (!signal.aborted && !this.answerPolling) void this.pollAnswers();
+        });
+        const [, sdp] = await Promise.all([published, answered]);
+        return { sdp };
+      } finally {
+        signal.removeEventListener('abort', abort);
+      }
     } finally {
       this.pending.delete(offer.id);
       this.activeDials--;

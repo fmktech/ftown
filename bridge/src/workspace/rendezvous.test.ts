@@ -7,8 +7,8 @@ import test from 'node:test';
 import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { localWorkspaceMember } from './device.js';
 import { append, createSigningKey, digest, transaction, installWriter, readWorkspace, type WorkspaceSnapshot } from './authority.js';
-import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
-import { newSignalId, rendezvousAddress } from './rendezvous-wire.js';
+import { sealRendezvousDescription, workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
+import { newSignalId, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
 import { WorkspaceRendezvous, type Introduction } from './rendezvous.js';
 
 const offerSdp = 'v=0\r\na=candidate:1 1 UDP 1 192.0.2.13 12345 typ host\r\n';
@@ -178,4 +178,82 @@ test('a stale hosted grant keeps only that peer pending while subsequent revocat
   await rendezvous.refreshGrants();
   await rendezvous.refreshGrants();
   assert.deepEqual(calls,[...addresses,addresses[0],addresses[0]]);
+});
+
+test('overlapping broker exchanges receive replies published before the second send acknowledgement', {
+  skip: !workspaceRendezvousCryptoAvailable(), timeout: 8000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ftown-offer-publication-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspaceId = newSignalId();
+  const senderDir = join(root, 'sender'), peerDir = join(root, 'peer');
+  const [sender, peer] = await Promise.all([senderDir, peerDir].map(dir => localWorkspaceMember(dir, workspaceId)));
+  const roster: WorkspaceSnapshot = {
+    workspaceId, generation: 1, revision: 0, head: newSignalId(), policy: 'strict', writerId: peer.id,
+    leaseUntil: Date.now() + 60_000, members: [sender, peer], revoked: [], rendezvousNamespace: newSignalId(),
+  };
+  const pollWaiting = Promise.withResolvers<void>();
+  const secondOfferPublished = Promise.withResolvers<void>();
+  const confirmSecondSend = Promise.withResolvers<void>();
+  const publishingOnClose = Promise.withResolvers<void>();
+  const pairs = [randomUUID(), randomUUID()];
+  const answers: SignalFrame[] = [];
+  let publications = 0;
+  let secondDialCompleted = false;
+  t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    if (request.type === 'credential') return Response.json({ token: 'synthetic', expiresAt: Date.now() + 60_000 });
+    if (request.type === 'poll') {
+      if (request.received.length) {
+        // A consumed answer is delivered only once. Stop cleanly if another poll needs it.
+        if (!secondDialCompleted) exchange.close();
+        return Response.json({ frames: [] });
+      }
+      pollWaiting.resolve();
+      await secondOfferPublished.promise;
+      return Response.json({ frames: [...answers].reverse() });
+    }
+    assert.equal(request.type, 'signal');
+    const offer: SignalFrame = request.frame;
+    const index = publications++;
+    if (index === 2) return Response.json({ error: 'unavailable' }, { status: 503 });
+    if (index === 3) {
+      publishingOnClose.resolve();
+      return await new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(new Error('Publication aborted')), { once: true });
+      });
+    }
+    answers.push(sealRendezvousDescription(workspaceId, {
+      type: 'answer', from: offer.to, to: offer.from, id: offer.id, expiresAt: offer.expiresAt,
+    }, { pairId: pairs[index], sdp: answerSdp }, loadPeerPqIdentity(peerDir)!.key, sender.rendezvousEncryptionKey!));
+    if (index === 1) {
+      secondOfferPublished.resolve();
+      await confirmSecondSend.promise;
+    }
+    return Response.json({ accepted: true });
+  });
+  const exchange = new WorkspaceRendezvous({
+    dataDir: senderDir, snapshot: () => roster, memberId: sender.id, signingKey: loadPeerPqIdentity(senderDir)!.key,
+    localOnly: false, brokerOrigin: 'https://broker.example', linked: () => [],
+    accept: async () => { throw new Error('Unexpected offer'); },
+    introduce: async () => { throw new Error('Unexpected introduction'); },
+  });
+  t.after(() => exchange.close());
+  const deadline = setTimeout(() => exchange.close(), 6000);
+  t.after(() => clearTimeout(deadline));
+  const dial = (pairId: string) => exchange.exchange(peer.id, { pairId, sdp: offerSdp }, 'broker');
+  const first = dial(pairs[0]);
+  await pollWaiting.promise;
+  const second = dial(pairs[1]);
+  try {
+    // Resolving the first dial proves this poll already processed both signed answers.
+    assert.deepEqual(await first, { sdp: answerSdp });
+  } finally { confirmSecondSend.resolve(); }
+  assert.deepEqual(await second, { sdp: answerSdp });
+  secondDialCompleted = true;
+  await assert.rejects(dial(randomUUID()), { status: 503 });
+  const stopped = assert.rejects(dial(randomUUID()), /No direct path|stopped|aborted/);
+  await publishingOnClose.promise;
+  exchange.close();
+  await stopped;
 });
