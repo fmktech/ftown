@@ -3,7 +3,7 @@
 //
 // It models a PRODUCTION upgrade, not a fresh install: it first creates the
 // pre-migration v1 base tables (users, bridge_refresh, pairing_requests, …),
-// then applies ui/migrations/0005…0012 in order, each in its own transaction
+// then applies the numbered UI migrations from 0005 onward, each in its own transaction
 // exactly like ui/scripts/migrate.mjs does, and finally re-applies 0011 and 0012 to
 // prove they are idempotent. Separately it loads ui/schema.sql (the fresh-install
 // definition) into a scratch schema and drops it, so both paths are executed
@@ -13,7 +13,7 @@
 //   node scripts/setup-db.mjs --reset   # DROP the public schema first (each full run needs an empty database;
 //                                       # a stale DB keeps old accounts)
 import pg from "pg";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 
 const { Client } = pg;
 
@@ -28,17 +28,9 @@ const client = new Client({
 });
 
 const read = (name) => readFile(new URL(`../../ui/${name}`, import.meta.url), "utf8");
-const MIGRATIONS = [
-  "0005_web_push.sql",
-  "0006_endpoint_security.sql",
-  "0007_account_trust.sql",
-  "0008_pending_approvals.sql",
-  "0009_device_display_names.sql",
-  "0010_drop_mcp.sql",
-  "0011_passkey_ledger.sql",
-  "0012_multi_account.sql",
-];
-
+const migrationFiles = (await readdir(new URL("../../ui/migrations/", import.meta.url)))
+  .filter(name => /^\d{4}_.*\.sql$/.test(name) && name >= "0005_")
+  .sort();
 // v1 base tables that predate the numbered migrations in this harness (as in the old setup).
 const BASE_DDL = `
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -79,10 +71,11 @@ CREATE TABLE IF NOT EXISTS pairing_requests (
 );
 `;
 
-async function inTransaction(label, sql) {
+async function inTransaction(label, sql, recordMigration = false) {
   await client.query("BEGIN");
   try {
     await client.query(sql);
+    if (recordMigration) await client.query("INSERT INTO schema_migrations (name) VALUES ($1)", [label]);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -96,15 +89,28 @@ try {
     await client.query("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
     console.log("[setup-db] public schema reset");
   }
-  const { rows } = await client.query("SELECT to_regclass('public.accounts') AS accounts");
+  const { rows } = await client.query("SELECT to_regclass('public.accounts') AS accounts, to_regclass('public.schema_migrations') AS history");
   if (rows[0].accounts === null) {
     await client.query(BASE_DDL);
     // A v1 row that the passkey migration must drop with its table.
     await client.query("INSERT INTO users (email, password_hash) VALUES ('legacy@ftown.test', 'x') ON CONFLICT DO NOTHING");
-    for (const name of MIGRATIONS) await inTransaction(name, await read(`migrations/${name}`));
-    console.log(`[setup-db] applied ${MIGRATIONS.join(", ")}`);
+  }
+  // Older fixtures stopped at 0012 and did not record a migration history.
+  const historyTable = "CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())";
+  if (rows[0].accounts !== null && rows[0].history === null) {
+    const legacyFiles = migrationFiles.filter(name => name <= "0012_multi_account.sql");
+    await client.query("BEGIN");
+    await client.query(historyTable);
+    await client.query("INSERT INTO schema_migrations (name) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING", [legacyFiles]);
+    await client.query("COMMIT");
   } else {
-    console.log("[setup-db] passkey schema already present");
+    await client.query(historyTable);
+  }
+  const applied = new Set((await client.query("SELECT name FROM schema_migrations")).rows.map(row => row.name));
+  for (const name of migrationFiles) {
+    if (applied.has(name)) continue;
+    await inTransaction(name, await read(`migrations/${name}`), true);
+    console.log(`[setup-db] applied ${name}`);
   }
   // Re-running the passkey migration must be a no-op (it is documented idempotent).
   await inTransaction("0011_passkey_ledger.sql (re-run)", await read("migrations/0011_passkey_ledger.sql"));
