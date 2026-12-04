@@ -17,7 +17,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -34,6 +33,7 @@ import { createPeerPqIdentity } from '../peer-pq-identity.js';
 import { createRendezvousIdentity, workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
 import { rendezvousCapabilityDigest, signalId } from './rendezvous-wire.js';
 import { lanAddress, privateHost } from '../peer-lan-address.js';
+import { workspaceGatewayOrigin } from './browser-invitation.js';
 import {
   createSigningKey,
   digest,
@@ -140,8 +140,9 @@ export async function defaultWorkspaceLan(destination?: {
 export async function localWorkspaceMember(
   dir: string,
   workspaceId: string,
-  options: { label?: string; role?: 'bridge' | 'client'; lan?: { host: string; port: number } } = {},
+  options: { label?: string; role?: 'bridge' | 'client'; lan?: { host: string; port: number }; browserGatewayOrigin?: string } = {},
 ): Promise<WorkspaceMember> {
+  const browserGatewayOrigin = options.browserGatewayOrigin === undefined ? undefined : workspaceGatewayOrigin(options.browserGatewayOrigin);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stored = await readLedgerIdentity(dir);
   if (
@@ -180,7 +181,7 @@ export async function localWorkspaceMember(
     certFingerprint: pq.fingerprint256,
     ...(rendezvous ? { rendezvousEncryptionKey: rendezvous.publicKey } : {}),
     ...(role === 'bridge'
-      ? { bridgeId, ...(rendezvous?.digest ? { rendezvousGrantDigest: rendezvous.digest } : {}) }
+      ? { bridgeId, ...(browserGatewayOrigin ? { browserGatewayOrigin } : {}), ...(rendezvous?.digest ? { rendezvousGrantDigest: rendezvous.digest } : {}) }
       : {}),
     ...(lan ? { lan } : {}),
   };
@@ -264,7 +265,8 @@ export async function initializeWorkspace(
       throw new Error('Recovery kit already exists; use workspace recover with a verified checkpoint');
     const root = createSigningKey();
     const workspaceId = digest(Buffer.from(root.publicKey, 'base64url'));
-    const member = await localWorkspaceMember(dir, workspaceId, options);
+    const member = await localWorkspaceMember(dir, workspaceId, { ...options,
+      browserGatewayOrigin: mode === 'standard' ? process.env.FTOWN_WORKSPACE_BROWSER_ORIGIN : undefined });
     const stage = join(dirname(kitPath), '.ftown-recovery-' + randomUUID() + '.staging');
     writeKit(stage, passphrase, root); // encrypted, exclusively created, on the chosen recovery volume
     const attempted = { kitPath, stage, workspaceId, member, mode };
@@ -313,7 +315,8 @@ export async function recoverWorkspace(
   const root = readKit(kitPath, passphrase),
     workspaceId = digest(Buffer.from(root.publicKey, 'base64url'));
   const previous = verifyWorkspaceState(checkpoint, workspaceId);
-  const member = await localWorkspaceMember(dir, workspaceId, options);
+  const member = await localWorkspaceMember(dir, workspaceId, { ...options,
+    browserGatewayOrigin: previous.policy === 'standard' ? process.env.FTOWN_WORKSPACE_BROWSER_ORIGIN : undefined });
   const snapshot = installWriter(dir, root, member, previous.policy, checkpoint);
   await bindLedgerIdentity(dir, workspaceId);
   return snapshot;
@@ -330,7 +333,8 @@ export async function acceptWorkspaceHandoff(
   const previous = verifyWorkspaceState(handoff.checkpoint, workspaceId);
   const enrolled = previous.members.find((m) => m.id === handoff.successor);
   if (!enrolled || enrolled.role !== 'bridge') throw new Error('Unknown successor');
-  const local = await localWorkspaceMember(dir, workspaceId, { label: enrolled.label, lan: enrolled.lan });
+  const local = await localWorkspaceMember(dir, workspaceId, { label: enrolled.label, lan: enrolled.lan,
+    browserGatewayOrigin: enrolled.browserGatewayOrigin });
   if (local.id !== enrolled.id || local.publicKey !== enrolled.publicKey)
     throw new Error('This is not the designated successor');
   return installWriter(dir, root, local, previous.policy, handoff.checkpoint, handoff);

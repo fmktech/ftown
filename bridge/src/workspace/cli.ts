@@ -1,11 +1,11 @@
-import { bindLedgerIdentity } from '../security/bridge/ledger-identity.js';
+import { bindLedgerIdentity, readLedgerIdentity } from '../security/bridge/ledger-identity.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { resolve, join } from 'node:path';
 import { Command, CommanderError } from 'commander';
 import { resolveDefaultDataDir, resolveFtownHome } from '../ftown-home.js';
 import { privateHost, lanAddress, type PeerLanAddress } from '../peer-lan-address.js';
-import { workspaceBrowserLink } from './browser-invitation.js';
+import { workspaceBrowserBookmarkLink, workspaceBrowserLink } from './browser-invitation.js';
 import {
   exportWorkspaceState,
   importWorkspaceState,
@@ -19,7 +19,7 @@ import {
 } from './authority.js';
 import { registerWorkspaceCutoverCommands } from './cutover-commands.js';
 import {
-  acquireWorkspaceAwareBridgeInstance,
+  acquireWorkspaceRecoveryInstance,
   assertWorkspaceCutoverEnrollmentAllowed,
   assertWorkspaceCutoverReady,
   assertWorkspaceCutoverRecoveryAllowed,
@@ -115,6 +115,17 @@ async function secretInput(prompt: string, file?: string): Promise<string> {
     process.stderr.write('\n');
   }
 }
+async function withInterrupts<T>(action: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(new Error('Remote enrollment cancelled'));
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  try { return await action(controller.signal); }
+  finally {
+    process.off('SIGINT', cancel);
+    process.off('SIGTERM', cancel);
+  }
+}
 export async function runWorkspaceCli(argv: string[]): Promise<number> {
   const program = new Command()
     .name('ftown')
@@ -157,16 +168,38 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
   program
     .command('invite')
     .description('Create a one-use enrollment invitation')
-    .option('--role <role>', 'bridge, client, or browser', 'bridge')
+    .option('--role <role>', 'bridge, client, or browser (defaults to bridge)')
     .option('--origin <origin>', 'Trusted HTTPS origin for a standard browser')
     .option('--host <private-ip>', 'Enrollment listener address')
     .option('--port <port>', 'Enrollment listener port')
     .option('--qr <file>', 'Write a local, owner-only standard browser invitation QR SVG')
     .option('--browser-gateway <https-origin>', 'Private browser gateway for a phone')
     .option('--browser-port <port>', 'Trusted browser-facing bridge port')
+    .option('--remote-request <file>', 'Opt in to remote enrollment for this native device request')
+    .option('--broker <https-origin>', 'Signal broker origin for this remote invitation')
+    .option('--out <file>', 'Write the remote invitation to a new owner-only file')
+    .option('--resume <previous-invite>', 'Issue a fresh signal slot to retrieve a previously approved remote receipt')
+    .option('--public-ice', 'Allow public STUN address discovery for this remote invitation')
     .action(async (options) => {
       assertWorkspaceCutoverReady(dir());
-      const role = workspaceRole.parse(options.role);
+      const role = options.role === undefined ? undefined : workspaceRole.parse(options.role);
+      if (options.remoteRequest) {
+        if (role === 'browser' || !options.broker || !options.out || options.origin || options.host || options.port ||
+            options.qr || options.browserGateway || options.browserPort)
+          throw new Error('Use a native role with --remote-request, --broker and --out');
+        const { serveRemoteWorkspaceInvite } = await import('./remote-enrollment.js');
+        await withInterrupts(signal => serveRemoteWorkspaceInvite(dir(), {
+          role, request: resolve(options.remoteRequest), out: resolve(options.out), origin: options.broker,
+          resume: options.resume ? resolve(options.resume) : undefined,
+          publicIce: options.publicIce, signal,
+          onReady(inviteId, expiresAt) {
+            print({ inviteId, expiresAt, file: resolve(options.out) });
+            console.error('Share the invitation file through your trusted channel. Keep this command running and approve in another terminal.');
+          },
+        }));
+        return;
+      }
+      if (options.broker || options.out || options.resume || options.publicIce) throw new Error('Use --remote-request for remote enrollment');
       if (options.qr && role !== 'browser') throw new Error('QR output requires a standard browser invitation');
       let browserPort: number | undefined;
       if (role === 'browser') {
@@ -177,7 +210,7 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
         if (!Number.isInteger(browserPort) || browserPort < 1 || browserPort > 65535)
           throw new Error('Start the enrollment bridge or provide --browser-port');
       }
-      const invite = createWorkspaceInvite(dir(), { role, origin: options.origin });
+      const invite = createWorkspaceInvite(dir(), { role: role ?? 'bridge', origin: options.origin });
       if (role === 'browser') {
         const url = workspaceBrowserLink(
           options.origin,
@@ -211,39 +244,36 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
         },
         invite.inviteId,
       );
-      print({ inviteId: invite.inviteId, role, locator, secret: invite.secret, expiresAt: invite.expiresAt });
+      print({ inviteId: invite.inviteId, role: invite.role, locator, secret: invite.secret, expiresAt: invite.expiresAt });
     });
   program
     .command('join <locator>')
     .description('Enroll this device using an independently obtained locator and invitation secret')
-    .option('--role <role>', 'bridge or client', 'bridge')
+    .option('--role <role>', 'bridge or client (defaults to the invitation role for remote enrollment)')
     .option('--name <name>', 'Device label')
     .option('--lan <host:port>', 'Initial private peer address')
     .option('--secret-file <file>', 'Read the invitation secret from an owner-only file')
+    .option('--remote', 'Use a private remote invitation file and opt in to its signal broker')
+    .option('--public-ice', 'Allow public STUN address discovery for remote enrollment')
     .action(async (locator, opts) => {
       assertWorkspaceCutoverEnrollmentAllowed(dir());
-      if (opts.role !== 'bridge' && opts.role !== 'client')
+      if (opts.role && opts.role !== 'bridge' && opts.role !== 'client')
         throw new Error('Use a bridge or client invitation');
-      const state = await joinNativeWorkspace(
-        dir(),
-        locator,
-        await secretInput('Invitation secret', opts.secretFile),
-        {
-          role: opts.role,
-          label: opts.name,
-          lan: lanFlag(opts.lan),
-          onPending: (code, id) => {
-            console.error(
-              'Compare ' +
-                code +
-                ' on both devices. On the enrollment bridge run: ftown approve ' +
-                id +
-                ' ' +
-                code,
-            );
-          },
+      const options = {
+        role: opts.role as 'bridge' | 'client' | undefined,
+        label: opts.name,
+        lan: lanFlag(opts.lan),
+        onPending(code: string, id: string) {
+          console.error('Compare ' + code + ' on both devices. On the enrollment bridge run: ftown approve ' + id + ' ' + code);
         },
-      );
+      };
+      if (opts.remote && opts.secretFile) throw new Error('The remote invitation file contains the enrollment secret');
+      if (!opts.remote && opts.publicIce) throw new Error('Use --remote to allow public ICE during enrollment');
+      const state = opts.remote
+        ? await withInterrupts(async signal => (await import('./remote-enrollment.js')).joinRemoteWorkspace(dir(), resolve(locator), {
+          ...options, publicIce: opts.publicIce, signal,
+        }))
+        : await joinNativeWorkspace(dir(), locator, await secretInput('Invitation secret', opts.secretFile), options);
       print({ workspaceId: state.workspaceId, revision: state.revision, policy: state.policy });
     });
   program
@@ -258,13 +288,59 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
     .command('workspace')
     .description('Inspect workspace membership, recovery and synchronization');
   registerWorkspaceCutoverCommands(workspace.command('cutover'), dir);
+  const reenroll = workspace.command('reenroll').description('Replace a bridge identity revoked by workspace recovery');
+  reenroll.command('stage <locator>')
+    .requiredOption('--checkpoint <file>', 'Signed checkpoint from the recovered enrollment bridge')
+    .requiredOption('--expect-workspace <id>', 'Independently reviewed workspace ID')
+    .requiredOption('--expect-head <hash>', 'Independently reviewed recovery head')
+    .option('--secret-file <file>', 'Owner-only invitation secret file')
+    .option('--name <name>', 'Replacement device label')
+    .option('--lan <host:port>', 'Private peer listener')
+    .action(async (locator, opts) => {
+      const {stageWorkspaceReenrollment} = await import('./reenroll.js');
+      if (statSync(opts.checkpoint).size > 32 * 1024 * 1024) throw new Error('Checkpoint too large');
+      const checkpoint = JSON.parse(readFileSync(opts.checkpoint, 'utf8')) as WorkspaceBundle;
+      print(await withInterrupts(signal => stageWorkspaceReenrollment(dir(), locator, checkpoint,
+        {workspaceId: opts.expectWorkspace, head: opts.expectHead}, () => secretInput('Invitation secret', opts.secretFile),
+        {label:opts.name,lan:lanFlag(opts.lan),signal,onPending(code,id) {
+          console.error('Compare ' + code + ' on both devices. On the enrollment bridge run: ftown approve ' + id + ' ' + code);
+        }})));
+    });
+  reenroll.command('commit').requiredOption('--approve <hash>', 'Exact digest displayed by stage')
+    .action(async opt => print(await (await import('./reenroll.js')).commitWorkspaceReenrollment(dir(), opt.approve)));
   workspace.hook('preAction', (_group, command) => {
-    if (command.parent?.name() === 'cutover' || ['recover', 'import', 'transfer-in'].includes(command.name()))
+    if (['cutover', 'reenroll'].includes(command.parent?.name() ?? '') || ['recover', 'import', 'transfer-in', 'remote-request'].includes(command.name()))
       return;
     assertWorkspaceCutoverReady(dir());
   });
   workspace.command('status').action(() => print(readWorkspace(dir())));
+  workspace.command('browser-bookmark')
+    .description('Print a bookmark for this workspace browser gateway')
+    .requiredOption('--origin <https-origin>', 'Enrolled dashboard origin')
+    .option('--gateway <https-origin>', 'Private HTTPS address for this bridge')
+    .action(async ({ origin, gateway }: { origin: string; gateway?: string }) => {
+      const dataDir = dir();
+      assertWorkspaceCutoverReady(dataDir);
+      const [state, bound] = await Promise.all([readWorkspace(dataDir), readLedgerIdentity(dataDir)]);
+      if (!state || state.policy !== 'standard' || state.leaseUntil <= Date.now() || bound?.accountId !== state.workspaceId
+        || !state.members.some(member => member.role === 'browser' && member.origin === origin))
+        throw new Error('No active standard workspace browser is enrolled for this dashboard origin');
+      const member = state.members.find(member => member.role === 'bridge' && member.id === bound.endpointId);
+      if (member?.endpoint.publicKey !== bound.endpointPublicKey || member?.authPublicKey !== bound.authPublicKey)
+        throw new Error('The local identity is not an active workspace bridge');
+      const gatewayOrigin = gateway ?? process.env.FTOWN_WORKSPACE_BROWSER_ORIGIN ?? member.browserGatewayOrigin;
+      if (!gatewayOrigin) throw new Error('Provide the private HTTPS gateway origin with --gateway');
+      print({ bridgeId: member.bridgeId, url: workspaceBrowserBookmarkLink(origin,
+        { workspaceId: state.workspaceId, endpointId: member.id, gatewayOrigin }) });
+    });
   workspace.command('pending').action(() => print(listWorkspaceInvites(dir())));
+  workspace.command('remote-request <file>')
+    .description('Save the public native keys for an independently shared remote enrollment request')
+    .action(async file => {
+      assertWorkspaceCutoverEnrollmentAllowed(dir());
+      const { createRemoteEnrollmentRequest } = await import('./remote-enrollment.js');
+      await createRemoteEnrollmentRequest(dir(), resolve(file));
+    });
   workspace.command('cancel <invite-id>').action((id) => cancelWorkspaceInvite(dir(), id));
   workspace
     .command('revoke <endpoint-id>')
@@ -338,9 +414,8 @@ export async function runWorkspaceCli(argv: string[]): Promise<number> {
           'Recovery checkpoint does not match the independently approved generation, revision, and head',
         );
       }
-      const lock = await acquireWorkspaceAwareBridgeInstance(dir());
+      const lock = await acquireWorkspaceRecoveryInstance(dir(), checkpoint);
       try {
-        assertWorkspaceCutoverRecoveryAllowed(dir(), checkpoint);
         print(
           await recoverWorkspace(
             dir(),

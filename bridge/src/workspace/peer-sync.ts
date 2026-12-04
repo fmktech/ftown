@@ -1,7 +1,7 @@
-import { canonical, digest, exportWorkspaceState, importWorkspaceState, readWorkspace, verifyWorkspaceState, workspaceForkEvidence, type WorkspaceSnapshot } from './authority.js';
+import { MAX_ROSTER_BYTES, canonical, digest, exportWorkspaceState, importWorkspaceState, readWorkspace, verifyWorkspaceState, workspaceForkEvidence, type WorkspaceSnapshot } from './authority.js';
 
 export const ROSTER_PREFIX = '@ftown-roster/1 ';
-export const MAX_ROSTER_BYTES = 32 * 1024 * 1024;
+export { MAX_ROSTER_BYTES } from './authority.js';
 const CHUNK = 96 * 1024;
 const MAX_RECEIVERS = 2;
 const STALL_MS = 10_000;

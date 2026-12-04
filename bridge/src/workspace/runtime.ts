@@ -44,25 +44,25 @@ export class WorkspaceRuntime {
     const listener = await startWorkspaceEnrollmentListener(this.dataDir);
     const ownId = this.identity.endpoint.id;
     let busy = false;
-    let stopped = false;
+    const stop = new AbortController();
     let nextSync = 0;
     const tick = () => {
-      if (stopped) return;
+      if (stop.signal.aborted) return;
       onMembershipChanged();
       if (busy || Date.now() < nextSync) return;
       busy = true;
       // Verify and propagate signed lease changes even while application links are idle.
       const sync = async () => {
         if (this.snapshot.writerId === ownId) exportWorkspaceState(this.dataDir);
-        else await refreshWorkspaceFromWriter(this.dataDir);
+        else await refreshWorkspaceFromWriter(this.dataDir, stop.signal);
       };
       void sync().catch(() => { /* A disconnected replica keeps only its previously signed lease. */ })
-        .finally(() => { busy = false; nextSync = Date.now() + 15_000; if (!stopped) onMembershipChanged(); });
+        .finally(() => { busy = false; nextSync = Date.now() + 15_000; if (!stop.signal.aborted) onMembershipChanged(); });
     };
     const timer = setInterval(tick, 1000);
     timer.unref();
     tick();
-    return () => { stopped = true; clearInterval(timer); listener.close(); };
+    return () => { stop.abort(); clearInterval(timer); listener.close(); };
   }
   get snapshot(): WorkspaceSnapshot {
     const snapshot = readWorkspace(this.dataDir);
@@ -82,7 +82,7 @@ export class WorkspaceRuntime {
     if (!member || member.id === this.identity.endpoint.id) return null;
     if (member.role === 'browser' && (this.snapshot.policy !== 'standard' || !this.browserAccess.unlocked(id))) return null;
     return { endpoint: member.endpoint, label: member.label, permissions: ['read','control'],
-      approvedAt: new Date(0).toISOString(), expiresAt: new Date(this.snapshot.leaseUntil).toISOString(), grantId: null, source: 'account' };
+      approvedAt: new Date(member.approvedAt ?? 0).toISOString(), expiresAt: new Date(this.snapshot.leaseUntil).toISOString(), grantId: null, source: 'account' };
   }
   peerAddresses(id: string) {
     const member = this.active(id);
@@ -94,7 +94,7 @@ export class WorkspaceRuntime {
   peerBridges(): LedgerBridge[] {
     if (!this.active(this.identity.endpoint.id)) return [];
     return this.snapshot.members.flatMap(member => member.role === 'bridge' && member.bridgeId && member.id !== this.identity.endpoint.id
-      ? [{ bridgeId: member.bridgeId, endpoint: member.endpoint, authPublicKey: member.authPublicKey, label: member.label, approvedAt: 0 }] : []);
+      ? [{ bridgeId: member.bridgeId, endpoint: member.endpoint, authPublicKey: member.authPublicKey, label: member.label, approvedAt: member.approvedAt ?? 0 }] : []);
   }
   allowRoute(id: string, route: InboundTransportContext): boolean {
     const member = this.active(id);

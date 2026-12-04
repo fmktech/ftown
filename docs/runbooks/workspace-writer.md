@@ -16,7 +16,7 @@ ftown init --data-dir "$WRITER_DATA" --policy strict --recovery-kit "$RECOVERY_K
 ftown workspace writer --data-dir "$WRITER_DATA" --host "$WRITER_IP" --port "$WRITER_PORT"
 ```
 
-Store the encrypted recovery kit and its passphrase separately offline. The writer runs in the foreground and prints its listen address and workspace ID. Run the same command under a service manager configured to use the writer account for unattended restarts. `SIGTERM` stops a supervised process and `Ctrl-C` stops a foreground process. Keep the writer address and port stable so members can refresh their signed roster at the enrollment address they saved. An offline writer leaves each member with its last signed lease until that lease expires.
+Store the encrypted recovery kit and its passphrase separately offline. The command records the directory's dedicated writer mode and prints its listen address and workspace ID. Run the same command under a service manager configured to use the writer account for unattended restarts. `SIGTERM` stops a supervised process and `Ctrl-C` stops a foreground process. Keep the writer address and port stable so members can refresh their signed roster at the enrollment address they saved. An offline writer leaves each member with its last signed lease until that lease expires.
 
 ## Enroll the application bridge
 

@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { privateHost } from '../peer-lan-address.js';
 import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { activeWriter, exportWorkspaceState, readWorkspace, transaction, workspaceExists } from './authority.js';
-import { acquireWorkspaceAwareBridgeInstance, assertWorkspaceCutoverReady } from './cutover.js';
+import { acquireReadyWorkspaceBridgeInstance } from './cutover.js';
 import { createPrivateFile } from './device.js';
 import { DEFAULT_ENROLLMENT_PORT, startWorkspaceEnrollmentListener } from './listener.js';
 
@@ -36,8 +36,7 @@ export async function runWorkspaceWriter(dataDir: string, options: WriterAddress
   if (!workspaceExists(directory)) throw new Error(initializeWriter);
   privateDirectory(join(directory, 'security'));
   privateDirectory(join(directory, 'workspace-v3'));
-  assertWorkspaceCutoverReady(directory);
-  const instance = await acquireWorkspaceAwareBridgeInstance(directory);
+  const instance = await acquireReadyWorkspaceBridgeInstance(directory, { allowWriterOnly: true });
   try {
     const state = readWorkspace(directory);
     const identity = loadPeerPqIdentity(directory);

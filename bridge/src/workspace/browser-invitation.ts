@@ -14,6 +14,24 @@ export interface WorkspaceBrowserInvitation extends WorkspaceBrowserPeer {
   expiresAt: number;
   origin: string;
 }
+export interface WorkspaceBrowserDirectory {
+  generation: number;
+  revision: number;
+  head: string;
+  expiresAt: number;
+  // Repeated workspace and endpoint metadata are omitted to keep a full roster within one envelope.
+  peers: [bridgeId: string, endpointId: string, publicKey: string, gatewayOrigin?: string][];
+}
+export type WorkspaceBrowserView = Pick<WorkspaceBrowserDirectory, 'generation' | 'revision' | 'head'>;
+export function coversWorkspaceBrowserView(current: WorkspaceBrowserView, previous: WorkspaceBrowserView): boolean {
+  return current.generation > previous.generation || (current.generation === previous.generation
+    && (current.revision > previous.revision || (current.revision === previous.revision && current.head === previous.head)));
+}
+export interface WorkspaceBrowserBookmark {
+  workspaceId: string;
+  endpointId: string;
+  gatewayOrigin: string;
+}
 interface BrowserInviteSource {
   workspaceId: string;
   writer: { bridgeId?: string; endpoint: EndpointPublic };
@@ -33,8 +51,29 @@ export function validBrowserOrigin(origin: string): boolean {
 }
 
 export function workspaceGatewayOrigin(value: string): string {
-  if (!validBrowserOrigin(value) || !value.startsWith('https://')) throw new Error('Enter the canonical HTTPS origin of the workspace browser gateway.');
+  if (!isWorkspaceGatewayOrigin(value)) throw new Error('Enter the canonical HTTPS origin of the workspace browser gateway.');
   return value;
+}
+export function isWorkspaceGatewayOrigin(value: string): boolean {
+  return typeof value === 'string' && value.length <= 280 && value.startsWith('https://') && validBrowserOrigin(value);
+}
+
+export function workspaceBrowserBookmarkLink(origin: string, bookmark: WorkspaceBrowserBookmark): string {
+  if (!isWorkspaceGatewayOrigin(origin)) throw new Error('Use the enrolled dashboard HTTPS origin.');
+  workspaceGatewayOrigin(bookmark.gatewayOrigin);
+  const encoded = btoa(JSON.stringify(bookmark)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return origin + '/workspace/connect#gateway=' + encoded;
+}
+
+export function parseWorkspaceBrowserBookmark(hash: string): WorkspaceBrowserBookmark {
+  const invalid = () => new Error('Invalid workspace gateway bookmark.');
+  const encoded = /^#gateway=([A-Za-z0-9_-]{1,1024})$/.exec(hash)?.[1];
+  if (!encoded) throw invalid();
+  let value: WorkspaceBrowserBookmark | null;
+  try { value = JSON.parse(atob(encoded.replaceAll('-', '+').replaceAll('_', '/'))); } catch { throw invalid(); }
+  if (!value || !/^[A-Za-z0-9_-]{43}$/.test(value.workspaceId) || !/^[A-Za-z0-9_-]{43}$/.test(value.endpointId)
+    || !isWorkspaceGatewayOrigin(value.gatewayOrigin)) throw invalid();
+  return { workspaceId: value.workspaceId, endpointId: value.endpointId, gatewayOrigin: value.gatewayOrigin };
 }
 export function workspaceBrowserLink(origin: string, port: number, invite: BrowserInviteSource, gatewayOrigin?: string): string {
   if (!validBrowserOrigin(origin) || origin !== invite.origin || invite.role !== 'browser' || invite.policy !== 'standard'

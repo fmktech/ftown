@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer as createHttpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -133,4 +134,29 @@ test('an expired replica regains signed membership from a retained replica conta
     assert.equal(await refreshWorkspaceFromWriter(w.dirs[2]), false);
     assert.equal(version(), before, 'an unchanged head must not rewrite the replica');
   } finally { db.close(); }
+});
+
+test('stopping a replica refresh closes its in-flight state request and leaves the local head unchanged', { timeout: 12_000 }, async t => {
+  const w = await workspace(t);
+  const target = loadPeerPqIdentity(w.dirs[1])!;
+  const received = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
+  const endpoint = createHttpsServer({ cert: target.cert, key: target.key, minVersion: 'TLSv1.3', ecdhCurve: 'SecP384r1MLKEM1024', sigalgs: 'mldsa87' }, (req, res) => {
+    assert.equal(req.url, '/state');
+    res.once('close', disconnected.resolve);
+    received.resolve();
+  });
+  await new Promise<void>((resolve, reject) => { endpoint.once('error', reject); endpoint.listen(0, host, resolve); });
+  t.after(() => { endpoint.closeAllConnections(); endpoint.close(); });
+  const address = endpoint.address();
+  assert.ok(address && typeof address === 'object');
+  transaction(w.dirs[2], db => put(db, 'upstream', { id: w.members[2].id,
+    address: { host, port: address.port, workspaceId: w.workspaceId, fingerprint: target.fingerprint256 } }));
+  const before = readWorkspace(w.dirs[2])!.head;
+  const stop = new AbortController();
+  const refresh = refreshWorkspaceFromWriter(w.dirs[2], stop.signal);
+  await received.promise;
+  stop.abort();
+  await assert.rejects(refresh, { name: 'AbortError' });
+  await disconnected.promise;
+  assert.equal(readWorkspace(w.dirs[2])!.head, before);
 });

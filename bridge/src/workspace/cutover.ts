@@ -21,6 +21,7 @@ const archiveDir = (dir: string) => join(controlDir(dir), 'legacy');
 const legacyLock = (dir: string) => join(dir, 'bridge-instance.sqlite');
 const trustPath = join('workspace-v3', 'trust.sqlite');
 const guardPath = continuityPath('');
+export const workspaceReenrollmentFencePath = (dir: string) => join(dir, 'workspace-v3', 'reenrollment.pending');
 const ledgerPath = join('security', 'ledger.json');
 const endpointPath = join('security', 'ledger-identity.json');
 const sealHeader = Buffer.from('FTown workspace v3 cutover\n');
@@ -30,7 +31,9 @@ const legacyFiles = [ledgerPath, endpointPath, ...[
   'ledger-clock.json', 'relay-url.json', 'bridge-identity.json', 'local-cli-identity.json', 'policy.json',
   'peer-pq-identity.json', 'peer-pq-pins.sqlite',
 ].map(name => join('security', name)), 'browser-devices.json'];
-const workspaceFiles = [endpointPath, join('security','peer-pq-identity.json'), join('security','workspace-rendezvous-key.json'), guardPath, trustPath];
+const rendezvousPath = join('security', 'workspace-rendezvous-key.json');
+const requiredWorkspaceFiles = [endpointPath, join('security','peer-pq-identity.json'), guardPath, trustPath];
+const workspaceFiles = [...requiredWorkspaceFiles, rendezvousPath];
 const blockingLegacyFiles = [
   'refresh-token', 'solo', 'workspace-v3', guardPath, ...[
     'identity-reset.json', 'account-enrollment.json', 'pending-approval-status.json', 'pending-approval-confirmation.json',
@@ -70,18 +73,27 @@ function relativeTo(base: string, path: string): boolean {
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
 }
 
-function readSeal(dir: string): Seal | null {
+interface LockState { seal: Seal | null; inode: string | null }
+
+function readLockState(dir: string): LockState {
   const path = legacyLock(dir);
+  const existing = cutoverStat(path);
+  if (!existing) return { seal: null, inode: null };
+  if (!existing.isFile()) throw new Error('Unknown bridge instance lock');
+  // A normal SQLite instance lock is always empty. Comparing its inode after
+  // acquisition is enough and avoids a second descriptor even before locking.
+  if (existing.size === 0) return { seal: null, inode: `${existing.dev}/${existing.ino}` };
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { seal: null, inode: null }; throw error; }
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error('Unknown bridge instance lock');
-    if (stat.size === 0) return null;
+    const inode = `${stat.dev}/${stat.ino}`;
+    if (stat.size === 0) return { seal: null, inode };
     const prefix = Buffer.alloc(sealHeader.length);
     readSync(fd, prefix, 0, prefix.length, 0);
-    if (prefix.subarray(0, sqliteHeader.length).equals(sqliteHeader)) return null;
+    if (prefix.subarray(0, sqliteHeader.length).equals(sqliteHeader)) return { seal: null, inode };
     if (!prefix.equals(sealHeader) || stat.size > maxSealBytes || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
       throw new Error('Unknown bridge instance lock or cutover fence');
     }
@@ -89,12 +101,14 @@ function readSeal(dir: string): Seal | null {
     const { plan, signature } = seal;
     if (!verifyPq(plan.target.publicKey, Buffer.from(approval(plan), 'base64url'), signature) ||
         Object.keys(plan.archive).some(path => !legacyFiles.includes(path)) || !plan.archive[ledgerPath] || !plan.archive[endpointPath] ||
-        Object.keys(plan.install).length !== workspaceFiles.length || workspaceFiles.some(path => !plan.install[path])) {
+        Object.keys(plan.install).some(path => !workspaceFiles.includes(path)) || requiredWorkspaceFiles.some(path => !plan.install[path])) {
       throw new Error('Invalid workspace cutover receipt');
     }
-    return seal;
+    return { seal, inode };
   } finally { closeSync(fd); }
 }
+
+function readSeal(dir: string): Seal | null { return readLockState(dir).seal; }
 
 function readFileSyncFromStart(fd: number, size: number): Buffer {
   const data = Buffer.alloc(size);
@@ -168,10 +182,10 @@ async function preparePlan(dir: string, legacy: Legacy, intent: Intent): Promise
   const tls = loadPeerPqIdentity(stage);
   const kem = loadWorkspaceRendezvousKey(stage);
   const member = snapshot.members.find(value => value.id === keys.endpointId);
-  if (!member || member.role !== 'bridge' || !tls || !kem || keys.accountId !== snapshot.workspaceId ||
+  if (!member || member.role !== 'bridge' || !tls || keys.accountId !== snapshot.workspaceId ||
     keys.endpointId === legacy.endpointId || member.bridgeId !== legacy.bridgeId || bridgeId(stage) !== legacy.bridgeId ||
     member.endpoint.publicKey !== keys.endpointPublicKey || member.authPublicKey !== keys.authPublicKey || member.certFingerprint !== tls.fingerprint256 ||
-    member.rendezvousEncryptionKey !== kem.publicKey || (intent.kind === 'init' && snapshot.writerId !== member.id)) {
+    member.rendezvousEncryptionKey !== kem?.publicKey || (intent.kind === 'init' && snapshot.writerId !== member.id)) {
     throw new Error('Staged credentials do not match a fresh, signed workspace enrollment');
   }
   const oldTls = fileHash(join(dir, 'security', 'peer-pq-identity.json'));
@@ -186,6 +200,7 @@ async function preparePlan(dir: string, legacy: Legacy, intent: Intent): Promise
   const install: Plan['install'] = {};
   for (const path of workspaceFiles) {
     const hash = fileHash(join(stage, path));
+    if (!hash && path === rendezvousPath && !member.rendezvousEncryptionKey) continue;
     if (!hash) throw new Error(`Missing staged workspace file: ${path}`);
     install[path] = hash;
   }
@@ -223,16 +238,68 @@ function acquireCutoverInstance(dir: string): DatabaseSync {
   }
 }
 
-export async function acquireWorkspaceAwareBridgeInstance(dir: string): Promise<DatabaseSync> {
-  if (readSeal(dir)) return acquireCutoverInstance(dir);
-  assertNoMissingFence(dir);
-  return acquireBridgeInstance(dir);
+async function acquireCutoverLock(dir: string): Promise<{ lock: DatabaseSync; seal: Seal | null }> {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = legacyLock(dir);
+  if (!cutoverStat(path)) {
+    assertNoMissingFence(dir);
+    try { closeSync(openSync(path, 'wx', 0o600)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  }
+  // Close the fence read descriptor before SQLite acquires the legacy lock. On
+  // POSIX, closing any descriptor for the same inode can release fcntl locks.
+  const { seal, inode } = readLockState(dir);
+  if (!inode) throw new Error('Bridge instance lock disappeared during startup');
+  if (!seal) assertNoMissingFence(dir);
+  const lock = seal ? acquireCutoverInstance(dir) : await acquireBridgeInstance(dir);
+  try {
+    const current = cutoverStat(path);
+    if (!current?.isFile() || `${current.dev}/${current.ino}` !== inode) throw new Error('Bridge instance lock changed during startup. Retry.');
+    if (!seal) assertNoMissingFence(dir);
+    return { lock, seal };
+  } catch (error) { lock.close(); throw error; }
 }
 
-function committedCutover(dir: string): Plan | null {
+function checkWriterMode(dir: string, allowWriterOnly?: boolean): void {
+  const marker = join(dir, 'workspace-v3', 'writer-only');
+  if (cutoverStat(marker)) {
+    if (!allowWriterOnly) throw new Error('This data directory belongs to a dedicated enrollment writer. Use ftown workspace writer.');
+    if (readCutoverFile(marker, 32).toString('utf8') !== 'writer-only\n') throw new Error('Unknown enrollment writer marker');
+  }
+}
+
+export async function acquireReadyWorkspaceBridgeInstance(dir: string, options: { allowWriterOnly?: boolean } = {}): Promise<DatabaseSync> {
+  const { lock, seal } = await acquireCutoverLock(dir);
+  try {
+    checkWriterMode(dir, options.allowWriterOnly);
+    checkWorkspaceCutoverReady(dir, seal);
+    return lock;
+  } catch (error) { lock.close(); throw error; }
+}
+
+/** Re-enrollment owns the instance for both clean staging and interrupted activation. */
+export async function acquireWorkspaceReenrollmentInstance(dir: string) {
+  const { lock, seal } = await acquireCutoverLock(dir);
+  try {
+    checkWriterMode(dir);
+    const plan = committedCutover(dir, seal);
+    return {
+      close() { lock.close(); },
+      assertReady() { checkWorkspaceCutoverReady(dir, seal); },
+      assertCheckpoint(checkpoint: WorkspaceBundle) { checkRetainedWorkspaceCheckpoint(dir, checkpoint, plan); },
+    };
+  } catch (error) { lock.close(); throw error; }
+}
+
+export async function acquireWorkspaceRecoveryInstance(dir: string, checkpoint: WorkspaceBundle): Promise<DatabaseSync> {
+  const { lock, seal } = await acquireCutoverLock(dir);
+  try { checkWorkspaceCutoverRecovery(dir, checkpoint, seal); return lock; }
+  catch (error) { lock.close(); throw error; }
+}
+
+function committedCutover(dir: string, seal = readSeal(dir)): Plan | null {
   const physicalDir = cutoverStat(dir) ? realpathSync(dir) : resolve(dir);
   if (basename(dirname(physicalDir)) === controlName) throw new Error('Cutover staging and archive directories cannot run a bridge.');
-  const seal = readSeal(dir);
   if (!seal) {
     assertNoMissingFence(dir);
     return null;
@@ -255,8 +322,13 @@ function assertCutoverCheckpoint(bundle: WorkspaceBundle, target: Pick<Plan['tar
   }
 }
 
-export function assertWorkspaceCutoverReady(dir: string): void {
-  const plan = committedCutover(dir);
+function assertNoWorkspaceReenrollment(dir: string): void {
+  if (cutoverStat(workspaceReenrollmentFencePath(dir))) throw new Error('Workspace re-enrollment is interrupted. Resume the approved re-enrollment before starting.');
+}
+
+function checkWorkspaceCutoverReady(dir: string, seal: Seal | null): void {
+  assertNoWorkspaceReenrollment(dir);
+  const plan = committedCutover(dir, seal);
   if (!plan) return;
   requireCutoverDirectory(join(dir, 'workspace-v3'));
   requireCutoverDirectory(join(dir, 'security'));
@@ -265,18 +337,31 @@ export function assertWorkspaceCutoverReady(dir: string): void {
   assertCutoverCheckpoint(bundle, plan.target);
 }
 
-export function assertWorkspaceCutoverRecoveryAllowed(dir: string, checkpoint: WorkspaceBundle): void {
-  const plan = committedCutover(dir);
+export function assertWorkspaceCutoverReady(dir: string): void { checkWorkspaceCutoverReady(dir, readSeal(dir)); }
+
+function checkWorkspaceCutoverRecovery(dir: string, checkpoint: WorkspaceBundle, seal: Seal | null): void {
+  assertNoWorkspaceReenrollment(dir);
+  const plan = committedCutover(dir, seal);
   if (!plan) return;
-  assertCutoverCheckpoint(checkpoint, plan.target);
+  checkRetainedWorkspaceCheckpoint(dir, checkpoint, plan);
+}
+
+function checkRetainedWorkspaceCheckpoint(dir: string, checkpoint: WorkspaceBundle, plan: Plan | null): void {
+  if (plan) assertCutoverCheckpoint(checkpoint, plan.target);
   requireCutoverDirectory(join(dir, 'security'));
   const retained = readCutoverContinuity(continuityPath(dir));
-  if (!retained || retained.workspaceId !== plan.target.workspaceId) throw new Error('Restore the retained workspace continuity store before recovery.');
-  try { assertCutoverCheckpoint(checkpoint, { ...retained, policy: plan.target.policy }); }
+  if (!retained || plan && retained.workspaceId !== plan.target.workspaceId) throw new Error('Restore the retained workspace continuity store before recovery.');
+  const policy = plan?.target.policy ?? verifyWorkspaceState(checkpoint, retained.workspaceId).policy;
+  try { assertCutoverCheckpoint(checkpoint, { ...retained, policy }); }
   catch { throw new Error('Recovery checkpoint conflicts with the retained workspace checkpoint.'); }
 }
 
+export function assertWorkspaceCutoverRecoveryAllowed(dir: string, checkpoint: WorkspaceBundle): void {
+  checkWorkspaceCutoverRecovery(dir, checkpoint, readSeal(dir));
+}
+
 export function assertWorkspaceCutoverEnrollmentAllowed(dir: string): void {
+  assertNoWorkspaceReenrollment(dir);
   if (committedCutover(dir) || readIntent(dir)) throw new Error('Use the cutover or recovery commands for this bridge data directory.');
 }
 
@@ -289,9 +374,9 @@ type Stage = StageOptions & (
 export async function stageWorkspaceCutover(options: Stage) {
   const dir = options.dataDir;
   requireCutoverDirectory(dir);
-  const lock = await acquireWorkspaceAwareBridgeInstance(dir);
+  const { lock, seal } = await acquireCutoverLock(dir);
   try {
-    if (readSeal(dir) || controlReady(dir)) throw new Error('This data directory has already crossed the workspace cutover boundary');
+    if (seal || controlReady(dir)) throw new Error('This data directory has already crossed the workspace cutover boundary');
     const legacy = await inspectLegacy(dir);
     if (legacy.accountId !== options.expectedAccount || legacy.head !== options.expectedHead) {
       throw new Error('The local account and head do not match the independently approved legacy checkpoint');
@@ -382,10 +467,11 @@ function activate(dir: string, plan: Plan): void {
 
 export async function commitWorkspaceCutover(dir: string, approved: string) {
   requireCutoverDirectory(dir);
-  const lock = await acquireWorkspaceAwareBridgeInstance(dir);
+  const acquired = await acquireCutoverLock(dir);
+  const { lock } = acquired;
   let nextLock: DatabaseSync | undefined;
   try {
-    let seal = readSeal(dir);
+    let seal = acquired.seal;
     if (!seal) {
       if (controlReady(dir) || cutoverStat(archiveDir(dir))) throw new Error('Unexpected prior workspace cutover artifacts');
       const legacy = await inspectLegacy(dir), intent = readIntent(dir);
@@ -415,16 +501,16 @@ export async function commitWorkspaceCutover(dir: string, approved: string) {
     }
     if (approval(seal.plan) !== approved) throw new Error('Resume requires the original cutover approval');
     if (!controlReady(dir)) activate(dir, seal.plan);
-    assertWorkspaceCutoverReady(dir);
+    checkWorkspaceCutoverReady(dir, seal);
     return describe(seal.plan);
   } finally { nextLock?.close(); lock.close(); }
 }
 
 export async function abortWorkspaceCutover(dir: string, expectedHead: string): Promise<string> {
   requireCutoverDirectory(dir);
-  const lock = await acquireWorkspaceAwareBridgeInstance(dir);
+  const { lock, seal } = await acquireCutoverLock(dir);
   try {
-    if (readSeal(dir) || controlReady(dir)) throw new Error('Activated cutover cannot be rolled back to account-v2');
+    if (seal || controlReady(dir)) throw new Error('Activated cutover cannot be rolled back to account-v2');
     requireCutoverDirectory(controlDir(dir));
     const intent = readIntent(dir);
     if (!intent || intent.legacy.head !== expectedHead) throw new Error('Review the staged cutover before aborting it');

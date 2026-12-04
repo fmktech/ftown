@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,6 @@ import {
   requireWorkspaceMember,
   revokeWorkspaceMember,
   signPq,
-  type WorkspaceBundle,
 } from './authority.js';
 import {
   initializeWorkspace,
@@ -242,9 +241,12 @@ test('an independent checkpoint detects a restored trust database; verified fork
   cpSync(join(f.writer, 'workspace-v3', 'trust.sqlite'), saved);
   renameSync(saved, trust);
   assert.throws(() => readWorkspace(f.peer), /recovery/);
-  renameSync(trust,join(f.base,'discarded-application-store.sqlite'));
-  await assert.rejects(recoverWorkspace(f.peer,f.kit,phrase,enrolled),/retained workspace head/);
-  await assert.rejects(recoverWorkspace(f.peer,f.kit,phrase,exportWorkspaceState(copied)),/retained workspace head/);
+  renameSync(trust, join(f.base, 'discarded-application-store.sqlite'));
+  await assert.rejects(recoverWorkspace(f.peer, f.kit, phrase, enrolled), /retained workspace head/);
+  await assert.rejects(
+    recoverWorkspace(f.peer, f.kit, phrase, exportWorkspaceState(copied)),
+    /retained workspace head/,
+  );
   const next = await recoverWorkspace(f.peer, f.kit, phrase, ahead);
   assert.equal(next.generation, 2);
   importWorkspaceState(f.writer, exportWorkspaceState(f.peer));

@@ -1,6 +1,6 @@
 import { constants, randomBytes, type X509Certificate } from 'node:crypto';
 import { createServer, request } from 'node:https';
-import { createServer as createTcpServer,type Socket } from 'node:net';
+import { createServer as createTcpServer, type Socket } from 'node:net';
 import type { TLSSocket, SecureContextOptions } from 'node:tls';
 import type { IncomingMessage } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -46,21 +46,40 @@ interface WriterAddress {
 type JoinRoute = '/begin' | '/proof' | '/receipt';
 export type NativeJoinRequest = (route: JoinRoute, body: unknown) => Promise<unknown>;
 
-export function handleNativeJoinRequest(dir: string, route: JoinRoute, input: unknown, cert: X509Certificate, remote = false) {
+export function handleNativeJoinRequest(
+  dir: string,
+  route: JoinRoute,
+  input: unknown,
+  cert: X509Certificate,
+  remote = false,
+) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid workspace message');
   const fingerprint = cert.fingerprint256;
   switch (route) {
     case '/begin': {
       const data = input as Parameters<typeof beginWorkspaceJoin>[1];
-      if (data.member?.certFingerprint !== fingerprint || data.member.role === 'browser' ||
-        data.member.publicKey !== cert.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'))
+      if (
+        data.member?.certFingerprint !== fingerprint ||
+        data.member.role === 'browser' ||
+        data.member.publicKey !== cert.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
+      )
         throw new Error('Wrong initiating device');
       return beginWorkspaceJoin(dir, data, remote);
     }
     case '/proof':
-      return submitWorkspaceProof(dir, input as Parameters<typeof submitWorkspaceProof>[1], fingerprint, remote);
+      return submitWorkspaceProof(
+        dir,
+        input as Parameters<typeof submitWorkspaceProof>[1],
+        fingerprint,
+        remote,
+      );
     case '/receipt':
-      return workspaceJoinReceipt(dir, input as Parameters<typeof workspaceJoinReceipt>[1], fingerprint, remote);
+      return workspaceJoinReceipt(
+        dir,
+        input as Parameters<typeof workspaceJoinReceipt>[1],
+        fingerprint,
+        remote,
+      );
   }
 }
 export function nativeLocator(address: WriterAddress, inviteId: string): string {
@@ -169,24 +188,44 @@ export async function startWorkspaceEnrollmentListener(
       }
     },
   );
-  const sockets=new Set<Socket>();
+  const sockets = new Set<Socket>();
   // Inspect the kernel's addresses before handing any bytes to OpenSSL. A wildcard
   // listener covers private interfaces and loopback but never answers TLS on a public route.
-  const ingress=createTcpServer(socket=>{
-    if(!privateHost(socket.localAddress??'') || !privateHost(socket.remoteAddress??'') || sockets.size>=32){socket.destroy();return;}
+  const ingress = createTcpServer((socket) => {
+    if (
+      !privateHost(socket.localAddress ?? '') ||
+      !privateHost(socket.remoteAddress ?? '') ||
+      sockets.size >= 32
+    ) {
+      socket.destroy();
+      return;
+    }
     sockets.add(socket);
-    socket.once('close',()=>sockets.delete(socket));
-    socket.once('error',()=>socket.destroy());
-    server.emit('connection',socket);
+    socket.once('close', () => sockets.delete(socket));
+    socket.once('error', () => socket.destroy());
+    server.emit('connection', socket);
   });
-  ingress.maxConnections=32;
-  server.keepAliveTimeout=1500;
-  const port=opts.port??Number(process.env.FTOWN_WORKSPACE_ENROLLMENT_PORT??DEFAULT_ENROLLMENT_PORT);
-  const host=opts.host??'::';
-  if(host!=='::'&&host!=='0.0.0.0'&&!privateHost(host))throw new Error('Workspace enrollment listener requires a private interface');
-  await new Promise<void>((resolve,reject)=>{ingress.once('error',reject);ingress.listen(port,host,()=>{ingress.removeListener('error',reject);resolve();});});
-  return {port:(ingress.address() as {port:number}).port,close(){ingress.close();for(const socket of sockets)socket.destroy();server.closeAllConnections();}};
-
+  ingress.maxConnections = 32;
+  server.keepAliveTimeout = 1500;
+  const port = opts.port ?? Number(process.env.FTOWN_WORKSPACE_ENROLLMENT_PORT ?? DEFAULT_ENROLLMENT_PORT);
+  const host = opts.host ?? '::';
+  if (host !== '::' && host !== '0.0.0.0' && !privateHost(host))
+    throw new Error('Workspace enrollment listener requires a private interface');
+  await new Promise<void>((resolve, reject) => {
+    ingress.once('error', reject);
+    ingress.listen(port, host, () => {
+      ingress.removeListener('error', reject);
+      resolve();
+    });
+  });
+  return {
+    port: (ingress.address() as { port: number }).port,
+    close() {
+      ingress.close();
+      for (const socket of sockets) socket.destroy();
+      server.closeAllConnections();
+    },
+  };
 }
 function remote(
   dir: string,
@@ -194,7 +233,9 @@ function remote(
   path: string,
   body: unknown,
   timeoutMs = 15_000,
+  signal?: AbortSignal,
 ): Promise<unknown> {
+  signal?.throwIfAborted();
   const identity = loadPeerPqIdentity(dir);
   if (!identity) throw new Error('No local workspace identity');
   const json = Buffer.from(JSON.stringify(body));
@@ -211,7 +252,7 @@ function remote(
         cert: identity.cert,
         key: identity.key,
         headers: { 'content-type': 'application/json', 'content-length': json.length },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       },
       (res) => {
         if (res.statusCode !== 200) {
@@ -239,7 +280,8 @@ const syncCursor = new Map<string, number>();
 const pendingRefresh = new Map<string, Promise<boolean>>();
 
 /** A stale device can read signed membership state from a still-authorized replica. This endpoint accepts no application request. */
-async function refreshReplica(dir: string): Promise<boolean> {
+async function refreshReplica(dir: string, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
   const s = readWorkspace(dir);
   const identity = loadPeerPqIdentity(dir);
   const self = s?.members.find((m) => m.certFingerprint === identity?.fingerprint256);
@@ -283,9 +325,10 @@ async function refreshReplica(dir: string): Promise<boolean> {
   const known = workspaceVersion(s);
   const responses = await Promise.allSettled(
     Array.from({ length: count }, (_, i) =>
-      remote(dir, candidates[(start + i) % candidates.length], '/state', { id: self.id, known }, 4000),
+      remote(dir, candidates[(start + i) % candidates.length], '/state', { id: self.id, known }, 4000, signal),
     ),
   );
+  signal?.throwIfAborted();
   let reached = false;
   for (const result of responses) {
     if (result.status !== 'fulfilled') continue;
@@ -300,7 +343,9 @@ async function refreshReplica(dir: string): Promise<boolean> {
   return !!current && !sameVersion(current, known);
 }
 
-export function refreshWorkspaceFromWriter(dir: string): Promise<boolean> {
+export function refreshWorkspaceFromWriter(dir: string, signal?: AbortSignal): Promise<boolean> {
+  // The runtime owns its one active refresh, separately from explicit CLI callers that may outlive it.
+  if (signal) return refreshReplica(dir, signal);
   const running = pendingRefresh.get(dir);
   if (running) return running;
   const refresh = refreshReplica(dir).finally(() => pendingRefresh.delete(dir));
@@ -308,15 +353,26 @@ export function refreshWorkspaceFromWriter(dir: string): Promise<boolean> {
   return refresh;
 }
 export interface NativeJoinOptions {
-    label?: string;
-    role?: 'bridge' | 'client';
-    lan?: { host: string; port: number };
-    onPending?(comparison: string, inviteId: string): void;
-    signal?: AbortSignal;
+  label?: string;
+  role?: 'bridge' | 'client';
+  lan?: { host: string; port: number };
+  onPending?(comparison: string, inviteId: string): void;
+  signal?: AbortSignal;
 }
-export function joinNativeWorkspace(dir: string, locator: string, secret: string, options: NativeJoinOptions = {}) {
+export function joinNativeWorkspace(
+  dir: string,
+  locator: string,
+  secret: string,
+  options: NativeJoinOptions = {},
+) {
   const address = parseNativeLocator(locator);
-  return joinNativeWorkspaceWithTransport(dir, { ...address, address }, secret, (route, body) => remote(dir, address, route, body), options);
+  return joinNativeWorkspaceWithTransport(
+    dir,
+    { ...address, address },
+    secret,
+    (route, body) => remote(dir, address, route, body, undefined, options.signal),
+    options,
+  );
 }
 
 export async function joinNativeWorkspaceWithTransport(
@@ -331,7 +387,8 @@ export async function joinNativeWorkspaceWithTransport(
   if (existing && existing.workspaceId !== invite.workspaceId)
     throw new Error('This device already belongs to a different workspace');
   const lan = options.role === 'client' ? undefined : (options.lan ?? (await defaultWorkspaceLan(address)));
-  const member = await localWorkspaceMember(dir, invite.workspaceId, { ...options, lan });
+  const member = await localWorkspaceMember(dir, invite.workspaceId, { ...options, lan,
+    browserGatewayOrigin: options.role === 'client' ? undefined : process.env.FTOWN_WORKSPACE_BROWSER_ORIGIN });
   // The client nonce and applicant label live across a process interruption; the same invocation can recover a lost approval response.
   const k = 'join:' + invite.inviteId;
   const proposed = { nonce: randomBytes(32).toString('base64url'), member };
@@ -388,7 +445,7 @@ export async function joinNativeWorkspaceWithTransport(
       if (!snapshot.members.some((m) => m.id === member.id && m.certFingerprint === member.certFingerprint))
         throw new Error('Workspace receipt did not enroll this device');
       await bindLedgerIdentity(dir, invite.workspaceId);
-      if (address) transaction(dir, db => put(db, 'upstream', { address, id: member.id }));
+      if (address) transaction(dir, (db) => put(db, 'upstream', { address, id: member.id }));
       return snapshot;
     }
     if (result.status !== 'pending') throw new Error('Invalid workspace receipt');

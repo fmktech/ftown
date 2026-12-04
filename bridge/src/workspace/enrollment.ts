@@ -330,15 +330,19 @@ export function cancelWorkspaceInvite(dir: string, id: string): void {
 }
 
 /** Keep a live remote signal slot only while this process still represents the issuing writer. */
-export function assertRemoteWorkspaceInvite(dir: string, id: string): void {
+export function assertRemoteWorkspaceInvite(dir: string, id: string, applicantPin: string, resume = false): void {
   transaction(dir, (db) => {
     activeWriter(db);
     const row = read(db, id);
+    const bundle = current(db);
     if (
-      !row.remoteFingerprint ||
-      row.expiresAt <= Date.now() ||
-      row.generation !== current(db).delegation.body.generation
+      row.remoteFingerprint !== applicantPin ||
+      (!resume && row.expiresAt <= Date.now()) ||
+      row.generation !== bundle.delegation.body.generation
     )
       throw new Error('Remote invitation expired or cancelled');
+    if (resume && (!row.approved || !verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId).members.some(
+      member => member.id === row.pending?.member.id && member.certFingerprint === applicantPin,
+    ))) throw new Error('Only an approved remote enrollment for a current device can resume');
   });
 }

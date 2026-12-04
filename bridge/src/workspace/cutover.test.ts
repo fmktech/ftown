@@ -18,9 +18,9 @@ import { SessionStore } from '../session-store.js';
 import { runStart } from '../start-commands.js';
 import { continuityPath } from './continuity.js';
 import {
-  abortWorkspaceCutover, acquireWorkspaceAwareBridgeInstance, assertWorkspaceCutoverEnrollmentAllowed,
+  abortWorkspaceCutover, acquireReadyWorkspaceBridgeInstance, acquireWorkspaceReenrollmentInstance, assertWorkspaceCutoverEnrollmentAllowed,
   assertWorkspaceCutoverReady, commitWorkspaceCutover, inspectWorkspaceCutover,
-  stageWorkspaceCutover,
+  stageWorkspaceCutover, workspaceReenrollmentFencePath,
 } from './cutover.js';
 import { exportWorkspaceState, importWorkspaceState, readWorkspace } from './authority.js';
 import { approveWorkspaceJoin, createWorkspaceInvite } from './enrollment.js';
@@ -29,9 +29,8 @@ import { joinNativeWorkspace, nativeLocator, startWorkspaceEnrollmentListener } 
 const passphrase = 'isolated fixture recovery passphrase';
 const trust = (dir: string) => join(dir, 'workspace-v3', 'trust.sqlite');
 const exec = promisify(execFile);
-const cli = (...args: string[]) => exec(process.execPath, ['--import', 'tsx', 'src/ftown-cli.ts', ...args], {
-  cwd: fileURLToPath(new URL('../../', import.meta.url)),
-});
+const bridgeRoot = fileURLToPath(new URL('../../', import.meta.url));
+const cli = (...args: string[]) => exec(process.execPath, ['--import', 'tsx', 'src/ftown-cli.ts', ...args], { cwd: bridgeRoot });
 
 function fixtureDir(t: TestContext): string {
   const root = mkdtempSync(join(tmpdir(), 'ftown-workspace-cutover-test-'));
@@ -97,7 +96,7 @@ test('activation keeps project, ticket and session data and refuses legacy start
   assert.equal((await inspectWorkspaceCutover(dataDir)).state, 'committed');
   assertWorkspaceCutoverReady(dataDir);
   await assert.rejects(acquireBridgeInstance(dataDir), /file is not a database/);
-  (await acquireWorkspaceAwareBridgeInstance(dataDir)).close();
+  (await acquireReadyWorkspaceBridgeInstance(dataDir)).close();
   assert.notEqual(staged.target.endpointId, legacy.oldEndpoint);
   assert.equal((await readLedgerIdentity(dataDir))?.accountId, staged.target.workspaceId);
   assert.deepEqual(readWorkspace(dataDir)?.members.map(member => member.bridgeId), [bridgeId]);
@@ -178,6 +177,15 @@ test('a second bridge uses fresh enrollment and can recover a newer writer from 
     onPending: (code, id) => approveWorkspaceJoin(writerLegacy.dataDir, id, code) });
   const verified = exportWorkspaceState(writerLegacy.dataDir);
   importWorkspaceState(follower.dataDir, verified);
+  const reenrollment = await acquireWorkspaceReenrollmentInstance(follower.dataDir);
+  try {
+    reenrollment.assertReady();
+    writeFileSync(workspaceReenrollmentFencePath(follower.dataDir), 'fixture', { mode: 0o600 });
+    reenrollment.assertCheckpoint(verified);
+    assert.throws(reenrollment.assertReady, /re-enrollment is interrupted/);
+  } finally { reenrollment.close(); }
+  await assert.rejects(acquireReadyWorkspaceBridgeInstance(follower.dataDir), /re-enrollment is interrupted/);
+  rmSync(workspaceReenrollmentFencePath(follower.dataDir));
   renameSync(trust(follower.dataDir), join(root, 'offline-trust.sqlite'));
   assert.throws(() => assertWorkspaceCutoverReady(follower.dataDir), /Restore the committed workspace/);
   const checkpoint = join(root, 'checkpoint.json'), passphraseFile = join(root, 'passphrase.txt');
@@ -200,4 +208,68 @@ test('a second bridge uses fresh enrollment and can recover a newer writer from 
   assert.ok(restored.revoked.includes(writer.target.endpointId));
   assertWorkspaceCutoverReady(follower.dataDir);
   await assert.rejects(acquireBridgeInstance(follower.dataDir), /file is not a database/);
+});
+
+test('readiness holds the legacy kernel lock and only permits explicit writer-only startup', async t => {
+  const dataDir = fixtureDir(t);
+  const lock = await acquireReadyWorkspaceBridgeInstance(dataDir);
+  const compete = () => exec(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+    'import { acquireBridgeInstance } from "./src/bridge-instance.ts"; (await acquireBridgeInstance(process.argv[1])).close();', dataDir],
+    { cwd: bridgeRoot });
+  try { await assert.rejects(compete(), /already running/); } finally { lock.close(); }
+  await compete();
+  mkdirSync(join(dataDir, 'workspace-v3'), { mode: 0o700 });
+  const marker = join(dataDir, 'workspace-v3', 'writer-only');
+  writeFileSync(marker, 'writer-only\n', { mode: 0o600 });
+  let registryChecks = 0;
+  await assert.rejects(runStart(['--data-dir', dataDir], {
+    env: {}, assertReady: () => {}, fetchLatest: async () => { registryChecks++; return '1.0.0'; },
+    loadBridge: async () => ({ runBridge: async () => { (await acquireReadyWorkspaceBridgeInstance(dataDir)).close(); return 0; } }),
+  }), /dedicated enrollment writer/);
+  assert.equal(registryChecks, 0);
+  (await acquireReadyWorkspaceBridgeInstance(dataDir, { allowWriterOnly: true })).close();
+});
+
+test('a committed legacy cutover can re-enroll its revoked bridge through the operator CLI', async t => {
+  const { spawn } = await import('node:child_process');
+  const { createInterface } = await import('node:readline');
+  const { recoverWorkspace } = await import('./device.js');
+  const root = fixtureDir(t);
+  const legacy = await legacyFixture(root, 'retired');
+  const stagedCutover = await init(root, legacy);
+  await commitWorkspaceCutover(legacy.dataDir, stagedCutover.approval);
+  const successor = join(root, 'replacement-writer');
+  const recovered = await recoverWorkspace(successor, join(root,'kit.json'), passphrase,
+    exportWorkspaceState(legacy.dataDir), {});
+  const listener = await startWorkspaceEnrollmentListener(successor,{host:'127.0.0.1',port:0});
+  t.after(() => listener.close());
+  const checkpoint = join(root, 'recovered.json');
+  await cli('workspace','export',checkpoint,'--data-dir',successor);
+  const invitation = JSON.parse((await cli('invite','--host','127.0.0.1','--port',String(listener.port),'--data-dir',successor)).stdout);
+  const secret = join(root, 'invitation-secret');
+  writeFileSync(secret, invitation.secret, {mode:0o600});
+  const retired = spawn(process.execPath, ['--import','tsx','src/ftown-cli.ts','workspace','reenroll','stage',invitation.locator,
+    '--data-dir',legacy.dataDir,'--checkpoint',checkpoint,'--expect-workspace',recovered.workspaceId,'--expect-head',recovered.head,
+    '--secret-file',secret], {cwd:bridgeRoot,stdio:['ignore','pipe','pipe']});
+  t.after(() => {if (retired.exitCode === null) retired.kill();});
+  const stdout: string[] = [], stderr: string[] = [];
+  retired.stdout.on('data', chunk => stdout.push(String(chunk)));
+  const completed = new Promise<void>((resolve,reject) => {
+    retired.on('error',reject);
+    retired.on('close',code => code === 0 ? resolve() : reject(new Error('stage: '+stderr.join('\n'))));
+  });
+  for await (const line of createInterface({input:retired.stderr})) {
+    stderr.push(line);
+    const matched = /^Compare ([A-F\d]{10}) on both devices/.exec(line);
+    if (matched) await cli('approve',invitation.inviteId,matched[1],'--data-dir',successor);
+  }
+  await completed;
+  const staged = JSON.parse(stdout.join(''));
+  const committed = JSON.parse((await cli('workspace','reenroll','commit','--approve',staged.approval,'--data-dir',legacy.dataDir)).stdout);
+  assert.equal(committed.bridgeId,legacy.bridgeId);
+  assert.equal(committed.endpoint,staged.newId);
+  assert.ok(readWorkspace(legacy.dataDir)?.revoked.includes(stagedCutover.target.endpointId));
+  assert.deepEqual((await inspectWorkspaceCutover(legacy.dataDir)).state,'committed');
+  assert.throws(()=>assertWorkspaceCutoverEnrollmentAllowed(legacy.dataDir), /cutover or recovery/);
+  (await acquireReadyWorkspaceBridgeInstance(legacy.dataDir)).close();
 });

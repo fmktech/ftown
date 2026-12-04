@@ -27,6 +27,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { lanAddress, type PeerLanAddress } from '../peer-lan-address.js';
 import { endpointSchema } from '../security/bridge/metadata.js';
+import { isWorkspaceGatewayOrigin } from './browser-invitation.js';
 import { rendezvousAuthority, rendezvousNamespace, signalId } from './rendezvous-wire.js';
 
 const id = z.string().regex(/^[\w-]{43}$/);
@@ -37,11 +38,15 @@ const key = z
   .max(6000)
   .regex(/^[\w-]+$/);
 const stamp = z.number().int().nonnegative().safe();
+// The largest wire envelope is a signed writer handoff with one checkpoint.
+export const MAX_ROSTER_BYTES = 32 * 1024 * 1024;
+const MAX_CHECKPOINT_BYTES = MAX_ROSTER_BYTES - 64 * 1024;
 export const workspaceRole = z.enum(['bridge', 'client', 'browser']);
 const policy = z.enum(['strict', 'standard']);
 export const workspaceMember = z.strictObject({
   id,
   role: workspaceRole,
+  approvedAt: stamp.max(8_640_000_000_000_000).optional(),
   label: z.string().trim().min(1).max(120),
   publicKey: key,
   endpoint: endpointSchema,
@@ -57,6 +62,7 @@ export const workspaceMember = z.strictObject({
   lan: z
     .strictObject({ host: z.string().min(1).max(253), port: z.number().int().min(1).max(65535) })
     .optional(),
+  browserGatewayOrigin: z.string().refine(isWorkspaceGatewayOrigin).optional(),
   rendezvousEncryptionKey: key.optional(),
   rendezvousGrantDigest: id.optional(),
   credentialId: z
@@ -232,6 +238,8 @@ export function validateMember(input: unknown, workspaceId: string, mode: Worksp
     m.authPublicKey === m.endpoint.publicKey
   )
     throw new Error('Invalid workspace endpoint binding');
+  if (m.browserGatewayOrigin && (m.role !== 'bridge' || mode !== 'standard'))
+    throw new Error('Only standard workspace bridges can advertise browser gateways');
   if (m.role === 'browser') {
     if (
       mode !== 'standard' ||
@@ -422,14 +430,18 @@ export function get<T>(db: DatabaseSync, k: string): T | null {
   return row ? (JSON.parse(String(row.v)) as T) : null;
 }
 export function put(db: DatabaseSync, k: string, v: unknown): void {
+  // Check the serialized size before committing any head, writer key, invitation approval, or lease.
+  const wire = JSON.stringify(v);
   if (k === 'bundle') {
+    if (Buffer.byteLength(wire) > MAX_CHECKPOINT_BYTES)
+      throw new Error('Workspace checkpoint reached its transport limit. Use workspace transfer-out and transfer-in to start a compact generation, or recover with the offline kit.');
     const b = v as WorkspaceBundle;
     const state = verifyWorkspaceState(b, readGuard(db)?.workspaceId ?? b.delegation.body.workspaceId);
     advanceGuard(db, state, (revision) =>
       digest(canonical(revision ? b.records[revision - 1].body : b.delegation.body)),
     );
   }
-  db.prepare('INSERT OR REPLACE INTO settings(k,v) VALUES (?,?)').run(k, JSON.stringify(v));
+  db.prepare('INSERT OR REPLACE INTO settings(k,v) VALUES (?,?)').run(k, wire);
 }
 export function current(db: DatabaseSync): WorkspaceBundle {
   const b = get<WorkspaceBundle>(db, 'bundle');
@@ -533,6 +545,8 @@ export function append(
   const d = b.delegation.body;
   const writer = activeWriter(db);
   if (b.lease.body.head !== expectedHead) throw new Error('Workspace head changed; inspect and approve again');
+  if (b.records.length >= 4096)
+    throw new Error('Workspace generation is full. Transfer its writer to compact the signed membership history.');
   b.records.push(
     signedRecord(
       {
@@ -541,13 +555,18 @@ export function append(
         generation: d.generation,
         revision: b.records.length + 1,
         previous: expectedHead,
-        op,
+        // Only the writer establishes the approval time displayed to other devices.
+        op: op.type === 'add' ? { ...op, member: { ...op.member, approvedAt: Date.now() } } : op,
       },
       writer,
     ),
   );
   b.lease = issueLease(b, writer);
   const s = verifyWorkspaceState(b, d.workspaceId);
+  if (s.members.length > 512)
+    throw new Error('Workspace membership limit reached. Revoke unused memberships before approving another device.');
+  if (s.revoked.length + s.members.length > 10000)
+    throw new Error('Lifetime workspace identity limit reached. Initialize a new workspace before enrolling additional identities.');
   put(db, 'bundle', b);
   return s;
 }
@@ -632,17 +651,19 @@ export function installWriter(
     (db) => {
       const existing = get<WorkspaceBundle>(db, 'bundle');
       if (handoff && existing && get(db, 'completedHandoff') === digest(canonical(handoffBody(handoff)))) {
-        checkStoredHead(db,existing);
+        checkStoredHead(db, existing);
         return verifyWorkspaceState(existing, workspaceId);
       }
-      const retained=readGuard(db);
-      if(retained){
-        if(retained.workspaceId!==workspaceId || !old || !previous || old.generation<retained.generation){
+      const retained = readGuard(db);
+      if (retained) {
+        if (retained.workspaceId !== workspaceId || !old || !previous || old.generation < retained.generation) {
           throw new Error('Recovery checkpoint predates the retained workspace generation');
         }
-        if(old.generation===retained.generation){
-          const ancestor=retained.revision===0?previous.delegation.body:previous.records[retained.revision-1]?.body;
-          if(!ancestor||digest(canonical(ancestor))!==retained.head)throw new Error('Recovery checkpoint does not contain the retained workspace head');
+        if (old.generation === retained.generation) {
+          const ancestor =
+            retained.revision === 0 ? previous.delegation.body : previous.records[retained.revision - 1]?.body;
+          if (!ancestor || digest(canonical(ancestor)) !== retained.head)
+            throw new Error('Recovery checkpoint does not contain the retained workspace head');
         }
       }
       const known = existing ? verifyWorkspaceState(existing, workspaceId) : null;
@@ -699,7 +720,7 @@ export function installWriter(
           writerPublicKey: writer.publicKey,
           rendezvousNamespace: rendezvousNamespace(rendezvousAuthority(writer.privateKey, workspaceId)),
           policy: mode,
-          members: handoff && old ? old.members : [member],
+          members: handoff && old ? old.members : [{ ...member, approvedAt: Date.now() }],
           revoked,
           previous: old ? { generation: old.generation, revision: old.revision, head: old.head } : null,
         },

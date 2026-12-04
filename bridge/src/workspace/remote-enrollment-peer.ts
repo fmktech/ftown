@@ -1,4 +1,5 @@
 import { createSecureContext, connect, TLSSocket } from 'node:tls';
+import type { Duplex } from 'node:stream';
 import { PeerConnection, type DataChannel } from 'node-datachannel';
 import { STUN_SERVERS } from '../direct-transport/contract.js';
 import type { PeerPqIdentity } from '../peer-pq-identity.js';
@@ -14,13 +15,16 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
   let dc: DataChannel | undefined;
   let abortGather: (() => void) | undefined;
   let abortOpen: (() => void) | undefined;
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
     abortGather?.();
     abortOpen?.();
     signal.removeEventListener('abort', close);
     pc.close();
   };
-  const channel = new Promise<DataChannel>((resolve, reject) => {
+  const channel = new Promise<Duplex>((resolve, reject) => {
     abortOpen = () => reject(new Error(publicIce
       ? 'No direct path. Use a private VPN or try again from another network.'
       : 'No direct path. Public ICE is disabled. Use a private VPN or opt in on both devices.'));
@@ -30,12 +34,13 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
         return;
       }
       dc = candidate;
+      const stream = openPeerDataStream(candidate);
+      stream.on('error', () => abortOpen?.());
+      stream.once('close', () => abortOpen?.());
       const opened = () => {
         abortOpen = undefined;
-        resolve(candidate);
+        resolve(stream);
       };
-      dc.onError(() => abortOpen?.());
-      dc.onClosed(() => abortOpen?.());
       if (dc.isOpen()) opened();
       else dc.onOpen(opened);
     };
@@ -60,9 +65,11 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
       const finish = () => {
         clearTimeout(timer);
         abortGather = undefined;
-        const description = pc.localDescription();
-        if (description?.type !== type) reject(new Error('No direct path. Unable to gather ICE candidates.'));
-        else resolve(description.sdp);
+        try {
+          const description = pc.localDescription();
+          if (description?.type !== type) throw new Error('No direct path. Unable to gather ICE candidates.');
+          resolve(description.sdp);
+        } catch (error) { reject(error); }
       };
       const timer = setTimeout(finish, 3_000);
       abortGather = () => {
@@ -80,11 +87,11 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
 }
 
 export async function openRemoteEnrollmentTls(
-  dc: DataChannel, local: PeerPqIdentity, pin: string, server: boolean, signal: AbortSignal,
+  stream: Duplex, local: PeerPqIdentity, pin: string, server: boolean, signal: AbortSignal,
 ) {
   signal.throwIfAborted();
+  if (stream.destroyed) throw new Error('Remote enrollment peer closed before TLS');
   const secureContext = createSecureContext({ ...nativeTlsProfile, cert: local.cert, key: local.key });
-  const stream = openPeerDataStream(dc);
   const options = { secureContext, ALPNProtocols: [enrollmentAlpn], rejectUnauthorized: false };
   const socket = server
     ? new TLSSocket(stream, { ...options, isServer: true, requestCert: true })
