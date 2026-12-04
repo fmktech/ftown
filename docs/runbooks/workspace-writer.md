@@ -44,7 +44,7 @@ For scripted owner operations, run these commands under the writer account with 
 ftown invite --role client --data-dir "$WRITER_DATA" --host "$WRITER_IP" --port "$WRITER_PORT"
 ftown workspace pending --data-dir "$WRITER_DATA"
 ftown approve "$INVITE_ID" "$COMPARISON" --data-dir "$WRITER_DATA"
-ftown workspace revoke "$ENDPOINT_ID" --head "$HEAD" --data-dir "$WRITER_DATA"
+ftown workspace revoke --head "$HEAD" --data-dir "$WRITER_DATA" -- "$ENDPOINT_ID"
 ftown workspace export "$CHECKPOINT" --data-dir "$WRITER_DATA"
 ```
 

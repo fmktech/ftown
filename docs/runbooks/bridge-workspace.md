@@ -83,7 +83,7 @@ The default TCP ports are 47641 for peer data, 47642 for enrollment/roster synch
 
 ## Revoke, hand off and migrate
 
-Use `ftown workspace status` to find the endpoint and current head, then `ftown workspace revoke <endpoint-id> --head <head>` on the enrollment bridge. Connected replicas exchange verifiable roster changes. A partitioned peer may continue using its previously signed authorization until its 24-hour deadline. A known revocation takes effect on existing streams and future requests. An expired replica can request a fresh, signed roster over the restricted sync service. If every replica’s lease has expired, bring the enrollment writer back online or use the documented recovery procedure.
+Use `ftown workspace status` to find the endpoint and current head, then `ftown workspace revoke --head <head> -- <endpoint-id>` on the enrollment bridge. Connected replicas exchange verifiable roster changes. A partitioned peer may continue using its previously signed authorization until its 24-hour deadline. A known revocation takes effect on existing streams and future requests. An expired replica can request a fresh, signed roster over the restricted sync service. If every replica’s lease has expired, bring the enrollment writer back online or use the documented recovery procedure.
 
 Use `ftown workspace transfer-out --help` and `transfer-in --help` for a planned handoff. The old writer freezes and the successor has its own key. `ftown workspace recover --help` covers permanent loss using the offline root and a reviewed signed checkpoint. Restoring a complete machine image, including all independent trust floors, requires reconciliation with a known-current independent checkpoint.
 

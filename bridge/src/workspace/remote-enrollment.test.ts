@@ -95,7 +95,7 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   const env = { ...process.env, NODE_EXTRA_CA_CERTS: join(base, 'tls.crt') };
   const start = (dir: string, args: string[], preload?: string) => {
     const imports = preload ? ['--import', 'tsx', '--import', preload] : ['--import', 'tsx'];
-    const child = spawn(process.execPath, [...imports, cli, ...args, '--data-dir', dir], { env, timeout: testTimeout });
+    const child = spawn(process.execPath, [...imports, cli, ...args], { env: { ...env, FTOWN_DATA_DIR: dir }, timeout: testTimeout });
     children.add(child);
     const done = once(child, 'close').catch(() => [null, 'spawn failed']);
     child.once('close', () => children.delete(child));
@@ -223,7 +223,7 @@ NativeWire.prototype.receive = async function (limit) {
   const active = start(owner, ['invite', '--remote-request', request, '--broker', origin, '--out', next, '--role', 'bridge']);
   await active.expect(/Keep this command running/);
   const cancelled = JSON.parse(readFileSync(next, 'utf8'));
-  await start(owner, ['workspace', 'revoke', member.id, '--head', enrolled.head]).exitsWith(0);
+  await start(owner, ['workspace', 'revoke', '--head', enrolled.head, '--', member.id]).exitsWith(0);
   await active.exitsWith(1);
   assert.equal(slots.size, 0);
   const brokerOperations = seen.length;
