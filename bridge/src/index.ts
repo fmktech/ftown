@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { attachWorkspaceRendezvous } from './workspace/rendezvous-runtime.js';
 import { startWorkspaceNativeControl } from './workspace/native-client-bridge.js';
-import { acquireReadyWorkspaceBridgeInstance } from './workspace/cutover.js';
+import { acquireReadyWorkspaceBridgeInstance, acquireSoloKeyRotation } from './workspace/cutover.js';
 import { startWorkspaceBrowserGateway } from './workspace/browser-gateway.js';
 import { WorkspaceRuntime } from './workspace/runtime.js';
 import { workspaceExists } from './workspace/authority.js';
@@ -13,7 +13,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { resolve, dirname, join } from 'node:path';
 import { hostname as osHostname, networkInterfaces, homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, realpathSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, realpathSync, chmodSync, renameSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { cleanup as ndcCleanup } from 'node-datachannel';
 import { configureUpdateOptions } from './update-options.js';
@@ -86,7 +86,7 @@ import { runLedgerPairing } from './ledger-pairing-client.js';
 import { resolveDefaultDataDir, resolveFtownHome } from './ftown-home.js';
 import { SessionController } from './session-controller.js';
 import { createServer } from 'node:http';
-import { generateAccessKey, mintHubJwt, sha256Hex } from './solo/solo-auth.js';
+import { generateAccessKey, mintHubJwt } from './solo/solo-auth.js';
 import { DEFAULT_SOLO_PORT, SOLO_USER_ID, type SoloConfig } from './solo/contract.js';
 import { ensureHubBinary, startHub, stopHub, writeHubConfig } from './solo/hub-manager.js';
 import {
@@ -106,6 +106,18 @@ import { assertUpdateReservationAllowed, readUpdateRestartContext, reportUpdateR
   prepareHandoff, readUpdateReceipt, writeUpdateReceipt } from './update-handoff.js';
 import type { UpdateRestartContext } from './update-runtime-contract.js';
 import { detectWsl2, soloBannerLines, type Wsl2Probe } from './wsl2.js';
+
+function writeNewSoloAccessKey(keyHashPath: string) {
+  const key = generateAccessKey();
+  const folder = dirname(keyHashPath);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const temporary = join(folder, `.access-key-${uuidv4()}.tmp`);
+  try {
+    writeFileSync(temporary, key.hash + '\n', { mode: 0o600, flag: 'wx', flush: true });
+    renameSync(temporary, keyHashPath);
+  } finally { rmSync(temporary, { force: true }); }
+  return key;
+}
 
 /** Bridge package version — doubles as the default panel bundle version. */
 const BRIDGE_VERSION = JSON.parse(
@@ -181,7 +193,7 @@ program
   .option('--local-only', 'Connect paired devices over private networks without hosted rendezvous or public STUN')
   .option('--solo', 'Single-port LAN deployment: no account service, managed hub + panel children, key-based auth')
   .option('--port <port>', 'Public port for --solo front (default: see DEFAULT_SOLO_PORT)')
-  .option('--rotate-key', 'With --solo: regenerate the access key, print the new banner, exit (offline)')
+  .option('--rotate-key', 'With --solo: generate and print a new access key for the next startup')
   .option('--api-url <url>', 'ftown UI API URL', DEFAULT_API_URL)
   .option('--data-dir <path>', 'Directory for session data (default: ~/.ftown/data)')
   .option('--bridge-id <id>', 'Bridge instance ID (default: persisted per data dir)')
@@ -212,6 +224,25 @@ program
     const dataDir = opts.dataDir ? resolve(opts.dataDir) : defaultDataDir;
     // No bridge starts, and no identity is reset, while an update holds the reservation.
     assertUpdateReservationAllowed(homedir());
+    const networkLocalOnly = Boolean(opts.localOnly);
+    if (networkLocalOnly && (opts.solo || opts.newIdentity || opts.local)) program.error('--local-only requires a paired bridge.');
+    const soloKeyPath = join(dataDir, 'solo', 'access-key-hash');
+    if (opts.rotateKey) {
+      if (readUpdateRestartContext()) throw new Error('Invalid update restart context');
+      const instance = await acquireSoloKeyRotation(dataDir);
+      try {
+        const { raw } = writeNewSoloAccessKey(soloKeyPath);
+        const port = opts.port ? Number(opts.port) : DEFAULT_SOLO_PORT;
+        const ips = networkInterfacesForBanner();
+        console.log('========================================');
+        console.log('  ftown SOLO — access key rotated');
+        for (const line of soloBannerLines({ ips: ips.length ? ips : ['localhost'], port, accessKeyRaw: raw, isWsl2: isWsl2() })) {
+          console.log(line);
+        }
+        console.log('========================================');
+      } finally { instance?.close(); }
+      return;
+    }
     const instance = await acquireReadyWorkspaceBridgeInstance(dataDir);
     // Hold ownership through teardown, including partial startup failures. The update
     // helper starts its successor only after this process exits.
@@ -219,11 +250,9 @@ program
     process.once('exit', releaseInstance);
     releaseFailedInstance = () => { process.off('exit', releaseInstance); releaseInstance(); };
     const workspaceConfigured = workspaceExists(dataDir);
-    const networkLocalOnly = Boolean(opts.localOnly);
     if (workspaceConfigured && (opts.newIdentity || opts.local || opts.solo || opts.bridgeId)) {
       program.error('This data directory has a workspace identity. Start it with ftown start or ftown start --local-only.');
     }
-    if (networkLocalOnly && (opts.solo || opts.newIdentity || opts.local)) program.error('--local-only requires a paired bridge.');
     const runMode = bridgeMode(opts);
     // Restart context is authenticated by the private helper channel before any mutation. It is read before any reset because a
     // helper-started bridge has no visible terminal: it must never print a pairing link (an invalid context matters only below).
@@ -302,24 +331,6 @@ program
       canReexec: () => canReexecAfterRevocation({ updateRestart: updateRestart !== null, updatePhase }),
     });
 
-    // L4: --rotate-key short-circuits BEFORE any listener binds (exit 0,
-    // nothing started). Without --solo it is an argument error.
-    if (opts.solo && opts.rotateKey) {
-      const raw = generateAccessKey().raw;
-      mkdirSync(join(dataDir, 'solo'), { recursive: true, mode: 0o700 });
-      writeFileSync(join(dataDir, 'solo', 'access-key-hash'), `${sha256Hex(raw)}\n`, { mode: 0o600 });
-      const port = opts.port ? Number(opts.port) : DEFAULT_SOLO_PORT;
-      console.log('========================================');
-      console.log('  ftown SOLO — access key rotated');
-      for (const line of soloBannerLines({
-        ips: networkInterfacesForBanner(), port, accessKeyRaw: raw, isWsl2: isWsl2(),
-      })) {
-        console.log(line);
-      }
-      console.log('========================================');
-      process.exit(0);
-    }
-
     // The local API server binds before the token fetch: its ephemeral port and
     // the per-process loopback nonce ride the auth request so the UI can embed
     // them in the Centrifugo connection JWT `info` claim (presence advert, L2).
@@ -370,17 +381,16 @@ program
       // in the one-time banner. Persisted state is the hash alone. Rotation is
       // handled by the L4 short-circuit above; here a missing hash means FIRST
       // boot — generate fresh so the banner can print the full link.
-      const keyHashPath = join(dataDir, 'solo', 'access-key-hash');
       let accessKeyRaw: string | undefined;
       let accessKeyHash: string;
       try {
-        accessKeyHash = readFileSync(keyHashPath, 'utf8').trim();
-      } catch {
-        accessKeyRaw = generateAccessKey().raw;
-        accessKeyHash = sha256Hex(accessKeyRaw);
+        accessKeyHash = readFileSync(soloKeyPath, 'utf8').trim();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        const key = writeNewSoloAccessKey(soloKeyPath);
+        accessKeyRaw = key.raw;
+        accessKeyHash = key.hash;
       }
-      mkdirSync(join(dataDir, 'solo'), { recursive: true, mode: 0o700 });
-      writeFileSync(keyHashPath, `${accessKeyHash}\n`, { mode: 0o600 });
 
       // Ephemeral private ports for children: probe free ports on loopback so
       // collisions are practically impossible (contract "Ports" block).

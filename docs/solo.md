@@ -137,9 +137,9 @@ port mapping.
   Only its SHA-256 hash is ever persisted (`bridge/src/solo/solo-auth.ts:15`);
   the browser retains the presented access credential in its local storage. The
   separate browser encryption private key is non-extractable in IndexedDB.
-- `--rotate-key` regenerates the key offline and reprints the banner. It
-  doesn't restart a running server process — restart the bridge (or the
-  container) to make the running process pick up the new hash.
+- Run `ftown start --solo --rotate-key` to print a new key while the Solo
+  bridge is running or stopped. Restart a running bridge or container to
+  activate the new key. It continues accepting the previous key until then.
 - No account service, no cloud identity, no telemetry.
 
 ## Encryption setup
@@ -192,7 +192,7 @@ docker restart ftown-solo
 | `--solo` | Enable single-port LAN deployment mode |
 | `--port <port>` | Public front port (default `8040`) |
 | `--data-dir <path>` | Data directory (default `~/.ftown/data`) |
-| `--rotate-key` | Regenerate the access key offline, print the new banner, exit |
+| `--rotate-key` | Generate and print a new key for the next Solo startup |
 | `FTOWN_SOLO_PANEL_VERSION` | Override which panel bundle version to fetch (defaults to the bridge's own version) |
 | `FTOWN_SOLO_PANEL_DIR` | Use a local panel build directory instead of downloading one |
 

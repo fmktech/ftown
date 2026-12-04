@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { acquireBridgeInstance } from '../bridge-instance.js';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { REQUIRED_RUNTIME_FILES, REQUIRED_SETUP_ASSETS } from '../installation-manifest.js';
@@ -13,8 +15,8 @@ import { bindLedgerIdentity } from '../security/bridge/ledger-identity.js';
 import { createSigningKey, digest, installWriter } from './authority.js';
 import { localWorkspaceMember } from './device.js';
 
-test('a late listener bind failure releases bridge listeners, pointer and ownership before an embedded caller regains control', { timeout: 30_000 }, async t => {
-  const home = await mkdtemp(join(tmpdir(), 'ftown-failed-start-'));
+async function preparedInstallation(t: TestContext) {
+  const home = await mkdtemp(join(tmpdir(), 'ftown-start-'));
   const data = join(home, '.ftown', 'data'), config = join(home, 'opencode');
   t.after(() => rm(home, { recursive: true, force: true }));
   const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
@@ -26,6 +28,35 @@ test('a late listener bind failure releases bridge listeners, pointer and owners
   }
   await mkdir(join(config, 'skills'), { recursive: true });
   await symlink(relative(join(config, 'skills'), join(home, '.ftown', 'skills', 'ftown')), join(config, 'skills', 'ftown'));
+  return { home, data, env: { PATH: process.env.PATH, HOME: home, OPENCODE_CONFIG_DIR: config, XDG_CONFIG_HOME: join(home, 'config') } };
+}
+
+test('Solo rotation replaces the stored key while its bridge owns the data directory', async t => {
+  const { data, env } = await preparedInstallation(t);
+  const cli = (...args: string[]) => promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/ftown-cli.ts', 'start', '--solo', '--data-dir', data, ...args], {
+    cwd: fileURLToPath(new URL('../../', import.meta.url)), env, timeout: 20_000,
+  });
+  const keyHash = join(data, 'solo', 'access-key-hash');
+  await cli('--rotate-key');
+  const original = await readFile(keyHash, 'utf8');
+  const owner = await acquireBridgeInstance(data);
+  try {
+    const { stdout } = await cli('--rotate-key');
+    const raw = stdout.match(/#k=([a-f0-9]{64})/)?.[1];
+    assert.ok(raw, 'the operator receives the new key');
+    const rotated = await readFile(keyHash, 'utf8');
+    assert.equal(rotated.trim(), createHash('sha256').update(raw).digest('hex'));
+    assert.notEqual(rotated, original);
+    await assert.rejects(cli('--no-update'), /already running/);
+    await mkdir(join(data, 'workspace-v3'));
+    await writeFile(join(data, 'workspace-v3', 'reenrollment.pending'), 'pending');
+    await assert.rejects(cli('--rotate-key'), /re-enrollment is interrupted/);
+    assert.equal(await readFile(keyHash, 'utf8'), rotated);
+  } finally { owner.close(); }
+});
+
+test('a late listener bind failure releases bridge listeners, pointer and ownership before an embedded caller regains control', { timeout: 30_000 }, async t => {
+  const { home, data, env } = await preparedInstallation(t);
   const root = createSigningKey(), workspaceId = digest(Buffer.from(root.publicKey, 'base64url'));
   const self = await localWorkspaceMember(data, workspaceId, { lan: { host: '127.0.0.1', port: 47641 } });
   installWriter(data, root, self, 'strict');
@@ -54,7 +85,7 @@ test('a late listener bind failure releases bridge listeners, pointer and owners
   `;
   const { stdout } = await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', child, data], {
     cwd: fileURLToPath(new URL('../../', import.meta.url)), timeout: 20_000,
-    env: { PATH: process.env.PATH, HOME: home, OPENCODE_CONFIG_DIR: config, XDG_CONFIG_HOME: join(home, 'config'),
+    env: { ...env,
       FTOWN_PEER_LAN_PORT: '0', FTOWN_WORKSPACE_ENROLLMENT_PORT: '0', FTOWN_WORKSPACE_NATIVE_PORT: String(bound.port) },
   });
   assert.match(stdout, /partial startup released/);

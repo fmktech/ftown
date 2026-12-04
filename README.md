@@ -128,7 +128,7 @@ Prints a local access link. Open it on trustworthy localhost, or configure an HT
 
 - **Single port**: panel + bridge API + websocket hub behind one listener; the hub and panel themselves only bind loopback. Tunnels (Tailscale serve, cloudflared, ngrok) just point at the one port when you want off-LAN access
 - **No telemetry**: panel analytics are compiled out of Solo builds — no script is ever requested
-- **Key auth**: 256-bit key lives in the URL fragment (never sent to a server in a request path/query); only its SHA-256 hash is persisted; `--rotate-key` regenerates it offline; `--port` overrides the default (`8040`)
+- **Key auth**: 256-bit key lives in the URL fragment (never sent to a server in a request path/query); only its SHA-256 hash is persisted; `--rotate-key` generates a new key that takes effect on the next start; `--port` overrides the default (`8040`)
 - **Secure browser context required**: encrypted controls require HTTPS or trustworthy localhost. Put LAN access behind a TLS tunnel; plain `http://<LAN-IP>` shows setup guidance and never enables plaintext controls. Protect the Solo access credential with TLS as well.
 - **Docker**: `cd docker/solo && docker compose up -d --build` — see [`docker/solo/README.md`](docker/solo/README.md)
 
@@ -163,6 +163,8 @@ If this machine’s classical account endpoint changes while its PQ identity sur
 If a local certificate expires or its private key is lost, stop the bridge and make an offline backup of its data directory, including the existing `security/peer-pq-identity.json` if present and the pin database. Restore a still-valid original identity from a trusted backup if available. To replace it, move the old identity file to private offline storage, keep the pin database in place and run `ftown security pq init`. Verify the new fingerprint independently and rotate this bridge’s binding on its peers before restarting.
 
 During a rolling upgrade the default `prefer` policy permits first contact with older bridges and remembers the minimum after a successful hybrid connection. `FTOWN_PEER_HYBRID_TLS=required` requires hybrid key exchange on first contact and still permits classical authentication for unpinned peers. Independently verified pins take precedence in every mode. ML-DSA certificate authentication requires runtime support for the [IETF ML-DSA TLS profile](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/).
+
+After `ftown security pq init`, an account bridge with pin support listens for private peer connections on TCP 47641 and uses UDP multicast on port 47643 for LAN discovery. It accepts data connections only from independently pinned peers on private addresses. Allow these ports on your trusted LAN or VPN. Set `FTOWN_PEER_LAN_PORT` to change the TCP port.
 
 These modes protect the bridge-to-bridge hop. Browser envelopes, account enrollment and recovery, passkeys and release verification have their own trust paths.
 

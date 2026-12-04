@@ -1,6 +1,6 @@
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- Fresh-install schema, equivalent to applying migrations/0001..0012 (passkey ledger, multi-account).
+-- Fresh-install schema, equivalent to applying migrations/0001..0015.
 -- Fresh installs apply this file; existing databases use ui/scripts/migrate.mjs.
 
 -- Generic scope-keyed rate limiter (e.g. push, nonce and pair routes). UNLOGGED:
@@ -107,9 +107,26 @@ CREATE TABLE IF NOT EXISTS workspace_rendezvous_grants (
   revision BIGINT NOT NULL,
   digest TEXT,
   expires_at BIGINT,
+  recorded_at BIGINT NOT NULL DEFAULT FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint,
   PRIMARY KEY(namespace, peer),
   CHECK ((digest IS NULL) = (expires_at IS NULL))
 );
+
+-- Track admission in the database so every deployed writer follows the same clock.
+CREATE OR REPLACE FUNCTION workspace_rendezvous_record_grant_time() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.recorded_at := FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint;
+  RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER workspace_rendezvous_grant_changed
+  BEFORE UPDATE OF revision, digest, expires_at ON workspace_rendezvous_grants
+  FOR EACH ROW WHEN (NEW.digest IS NULL OR
+    (OLD.revision, OLD.digest, OLD.expires_at) IS DISTINCT FROM (NEW.revision, NEW.digest, NEW.expires_at))
+  EXECUTE FUNCTION workspace_rendezvous_record_grant_time();
+CREATE INDEX IF NOT EXISTS workspace_rendezvous_grant_age ON workspace_rendezvous_grants(recorded_at);
+CREATE INDEX IF NOT EXISTS workspace_rendezvous_limit_expiry ON rate_limit_attempts(locked_until)
+  WHERE scope LIKE 'workspace-rendezvous-%';
 
 CREATE TABLE IF NOT EXISTS workspace_rendezvous_signals (
   namespace TEXT NOT NULL,
