@@ -36,11 +36,11 @@ export function wrapPeerTlsChannel(dc: LinkDataChannel, opts: {
 }
 
 /** Ordered SCTP byte stream for protocols which manage and verify their own TLS socket. */
-export function openPeerDataStream(dc: LinkDataChannel): Duplex {
+export function openPeerDataStream(dc: LinkDataChannel, onOpen: (wire: Duplex) => void): Duplex {
   const transport = peerDataTransport(dc);
   const { wire } = transport;
   wire.once('close', () => transport.close());
-  transport.bind(() => {}, reason => wire.destroy(reason ? new Error(reason) : undefined));
+  transport.bind(() => onOpen(wire), reason => wire.destroy(reason ? new Error(reason) : undefined));
   return wire;
 }
 

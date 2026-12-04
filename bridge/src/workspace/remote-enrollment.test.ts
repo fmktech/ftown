@@ -38,8 +38,16 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   const applicant = join(base, 'applicant');
   const params = { cwd: base, timeout: testTimeout };
   const children = new Set<ReturnType<typeof spawn>>();
-  t.after(() => {
-    for (const child of children) child.kill('SIGKILL');
+  let server: ReturnType<typeof createServer> | undefined;
+  t.after(async () => {
+    const closed = Array.from(children, child => {
+      const done = once(child, 'close');
+      child.kill('SIGKILL');
+      return done;
+    });
+    server?.closeAllConnections();
+    server?.close();
+    await Promise.allSettled(closed);
     rmSync(base, { recursive: true, force: true });
   });
   await initializeWorkspace(owner, join(base, 'kit'), 'disposable remote enrollment passphrase', 'strict', { label: 'Private writer name' });
@@ -47,7 +55,7 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
     '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', 'tls.key', '-out', 'tls.crt'], params);
   const brokerErrors: unknown[] = [];
   const slots = new Map<string, { digest: string; offer?: SignalFrame; answer?: SignalFrame }>();
-  const server = createServer({ key: readFileSync(join(base, 'tls.key')), cert: readFileSync(join(base, 'tls.crt')) }, async (req, res) => {
+  server = createServer({ key: readFileSync(join(base, 'tls.key')), cert: readFileSync(join(base, 'tls.crt')) }, async (req, res) => {
     try {
       assert.equal(req.url, REMOTE_INVITE_PATH);
       assert.equal(req.headers.authorization, undefined);
@@ -82,7 +90,6 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { server.closeAllConnections(); server.close(); });
   const origin = 'https://127.0.0.1:' + (server.address() as { port: number }).port;
   const env = { ...process.env, NODE_EXTRA_CA_CERTS: join(base, 'tls.crt') };
   const start = (dir: string, ...args: string[]) => {
@@ -94,13 +101,14 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
     let stderr = '';
     child.stderr.on('data', data => { stderr += data.toString(); });
     const outcome = (code: unknown, signal: unknown) => {
-      const reason = [
+      const checks: [RegExp, string][] = [
         [/No direct path/i, 'direct path unavailable'],
         [/TLS|certificate pin/i, 'TLS verification or transport'],
         [/signal broker|signal slot/i, 'signal broker unavailable'],
         [/SQLITE_BUSY|database is locked/i, 'SQLite contention'],
         [/invitation unavailable/i, 'invitation unavailable'],
-      ].find(([pattern]) => (pattern as RegExp).test(stderr))?.[1];
+      ];
+      const reason = checks.find(([pattern]) => pattern.test(stderr))?.[1];
       return `${dir === owner ? 'writer' : 'applicant'} ${args[0]} exited with ${code ?? signal} during ${phase}${reason ? ` (${reason})` : ''}`;
     };
     return {
