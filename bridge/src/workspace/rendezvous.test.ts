@@ -8,7 +8,7 @@ import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { localWorkspaceMember } from './device.js';
 import { append, createSigningKey, digest, transaction, installWriter, readWorkspace, type WorkspaceSnapshot } from './authority.js';
 import { sealRendezvousDescription, workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
-import { newSignalId, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
+import { BROKER_MAX_GRANT_TTL_MS, newSignalId, parseBrokerRequest, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
 import { WorkspaceRendezvous, type Introduction } from './rendezvous.js';
 
 const offerSdp = 'v=0\r\na=candidate:1 1 UDP 1 192.0.2.13 12345 typ host\r\n';
@@ -115,6 +115,16 @@ test('remote presence stays quiet while all enrolled bridges have direct links a
   linked = false;
   await observedPoll.promise;
   assert.deepEqual(operations, ['credential', 'poll']);
+});
+
+test('the broker admits a fresh day-long lease when the writer clock is ahead by up to five minutes', () => {
+  const now = Date.now();
+  const authority = newSignalId(), peer = newSignalId(), digest = newSignalId();
+  const request = (expiresAt: number) => ({ type: 'grant', authority, peer, revision: 1, grant: { digest, expiresAt } });
+  const latest = now + BROKER_MAX_GRANT_TTL_MS + 5 * 60_000;
+  assert.deepEqual(parseBrokerRequest(request(latest), now), request(latest));
+  assert.equal(parseBrokerRequest(request(latest + 1), now), null);
+  assert.equal(parseBrokerRequest(request(now), now), null);
 });
 
 test('a writer grant refresh rejects during broker backoff so its caller can retry the same lease', {

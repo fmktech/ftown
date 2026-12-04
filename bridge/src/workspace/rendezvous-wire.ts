@@ -8,6 +8,9 @@ export const MAX_RENDEZVOUS_REQUEST_BYTES = 37_000;
 export const SIGNAL_BATCH_SIZE = 8;
 export const BROKER_TOKEN_TTL_MS = 5 * 60_000;
 export const BROKER_MAX_GRANT_TTL_MS = 24 * 60 * 60_000;
+// Admission tolerates a writer clock ahead of the broker. The store caps access
+// at the earlier of the writer's expiry and 24 hours from first admission.
+export const BROKER_GRANT_HORIZON_MS = BROKER_MAX_GRANT_TTL_MS + 5 * 60_000;
 
 export type SignalKind = 'offer' | 'answer';
 export interface SignalFrame {
@@ -84,7 +87,7 @@ export function parseBrokerRequest(value: unknown, now = Date.now()): BrokerRequ
           !signalId(value.peer) || typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 1) return null;
       const grant = value.grant;
       if (grant === null) return { type, authority: value.authority, peer: value.peer, revision: value.revision, grant };
-      if (!exactRecord(grant, ['digest', 'expiresAt']) || !signalId(grant.digest) || !expires(grant.expiresAt, now, BROKER_MAX_GRANT_TTL_MS)) return null;
+      if (!exactRecord(grant, ['digest', 'expiresAt']) || !signalId(grant.digest) || !expires(grant.expiresAt, now, BROKER_GRANT_HORIZON_MS)) return null;
       return { type, authority: value.authority, peer: value.peer, revision: value.revision, grant: { digest: grant.digest, expiresAt: grant.expiresAt } };
     }
     case 'credential':

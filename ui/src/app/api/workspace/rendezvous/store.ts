@@ -1,21 +1,43 @@
 import { getDb } from '@/lib/db';
 import {
-  rendezvousCapabilityDigest, rendezvousNamespace, SIGNAL_BATCH_SIZE, type BrokerRequest, type SignalFrame,
+  BROKER_GRANT_HORIZON_MS, BROKER_MAX_GRANT_TTL_MS, rendezvousCapabilityDigest, rendezvousNamespace, SIGNAL_BATCH_SIZE,
+  type BrokerRequest, type SignalFrame,
 } from '../../../../../../bridge/src/workspace/rendezvous-wire';
 
 export interface GrantIdentity { namespace: string; peer: string; revision: number }
 const dbNow = 'FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint';
 
+// The writer's expiry identifies a retry. The broker also caps access from the first acceptance of that revision.
+const activeGrant = `expires_at > ${dbNow} AND recorded_at > ${dbNow} - ${BROKER_MAX_GRANT_TTL_MS}`;
+
+// Keep the ordering record (including a revocation) until every previously admissible grant has expired.
+// Sweep other rows only, after locking the record being updated.
 export async function updateGrant(request: Extract<BrokerRequest, { type: 'grant' }>): Promise<boolean> {
   const rows = await getDb().query(
-    `INSERT INTO workspace_rendezvous_grants AS stored (namespace, peer, revision, digest, expires_at)
-       VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (namespace, peer) DO UPDATE SET revision = GREATEST(stored.revision, EXCLUDED.revision), digest = EXCLUDED.digest, expires_at = EXCLUDED.expires_at
+    `WITH written AS (
+       INSERT INTO workspace_rendezvous_grants AS stored (namespace, peer, revision, digest, expires_at)
+       SELECT $1, $2, $3, $4, $5::bigint
+       WHERE $5::bigint IS NULL OR ($5::bigint > ${dbNow} AND $5::bigint <= ${dbNow} + ${BROKER_GRANT_HORIZON_MS})
+       ON CONFLICT (namespace, peer) DO UPDATE SET
+         revision = GREATEST(stored.revision, EXCLUDED.revision), digest = EXCLUDED.digest, expires_at = EXCLUDED.expires_at
        WHERE EXCLUDED.digest IS NULL OR (stored.digest IS NOT NULL AND
-         (stored.revision < EXCLUDED.revision OR
-          (stored.revision = EXCLUDED.revision AND stored.digest = EXCLUDED.digest
-           AND stored.expires_at = EXCLUDED.expires_at)))
-     RETURNING 1`,
+         (stored.revision < EXCLUDED.revision OR (stored.revision = EXCLUDED.revision AND
+           stored.digest = EXCLUDED.digest AND stored.expires_at = EXCLUDED.expires_at)))
+       RETURNING 1
+     ), retired_grants AS (
+       DELETE FROM workspace_rendezvous_grants WHERE ctid IN (
+         SELECT ctid FROM workspace_rendezvous_grants
+         WHERE recorded_at <= ${dbNow} - ${BROKER_GRANT_HORIZON_MS}
+           AND (namespace, peer) <> ($1, $2) AND EXISTS (SELECT 1 FROM written)
+         ORDER BY recorded_at LIMIT 128 FOR UPDATE SKIP LOCKED
+       )
+     ), retired_limits AS (
+       DELETE FROM rate_limit_attempts WHERE ctid IN (
+         SELECT ctid FROM rate_limit_attempts WHERE scope LIKE 'workspace-rendezvous-%'
+           AND locked_until <= statement_timestamp() AND EXISTS (SELECT 1 FROM written)
+         ORDER BY locked_until LIMIT 128 FOR UPDATE SKIP LOCKED
+       )
+     ) SELECT * FROM written`,
     [rendezvousNamespace(request.authority), request.peer, request.revision, request.grant?.digest ?? null, request.grant?.expiresAt ?? null],
   );
   return rows.length === 1;
@@ -23,8 +45,8 @@ export async function updateGrant(request: Extract<BrokerRequest, { type: 'grant
 
 export async function getGrant(request: Extract<BrokerRequest, { type: 'credential' }>): Promise<{ revision: number; expiresAt: number } | null> {
   const rows = await getDb().query(
-    `SELECT revision, expires_at FROM workspace_rendezvous_grants
-       WHERE namespace = $1 AND peer = $2 AND digest = $3 AND expires_at > ${dbNow}`,
+    `SELECT revision, LEAST(expires_at, recorded_at + ${BROKER_MAX_GRANT_TTL_MS}) AS expires_at FROM workspace_rendezvous_grants
+       WHERE namespace = $1 AND peer = $2 AND digest = $3 AND ${activeGrant}`,
     [request.namespace, request.peer, rendezvousCapabilityDigest(request.secret)],
   ) as { revision: string; expires_at: string }[];
   if (!rows.length) return null;
@@ -32,7 +54,7 @@ export async function getGrant(request: Extract<BrokerRequest, { type: 'credenti
 }
 
 const activeCaller = `SELECT 1 FROM workspace_rendezvous_grants
-  WHERE namespace = $1 AND peer = $2 AND revision = $3 AND expires_at > ${dbNow}`;
+  WHERE namespace = $1 AND peer = $2 AND revision = $3 AND ${activeGrant}`;
 const discardExpired = `DELETE FROM workspace_rendezvous_signals WHERE ctid IN (
   SELECT ctid FROM workspace_rendezvous_signals WHERE expires_at <= ${dbNow} AND EXISTS (SELECT 1 FROM caller)
     ORDER BY expires_at LIMIT 128 FOR UPDATE SKIP LOCKED
@@ -44,7 +66,7 @@ export async function enqueueSignal(grant: GrantIdentity, frame: SignalFrame): P
        INSERT INTO workspace_rendezvous_signals AS existing (namespace, sender, recipient, id, kind, expires_at, sealed)
        SELECT $1, $2, $4, $5, $6, $7, $8 FROM caller
        WHERE $7::bigint > ${dbNow} AND EXISTS (SELECT 1 FROM workspace_rendezvous_grants
-         WHERE namespace = $1 AND peer = $4 AND expires_at > ${dbNow})
+         WHERE namespace = $1 AND peer = $4 AND ${activeGrant})
        AND ($6::text = 'offer' OR EXISTS (SELECT 1 FROM workspace_rendezvous_signals
          WHERE namespace = $1 AND sender = $4 AND recipient = $2 AND id = $5 AND kind = 'offer' AND expires_at = $7))
        ON CONFLICT (namespace, sender, recipient, id, kind) DO UPDATE SET sealed = EXCLUDED.sealed
@@ -69,7 +91,7 @@ export async function readSignals(grant: GrantIdentity, request: Extract<BrokerR
        WHERE signal.namespace = $1 AND signal.recipient = $2 AND signal.kind = $4 AND signal.expires_at > ${dbNow}
          AND NOT signal.delivered AND NOT EXISTS (SELECT 1 FROM acknowledged ack WHERE ack.sender = signal.sender AND ack.id = signal.id)
          AND EXISTS (SELECT 1 FROM workspace_rendezvous_grants sender
-           WHERE sender.namespace = $1 AND sender.peer = signal.sender AND sender.expires_at > ${dbNow})
+           WHERE sender.namespace = $1 AND sender.peer = signal.sender AND ${activeGrant})
        ORDER BY signal.expires_at, signal.sender, signal.id LIMIT $6
      ) SELECT EXISTS (SELECT 1 FROM caller) AS authorized,
        (SELECT COALESCE(jsonb_agg(jsonb_build_object('type', kind, 'from', sender, 'to', recipient,

@@ -8,6 +8,9 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { ACCOUNT_MANAGED_INVITE_MESSAGE, invitationLink, runSecurity, soloPanelOrigin, securityRefusalMessage } from './security-cli.js';
 import { SecurityCommandError, securityCommand, securityCommandError } from './cli-client.js';
+import { bindLedgerIdentity, loadOrCreateLedgerIdentity } from './security/bridge/ledger-identity.js';
+import { createPeerPqIdentity } from './peer-pq-identity.js';
+import { readPeerPins, trustPeer } from './peer-pq-trust.js';
 import type { ApplicationJson, BridgeInvitation } from './security/protocol.js';
 
 const INVITATION: BridgeInvitation = { version: 1, invitationId: 'i', ownerId: 'solo:b', bridgeId: 'b', bridge: {} as BridgeInvitation['bridge'],
@@ -37,6 +40,28 @@ test('security help lists recovery commands without accessing a bridge or printi
   // Account computers pair by a passkey link printed by `ftown start`; the v1 approval commands are gone.
   for (const command of ['pair-status', 'pair-confirm', 'pair-reject', 'pair-link']) assert.ok(!output.includes(command), command);
   assert.ok(!output.includes('#invite='));
+});
+
+test('PQ commands accept option-shaped endpoint IDs through a complete pin rotation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-pq-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await loadOrCreateLedgerIdentity(dir);
+  const local = await bindLedgerIdentity(dir, 'A'.repeat(43));
+  writeFileSync(join(dir, 'bridge-id'), 'local');
+  const identity = await createPeerPqIdentity(dir);
+  const previous = '-h' + 'A'.repeat(41);
+  const oldPeer = '--' + 'B'.repeat(40) + 'A';
+  const newPeer = '-C' + 'C'.repeat(40) + 'A';
+  const [a, b, c] = ['11', '22', '33'].map(octet => Array(32).fill(octet).join(':'));
+  trustPeer(dir, previous, 'first', 'F'.repeat(42) + 'A', a);
+  const pq = (...args: string[]) => runSecurity(['pq', ...args, '--data-dir', dir], undefined, undefined, () => {});
+  assert.equal(await pq('rebind-local', previous, identity.fingerprint256), 0);
+  assert.equal(await pq('trust', 'second', oldPeer, b), 0);
+  assert.equal(await pq('rotate', 'second', oldPeer, b, newPeer, c), 0);
+  assert.equal(await pq('revoke', newPeer, '--typo'), 1);
+  assert.equal(readPeerPins(dir, local.endpointId).find(pin => pin.endpoint === newPeer)?.revoked, 0);
+  assert.equal(await pq('revoke', newPeer), 0);
+  assert.equal(readPeerPins(dir, local.endpointId).find(pin => pin.endpoint === newPeer)?.revoked, 1);
 });
 
 test('an account bridge refuses `invite` with the account_managed reason, without contacting the bridge', async () => {

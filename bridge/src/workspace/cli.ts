@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { resolve, join } from 'node:path';
 import { Command, CommanderError } from 'commander';
+import { EndpointIdCommand } from '../endpoint-id-command.js';
 import { resolveDefaultDataDir, resolveFtownHome } from '../ftown-home.js';
 import { privateHost, lanAddress, type PeerLanAddress } from '../peer-lan-address.js';
 import { workspaceBrowserBookmarkLink, workspaceBrowserLink } from './browser-invitation.js';
@@ -346,8 +347,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
       await createRemoteEnrollmentRequest(dir(), resolve(file));
     });
   workspace.command('cancel <invite-id>').action((id) => cancelWorkspaceInvite(dir(), id));
-  workspace
-    .command('revoke <endpoint-id>')
+  new EndpointIdCommand(workspace, 'revoke', '<endpoint-id>')
     .requiredOption('--head <hash>', 'Expected head from workspace status')
     .action((id, opt) => print(revokeWorkspaceMember(dir(), id, opt.head)));
   workspace
@@ -357,8 +357,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
       if (!createPrivateFile(resolve(file), JSON.stringify(exportWorkspaceState(dir()))))
         throw new Error('Checkpoint file already exists');
     });
-  workspace
-    .command('transfer-out <successor> <file>')
+  new EndpointIdCommand(workspace, 'transfer-out', '<successor> <file>')
     .description('Freeze the current writer and save its signed handoff for this enrolled successor')
     .action((id, file) => {
       const handoff = prepareWorkspaceHandoff(dir(), id);

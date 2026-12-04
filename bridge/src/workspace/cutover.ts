@@ -8,7 +8,7 @@ import { acquireBridgeInstance } from '../bridge-instance.js';
 import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { readLedgerIdentity } from '../security/bridge/ledger-identity.js';
 import { BridgeLedgerStore } from '../security/bridge/ledger-store.js';
-import { canonical, digest, exportWorkspaceState, signPq, verifyPq, verifyWorkspaceState, type WorkspaceBundle, type WorkspacePolicy } from './authority.js';
+import { canonical, digest, exportWorkspaceState, signPq, verifyPq, verifyWorkspaceState, workspaceExists, type WorkspaceBundle, type WorkspacePolicy } from './authority.js';
 import { continuityPath } from './continuity.js';
 import { createPrivateFile, initializeWorkspace, loadWorkspaceRendezvousKey } from './device.js';
 import { joinNativeWorkspace, parseNativeLocator, refreshWorkspaceFromWriter } from './listener.js';
@@ -275,6 +275,21 @@ export async function acquireReadyWorkspaceBridgeInstance(dir: string, options: 
     checkWorkspaceCutoverReady(dir, seal);
     return lock;
   } catch (error) { lock.close(); throw error; }
+}
+
+/** Creating Solo state needs exclusive ownership. An established Solo directory already excludes
+ * legacy cutover and its stored key can be replaced while its bridge holds the instance lock. */
+export async function acquireSoloKeyRotation(dir: string): Promise<DatabaseSync | null> {
+  const existingKey = cutoverStat(join(dir, 'solo', 'access-key-hash'));
+  const acquired = existingKey?.isFile() ? null : await acquireCutoverLock(dir);
+  try {
+    checkWriterMode(dir);
+    assertNoWorkspaceReenrollment(dir);
+    if (committedCutover(dir, acquired ? acquired.seal : readSeal(dir)) || readIntent(dir) || workspaceExists(dir)) {
+      throw new Error('Solo key rotation requires a Solo data directory.');
+    }
+    return acquired?.lock ?? null;
+  } catch (error) { acquired?.lock.close(); throw error; }
 }
 
 /** Re-enrollment owns the instance for both clean staging and interrupted activation. */

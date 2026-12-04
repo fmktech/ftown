@@ -83,6 +83,10 @@ test('CLI enrolls a peer over pinned TLS, persists one approval, and enforces re
     '--passphrase-file',
     f.pass,
   );
+  const missingEndpoint = '--' + 'A'.repeat(41);
+  const snapshot = readWorkspace(f.writer)!;
+  await assert.rejects(cliJson(f.writer, 'workspace', 'revoke', missingEndpoint, '--head', snapshot.head), /Invalid workspace revocation/);
+  await assert.rejects(cliJson(f.writer, 'workspace', 'transfer-out', missingEndpoint, join(f.base, 'handoff')), /Select an enrolled successor bridge/);
   const repeated = await cliJson<{ workspaceId: string; writerId: string }>(f.writer, 'init');
   assert.equal(repeated.workspaceId, initial.workspaceId);
   assert.equal(repeated.writerId, initial.writerId);
