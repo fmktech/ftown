@@ -1,4 +1,5 @@
-import { PEER_BROWSER_PACKET } from './protocol/peer-routing.js';
+import { RequestRouteError, startPeerRequest } from './protocol/comms.js';
+import { PEER_BROWSER_PACKET, PEER_RENDEZVOUS_PATH } from './protocol/peer-routing.js';
 import { TICKET_NOTIFICATION_WIRE } from './ticket-notification-protocol.js';
 import { PROJECT_DIRECTORY, PROJECT_MOVE } from './project-directory-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
@@ -10,7 +11,8 @@ import type { ApplicationJson, SecureEnvelope } from './security/protocol.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { applicationJson } from './security/bridge/security.js';
-import { MAX_LINK_SDP_CHARS, PeerLinkError } from './peer-link.js';
+import { MAX_LINK_SDP_CHARS, PeerLinkError, type PeerLinkDialOptions, type PeerLinkSignal } from './peer-link.js';
+import type { Introduction, WorkspaceRendezvous } from './workspace/rendezvous.js';
 
 /**
  * Cross-bridge control.
@@ -44,10 +46,13 @@ export interface PeerTransport {
 
 /** What PeerControl needs from the direct links (PeerLinks implements it). */
 export interface PeerDirect {
+  network?(peerBridgeId: string): 'lan' | 'webrtc' | null;
+  protection?(peerBridgeId: string): 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null;
   sendBinary?(peerBridgeId: string, frame: Buffer, signal: AbortSignal): Promise<void>;
   channel(peerBridgeId: string): string | null;
-  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number): Promise<SecureEnvelope>;
-  ensure(peer: LedgerBridge, signal: (offer: { pairId: string; sdp: string }) => Promise<{ sdp: string }>): Promise<boolean>;
+  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean): Promise<SecureEnvelope>;
+  ensureLan?(peer: LedgerBridge): Promise<boolean>;
+  ensure(peer: LedgerBridge, signal: PeerLinkSignal, options?: PeerLinkDialOptions): Promise<boolean>;
 }
 
 /** One way to reach a peer: the channel its envelopes are sealed for, and how they travel. */
@@ -66,6 +71,9 @@ export interface PeerSummary {
   online?: boolean;
   /** Whether a direct link to the peer is open right now (requests then bypass the relay). */
   direct?: boolean;
+  /** Key exchange on the current bridge-to-bridge data link. */
+  network?: 'lan' | 'webrtc' | null;
+  protection?: 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null;
 }
 
 export class PeerTargetError extends Error {
@@ -91,28 +99,41 @@ export class PeerControl {
   private readonly handshakes = new Map<string, Promise<string>>();
   /** Link attempts in progress, by peer bridgeId. */
   private readonly linking = new Map<string, Promise<boolean>>();
+  private rendezvous?: Pick<WorkspaceRendezvous, 'available' | 'exchange'>;
 
   constructor(private readonly security: PeerSecurity, private readonly transport: PeerTransport, private readonly direct?: PeerDirect) {}
+
+  setWorkspaceRendezvous(rendezvous: Pick<WorkspaceRendezvous, 'available' | 'exchange'>): void { this.rendezvous = rendezvous; }
 
   /** The other bridges of this account (ledger order). With `probe`, each is sent a handshake (in parallel) to report reachability. */
   async list(probe = false, probeTimeoutMs = 4_000): Promise<PeerSummary[]> {
     const peers = this.security.peerBridges();
     const reachability = probe ? await Promise.all(peers.map(async peer => {
-      const direct = this.directPath(peer);
-      let remaining = probeTimeoutMs;
-      if (direct) {
-        const deadline = performance.now() + remaining;
+      const deadline = performance.now() + probeTimeoutMs;
+      let direct = this.directPath(peer, false);
+      if (!direct && this.direct?.ensureLan && probeTimeoutMs > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([this.direct.ensureLan(peer), new Promise<void>(resolve => { timer = setTimeout(resolve, probeTimeoutMs); })]);
+        } catch { /* An address can disappear while the private handshake is in progress. */ }
+        finally { clearTimeout(timer); }
+        direct = this.directPath(peer, false);
+      }
+      let remaining = Math.ceil(deadline - performance.now());
+      if (direct && remaining > 0) {
         try { await this.hello(peer, direct, remaining); return true; }
         catch (error) { if (!(error instanceof PeerLinkError)) return false; }
         remaining = Math.ceil(deadline - performance.now());
       }
-      if (remaining <= 0) return false;
+      if (remaining <= 0 || this.rendezvous) return false;
       try { await this.hello(peer, this.relay(peer), remaining); return true; } catch { return false; }
     })) : null;
     return peers.map((peer, index) => ({
       bridgeId: peer.bridgeId, label: peer.label, endpointId: peer.endpoint.id,
       approvedAt: new Date(peer.approvedAt).toISOString(),
       ...(this.direct ? { direct: this.direct.channel(peer.bridgeId) !== null } : {}),
+      ...(this.direct?.network ? { network: this.direct.network(peer.bridgeId) } : {}),
+      ...(this.direct?.protection ? { protection: this.direct.protection(peer.bridgeId) } : {}),
       ...(reachability ? { online: reachability[index] } : {}),
     }));
   }
@@ -140,7 +161,7 @@ export class PeerControl {
   }
 
   /** Forwards one local-API request to a peer bridge and returns the peer's own HTTP status and JSON body. */
-  async http(target: string, method: string, path: string, body?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ status: number; body: ApplicationJson }> {
+  async http(target: string, method: string, path: string, body?: unknown, timeoutMs = DEFAULT_TIMEOUT_MS, discovery: 'on-demand' | 'background' = 'on-demand'): Promise<{ status: number; body: ApplicationJson }> {
     if (!(PEER_HTTP_METHODS as readonly string[]).includes(method)) throw new PeerTargetError(400, 'Unsupported method');
     if (typeof path !== 'string' || !path.startsWith('/api/') || path.length > 16_384) throw new PeerTargetError(400, 'Invalid path');
     if (path.split('?')[0] === TICKET_NOTIFICATION_WIRE) throw new PeerTargetError(400, 'Ticket notification requires a direct link');
@@ -155,34 +176,46 @@ export class PeerControl {
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new PeerTargetError(400, 'Invalid timeout');
     const peer = this.resolve(target);
     const deadline = performance.now() + timeoutMs;
-    for (let attempt = 0; ; attempt++) {
+    const remainingMs = () => Math.ceil(deadline - performance.now());
+    const directAttempt = async (budget: number) => {
       let route = this.directPath(peer);
       if (!route) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await Promise.race([this.connectDirect(peer.bridgeId), new Promise<void>(resolve => {
-            timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+          await Promise.race([this.connectDirect(peer.bridgeId, discovery), new Promise<void>(resolve => {
+            timer = setTimeout(resolve, budget);
           })]);
         } finally { clearTimeout(timer); }
         route = this.directPath(peer);
       }
-      const remaining = Math.ceil(deadline - performance.now());
+      const remaining = remainingMs();
       if (!route || remaining <= 0) throw new PeerTargetError(503, `No data connection to ${peer.label || peer.bridgeId}; request not sent`);
-      try { return await this.request(peer, route, method as PeerHttpMethod, path, body, remaining); }
-      catch (error) {
+      const answer = this.request(peer, route, method as PeerHttpMethod, path, body, remaining).catch((error: unknown) => {
         if (!(error instanceof PeerLinkError)) throw error;
-        if (error.reason === 'lost' && method !== 'GET') {
-          throw new PeerTargetError(504, 'Direct link lost before confirmation; the change may have been applied');
-        }
-        if (attempt > 0 || performance.now() >= deadline) {
-          throw new PeerTargetError(503, error.reason === 'lost' ? 'Direct read lost before the peer answered' : 'Direct request was not sent');
-        }
-      }
+        if (error.reason === 'unsent') throw new RequestRouteError('unsent', 'Direct request was not sent');
+        throw new RequestRouteError('unconfirmed', method === 'GET' ? 'Direct read lost before the peer answered'
+          : 'Direct link lost before confirmation; the change may have been applied');
+      });
+      return { answer };
+    };
+    try {
+      // The next attempt reacquires the owner's current link, including a freshly negotiated connection.
+      const request = await startPeerRequest({ readOnly: method === 'GET', remainingMs, routes: [directAttempt, directAttempt] });
+      return await request.answer;
+    } catch (error) {
+      if (!(error instanceof RequestRouteError)) throw error;
+      const status = error.delivery === 'unconfirmed' && method !== 'GET' ? 504 : 503;
+      throw new PeerTargetError(status, error.message);
     }
   }
 
-  async connectDirect(target: string): Promise<boolean> {
+  async connectDirect(target: string, discovery: 'on-demand' | 'background' = 'on-demand'): Promise<boolean> {
     const peer = this.resolve(target);
+    // Periodic workspace snapshots may reuse any established route or dial privately. Only user or delivery demand starts hosted signaling.
+    if (discovery === 'background' && this.rendezvous) {
+      if (!this.directPath(peer)) await this.direct?.ensureLan?.(peer);
+      return this.directPath(peer) !== null;
+    }
     if (!this.directPath(peer)) this.link(peer);
     return this.linked(peer.bridgeId);
   }
@@ -199,6 +232,24 @@ export class PeerControl {
     // A forwarded dashboard request may hold a preview read or await a command for up to 40 seconds.
     const timeoutMs = path === PEER_BROWSER_PACKET ? DEFAULT_TIMEOUT_MS : TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS;
     return this.request(peer, route, 'POST', path, body, timeoutMs);
+  }
+
+  async directRendezvous(endpointId: string, message: Introduction, signal: AbortSignal): Promise<unknown> {
+    signal.throwIfAborted();
+    const peer = this.security.peerBridges().find(candidate => candidate.endpoint.id === endpointId);
+    const route = peer && this.directPath(peer, false);
+    if (!peer || !route || this.direct?.protection?.(peer.bridgeId) !== 'pinned-pq-tls') return null;
+    const timeout = Math.min(5_000, message.offer.expiresAt - Date.now());
+    if (timeout <= 0) return null;
+    let cancel: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+      const answer = await Promise.race([this.request(peer, route, 'POST', PEER_RENDEZVOUS_PATH, message, timeout), aborted]);
+      return answer.status === 200 ? answer.body : null;
+    } finally { if (cancel) signal.removeEventListener('abort', cancel); }
   }
 
   private async request(peer: LedgerBridge, route: PeerPath, method: PeerHttpMethod, path: string, body: unknown,
@@ -248,21 +299,36 @@ export class PeerControl {
   }
 
   /** The direct link to the peer, when one is open. */
-  private directPath(peer: LedgerBridge): PeerPath | null {
+  private directPath(peer: LedgerBridge, closeOnTimeout?: boolean): PeerPath | null {
     const direct = this.direct;
     const channel = direct?.channel(peer.bridgeId);
     if (!direct || !channel) return null;
-    return { direct: true, channel, send: (packet, timeoutMs) => direct.exchange(peer.bridgeId, packet, timeoutMs) };
+    return { direct: true, channel, send: (packet, timeoutMs) => closeOnTimeout === undefined
+      ? direct.exchange(peer.bridgeId, packet, timeoutMs) : direct.exchange(peer.bridgeId, packet, timeoutMs, closeOnTimeout) };
   }
 
-  /** Shares one relay-signaled dial among concurrent callers. */
+  /** Coalesce local and remote signaling attempts. The local path needs no relay subscription. */
   private link(peer: LedgerBridge): void {
-    if (!this.direct || !this.transport.peerChannel() || this.linking.has(peer.bridgeId)) return;
-    const attempt = this.direct.ensure(peer, async offer => {
-      const answer = await this.request(peer, this.relay(peer), 'POST', '/api/peers/link', offer, LINK_SIGNAL_TIMEOUT_MS);
-      if (answer.status !== 200) throw new Error(`Link refused (${answer.status})`);
-      return linkAnswerSchema.parse(answer.body);
-    }).catch(() => false).finally(() => { this.linking.delete(peer.bridgeId); });
+    const direct = this.direct;
+    if (!direct || this.linking.has(peer.bridgeId)) return;
+    const attempt = (async () => {
+      if (await direct.ensureLan?.(peer)) return true;
+      const rendezvous = this.rendezvous;
+      if (rendezvous) {
+        const id = peer.endpoint.id;
+        const remote: PeerLinkSignal | undefined = rendezvous.available(id, 'broker')
+          ? offer => rendezvous.exchange(id, offer, 'broker') : undefined;
+        if (rendezvous.available(id, 'introduction')) return direct.ensure(peer,
+          offer => rendezvous.exchange(id, offer, 'introduction'), { publicIce: false, remoteFallback: remote });
+        return remote ? direct.ensure(peer, remote) : false;
+      }
+      if (!this.transport.peerChannel()) return false;
+      return direct.ensure(peer, async offer => {
+        const answer = await this.request(peer, this.relay(peer), 'POST', '/api/peers/link', offer, LINK_SIGNAL_TIMEOUT_MS);
+        if (answer.status !== 200) throw new Error(`Link refused (${answer.status})`);
+        return linkAnswerSchema.parse(answer.body);
+      });
+    })().catch(() => false).finally(() => { this.linking.delete(peer.bridgeId); });
     this.linking.set(peer.bridgeId, attempt);
   }
 

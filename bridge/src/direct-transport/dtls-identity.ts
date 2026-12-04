@@ -20,7 +20,7 @@ const VALID_YEARS = 20;
 /** Re-issued when less than this remains, so a browser never remembers a certificate that is about to stop working. */
 const RENEW_BEFORE_MS = 365 * 24 * 60 * 60 * 1000;
 
-// Minimal DER: only what one self-signed ECDSA P-256 certificate needs.
+// DER for a self-signed bridge certificate.
 function der(tag: number, ...parts: Buffer[]): Buffer {
   const body = Buffer.concat(parts);
   if (body.length < 0x80) return Buffer.concat([Buffer.from([tag, body.length]), body]);
@@ -37,20 +37,25 @@ const generalizedTime = (date: Date) => der(0x18, Buffer.from(`${date.toISOStrin
 /** X.509 writes years through 2049 as UTCTime and later ones as GeneralizedTime. */
 const time = (date: Date) => date.getUTCFullYear() < 2050 ? utcTime(date) : generalizedTime(date);
 const ECDSA_WITH_SHA256 = sequence(oid('2a8648ce3d040302'));
+// RFC 9881 id-ml-dsa-87 has absent parameters and uses the unmodified message.
+const ML_DSA_87 = sequence(oid('608648016503040313'));
 /** Name with a single commonName. */
 const name = (commonName: string) => sequence(der(0x31, sequence(oid('550403'), der(0x0c, Buffer.from(commonName, 'utf8')))));
 
-/** A self-signed certificate for `privateKeyPem` (an EC P-256 key), as PEM. */
+/** A self-signed EC P-256 or ML-DSA-87 certificate, as PEM. */
 export function selfSignedCertificate(privateKeyPem: string, commonName: string, notBefore: Date, notAfter: Date): string {
   const key = createPrivateKey(privateKeyPem);
+  const keyType: string | undefined = key.asymmetricKeyType;
+  if (keyType !== 'ml-dsa-87' && keyType !== 'ec') throw new Error('Unsupported bridge certificate key');
+  const signatureAlgorithm = keyType === 'ml-dsa-87' ? ML_DSA_87 : ECDSA_WITH_SHA256;
   const subjectPublicKeyInfo = createPublicKey(key).export({ type: 'spki', format: 'der' });
   const serial = randomBytes(16);
   serial[0] &= 0x7f;
   if (serial[0] === 0) serial[0] = 1;
   const who = name(commonName);
-  const tbs = sequence(der(0xa0, integer(Buffer.from([2]))), integer(serial), ECDSA_WITH_SHA256, who, sequence(time(notBefore), time(notAfter)), who, subjectPublicKeyInfo);
-  const signature = sign('sha256', tbs, key);
-  const certificate = sequence(tbs, ECDSA_WITH_SHA256, der(0x03, Buffer.from([0]), signature));
+  const tbs = sequence(der(0xa0, integer(Buffer.from([2]))), integer(serial), signatureAlgorithm, who, sequence(time(notBefore), time(notAfter)), who, subjectPublicKeyInfo);
+  const signature = sign(keyType === 'ml-dsa-87' ? null : 'sha256', tbs, key);
+  const certificate = sequence(tbs, signatureAlgorithm, der(0x03, Buffer.from([0]), signature));
   const lines = certificate.toString('base64').match(/.{1,64}/g) ?? [];
   return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
 }

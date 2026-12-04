@@ -1,0 +1,85 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { NextResponse } from 'next/server';
+import { BoundedJsonError, readBoundedJson } from '@/lib/bounded-json';
+import { rateLimitKeyIp } from '@/lib/client-ip';
+import { consumeRateLimit } from '@/lib/login-rate-limit';
+import { getRequiredSecret } from '@/lib/secrets';
+import {
+  BROKER_TOKEN_TTL_MS, decodeSignalBytes, MAX_RENDEZVOUS_REQUEST_BYTES, parseBrokerRequest, rendezvousNamespace, signalId,
+} from '../../../../../../bridge/src/workspace/rendezvous-wire';
+import { enqueueSignal, getGrant, readSignals, updateGrant, type GrantIdentity } from './store';
+
+export const runtime = 'nodejs';
+const headers = { 'Cache-Control': 'no-store' };
+const reply = (status: number, body: object) => NextResponse.json(body, { status, headers });
+const error = (status: number, code: string) => reply(status, { error: code });
+
+function mac(fields: string): Buffer {
+  return createHmac('sha256', getRequiredSecret('AUTH_SECRET')).update('ftown/workspace/rendezvous/token/v1\0').update(fields).digest();
+}
+
+function issueToken(grant: GrantIdentity, expiresAt: number): string {
+  const fields = `${grant.namespace}.${grant.peer}.${grant.revision}.${expiresAt}`;
+  return `${fields}.${mac(fields).toString('base64url')}`;
+}
+
+function readToken(request: Request): GrantIdentity | null {
+  const bearer = request.headers.get('authorization');
+  if (!bearer?.startsWith('Bearer ') || bearer.length > 178) return null;
+  const token = bearer.slice(7);
+  const parts = token.split('.');
+  if (parts.length !== 5) return null;
+  const [namespace, peer, version, expiry, signature] = parts;
+  const revision = Number(version);
+  const expiresAt = Number(expiry);
+  const now = Date.now();
+  const supplied = decodeSignalBytes(signature, 32);
+  if (!signalId(namespace) || !signalId(peer) || !Number.isSafeInteger(revision) || revision < 1 || String(revision) !== version ||
+      !Number.isSafeInteger(expiresAt) || String(expiresAt) !== expiry || expiresAt <= now || expiresAt > now + BROKER_TOKEN_TTL_MS ||
+      !supplied || !timingSafeEqual(supplied, mac(parts.slice(0, 4).join('.')))) return null;
+  return { namespace, peer, revision };
+}
+
+export async function POST(request: Request): Promise<NextResponse> {
+  try {
+    let body: unknown;
+    try { body = await readBoundedJson(request, MAX_RENDEZVOUS_REQUEST_BYTES); }
+    catch (cause) { return error(cause instanceof BoundedJsonError ? cause.status : 400, 'invalid_request'); }
+    const message = parseBrokerRequest(body);
+    if (!message) return error(400, 'invalid_request');
+
+    if (message.type === 'grant' || message.type === 'credential') {
+      const ip = await consumeRateLimit('workspace-rendezvous-ip', rateLimitKeyIp(request).slice(0, 128), { maxAttempts: 180, lockoutMs: 60_000 });
+      if (!ip.allowed) return error(429, 'rate_limited');
+      if (message.type === 'grant') {
+        const admin = await consumeRateLimit('workspace-rendezvous-admin', rendezvousNamespace(message.authority), { maxAttempts: 90, lockoutMs: 60_000 });
+        if (!admin.allowed) return error(429, 'rate_limited');
+        return await updateGrant(message) ? reply(200, { accepted: true }) : error(409, 'stale_grant');
+      }
+      const grant = await getGrant(message);
+      if (!grant) return error(401, 'unauthorized');
+      const expiresAt = Math.min(Date.now() + BROKER_TOKEN_TTL_MS, grant.expiresAt);
+      return reply(200, { token: issueToken({ ...message, revision: grant.revision }, expiresAt), expiresAt });
+    }
+
+    const grant = readToken(request);
+    if (!grant) return error(401, 'unauthorized');
+    const limit = await consumeRateLimit(`workspace-rendezvous-${message.type}`, `${grant.namespace}:${grant.peer}`, {
+      maxAttempts: message.type === 'poll' ? 150 : 32, lockoutMs: 60_000,
+    });
+    if (!limit.allowed) return error(429, 'rate_limited');
+    if (message.type === 'signal') {
+      if (message.frame.from !== grant.peer) return error(401, 'unauthorized');
+      const workspace = await consumeRateLimit('workspace-rendezvous-publish', grant.namespace, { maxAttempts: 120, lockoutMs: 60_000 });
+      if (!workspace.allowed) return error(429, 'rate_limited');
+      const result = await enqueueSignal(grant, message.frame);
+      if (result === 'accepted') return reply(200, { accepted: true });
+      return result === 'unauthorized' ? error(401, 'unauthorized') : error(409, 'signal_unavailable');
+    }
+    const frames = await readSignals(grant, message);
+    if (!frames) return error(401, 'unauthorized');
+    return reply(200, { frames });
+  } catch {
+    return error(503, 'unavailable');
+  }
+}

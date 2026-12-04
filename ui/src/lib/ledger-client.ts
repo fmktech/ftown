@@ -60,7 +60,7 @@ export interface LedgerClientDeps {
   rpId: string;
   fetchImpl?: typeof fetch;
   replica: LedgerReplica;
-  passkey: typeof PasskeyModule;
+  passkey: Pick<typeof PasskeyModule, "createPasskey" | "identifyPasskey" | "passkeySupported" | "signAuthorityConsent" | "signLedgerRecord">;
   deviceKey: () => Promise<{ publicKey: string; privateKey: CryptoKey }>;
   /** This browser's ECDH endpoint owned by `accountId` (wave 4: `loadBrowserIdentity`). */
   endpoint: (accountId: string) => Promise<EndpointIdentity>;

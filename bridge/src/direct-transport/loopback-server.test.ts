@@ -27,9 +27,10 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { secureFixture } from '../security/bridge/fixtures.test.js';
 import { loadLocalIdentity } from '../security/bridge/identity.js';
-import { seal, open } from '../security/crypto.js';
+import { MAX_ENVELOPE_BYTES, seal, open } from '../security/crypto.js';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import WebSocket from 'ws';
@@ -266,6 +267,24 @@ describe('LoopbackPeerServer upgrade auth (L1)', () => {
     const result = await connect(h.port, { nonce: NONCE, origin: ALLOWED_ORIGIN });
     assert.ok(result.socket, 'expected the connection to open');
     result.socket!.close();
+  });
+});
+
+describe('LoopbackPeerServer payload limit', () => {
+  it('accepts a message at the envelope limit and closes an oversized fragmented message', { timeout: 5000 }, async t => {
+    const h = await startHarness();
+    const ws = new WebSocket(wsUrl(h.port, NONCE), { origin: ALLOWED_ORIGIN });
+    try {
+      await once(ws, 'open', { signal: t.signal });
+      const pong = once(ws, 'pong', { signal: t.signal });
+      ws.send(Buffer.alloc(MAX_ENVELOPE_BYTES));
+      ws.ping();
+      await pong;
+      const closed = once(ws, 'close', { signal: t.signal });
+      ws.send(Buffer.alloc(MAX_ENVELOPE_BYTES), { fin: false });
+      ws.send(Buffer.alloc(1), { fin: true });
+      await closed;
+    } finally { ws.terminate(); await stopHarness(h); }
   });
 });
 

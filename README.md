@@ -18,7 +18,7 @@ The [communication map](docs/design/communications-map.md) traces browser, CLI a
 
 The [design structure matrix](docs/design/design-structure-matrix.md) maps direct dependencies between the FTown subsystems and traces the runtime connections between services.
 
-The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Keep bridge filesystem state and browser UI state in their respective implementations.
+The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Browser dashboard commands and ordinary bridge-to-bridge requests use the [shared request router](bridge/src/protocol/comms.ts). Each adapter supplies the routes allowed for that operation. All attempts draw on one deadline. Reads can switch routes after a lost reply. A write can switch routes only when the previous attempt was provably unsent. Keep bridge filesystem state and browser UI state in their respective implementations.
 
 Account bridges exchange session data over loopback or authenticated WebRTC. The dashboard can forward supported commands through one directly connected bridge to an owner on another bridge. The destination authenticates the browser and confirms delivery. Centrifugo provides presence, trust updates and signaling. A bridge can appear online while it has no data connection. An already authenticated local or WebRTC connection stays usable during a relay outage. When Centrifugo returns, the dashboard resumes discovery and skips the relay handshake for owners it still reaches directly.
 
@@ -140,6 +140,35 @@ Full guide: [docs/solo.md](docs/solo.md)
 - Dashboard commands can also reach the owner through one paired bridge. A missing data path leaves cached state visible. If a submitted change loses its confirmation, refresh the owner’s state before trying it again. For structured attention questions, the dashboard checks the answer recorded by the owner and keeps the draft if it cannot confirm delivery.
 - Account-mode peers use Centrifugo for discovery, signaling and trust. Terminal frames, commands, previews, project data and session events travel directly. Solo can still use its own LAN hub.
 - Loopback access requires an approved endpoint and authenticated pair binding. An approved bridge can also tell the browser its loopback port through a gateway. When the owner authenticates on that local socket, the browser switches to it automatically.
+
+### Post-quantum protection for bridge links
+
+Updated account bridges carry commands and binary transfers over TLS 1.3 with hybrid key exchange inside their ordered WebRTC channel. Run `ftown bridges --json` on a bridge to see how it reaches each peer.
+
+| Active link protection | Key establishment | Authentication |
+| --- | --- | --- |
+| `pinned-pq-tls` | P-384 plus ML-KEM-1024 | Both bridges prove possession of an ML-DSA-87 certificate pinned by the operator |
+| `hybrid-tls` | X25519 plus ML-KEM-768 | Classical device identities authenticate the certificate fingerprints during signaling |
+| `classical` | Existing WebRTC transport | Existing device identities |
+| `null` | No open data link | |
+
+**Pair two bridges independently.** On each machine, run `ftown security pq init` in a trusted local terminal. Verify the full bridge ID, endpoint ID and certificate fingerprint from that physical machine through an independent channel. Enter those three public values on the opposite machine with `ftown security pq trust <bridge-id> <endpoint-id> <fingerprint>`. Restart both bridges and check for `pinned-pq-tls`. Back up each local identity and pin database using your trusted backup process. `init` is idempotent.
+
+Set `FTOWN_PEER_HYBRID_TLS=pinned` on startup to accept only independently pinned peers. A pin on one side requires the other side to be provisioned before it can connect. List local pins with `ftown security pq list`. To block a pinned endpoint, run `ftown security pq revoke <endpoint-id>` and restart that bridge.
+
+**Rotate a peer’s credentials.** Collect its current binding with `ftown security pq list` on the trusting bridge. Verify the replacement bridge ID, endpoint ID and full certificate fingerprint through your independent channel. Run `ftown security pq rotate <bridge-id> <old-endpoint-id> <old-fingerprint> <new-endpoint-id> <new-fingerprint>` on each trusting bridge, then restart it. A certificate or endpoint can change independently. A revoked peer needs a new endpoint and certificate. Each bridge remembers the retired values.
+
+If this machine’s classical account endpoint changes while its PQ identity survives, keep the original data directory. Confirm the original PQ fingerprint against your independent pairing record and run `ftown security pq rebind-local <old-local-endpoint-id> <verified-local-fingerprint>`. This moves existing pins, revocations and retirement history to the new local endpoint. Rotate this machine’s endpoint binding on every peer.
+
+If a local certificate expires or its private key is lost, stop the bridge and make an offline backup of its data directory, including the existing `security/peer-pq-identity.json` if present and the pin database. Restore a still-valid original identity from a trusted backup if available. To replace it, move the old identity file to private offline storage, keep the pin database in place and run `ftown security pq init`. Verify the new fingerprint independently and rotate this bridge’s binding on its peers before restarting.
+
+During a rolling upgrade the default `prefer` policy permits first contact with older bridges and remembers the minimum after a successful hybrid connection. `FTOWN_PEER_HYBRID_TLS=required` requires hybrid key exchange on first contact and still permits classical authentication for unpinned peers. Independently verified pins take precedence in every mode. ML-DSA certificate authentication requires runtime support for the [IETF ML-DSA TLS profile](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/).
+
+These modes protect the bridge-to-bridge hop. Browser envelopes, account enrollment and recovery, passkeys and release verification have their own trust paths.
+
+### Bridge-owned workspaces
+
+Create the first workspace with `ftown init`, start its bridge, and use `ftown invite` to enroll another computer. Peers on a LAN or VPN can reconnect without the hosted relay. Run `ftown start --local-only` to disable public rendezvous and STUN. Strict workspaces use independently enrolled post-quantum device credentials. Standard workspaces can also accept a WebAuthn browser through a private gateway. See [setup, browser pairing and recovery](docs/runbooks/bridge-workspace.md).
 
 ### Live file previews
 

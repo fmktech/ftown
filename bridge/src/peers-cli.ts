@@ -29,7 +29,7 @@ export function extractBridgeOption(args: readonly string[]): { args: string[]; 
   return { args: rest, target };
 }
 
-interface PeerRow { bridgeId: string; label: string; approvedAt: string; online?: boolean; direct?: boolean; resources?: HostResources | null }
+interface PeerRow { bridgeId: string; label: string; approvedAt: string; online?: boolean; direct?: boolean; network?: 'lan' | 'webrtc' | null; protection?: 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null; resources?: HostResources | null }
 
 export function bridgesUsage(): string {
   return `Usage: ftown bridges [--probe] [--resources] [--json]
@@ -75,7 +75,11 @@ export async function runBridges(args: string[]): Promise<number> {
   if (peers.length === 0) { console.log('no other bridges in this account'); return 0; }
   for (const peer of peers) {
     const state = peer.online === undefined ? '' : peer.online ? '  online' : '  offline';
-    console.log(`${peer.bridgeId}  ${peer.label || '(unnamed)'}${state}${peer.direct ? '  direct' : ''}${capacity(peer.resources)}`);
+    let link = peer.direct ? '  direct' : '';
+    if (peer.protection === 'pinned-pq-tls') link = peer.network === 'lan' ? '  LAN (pinned ML-DSA, hybrid key exchange)' : '  direct (pinned ML-DSA, hybrid key exchange)';
+    if (peer.protection === 'hybrid-tls') link = '  direct (hybrid key exchange)';
+    if (peer.protection === 'classical') link = '  direct (classical key exchange)';
+    console.log(`${peer.bridgeId}  ${peer.label || '(unnamed)'}${state}${link}${capacity(peer.resources)}`);
   }
   return 0;
 }

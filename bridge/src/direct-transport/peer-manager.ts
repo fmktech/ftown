@@ -39,6 +39,8 @@ export type PeerConnectionFactory = (
 ) => DirectPeerConnection;
 
 export interface DirectPeerManagerOptions {
+  /** No public ICE discovery for a private-only bridge. */
+  localOnly?: boolean;
   security?: BridgeSecurityService;
   /** This bridge's identity (as advertised on bridges:presence). */
   bridgeId: string;
@@ -375,7 +377,10 @@ export class DirectPeerManager {
   private readonly factory: PeerConnectionFactory;
   private readonly peers = new Map<string, DirectPeer>();
 
+  private readonly localOnly: boolean;
+
   constructor(options: DirectPeerManagerOptions) {
+    this.localOnly = options.localOnly ?? false;
     this.security = options.security;
     this.bridgeId = options.bridgeId;
     this.onCommand = options.onCommand;
@@ -401,7 +406,7 @@ export class DirectPeerManager {
           for (const peer of [...this.peers.values()]) {
             if (peer.clientId === msg.clientId) this.teardown(peer.pairId);
           }
-          const pc = this.factory(`ftown-${msg.pairId}`, { iceServers: [...STUN_SERVERS] });
+          const pc = this.factory(`ftown-${msg.pairId}`, { iceServers: this.localOnly ? [] : [...STUN_SERVERS] });
           const peer = new DirectPeer(this, pc, msg.pairId, msg.clientId);
           this.peers.set(msg.pairId, peer);
           try {

@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { MAX_ENVELOPE_BYTES } from '../security/crypto.js';
 import type { BridgeSecurityService } from '../security/bridge/security.js';
 import { EncryptedPeerChannel, type DirectCommands } from '../security/bridge/direct.js';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
@@ -90,6 +91,8 @@ class LoopbackPeer {
   private pingTimer?: ReturnType<typeof setInterval>;
   private missedPings = 0;
   private readonly secure?: EncryptedPeerChannel;
+
+  get authenticated(): boolean { return this.helloOk; }
 
   constructor(server: LoopbackPeerServer, ws: WebSocket, pairId: string) {
     this.server = server;
@@ -270,7 +273,7 @@ export class LoopbackPeerServer {
     this.onInputCb = options.onInput;
     this.onResizeCb = options.onResize;
     this.onAttachCb = options.onAttach;
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_ENVELOPE_BYTES });
   }
 
   /** Binds the loopback WS upgrade handler onto the running local API server. */
@@ -328,6 +331,18 @@ export class LoopbackPeerServer {
     this.onResizeCb(sessionId, cols, rows);
   }
 
+  /** Caller has validated the standard workspace gateway host and the configured browser origin.
+   * The encrypted hello still admits the browser through the workspace policy before any terminal action. */
+  acceptWorkspaceBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, pairId: string): void {
+    if (!this.security?.options.workspace || !this.originAllowed(req.headers.origin)) { socket.destroy(); return; }
+    this.wss.handleUpgrade(req, socket, head, ws => {
+      const peer = new LoopbackPeer(this, ws, pairId);
+      this.peers.add(peer);
+      const timeout = setTimeout(() => { if (!peer.authenticated) this.remove(peer); }, 8_000);
+      timeout.unref();
+      ws.once('close', () => clearTimeout(timeout));
+    });
+  }
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     let url: URL;
     try {

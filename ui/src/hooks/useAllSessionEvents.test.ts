@@ -175,6 +175,38 @@ function durableSetup(handle: (command: Command) => Promise<CommandResponse> = a
 async function settle() { await act(async () => { await Promise.resolve(); }); }
 
 describe("durable explicit attention restoration", () => {
+  it("restores a session discovered after the initial attention summary was sent", async () => {
+    const first = deferred();
+    const late = { ...sessions[0], id: "late-session" };
+    const h = durableSetup(async command => {
+      if (command.type === "get_attention_summary") return first.promise;
+      return { requestId: "reply", success: true, data: { sessionId: late.id, attention: saved, sequence: saved.sequence } };
+    });
+    await settle();
+    expect(h.rpc.sendCommand.mock.calls.map(([cmd]) => cmd.payload)).toEqual([{ bridgeId: late.bridgeId, sessionIds: ["agent"] }]);
+    h.rerender({ client: h.client, user: "user", rows: [...sessions, late] });
+    await settle();
+    first.resolve({ requestId: "summary", success: true, data: { summary: {} } });
+    await settle();
+    expect(h.current(late.id)?.attention?.attentionId).toBe(saved.id);
+    expect(h.rpc.sendCommand.mock.calls.map(([cmd]) => cmd.type)).toEqual(["get_attention_summary", "get_session_attention"]);
+  });
+
+  it("restores already subscribed direct sessions in one startup summary", async () => {
+    const { client } = durableClient();
+    const second = { ...sessions[0], id: "second" };
+    const rpc = {
+      onSubscribed: () => () => {},
+      sendCommand: vi.fn(async () => ({ requestId: "summary", success: true,
+        data: { summary: { agent: { attention: saved, sequence: saved.sequence }, second: { attention: newer, sequence: newer.sequence } } } })),
+    };
+    const hook = renderHook(() => useAllSessionEvents(client, [...sessions, second], "user", rpc, new Set(["bridge"])));
+    await settle();
+    expect(rpc.sendCommand).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.sessionActivity.get("agent")?.attention?.attentionId).toBe(saved.id);
+    expect(hook.result.current.sessionActivity.get("second")?.attention?.attentionId).toBe(newer.id);
+  });
+
   it("restores a pending question when an already subscribed session first appears on a direct bridge", async () => {
     const { client } = durableClient();
     const directBridges = new Set(["bridge"]);

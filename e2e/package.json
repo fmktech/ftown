@@ -9,7 +9,8 @@
     "infra:down": "docker compose down -v",
     "setup-db": "node scripts/setup-db.mjs",
     "test": "playwright test",
-    "test:headed": "playwright test --headed"
+    "test:headed": "playwright test --headed",
+    "test:workspace-local": "bash scripts/test-workspace-local.sh"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.1",

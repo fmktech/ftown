@@ -37,7 +37,7 @@ export class EncryptedPeerChannel {
       if (packet.purpose === 'hello') {
         if (this.endpointId && this.endpointId !== packet.senderId) throw new Error('Wrong peer');
         const response = await this.security.handleHandshake(packet, this.route);
-        await this.security.policy.principal(packet.senderId);
+        await this.security.policy.principal(packet.senderId, this.route);
         this.endpointId = packet.senderId;
         this.wireSend(JSON.stringify(response)); this.authorized();
         // Tell the client it may send dashboard commands here; a client that never hears this keeps them on the relay.

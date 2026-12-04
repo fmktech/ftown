@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+import { attachWorkspaceRendezvous } from './workspace/rendezvous-runtime.js';
+import { startWorkspaceNativeControl } from './workspace/native-client-bridge.js';
+import { acquireReadyWorkspaceBridgeInstance } from './workspace/cutover.js';
+import { startWorkspaceBrowserGateway } from './workspace/browser-gateway.js';
+import { WorkspaceRuntime } from './workspace/runtime.js';
+import { workspaceExists } from './workspace/authority.js';
 import { deliverDiscussionMail, discussionSession } from './project-discussion-delivery.js';
 import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
 
@@ -10,7 +16,6 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, realpathSync, chmodSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { cleanup as ndcCleanup } from 'node-datachannel';
-import { acquireBridgeInstance } from './bridge-instance.js';
 import { configureUpdateOptions } from './update-options.js';
 
 import { CentrifugoClient, type LedgerMessage } from './centrifugo-client.js';
@@ -35,6 +40,10 @@ import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHie
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
 import { PeerLinks } from './peer-link.js';
+import { startPeerLan } from './peer-lan.js';
+import { parsePeerLanAddressOverrides } from './peer-lan-address.js';
+import { WorkspacePeerSync } from './workspace/peer-sync.js';
+import { loadPeerTlsPolicy } from './peer-tls-policy.js';
 import { launchCapabilities, probeLaunchCapabilities } from './harness-registry.js';
 import { startAddressedListener, type AddressedSetup } from './direct-transport/addressed-setup.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
@@ -159,6 +168,9 @@ export interface RunBridgeDeps {
 export async function runBridge(argv: string[], commandName = 'ftown-bridge', deps: RunBridgeDeps = {}): Promise<number> {
 const isWsl2 = deps.isWsl2 ?? detectWsl2;
 const program = new Commander();
+// runBridge is also embedded in CLI callers. A rejected start must release its handles without exiting their process.
+const partialStartup: Array<() => void | Promise<unknown>> = [];
+let releaseFailedInstance: (() => void) | undefined;
 program.exitOverride();
 configureUpdateOptions(program);
 
@@ -166,6 +178,7 @@ program
   .name(commandName)
   .description('ftown orchestrator bridge for Centrifugo')
   .option('--local', 'Local browser control only: no cloud account or connection')
+  .option('--local-only', 'Connect paired devices over private networks without hosted rendezvous or public STUN')
   .option('--solo', 'Single-port LAN deployment: no account service, managed hub + panel children, key-based auth')
   .option('--port <port>', 'Public port for --solo front (default: see DEFAULT_SOLO_PORT)')
   .option('--rotate-key', 'With --solo: regenerate the access key, print the new banner, exit (offline)')
@@ -173,9 +186,10 @@ program
   .option('--data-dir <path>', 'Directory for session data (default: ~/.ftown/data)')
   .option('--bridge-id <id>', 'Bridge instance ID (default: persisted per data dir)')
   .option('--new-identity', 'Forget this computer’s account identity, then pair it again as a new computer with a passkey link (sessions are kept)')
-  .action(async (opts: { allowUpdates?: boolean; local?: boolean; solo?: boolean; port?: string; rotateKey?: boolean; apiUrl: string; dataDir?: string; bridgeId?: string; newIdentity?: boolean }) => {
+  .action(async (opts: { allowUpdates?: boolean; local?: boolean; localOnly?: boolean; solo?: boolean; port?: string; rotateKey?: boolean; apiUrl: string; dataDir?: string; bridgeId?: string; newIdentity?: boolean }) => {
     if (opts.local && opts.solo) program.error('--local and --solo cannot be combined');
     if ((opts.local || opts.solo) && opts.newIdentity) program.error('--new-identity requires cloud mode');
+    if (opts.rotateKey && !opts.solo) program.error('--rotate-key requires --solo');
     const apiUrl = new URL(opts.apiUrl);
     const isLocalHost =
       apiUrl.hostname === 'localhost' ||
@@ -198,12 +212,18 @@ program
     const dataDir = opts.dataDir ? resolve(opts.dataDir) : defaultDataDir;
     // No bridge starts, and no identity is reset, while an update holds the reservation.
     assertUpdateReservationAllowed(homedir());
-    if (!opts.rotateKey) {
-      const instance = await acquireBridgeInstance(dataDir);
-      // Hold ownership through teardown, including partial startup failures. The update
-      // helper starts its successor only after this process exits.
-      process.once('exit', () => instance.close());
+    const instance = await acquireReadyWorkspaceBridgeInstance(dataDir);
+    // Hold ownership through teardown, including partial startup failures. The update
+    // helper starts its successor only after this process exits.
+    const releaseInstance = () => instance.close();
+    process.once('exit', releaseInstance);
+    releaseFailedInstance = () => { process.off('exit', releaseInstance); releaseInstance(); };
+    const workspaceConfigured = workspaceExists(dataDir);
+    const networkLocalOnly = Boolean(opts.localOnly);
+    if (workspaceConfigured && (opts.newIdentity || opts.local || opts.solo || opts.bridgeId)) {
+      program.error('This data directory has a workspace identity. Start it with ftown start or ftown start --local-only.');
     }
+    if (networkLocalOnly && (opts.solo || opts.newIdentity || opts.local)) program.error('--local-only requires a paired bridge.');
     const runMode = bridgeMode(opts);
     // Restart context is authenticated by the private helper channel before any mutation. It is read before any reset because a
     // helper-started bridge has no visible terminal: it must never print a pairing link (an invalid context matters only below).
@@ -212,7 +232,7 @@ program
     try { launchContext = readUpdateRestartContext(); } catch (err) { launchContextError = err; }
     const launchedByUpdate = launchContext !== null || launchContextError !== null;
     // Account mode: --new-identity or v1 account state starts a reset. Every mode finishes one a revoked restart or a crash left pending.
-    const resetOutcome = resetIdentityForStart({ dataDir, mode: runMode, newIdentity: Boolean(opts.newIdentity), updateRestart: launchedByUpdate,
+    const resetOutcome = workspaceConfigured ? { kind: 'continue' as const, reset: null } : resetIdentityForStart({ dataDir, mode: runMode, newIdentity: Boolean(opts.newIdentity), updateRestart: launchedByUpdate,
       log: line => console.log(line) });
     if (resetOutcome.kind === 'exit') {
       console.log(resetOutcome.message);
@@ -273,6 +293,7 @@ program
     // Signed revocation of this bridgeId restarts the process as a fresh install, at most once.
     // The re-exec keeps this PID, so whatever startup has acquired so far is released first.
     let releaseForRestart: () => Promise<void> = async () => {};
+    partialStartup.push(() => releaseForRestart());
     // Mirrors the update coordinator's receipts; an active operation holds the reservation under this PID.
     let updatePhase: string | null = null;
     const revokedRestart = createRevokedRestart({
@@ -283,9 +304,6 @@ program
 
     // L4: --rotate-key short-circuits BEFORE any listener binds (exit 0,
     // nothing started). Without --solo it is an argument error.
-    if (opts.rotateKey && !opts.solo) {
-      program.error('--rotate-key requires --solo');
-    }
     if (opts.solo && opts.rotateKey) {
       const raw = generateAccessKey().raw;
       mkdirSync(join(dataDir, 'solo'), { recursive: true, mode: 0o700 });
@@ -324,6 +342,8 @@ program
     writeFileSync(localPortPath, `${hookPort}\n`, { mode: 0o600 });
     console.log(`[Bridge] Local API server started on port ${hookPort}`);
     const localNonce = randomBytes(16).toString('hex');
+
+    partialStartup.push(() => localApiServer.closeTransfers());
 
     // ----- SOLO MODE (contract: bridge/src/solo/contract.ts, lifecycle L1-L4) -----
     let solo: {
@@ -399,6 +419,14 @@ program
         panel: { isHealthy: () => panelHealthy.up },
       });
 
+      let cancelled = false;
+      let startingHub: ReturnType<typeof startHub> | undefined;
+      let startingPanel: ReturnType<typeof startPanel> | undefined;
+      partialStartup.push(
+        () => startingHub?.then(() => stopHub(dataDir)),
+        () => startingPanel?.then(() => stopPanel(dataDir)),
+        () => { cancelled = true; return front.close(); },
+      );
       // Children ensured asynchronously AFTER the front listens (L1). The hub
       // must be healthy before the Centrifugo client connects — gated below.
       const soloDir = join(dataDir, 'solo');
@@ -406,7 +434,9 @@ program
         const binPath = await ensureHubBinary({ dataDir });
         const configPath = join(soloDir, 'centrifugo.json');
         await writeHubConfig(configPath, { port: hubPort, secret: hubSecret });
-        await startHub({ configPath, binPath, dataDir });
+        if (cancelled) return;
+        startingHub = startHub({ configPath, binPath, dataDir });
+        await startingHub;
         hubHealthy.up = true;
         console.log('[Solo] Hub is up (private port)');
       })();
@@ -427,11 +457,15 @@ program
           // Dev escape hatch: serve an already-built standalone directory.
           const serverDir = await findPanelServerDir(resolve(process.env.FTOWN_SOLO_PANEL_DIR));
           console.log(`[Solo] Using local panel dir: ${serverDir}`);
-          await startPanel({ bundleDir: serverDir, port: panelPort, dataDir });
+          if (cancelled) return;
+          startingPanel = startPanel({ bundleDir: serverDir, port: panelPort, dataDir });
+          await startingPanel;
         } else {
           const bundleDir = await ensurePanelBundle({ dataDir, version: panelVersion });
           const serverDir = await findPanelServerDir(bundleDir);
-          await startPanel({ bundleDir: serverDir, port: panelPort, dataDir });
+          if (cancelled) return;
+          startingPanel = startPanel({ bundleDir: serverDir, port: panelPort, dataDir });
+          await startingPanel;
         }
         panelHealthy.up = true;
         console.log('[Solo] Panel is up (private port)');
@@ -497,7 +531,46 @@ program
     /** Bound once the relay client exists: a relay refused earlier reconnects when the key is accepted again. */
     let reconnectRelay = (): void => {};
 
-    if (!usesLedger(runMode)) {
+    let workspaceRuntime: WorkspaceRuntime | undefined;
+    let nativeControl: Awaited<ReturnType<typeof startWorkspaceNativeControl>> | undefined;
+    let stopWorkspaceBrowserGateway: (() => void) | undefined;
+    let stopWorkspace: (() => void) | undefined;
+    let workspaceRendezvous: ReturnType<typeof attachWorkspaceRendezvous> | undefined;
+    let publishedGrantState: string | undefined;
+    let publishingGrants = false;
+    const workspaceChanged = () => {
+      security.workspaceChanged();
+      if (!workspaceRuntime || !workspaceRendezvous || publishingGrants) return;
+      let state: string;
+      try {
+        const { generation, head, leaseUntil, leaseOrder } = workspaceRuntime.snapshot;
+        state = JSON.stringify([generation, head, leaseOrder ?? leaseUntil]);
+      } catch { return; }
+      if (state === publishedGrantState) return;
+      publishingGrants = true;
+      void workspaceRendezvous.refreshGrants().then(() => { publishedGrantState = state; })
+        .catch(() => { /* Retry transient broker errors on subsequent membership checks. */ })
+        .finally(() => { publishingGrants = false; });
+    };
+    if (workspaceConfigured) {
+      workspaceRuntime = await WorkspaceRuntime.open(dataDir, bridgeId, browserOrigin);
+      const identity = workspaceRuntime.identity;
+      if (updateRestart && (identity.endpoint.id !== updateRestart.endpointId || identity.endpoint.ownerId !== updateRestart.ownerId))
+        throw new Error('Workspace restart identity mismatch');
+      auth = { ownerId: identity.endpoint.ownerId, userId: identity.endpoint.ownerId, token: '', centrifugoUrl: 'ws://127.0.0.1/disabled' };
+      security = new BridgeSecurityService(identity, bridgeId, dataDir, { workspace: workspaceRuntime, relayUserId: auth.userId, browserOrigin, localOrigin });
+      releaseForRestart = async () => {
+        workspaceRendezvous?.close();
+        stopWorkspaceBrowserGateway?.();
+        stopWorkspace?.();
+        localApiServer.stop();
+        try { await nativeControl?.close(); }
+        finally { await security.close(); }
+      };
+      localApiServer.setWorkspaceBrowserAccess(workspaceRuntime.browserAccess);
+      stopWorkspace = await workspaceRuntime.listen(workspaceChanged);
+      await security.policy.provisionLocalEndpoint((await loadOrCreateIdentity(dataDir, auth.ownerId, 'local-cli')).endpoint);
+    } else if (!usesLedger(runMode)) {
       // Solo and --local: identity is synthesized locally (contract S2/S10); no account, no ledger, no relay token by proof.
       const boundAtStartup = await readBoundBridgeIdentity(dataDir);
       if (updateRestart && (!boundAtStartup || boundAtStartup.identity.endpoint.id !== updateRestart.endpointId ||
@@ -528,13 +601,14 @@ program
     } else {
       // ----- ACCOUNT MODE: the passkey ledger (CONTRACT C5) -----
       const server = createLedgerServer({ apiUrl: opts.apiUrl });
+      const fetchLedger = (id: string) => networkLocalOnly ? Promise.reject(new Error('Local-only mode')) : server.fetchLedger(id);
       // Steps 3-4: pair when unpaired, recover the replica when needed, then this bridge's own status, before any network identity use.
       const startup = await startAccountIdentity({
         // A helper-started bridge (even one whose context a reset discarded) has no terminal for the pairing link.
-        dataDir, bridgeId, allowPairing: !launchedByUpdate,
+        dataDir, bridgeId, allowPairing: !launchedByUpdate && !networkLocalOnly,
         pair: (keys, store) => runLedgerPairing({ apiUrl: opts.apiUrl, dataDir, bridgeId, label: osHostname(), identity: keys, store,
           bindIdentity: accountId => bindLedgerIdentity(dataDir, accountId), print: line => console.log(line) }),
-        fetchLedger: accountId => server.fetchLedger(accountId),
+        fetchLedger,
       });
       if (startup.kind === 'revoked') { await revokedRestart(); return; }
       if (startup.kind === 'exit') return fail(startup.message);
@@ -544,7 +618,7 @@ program
       const localIdentity = await loadOrCreateIdentity(dataDir, bound.accountId, 'local-cli');
       const ledgerSecurity = new BridgeSecurityService({ endpoint: bound.endpoint, keyPair: bound.keyPair }, bridgeId, dataDir, {
         relayUserId: bound.accountId, browserOrigin, localOrigin,
-        ledger: { store: startup.store, bridgeId, authPublicKey: bound.authPublicKey, fetchLedger: () => server.fetchLedger(bound.accountId) },
+        ledger: { store: startup.store, bridgeId, authPublicKey: bound.authPublicKey, fetchLedger: () => fetchLedger(bound.accountId) },
       });
       security = ledgerSecurity;
       releaseForRestart = async () => { localApiServer.stop(); await ledgerSecurity.close(); };
@@ -555,52 +629,56 @@ program
       await ledgerSecurity.startLedger();
       if (bridgeRevoked) { await revokedRestart(); return; }
 
-      const relay = createAccountRelay({
-        apiUrl: opts.apiUrl, accountId: bound.accountId, bridgeId, authPrivateKey: bound.authPrivateKey, security: ledgerSecurity,
-        store: startup.store, server, hostname: () => osHostname(), localPort: () => hookPort,
-        relayUrlOverride: process.env.FTOWN_CENTRIFUGO_URL,
-        // The last relay URL the server named lets a later start come up while the server is unreachable.
-        savedRelayUrl: readSavedRelayUrl(dataDir, opts.apiUrl), onRelayUrl: url => saveRelayUrl(dataDir, url),
-        reconnect: () => reconnectRelay(),
-      });
-      accountRelay = relay;
-      releaseForRestart = async () => {
-        await localApiServer.closeTransfers();
-        relay.stop();
-        localApiServer.stop();
-        await ledgerSecurity.close();
-      };
-      // A browser that enrolled moments ago may not be in this replica yet: its refused request pulls the server ledger (rate-limited),
-      // so the browser's retry succeeds without waiting for the relay.
-      if (!subscribeApprovalRequired(ledgerSecurity, () => relay.onUnknownEndpoint())) {
-        console.warn('[Bridge] This security service has no approval-required signal; new browsers wait for the relay ledger update.');
-      }
-      // Only this bridge's own ledger endpoint is published, authenticated by its relay token.
-      // An active member of its own history may hold the only copy of it: a refusal never makes it exit or advise a reset.
-      const holdsHistory = (): boolean => !bridgeRevoked && ledgerSecurity.ledgerStatus().own === 'active';
-      const registrar = createEndpointRegistrar({
-        register: token => registerBridgeEndpoint({ apiUrl: opts.apiUrl, token, endpoint: bound.endpoint, bridgeId, label: osHostname() }),
-        tokens: relay.tokens, bridgeRevoked: () => bridgeRevoked, held: holdsHistory, log: line => console.warn(line),
-      });
-      accountRegistrar = registrar;
-      // Step 5: a refusal of a computer that holds its own history starts offline (with the held-history notice); any other refusal exits;
-      // a temporary failure starts offline (local API, sessions) and keeps retrying in the background.
-      const relayStart = await startRelay({ getToken: () => relay.tokens.getToken(), relayUrl: () => relay.relayUrl(),
-        bridgeRevoked: () => bridgeRevoked, apiUrl: opts.apiUrl, held: () => holdsHistory() ? heldHistoryNotice(ledgerSecurity.uniqueHistory()) : null });
-      if (relayStart.kind === 'revoked') { await revokedRestart(); return; }
-      if (relayStart.kind === 'exit') return fail(relayStart.message);
-      if (relayStart.kind === 'online') {
-        const registration = await registrar.registerNow(relayStart.token);
-        if (registration.kind === 'revoked') { await revokedRestart(); return; }
-        if (registration.kind === 'exit') return fail(registration.message);
-        if (registration.kind === 'retry') registrar.retryInBackground();
+      if (networkLocalOnly) {
+        auth = { ownerId: bound.accountId, userId: bound.accountId, token: '', centrifugoUrl: 'ws://127.0.0.1/disabled' };
       } else {
-        if (relayStart.notice) for (const line of relayStart.notice) console.warn(line);
-        else console.warn(`[Bridge] Could not reach the ftown server (${relayStart.reason}). Starting offline with the last relay URL; reconnecting in the background.`);
-        registrar.retryInBackground();
+        const relay = createAccountRelay({
+          apiUrl: opts.apiUrl, accountId: bound.accountId, bridgeId, authPrivateKey: bound.authPrivateKey, security: ledgerSecurity,
+          store: startup.store, server, hostname: () => osHostname(), localPort: () => hookPort,
+          relayUrlOverride: process.env.FTOWN_CENTRIFUGO_URL,
+          // The last relay URL the server named lets a later start come up while the server is unreachable.
+          savedRelayUrl: readSavedRelayUrl(dataDir, opts.apiUrl), onRelayUrl: url => saveRelayUrl(dataDir, url),
+          reconnect: () => reconnectRelay(),
+        });
+        accountRelay = relay;
+        releaseForRestart = async () => {
+          await localApiServer.closeTransfers();
+          relay.stop();
+          localApiServer.stop();
+          await ledgerSecurity.close();
+        };
+        // A browser that enrolled moments ago may not be in this replica yet: its refused request pulls the server ledger (rate-limited),
+        // so the browser's retry succeeds without waiting for the relay.
+        if (!subscribeApprovalRequired(ledgerSecurity, () => relay.onUnknownEndpoint())) {
+          console.warn('[Bridge] This security service has no approval-required signal; new browsers wait for the relay ledger update.');
+        }
+        // Only this bridge's own ledger endpoint is published, authenticated by its relay token.
+        // An active member of its own history may hold the only copy of it: a refusal never makes it exit or advise a reset.
+        const holdsHistory = (): boolean => !bridgeRevoked && ledgerSecurity.ledgerStatus().own === 'active';
+        const registrar = createEndpointRegistrar({
+          register: token => registerBridgeEndpoint({ apiUrl: opts.apiUrl, token, endpoint: bound.endpoint, bridgeId, label: osHostname() }),
+          tokens: relay.tokens, bridgeRevoked: () => bridgeRevoked, held: holdsHistory, log: line => console.warn(line),
+        });
+        accountRegistrar = registrar;
+        // Step 5: a refusal of a computer that holds its own history starts offline (with the held-history notice); any other refusal exits;
+        // a temporary failure starts offline (local API, sessions) and keeps retrying in the background.
+        const relayStart = await startRelay({ getToken: () => relay.tokens.getToken(), relayUrl: () => relay.relayUrl(),
+          bridgeRevoked: () => bridgeRevoked, apiUrl: opts.apiUrl, held: () => holdsHistory() ? heldHistoryNotice(ledgerSecurity.uniqueHistory()) : null });
+        if (relayStart.kind === 'revoked') { await revokedRestart(); return; }
+        if (relayStart.kind === 'exit') return fail(relayStart.message);
+        if (relayStart.kind === 'online') {
+          const registration = await registrar.registerNow(relayStart.token);
+          if (registration.kind === 'revoked') { await revokedRestart(); return; }
+          if (registration.kind === 'exit') return fail(registration.message);
+          if (registration.kind === 'retry') registrar.retryInBackground();
+        } else {
+          if (relayStart.notice) for (const line of relayStart.notice) console.warn(line);
+          else console.warn(`[Bridge] Could not reach the ftown server (${relayStart.reason}). Starting offline with the last relay URL; reconnecting in the background.`);
+          registrar.retryInBackground();
+        }
+        auth = { ownerId: bound.accountId, userId: bound.accountId, token: relayStart.kind === 'online' ? relayStart.token : '',
+          centrifugoUrl: relayStart.relayUrl };
       }
-      auth = { ownerId: bound.accountId, userId: bound.accountId, token: relayStart.kind === 'online' ? relayStart.token : '',
-        centrifugoUrl: relayStart.relayUrl };
     }
     const userId = auth.userId;
     const centrifugoUrl = auth.centrifugoUrl;
@@ -666,7 +744,7 @@ program
     } : {};
     const centrifugo = new CentrifugoClient(centrifugoUrl, auth.token, getToken, {
       ...ledgerOptions,
-      disabled: opts.local,
+      disabled: Boolean(opts.local || networkLocalOnly || workspaceRuntime),
       isSessionRetired: id => store.isRetired(id),
       // On a transport reconnect, re-publish the session snapshot. The UI does
       // not re-request its list on reconnect, so without this its session list
@@ -718,8 +796,11 @@ program
       if (!ready) throw new BridgeStartingError();
       return localApiServer.dispatchSecure(message);
     };
+    partialStartup.push(() => centrifugo.disconnect());
     const watchRegistry = new WatchRegistry();
+    partialStartup.push(() => watchRegistry.dispose());
     const directPeers = new DirectPeerManager({
+      localOnly: networkLocalOnly || !!workspaceRuntime,
       security,
       bridgeId,
       sendSignal: (msg) => {
@@ -739,6 +820,7 @@ program
     let browserAccess: BrowserAccess | undefined;
     let apiOrigin = '';
     try { apiOrigin = new URL(opts.apiUrl).origin; } catch { /* leave empty; only localhost origins accepted */ }
+    partialStartup.push(() => directPeers.closeAll());
     const loopbackServer = new LoopbackPeerServer({
       security,
       bridgeId,
@@ -754,6 +836,7 @@ program
     // all, so a bridge on the same network or VPN stays reachable without the relay. Connections land in the same peer manager,
     // where the encrypted hello decides what they may do. FTOWN_DIRECT_ADDRESS=0 turns the listener off.
     let addressed: AddressedSetup | null = null;
+    partialStartup.push(() => loopbackServer.closeAll(), () => addressed?.listener.stop());
     if (process.env.FTOWN_DIRECT_ADDRESS !== '0') {
       try {
         addressed = await startAddressedListener(dataDir, (pc, channel, pairId) => directPeers.adoptAddressed(pc, channel, pairId));
@@ -846,6 +929,7 @@ program
       getToken: () => ledgerRelay.tokens.getToken(),
       getSession: (sessionId) => store.loadSession(sessionId),
     });
+    partialStartup.push(() => pushNotifier?.stop());
     const attentionStore = new AttentionStore(
       (sessionId) => store.sessionDir(sessionId),
       500,
@@ -860,6 +944,7 @@ program
       },
     );
     localApiServer.setAttentionStore(attentionStore);
+    partialStartup.push(() => attentionStore.stopNotifications());
     const mailStore = new MailStore((sessionId) => store.sessionDir(sessionId));
     localApiServer.setMailStore(mailStore);
     const pullRequestStatuses = new PullRequestStatusService();
@@ -912,6 +997,7 @@ program
         }
       }
     });
+    partialStartup.push(stopPushSessionObserver, stopBoardObserver, () => boardPublisher?.stop());
     const handleSessionExit = (sid: string): void => {
       unregisterSession(sid);
       void coordination.onSessionExit(sid).catch((err) => {
@@ -937,7 +1023,13 @@ program
 
     // Direct bridge-to-bridge links: cross-bridge requests leave the relay once a link to the peer is open.
     let peerLinkAdmission: Promise<void> = Promise.resolve();
-    const peerLinks = new PeerLinks({
+    const peerLinks: PeerLinks = new PeerLinks({
+      roster: workspaceRuntime ? new WorkspacePeerSync(dataDir, workspaceRuntime.snapshot.workspaceId, () => {
+        workspaceChanged();
+        peerLinks.revalidate();
+      }) : undefined,
+      iceServers: networkLocalOnly ? [] : undefined,
+      hybridTls: workspaceRuntime?.tls ?? (accountRelay || networkLocalOnly ? loadPeerTlsPolicy(dataDir, security.endpoint.id, process.env.FTOWN_PEER_HYBRID_TLS) : undefined),
       bridgeId, endpointId: security.endpoint.id, peers: () => security.peerBridges(),
       onRevoked: listener => security.onRevoked(listener),
       execute: (packet, route) => executeSecurePacket(security, packet, route, async message => {
@@ -949,8 +1041,29 @@ program
         return accepted;
       }),
     });
+    partialStartup.push(() => peerLinks.closeAll());
+    if (peerLinks.hybridTls?.independentTrust) {
+      const manualPeerAddresses = parsePeerLanAddressOverrides(process.env.FTOWN_PEER_LAN_ADDRESSES);
+      await startPeerLan({
+        statePort: workspaceRuntime ? Number(process.env.FTOWN_WORKSPACE_ENROLLMENT_PORT ?? 47642) : undefined,
+        links: peerLinks, dataDir, scope: workspaceRuntime?.snapshot.workspaceId ?? auth.ownerId,
+        peers: () => security.peerBridges(),
+        discoveryIdentity: { endpointId: security.endpoint.id, keyPair: security.identity.keyPair },
+        strictDiscovery: workspaceRuntime?.snapshot.policy === 'strict',
+        bootstrap: peer => manualPeerAddresses.get(peer.bridgeId)
+          ?? workspaceRuntime?.peerAddresses(peer.endpoint.id),
+        port: process.env.FTOWN_PEER_LAN_PORT === undefined ? undefined : Number(process.env.FTOWN_PEER_LAN_PORT),
+      }).catch(error => {
+        if (workspaceRuntime && networkLocalOnly) throw error;
+        console.warn('[Peers] Could not start LAN listener:', error instanceof Error ? error.message : String(error));
+      });
+    }
     const peerControl = new PeerControl(security, centrifugo, peerLinks);
+    workspaceRendezvous = workspaceRuntime ? attachWorkspaceRendezvous(workspaceRuntime, security, peerLinks, peerControl, localApiServer, {
+      localOnly: networkLocalOnly, brokerOrigin: browserOrigin, presence: process.env.FTOWN_WORKSPACE_PRESENCE !== '0',
+    }) : undefined;
     teamOutbox = new PeerTeamOutbox(join(dataDir, 'team-outbox-' + security.endpoint.id + '.sqlite'), peerControl);
+    partialStartup.push(() => teamOutbox.close());
     const hierarchyWrites = new SessionHierarchyWrites();
     const sessionFactoryDeps: CreateFtownSessionDeps = {
       hierarchyWrites,
@@ -1068,11 +1181,7 @@ program
     });
 
     // Session operations shared by local HTTP and dashboard RPC.
-    // Which launch defaults the installed codex and claude understand; until it answers, the current defaults are assumed.
-    void probeLaunchCapabilities().then(() => {
-      if (!launchCapabilities.codexApproveForMe) console.log('[Bridge] codex predates --approve-for-me: codex sessions keep the bypass flags');
-      if (!launchCapabilities.claudeAutoMode) console.log('[Bridge] claude predates auto mode: claude sessions keep their default permission mode');
-    }).catch(() => {});
+    partialStartup.push(() => terminalOutput.stop());
     const sessionController = new SessionController({
       store,
       runner,
@@ -1104,7 +1213,8 @@ program
     pullRequestEvents.setTreeEventEmitter((session, kind, summary, ref) =>
       coordination.emit(session, kind, summary, ref),
     );
-    pullRequestEvents.start();
+    partialStartup.push(() => pullRequestEvents.stop());
+    if (!networkLocalOnly) pullRequestEvents.start();
 
     const updateHome = realpathSync(homedir());
     const stagingRoot = join(updateHome, '.ftown', 'updates');
@@ -1116,7 +1226,7 @@ program
       bridgeId, currentVersion: BRIDGE_VERSION, stagingRoot, resuming: !!updateRestart,
       restart: { mode: opts.local ? 'local' : 'cloud', home: updateHome, dataDir: join(updateHome, '.ftown', 'data'), cwd: process.cwd(),
         apiUrl: opts.apiUrl, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id },
-      support: () => !opts.allowUpdates ? 'not_enabled' : process.platform === 'win32' || !!opts.solo ||
+      support: () => !opts.allowUpdates || networkLocalOnly || workspaceConfigured ? 'not_enabled' : process.platform === 'win32' || !!opts.solo ||
         !canonicalLaunch || realpathSync(dataDir) !== realpathSync(defaultDataDir) ? 'unsupported_launch' : null,
       busy: async () => {
         if (!resurrectionComplete || watchReattachInFlight.size) return true;
@@ -1175,6 +1285,7 @@ program
       } catch { /* already gone or owned by a newer bridge */ }
     };
     process.on('exit', cleanupPointer);
+    partialStartup.push(() => { process.off('exit', cleanupPointer); cleanupPointer(); });
 
     function publishScreenDump(sid: string): void {
       terminalOutput.publishScreenDump(sid);
@@ -1252,15 +1363,22 @@ program
     };
     localApiServer.setHandoff(runHandoff);
     const projectBoards = new ProjectBoardStore(dataDir, bridgeId);
+    const authoritativeRoster = () => {
+      if (!workspaceRuntime) return true;
+      const roster = workspaceRuntime.snapshot;
+      return roster.leaseUntil > Date.now() || roster.revoked.includes(security.endpoint.id);
+    };
     const peerCache = await startPeerSessionCache(peerControl, join(dataDir, "peer-sessions-" + security.endpoint.id + ".json"), rows => {
       for (const id of new Set(rows.filter(row => row.parentBridgeId === bridgeId).map(row => row.parentSessionId))) {
         if (id) scheduleBoard(id);
       }
-    });
+    }, authoritativeRoster);
+    partialStartup.push(() => peerCache.stop());
     remoteChildren = async (managerId) => (await peerCache.list()).flatMap(child =>
         child.parentSessionId === managerId && child.parentBridgeId === bridgeId && child.status !== 'disconnected'
           ? [{ ...child, status: child.status }] : []);
-    const projectDirectory = await startPeerProjectDirectory(peerControl, join(dataDir, "peer-projects-" + security.endpoint.id + ".json"));
+    const projectDirectory = await startPeerProjectDirectory(peerControl, join(dataDir, "peer-projects-" + security.endpoint.id + ".json"), authoritativeRoster);
+    partialStartup.push(() => projectDirectory.stop());
     const storageMoves = new ProjectStorageMoves(dataDir, bridgeId, projectBoards, peerControl, projectDirectory.rememberMove);
     localApiServer.setLocalProjects(() => projectBoards.list());
     const findDiscussionSession = (origin: string, id: string) => discussionSession(bridgeId, sid => store.loadSession(sid), peerControl, origin, id);
@@ -1341,6 +1459,7 @@ program
         .finally(() => { maintenance = undefined; });
     }, 30_000);
     ticketTimer.unref();
+    partialStartup.push(() => clearInterval(ticketTimer));
     const hostResources = hostResourceSampler(dataDir);
     const dispatchCommand = async (message: VerifiedApplication): Promise<ApplicationJson> => {
       if (!ready) return { type: 'command_response', response: { requestId: message.envelope.messageId, success: false, error: 'bridge_offline' } };
@@ -1375,6 +1494,14 @@ program
       relayUserId: userId }, dispatchCommand, updateEffects);
     localApiServer.setPeerControl(peerControl, peerLinks, join(dataDir, 'folder-transfers'), peerCache.list, hostResources);
     localApiServer.startInstructionSync(security.bridgeId);
+    if (workspaceRuntime) {
+      stopWorkspaceBrowserGateway = await startWorkspaceBrowserGateway(workspaceRuntime, hookPort, loopbackServer);
+      nativeControl = await startWorkspaceNativeControl({ dataDir, bridgeId, bridgeEndpointId: security.endpoint.id,
+        policy: security.policy, ready: () => ready, sessionController, localApiServer, store, terminalManager,
+        port: process.env.FTOWN_WORKSPACE_NATIVE_PORT === undefined ? undefined : Number(process.env.FTOWN_WORKSPACE_NATIVE_PORT),
+      });
+      workspaceRendezvous?.start();
+    }
 
     // Solo: the hub child must be healthy before connecting (L1 gates the
     // transport, not the front). A failed hub is fatal for solo — exit cleanly
@@ -1403,8 +1530,15 @@ program
           ready = true;
           console.log('[Bridge] Ready and listening for commands');
           if (bridgePointerPublished) {
-            // Invitations are for Solo and --local only; an account bridge trusts the browsers its passkey ledger lists.
-            if (opts.local || opts.solo) console.log('[Bridge] Encrypted endpoint ready. Run ftown security invite to pair a browser.');
+            if (workspaceConfigured) {
+              if (workspaceRuntime?.snapshot.writerId === security.endpoint.id) {
+                console.log('[Bridge] Trusted-local workspace writer ready. Use ftown workspace owner --host <private-ip> for native enrollment. Run only sessions you trust with this account.');
+              } else {
+                console.log('[Bridge] Workspace member ready. Manage enrollment on the workspace writer.');
+              }
+            }
+            // Legacy browser invitations are for Solo and --local; account bridges use the passkey ledger.
+            else if (opts.local || opts.solo) console.log('[Bridge] Encrypted endpoint ready. Run ftown security invite to pair a browser.');
             else console.log('[Bridge] Encrypted endpoint ready. Browsers signed in to your account with a passkey can reach this computer.');
           }
         }
@@ -1423,7 +1557,7 @@ program
             .map(session => session.id));
           if (updateRestart && !shutdownRun) {
             if (!bridgePointerPublished) throw new Error('Update restart pointer unavailable');
-            if (!opts.local) await centrifugo.waitUntilSecureCommandsReady(45_000);
+            if (!opts.local && !networkLocalOnly && !workspaceConfigured) await centrifugo.waitUntilSecureCommandsReady(45_000);
             await finishUpdateRestartAdmission(updateAdmission, () => reportUpdateReady({ version: BRIDGE_VERSION, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id }));
             if (shutdownRun) return;
             ready = true;
@@ -1435,10 +1569,12 @@ program
       })();
     }, 2000);
 
+    partialStartup.push(() => clearTimeout(startupTimer));
     const autoUpdateTimer = setInterval(() => {
       if (ready) void updates.checkAutomaticUpdate().catch(error => console.error('[Bridge] Automatic update check failed:', error));
     }, 30 * 60_000);
     autoUpdateTimer.unref();
+    partialStartup.push(() => clearInterval(autoUpdateTimer));
 
     // Leaves tmux sessions running and the process alive; a revoked restart re-executes this same PID
     // afterwards, so the local port, pointer, relay connection and timers must all be released here.
@@ -1447,6 +1583,9 @@ program
         console.log('\n[Bridge] Shutting down...');
         ready = false;
         clearTimeout(startupTimer);
+        workspaceRendezvous?.close();
+        stopWorkspaceBrowserGateway?.();
+        stopWorkspace?.();
         clearInterval(autoUpdateTimer);
         clearInterval(ticketTimer);
         try {
@@ -1472,7 +1611,7 @@ program
           centrifugo.disconnect();
 
           const drained = await Promise.allSettled([
-            teamOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
+            nativeControl?.close(), teamOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
             maintenance, ...deliveries.values(),
             // An already-started resurrection can still attach a PTY. Detach once it finishes.
             Promise.resolve(startupWork).then(() => terminalOutput.stop()),
@@ -1507,13 +1646,25 @@ program
     };
     process.on('SIGINT', onStopSignal);
     process.on('SIGTERM', onStopSignal);
+    // Run optional external probes only after all required listeners have opened.
+    void probeLaunchCapabilities().then(() => {
+      if (!launchCapabilities.codexApproveForMe) console.log('[Bridge] codex predates --approve-for-me: codex sessions keep the bypass flags');
+      if (!launchCapabilities.claudeAutoMode) console.log('[Bridge] claude predates auto mode: claude sessions keep their default permission mode');
+    }).catch(() => {});
+
   });
 
 registerLocalBrowserCommands(program);
 try {
   await program.parseAsync(argv, { from: 'user' });
+  partialStartup.length = 0;
   return 0;
 } catch (error) {
+  // Signal every acquired resource before waiting: a pending snapshot can be blocked on a peer socket.
+  // The instance remains exclusively held until all cleanup callbacks have settled.
+  const settled = await Promise.allSettled(partialStartup.reverse().map(async close => close()));
+  for (const result of settled) if (result.status === 'rejected') console.warn('[Bridge] Startup cleanup failed:', result.reason);
+  releaseFailedInstance?.();
   if (error instanceof CommanderError) return error.exitCode;
   throw error;
 }

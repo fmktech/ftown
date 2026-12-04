@@ -11,9 +11,9 @@ it('remembers the last peer status across restart and clears it on an empty owne
   const peer = { bridgeId: 'b', endpointId: 'key-b', label: 'B', approvedAt: 'today' };
   const row = { id: 'child', bridgeId: 'b', name: 'child', parentSessionId: 'root', projectName: 'Shared',
     status: 'running', createdAt: 'yesterday', updatedAt: 'today' };
-  let online = true;
+  let online = true, rosterCurrent = true;
   let rows = [row];
-  const peers = { list: async () => [peer], http: async () => {
+  const peers = { list: async () => rosterCurrent ? [peer] : [], http: async () => {
     if (!online) throw new Error('offline');
     return { status: 200, body: { sessions: rows } };
   } };
@@ -22,7 +22,11 @@ it('remembers the last peer status across restart and clears it on an empty owne
     await cache.refresh();
     await cache.stop();
     online = false;
-    cache = await startPeerSessionCache(peers, path);
+    rosterCurrent = false;
+    cache = await startPeerSessionCache(peers, path, undefined, () => rosterCurrent);
+    await cache.refresh();
+    assert.deepEqual(await cache.list(), []);
+    rosterCurrent = true;
     await cache.refresh();
     assert.deepEqual(await cache.list(), [row]);
     online = true;

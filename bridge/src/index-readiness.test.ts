@@ -86,6 +86,8 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const mkdirSync = () => {};
     const writeFileSync = () => { if (${pointerFails}) throw new Error('inert pointer write failure'); };
     ${pointerPublished?.getText(indexTree) ?? ''}
+    const workspaceConfigured = false;
+    const networkLocalOnly = false;
     const bridgeId = 'isolated-bridge';
     const security = { revalidate: async () => {}, endpoint: { id: 'inert' } };
     const updates = {}; const updateEffects = {};

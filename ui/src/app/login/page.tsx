@@ -159,6 +159,7 @@ export default function LoginPage() {
         <h1 className="text-xl font-bold text-[var(--accent)] mb-2">ftown</h1>
         <p className="text-[var(--text-secondary)] text-sm mb-8 font-[family-name:var(--font-sans)]">Sign in with your passkey</p>
 
+        <Link href="/workspace/connect" className="btn-ghost block text-center mb-2">Open bridge-owned workspace</Link>
         <Link href="/local" className="btn-ghost block text-center mb-6">This computer — no account needed</Link>
 
         {error && (

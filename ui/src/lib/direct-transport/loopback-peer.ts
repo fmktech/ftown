@@ -1,3 +1,4 @@
+import { workspaceGatewayOrigin } from '../../../../bridge/src/workspace/browser-invitation';
 import { PeerHeartbeat } from './peer-heartbeat';
 import { applicationJson, type SecureEndpointRuntime } from "../secure-endpoint-runtime";
 import type { ApplicationJson, ApplicationRoute } from "@security/protocol";
@@ -38,6 +39,8 @@ export interface LoopbackPeerOptions {
   bridgeId: string;
   clientId: string;
   port: number;
+  /** Private HTTPS workspace origin whose /ws route carries the same encrypted frames. */
+  gatewayOrigin?: string;
   /** Legacy source compatibility only; never sent or used for authorization. */
   nonce?: string;
   securityRuntime?: SecureEndpointRuntime;
@@ -80,7 +83,7 @@ const defaultWebSocketFactory: WebSocketFactory = (url) =>
  */
 export class LoopbackPeer implements LoopbackPeerApi {
   private readonly clientId: string;
-  private readonly port: number;
+  private readonly socketOrigin: string;
   private readonly bridgeId: string;
   private readonly pairId = crypto.randomUUID();
   private readonly securityRuntime?: SecureEndpointRuntime;
@@ -111,7 +114,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   constructor(opts: LoopbackPeerOptions) {
     this.clientId = opts.clientId;
-    this.port = opts.port;
+    this.socketOrigin = opts.gatewayOrigin ? workspaceGatewayOrigin(opts.gatewayOrigin).replace(/^https:/, 'wss:') : `ws://127.0.0.1:${opts.port}`;
     this.bridgeId = opts.bridgeId;
     this.securityRuntime = opts.securityRuntime;
     this.wsFactory = opts.wsFactory ?? defaultWebSocketFactory;
@@ -139,7 +142,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   }
 
   private openSocket(): void {
-    const url = `ws://127.0.0.1:${this.port}/ws?pairId=${encodeURIComponent(this.pairId)}`;
+    const url = `${this.socketOrigin}/ws?pairId=${encodeURIComponent(this.pairId)}`;
     const ws = this.wsFactory(url);
     this.ws = ws;
     ws.onopen = () => this.onOpen();

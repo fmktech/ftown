@@ -1,8 +1,12 @@
+import { createPeerPqIdentity } from './peer-pq-identity.js';
+import { startPeerLan } from './peer-lan.js';
+import { trustPeer } from './peer-pq-trust.js';
+import { loadPeerTlsPolicy } from './peer-tls-policy.js';
 import { ProjectStorageMoves } from './project-storage-move.js';
 import { ProjectBoardStore } from './project-board-store.js';
 import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
 import { TICKET_NOTIFICATION_INBOX, TICKET_NOTIFICATION_WIRE } from './ticket-notification-protocol.js';
-import { startPeerProjectDirectory } from './peer-session-cache.js';
+import { startPeerProjectDirectory, startPeerSessionCache } from './peer-session-cache.js';
 import { PROJECT_DIRECTORY } from './project-directory-protocol.js';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -197,6 +201,33 @@ test('presence probes remain independent of an unavailable data link', async t =
   assert.equal(transport.sent, 1, 'overlapping callers share one relay probe');
   transport.online = true;
   assert.deepEqual((await peers.list(true)).map(peer => peer.online), [true]);
+});
+
+test('background workspace snapshot and presence refreshes use private discovery; an explicit dial can use hosted signaling', async t => {
+  const w = await world();
+  const studio = await bridge(t, w, w.studio, w.both);
+  const transport = relay(w, studio, echo);
+  let localDials = 0, hostedOffers = 0;
+  const control = new PeerControl(studio, transport, {
+    channel: () => null, exchange: async () => { throw new Error('No open route'); },
+    ensureLan: async () => { localDials++; return false; },
+    ensure: async (_peer, signal) => { await signal({ pairId: randomUUID(), sdp: 'offer' }); return false; },
+  });
+  control.setWorkspaceRendezvous({
+    available: (_id, path) => path === 'broker',
+    exchange: async () => { hostedOffers++; return { sdp: 'answer' }; },
+  });
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-passive-snapshots-'));
+  const sessions = await startPeerSessionCache(control, join(dir, 'sessions'));
+  const projects = await startPeerProjectDirectory(control, join(dir, 'projects'));
+  t.after(async () => { await Promise.all([sessions.stop(), projects.stop()]); await rm(dir, { recursive: true, force: true }); });
+  await Promise.all([sessions.refresh(), projects.refresh()]);
+  assert.equal((await control.list(true))[0].online, false);
+  assert.ok(localDials > 0);
+  assert.equal(hostedOffers, 0);
+  assert.equal(await control.connectDirect('Desk'), false);
+  assert.equal(hostedOffers, 1);
+  assert.equal(transport.sent, 0);
 });
 
 // ---- Direct bridge-to-bridge links ----
@@ -481,12 +512,28 @@ test('a local instruction request reads the paired bridge file over the direct l
   assert.equal(transport.sent, signaled);
 });
 
-test('the first request opens a direct link and later requests bypass the relay', async t => {
+test('cold requests share one direct dial within their own deadline and later requests bypass the relay', async t => {
   const w = await world();
   const { peers, transport, studioLinks, deskLinks, connections, settle } = await linked(t, w);
 
   assert.equal((await peers.list())[0].direct, false);
-  assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
+  const signaling = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const exchange = transport.peerExchange;
+  transport.peerExchange = async (...args) => {
+    signaling.resolve();
+    await proceed.promise;
+    return exchange(...args);
+  };
+  const first = peers.http('Desk', 'GET', '/api/sessions');
+  const concurrent = peers.http('Desk', 'GET', '/api/archive');
+  try {
+    await signaling.promise;
+    await assert.rejects(peers.http('Desk', 'GET', '/api/sessions', undefined, 50),
+      (error: unknown) => error instanceof PeerTargetError && error.status === 503 && /request not sent/.test(error.message));
+  } finally { proceed.resolve(); }
+  assert.deepEqual((await Promise.all([first, concurrent])).map(result => result.status), [200, 200]);
+  assert.equal(transport.sent, 2, 'one relay handshake and one offer opened the shared direct link');
   await settle();
   assert.deepEqual(studioLinks.status().map(link => link.bridgeId), ['desk-0001']);
   assert.deepEqual(deskLinks.status().map(link => link.bridgeId), ['studio']);
@@ -539,23 +586,27 @@ test('a link accepts only envelopes sealed for it, only cross-bridge requests, a
     (error: unknown) => error instanceof BridgeSecurityError && error.code === 'wrong_context');
 });
 
-test('a dropped link reports an unconfirmed write and reconnects for the next request', async t => {
-  const w = await world();
-  const { peers, transport, connections, studioLinks, settle } = await linked(t, w);
-  await peers.http('Desk', 'GET', '/api/sessions'); await settle();
-  assert.equal(studioLinks.status().length, 1);
+test('a lost owner reply stops a write but a read can recover on a fresh direct link', async t => {
+  const { peers, transport, connections, studioLinks } = await linked(t, await world());
+  await peers.http('Desk', 'GET', '/api/sessions');
+  // Drop the link as the owner sends its encrypted reply, with time left to retry.
+  const loseNextReply = () => {
+    const owner = connections.at(-1)!.channel!;
+    owner.sendMessage = () => { owner.close(); return false; };
+  };
 
-  // The peer stops answering on the link: the change is in doubt, so it is not sent again over the relay.
-  const before = transport.sent;
-  connections[0].channel!.drop = true;
-  const pending = peers.http('Desk', 'POST', '/api/sessions', { prompt: 'once' }, 50);
-  await assert.rejects(pending, /Direct link lost/);
-  assert.equal(transport.sent, before);
-  assert.equal(studioLinks.status().length, 0, 'the unanswered link is closed');
+  const beforeWrite = transport.sent;
+  loseNextReply();
+  await assert.rejects(peers.http('Desk', 'POST', '/api/sessions', { prompt: 'once' }),
+    (error: unknown) => error instanceof PeerTargetError && error.status === 504 && /may have been applied/.test(error.message));
+  assert.equal(transport.sent, beforeWrite, 'an uncertain write must not negotiate a retry');
+  assert.equal(studioLinks.status().length, 0);
 
-  // The next request negotiates a new direct link.
+  assert.ok(await peers.connectDirect('Desk'));
+  const beforeRead = transport.sent;
+  loseNextReply();
   assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
-  assert.ok(transport.sent > before);
+  assert.ok(transport.sent > beforeRead, 'the read negotiated a replacement direct link');
 });
 
 test('an unanswered read reports loss without putting its request on the relay', async t => {
@@ -608,7 +659,8 @@ test('a failed link attempt backs off instead of retrying on every request', asy
 
 after(() => cleanup());
 
-test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never send bulk via the relay', { timeout: 60_000 }, async t => {
+for (const path of ['WebRTC', 'LAN cold restart'] as const) test(`two paired bridges read a board and copy a multi-MiB snapshot over a pinned ${path} link`, { timeout: 60_000 }, async t => {
+  const lan = path === 'LAN cold restart';
   const w = await world();
   const sender = await bridge(t, w, w.studio, w.both);
   const recipient = await bridge(t, w, w.desk, w.both);
@@ -619,7 +671,7 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
   const target = join(dir, 'target');
   await mkdir(join(source, 'sub', 'empty'), { recursive: true });
   const file = join(source, 'sub', 'fixture');
-  const fixtureMiB = 64;
+  const fixtureMiB = lan ? 4 : 64;
   const fixture = randomBytes(fixtureMiB * 1024 ** 2);
   const expected = createHash('sha256').update(fixture).digest('hex');
   await writeFile(file, fixture);
@@ -643,12 +695,21 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
   };
   const sourceCLI = await setup(sender, sourceApi);
   const targetCLI = await setup(recipient, targetApi);
+  const authenticatedSenders = new Set<string | undefined>();
   let highWater = 0;
-  function links(security: BridgeSecurityService, api: LocalApiServer): PeerLinks {
+  let textFrames = 0, fileBytesExposed = false;
+  const filePrefix = fixture.subarray(0, 32);
+  const senderDir = join(dir, 'studio'), recipientDir = join(dir, 'desk');
+  const [studioIdentity, deskIdentity] = await Promise.all([createPeerPqIdentity(senderDir), createPeerPqIdentity(recipientDir)]);
+  trustPeer(senderDir, sender.endpoint.id, recipient.bridgeId, recipient.endpoint.id, deskIdentity.fingerprint256);
+  trustPeer(recipientDir, recipient.endpoint.id, sender.bridgeId, sender.endpoint.id, studioIdentity.fingerprint256);
+  function links(security: BridgeSecurityService, api: LocalApiServer, dataDir: string): PeerLinks {
     return new PeerLinks({
       bridgeId: security.bridgeId, endpointId: security.endpoint.id, peers: () => security.peerBridges(),
+      hybridTls: loadPeerTlsPolicy(dataDir, security.endpoint.id, 'pinned'),
       log: message => t.diagnostic(message),
       factory: name => {
+        assert.equal(lan, false, 'LAN cold restart must not initialize ICE or STUN');
         const pc = new PeerConnection(name, { iceServers: [] });
         return {
           setRemoteDescription: (sdp, type) => pc.setRemoteDescription(sdp, type as 'offer' | 'answer'),
@@ -657,11 +718,13 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
             const channel = pc.createDataChannel(label);
             return {
               sendMessage(message) {
+                textFrames++;
                 const sent = channel.sendMessage(message);
                 highWater = Math.max(highWater, channel.bufferedAmount());
                 return sent;
               },
               sendMessageBinary(message) {
+                if (message.includes(filePrefix)) fileBytesExposed = true;
                 const sent = channel.sendMessageBinary(message);
                 highWater = Math.max(highWater, channel.bufferedAmount());
                 return sent;
@@ -683,11 +746,32 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
           close: () => pc.close(),
         };
       },
-      execute: (packet, route) => executeSecurePacket(security, packet, route, message => api.dispatchSecure(message)),
+      execute: (packet, route) => {
+        authenticatedSenders.add(route.authenticatedEndpointId);
+        return executeSecurePacket(security, packet, route, message => api.dispatchSecure(message));
+      },
     });
   }
-  const sourceLinks = links(sender, sourceApi);
-  const targetLinks = links(recipient, targetApi);
+  let sourceLinks = links(sender, sourceApi, senderDir);
+  let targetLinks = links(recipient, targetApi, recipientDir);
+  if (lan) {
+    const base = { host: '127.0.0.1', scope: w.root.accountId, discovery: false };
+    const startSource = (port: number, bootstrapPort?: number) => startPeerLan({ ...base, port,
+      dataDir: senderDir, links: sourceLinks, peers: () => sender.peerBridges(),
+      bootstrap: () => bootstrapPort ? { host: base.host, port: bootstrapPort } : undefined });
+    const startTarget = (port: number) => startPeerLan({ ...base, port,
+      dataDir: recipientDir, links: targetLinks, peers: () => recipient.peerBridges() });
+    const firstTarget = await startTarget(0);
+    const firstSource = await startSource(0, firstTarget.port);
+    assert.equal(await firstSource.dial(sender.peerBridges()[0]), true);
+    sourceLinks.closeAll();
+    targetLinks.closeAll();
+    sourceLinks = links(sender, sourceApi, senderDir);
+    targetLinks = links(recipient, targetApi, recipientDir);
+    // Fresh link managers and empty in-memory routing state. Only the verified on-disk addresses survive.
+    await startTarget(firstTarget.port);
+    await startSource(firstSource.port);
+  }
   t.after(async () => {
     await Promise.all([sourceApi.closeTransfers(), targetApi.closeTransfers()]);
     sourceLinks.closeAll();
@@ -696,10 +780,16 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
   });
   const toTarget = relay(w, recipient, message => targetApi.dispatchSecure(message));
   const toSource = relay(w, sender, message => sourceApi.dispatchSecure(message));
+  if (lan) {
+    toTarget.peerChannel = () => null;
+    toSource.peerChannel = () => null;
+    toTarget.online = toSource.online = false;
+  }
   const peers = new PeerControl(sender, toTarget, sourceLinks);
   sourceApi.setPeerControl(peers, sourceLinks, join(dir, 'sender-journal'));
   targetApi.setPeerControl(new PeerControl(recipient, toSource, targetLinks), targetLinks, join(dir, 'recipient-journal'));
 
+  if (lan) assert.equal((await peers.list(true))[0].online, true, 'a cold presence probe reaches the persisted LAN contact');
   await assert.rejects(peers.http('Desk', 'POST', TRANSFER_WIRE, { chunk: 'fixture' }), /dedicated direct/);
   assert.equal(toTarget.sent, 0);
   const invitation = await targetCLI({ action: 'receive', bridge: 'Studio', path: target });
@@ -716,8 +806,24 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
   assert.equal(last.state, 'installed', last.error);
   assert.equal(last.entries, 4);
   assert.equal((await targetCLI({ action: 'status', id: invitation.id })).bytes, last.bytes);
-  assert.equal(toTarget.sent, 2, 'relay carried only hello and link signaling');
+  assert.equal(toTarget.sent, lan ? 0 : 2, 'only the remote WebRTC route used public signaling');
   assert.equal(toSource.sent, 0);
+  const projectBoards = new ProjectBoardStore(join(dir, 'boards'), recipient.bridgeId);
+  const projectId = randomUUID(), ticketId = randomUUID();
+  const board = { projectId, bridgeId: recipient.bridgeId };
+  projectBoards.mutate({ ...board, action: 'create_project', name: 'Hybrid transport' });
+  projectBoards.mutate({ ...board, action: 'create_ticket', ticketId, title: 'Native data channel' });
+  targetApi.setBoardCommands({ bridgeId: recipient.bridgeId, security: recipient, projectBoards, ready: () => true, deliverProject: async () => {} });
+  toTarget.online = false;
+  const response = await peers.http('Desk', 'POST', '/api/project-board/get_project_board', { projectId });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, JSON.parse(JSON.stringify(projectBoards.read(projectId))));
+  assert.deepEqual([...authenticatedSenders], [sender.endpoint.id]);
+  assert.equal((await peers.list())[0].network, lan ? 'lan' : 'webrtc');
+  assert.equal(sourceLinks.protection(recipient.bridgeId), 'pinned-pq-tls');
+  assert.equal(targetLinks.protection(sender.bridgeId), 'pinned-pq-tls');
+  assert.equal(textFrames, 0, 'the data channel should carry TLS records for the board request and the transfer controls');
+  assert.equal(fileBytesExposed, false, 'file contents must also go through the negotiated TLS channel');
   assert.equal(createHash('sha256').update(await readFile(join(target, 'sub', 'fixture'))).digest('hex'), expected);
   assert.deepEqual((await readdir(target)).sort(), ['empty-file', 'sub']);
   assert.deepEqual(await readdir(join(target, 'sub', 'empty')), []);
@@ -740,7 +846,7 @@ test('two paired bridges copy a multi-MiB snapshot over native WebRTC and never 
   }
   assert.equal((await targetCLI({ action: 'status', id: second.id })).state, 'cancelled');
   assert.ok(!(await readdir(dir)).some(name => name.startsWith('.ftown-transfer-')));
-  assert.equal(toTarget.sent, 2, 'a second transfer reused the direct link');
+  assert.equal(toTarget.sent, lan ? 0 : 2, 'a second transfer reused the direct link');
 });
 
 test('the encrypted relay cannot admit direct-only requests', async t => {

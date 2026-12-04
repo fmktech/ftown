@@ -2,7 +2,6 @@ import { spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { acquireBridgeInstance } from './bridge-instance.js';
 import { resolveDefaultDataDir } from './ftown-home.js';
 import { debuglog } from 'node:util';
 import { reexec } from './identity-reset.js';
@@ -162,20 +161,34 @@ async function spawnCommand(command: string, args: string[], env: NodeJS.Process
   });
 }
 
-async function reserveStartupUpgrade(args: string[]): Promise<UpgradeTransaction> {
+function startupDataDir(args: string[]): string {
   let dataDir = resolveDefaultDataDir();
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--data-dir' && args[i + 1]) dataDir = resolve(args[++i]);
     else if (args[i].startsWith('--data-dir=')) dataDir = resolve(args[i].slice('--data-dir='.length));
   }
-  const instance = await acquireBridgeInstance(dataDir);
+  return dataDir;
+}
+
+async function reserveStartupUpgrade(args: string[]): Promise<UpgradeTransaction> {
+  const dataDir = startupDataDir(args);
+  const { acquireReadyWorkspaceBridgeInstance } = await import('./workspace/cutover.js');
+  const instance = await acquireReadyWorkspaceBridgeInstance(dataDir);
   try {
+    if (hasWorkspaceStartupState(dataDir)) throw new Error('Workspace trust state requires a verified workspace upgrade');
     const upgrade = beginUpgrade();
     return {
       commit() { try { upgrade.commit(); } finally { instance.close(); } },
       async rollback() { try { return await upgrade.rollback(); } finally { instance.close(); } },
     };
   } catch (error) { instance.close(); throw error; }
+}
+
+function hasWorkspaceStartupState(dataDir: string): boolean {
+  return [
+    'workspace-v3/trust.sqlite', 'workspace-v3/writer-only', 'workspace-v3/reenrollment.pending',
+    'security/workspace-continuity.sqlite', '.workspace-cutover-v3/staged', '.workspace-cutover-v3/legacy', '.workspace-cutover-v3/complete',
+  ].some(path => lstatSync(join(dataDir, path), { throwIfNoEntry: false }) !== undefined);
 }
 
 const dependencies: StartDependencies = {
@@ -188,7 +201,9 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
   const env = deps.env ?? process.env;
   const args = argv.filter(arg => arg !== '--no-update');
   const helpOnly = args.length === 1 && (args[0] === '--help' || args[0] === '-h');
-  const skipUpdate = ['pair', 'devices', 'revoke'].includes(argv[0]) || argv.includes('--rotate-key') || argv.includes('--no-update') || argv.includes('--help') || argv.includes('-h')
+  // A workspace installs verified software independently of the legacy registry updater.
+  const dataDir = startupDataDir(args);
+  const skipUpdate = args.includes('--local-only') || hasWorkspaceStartupState(dataDir) || ['pair', 'devices', 'revoke'].includes(argv[0]) || argv.includes('--rotate-key') || argv.includes('--no-update') || argv.includes('--help') || argv.includes('-h')
     || env.FTOWN_NO_AUTO_UPDATE === '1' || env.FTOWN_UPGRADE_DONE === '1' || !!env.FTOWN_VERSION
     || !!env.CI || !!env.NODE_TEST_CONTEXT || env.NODE_ENV === 'test';
   if (!skipUpdate) {
@@ -203,7 +218,7 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
     } catch (error) {
       (deps.debug ?? debuglog('ftown'))(`ftown update check skipped: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (latest) {
+    if (latest && !hasWorkspaceStartupState(dataDir)) {
       // Setup can invalidate readiness or replace files even when it fails.
       // Load the current bridge first so it remains available for fallback.
       deps.assertReady();

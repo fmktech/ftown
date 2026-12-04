@@ -81,3 +81,28 @@ add a PWA or offline UI cache. Browsers may request local-network permission;
 that permission and local bridge approval are both necessary. `--local` binds
 only to loopback, so it controls this computer, not another LAN machine. Existing
 `--solo` remains the bundled LAN panel/hub deployment described in [solo.md](solo.md).
+
+## Bridge-owned workspaces
+
+A workspace created with standard browser access can enroll a browser using a passkey and an installation-specific encryption key. On its enrollment bridge, create an invitation for the stable HTTPS address that serves the FTown web UI.
+
+```sh
+ftown invite --role browser --origin https://ftown.example
+```
+
+Open the private invitation on the bridge computer. Choose **Create passkey**, confirm the passkey, and compare the code with the pending request shown by `ftown workspace pending` on the bridge. Approve the matching request with `ftown approve <invite-id> <comparison>`. Choose **Unlock with passkey** to open the dashboard. For later visits, bookmark `/workspace/connect` at the same web address.
+
+### Connect a phone over Wi-Fi or VPN
+
+Configure the enrollment bridge’s standard-browser gateway before starting the bridge. Set `FTOWN_WORKSPACE_BROWSER_BIND` to its private interface IP and `FTOWN_WORKSPACE_BROWSER_ORIGIN` to its canonical HTTPS origin, including its port. Set `FTOWN_WORKSPACE_BROWSER_CERT` and `FTOWN_WORKSPACE_BROWSER_KEY` to its TLS certificate chain and private key files. The certificate must match the gateway address and be trusted by the phone. Use the stable web UI origin for the bridge’s `--api-url` and the invitation’s `--origin`.
+
+```sh
+ftown invite --role browser --origin https://ftown.example \
+  --browser-gateway https://bridge.vpn.example:47443 --qr phone.svg
+```
+
+Display the generated SVG on the enrollment computer and scan it with the phone. The SVG contains a one-use invitation secret. Allow local network access when the browser asks. The phone reaches the named gateway over the private network for enrollment, dashboard operations and the terminal. Its loopback address refers to the phone itself.
+
+On the unlock screen, choose **Save for offline use** to keep the public workspace page and its code on this device. The bookmarked page will open during a web-host outage if the private gateway is still reachable. Choose **Remove offline copy** to clear those assets. Clearing browser site data also removes this installation’s encryption key and requires a fresh invitation.
+
+A strict workspace accepts the installed FTown client. Run `ftown client enroll <locator>` locally and open the private link from `ftown client dashboard`.

@@ -162,3 +162,18 @@ export async function signAuthorityConsent(input: {
   if (b64url(credential.rawId) !== input.authority.credentialId) throw new Error('passkey_wrong_credential');
   return toPasskeySignature(credential.response as AuthenticatorAssertionResponse);
 }
+
+/** The workspace bridge binds this challenge to enrollment or unlock and the installation endpoint. */
+export async function confirmWorkspacePasskey(options: {
+  rpId: string; credentialId: string; challenge: string;
+}): Promise<PasskeySignature> {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(options.challenge)) throw new Error('invalid_workspace_challenge');
+  const credentials = requireCeremony();
+  const credential = await ceremony(() => credentials.get({ publicKey: {
+    challenge: fromB64url(options.challenge), rpId: options.rpId,
+    allowCredentials: [{ type: 'public-key', id: fromB64url(options.credentialId) }],
+    userVerification: 'required', timeout: CEREMONY_TIMEOUT_MS,
+  } })) as PublicKeyCredential;
+  if (b64url(credential.rawId) !== options.credentialId) throw new Error('passkey_wrong_credential');
+  return toPasskeySignature(credential.response as AuthenticatorAssertionResponse);
+}

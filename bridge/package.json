@@ -1,6 +1,6 @@
 {
   "name": "ftown-bridge",
-  "version": "0.30.80",
+  "version": "0.30.83",
   "description": "CLI bridge for ftown — generic PTY-over-Centrifugo relay",
   "type": "module",
   "main": "dist/index.js",
@@ -60,6 +60,7 @@
     "node-datachannel": "^0.33.7",
     "node-pty": "^1.2.0-beta.12",
     "parse5": "^8.1.1",
+    "qrcode-generator": "2.0.4",
     "srcset": "^5.0.3",
     "uuid": "^11.1.0",
     "ws": "^8.18.0",
@@ -71,6 +72,7 @@
     "@types/node": "^22.13.0",
     "@types/uuid": "^10.0.0",
     "@types/ws": "^8.5.14",
+    "esbuild": "0.28.1",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0"
   },

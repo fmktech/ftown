@@ -13,7 +13,7 @@ const SOLO_MODE = process.env.NEXT_PUBLIC_SOLO === "1";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  if (!SOLO_MODE && pathname === "/local") return <>{children}</>;
+  if (pathname === "/workspace/connect" || (!SOLO_MODE && pathname === "/local")) return <>{children}</>;
   if (SOLO_MODE) {
     return <AuthModeProvider mode="solo">{children}</AuthModeProvider>;
   }

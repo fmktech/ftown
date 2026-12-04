@@ -190,6 +190,8 @@ export interface InboundTransportContext {
   bridgeId: string;
   /** Null when not a direct peer; bound to endpoint during authenticated hello. */
   pairId: string | null;
+  /** Set by the transport after it authenticates a workspace endpoint over pinned PQ TLS. */
+  authenticatedEndpointId?: string;
 }
 
 export interface VerifiedApplication {

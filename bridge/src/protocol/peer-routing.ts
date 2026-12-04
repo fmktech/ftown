@@ -2,6 +2,7 @@ import type { SecureEnvelope } from '../security/protocol.js';
 
 /** A browser packet can traverse one authenticated bridge link to its destination. */
 export const PEER_BROWSER_PACKET = '/api/peers/browser-packet';
+export const PEER_RENDEZVOUS_PATH = '/api/peers/rendezvous';
 export const PEER_ROUTE_LIMIT = 64;
 
 export interface ForwardPeerPacketPayload {

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
 import { login, waitForBridgeOnline } from "../helpers/app";
-import { bridgeApiFetch } from "../helpers/bridge-api";
+import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
+import { E2E_DIR } from "../helpers/config";
 
 function originalRow(page: Page, name: string) {
   return page.locator('#dashboard-sidebar button[data-session-select]').filter({ has: page.getByText(name, { exact: true }) });
@@ -40,6 +41,16 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await login(page);
       await waitForBridgeOnline(page);
+      // Handoff checks every paired bridge for remote children before it stops the original.
+      const peerHome = process.env.E2E_SECOND_BRIDGE_HOME ?? join(E2E_DIR, ".bridge-home-2");
+      const peerId = readBridgePointer(peerHome).bridgeId;
+      await expect.poll(async () => {
+        const result = await bridgeApiFetch("POST", "/api/peers/http", {
+          body: { bridge: peerId, method: "GET", path: "/api/sessions", timeoutMs: 5_000 },
+        });
+        return result.status === 200 ? "ready" : JSON.stringify(result);
+      }, { message: "handoff hierarchy peer answers over the direct bridge connection", timeout: 90_000, intervals: [500, 1_000, 2_000] })
+        .toBe("ready");
       const mobile = viewport.name === "mobile";
       const suffix = Date.now().toString(36);
       const parentName = `Handoff parent ${suffix}`;
