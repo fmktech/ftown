@@ -1543,6 +1543,8 @@ program
             if (workspaceConfigured) {
               if (workspaceRuntime?.snapshot.writerId === security.endpoint.id) {
                 console.log('[Bridge] Trusted-local workspace writer ready. Use ftown workspace owner --host <private-ip> for native enrollment. Run only sessions you trust with this account.');
+                console.log('[Bridge] To open the dashboard on this computer, run ftown dashboard' + (dataDir === defaultDataDir ? '.' : ' with the same --data-dir.'));
+                if (workspaceRuntime.snapshot.policy === 'standard') console.log('[Bridge] To enroll a browser with a passkey, run ftown invite --role browser.');
               } else {
                 console.log('[Bridge] Workspace member ready. Manage enrollment on the workspace writer.');
               }

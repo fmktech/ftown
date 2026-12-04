@@ -82,11 +82,11 @@ export function handleNativeJoinRequest(
       );
   }
 }
-export function nativeLocator(address: WriterAddress, inviteId: string): string {
+export function nativeLocator(address: WriterAddress, inviteId: string, format: 'https' | 'cli' = 'https'): string {
   if (!privateHost(address.host) || !Number.isInteger(address.port) || address.port < 1 || address.port > 65535)
     throw new Error('Use a private LAN IP address and port');
   return (
-    'https://' +
+    (format === 'cli' ? 'ftown:' : 'https://') +
     printableHost(address.host) +
     ':' +
     address.port +
@@ -99,7 +99,8 @@ export function nativeLocator(address: WriterAddress, inviteId: string): string 
   );
 }
 export function parseNativeLocator(value: string): WriterAddress & { inviteId: string } {
-  const url = new URL(value);
+  // Terminal invitations are opaque CLI locators. Existing invitations use the original HTTPS spelling.
+  const url = new URL(value.startsWith('ftown:') ? 'https://' + value.slice('ftown:'.length) : value);
   const parts = /^\/join\/([\w-]{43})\/([a-f0-9]{64})\/([a-f\d-]{36})$/.exec(url.pathname);
   if (
     url.protocol !== 'https:' ||

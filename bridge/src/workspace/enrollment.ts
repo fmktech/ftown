@@ -109,8 +109,9 @@ export function createWorkspaceInvite(
       throw new Error('Remote enrollment requires an independently pinned native device');
     let origin: string | undefined;
     if (options.role === 'browser') {
-      if (s.policy !== 'standard') throw new Error('This workspace requires an installed post-quantum client');
-      const value = new URL(options.origin ?? '');
+      if (s.policy !== 'standard') throw new Error('This workspace requires an installed post-quantum client. Run ftown dashboard on the enrollment bridge to open its local browser dashboard.');
+      if (!options.origin) throw new Error('Start the bridge or provide --origin with the trusted HTTPS dashboard origin');
+      const value = new URL(options.origin);
       if (value.protocol !== 'https:' || value.origin !== options.origin)
         throw new Error('A stable HTTPS origin is required');
       origin = value.origin;

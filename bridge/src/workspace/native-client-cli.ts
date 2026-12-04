@@ -11,7 +11,7 @@ import { DEFAULT_NATIVE_CLIENT_PORT, requestNativeBridge } from './native-client
 
 const defaultProfile = join(homedir(), '.ftown', 'native-client');
 
-async function ownerDirectory(path: string, create: boolean): Promise<string> {
+export async function ownerDirectory(path: string, create: boolean): Promise<string> {
   const dir = resolve(path);
   if (create) await mkdir(dir, { recursive: true, mode: 0o700 });
   const stat = await lstat(dir);
@@ -80,6 +80,20 @@ async function enrolledProfile(dataDir: string) {
   return { directory, snapshot, member };
 }
 
+export async function serveClientDashboard(directory: string, address: PeerLanAddress, bridgeId?: string): Promise<void> {
+  const dashboard = await startNativeDashboard(operation => requestNativeBridge({ dataDir: directory, address, bridgeId, operation }));
+  console.log(`Open the private FTown dashboard link in your browser:\n${dashboard.url}\nKeep this command running while using the dashboard.`);
+  await new Promise<void>(resolve => {
+    const stop = () => {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+      void dashboard.close().then(resolve);
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
+}
+
 export function registerNativeClient(program: Command): void {
   const client = program.command('client').description('Enroll and open the local FTown dashboard for an installed client');
   client.command('enroll <locator>').description('Join a workspace with a native invitation')
@@ -122,17 +136,7 @@ export function registerNativeClient(program: Command): void {
       const hint = bridge.lan?.host ?? (bridge.id === snapshot.writerId ? getClientUpstream(directory)?.address?.host : undefined);
       const address = target ? parseTarget(target) : { host: hint, port: DEFAULT_NATIVE_CLIENT_PORT };
       if (!lanAddress(address)) throw new Error('Pass --target with the private address and control port of the enrolled bridge');
-      const dashboard = await startNativeDashboard(operation => requestNativeBridge({ dataDir: directory, address, bridgeId, operation }));
-      console.log(`Open the private FTown dashboard link in your browser:\n${dashboard.url}\nKeep this command running while using the dashboard.`);
-      await new Promise<void>(resolve => {
-        const stop = () => {
-          process.off('SIGINT', stop);
-          process.off('SIGTERM', stop);
-          void dashboard.close().then(resolve);
-        };
-        process.once('SIGINT', stop);
-        process.once('SIGTERM', stop);
-      });
+      await serveClientDashboard(directory, address, bridgeId);
     });
 }
 

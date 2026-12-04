@@ -17,7 +17,9 @@ The `--local-only` flag limits FTown discovery and data connections to available
 
 ## Connect a strict client
 
-On the enrollment bridge, run `ftown invite --role client`. On the client, use the printed locator with `ftown client enroll`. Approve the matching code on the writer. Then run `ftown client dashboard` on the client and open its private, one-use local URL. The dashboard can list sessions, read their output and queue a message on the selected bridge. `--bridge-id` chooses another enrolled bridge. The local browser renders bundled assets. The FTown process handles mutual post-quantum TLS and the enrolled key. Protect the local OS account and private client directory.
+On the enrollment bridge itself, run `ftown dashboard`, confirm the local client enrollment on first use, and open the one-use browser URL it prints. Keep the command running. For a workspace in a custom data directory, pass `--data-dir` with that directory.
+
+To enroll a different computer, run `ftown invite --role client` on the writer. Run the printed enrollment command in a terminal on the joining computer. Approve the matching code on the writer. Then run `ftown client dashboard` on the client and open its private, one-use local URL. The dashboard can list sessions, read their output and queue a message on the selected bridge. `--bridge-id` chooses another enrolled bridge. The local browser renders bundled assets. The FTown process handles mutual post-quantum TLS and the enrolled key. Protect the local OS account and private client directory.
 
 The security of the first installer depends on its source, including the verifier and trusted release key. Use an independently verified distribution for a strict deployment. Passing integration tests does not authenticate a package downloaded from a registry. The [offline release verifier](../../scripts/release/verify-native-client.mjs) checks the independently pinned release key, minimum revision, platform and artifact digest. See the [native client release runbook](native-client-release.md) for the offline builder, signer, installer and repair commands.
 
@@ -38,10 +40,10 @@ Each invitation file opens one short-lived signal slot for a single WebRTC negot
 Choose `ftown init --policy standard` when you want standard WebAuthn access. This mode trusts the origin that serves the dashboard JavaScript. If someone else operates that origin and you need protection from a modified client, use the independently verified strict client. Start the enrollment bridge with `--api-url` set to the stable HTTPS FTown UI origin you use. In a second terminal on that bridge:
 
 ```sh
-ftown invite --role browser --origin https://your-ftown-ui.example --qr /private/path/ftown-invite.svg
+ftown invite --role browser
 ```
 
-Open the link on the bridge computer, register a passkey, compare the displayed code and approve on the enrollment bridge. The browser remembers the installation and requires a fresh passkey assertion on unlock. Anyone holding the invitation URL or QR may request enrollment before it expires, so share it privately. FTown generates the QR locally.
+The invitation uses the running bridge’s dashboard origin (normally `https://ftown.ia.br`). To generate a QR code, add `--qr /private/path/ftown-invite.svg`. Open the link on the bridge computer, register a passkey, compare the displayed code and approve on the enrollment bridge. The browser remembers the installation and requires a fresh passkey assertion on unlock. Anyone holding the invitation URL or QR may request enrollment before it expires, so share it privately. FTown generates the QR locally.
 
 For a phone or a different computer, configure a private HTTPS gateway on the bridge before issuing the QR. Use a hostname and certificate the browser trusts, a private IP on that bridge and a matching HTTPS origin:
 

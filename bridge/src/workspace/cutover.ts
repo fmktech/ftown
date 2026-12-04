@@ -268,6 +268,11 @@ function checkWriterMode(dir: string, allowWriterOnly?: boolean): void {
   }
 }
 
+export function assertWorkspaceDashboardAllowed(dir: string): void {
+  checkWriterMode(dir);
+  assertWorkspaceCutoverReady(dir);
+}
+
 export async function acquireReadyWorkspaceBridgeInstance(dir: string, options: { allowWriterOnly?: boolean } = {}): Promise<DatabaseSync> {
   const { lock, seal } = await acquireCutoverLock(dir);
   try {
