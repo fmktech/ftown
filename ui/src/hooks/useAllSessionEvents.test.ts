@@ -175,6 +175,24 @@ function durableSetup(handle: (command: Command) => Promise<CommandResponse> = a
 async function settle() { await act(async () => { await Promise.resolve(); }); }
 
 describe("durable explicit attention restoration", () => {
+  it("restores a pending question when an already subscribed session first appears on a direct bridge", async () => {
+    const { client } = durableClient();
+    const directBridges = new Set(["bridge"]);
+    const rpc = {
+      onSubscribed: () => () => {},
+      sendCommand: vi.fn(async () => ({ requestId: "reply", success: true,
+        data: { summary: { agent: { attention: saved, sequence: saved.sequence } } } })),
+    };
+    const hook = renderHook(({ rows }) => useAllSessionEvents(client, rows, "user", rpc, directBridges),
+      { initialProps: { rows: [] as Session[] } });
+
+    hook.rerender({ rows: sessions });
+    await settle();
+
+    expect(hook.result.current.sessionActivity.get("agent")?.attention?.attentionId).toBe(saved.id);
+    expect(rpc.sendCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("reads open questions and reconciles resolved ones over direct commands while relay events are unavailable", async () => {
     const { client } = durableClient(undefined, "subscribing");
     const offlinePeer = { ...sessions[0], bridgeId: "other", id: "other-session" };
