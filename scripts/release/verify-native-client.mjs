@@ -2,13 +2,14 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-const domain = Buffer.from('ftown/native-client-release/v1\0', 'utf8');
+export const domain = Buffer.from('ftown/native-client-release/v1\0', 'utf8');
 const spkiPrefix = Buffer.from('30820a32300b060960864801650304031303820a2100', 'hex');
-const maxArtifactBytes = 1024 ** 3;
+export const maxArtifactBytes = 1024 ** 3;
 
-async function openRegular(path, maxBytes) {
+export async function openRegular(path, maxBytes) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await file.stat();
@@ -20,7 +21,7 @@ async function openRegular(path, maxBytes) {
   }
 }
 
-async function readSmall(path, maxBytes) {
+export async function readSmall(path, maxBytes) {
   const file = await openRegular(path, maxBytes);
   try {
     const chunks = [];
@@ -34,7 +35,7 @@ async function readSmall(path, maxBytes) {
   } finally { await file.close(); }
 }
 
-async function main([keyPath, fingerprint, minimumRevision, manifestPath, signaturePath, artifactPath, ...extra]) {
+export async function verifyNativeClient([keyPath, fingerprint, minimumRevision, manifestPath, signaturePath, artifactPath, ...extra]) {
   if (!artifactPath || extra.length || !/^[a-f0-9]{64}$/.test(fingerprint) || !/^[1-9]\d{0,14}$/.test(minimumRevision)) {
     throw new Error('Usage: node verify-native-client.mjs <release-public-key.pem> <pinned-spki-sha256> <minimum-revision> <manifest.json> <manifest.sig> <artifact>');
   }
@@ -55,7 +56,7 @@ async function main([keyPath, fingerprint, minimumRevision, manifestPath, signat
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
   if (!manifest || typeof manifest !== 'object' || Object.keys(manifest).sort().join(',') !== 'arch,bytes,filename,format,platform,revision,sha512'
     || manifest.format !== 1 || !Number.isSafeInteger(manifest.revision) || manifest.revision < Number(minimumRevision)
-    || manifest.platform !== process.platform || manifest.arch !== process.arch
+    || manifest.revision > 999_999_999_999_999 || manifest.platform !== process.platform || manifest.arch !== process.arch
     || typeof manifest.filename !== 'string' || !/^ftown-native-[a-zA-Z0-9._-]{1,120}$/.test(manifest.filename)
     || manifest.filename !== basename(artifactPath) || !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 1 || manifest.bytes > maxArtifactBytes
     || typeof manifest.sha512 !== 'string' || !/^[a-f0-9]{128}$/.test(manifest.sha512)) {
@@ -72,10 +73,14 @@ async function main([keyPath, fingerprint, minimumRevision, manifestPath, signat
     }
     if (bytes !== manifest.bytes || hash.digest('hex') !== manifest.sha512) throw new Error('Artifact does not match signed release');
   } finally { await artifact.close(); }
-  console.log(`Verified FTown native client release revision ${manifest.revision}.`);
+  return manifest;
 }
 
-main(process.argv.slice(2)).catch(error => {
-  console.error(`FTown release verification failed: ${error.message}`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  verifyNativeClient(process.argv.slice(2)).then(manifest => {
+    console.log(`Verified FTown native client release revision ${manifest.revision}.`);
+  }).catch(error => {
+    console.error(`FTown release verification failed: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

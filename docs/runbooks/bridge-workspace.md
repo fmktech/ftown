@@ -19,7 +19,7 @@ The `--local-only` flag limits FTown discovery and data connections to available
 
 On the enrollment bridge, run `ftown invite --role client`. On the client, use the printed locator with `ftown client enroll`. Approve the matching code on the writer. Then run `ftown client dashboard` on the client and open its private, one-use local URL. The dashboard can list sessions, read their output and queue a message on the selected bridge. `--bridge-id` chooses another enrolled bridge. The local browser renders bundled assets. The FTown process handles mutual post-quantum TLS and the enrolled key. Protect the local OS account and private client directory.
 
-The security of the first installer depends on its source, including the verifier and trusted release key. Use an independently verified distribution for a strict deployment. Passing integration tests does not authenticate a package downloaded from a registry. The [offline release verifier](../../scripts/release/verify-native-client.mjs) checks the independently pinned release key, minimum revision, platform and artifact digest.
+The security of the first installer depends on its source, including the verifier and trusted release key. Use an independently verified distribution for a strict deployment. Passing integration tests does not authenticate a package downloaded from a registry. The [offline release verifier](../../scripts/release/verify-native-client.mjs) checks the independently pinned release key, minimum revision, platform and artifact digest. See the [native client release runbook](native-client-release.md) for the offline builder, signer, installer and repair commands.
 
 ## Enroll a native device across networks
 
@@ -53,7 +53,17 @@ export FTOWN_WORKSPACE_BROWSER_KEY=/private/path/studio-key.pem
 ftown start --api-url https://your-ftown-ui.example
 ```
 
-Pass `--browser-gateway https://studio.example:8443` when generating the invitation from another shell. The UI keeps the same WebAuthn relying party as the bridge changes addresses. The gateway admits the encrypted browser protocol and terminal socket from that UI origin. It serves neither the dashboard assets nor the bridge's general administration API. A browser unable to resolve or privately route to that gateway needs a working LAN/VPN or a reachable new invitation target. Ordinary ES256 passkeys use classical signatures. A strict workspace enforces the native credential at the destination.
+Pass `--browser-gateway https://studio.example:8443` when generating the invitation from another shell. Configure each gateway to accept the same dashboard origin. The gateway serves encrypted browser operations and the terminal socket. The dashboard origin continues to serve the UI and owns the WebAuthn passkey. Ordinary ES256 passkeys use classical signatures. A strict workspace enforces the native credential at the destination.
+
+To make an alternate gateway available automatically, set `FTOWN_WORKSPACE_BROWSER_ORIGIN` on that bridge when running `ftown init --policy standard` or `ftown join`, and use the same address when starting the gateway. Unlock the browser once while a bridge with the current roster is reachable. A successful unlock saves the verified bridge identities and their signed gateway addresses in that browser profile. On a later unlock, the browser checks those private addresses and prompts with the same passkey at the same dashboard origin. The alternate needs an unexpired signed lease and a roster at least as current as the one the browser saved. A passkey prompt goes only to the gateway the browser selected for that unlock.
+
+For an existing bridge with an unsigned address, or after its gateway address changes, run this on that bridge while its roster lease is valid:
+
+```sh
+ftown workspace browser-bookmark --origin https://your-ftown-ui.example --gateway https://studio.example:8443
+```
+
+Transfer the URL through a trusted channel and open it in the enrolled browser profile. The CLI verifies this bridge against its workspace roster. The browser accepts the address only for an endpoint it already learned from a verified workspace unlock. Importing an address therefore works while the writer is asleep if the browser has already seen that bridge in a current roster. If the browser has never learned the alternate, unlock through a known gateway first. Keep the browser connected to the private network or VPN and use a certificate it trusts.
 
 ## Network behavior
 
@@ -100,3 +110,5 @@ ftown workspace status --data-dir "$DATA_DIR"
 Start the bridge after commit. If activation stops, repeat the same commit command. The startup fence stays active until the approved credentials and the signed roster agree. Keep the original data directory, continuity database and staging directory together for that retry. This procedure accepts a signed recovery from the same workspace and policy, including on bridges previously migrated from a legacy account. Existing authorized devices can use the normal signed roster sync.
 
 Each signed checkpoint must fit the 32 MiB peer transfer limit, including the largest enrollment or handoff envelope. If a generation reaches its record or byte limit, use a planned writer handoff to compact its history. Export the current checkpoint and retain the offline recovery kit before handoff.
+
+The enrollment writer signs a per-generation lease counter for roster and hosted-grant ordering. The signed expiry remains an absolute deadline of at most 24 hours from issuance. A replica can accept a newer signed revocation even when its expiry is earlier. Readers accept earlier checkpoints using their signed expiry for ordering. The first newly issued counter starts above legacy millisecond revisions. Upgrade workspace peers before the writer issues this signed lease format. A writer handoff or root recovery uses a fresh broker namespace.
