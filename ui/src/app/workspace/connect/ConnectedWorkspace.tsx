@@ -17,7 +17,10 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: Wor
   return <>
     <Dashboard client={workspace.client} transport={workspace.terminals} userId={workspace.device.workspaceId}
       connectionStatus={computers.some(computer => computer.online) ? 'connected' : 'connecting'}
-      connectionError={null} token="" centrifugoUrl="" localMode onDisconnect={onDisconnect}
+      connectionError={null}
+      token=""
+      centrifugoUrl=""
+      localMode onDisconnect={onDisconnect}
       workspaceComputers={computers} onConnectWorkspaceBridge={connect} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}
       onConnected={close} onCancel={close} />}
