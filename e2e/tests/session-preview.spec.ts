@@ -6,6 +6,7 @@ import { test } from "../helpers/fixtures";
 import { login, reconnectDashboard, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { UI_BASE_URL } from "../helpers/config";
+import { controlBroker, expectTerminalPath } from "../helpers/pq-transport";
 import { assertSanitized, atomicHtml, clickPreviewLinkAndExpectSelected, createPreviewFixture, inPreviewFrame, observePreviewTransport, previewHtml, previewMarkdown, previewSimpleHtml, sessionRecord } from "../helpers/session-preview";
 
 /**
@@ -129,6 +130,7 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
     await route.fulfill({ status: 200, contentType: "text/plain", body: "intercepted forbidden preview request" });
   });
   const transport = await observePreviewTransport(page);
+  const broker = await controlBroker(page);
   transport.markers.add(marker); transport.markers.add(path); transport.markers.add('"previewSource"');
   try {
     await atomicHtml(path, first);
@@ -230,13 +232,23 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
       });
       observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "hidden", "class"] });
     }, suffix);
-    const unchanged = transport.reads.filter((entry) => entry.previewId === registration && entry.state === "unchanged").length;
-    await expect.poll(() => transport.reads.filter((entry) => entry.previewId === registration && entry.state === "unchanged").length,
-      { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(unchanged);
-    await expect(iframe(page, fileName)).toBeVisible();
+    await expectTerminalPath(page, "Direct connection");
+    const unchangedCount = () => transport.reads.filter(entry => entry.previewId === registration && entry.state === "unchanged").length;
+    try {
+      await broker.disconnect();
+      const before = unchangedCount();
+      await expect.poll(unchangedCount, { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(before);
+      await expectTerminalPath(page, "Direct connection");
+      await expect(iframe(page, fileName)).toBeVisible();
+      await expect(iframe(page, fileName)).toHaveAttribute("data-preview-node", suffix);
+      await expect(count).toHaveText("Count: 1");
+    } finally {
+      await broker.reconnect();
+    }
+    const afterOutage = unchangedCount();
+    await expect.poll(unchangedCount, { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(afterOutage);
     await expect(iframe(page, fileName)).not.toHaveAttribute("data-preview-interrupted", "true");
     await expect(previewRegion(page)).not.toContainText(/Checking preview access|Reconnect to load preview/);
-    await expect(count).toHaveText("Count: 1");
     await expect(count).toHaveText("Count: 1");
 
     await expect(separator(page)).toBeVisible();

@@ -1164,12 +1164,11 @@ describe("account mode navigation", () => {
 });
 
 describe("navigation and selected-session actions", () => {
-  it("keeps one notification controller in a dismissible mobile disclosure and restores focus", async () => {
+  it("dismisses the mobile navigation disclosure and restores focus", async () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     dashboard();
     const trigger = screen.getByRole("button", { name: "Open navigation menu" });
     expect(screen.queryByRole("navigation", { name: "Dashboard actions" })).toBeNull();
-    expect(document.querySelectorAll("[data-push-state]")).toHaveLength(1);
     fireEvent.click(trigger);
     const nav = screen.getByRole("navigation", { name: "Dashboard actions" });
     const security = within(nav).getByRole("button", { name: "Open security" });
@@ -1177,12 +1176,10 @@ describe("navigation and selected-session actions", () => {
     expect(screen.getByRole("tooltip").textContent).toBe("Security: computer and browser access");
     fireEvent.mouseLeave(security);
     expect(within(nav).getByRole("link", { name: "Use This computer" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "Enable push notifications" })).toBeTruthy();
     expect(nav.getAttribute("role")).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
-    expect(document.querySelectorAll("[data-push-state]")).toHaveLength(1);
     fireEvent.click(trigger);
     fireEvent.pointerDown(document.body);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");

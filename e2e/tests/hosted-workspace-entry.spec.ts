@@ -6,6 +6,10 @@ test("the homepage and saved account bookmarks open workspace enrollment", async
     await expect(page).toHaveURL(/\/workspace\/connect$/);
     await expect(page.getByLabel("Private invitation link")).toBeVisible();
   }
+  await page.goto("/dashboard?session=worker_1&attention=evt-2&returnTo=external");
+  await expect(page).toHaveURL(/\/workspace\/connect\?session=worker_1&attention=evt-2$/);
+  await page.goto("/dashboard?session=..%2Fbad&attention=invalid%20id");
+  await expect(page).toHaveURL(/\/workspace\/connect$/);
 });
 
 test("retired hosted routes cannot create account sessions, issue tokens, or return device data", async ({ request }) => {

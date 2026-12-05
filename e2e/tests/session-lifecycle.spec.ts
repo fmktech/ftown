@@ -505,29 +505,23 @@ test.describe("session lifecycle", () => {
 
   test("retry an errored session round-trips a new marker", async ({ page }) => {
     const name = `Retry fixture ${randomUUID()}`;
-    const directory = join(BRIDGE_HOME, `retry-${randomUUID()}`);
-    const launch = join(directory, "launch");
     let id = "";
-    await mkdir(directory);
     try {
-      await writeFile(launch, "#!/bin/sh\nexit 17\n", { mode: 0o755 });
-      const created = await bridgeApiFetch("POST", "/api/sessions", {
-        body: { projectName: "E2E", name, shellType: "shell", command: launch, workingDir: directory },
-      });
-      expect(created.status).toBe(201);
-      id = (created.body as { session: { id: string } }).session.id;
-      await expect.poll(() => statusOf(id)).toBe("error");
-
-      await writeFile(launch, "#!/bin/sh\nexec /bin/zsh -l\n");
       await login(page);
       await waitForBridgeOnline(page);
+      await createShellSession(page, name);
+      id = await waitForSessionId(name);
       await openSession(page, name);
+      await runMarkerInTerminal(page, `BEFOREFAILURE${Date.now()}`);
+      await page.keyboard.type("exit 17");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => statusOf(id)).toBe("error");
+
       await page.getByTestId("terminal-header").getByRole("button", { name: "Retry", exact: true }).click();
       await expect.poll(() => statusOf(id)).toBe("running");
       await runMarkerInTerminal(page, `RETRY${Date.now()}`);
     } finally {
       if (id) await removeSessionQuietly(id);
-      await rm(directory, { recursive: true, force: true });
     }
   });
 });
