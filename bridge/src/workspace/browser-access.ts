@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { WORKSPACE_BROWSER_UNLOCK_MS } from './browser-unlock-lifetime.js';
 import { z } from 'zod';
 import type { EndpointIdentity, EndpointPublic } from '../security/protocol.js';
 import { endpointSchema } from '../security/bridge/metadata.js';
@@ -23,7 +24,6 @@ const commands = z.discriminatedUnion('op', [
 ]);
 type BrowserCommand = z.infer<typeof commands>;
 const packet = z.strictObject({ endpoint: endpointSchema, envelope: z.unknown() });
-const UNLOCK_LIFETIME_MS = 15 * 60_000;
 
 function gatewayDirectory(state: WorkspaceSnapshot): WorkspaceBrowserDirectory {
   return { generation: state.generation, revision: state.revision, head: state.head, expiresAt: state.leaseUntil,
@@ -119,8 +119,9 @@ export class WorkspaceBrowserAccess {
         && candidate.endpoint.publicKey === member.endpoint.publicKey && candidate.publicKey === member.publicKey
         && candidate.credentialId === member.credentialId && candidate.origin === member.origin && candidate.rpId === member.rpId))
       throw new Error('Workspace membership changed');
-    const until = Math.min(current.leaseUntil, Date.now() + UNLOCK_LIFETIME_MS);
-    this.sessions.set(endpoint.id, { until, deadline: now + UNLOCK_LIFETIME_MS });
+    const wall = Date.now();
+    const until = Math.min(current.leaseUntil, wall + WORKSPACE_BROWSER_UNLOCK_MS);
+    this.sessions.set(endpoint.id, { until, deadline: performance.now() + (until - wall) });
     return { result: { until, directory: gatewayDirectory(current) } };
   }
 }

@@ -90,8 +90,8 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
   const clock = { wall: 1_800_000_000_000, mono: 1_000 };
   const member = (id: string, role: string, publicKey: string, acct?: string) => ({ id, role, publicKey, label: 'x', ...(acct ? { account: acct } : {}) });
   const snap = {
-    workspaceId, generation: 1, revision: 3, head: newId(), policy: 'strict', writerId: bridgeId, leaseUntil: clock.wall + 3_600_000,
-    members: [member(bridgeId, 'bridge', a.publicKey), member(a.id, 'pq-browser', a.publicKey, account),
+    workspaceId, generation: 1, revision: 3, head: newId(), policy: 'strict', writerId: bridgeId, leaseUntil: clock.wall + 86_400_000,
+    members: [member(bridgeId, 'bridge', Buffer.from(bridgeIdentity.spki).toString('base64url')), member(a.id, 'pq-browser', a.publicKey, account),
       member(b.id, 'pq-browser', b.publicKey, account), member(c.id, 'pq-browser', c.publicKey, account2)],
     revoked: [], delegationVersion: 4, browserDevices: { version: 1, origin: ORIGIN, rpId: RP_ID },
     accounts: [{ id: account, credentials: [{ credentialId: pk.credentialId, publicKey: pk.publicKey }, { credentialId: pk2.credentialId, publicKey: pk2.publicKey }], revokedCredentials: [] },
@@ -206,8 +206,9 @@ test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked ros
   assert.equal(s.view.leaseUntil, f.snap.leaseUntil);
   assert.equal(s.view.head, f.snap.head);
   const state = await s.unlock(unlockWith(f.pk));
-  assert.deepEqual(state, { unlocked: true, until: f.clock.wall + 15 * 60_000 });
-  assert.equal(f.server.unlockedUntil(f.a.id), f.clock.wall + 15 * 60_000);
+  assert.ok(state.unlocked);
+  assert.equal(state.until, f.clock.wall + 12 * 3_600_000);
+  assert.equal(f.server.unlockedUntil(f.a.id), f.clock.wall + 12 * 3_600_000);
   assert.deepEqual(await s.rpc('envelope', { hi: 1 }), { status: 200, body: { echo: { hi: 1 } } });
   assert.equal(f.calls.rpc[0].ctx.memberId, f.a.id);
   assert.equal(f.calls.rpc[0].ctx.accountId, f.account);
@@ -324,7 +325,7 @@ test('unlock window: shared by later sessions, ends on time, locks and closes so
   const socketClosed = new Promise<void>(resolve => socket.onClose(resolve));
   let locked = 0;
   s.onLocked(() => locked++);
-  f.clock.wall += 15 * 60_000 - 1; f.clock.mono += 15 * 60_000 - 1;
+  f.clock.wall += 12 * 3_600_000 - 1; f.clock.mono += 12 * 3_600_000 - 1;
   assert.equal((await s.rpc('events', 2)).status, 200);
   f.clock.wall += 2; f.clock.mono += 2;
   await assert.rejects(s.rpc('events', 3), /locked/);
@@ -344,10 +345,63 @@ test('unlock window: shared by later sessions, ends on time, locks and closes so
 test('unlock window follows the injected monotonic clock even if the wall clock is set back', async () => {
   const f = fixture();
   const { session: s } = await unlocked(f);
-  f.clock.wall -= 3_600_000; f.clock.mono += 15 * 60_000;
+  const state = s.unlockState;
+  assert.ok(state.unlocked && state.receipt);
+  f.clock.wall -= 3_600_000; f.clock.mono += 12 * 3_600_000;
   await assert.rejects(s.rpc('events', 1), /locked/);
+  assert.equal(await s.resumeUnlock(state.receipt), false);
   s.close();
   f.server.close();
+});
+
+test('a verified browser opens a second bridge with one passkey and the original fixed deadline', async () => {
+  const f = fixture();
+  const otherId = newId();
+  const otherMember = { ...f.snap.members[0], id: otherId, publicKey: Buffer.from(otherIdentity.spki).toString('base64url') };
+  f.snap = { ...f.snap, members: [...f.snap.members, otherMember] };
+  const { session } = await unlocked(f);
+  const unlockedState = session.unlockState;
+  assert.ok(unlockedState.unlocked && unlockedState.receipt);
+  const { receipt, until: originalEnd } = unlockedState;
+  session.close();
+  f.server.close(); // The recipient verifies the receipt with its own local ledger.
+  let local = f.snap;
+  const server = new BrowserSessionServer({ ...f.authority, identity: otherIdentity, bridgeMemberId: otherId, snapshot: () => local }, {
+    async rpc() { return { status: 200 }; }, openSocket() { return null; },
+  }, { now: () => f.clock.wall, monotonic: () => f.clock.mono });
+  live.servers.push(server);
+  const second = await connect({ ...f, bridgeId: otherId, server },
+    { spki: otherIdentity.spki, certSha256: otherIdentity.certSha256 }).session;
+  assert.equal(second.unlockState.unlocked, false);
+  f.clock.wall += 4 * 3_600_000; f.clock.mono += 4 * 3_600_000;
+  // Even a receipt with an authentic bridge signature still requires the passkey
+  // that the recipient currently recognizes. A refused receipt leaves passkey unlock available.
+  const replaceCredential = (key: string) => ({ ...f.snap, accounts: f.snap.accounts.map(a => a.id !== f.account ? a :
+    { ...a, credentials: a.credentials.map(c => c.credentialId !== f.pk.credentialId ? c : { ...c, publicKey: key }) }) });
+  local = replaceCredential(f.pk2.publicKey);
+  assert.equal(await second.resumeUnlock(receipt), false);
+  assert.equal(second.unlockState.unlocked, false);
+  local = f.snap;
+  assert.equal(await second.resumeUnlock(receipt), true);
+  assert.deepEqual(second.unlockState, { unlocked: true, until: originalEnd });
+  assert.equal((await second.rpc('events', {})).status, 200);
+  local = { ...f.snap, revoked: [f.bridgeId] };
+  f.fire();
+  await assert.rejects(second.rpc('events', {}), /locked/);
+  assert.equal(await second.resumeUnlock(receipt), false);
+  const fresh = await second.unlock(unlockWith(f.pk));
+  assert.ok(fresh.unlocked);
+  assert.equal(fresh.until, f.clock.wall + 12 * 3_600_000);
+});
+
+test('changing generation requires a fresh TLS device proof even before the first unlock', async () => {
+  const f = fixture();
+  const s = await connect(f).session;
+  const ended = closed(s);
+  f.snap = { ...f.snap, generation: 2 };
+  f.fire();
+  await ended;
+  assert.equal(f.server.unlockedUntil(f.a.id), null);
 });
 
 // 6
@@ -514,4 +568,41 @@ test('fifth unlock refusal is delivered before the session closes', async () => 
   await assert.rejects(s.unlock(unlockWith(f.pkOther)), /Unlock refused/);
   await ended;
   await until(() => f.server.sessions() === 0);
+});
+
+test('a v1 passkey unlock on an upgraded bridge receives the v1 response shape', async () => {
+  const f = fixture();
+  const tls = tamperingEngine(bytes => {
+    const message = decode(bytes);
+    if (message.t !== 'unlock') return bytes;
+    // The deployed v1 client never requests a portable receipt.
+    return encodeMessage({ t: 'unlock', credentialId: message.credentialId, assertion: message.assertion });
+  });
+  const session = await connect(f, { tls }).session;
+  const state = await session.unlock(unlockWith(f.pk));
+  assert.deepEqual(state, { unlocked: true, until: f.server.unlockedUntil(f.a.id) });
+  assert.equal((await session.rpc('events', {})).status, 200);
+});
+
+test('a client uses a local passkey unlock for a bridge without workspace unlock support', async () => {
+  const f = fixture();
+  // A generation outside the capability encoding uses the original 32-byte random nonce.
+  f.snap = { ...f.snap, generation: 2 ** 32 };
+  const localMessages: string[] = [];
+  const tls = tamperingEngine(bytes => {
+    const message = decode(bytes);
+    localMessages.push(message.t);
+    if (message.t === 'unlock') assert.deepEqual(Object.keys(message).sort(), ['assertion', 'credentialId', 't']);
+    return bytes;
+  });
+  const session = await connect(f, { tls }).session;
+  const receipt = {
+    body: { workspace: f.workspaceId, issuer: f.bridgeId, member: f.a.id, account: f.account, credentialId: f.pk.credentialId,
+      generation: f.snap.generation, binding: newId(), nonce: newId(), expiresAt: f.clock.wall + 1000,
+      assertion: assertion(f.pk, randomBytes(32)) },
+    signature: 'A'.repeat(6170),
+  };
+  assert.equal(await session.resumeUnlock(receipt), false);
+  assert.equal((await session.unlock(unlockWith(f.pk))).unlocked, true);
+  assert.deepEqual(localMessages, ['hello', 'unlock']);
 });
