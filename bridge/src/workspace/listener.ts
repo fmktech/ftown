@@ -408,8 +408,17 @@ export async function joinNativeWorkspaceWithTransport(
     put(db, k, proposed);
     return proposed;
   });
+  if (options.lanOnly && saved.member.rendezvousGrantDigest)
+    throw new Error('A previous attempt already requested hosted access. Use a new invitation to enroll LAN-only.');
   const query = { inviteId: invite.inviteId, secret };
-  const begin = (await send('/begin', { ...query, ...saved, ...(options.lanOnly ? { lanOnly: true } : {}) })) as {
+  const begin = (await send('/begin', { ...query, ...saved, ...(options.lanOnly ? { lanOnly: true } : {}) }).catch(error => {
+    // The writer declined this request before binding a pending membership. An updated runtime
+    // can retry the same invitation with a newly available KEM key and capability.
+    if (error instanceof BridgeGrantRequired) transaction(dir, db => {
+      if (get<typeof proposed>(db, k)?.nonce === saved.nonce) put(db, k, null);
+    });
+    throw error;
+  })) as {
     generation: number;
     writerId: string;
     writerPublicKey: string;
