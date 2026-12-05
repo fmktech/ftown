@@ -12,7 +12,7 @@ ftown migrate --from "$HOME/.ftown-old"
 ftown start
 ```
 
-Use the actual backup folder name. The command also accepts an old custom bridge data directory. For a custom destination, add `--data-dir /path/to/new/data` to both migration commands and to startup.
+Use the actual backup folder name. A backup container with one immediate child holding the old home (including a hidden `.ftown`) is also supported. If several backups are present, select the one you want with `--from`. The command also accepts an old custom bridge data directory. For a custom destination, add `--data-dir /path/to/new/data` to both migration commands and to startup.
 
 The import preserves session IDs, ancestry, terminal logs, inboxes, archive history, and hosted boards with tickets and discussions. Existing destination sessions, tombstones and session registry mappings take precedence. A conflicting project name or ID stops the import before publication. Repeating the command skips previously imported projects. If publication was interrupted, repeat the same command to finish it.
 
