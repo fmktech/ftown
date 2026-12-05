@@ -51,12 +51,15 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
       return 0;
     };
-    const manualVersion = latest !== "Unknown" && compare(latest, installed) > 0 ? latest : installed;
+    const newerRelease = latest !== "Unknown" && compare(latest, installed) > 0;
+    const headline = latest === "Unknown" ? "Update status unavailable" : newerRelease ? "Update available" : "Up to date";
+    await expect(dialog.getByRole("status")).toContainText(headline);
+    const manualVersion = newerRelease ? latest : installed;
     await dialog.getByText("Setup & runtime details").click();
     await expect(dialog.getByText(/Manual setup on this computer/)).toBeVisible();
     await expect(dialog.locator("code").first()).toHaveText(`npx ftown@${manualVersion} setup`);
     await expect(dialog.getByRole("button", { name: "Update and restart" })).toHaveCount(0);
-    await expect(dialog.getByText(/Automatic updates aren’t available/)).toBeVisible();
+    await expect(dialog.getByText(/^Updates are disabled on this computer/)).toBeVisible();
     await expect(page.getByRole("dialog", { name: "App update available", exact: true })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`bridge-updates-${viewport.width}.png`) });
     await page.keyboard.press("Escape"); await expect(dialog).toBeHidden(); await expect(actions).toBeFocused();
@@ -65,13 +68,30 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
 }
 
 test("application build change requires an explicit reload", async ({ page }) => {
-  await page.route("**/api/version", route => route.fulfill({ status: 200, contentType: "application/json", headers: { "Cache-Control": "no-store" }, body: JSON.stringify({ buildId: "e2e-distinct-build" }) }));
-  await login(page);
+  let buildId = "e2e-distinct-build";
+  await page.route("**/api/version", route => route.fulfill({ json: { buildId } }));
+
+  // The notice appears as soon as the first bridge opens the dashboard.
+  await login(page, { bridge: "writer" });
   const notice = page.getByRole("dialog", { name: "App update available", exact: true });
   await expect(notice).toBeVisible();
   await expect(notice.getByText(/unsent dialog input may be lost/)).toBeVisible();
-  await expect(notice.getByRole("button", { name: "Reload", exact: true })).toBeEnabled();
+  const reload = notice.getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeEnabled();
   const later = notice.getByRole("button", { name: "Later", exact: true });
   await expect(later).toBeFocused();
-  await later.click(); await expect(notice).toBeHidden();
+  const originalDocument = await page.evaluate(() => performance.timeOrigin);
+  await later.click();
+  await expect(notice).toBeHidden();
+  await expect(page.getByRole("button", { name: "Computers", exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
+
+  buildId = "e2e-another-build";
+  await login(page, { bridge: "writer" });
+  await expect(notice).toBeVisible();
+  await Promise.all([
+    page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame() }),
+    reload.click(),
+  ]);
+  await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible();
 });

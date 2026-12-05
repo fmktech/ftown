@@ -210,11 +210,11 @@ class Stream implements RelayStream {
       clearTimeout(this.timer);
       return;
     }
-    if (!this.opened) return this.fail(new RelayStreamError('The relay stream sent data before it was accepted'));
     if (frame.t === 'close') {
-      this.finish();
+      this.finish(this.opened ? undefined : new RelayStreamError('The bridge refused to open another relay stream'));
       return;
     }
+    if (!this.opened) return this.fail(new RelayStreamError('The relay stream sent data before it was accepted'));
     if (this.dataListener) return this.dataListener(payload!);
     this.bufferedBytes += payload!.length;
     if (this.bufferedBytes > MAX_BUFFERED_BYTES) return this.fail(new RelayStreamError('The relay stream has no reader'));

@@ -1028,11 +1028,11 @@ PY`;
         </div>
 
         <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
-          <div role="group" aria-label="Connection overview" className="flex shrink-0 items-center gap-1.5 text-[var(--text-muted)]">
-            <HeaderTooltip label={workspaceComputers ? `Computers: ${workspaceComputers.filter(b => b.online).length} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex items-center">
+          <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] ${workspaceStatus ? "min-w-0" : "shrink-0"}`}>
+            <HeaderTooltip label={workspaceComputers ? `Computers: ${workspaceComputers.filter(b => b.online).length} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
               <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span></button>
             </HeaderTooltip>
-            {workspaceStatus ? <span role="status">{workspaceStatus}</span> : <>
+            {workspaceStatus ? <span role="status" className="min-w-0 truncate">{workspaceStatus}</span> : <>
             <HeaderTooltip label={selectedTransportMode === "local" ? "Local: this computer" : localMode && connectionStatus === "connected" ? "Local: controller connected" : "Local: not in use"} focusable className={`${selectedTransportMode === "local" || localMode ? "flex" : "hidden md:flex"} items-center`}>
               <span role="img" aria-label={selectedTransportMode === "local" ? "Selected terminal: Local" : localMode && connectionStatus === "connected" ? "Local controller connected" : "No selected Local terminal"} style={{ color: selectedTransportMode === "local" || localMode && connectionStatus === "connected" ? "var(--status-running)" : "var(--text-faint)" }}><NavigationIcon kind="local" /></span>
             </HeaderTooltip>
@@ -1047,7 +1047,7 @@ PY`;
               </div>}
             </>}
           </div>
-          <HeaderTooltip label="Dashboard menu" className="flex md:hidden">
+          <HeaderTooltip label="Dashboard menu" className="flex shrink-0 md:hidden">
           <button ref={navigationButtonRef} type="button" className="btn-ghost flex min-h-11 min-w-11 items-center justify-center" aria-label={showNavigation ? "Close navigation menu" : "Open navigation menu"} aria-expanded={showNavigation} aria-controls="dashboard-navigation" onClick={() => setShowNavigation(value => !value)}><NavigationIcon kind="menu" /></button>
           </HeaderTooltip>
           <nav id="dashboard-navigation" ref={navigationRef} aria-label="Dashboard actions" hidden={!isDesktop && !showNavigation}

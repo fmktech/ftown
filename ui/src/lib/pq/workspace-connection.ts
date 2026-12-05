@@ -22,13 +22,20 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
       if (connected && state !== 'connected') mux?.disconnect();
     } });
   let closing: Promise<void> | undefined;
+  // A document reload can drop the WebSocket without a relay leave notification.
+  // Publish the close frames while the departing document still owns its socket.
+  const pageHidden = (event: PageTransitionEvent) => {
+    if (!event.persisted) void close();
+  };
   const close = () => {
     if (closing) return closing;
+    window.removeEventListener('pagehide', pageHidden);
     signal.removeEventListener('abort', close);
     const timeout = setTimeout(() => relay.close(), 2000);
     closing = Promise.resolve(mux?.close()).finally(() => { clearTimeout(timeout); relay.close(); });
     return closing;
   };
+  window.addEventListener('pagehide', pageHidden);
   signal.addEventListener('abort', close, { once: true });
   try {
     const [ch] = await relay.connect();
