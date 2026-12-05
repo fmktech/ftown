@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -93,7 +93,8 @@ test('identifies the missing side and asks for a specific source when a containe
   }
   await assert.rejects(run(), error => {
     assert.ok(error instanceof Error);
-    assert.deepEqual(error.message.split('\n').slice(1), [join(old, '.ftown'), join(old, 'data-loop-demo')]);
+    const choices = error.message.split('\n').slice(1);
+    assert.deepEqual(choices.map(path => realpathSync(path)), [realpathSync(join(old, '.ftown')), realpathSync(join(old, 'data-loop-demo'))]);
     return true;
   });
   rmSync(join(destination, 'bridge-id'));
