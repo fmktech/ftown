@@ -6,7 +6,7 @@ import { RelayAuthorizationError, RelayClient } from '../../../../bridge/src/wor
 import { inviteRelayId, inviteRelaySecret, relayAddress } from '../../../../bridge/src/workspace/pq/relay-identity';
 import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/pq/relay-stream';
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
-import { acceptRosterUpdate, loadRoster } from './ledger-store';
+import { acceptRosterUpdate, loadRoster, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
 import type { StoredDevice } from './device-store';
 import { loadPageWasm, type FtownTls } from './wasm';
@@ -88,10 +88,21 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
   const link = await openRelay(wasm, workspaceId, roster.rendezvousNamespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, signal);
   try {
     const session = await authenticate(link.carrier);
-    const { snapshot } = await acceptRosterUpdate(workspaceId, await session.fetchRoster(), wasm);
+    const { snapshot, unlockReceipt } = await acceptRosterUpdate(workspaceId, await session.fetchRoster(), wasm);
     checked(snapshot);
     if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('This bridge needs a current workspace roster');
-    return { session, snapshot, authenticate, close() { session.close(); return link.close(); } };
+    signal.throwIfAborted();
+    if (!session.unlockState.unlocked && unlockReceipt?.body.member === device.endpoint.endpoint.id &&
+        unlockReceipt.body.account === device.account.id) await session.resumeUnlock(unlockReceipt);
+    const unlock: typeof session.unlock = async assert => {
+      const result = await session.unlock(assert);
+      if (result.unlocked && result.receipt && result.receipt.body.issuer === bridge.id) {
+        // This connection is already unlocked if persistent browser storage is full.
+        await saveWorkspaceUnlock(device, result.receipt, snapshot).catch(() => {});
+      }
+      return result;
+    };
+    return { session, snapshot, authenticate, unlock, close() { session.close(); return link.close(); } };
   } catch (error) { link.close(); throw error; }
 }
 

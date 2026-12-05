@@ -2,25 +2,19 @@
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { PasteInvitation } from './PasteInvitation';
-import { LocalDashboard, type WorkspaceTunnel } from '@/components/LocalDashboard';
-import type { WorkspaceBrowserPeer } from '../../../../../bridge/src/workspace/browser-invitation';
+import { BridgeConnectionDialog, ConnectedWorkspace } from './ConnectedWorkspace';
 import type { WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
-import { toBase64Url } from '../../../../../bridge/src/workspace/pq/bytes';
 import { appContext } from '@/lib/pq/capabilities';
 import { deleteDevice, listDevices, loadDevice, updateDevice, type StoredDevice } from '@/lib/pq/device-store';
 import { beginPair, prepareDevice, provePair, selectAccount, waitForApproval, type PendingPair } from '@/lib/pq/pair-device';
 import { loadPageWasm } from '@/lib/pq/wasm';
 import { loadRoster } from '@/lib/pq/ledger-store';
-import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
-import { workspaceDashboardTransport } from '@/lib/pq/dashboard-transport';
+import { WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
-import { confirmWorkspacePasskey } from '@/lib/passkey';
 
 const button = 'btn-accent min-h-11 px-4';
 export const pairStorageKey = () => 'ftown.workspace.pair.v1.' + appContext();
-type Selection = { device: StoredDevice; bridge: WorkspaceMember; link: DeviceConnection };
-type Dashboard = { peer: WorkspaceBrowserPeer; tunnel: WorkspaceTunnel };
 
 export function PqWorkspace({ invitation, onInvitation }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void }) {
   const [invite, setInvite] = useState(invitation);
@@ -29,9 +23,8 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
   const [pending, setPending] = useState<PendingPair>();
   const [label, setLabel] = useState(appContext() === 'standalone' ? 'This installed app' : 'This browser');
   const [roster, setRoster] = useState<WorkspaceSnapshot | null>(null);
-  const [selection, setSelection] = useState<Selection | null>(null);
-  const [credential, setCredential] = useState('');
-  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [selection, setSelection] = useState<WorkspaceMember | null>(null);
+  const [dashboard, setDashboard] = useState<WorkspaceDashboard | null>(null);
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [shellSaved, setShellSaved] = useState(false);
@@ -40,18 +33,16 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
     setShellSaved(true);
     void enableWorkspaceShell().catch(() => {});
   }, [device?.state]);
-  const [path, setPath] = useState('Encrypted relay');
-  const routed = useRef(false);
   const [error, setError] = useState('');
   const current = useRef<AbortController | null>(null);
-  const active = useRef<DeviceConnection | null>(null);
+  const active = useRef<WorkspaceDashboard | null>(null);
   const reset = useCallback(() => {
-    routed.current = false; current.current?.abort(); current.current = null;
-    const link = active.current; active.current = null; link?.close();
-    setSelection(null); setDashboard(null); setBusy(false); setWaiting(false); setPath('Encrypted relay');
+    current.current?.abort(); current.current = null;
+    active.current?.dispose(); active.current = null;
+    setSelection(null); setDashboard(null); setBusy(false); setWaiting(false);
   }, []);
   const leave = useCallback(() => { reset(); setError(''); }, [reset]);
-  useEffect(() => () => { current.current?.abort(); active.current?.close(); }, []);
+  useEffect(() => () => { current.current?.abort(); active.current?.dispose(); }, []);
   useEffect(() => {
     let live = true;
     const load = async () => {
@@ -75,10 +66,10 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
     void load().catch(err => { if (live) setError(err.message); });
     return () => { live = false; };
   }, [invite]);
-  async function run(work: (signal: AbortSignal) => Promise<void>, reuse = false) {
+  async function run(work: (signal: AbortSignal) => Promise<void>) {
     if (busy) return;
-    if (!reuse) reset();
-    const controller = reuse && current.current ? current.current : new AbortController();
+    reset();
+    const controller = new AbortController();
     current.current = controller;
     setBusy(true); setError('');
     try { await work(controller.signal); }
@@ -96,28 +87,12 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
     if (signal.aborted) return;
     sessionStorage.removeItem(pairStorageKey()); setDevice(enrolled); setPending(undefined); setInvite(null);
   };
-  const choose = (bridge: WorkspaceMember) => void run(async signal => {
-    const link = await openDeviceSession(device!, bridge, signal);
-    if (signal.aborted) { link.close(); return; }
-    active.current = link;
-    const ended = () => { if (!routed.current && active.current === link && !signal.aborted) { reset(); setError('Workspace session ended. Select a bridge to reconnect.'); } };
-    link.session.onClose(ended); link.session.onLocked(ended);
-    const credentials = link.snapshot.accounts.find(a => a.id === device!.account?.id)?.credentials ?? [];
-    setCredential(credentials.find(c => device!.account?.credentialIds.includes(c.credentialId))?.credentialId ?? credentials[0]?.credentialId ?? '');
-    setRoster(link.snapshot); setSelection({ bridge, device: device!, link });
-  });
-  const unlock = () => void run(async signal => {
-    const { link, bridge, device: selected } = selection!;
-    await link.session.unlock(async challenge => ({ credentialId: credential, assertion: await confirmWorkspacePasskey({
-      rpId: link.snapshot.browserDevices!.rpId, credentialId: credential, challenge: toBase64Url(challenge) }) }));
-    if (signal.aborted) return;
-    routed.current = true;
-    const transport = workspaceDashboardTransport(link, signal, { reconnect: () => openDeviceSession(selected, bridge, signal),
-      changed: setPath, locked: () => { if (!signal.aborted) { reset(); setError('Unlock this workspace to continue.'); } } });
-    const peer = { workspaceId: selected.workspaceId, bridgeId: bridge.bridgeId!, endpoint: bridge.endpoint, port: bridge.lan?.port ?? 1 };
-    setDashboard({ peer, tunnel: { identity: selected.endpoint, pin: { bridgeId: peer.bridgeId, endpoint: peer.endpoint, permissions: ['read', 'control'] }, transport } });
-  }, true);
-  if (dashboard) return <LocalDashboard workspacePath={path} workspacePeer={dashboard.peer} tunnel={dashboard.tunnel} onWorkspaceDisconnect={leave} />;
+  const openDashboard = useCallback((workspace: WorkspaceDashboard) => {
+    active.current = workspace;
+    setSelection(null);
+    setDashboard(workspace);
+  }, []);
+  if (dashboard) return <ConnectedWorkspace workspace={dashboard} onDisconnect={leave} />;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8">
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">{invite ? 'Pair this installation' : 'Your workspaces'}</h1>
@@ -155,8 +130,8 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
         {devices.map(d => <button className="btn-ghost min-h-11" key={d.key} onClick={() => void run(async signal => {
           const state = await loadRoster(d.workspaceId, await loadPageWasm()); if (!signal.aborted) { setDevice(d); setRoster(state); }
         })}>{d.label} · {d.workspaceId.slice(0, 8)}</button>)}
-        {roster && <><h2 className="font-semibold">Bridges</h2>{roster.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest).map(m =>
-          <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => choose(m)}>{m.label}</button>)}</>}
+        {roster && <><h2 className="font-semibold">Bridges</h2>{workspaceBridges(roster).map(m =>
+          <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => { setError(''); setSelection(m); }}>{m.label}</button>)}</>}
         {device?.state === 'enrolled' && <details><summary>Manage this installation</summary>
           <button disabled={busy} className="btn-ghost min-h-11" onClick={() => void run(async () => {
             if (shellSaved) await removeWorkspaceShell(); else await enableWorkspaceShell();
@@ -170,13 +145,8 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
             });
           }}>Remove local enrollment</button>
         </details>}
-        {selection && <>
-          {(selection.link.snapshot.accounts.find(a => a.id === device?.account?.id)?.credentials.length ?? 0) > 1 &&
-            <label>Passkey<select value={credential} onChange={e => setCredential(e.target.value)}>
-              {selection.link.snapshot.accounts.find(a => a.id === device?.account?.id)?.credentials.map(c =>
-                <option key={c.credentialId} value={c.credentialId}>{c.credentialId.slice(0, 12)}</option>)}</select></label>}
-          <button className={button} disabled={busy} onClick={unlock}>{selection.link.session.unlockState.unlocked ? 'Open dashboard' : 'Unlock with passkey'}</button>
-        </>}
+        {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={setRoster}
+          onConnected={openDashboard} onCancel={() => setSelection(null)} />}
       </>}
       {busy && !waiting && <p role="status">Connecting…</p>}
     </section>

@@ -10,7 +10,29 @@ permissions:
   contents: read
 
 jobs:
+  check-pr-result:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.lookup.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: lookup
+        name: Check for a tested PR tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/reuse-e2e.mjs
+
   direct-transport-e2e:
+    needs: check-pr-result
+    if: ${{ !cancelled() && needs.check-pr-result.outputs.reuse != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -24,10 +46,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
-      - uses: ./.github/actions/run-ci
+      - name: Run E2E at ${{ github.sha }}
+        uses: ./.github/actions/run-ci
         with:
           job: e2e
           shard: ${{ matrix.shard }}

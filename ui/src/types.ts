@@ -234,6 +234,7 @@ export interface CreateSessionPayload {
 
 export interface StopSessionPayload {
   sessionId: string;
+  bridgeId?: string;
 }
 
 export interface GetHistoryPayload {
@@ -242,6 +243,7 @@ export interface GetHistoryPayload {
 
 export interface RenameSessionPayload {
   sessionId: string;
+  bridgeId?: string;
   name: string;
 }
 
@@ -261,6 +263,7 @@ export interface RemoveSessionPayload {
 
 export interface HandoffSessionPayload {
   sessionId: string;
+  bridgeId?: string;
   shellType?: ShellType;
   model?: string;
   name?: string;

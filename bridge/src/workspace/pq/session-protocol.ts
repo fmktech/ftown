@@ -2,7 +2,7 @@
  * Wire protocol of the authenticated browser session, carried inside TLS 1.3 between a browser device and a bridge.
  * Shared by both ends; no platform imports.
  */
-import { fromUtf8, toBase64Url, utf8, uint32, type Bytes } from './bytes.js';
+import { fromBase64Url, fromUtf8, toBase64Url, utf8, uint32, type Bytes } from './bytes.js';
 import { ledgerChallenge, type LedgerHooks } from './ledger-core.js';
 
 export const SESSION_VERSION = 1;
@@ -17,6 +17,9 @@ export const MAX_WS_DATA_CHARS = 200_000;
 export const MAX_SDP_BYTES = 20_000;
 export const MAX_UNLOCK_REFUSALS = 5;
 export const EXPORTER_LENGTH = 32;
+// Encoded into ordinary v1 nonces so legacy clients can still complete their bridge-local unlock.
+export const WORKSPACE_UNLOCK_NONCE_PREFIX = 'ftwu01';
+const encodedUnlockNoncePrefix = toBase64Url(utf8(WORKSPACE_UNLOCK_NONCE_PREFIX));
 export const DEVICE_AUTH_LABEL = 'EXPERIMENTAL ftown workspace device auth v1';
 export const ACCOUNT_UNLOCK_LABEL = 'EXPERIMENTAL ftown workspace account unlock v1';
 export const TLS_PROFILE = { version: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', group: 'SecP384r1MLKEM1024' } as const;
@@ -46,6 +49,13 @@ export function deviceAuthChallenge(hooks: Pick<LedgerHooks, 'sha256'>, input: {
   return ledgerChallenge(hooks, 'pq-browser-auth', {
     workspaceId: input.workspaceId, bridge: input.bridge, member: input.member, binding: toBase64Url(input.binding),
   });
+}
+
+/** Only send the extension to bridges advertising it for this ledger generation. */
+export function supportsWorkspaceUnlock(nonce: string, generation: number): boolean {
+  if (!nonce.startsWith(encodedUnlockNoncePrefix)) return false;
+  const bytes = fromBase64Url(nonce, 32);
+  return new DataView(bytes.buffer).getUint32(12) === generation;
 }
 
 /** The WebAuthn challenge that unlocks a device's account on this bridge for this TLS session. */
@@ -124,6 +134,13 @@ export class FrameDecoder {
 
 export interface View { generation: number; revision: number; head: string }
 export interface PasskeyAssertion { authenticatorData: string; clientDataJSON: string; signature: string }
+export interface WorkspaceUnlockReceipt {
+  body: {
+    workspace: string; issuer: string; member: string; account: string; credentialId: string;
+    generation: number; nonce: string; binding: string; expiresAt: number; assertion: PasskeyAssertion;
+  };
+  signature: string;
+}
 export type RpcPath = 'envelope' | 'events';
 export type PairOp = 'begin' | 'proof' | 'receipt';
 
@@ -142,7 +159,8 @@ export type ClientApp =
   | { t: 'pong'; id: string };
 export type ClientSession =
   | { t: 'roster' }
-  | { t: 'unlock'; credentialId: string; assertion: PasskeyAssertion }
+  | { t: 'unlock'; credentialId: string; assertion: PasskeyAssertion; workspaceReceipt?: true }
+  | { t: 'resume-unlock'; receipt: WorkspaceUnlockReceipt }
   | ClientApp;
 export type ClientPair = { t: 'pair'; id: number; op: PairOp; body: unknown };
 
@@ -153,7 +171,7 @@ export type Refused = { t: 'refused'; reason: 'unknown' | 'expired' };
 export type RosterChunk = { t: 'roster'; seq: number; last: boolean; data: string };
 export type ServerSession =
   | RosterChunk
-  | { t: 'unlocked'; until: number }
+  | { t: 'unlocked'; until: number; receipt?: WorkspaceUnlockReceipt }
   | { t: 'unlock-refused'; nonce: string }
   | { t: 'locked'; nonce: string }
   | { t: 'rpc'; id: number; status: number; body?: unknown }
@@ -196,6 +214,17 @@ function assertion(value: unknown): value is PasskeyAssertion {
     boundedB64(value.authenticatorData, MAX_AUTHENTICATOR_DATA_CHARS) && boundedB64(value.clientDataJSON, MAX_CLIENT_DATA_CHARS) &&
     boundedB64(value.signature, MAX_DER_SIGNATURE_CHARS);
 }
+export function isWorkspaceUnlockReceipt(value: unknown): value is WorkspaceUnlockReceipt {
+  if (!isPlainObject(value) || !keys(value, ['body', 'signature']) || typeof value.signature !== 'string' ||
+      value.signature.length !== ML_DSA_87_SIGNATURE_CHARS || !B64URL.test(value.signature)) return false;
+  const body = value.body;
+  return isPlainObject(body) && keys(body, ['workspace', 'issuer', 'member', 'account', 'credentialId',
+    'generation', 'nonce', 'binding', 'expiresAt', 'assertion']) &&
+    str(body.workspace, LEDGER_ID) && str(body.issuer, LEDGER_ID) && str(body.member, LEDGER_ID) && str(body.account, LEDGER_ID) &&
+    str(body.credentialId, CREDENTIAL_ID) && stamp(body.generation) && str(body.nonce, NONCE) && str(body.binding, NONCE) &&
+    stamp(body.expiresAt) && assertion(body.assertion);
+}
+
 const fail = (): never => { throw new Error('Invalid session message'); };
 
 export function parseHello(value: Record<string, unknown>): Hello {
@@ -217,7 +246,9 @@ export function parseClientSession(value: Record<string, unknown>): ClientSessio
   const ok = (() => {
     switch (value.t) {
       case 'roster': return keys(value, ['t']);
-      case 'unlock': return keys(value, ['t', 'credentialId', 'assertion']) && str(value.credentialId, CREDENTIAL_ID) && assertion(value.assertion);
+      case 'unlock': return keys(value, ['t', 'credentialId', 'assertion'], ['workspaceReceipt']) &&
+        (value.workspaceReceipt === undefined || value.workspaceReceipt === true) && str(value.credentialId, CREDENTIAL_ID) && assertion(value.assertion);
+      case 'resume-unlock': return keys(value, ['t', 'receipt']) && isWorkspaceUnlockReceipt(value.receipt);
       case 'rpc': return keys(value, ['t', 'id', 'path', 'packet']) && msgId(value.id) && (value.path === 'envelope' || value.path === 'events');
       case 'ws-open': case 'ws-close': case 'ping': case 'pong': return keys(value, ['t', 'id']) && str(value.id, SOCKET_ID);
       case 'ws': return keys(value, ['t', 'id', 'data']) && str(value.id, SOCKET_ID) && typeof value.data === 'string' && value.data.length <= MAX_WS_DATA_CHARS;
@@ -258,7 +289,8 @@ export function parseServerSession(value: Record<string, unknown>): ServerSessio
   const ok = (() => {
     switch (value.t) {
       case 'roster': return rosterChunk(value);
-      case 'unlocked': return keys(value, ['t', 'until']) && stamp(value.until);
+      case 'unlocked': return keys(value, ['t', 'until'], ['receipt']) && stamp(value.until) &&
+        (value.receipt === undefined || isWorkspaceUnlockReceipt(value.receipt));
       case 'unlock-refused': case 'locked': return keys(value, ['t', 'nonce']) && str(value.nonce, NONCE);
       case 'rpc': return keys(value, ['t', 'id', 'status'], ['body']) && msgId(value.id) &&
         Number.isInteger(value.status) && (value.status as number) >= 100 && (value.status as number) <= 599;
