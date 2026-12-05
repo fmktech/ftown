@@ -91,10 +91,11 @@ test('after a process exits during publication, startup waits for the same impor
     import { join } from 'node:path';
     import { syncBuiltinESMExports } from 'node:module';
     const [old, target, entry] = process.argv.slice(1);
+    const firstSession = join(fs.realpathSync(target), 'sessions', 'first');
     const rename = fs.renameSync;
     fs.renameSync = (from, to) => {
       rename(from, to);
-      if (to === join(target, 'sessions', 'first')) process.exit(79);
+      if (to === firstSession) process.exit(79);
     };
     syncBuiltinESMExports();
     const { runFtown } = await import(entry);
