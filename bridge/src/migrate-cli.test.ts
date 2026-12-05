@@ -40,7 +40,7 @@ test('import a renamed .ftown home without replacing current sessions, tombstone
   const tombstone = { status: 'completed', removedAt: '2026-01-02', id: 'removed', bridgeId: 'air-now' };
   writeFileSync(join(destination, 'archive.jsonl'), JSON.stringify(tombstone) + '\n');
   writeFileSync(join(data, 'archive.jsonl'), ['before', 'after'].map(name =>
-    JSON.stringify({ ...tombstone, id: 'old-archive', bridgeId: 'air-before', name })).join('\n'));
+    JSON.stringify({ ...tombstone, id: 'old-archive', bridgeId: 'air-before', name })).join('\n') + '\n{truncated');
   writeFileSync(join(old, 'session-registry.json'), JSON.stringify({ byConversation: { old: 'child' }, byWorkspace: { '/shared': 'parent' } }));
   writeFileSync(join(destination, 'session-registry.json'), JSON.stringify({ byWorkspace: { '/shared': 'existing' } }));
   for (const [dir, value] of [[data, 'original'], [destination, 'new']]) {

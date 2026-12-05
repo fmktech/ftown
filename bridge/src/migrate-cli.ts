@@ -11,7 +11,7 @@ import { childNames, existsAs, privateDirectory, privateFile, stageSessions } fr
 
 const pendingName = '.ftown-migrate-pending';
 const summarySchema = z.object({
-  sessions: z.number(), existingSessions: z.number(), archivedSessions: z.number(), projects: z.number(),
+  sessions: z.number(), existingSessions: z.number(), archivedSessions: z.number(), projects: z.number(), unreadableArchiveEntries: z.number(),
 });
 const manifestSchema = z.object({
   sourceBridgeId: z.string(), destinationBridgeId: z.string(), summary: summarySchema,
@@ -122,5 +122,6 @@ export async function runMigrate(args: string[]): Promise<number> {
   if (!values.from) throw new Error(usage);
   const summary = await migrateBridge(values.from, values['data-dir'] ?? process.env.FTOWN_DATA_DIR ?? resolveDefaultDataDir(), values['dry-run']);
   console.log(`${values['dry-run'] ? 'Would import' : 'Imported'} ${summary.sessions} sessions, ${summary.archivedSessions} archived sessions and ${summary.projects} hosted projects. Kept ${summary.existingSessions} existing or previously archived sessions.`);
+  if (summary.unreadableArchiveEntries) console.warn(`Skipped ${summary.unreadableArchiveEntries} unreadable source archive entries. The original archive is still in the old folder.`);
   return 0;
 }

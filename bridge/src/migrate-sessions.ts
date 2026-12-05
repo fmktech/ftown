@@ -33,7 +33,17 @@ function reassign(record: Session, from: string, to: string) {
 
 function readArchive(path: string) {
   const text = existsAs(path, 'file') ? readFileSync(path, 'utf8') : '';
-  return { text, records: text.split('\n').filter(line => line.trim()).map(readSession) };
+  const records: Session[] = [];
+  let unreadable = 0;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (!sessionId.safeParse(entry?.id).success || typeof entry.removedAt !== 'string') unreadable++;
+      else records.push(entry);
+    } catch { unreadable++; }
+  }
+  return { text, records, unreadable };
 }
 
 const registrySchema = z.object({
@@ -91,7 +101,8 @@ export function stageSessions(options: MigrationLocations) {
     imported.add(id);
   }
   const newArchive = [];
-  for (const record of readArchive(join(sourceDir, 'archive.jsonl')).records) {
+  const sourceArchive = readArchive(join(sourceDir, 'archive.jsonl'));
+  for (const record of sourceArchive.records) {
     if (currentIds.has(record.id) || archivedIds.has(record.id)) continue;
     newArchive.push(JSON.stringify(reassign(record, sourceBridgeId, destinationBridgeId)));
   }
@@ -109,5 +120,5 @@ export function stageSessions(options: MigrationLocations) {
     }
   }
   if (changed) privateFile(join(stageDir, 'session-registry.json'), JSON.stringify(registry, null, 2) + '\n');
-  return { sessions: imported.size, existingSessions: skipped, archivedSessions: newArchive.length };
+  return { sessions: imported.size, existingSessions: skipped, archivedSessions: newArchive.length, unreadableArchiveEntries: sourceArchive.unreadable };
 }
