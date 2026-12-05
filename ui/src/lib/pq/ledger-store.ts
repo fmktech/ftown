@@ -3,8 +3,9 @@ import {
   ML_DSA_87_SIGNATURE_BYTES, ML_DSA_87_SPKI_PREFIX, advanceWorkspaceView, bundleSchema, mlDsa87Spki, mlKem1024Spki, verifyWorkspaceState,
   type LedgerHooks, type WorkspaceBundle, type WorkspaceSnapshot,
 } from "../../../../bridge/src/workspace/pq/ledger-core";
+import { isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt } from "../../../../bridge/src/workspace/pq/session-protocol";
 import { appContext, type AppContext } from "./capabilities";
-import { DEVICES, ROSTERS, deviceKey, openDeviceDatabase, requestResult, transactionDone } from "./device-store";
+import { DEVICES, ROSTERS, deviceKey, openDeviceDatabase, requestResult, transactionDone, type StoredDevice } from "./device-store";
 import type { FtownTls } from "./wasm";
 
 const INVALID_SIGNATURE = "Invalid workspace signature";
@@ -17,6 +18,7 @@ export interface RosterRecord {
   appContext: AppContext;
   bundle: WorkspaceBundle | null;
   quarantined?: { reason: string; at: number };
+  unlockReceipt?: WorkspaceUnlockReceipt;
 }
 
 export class RosterQuarantinedError extends Error {
@@ -58,11 +60,50 @@ function validRecord(value: unknown, key: string, workspaceId: string, context: 
   return record;
 }
 
+function activeUnlockReceipt(value: unknown, snapshot: WorkspaceSnapshot): WorkspaceUnlockReceipt | undefined {
+  if (!isWorkspaceUnlockReceipt(value)) return;
+  const { workspace, generation, member, issuer, account, credentialId, expiresAt } = value.body;
+  const owner = snapshot.accounts.find(a => a.id === account);
+  if (expiresAt > Date.now() && workspace === snapshot.workspaceId && generation === snapshot.generation &&
+      snapshot.members.some(m => m.role === "bridge" && m.id === issuer) &&
+      snapshot.members.some(m => m.role === "pq-browser" && m.id === member && m.account === account) &&
+      owner?.credentials.some(c => c.credentialId === credentialId) && !owner.revokedCredentials.includes(credentialId)) return value;
+}
+
+/** The browser record and its receipt share one lifetime, including removal and quarantine. */
+export async function saveWorkspaceUnlock(device: StoredDevice, receipt: WorkspaceUnlockReceipt, snapshot: WorkspaceSnapshot) {
+  if (device.appContext !== appContext() || receipt.body.member !== device.endpoint.endpoint.id ||
+      receipt.body.account !== device.account?.id || !activeUnlockReceipt(receipt, snapshot)) return;
+  const db = await openDeviceDatabase();
+  try {
+    const transaction = db.transaction([DEVICES, ROSTERS], "readwrite");
+    const done = transactionDone(transaction);
+    const enrollment = transaction.objectStore(DEVICES).get(device.key);
+    enrollment.onsuccess = () => {
+      const current = enrollment.result as StoredDevice | undefined;
+      if (current?.state !== "enrolled" || current.endpoint.endpoint.id !== receipt.body.member || current.account?.id !== receipt.body.account) return;
+      const store = transaction.objectStore(ROSTERS);
+      const request = store.get(device.key);
+      request.onsuccess = () => {
+        const record = request.result as RosterRecord | undefined;
+        if (record?.workspaceId !== device.workspaceId || record.appContext !== device.appContext || record.quarantined) return;
+        const existing = activeUnlockReceipt(record.unlockReceipt, snapshot);
+        if (existing?.body.member === receipt.body.member && existing.body.account === receipt.body.account &&
+            existing.body.expiresAt >= receipt.body.expiresAt) return;
+        store.put({ ...record, unlockReceipt: receipt } satisfies RosterRecord);
+      };
+    };
+    await done;
+  } finally { db.close(); }
+}
+
+type AcceptedRoster = { snapshot: WorkspaceSnapshot; changed: boolean; unlockReceipt?: WorkspaceUnlockReceipt };
+
 /**
  * Verifies `next` and stores it when it advances the stored view. Divergent history or a dropped revocation
  * quarantines the roster until the device is deleted. Runs inside one transaction: verification is synchronous.
  */
-export async function acceptRosterUpdate(workspaceId: string, next: unknown, wasm: FtownTls): Promise<{ snapshot: WorkspaceSnapshot; changed: boolean }> {
+export async function acceptRosterUpdate(workspaceId: string, next: unknown, wasm: FtownTls): Promise<AcceptedRoster> {
   const context = appContext();
   const key = deviceKey(workspaceId, context);
   const hooks = browserLedgerHooks(wasm);
@@ -71,7 +112,7 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
     const transaction = db.transaction([DEVICES, ROSTERS], "readwrite");
     const done = transactionDone(transaction);
     const rosters = transaction.objectStore(ROSTERS);
-    let outcome: { snapshot: WorkspaceSnapshot; changed: boolean } | undefined;
+    let outcome: AcceptedRoster | undefined;
     let failure: unknown;
     const fail = (error: unknown) => { failure = error; try { transaction.abort(); } catch { /* already finished */ } };
     const device = transaction.objectStore(DEVICES).getKey(key);
@@ -81,8 +122,10 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
       stored.onsuccess = () => {
         try {
           let previous: WorkspaceBundle | null = null;
+          let cachedReceipt: unknown;
           if (stored.result !== undefined) {
             const record = validRecord(stored.result, key, workspaceId, context);
+            cachedReceipt = record.unlockReceipt;
             if (record.bundle !== null) {
               // Re-verify what is stored, including signatures, before it decides what may replace it.
               verifyWorkspaceState(record.bundle, workspaceId, hooks);
@@ -102,8 +145,11 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
             }
             throw error;
           }
-          if (result.changed) rosters.put({ key, workspaceId, appContext: context, bundle: result.bundle } satisfies RosterRecord);
-          outcome = { snapshot: result.state, changed: result.changed };
+          const unlockReceipt = activeUnlockReceipt(cachedReceipt, result.state);
+          if (result.changed || (cachedReceipt !== undefined && !unlockReceipt)) {
+            rosters.put({ key, workspaceId, appContext: context, bundle: result.bundle, unlockReceipt } satisfies RosterRecord);
+          }
+          outcome = { snapshot: result.state, changed: result.changed, unlockReceipt };
         } catch (error) { fail(error); }
       };
     };

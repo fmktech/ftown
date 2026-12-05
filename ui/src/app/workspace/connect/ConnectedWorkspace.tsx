@@ -91,7 +91,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       };
       connection.session.onClose(ended);
       connection.session.onLocked(ended);
-      if (workspace && connection.session.unlockState.unlocked) { await attach(attempt, connection); return; }
+      if (connection.session.unlockState.unlocked) { await attach(attempt, connection); return; }
       const options = connection.snapshot.accounts.find(account => account.id === device.account?.id)?.credentials ?? [];
       setCredential(options.find(option => device.account?.credentialIds.includes(option.credentialId))?.credentialId ?? options[0]?.credentialId ?? '');
       setLink(connection); setBusy(false);
@@ -109,7 +109,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
     if (!attempt || !link || busy) return;
     setBusy(true); setError('');
     try {
-      await link.session.unlock(async challenge => ({ credentialId: credential, assertion: await confirmWorkspacePasskey({
+      await link.unlock(async challenge => ({ credentialId: credential, assertion: await confirmWorkspacePasskey({
         rpId: link.snapshot.browserDevices!.rpId, credentialId: credential, challenge: toBase64Url(challenge),
       }) }));
       if (pending.current === attempt) await attach(attempt, link);
@@ -137,7 +137,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
     <div className="mt-4 flex justify-end gap-2">
       <button className="btn-ghost min-h-11" onClick={onCancel}>Cancel</button>
       {link && <button className="btn-accent min-h-11" disabled={busy} onClick={() => void unlock()}>
-        {link.session.unlockState.unlocked ? 'Open dashboard' : 'Unlock with passkey'}
+        Unlock with passkey
       </button>}
       {!link && !busy && <button className="btn-accent min-h-11" onClick={() => setAttemptNumber(n => n + 1)}>Retry</button>}
     </div>

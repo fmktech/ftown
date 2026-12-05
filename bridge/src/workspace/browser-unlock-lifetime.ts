@@ -1,0 +1,1 @@
+export const WORKSPACE_BROWSER_UNLOCK_MS = 12 * 60 * 60_000;

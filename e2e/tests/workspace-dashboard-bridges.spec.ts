@@ -19,9 +19,9 @@ async function checkOwner(page: Page, owner: string) {
   await expect(terminal.locator(".xterm-rows")).toContainText(marker + ":" + owner);
 }
 
-test("one workspace dashboard keeps two independently unlocked bridge terminals routed to their owners", async ({ page }) => {
+test("one workspace passkey unlock opens both bridge terminals and routes input to their owners", async ({ page }) => {
   test.setTimeout(180_000);
-  await virtualAuthenticator(page);
+  const authenticator = await virtualAuthenticator(page);
   await withWorkspaceBridges(async ({ writer, member, invitation, approveBrowser, stopMember, sessionNames }) => {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await page.goto("/workspace/connect");
@@ -40,8 +40,12 @@ test("one workspace dashboard keeps two independently unlocked bridge terminals 
     const memberCard = page.getByRole("region", { name: member, exact: true });
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
     await expect(memberCard.getByText("Not connected", { exact: true })).toBeVisible();
+    await authenticator.setPresence(false);
+    await page.reload();
+    await button(writer).click();
+    await button("Computers").click();
+    await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
     await memberCard.getByRole("button", { name: "Connect", exact: true }).click();
-    await button("Unlock with passkey").click();
     await expect(memberCard.getByText("Online", { exact: true })).toBeVisible();
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
     await button("Close bridges").click();

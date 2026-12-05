@@ -112,6 +112,22 @@ test('client and server message validation', () => {
   assert.ok(!pairReceiptApproved('receipt', { status: 'pending' }));
 });
 
+test('portable unlock messages constrain the signed receipt and embedded assertion', () => {
+  const body = { workspace: id(), issuer: id(), member: id(), account: id(), credentialId: 'abc', generation: 1,
+    nonce: id(), binding: id(), expiresAt: 100, assertion: { authenticatorData: 'AA', clientDataJSON: 'AA', signature: 'AA' } };
+  const receipt = { body, signature: 'A'.repeat(6170) };
+  parseClientSession({ t: 'resume-unlock', receipt });
+  parseServerSession({ t: 'unlocked', until: 100, receipt });
+  for (const bad of [
+    { ...receipt, signature: 'A'.repeat(6171) }, { ...receipt, body: { ...body, extra: 1 } },
+    { ...receipt, body: { ...body, expiresAt: NaN } }, { ...receipt, body: { ...body, binding: 'short' } },
+    { ...receipt, body: { ...body, assertion: { ...body.assertion, clientDataJSON: 'A'.repeat(5463) } } },
+  ]) {
+    assert.throws(() => parseClientSession({ t: 'resume-unlock', receipt: bad }));
+    assert.throws(() => parseServerSession({ t: 'unlocked', until: 100, receipt: bad }));
+  }
+});
+
 test('roster chunks fit the frame limit, keep surrogate pairs, and reassemble in order only', () => {
   for (const text of [
     JSON.stringify({ a: 'x'.repeat(400_000) }),

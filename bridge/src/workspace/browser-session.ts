@@ -9,13 +9,15 @@ import { createSecureContext, TLSSocket, type SecureContext } from 'node:tls';
 import { isPeerPqCertificate } from '../peer-pq-identity.js';
 import { verifyPasskeyAssertion } from '../security/ledger/webauthn.js';
 import { verifyPq } from './authority.js';
+import { WORKSPACE_BROWSER_UNLOCK_MS } from './browser-unlock-lifetime.js';
+import { issueUnlockReceipt, nonceDeadline, unlockNonce, validUnlockReceipt } from './browser-unlock-receipt.js';
 import type { ByteCarrier } from './pq/carrier.js';
 import type { WorkspaceBundle, WorkspaceMember, WorkspaceSnapshot } from './pq/ledger-core.js';
 import {
   ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_OFFERS_IN_FLIGHT, MAX_PAIR_IN_FLIGHT,
   MAX_RPC_IN_FLIGHT, MAX_SOCKETS, MAX_UNLOCK_REFUSALS, MAX_WS_DATA_CHARS, SESSION_VERSION, TLS_PROFILE,
   accountUnlockChallenge, deviceAuthChallenge, encodeMessage, exporterContext, pairReceiptApproved, parseClientPair,
-  parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type HelloPair, type HelloSession,
+  parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type ClientSession, type HelloPair, type HelloSession,
 } from './pq/session-protocol.js';
 
 export interface BrowserSessionAuthority {
@@ -53,16 +55,17 @@ const DEFAULT_LIMITS: Limits = {
   handshakeMs: 10_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMember: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
   outboundQueueBytes: 8 * 1024 * 1024, inboundBufferBytes: 1024 * 1024, rpcInFlight: MAX_RPC_IN_FLIGHT, sockets: MAX_SOCKETS,
 };
-/** The lifetime of the existing standard browser unlock flow. */
-const DEFAULT_UNLOCK_LIFETIME_MS = 15 * 60_000;
 const ROSTER_LOW_WATER = 1024 * 1024;
 const REFUSAL_LINGER_MS = 1_000;
 const MAX_TIMER_MS = 0x7fffffff;
 
 const hooks = { sha256: (bytes: Uint8Array) => new Uint8Array(createHash('sha256').update(bytes).digest()) };
-const nonce = () => randomBytes(32).toString('base64url');
 
-interface UnlockWindow { deadline: number; until: number; credentialId: string; accountId: string; timer: ReturnType<typeof setTimeout> | undefined }
+interface UnlockScope {
+  accountId: string; credentialId: string; generation: number; issuer: string; issuerKey: string; credentialKey: string;
+  deviceKey: string; rpId: string; origin: string;
+}
+interface UnlockWindow extends UnlockScope { deadline: number; until: number; timer: ReturnType<typeof setTimeout> | undefined }
 
 function activeDevice(snapshot: WorkspaceSnapshot, memberId: string): { member: WorkspaceMember; accountId: string } | null {
   if (snapshot.revoked.includes(memberId)) return null;
@@ -75,6 +78,21 @@ function activeCredential(snapshot: WorkspaceSnapshot, accountId: string, creden
   const account = snapshot.accounts.find(candidate => candidate.id === accountId);
   if (!account || account.revokedCredentials.includes(credentialId)) return null;
   return account.credentials.find(credential => credential.credentialId === credentialId)?.publicKey ?? null;
+}
+
+function unlockScope(snapshot: WorkspaceSnapshot, memberId: string, accountId: string, credentialId: string, issuer: string): UnlockScope | null {
+  const device = activeDevice(snapshot, memberId);
+  const credentialKey = activeCredential(snapshot, accountId, credentialId);
+  const bridge = snapshot.members.find(m => m.role === 'bridge' && m.id === issuer);
+  if (device?.accountId !== accountId || !credentialKey || !bridge || snapshot.revoked.includes(issuer) || !snapshot.browserDevices) return null;
+  return { generation: snapshot.generation, issuer, issuerKey: bridge.publicKey, accountId, credentialId, credentialKey,
+    deviceKey: device.member.publicKey, rpId: snapshot.browserDevices.rpId, origin: snapshot.browserDevices.origin };
+}
+
+function scopeCurrent(snapshot: WorkspaceSnapshot, memberId: string, scope: UnlockScope): boolean {
+  const active = unlockScope(snapshot, memberId, scope.accountId, scope.credentialId, scope.issuer);
+  return !!active && active.generation === scope.generation && active.issuerKey === scope.issuerKey && active.deviceKey === scope.deviceKey &&
+    active.credentialKey === scope.credentialKey && active.rpId === scope.rpId && active.origin === scope.origin;
 }
 
 export class BrowserSessionServer {
@@ -95,10 +113,18 @@ export class BrowserSessionServer {
   } = {}) {
     this.#authority = authority;
     this.#application = application;
-    this.#now = options.now ?? (() => Date.now());
     this.#monotonic = options.monotonic ?? (() => performance.now());
+    const wallTime = options.now ?? Date.now;
+    let lastWall = wallTime(), lastMono = this.#monotonic();
+    // Keep elapsed time when the wall clock moves backwards, including across receipt presentations.
+    this.#now = () => {
+      const mono = this.#monotonic();
+      lastWall = Math.max(wallTime(), lastWall + (mono - lastMono));
+      lastMono = mono;
+      return Math.floor(lastWall);
+    };
     this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
-    this.#unlockLifetimeMs = options.unlockLifetimeMs ?? DEFAULT_UNLOCK_LIFETIME_MS;
+    this.#unlockLifetimeMs = options.unlockLifetimeMs ?? WORKSPACE_BROWSER_UNLOCK_MS;
     if (!(this.#unlockLifetimeMs > 0)) throw new Error('Invalid unlock lifetime');
     if (!isPeerPqCertificate(new X509Certificate(authority.identity.cert))) throw new Error('Browser sessions require an ML-DSA-87 bridge identity');
     this.#context = createSecureContext({
@@ -119,8 +145,7 @@ export class BrowserSessionServer {
   }
 
   unlockedUntil(memberId: string): number | null {
-    const window = this.#liveWindow(memberId);
-    return window ? window.until : null;
+    return this.#liveWindow(memberId)?.until ?? null;
   }
 
   sessions(memberId?: string): number {
@@ -180,8 +205,11 @@ export class BrowserSessionServer {
       for (const session of [...this.#sessions]) if (session.memberId === memberId) session.close();
       return false;
     }
+    for (const session of this.#sessions) {
+      if (session.memberId === memberId && !session.deviceCurrent(snapshot.generation, device)) session.close();
+    }
     const window = this.#windows.get(memberId);
-    if (window && (window.accountId !== device.accountId || !activeCredential(snapshot, window.accountId, window.credentialId))) {
+    if (window && !scopeCurrent(snapshot, memberId, window)) {
       this.#endWindow(memberId, true);
     } else {
       this.#liveWindow(memberId);
@@ -202,12 +230,12 @@ export class BrowserSessionServer {
 
   windowOpen(memberId: string): UnlockWindow | null { return this.#liveWindow(memberId); }
 
-  openWindow(memberId: string, accountId: string, credentialId: string, leaseUntil: number): number {
+  openWindow(memberId: string, scope: UnlockScope, expiresAt: number): number {
     const now = this.#now();
-    const until = Math.min(now + this.#unlockLifetimeMs, leaseUntil);
+    const until = Math.min(now + this.#unlockLifetimeMs, expiresAt);
     const previous = this.#windows.get(memberId);
     clearTimeout(previous?.timer);
-    const window: UnlockWindow = { deadline: this.#monotonic() + (until - now), until, credentialId, accountId, timer: undefined };
+    const window: UnlockWindow = { deadline: this.#monotonic() + (until - now), until, ...scope, timer: undefined };
     this.#windows.set(memberId, window);
     this.#schedule(memberId, window);
     return until;
@@ -272,6 +300,12 @@ class ServerSession {
   memberId: string | undefined;
   inviteId: string | undefined;
   #accountId = '';
+  #deviceKey = '';
+  #generation = 0;
+
+  deviceCurrent(generation: number, device: { member: WorkspaceMember; accountId: string }) {
+    return generation === this.#generation && this.#deviceKey === device.member.publicKey && this.#accountId === device.accountId;
+  }
 
   constructor(server: BrowserSessionServer, carrier: ByteCarrier, expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string }) {
     this.#server = server;
@@ -398,7 +432,7 @@ class ServerSession {
     const memberId = this.memberId!;
     if (!this.#server.enforce(memberId) || this.closed) return;
     if (message.t === 'roster') return this.#sendRoster();
-    if (message.t === 'unlock') return this.#unlock(message.credentialId, message.assertion);
+    if (message.t === 'unlock' || message.t === 'resume-unlock') return this.#unlock(message);
     if (!this.#server.windowOpen(memberId)) {
       if (this.closed) return;
       return void this.#send({ t: 'error', id: message.id, code: 'locked' });
@@ -424,13 +458,15 @@ class ServerSession {
     this.mode = 'session';
     this.memberId = hello.member;
     this.#accountId = device.accountId;
+    this.#deviceKey = device.member.publicKey;
+    this.#generation = snapshot.generation;
     this.#phase = 'open';
     this.#arm(server.limits.idleMs);
     const window = server.windowOpen(hello.member);
-    if (window && window.accountId === device.accountId && activeCredential(snapshot, window.accountId, window.credentialId)) {
+    if (window && scopeCurrent(snapshot, hello.member, window)) {
       this.#send({ t: 'welcome', v: SESSION_VERSION, mode: 'session', view: this.#view(snapshot), unlock: { until: window.until } });
     } else {
-      this.#nonce = nonce();
+      this.#nonce = this.#newNonce();
       this.#send({ t: 'welcome', v: SESSION_VERSION, mode: 'session', view: this.#view(snapshot), unlock: { nonce: this.#nonce } });
     }
   }
@@ -505,36 +541,55 @@ class ServerSession {
     }
   }
 
-  async #unlock(credentialId: string, assertion: { authenticatorData: string; clientDataJSON: string; signature: string }) {
+  #newNonce() {
+    return unlockNonce(this.#server.now(), this.#generation);
+  }
+
+  async #unlock(message: Extract<ClientSession, { t: 'unlock' | 'resume-unlock' }>) {
     const server = this.#server, authority = server.authority, memberId = this.memberId!;
     const current = this.#nonce;
     if (!current || !this.#unlockBinding) return this.close();
     this.#nonce = null;
     const snapshot = server.servingSnapshot();
-    const publicKey = snapshot ? activeCredential(snapshot, this.#accountId, credentialId) : null;
-    let ok = false;
-    if (snapshot?.browserDevices && publicKey) {
-      const challenge = accountUnlockChallenge(hooks, {
-        workspaceId: authority.workspaceId, bridge: authority.bridgeMemberId, member: memberId, account: this.#accountId,
-        binding: this.#unlockBinding, nonce: current,
-      });
-      ok = await verifyPasskeyAssertion({
-        publicKey, rpId: snapshot.browserDevices.rpId, origins: [snapshot.browserDevices.origin], challenge, signature: assertion,
-      });
-    }
+    const resumed = message.t === 'resume-unlock' ? message.receipt : null;
+    const issuer = resumed?.body.issuer ?? authority.bridgeMemberId;
+    const credentialId = message.t === 'unlock' ? message.credentialId : message.receipt.body.credentialId;
+    const assertion = message.t === 'unlock' ? message.assertion : message.receipt.body.assertion;
+    const scope = snapshot && unlockScope(snapshot, memberId, this.#accountId, credentialId, issuer);
+    const binding = resumed ? Buffer.from(resumed.body.binding, 'base64url') : this.#unlockBinding;
+    const signedNonce = resumed?.body.nonce ?? current;
+    if (!snapshot || !scope) return this.#unlockRefused();
+    if (resumed && (resumed.body.workspace !== authority.workspaceId || resumed.body.member !== memberId ||
+        resumed.body.account !== scope.accountId || resumed.body.generation !== scope.generation ||
+        !validUnlockReceipt(resumed, scope.issuerKey, server.now()))) return this.#unlockRefused();
+
+    const passkeyChallenge = accountUnlockChallenge(hooks, { workspaceId: authority.workspaceId, bridge: issuer,
+      member: memberId, account: scope.accountId, binding, nonce: signedNonce });
+    const ok = await verifyPasskeyAssertion({ publicKey: scope.credentialKey, rpId: scope.rpId, origins: [scope.origin],
+      challenge: passkeyChallenge, signature: assertion });
     if (this.closed) return;
-    if (ok && server.enforce(memberId) && !this.closed) {
-      const latest = server.servingSnapshot();
-      if (latest && activeCredential(latest, this.#accountId, credentialId) === publicKey) {
-        const until = server.openWindow(memberId, this.#accountId, credentialId, latest.leaseUntil);
-        this.#nonce = null;
-        this.#send({ t: 'unlocked', until });
-        return;
-      }
-    }
+    if (!ok) return this.#unlockRefused();
+    if (!server.enforce(memberId) || this.closed) return;
+    const latest = server.servingSnapshot();
+    if (!latest || !scopeCurrent(latest, memberId, scope)) return this.#unlockRefused();
+    const now = server.now();
+    const portable = message.t === 'unlock' && message.workspaceReceipt;
+    const cap = resumed?.body.expiresAt ?? (portable ? nonceDeadline(current, scope.generation, now) ?? 0 : latest.leaseUntil);
+    const expiry = Math.min(latest.leaseUntil, cap);
+    if (expiry <= now) return this.#unlockRefused();
+    const until = server.openWindow(memberId, scope, expiry);
+    const receipt = portable ? issueUnlockReceipt(authority.identity.key, {
+      workspace: authority.workspaceId, issuer, member: memberId, account: scope.accountId, credentialId, generation: scope.generation,
+      nonce: signedNonce, binding: binding.toString('base64url'), expiresAt: until, assertion,
+    }) : undefined;
+    this.#nonce = null;
+    this.#send({ t: 'unlocked', until, ...(receipt && { receipt }) });
+  }
+
+  #unlockRefused() {
     if (this.closed) return;
-    if (++this.#refusals >= MAX_UNLOCK_REFUSALS) return this.#refuse({ t: 'unlock-refused', nonce: nonce() });
-    this.#nonce = nonce();
+    if (++this.#refusals >= MAX_UNLOCK_REFUSALS) return this.#refuse({ t: 'unlock-refused', nonce: this.#newNonce() });
+    this.#nonce = this.#newNonce();
     this.#send({ t: 'unlock-refused', nonce: this.#nonce });
   }
 
@@ -638,7 +693,7 @@ class ServerSession {
     }
     for (const id of [...this.#offers]) { this.#offers.delete(id); this.#send({ t: 'rtc-refused', id }); }
     if (notify && this.#nonce === null) {
-      this.#nonce = nonce();
+      this.#nonce = this.#newNonce();
       this.#send({ t: 'locked', nonce: this.#nonce });
     }
   }
