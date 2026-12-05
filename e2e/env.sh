@@ -24,6 +24,8 @@ export E2E_TLS_PORT="${E2E_TLS_PORT:-8444}"
 
 export CENTRIFUGO_TOKEN_SECRET="e2e-centrifugo-token-secret-0123456789abcdef"
 export CENTRIFUGO_API_KEY="e2e-centrifugo-api-key-0123456789abcdef"
+# Signs short-lived credentials for the workspace rendezvous broker.
+export AUTH_SECRET="e2e-workspace-broker-secret-not-for-production" # gitleaks:allow
 export NEXT_PUBLIC_CENTRIFUGO_URL="ws://localhost:8000/connection/websocket"
 # Test-only proxy mode lets Playwright contexts exercise independent rate-limit
 # buckets when all browser traffic originates from one local machine.
