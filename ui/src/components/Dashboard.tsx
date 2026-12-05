@@ -10,6 +10,7 @@ import { BridgesDialog } from "./BridgesDialog";
 import { parseResources, type HostResources } from "@/lib/host-resources";
 import { useState, useCallback, useMemo, useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import type { MessageClient } from "@/lib/message-client";
+import type { WorkspaceComputer } from "@/lib/pq/workspace-dashboard";
 import { isPreviewDescriptor } from "@/lib/session-preview";
 import { ConnectionStatus } from "@/hooks/useCentrifugo";
 import { TerminalTransportApi } from "@/lib/direct-transport/contract";
@@ -80,7 +81,8 @@ interface DashboardProps {
   transport: TerminalTransportApi | null;
   onDisconnect: () => void;
   localMode?: boolean;
-  workspacePath?: string;
+  workspaceComputers?: readonly WorkspaceComputer[];
+  onConnectWorkspaceBridge?: (bridgeId: string) => void;
   /**
    * Set only by the account (passkey ledger) dashboard: the signed-in accountId. Solo (userId "solo") and local ("local") leave it
    * unset, so their Security panel keeps the invitation flow.
@@ -136,7 +138,7 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
   return changed ? next : previous;
 }
 
-export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspacePath, localMode = false, accountId = null }: DashboardProps) {
+export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, localMode = false, accountId = null }: DashboardProps) {
   const connectCommand = buildBridgeCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const startCommand = buildBridgeStartCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -301,7 +303,9 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const securityRuntime = client?.securityRuntime;
   useEffect(() => securityRuntime?.onChange(() => setSecurityGeneration(value => value + 1)), [securityRuntime]);
   const { routes: peerRoutes, lastSeen: peerLastSeen } = usePeerRoutes(client, directCommandBridgeIds, securityGeneration, refreshSessions);
+  const workspaceById = useMemo(() => workspaceComputers && new Map(workspaceComputers.map(b => [b.bridgeId, b])), [workspaceComputers]);
   const readyBridges = useMemo(() => {
+    if (workspaceById) return bridges.filter(b => workspaceById.get(b.bridgeId)?.online && securityRuntime?.state(b.bridgeId).status === "ready");
     const ready = bridges.filter(({ bridgeId, directOnly }) => {
       const status = securityRuntime?.state(bridgeId).status;
       if (!accountId && connectionStatus === "connected" && !directOnly && status === "ready") return true;
@@ -313,7 +317,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
       ready.push({ bridgeId, clientId: bridgeId, hostname: route.label, connectedAt: "", directOnly: true });
     }
     return ready;
-  }, [accountId, bridges, securityRuntime, securityGeneration, connectionStatus, directCommandBridgeIds, peerRoutes]);
+  }, [workspaceById, accountId, bridges, securityRuntime, securityGeneration, connectionStatus, directCommandBridgeIds, peerRoutes]);
   const commandReadyIds = useMemo(() => new Set(readyBridges.map(bridge => bridge.bridgeId)), [readyBridges]);
   const directOnlyCommandIds = useMemo(() => new Set(readyBridges.filter(bridge =>
     accountId || connectionStatus !== "connected" || bridge.directOnly || peerRoutes.has(bridge.bridgeId)).map(bridge => bridge.bridgeId)
@@ -370,16 +374,19 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const upgradedBridges = new Set(updateIds.filter(id => supportsNestedSessionsAndProjectMoves(updates.get(id).status?.currentVersion)));
 
   const hasBridges = readyBridges.length > 0;
+  const computerCount = workspaceComputers?.length ?? bridges.length;
   const securityBridges = useMemo(() => {
+    if (workspaceComputers) return workspaceComputers.map(({ bridgeId, label }) => ({ bridgeId, label,
+      security: securityRuntime?.state(bridgeId) ?? { bridgeId, status: "offline" as const, endpoint: null } }));
     const known = new Map(bridges.map(bridge => [bridge.bridgeId, { bridgeId: bridge.bridgeId, label: bridge.hostname,
       security: securityRuntime?.state(bridge.bridgeId) ?? { bridgeId: bridge.bridgeId, status: "unpaired" as const, endpoint: null } }]));
     for (const state of securityRuntime?.snapshot() ?? []) if (!known.has(state.bridgeId)) known.set(state.bridgeId, { bridgeId: state.bridgeId, label: peerRoutes.get(state.bridgeId)?.label || state.bridgeId, security: state });
     return [...known.values()];
-  }, [bridges, securityRuntime, securityGeneration, peerRoutes]);
+  }, [workspaceComputers, bridges, securityRuntime, securityGeneration, peerRoutes]);
   const bridgeIdentities = useBridgeIdentities(accountId ?? userId, securityBridges, rawSessions);
-  const currentComputerIds = useMemo(() => workspacePath ? new Set<string>() : deriveCurrentComputerIds({ localMode, connectionStatus,
+  const currentComputerIds = useMemo(() => workspaceComputers ? new Set<string>() : deriveCurrentComputerIds({ localMode, connectionStatus,
     localBridgeId: client?.sessionSnapshotBridgeId, sessions: rawSessions, transport, bridges: securityBridges }),
-  [localMode, workspacePath, connectionStatus, client, rawSessions, transport, securityBridges, localityGeneration]);
+  [localMode, workspaceComputers, connectionStatus, client, rawSessions, transport, securityBridges, localityGeneration]);
   const executeSecurity = useCallback(<C extends SecurityCommand>(command: C): Promise<SecurityCommandResults[C["type"]]> => {
     if (!client?.executeSecurity) return Promise.reject({ code: "security_setup_required" });
     return client.executeSecurity(command);
@@ -486,6 +493,11 @@ PY`;
     });
   }, [sessions, hiddenProjects]);
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
+  const selectedComputer = selectedSession ? workspaceById?.get(selectedSession.bridgeId) : undefined;
+  const workspacePath = selectedComputer?.path;
+  const openComputers = workspaceComputers?.filter(computer => computer.path);
+  const workspaceStatus = openComputers && (selectedSession ? workspacePath ?? "Not connected"
+    : openComputers.length === 1 ? openComputers[0].path : "Workspace");
   useEffect(() => {
     if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
   }, [projectSessions, selectedSessionId]);
@@ -1018,10 +1030,10 @@ PY`;
 
         <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
           <div role="group" aria-label="Connection overview" className="flex shrink-0 items-center gap-1.5 text-[var(--text-muted)]">
-            <HeaderTooltip label={`Computers: ${bridges.length} connected`} className="flex items-center">
-              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${bridges.length} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{bridges.length}</span></span></button>
+            <HeaderTooltip label={workspaceComputers ? `Computers: ${workspaceComputers.filter(b => b.online).length} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex items-center">
+              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span></button>
             </HeaderTooltip>
-            {workspacePath ? <span role="status">{workspacePath}</span> : <>
+            {workspaceStatus ? <span role="status">{workspaceStatus}</span> : <>
             <HeaderTooltip label={selectedTransportMode === "local" ? "Local: this computer" : localMode && connectionStatus === "connected" ? "Local: controller connected" : "Local: not in use"} focusable className={`${selectedTransportMode === "local" || localMode ? "flex" : "hidden md:flex"} items-center`}>
               <span role="img" aria-label={selectedTransportMode === "local" ? "Selected terminal: Local" : localMode && connectionStatus === "connected" ? "Local controller connected" : "No selected Local terminal"} style={{ color: selectedTransportMode === "local" || localMode && connectionStatus === "connected" ? "var(--status-running)" : "var(--text-faint)" }}><NavigationIcon kind="local" /></span>
             </HeaderTooltip>
@@ -1048,7 +1060,7 @@ PY`;
             <PushNotificationsControl localMode={localMode} accountId={userId} presentation="responsive" />
             <HeaderTooltip label="Security: computer and browser access" className="flex"><button type="button" className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center" style={{ padding: "4px 6px" }} aria-label="Open security" onClick={() => openSecurity()}><SecurityLockIcon state="unknown" /><span className="md:sr-only">Security</span></button></HeaderTooltip>
             {!accountId && <HeaderTooltip label={localMode ? "Switch to cloud" : "Switch to this computer"} className="flex"><a href={localMode ? "/dashboard" : "/local"} style={{ padding: "4px 6px" }} aria-label={localMode ? "Use Cloud" : "Use This computer"} onClick={localMode ? () => closeNavigation() : event => { event.preventDefault(); closeNavigation(); void prepareLocalAccess().then(() => { window.location.href = "/local"; }); }} className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center"><NavigationIcon kind="switch" /><span className="md:sr-only">{localMode ? "Cloud" : "This computer"}</span></a></HeaderTooltip>}
-            <p className="text-xs text-[var(--text-muted)] md:hidden">{workspacePath ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
+            <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"
@@ -1155,7 +1167,7 @@ PY`;
                     e.currentTarget.style.background = "none";
                   }}
                 >
-                  {workspacePath ? "Return to bridges" : localMode ? "Forget this browser" : "Disconnect"}
+                  {workspaceComputers ? "Return to bridges" : localMode ? "Forget this browser" : "Disconnect"}
                 </button>
               </div>
             )}
@@ -1483,10 +1495,10 @@ PY`;
           <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
           <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && commandReadyIds.has(selectedSession.bridgeId)} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
           <Terminal
-            key={workspacePath}
+            key={selectedComputer ? `${selectedComputer.bridgeId}:${selectedComputer.terminalGeneration}` : undefined}
             workspacePath={workspacePath}
             ref={terminalRef}
-            transport={workspacePath === "Reconnecting" ? null : transport}
+            transport={workspaceComputers && (!workspacePath || workspacePath === "Reconnecting") ? null : transport}
             sessionId={selectedSessionId}
             bridgeId={selectedSession?.bridgeId ?? null}
             isRunning={selectedSession?.status === "running"}
@@ -1510,16 +1522,19 @@ PY`;
       </div>
 
       {showBridges && <BridgesDialog computers={securityBridges.filter(b => b.security.status !== "revoked").map(b => {
+        const workspaceComputer = workspaceById?.get(b.bridgeId);
         const gateway = peerRoutes.get(b.bridgeId)?.gateway;
         return {
-          id: b.bridgeId, number: bridgeIdentities.get(b.bridgeId)?.number, label: bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId,
+          id: b.bridgeId, number: bridgeIdentities.get(b.bridgeId)?.number, label: workspaceComputer?.label || bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId,
           connection: commandReadyIds.has(b.bridgeId) ? "ready" : b.security.status, update: updates.get(b.bridgeId),
           via: gateway && (bridgeIdentities.get(gateway)?.name || gateway), lastSeen: peerLastSeen?.get(b.bridgeId),
-          online: directlyReachableBridgeIds.has(b.bridgeId) || gateway ? true : connectionStatus === "connected" ? activeBridgeIds.has(b.bridgeId) : null,
+          workspaceComputer,
+          online: workspaceComputer ? workspaceComputer.online || null : directlyReachableBridgeIds.has(b.bridgeId) || gateway ? true : connectionStatus === "connected" ? activeBridgeIds.has(b.bridgeId) : null,
           ready: commandReadyIds.has(b.bridgeId),
           noDataConnection: !!accountId && activeBridgeIds.has(b.bridgeId) && !directlyReachableBridgeIds.has(b.bridgeId) && !commandReadyIds.has(b.bridgeId),
         };
       })} resources={resourcesByBridge} close={() => setShowBridges(false)}
+        connect={onConnectWorkspaceBridge}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}
         instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
         routing={setModelRoutingBridgeId} />}

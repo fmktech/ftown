@@ -4,11 +4,11 @@ import type { WebSocketLike } from '../direct-transport/loopback-peer';
 import type { DeviceConnection } from './workspace-connection';
 import { openDirectCarrier } from './direct-carrier';
 
-type Path = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
+export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
 export function workspaceDashboardTransport(initial: DeviceConnection, signal: AbortSignal, options: {
-  reconnect(): Promise<DeviceConnection>; changed(path: Path): void; locked(): void;
+  reconnect(): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void;
 }) {
   let relay: DeviceConnection | undefined;
   let direct: BrowserSession | undefined;

@@ -5,6 +5,7 @@ import { bridgeLetter } from "./BridgeBadge";
 import type { UpdateView } from "@/hooks/useBridgeUpdates";
 import { ramCapacity, type HostResources } from "@/lib/host-resources";
 
+import type { WorkspaceComputer } from "@/lib/pq/workspace-dashboard";
 import type { BridgeSecurityState } from "@security/protocol";
 import { bridgeConnectionLock, SecurityLockIcon } from "./SecurityLockIcon";
 
@@ -19,17 +20,31 @@ interface Computer {
   connection?: BridgeSecurityState["status"];
   ready: boolean;
   noDataConnection?: boolean;
+  workspaceComputer?: WorkspaceComputer;
 }
 
 interface Props {
   computers: Computer[];
   resources: ReadonlyMap<string, HostResources>;
+  connect?: (id: string) => void;
   create: (id: string) => void;
   instructions: (id: string) => void;
   updates: (id: string) => void;
   security: (id: string) => void;
   routing: (id: string) => void;
   close: () => void;
+}
+
+function computerStatus(bridge: Computer): string {
+  const workspace = bridge.workspaceComputer;
+  if (workspace) {
+    if (workspace.online) return "Online";
+    if (workspace.path === "Reconnecting") return workspace.path;
+    return workspace.path ? "Connecting" : "Not connected";
+  }
+  if (bridge.noDataConnection) return "Online · no data connection";
+  if (bridge.via) return `Online via ${bridge.via}`;
+  return bridge.online === null ? "Unreachable" : bridge.online ? "Online" : "Offline";
 }
 
 function ActionIcon({ action }: { action: "create" | "updates" | "routing" | "instructions" }) {
@@ -42,7 +57,7 @@ function ActionIcon({ action }: { action: "create" | "updates" | "routing" | "in
   return <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={paths[action]} /></svg>;
 }
 
-export function BridgesDialog({ computers, resources, create, updates, security, routing, instructions, close }: Props) {
+export function BridgesDialog({ computers, resources, connect, create, updates, security, routing, instructions, close }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -60,36 +75,41 @@ export function BridgesDialog({ computers, resources, create, updates, security,
       const lock = bridgeConnectionLock(bridge.connection);
       const runningVersion = bridge.online ? bridge.update?.status?.currentVersion : undefined;
       const version = runningVersion ?? bridge.update?.lastKnownVersion;
+      const workspace = bridge.workspaceComputer;
       return <section key={bridge.id} data-bridge-row={bridge.id} aria-label={bridge.label} className="computer-card">
         <header><span className="bridge-index">{bridge.number ? bridgeLetter(bridge.number) : "—"}</span><strong title={bridge.label}>{bridge.label}</strong>
-          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{bridge.noDataConnection ? "Online · no data connection" : bridge.via ? `Online via ${bridge.via}` : bridge.online === null ? "Unreachable" : bridge.online ? "Online" : "Offline"}</span></header>
+          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{computerStatus(bridge)}</span></header>
+        {workspace?.online && workspace.path && <p className="computer-version">{workspace.path}</p>}
         {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
-        <p className="computer-version">Bridge version <strong>{version ?? "Unknown"}</strong>{version && !runningVersion && " (last reported)"}</p>
-        {sample && ram ? <dl className="computer-load" title={`Sampled at ${new Date(sample.sampledAt).toLocaleTimeString()}`}>
-          <div><dt>CPU</dt><dd>{sample.cpuPercent === null ? "—" : sample.cpuPercent + "%"}</dd>
-            {sample.cpuPercent !== null && <meter aria-label="CPU usage" min={0} max={100} value={sample.cpuPercent} />}</div>
-          <div><dt className="computer-ram-label"><span title={ram.label === "available" ? "Estimated capacity, including reclaimable memory" : undefined}>RAM {ram.label}</span>
-            {sample.memoryPressure && <span className="computer-pressure" data-pressure={sample.memoryPressure} title="macOS memory pressure">{sample.memoryPressure} pressure</span>}</dt>
-            <dd>{gib(ram.bytes)} / {gib(sample.totalRamBytes)} GiB</dd>
-            {sample.totalRamBytes > 0 && <meter aria-label="RAM usage" min={0} max={sample.totalRamBytes} value={sample.totalRamBytes - ram.bytes}
-              aria-valuetext={`${gib(ram.bytes)} GiB ${ram.label} of ${gib(sample.totalRamBytes)} GiB total`} />}</div>
-          <div><dt>Disk free</dt><dd>{sample.freeDiskBytes === null ? "—" : gib(sample.freeDiskBytes) + " GiB"}</dd></div>
-        </dl> : <p className="computer-load-empty">Load unavailable</p>}
-        <div role="toolbar" aria-label={`Actions for ${bridge.label}`} className="computer-toolbar"
-          onKeyDown={event => {
-            if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
-            const current = buttons.indexOf(event.target as HTMLButtonElement);
-            if (current < 0) return;
-            event.preventDefault();
-            buttons[(current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length].focus();
-          }}>
-          <button disabled={!bridge.ready} aria-label="Create session" title="Create session" onClick={() => create(bridge.id)}><ActionIcon action="create" /></button>
-          <button disabled={!bridge.ready} aria-label="Edit agent instructions" title="Edit agent instructions" onClick={() => instructions(bridge.id)}><ActionIcon action="instructions" /></button>
-          <button aria-label="Updates…" title="Check for updates" onClick={() => updates(bridge.id)}><ActionIcon action="updates" /></button>
-          <button aria-label={`Security log for ${bridge.label}`} title={`Security log · ${lock.title}`} onClick={() => security(bridge.id)}><SecurityLockIcon state={lock.state} /></button>
-          <button aria-label="Model routing…" title="Model routing" onClick={() => routing(bridge.id)}><ActionIcon action="routing" /></button>
-        </div>
+        {workspace && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>Connect</button>}
+        {(!workspace || workspace.online) && <>
+          <p className="computer-version">Bridge version <strong>{version ?? "Unknown"}</strong>{version && !runningVersion && " (last reported)"}</p>
+          {sample && ram ? <dl className="computer-load" title={`Sampled at ${new Date(sample.sampledAt).toLocaleTimeString()}`}>
+            <div><dt>CPU</dt><dd>{sample.cpuPercent === null ? "—" : sample.cpuPercent + "%"}</dd>
+              {sample.cpuPercent !== null && <meter aria-label="CPU usage" min={0} max={100} value={sample.cpuPercent} />}</div>
+            <div><dt className="computer-ram-label"><span title={ram.label === "available" ? "Estimated capacity, including reclaimable memory" : undefined}>RAM {ram.label}</span>
+              {sample.memoryPressure && <span className="computer-pressure" data-pressure={sample.memoryPressure} title="macOS memory pressure">{sample.memoryPressure} pressure</span>}</dt>
+              <dd>{gib(ram.bytes)} / {gib(sample.totalRamBytes)} GiB</dd>
+              {sample.totalRamBytes > 0 && <meter aria-label="RAM usage" min={0} max={sample.totalRamBytes} value={sample.totalRamBytes - ram.bytes}
+                aria-valuetext={`${gib(ram.bytes)} GiB ${ram.label} of ${gib(sample.totalRamBytes)} GiB total`} />}</div>
+            <div><dt>Disk free</dt><dd>{sample.freeDiskBytes === null ? "—" : gib(sample.freeDiskBytes) + " GiB"}</dd></div>
+          </dl> : <p className="computer-load-empty">Load unavailable</p>}
+          <div role="toolbar" aria-label={`Actions for ${bridge.label}`} className="computer-toolbar"
+            onKeyDown={event => {
+              if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+              const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+              const current = buttons.indexOf(event.target as HTMLButtonElement);
+              if (current < 0) return;
+              event.preventDefault();
+              buttons[(current + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length].focus();
+            }}>
+            <button disabled={!bridge.ready} aria-label="Create session" title="Create session" onClick={() => create(bridge.id)}><ActionIcon action="create" /></button>
+            <button disabled={!bridge.ready} aria-label="Edit agent instructions" title="Edit agent instructions" onClick={() => instructions(bridge.id)}><ActionIcon action="instructions" /></button>
+            <button aria-label="Updates…" title="Check for updates" onClick={() => updates(bridge.id)}><ActionIcon action="updates" /></button>
+            <button aria-label={`Security log for ${bridge.label}`} title={`Security log · ${lock.title}`} onClick={() => security(bridge.id)}><SecurityLockIcon state={lock.state} /></button>
+            <button aria-label="Model routing…" title="Model routing" onClick={() => routing(bridge.id)}><ActionIcon action="routing" /></button>
+          </div>
+        </>}
       </section>;
     })}</div>
 

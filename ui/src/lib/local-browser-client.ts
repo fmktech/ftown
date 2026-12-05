@@ -64,10 +64,8 @@ export function forgetDevice(port: number): void {
   for (const storage of [sessionStorage, localStorage]) { storage.removeItem(key(port)); if (storage.getItem(SELECTED) === String(port)) storage.removeItem(SELECTED); }
 }
 
-class LocalSubscription implements MessageSubscription {
-  state = 'unsubscribed';
+export class LocalSubscriptionEvents {
   private listeners = new Map<keyof MessageEvents, Set<(ctx: never) => void>>();
-  constructor(readonly channel: string, private owner: LocalBrowserClient) {}
   on<E extends keyof MessageEvents>(event: E, listener: (ctx: MessageEvents[E]) => void): this {
     const set = this.listeners.get(event) ?? new Set();
     set.add(listener as (ctx: never) => void); this.listeners.set(event, set); return this;
@@ -78,12 +76,17 @@ class LocalSubscription implements MessageSubscription {
   emit<E extends keyof MessageEvents>(event: E, data: MessageEvents[E]): void {
     for (const cb of this.listeners.get(event) ?? []) cb(data as never);
   }
+  removeAllListeners(): void { this.listeners.clear(); }
+}
+
+class LocalSubscription extends LocalSubscriptionEvents implements MessageSubscription {
+  state = 'unsubscribed';
+  constructor(readonly channel: string, private owner: LocalBrowserClient) { super(); }
   subscribe(): void {
     if (this.state === 'subscribed') return;
     this.state = 'subscribed'; queueMicrotask(() => { if (this.state === 'subscribed') this.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT); });
   }
   unsubscribe(): void { this.state = 'unsubscribed'; }
-  removeAllListeners(): void { this.listeners.clear(); }
   presence() { return Promise.resolve(this.owner.presence()); }
   async publish(data: unknown, options?: MessagePublishOptions): Promise<void> {
     if (this.channel !== `commands:rpc#${this.owner.boot.userId}`) throw new Error('Local terminals require a direct connection.');
@@ -191,8 +194,9 @@ export class LocalBrowserClient implements MessageClient {
     while (!this.abort.signal.aborted) {
       try {
         await this.ensureReady();
-        const recovered = !this.online; this.online = true; this.status(true);
+        const recovered = !this.online; this.online = true;
         if (recovered) for (const sub of this.subscriptions.values()) if (sub.state === 'subscribed') sub.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT);
+        this.status(true);
         const channel = `local-events:${this.boot.bridgeId}`;
         const result = await this.securityRuntime!.request(this.boot.bridgeId, channel,
           { kind: 'http', requestId: crypto.randomUUID(), method: 'GET', path: `/api/browser/events?after=${this.cursor}` }, {},

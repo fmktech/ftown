@@ -737,25 +737,31 @@ export function useSessions(
     [userId, sendCommand, updateSessions, isRemoved]
   );
 
+  const observedOwner = useCallback((sessionId: string) =>
+    sessionsRef.current.find(row => row.id === sessionId && !row.lastKnownOnly)?.bridgeId, []);
+
   const stopSession = useCallback(
     (sessionId: string) => {
-      if (!userId) return;
+      const bridgeId = observedOwner(sessionId);
+      if (!userId || !bridgeId) return;
 
       const command: Command = {
         type: "stop_session",
-        payload: { sessionId },
+        payload: { sessionId, bridgeId },
         requestId: uuidv4(),
       };
 
       publishCommand(command);
     },
-    [userId, publishCommand]
+    [userId, publishCommand, observedOwner]
   );
 
   const handoffSession = useCallback(
     (sessionId: string, options?: { shellType?: string; model?: string; name?: string }): Promise<Session> => {
       if (!userId) return Promise.reject(new Error("Not connected"));
-      const payload: HandoffSessionPayload = { sessionId };
+      const bridgeId = observedOwner(sessionId);
+      if (!bridgeId) return Promise.reject(new Error("Session owner unavailable"));
+      const payload: HandoffSessionPayload = { sessionId, bridgeId };
       if (options?.shellType) payload.shellType = options.shellType as ShellType;
       if (options?.model) payload.model = options.model;
       if (options?.name) payload.name = options.name;
@@ -765,7 +771,7 @@ export function useSessions(
         if (!resp.success) throw new Error(resp.error ?? "handoff_session failed");
         if (requestGeneration !== usageGenerationRef.current) throw new Error("Session handoff context changed.");
         const created = acceptSessionRow((resp.data as { session?: unknown } | undefined)?.session);
-        if (!created) throw new Error("Bridge returned an invalid session");
+        if (!created || created.bridgeId !== bridgeId) throw new Error("Bridge returned an invalid session");
         if (isRemoved(created.id, created.bridgeId) || (optimisticRef.current.get(created.id)?.expiry ?? 0) > Date.now()) {
           throw new Error("Handoff session is no longer available.");
         }
@@ -782,17 +788,18 @@ export function useSessions(
 
   const retrySession = useCallback(
     (sessionId: string) => {
-      if (!userId) return;
+      const bridgeId = observedOwner(sessionId);
+      if (!userId || !bridgeId) return;
 
       const command: Command = {
         type: "retry_session",
-        payload: { sessionId },
+        payload: { sessionId, bridgeId },
         requestId: uuidv4(),
       };
 
       publishCommand(command);
     },
-    [userId, publishCommand]
+    [userId, publishCommand, observedOwner]
   );
 
   const dismissSessionBlock = useCallback(async (session: Session) => {
@@ -832,9 +839,10 @@ export function useSessions(
 
   const renameSession = useCallback(
     (sessionId: string, name: string) => {
-      if (!userId) return;
+      const bridgeId = observedOwner(sessionId);
+      if (!userId || !bridgeId) return;
 
-      const payload: RenameSessionPayload = { sessionId, name };
+      const payload: RenameSessionPayload = { sessionId, name, bridgeId };
       const command: Command = {
         type: "rename_session",
         payload,
@@ -843,7 +851,7 @@ export function useSessions(
 
       publishCommand(command);
     },
-    [userId, publishCommand]
+    [userId, publishCommand, observedOwner]
   );
 
   const setSessionParent = useCallback(

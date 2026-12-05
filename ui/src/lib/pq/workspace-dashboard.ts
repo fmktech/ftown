@@ -1,0 +1,187 @@
+import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
+import { LocalBrowserClient } from '../local-browser-client';
+import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
+import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-transport';
+import { LoopbackPeer } from '../direct-transport/loopback-peer';
+import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
+import type { StoredDevice } from './device-store';
+import { openDeviceSession, type DeviceConnection } from './workspace-connection';
+import { WorkspaceMessageClient } from './workspace-message-client';
+import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
+
+type Owner = {
+  controller: AbortController;
+  client?: LocalBrowserClient;
+  member: WorkspaceMember;
+  path: WorkspacePath;
+  online: boolean;
+  terminalGeneration: number;
+};
+export type WorkspaceComputer = { bridgeId: string; label: string; path?: WorkspacePath; online: boolean; terminalGeneration: number };
+
+function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
+  return !!left && left.id === right.id && left.publicKey === right.publicKey &&
+    left.endpoint.id === right.endpoint.id && left.endpoint.publicKey === right.endpoint.publicKey &&
+    left.certFingerprint === right.certFingerprint && left.rendezvousGrantDigest === right.rendezvousGrantDigest;
+}
+
+export function workspaceBridges(roster: WorkspaceSnapshot) {
+  return roster.members.filter((m): m is WorkspaceMember & { bridgeId: string } =>
+    m.role === 'bridge' && !!m.bridgeId && !!m.rendezvousGrantDigest);
+}
+
+/** Owns authenticated connections for one enrolled installation and workspace. */
+export class WorkspaceDashboard {
+  private readonly security: SecureEndpointRuntime;
+  readonly client: WorkspaceMessageClient;
+  readonly terminals = new WorkspaceTerminalTransport();
+  private readonly owners = new Map<string, Owner>();
+  private readonly listeners = new Set<() => void>();
+  private computers: WorkspaceComputer[] = [];
+  private roster: WorkspaceSnapshot;
+  private closed = false;
+  private terminalGeneration = 0;
+
+  constructor(readonly device: StoredDevice, roster: WorkspaceSnapshot) {
+    this.roster = roster;
+    this.security = new SecureEndpointRuntime(device.endpoint, []);
+    this.client = new WorkspaceMessageClient(this.security);
+    this.updateRoster(roster);
+  }
+
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  snapshot = () => this.computers;
+  member(id: string) { return workspaceBridges(this.roster).find(member => member.bridgeId === id); }
+
+  private changed() {
+    this.computers = workspaceBridges(this.roster).map(({ bridgeId, label }) => {
+      const owner = this.owners.get(bridgeId);
+      return { bridgeId, label, path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
+    });
+    for (const listener of this.listeners) listener();
+  }
+
+  updateRoster(next: WorkspaceSnapshot) {
+    if (this.closed || next.workspaceId !== this.device.workspaceId) throw new Error('Workspace changed');
+    if (next.generation < this.roster.generation || (next.generation === this.roster.generation && next.revision < this.roster.revision)) return;
+    if (next.generation === this.roster.generation && next.revision === this.roster.revision && next.head !== this.roster.head)
+      throw new Error('Workspace roster changed unexpectedly');
+    const generationChanged = this.roster.generation !== next.generation;
+    this.roster = next;
+    const members = workspaceBridges(next);
+    const byId = new Map(members.map(member => [member.bridgeId, member]));
+    for (const [id, owner] of this.owners) {
+      if (generationChanged || !sameEnrollment(byId.get(id), owner.member)) this.detach(id);
+    }
+    // Retire replaced local pins first. The signed workspace roster authorizes the replacement.
+    const previous = this.security.pinnedBridges();
+    const retained = previous.filter(pin => pin.endpoint.id === byId.get(pin.bridgeId)?.endpoint.id);
+    if (retained.length !== previous.length) this.security.replacePins(retained);
+    this.security.replacePins(members.map(m => ({ bridgeId: m.bridgeId, endpoint: m.endpoint, permissions: ['read', 'control'] })));
+    this.changed();
+  }
+
+  private acceptConnectionRoster(link: DeviceConnection) {
+    this.updateRoster(link.snapshot);
+    if (this.roster.head !== link.snapshot.head || this.roster.generation !== link.snapshot.generation) {
+      throw new Error('Workspace roster changed while connecting. Try again.');
+    }
+  }
+
+  private detach(id: string) {
+    const owner = this.owners.get(id);
+    if (!owner) return;
+    this.owners.delete(id);
+    owner.controller.abort();
+    owner.client?.close();
+    this.client.remove(id);
+    this.terminals.remove(id);
+    this.security.disconnected(id);
+    this.changed();
+  }
+
+  async attach(member: WorkspaceMember, link: DeviceConnection, controller: AbortController) {
+    const { signal } = controller;
+    const id = member.bridgeId;
+    let verified: WorkspaceMember | undefined;
+    try {
+      signal.throwIfAborted();
+      this.acceptConnectionRoster(link);
+      verified = id ? this.member(id) : undefined;
+      if (!verified || !id || !sameEnrollment(verified, member) || this.owners.has(id) || !link.session.unlockState.unlocked)
+        throw new Error('Bridge is unavailable for this session');
+    } catch (error) {
+      controller.abort(); link.close(); throw error;
+    }
+    const owner: Owner = { controller, member: verified, path: 'Encrypted relay', online: false, terminalGeneration: 0 };
+    this.owners.set(id, owner);
+    const locked = () => { if (this.owners.get(id) === owner) this.detach(id); };
+    signal.addEventListener('abort', locked, { once: true });
+    const tunnel = workspaceDashboardTransport(link, signal, {
+      reconnect: async () => {
+        const fresh = await openDeviceSession(this.device, owner.member, signal);
+        try {
+          signal.throwIfAborted();
+          this.acceptConnectionRoster(fresh);
+          signal.throwIfAborted();
+          return fresh;
+        } catch (error) { fresh.close(); throw error; }
+      },
+      locked,
+      changed: path => {
+        if (signal.aborted) return;
+        if (owner.path === path) return;
+        owner.path = path;
+        if (path === 'Reconnecting') {
+          this.terminals.remove(id);
+          setOnline(false);
+        } else if (owner.client) {
+          replaceTerminal(owner.client);
+        }
+        this.changed();
+      },
+    });
+    const setOnline = (online: boolean) => {
+      if (signal.aborted || !owner.client || online === owner.online || (online && owner.path === 'Reconnecting')) return;
+      owner.online = online;
+      if (online) this.client.add(owner.client);
+      else this.client.remove(id);
+      this.changed();
+    };
+    const boot = { version: 1 as const, protocolVersion: 1 as const, ownerId: this.device.workspaceId,
+      userId: this.device.workspaceId, relayUserId: this.device.workspaceId, hostname: verified.label,
+      bridgeId: id, endpoint: verified.endpoint, localPort: verified.lan?.port ?? 1 };
+    const replaceTerminal = (client: LocalBrowserClient) => {
+      owner.terminalGeneration = ++this.terminalGeneration;
+      this.terminals.add(id, new HybridTerminalTransport({
+        centrifuge: client, userId: boot.userId, clientId: crypto.randomUUID(), localOnly: true,
+        securityRuntime: this.security, publishCommand: () => {},
+        loopbackPeerFactory: options => new LoopbackPeer({ ...options, sessionSocket: tunnel.socket }),
+        getLocalAdvert: async target => target === id ? { localPort: boot.localPort } : null,
+        upgradeBackoffMs: [2000, 5000, 10000],
+      }));
+    };
+    try {
+      this.security.discover(id, verified.endpoint);
+      const channel = 'local-http:' + id;
+      await this.security.handshake(id, channel, async packet => {
+        const reply = await tunnel.request('/api/security/envelope', packet, signal);
+        signal.throwIfAborted();
+        await this.security.receive(reply, channel);
+      });
+      signal.throwIfAborted();
+      owner.client = new LocalBrowserClient({ bridgeId: id, port: boot.localPort }, boot,
+        setOnline, locked, undefined, this.security, tunnel.request);
+      if (owner.path !== 'Reconnecting') replaceTerminal(owner.client);
+      owner.client.start();
+      this.changed();
+    } catch (error) { locked(); throw error; }
+  }
+
+  dispose() {
+    this.closed = true;
+    for (const id of this.owners.keys()) this.detach(id);
+    this.client.dispose(); this.terminals.dispose(); this.security.dispose();
+    this.listeners.clear();
+  }
+}

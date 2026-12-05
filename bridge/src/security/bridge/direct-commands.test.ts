@@ -19,7 +19,9 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, dispatch?: D
   const dir = await mkdtemp(join(tmpdir(), 'ftown-direct-commands-'));
   const identity = await generateEndpoint(owner, 'bridge');
   const client = await generateEndpoint(owner, 'local-cli');
-  const security = new BridgeSecurityService(identity, 'bridge', dir, { relayUserId: 'owner@example.test' });
+  // Advance between clock reads so reply lifetimes also cover a millisecond boundary.
+  let clock = Date.now();
+  const security = new BridgeSecurityService(identity, 'bridge', dir, { relayUserId: 'owner@example.test', now: () => ++clock });
   t.after(async () => { await security.close(); await rm(dir, { recursive: true, force: true }); });
   await security.policy.provisionLocalEndpoint(client.endpoint);
   const pairId = randomUUID();
@@ -118,6 +120,9 @@ test('a command that changes something is served too, and the update observer he
   }, 'webrtc', observer);
   const requestId = await f.command('stop_session', { sessionId: 's1' });
   await f.until(async () => !!(await f.answer(requestId)) && heard.includes('delivered'));
+  const envelope = f.wire.map(json => parseSecureEnvelope(JSON.parse(json))).find(packet => packet.messageId === requestId);
+  assert.ok(envelope);
+  assert.equal(envelope.expiresAt - envelope.createdAt, 120_000);
   assert.deepEqual(seen, ['stop_session:s1']);
   assert.deepEqual(heard, ['admitted', 'sealed', 'delivered']);
   assert.equal(f.closures(), 0);

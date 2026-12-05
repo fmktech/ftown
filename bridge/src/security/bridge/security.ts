@@ -200,9 +200,10 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
   private async replyBytes(recipient: ApprovedEndpoint['endpoint'], purpose: SecureEnvelope['purpose'], plaintext: Uint8Array,
     route: InboundTransportContext, messageId: string): Promise<SecureEnvelope> {
     this.context(route);
+    const createdAt = this.now();
     return seal(this.identity, recipient, { type: 'ftown_encrypted', version: 1, senderId: this.endpoint.id, recipientId: recipient.id,
       ownerId: this.endpoint.ownerId, bridgeId: this.bridgeId, channel: route.channel, purpose, messageId,
-      createdAt: this.now(), expiresAt: this.now() + 120000, receiverEpoch: null }, plaintext);
+      createdAt, expiresAt: createdAt + 120_000, receiverEpoch: null }, plaintext);
   }
   async handleHandshake(packet: SecureEnvelope | EnrollmentPacket, route: InboundTransportContext): Promise<SecureEnvelope> {
     this.context(route);
