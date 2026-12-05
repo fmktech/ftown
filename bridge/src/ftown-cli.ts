@@ -22,13 +22,14 @@ export { isCliEntry } from './cli-entry.js';
 
 export function usage(): string {
   return `Usage: ftown [bridge options]
-       ftown <init|join|invite|approve|workspace|dashboard|setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
+       ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
 
 With no subcommand, start the bridge. Run setup explicitly before the first start.
 Add --bridge <name|id> (or set FTOWN_BRIDGE) to run sessions, status, board, events, attention, brief,
 worktrees, plan, projects, boards, tickets or discuss commands on another bridge of your account.
 
 Subcommands:
+  migrate     Import sessions and projects from an old bridge folder
   init        Create an independent workspace and recovery kit
   invite      Issue a one-use workspace invitation
   join        Enroll this device in a workspace
@@ -70,6 +71,7 @@ export async function runFtown(
     const { runWorkspaceCli } = await import('./workspace/cli.js');
     return runWorkspaceCli(argv, standalone);
   }
+  if (group === 'migrate') return (await import('./migrate-cli.js')).runMigrate(rawArgs);
   if (group === 'dashboard') return (await import('./workspace/local-dashboard-cli.js')).runLocalDashboard(rawArgs);
   if (group === 'client') return (await import('./workspace/native-client-cli.js')).runNativeClient(rawArgs);
   if (group === 'instructions') return runInstructions(rawArgs);
