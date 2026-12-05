@@ -70,9 +70,18 @@ test("two installations sharing a workspace passkey retain independent device ke
       await terminalRoundTrip(second);
 
       await ownerCommand("workspace", "revoke", first!.id, "--head", (await snapshot()).head);
+      const remaining = (await snapshot()).members.map(member => member.id);
+      expect(remaining).not.toContain(first!.id);
+      expect(remaining).toContain(otherDevice!.id);
       await page.reload();
       await page.getByRole("button", { name: "E2E Writer", exact: true }).click();
-      await expect(page.getByRole("alert").filter({ hasText: /refused this device|enrollment is no longer active/ })).toBeVisible({ timeout: 45_000 });
+      const denied = page.getByRole("dialog", { name: "Connect to E2E Writer", exact: true });
+      // The signed roster may reach the bridge and broker at different times.
+      await expect(denied.getByRole("alert")).toBeVisible({ timeout: 30_000 });
+      await expect(denied.getByRole("button", { name: "Unlock with passkey" })).toBeHidden();
+
+      await loginWorkspace(second, { bridge: "writer" });
+      await openSession(second, name);
       await terminalRoundTrip(second);
     });
   } finally {
