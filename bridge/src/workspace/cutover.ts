@@ -273,9 +273,11 @@ export function assertWorkspaceDashboardAllowed(dir: string): void {
   assertWorkspaceCutoverReady(dir);
 }
 
-export async function acquireReadyWorkspaceBridgeInstance(dir: string, options: { allowWriterOnly?: boolean } = {}): Promise<DatabaseSync> {
+export async function acquireReadyWorkspaceBridgeInstance(dir: string, options: { allowWriterOnly?: boolean; resumeDataMigration?: boolean } = {}): Promise<DatabaseSync> {
   const { lock, seal } = await acquireCutoverLock(dir);
   try {
+    if (!options.resumeDataMigration && cutoverStat(join(dir, '.ftown-migrate-pending')))
+      throw new Error('Data migration is interrupted. Resume with ftown migrate --from <old folder> before starting.');
     checkWriterMode(dir, options.allowWriterOnly);
     checkWorkspaceCutoverReady(dir, seal);
     return lock;

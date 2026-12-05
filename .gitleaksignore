@@ -1,2 +1,4 @@
 # Historical synthetic unit-test input for the rendezvous digest comparison.
 e6fa59398021a02314f05ba6faacf422d8022e6e:ui/src/lib/pq/pq.test.ts:generic-api-key:56
+# Historical JSX line with an empty token and empty relay URL for the local dashboard.
+f80adca08102ac26875d9065d4ead64fe5de27fd:ui/src/app/workspace/connect/ConnectedWorkspace.tsx:generic-api-key:20

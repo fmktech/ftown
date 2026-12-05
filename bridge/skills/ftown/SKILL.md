@@ -46,6 +46,12 @@ Use `ftown setup --repair` to repair that current copied version or detect new
 optional harnesses. If the copied runtime is incomplete, use the matching package
 entrypoint with `--repair`.
 
+After enrolling a fresh bridge on the same computer, stop both bridge processes and run
+`ftown migrate --from "$HOME/.ftown-old" --dry-run` with the actual old folder name.
+Repeat without `--dry-run` to import sessions and locally hosted project boards, then
+run `ftown start`. The destination retains its workspace enrollment and existing work.
+Use `--data-dir` for a custom destination. Other computers’ old bridge IDs are retained in cross-bridge references.
+
 ## Commands and references
 
 ```bash
