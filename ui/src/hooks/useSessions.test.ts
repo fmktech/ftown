@@ -818,3 +818,27 @@ it("restores last state only for the same approved owner endpoint", () => {
   first.pin.endpoint.id = "replacement";
   expect(renderHook(() => useSessions(first.client, "user", first.rpc)).result.current.sessions).toEqual([]);
 });
+
+it("addresses session actions to the observed owner and ignores sessions with no live row", async () => {
+  const original = cachedDashboard();
+  original.reply(original.request(), [row("cached")], "a");
+  original.unmount();
+  const h = cachedDashboard();
+  h.publication(row("target", "studio"));
+  vi.mocked(h.rpc.sendCommand).mockImplementation(async cmd => ({ requestId: cmd.requestId, success: true, data: { session: row("new", "studio") } }));
+  for (const id of ["absent", "cached", "target"]) {
+    act(() => {
+      h.result.current.stopSession(id);
+      h.result.current.retrySession(id);
+      h.result.current.renameSession(id, "renamed");
+    });
+    if (id === "target") await act(async () => h.result.current.handoffSession(id));
+    else await expect(h.result.current.handoffSession(id)).rejects.toThrow(/owner unavailable/);
+  }
+  expect(h.commands.filter(c => c.type !== "list_sessions").map(c => [c.type, c.payload])).toEqual([
+    ["stop_session", { sessionId: "target", bridgeId: "studio" }],
+    ["retry_session", { sessionId: "target", bridgeId: "studio" }],
+    ["rename_session", { sessionId: "target", name: "renamed", bridgeId: "studio" }],
+  ]);
+  expect(vi.mocked(h.rpc.sendCommand).mock.calls.map(([cmd]) => cmd.payload)).toEqual([{ sessionId: "target", bridgeId: "studio" }]);
+});

@@ -1,0 +1,142 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
+import { toBase64Url } from '../../../../../bridge/src/workspace/pq/bytes';
+import { Dashboard } from '@/components/Dashboard';
+import { confirmWorkspacePasskey } from '@/lib/passkey';
+import type { StoredDevice } from '@/lib/pq/device-store';
+import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
+import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
+
+export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: WorkspaceDashboard; onDisconnect(): void }) {
+  const computers = useSyncExternalStore(workspace.subscribe, workspace.snapshot, workspace.snapshot);
+  const [member, setMember] = useState<WorkspaceMember | null>(null);
+  const connect = useCallback((id: string) => setMember(workspace.member(id) ?? null), [workspace]);
+  const close = useCallback(() => setMember(null), []);
+  return <>
+    <Dashboard client={workspace.client} transport={workspace.terminals} userId={workspace.device.workspaceId}
+      connectionStatus={computers.some(computer => computer.online) ? 'connected' : 'connecting'}
+      connectionError={null} token="" centrifugoUrl="" localMode onDisconnect={onDisconnect}
+      workspaceComputers={computers} onConnectWorkspaceBridge={connect} />
+    {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}
+      onConnected={close} onCancel={close} />}
+  </>;
+}
+
+type Attempt = { controller: AbortController; link?: DeviceConnection; attaching?: boolean };
+
+export function BridgeConnectionDialog({ device, member, workspace, onRoster, onConnected, onCancel }: {
+  device: StoredDevice;
+  member: WorkspaceMember;
+  workspace?: WorkspaceDashboard;
+  onRoster?(roster: WorkspaceSnapshot): void;
+  onConnected(workspace: WorkspaceDashboard): void;
+  onCancel(): void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const pending = useRef<Attempt | null>(null);
+  const [link, setLink] = useState<DeviceConnection>();
+  const [credential, setCredential] = useState('');
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [attemptNumber, setAttemptNumber] = useState(0);
+  const credentials = link?.snapshot.accounts.find(account => account.id === device.account?.id)?.credentials ?? [];
+
+  const attach = useCallback(async (attempt: Attempt, connection: DeviceConnection) => {
+    attempt.attaching = true;
+    const target = workspace ?? new WorkspaceDashboard(device, connection.snapshot);
+    try {
+      await target.attach(member, connection, attempt.controller);
+      if (pending.current !== attempt) {
+        if (!workspace) target.dispose();
+        return;
+      }
+      pending.current = null; // The dashboard now owns the link and its controller.
+      onConnected(target);
+    } catch (cause) {
+      if (!workspace) target.dispose();
+      throw cause;
+    }
+  }, [device, member, workspace, onConnected]);
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  useEffect(() => {
+    const attempt: Attempt = { controller: new AbortController() };
+    pending.current = attempt;
+    setBusy(true); setError(''); setLink(undefined);
+    const fail = (cause: unknown) => {
+      if (pending.current !== attempt) return;
+      pending.current = null;
+      attempt.controller.abort();
+      attempt.link?.close();
+      setError(cause instanceof Error ? cause.message : 'Could not connect to this bridge.');
+      setLink(undefined); setBusy(false);
+    };
+    void openDeviceSession(device, member, attempt.controller.signal).then(async connection => {
+      if (pending.current !== attempt) { connection.close(); return; }
+      attempt.link = connection;
+      workspace?.updateRoster(connection.snapshot);
+      onRoster?.(connection.snapshot);
+      const ended = () => {
+        if (!attempt.attaching) fail(new Error('The connection to this bridge ended.'));
+      };
+      connection.session.onClose(ended);
+      connection.session.onLocked(ended);
+      if (workspace && connection.session.unlockState.unlocked) { await attach(attempt, connection); return; }
+      const options = connection.snapshot.accounts.find(account => account.id === device.account?.id)?.credentials ?? [];
+      setCredential(options.find(option => device.account?.credentialIds.includes(option.credentialId))?.credentialId ?? options[0]?.credentialId ?? '');
+      setLink(connection); setBusy(false);
+    }).catch(fail);
+    return () => {
+      if (pending.current !== attempt) return;
+      pending.current = null;
+      attempt.controller.abort();
+      attempt.link?.close();
+    };
+  }, [device, member, workspace, onRoster, attach, attemptNumber]);
+
+  const unlock = async () => {
+    const attempt = pending.current;
+    if (!attempt || !link || busy) return;
+    setBusy(true); setError('');
+    try {
+      await link.session.unlock(async challenge => ({ credentialId: credential, assertion: await confirmWorkspacePasskey({
+        rpId: link.snapshot.browserDevices!.rpId, credentialId: credential, challenge: toBase64Url(challenge),
+      }) }));
+      if (pending.current === attempt) await attach(attempt, link);
+    } catch (cause) {
+      if (pending.current !== attempt) return;
+      if (attempt.attaching) {
+        pending.current = null;
+        attempt.controller.abort();
+        link.close(); setLink(undefined);
+      }
+      setError(cause instanceof Error ? cause.message : 'Could not unlock this bridge.');
+      setBusy(false);
+    }
+  };
+  return <dialog ref={dialog} aria-labelledby="workspace-bridge-name" className="computers-dialog max-w-md p-5"
+    onCancel={event => { event.preventDefault(); onCancel(); }}>
+    <h2 id="workspace-bridge-name" className="text-lg font-semibold">Connect to {member.label}</h2>
+    {error && <p role="alert" className="my-3 text-sm text-[var(--status-error)]">{error}</p>}
+    {busy && <p role="status" className="my-3 text-sm">Connecting…</p>}
+    {link && credentials.length > 1 && <label className="my-3 flex flex-col gap-1">Passkey
+      <select value={credential} disabled={busy} onChange={e => setCredential(e.target.value)}>
+        {credentials.map(option => <option key={option.credentialId} value={option.credentialId}>{option.credentialId.slice(0, 12)}</option>)}
+      </select>
+    </label>}
+    <div className="mt-4 flex justify-end gap-2">
+      <button className="btn-ghost min-h-11" onClick={onCancel}>Cancel</button>
+      {link && <button className="btn-accent min-h-11" disabled={busy} onClick={() => void unlock()}>
+        {link.session.unlockState.unlocked ? 'Open dashboard' : 'Unlock with passkey'}
+      </button>}
+      {!link && !busy && <button className="btn-accent min-h-11" onClick={() => setAttemptNumber(n => n + 1)}>Retry</button>}
+    </div>
+  </dialog>;
+}
