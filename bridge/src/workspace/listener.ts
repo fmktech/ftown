@@ -24,7 +24,7 @@ import {
   type WorkspaceBundle,
   type WorkspaceMember,
 } from './authority.js';
-import { beginWorkspaceJoin, submitWorkspaceProof, workspaceJoinReceipt } from './enrollment.js';
+import { BridgeGrantRequired, beginWorkspaceJoin, submitWorkspaceProof, workspaceJoinReceipt } from './enrollment.js';
 
 const profile: SecureContextOptions = {
   minVersion: 'TLSv1.3',
@@ -191,8 +191,8 @@ export async function startWorkspaceEnrollmentListener(
         }
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         res.end(JSON.stringify(result));
-      } catch {
-        res.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      } catch (error) {
+        res.writeHead(error instanceof BridgeGrantRequired ? 422 : 403, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         res.end('{"error":"Workspace request refused"}');
       }
     },
@@ -266,7 +266,7 @@ function remote(
       (res) => {
         if (res.statusCode !== 200) {
           res.resume();
-          reject(new Error('Workspace request refused by peer'));
+          reject(res.statusCode === 422 ? new BridgeGrantRequired() : new Error('Workspace request refused by peer'));
           return;
         }
         void jsonMessage(res, MAX_BUNDLE).then(resolve, reject);
@@ -362,6 +362,7 @@ export function refreshWorkspaceFromWriter(dir: string, signal?: AbortSignal): P
   return refresh;
 }
 export interface NativeJoinOptions {
+  lanOnly?: boolean;
   label?: string;
   role?: 'bridge' | 'client';
   lan?: { host: string; port: number };
@@ -408,7 +409,7 @@ export async function joinNativeWorkspaceWithTransport(
     return proposed;
   });
   const query = { inviteId: invite.inviteId, secret };
-  const begin = (await send('/begin', { ...query, ...saved })) as {
+  const begin = (await send('/begin', { ...query, ...saved, ...(options.lanOnly ? { lanOnly: true } : {}) })) as {
     generation: number;
     writerId: string;
     writerPublicKey: string;

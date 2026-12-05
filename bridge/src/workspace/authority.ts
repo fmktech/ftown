@@ -640,6 +640,41 @@ export function installWriter(
   );
 }
 
+const bridgeGrantRequest = z.object({
+  body: z.object({ workspaceId: id, generation: z.number().int().positive().safe(), memberId: id,
+    rendezvousEncryptionKey: z.string().max(4096), rendezvousGrantDigest: id }).strict(),
+  signature: z.string().max(8192),
+}).strict();
+
+/** Keep the current writer and relay namespace so an enrolled browser can fetch the new
+ * root-signed v4 generation using its existing rendezvous address. */
+export function applyBridgeRendezvousGrant(dir: string, root: { privateKey: string; publicKey: string }, request: unknown) {
+  const { body, signature } = bridgeGrantRequest.parse(request);
+  return transaction(dir, db => {
+    checkClock(db);
+    const key = activeWriter(db), bundle = current(db), previous = bundle.delegation.body;
+    const state = verifyWorkspaceState(bundle, body.workspaceId);
+    const member = state.members.find(m => m.role === 'bridge' && m.id === body.memberId);
+    if (previous.version !== 4 || !member || root.publicKey !== bundle.rootPublicKey ||
+        !verifyPq(member.publicKey, challenge('bridge-rendezvous-grant', body), signature))
+      throw new Error('Invalid bridge grant request for this workspace.');
+    if (member.rendezvousGrantDigest === body.rendezvousGrantDigest &&
+        member.rendezvousEncryptionKey === body.rendezvousEncryptionKey) return state;
+    if (state.generation !== body.generation || member.rendezvousGrantDigest ||
+        (member.rendezvousEncryptionKey && member.rendezvousEncryptionKey !== body.rendezvousEncryptionKey) ||
+        state.members.some(m => m.rendezvousGrantDigest === body.rendezvousGrantDigest || (m.id !== member.id && m.rendezvousEncryptionKey === body.rendezvousEncryptionKey)))
+      throw new Error('Bridge membership or grant has changed. Review the current workspace.');
+    const members = state.members.map(m => m.id === member.id ? { ...m, rendezvousEncryptionKey: body.rendezvousEncryptionKey,
+      rendezvousGrantDigest: body.rendezvousGrantDigest } : m);
+    const delegation = signedRecord({ ...previous, generation: state.generation + 1, members, accounts: state.accounts,
+      revoked: state.revoked, previous: { generation: state.generation, revision: state.revision, head: state.head } }, root.privateKey);
+    const next = { ...bundle, delegation, records: [] };
+    next.lease = issueLease(next, key);
+    put(db, 'bundle', next);
+    return verifyWorkspaceState(next, body.workspaceId);
+  });
+}
+
 export interface WriterHandoff {
   workspaceId: string;
   generation: number;

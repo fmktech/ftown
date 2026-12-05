@@ -30,6 +30,8 @@ import {
 } from './cutover.js';
 import {
   acceptWorkspaceHandoff,
+  approveBridgeGrantRequest,
+  writeBridgeGrantRequest,
   authorizeBrowserDevices,
   createPrivateFile,
   initializeWorkspace,
@@ -326,6 +328,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
   program
     .command('join <locator>')
     .description('Enroll this device using an independently obtained locator and invitation secret')
+    .option('--lan-only', 'Enroll a bridge without a hosted rendezvous grant')
     .option('--role <role>', 'bridge or client (defaults to the invitation role for remote enrollment)')
     .option('--name <name>', 'Device label')
     .option('--lan <host:port>', 'Initial private peer address')
@@ -336,7 +339,9 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
       assertWorkspaceCutoverEnrollmentAllowed(dir());
       if (opts.role && opts.role !== 'bridge' && opts.role !== 'client')
         throw new Error('Use a bridge or client invitation');
+      if (opts.role === 'client' && opts.lanOnly) throw new Error('--lan-only is for bridge enrollment');
       const options = {
+        lanOnly: opts.lanOnly,
         role: opts.role as 'bridge' | 'client' | undefined,
         label: opts.name,
         lan: lanFlag(opts.lan),
@@ -441,6 +446,18 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
         origin: state.browserDevices?.origin,
       });
     });
+  browserDevices.command('request-grant <file>')
+    .description('Sign a hosted rendezvous grant request on this enrolled bridge')
+    .action(async file => print(await writeBridgeGrantRequest(dir(), resolve(file))));
+  browserDevices.command('approve-grant <file>')
+    .description('Authorize an enrolled bridge’s signed grant on the workspace writer')
+    .requiredOption('--recovery-kit <file>', 'Encrypted recovery kit for this workspace')
+    .option('--passphrase-file <file>', 'Read the recovery passphrase from an owner-only file')
+    .action(async (file, opts) => {
+      const state = approveBridgeGrantRequest(dir(), resolve(file), resolve(opts.recoveryKit),
+        await secretInput('Recovery passphrase', opts.passphraseFile));
+      print({ workspaceId: state.workspaceId, generation: state.generation, head: state.head });
+    });
   browserDevices.command('status').action(() => {
     const state = readWorkspace(dir());
     if (!state) throw new Error('Workspace not initialized');
@@ -455,6 +472,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
           label: m.label,
           role: m.role,
           ...(m.id === state.writerId ? { writer: true } : {}),
+          ...(m.role === 'bridge' ? { hostedBrowserGrant: !!m.rendezvousGrantDigest } : {}),
           ledgerVersion: versions[m.id]?.version ?? null,
           observedAt: versions[m.id] ? new Date(versions[m.id].at).toISOString() : null,
         })),

@@ -54,6 +54,24 @@ Browser sessions use pinned TLS 1.3 over a scoped encrypted relay and upgrade to
 
 See the [browser workspace security design](../workspace/security-design.md) for the enrollment, transport and revocation controls.
 
+### A LAN bridge is missing from the hosted dashboard
+
+Use `ftown workspace browser-devices status` to check the hosted browser grant on each signed bridge. A member enrolled on a runtime without native ML-KEM support, such as Node 22, can have working private peer connections and still lack this grant. An explicit `ftown join --lan-only` also leaves it private.
+
+To enable hosted browser access, run the updated bridge under Node 24 or newer with ML-KEM support. On the affected bridge, create a signed public request:
+
+```sh
+ftown workspace browser-devices request-grant bridge-grant.json
+```
+
+Copy that file to the workspace writer. On the writer, approve it with the workspace recovery kit:
+
+```sh
+ftown workspace browser-devices approve-grant bridge-grant.json --recovery-kit /path/to/ftown-recovery.json
+```
+
+Once the signed roster syncs, an enrolled browser can connect to the bridge. Approval advances the workspace generation, so an open browser may ask for its passkey again. Existing bridge and browser identities, sessions, and project data stay in place.
+
 ## Connect a standard passkey browser through a private gateway
 
 Choose `ftown init --policy standard` when you want standard WebAuthn access. This mode trusts the origin that serves the dashboard JavaScript. If someone else operates that origin and you need protection from a modified client, use the independently verified strict client. Start the enrollment bridge with `--api-url` set to the stable HTTPS FTown UI origin you use. In a second terminal on that bridge:

@@ -1058,7 +1058,7 @@ PY`;
             </button>
             <HeaderTooltip label="Security: computer and browser access" className="flex"><button type="button" className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center" style={{ padding: "4px 6px" }} aria-label="Open security" onClick={() => openSecurity()}><SecurityLockIcon state="unknown" /><span className="md:sr-only">Security</span></button></HeaderTooltip>
             {localMode && !workspaceComputers && process.env.NEXT_PUBLIC_SOLO !== "1" && <HeaderTooltip label="Open workspaces" className="flex">
-              <a href="/workspace/connect" onClick={closeNavigation} className="btn-ghost flex min-h-11 items-center gap-2 px-2 md:min-h-8 md:w-8 md:justify-center" aria-label="Open workspaces">
+              <a href="/workspace/connect" onClick={() => closeNavigation()} className="btn-ghost flex min-h-11 items-center gap-2 px-2 md:min-h-8 md:w-8 md:justify-center" aria-label="Open workspaces">
                 <NavigationIcon kind="switch" /><span className="md:sr-only">Workspaces</span>
               </a>
             </HeaderTooltip>}

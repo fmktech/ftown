@@ -29,14 +29,18 @@ import {
   loadOrCreateLedgerIdentity,
   readLedgerIdentity,
 } from '../security/bridge/ledger-identity.js';
-import { createPeerPqIdentity } from '../peer-pq-identity.js';
+import { createPeerPqIdentity, loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { createRendezvousIdentity, workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
-import { rendezvousCapabilityDigest, signalId } from './rendezvous-wire.js';
+import { newSignalId, rendezvousCapabilityDigest, signalId } from './rendezvous-wire.js';
 import { lanAddress, privateHost } from '../peer-lan-address.js';
 import { workspaceGatewayOrigin } from './browser-invitation.js';
+import { readCutoverFile } from './cutover-storage.js';
 import { validAccountOrigin } from './pq/ledger-core.js';
 import {
   activeWriter,
+  applyBridgeRendezvousGrant,
+  challenge,
+  signPq,
   createSigningKey,
   current,
   digest,
@@ -108,6 +112,16 @@ export function loadWorkspaceRendezvousKey(dir: string): RendezvousKeyMaterial |
     key.export({ format: 'der', type: 'spki' }).toString('base64url') !== material.publicKey
   )
     throw new Error('Invalid stored rendezvous key');
+  // Older installations persisted a KEM key without a broker credential. The
+  // companion file lets concurrent processes upgrade it without replacing the key.
+  const credentialPath = path + '.grant';
+  if (!material.secret && !material.digest && existsSync(credentialPath)) {
+    const credential = JSON.parse(privateFile(credentialPath, 4096));
+    if (credential.keyDigest !== digest(material.publicKey) || !signalId(credential.secret))
+      throw new Error('Invalid stored rendezvous credential');
+    material.secret = credential.secret;
+    material.digest = rendezvousCapabilityDigest(credential.secret);
+  }
   if (
     (material.secret !== undefined || material.digest !== undefined) &&
     (!signalId(material.secret) || rendezvousCapabilityDigest(material.secret) !== material.digest)
@@ -115,6 +129,47 @@ export function loadWorkspaceRendezvousKey(dir: string): RendezvousKeyMaterial |
     throw new Error('Invalid stored rendezvous credential');
   return material;
 }
+function prepareRendezvousKey(dir: string) {
+  if (!workspaceRendezvousCryptoAvailable()) return null;
+  let key = loadWorkspaceRendezvousKey(dir);
+  if (!key) {
+    createPrivateFile(kemPath(dir), JSON.stringify(createRendezvousIdentity()));
+    key = loadWorkspaceRendezvousKey(dir);
+  }
+  if (key && !key.secret) {
+    createPrivateFile(kemPath(dir) + '.grant', JSON.stringify({ keyDigest: digest(key.publicKey), secret: newSignalId() }));
+    key = loadWorkspaceRendezvousKey(dir);
+  }
+  return key;
+}
+
+export async function writeBridgeGrantRequest(dir: string, path: string) {
+  const state = readWorkspace(dir);
+  const identity = await readLedgerIdentity(dir);
+  const member = state?.members.find(m => m.role === 'bridge' && m.id === identity?.endpointId);
+  const signer = loadPeerPqIdentity(dir);
+  if (!state?.browserDevices || !member || !signer || member.certFingerprint !== signer.fingerprint256 ||
+      identity?.accountId !== state.workspaceId || state.leaseUntil <= Date.now())
+    throw new Error('Run this command on an active bridge in a browser-enabled workspace.');
+  if (member.rendezvousGrantDigest) throw new Error('This bridge already has a rendezvous grant.');
+  if (!workspaceRendezvousCryptoAvailable())
+    throw new Error('Run ftown with Node.js 24 or later with ML-KEM support to enable hosted access.');
+  if (member.rendezvousEncryptionKey && loadWorkspaceRendezvousKey(dir)?.publicKey !== member.rendezvousEncryptionKey)
+    throw new Error('Restore the enrolled rendezvous key before continuing.');
+  const key = prepareRendezvousKey(dir);
+  if (!key?.digest) throw new Error('Could not prepare the local rendezvous key.');
+  const body = { workspaceId: state.workspaceId, generation: state.generation, memberId: member.id,
+    rendezvousEncryptionKey: key.publicKey, rendezvousGrantDigest: key.digest };
+  const request = { body, signature: signPq(signer.key, challenge('bridge-rendezvous-grant', body)) };
+  if (!createPrivateFile(path, JSON.stringify(request))) throw new Error('Request output already exists.');
+  return { workspaceId: state.workspaceId, memberId: member.id, file: path };
+}
+
+export function approveBridgeGrantRequest(dir: string, file: string, kitPath: string, passphrase: string) {
+  const request: unknown = JSON.parse(readCutoverFile(file, 24 * 1024, false).toString('utf8'));
+  return applyBridgeRendezvousGrant(dir, readKit(kitPath, passphrase), request);
+}
+
 export async function defaultWorkspaceLan(destination?: {
   host: string;
   port: number;
@@ -146,7 +201,7 @@ export async function defaultWorkspaceLan(destination?: {
 export async function localWorkspaceMember(
   dir: string,
   workspaceId: string,
-  options: { label?: string; role?: 'bridge' | 'client'; lan?: { host: string; port: number }; browserGatewayOrigin?: string } = {},
+  options: { label?: string; role?: 'bridge' | 'client'; lan?: { host: string; port: number }; browserGatewayOrigin?: string; lanOnly?: boolean } = {},
 ): Promise<WorkspaceMember> {
   const browserGatewayOrigin = options.browserGatewayOrigin === undefined ? undefined : workspaceGatewayOrigin(options.browserGatewayOrigin);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -160,10 +215,7 @@ export async function localWorkspaceMember(
   if (options.lan && !lanAddress(options.lan))
     throw new Error('Expected a private IP address and port for the workspace peer listener');
   const pq = await createPeerPqIdentity(dir);
-  // Node 22 supports strict peer TLS via OpenSSL but has no native KEM API for hosted rendezvous.
-  if (workspaceRendezvousCryptoAvailable() && !loadWorkspaceRendezvousKey(dir))
-    createPrivateFile(kemPath(dir), JSON.stringify(createRendezvousIdentity()));
-  const rendezvous = loadWorkspaceRendezvousKey(dir);
+  const rendezvous = options.lanOnly ? null : prepareRendezvousKey(dir);
   const role = options.role ?? 'bridge';
   const lan = role === 'bridge' ? (options.lan ?? (await defaultWorkspaceLan())) : undefined;
   const path = join(dir, 'bridge-id');

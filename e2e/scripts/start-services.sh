@@ -172,7 +172,7 @@ run_isolated "$E2E_SECOND_BRIDGE_HOME" "$(cat "$E2E_DIR/.bridge-2.tmux")" \
 joining_pid=$!
 trap 'kill "$joining_pid" 2>/dev/null || true; wait "$joining_pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 40); do
-  comparison="$(sed -n "s/^Compare \([A-F0-9]\{10\}\) on both devices.*approve $invite_id \1\.$/\1/p" "$BRIDGE_HOME/member-join.log")"
+  comparison="$(sed -n "s/^Compare \([A-F0-9]\{10\}\) on both devices.*approve $invite_id \1[.]*$/\1/p" "$BRIDGE_HOME/member-join.log")"
   if [ -n "$comparison" ]; then break; fi
   if ! kill -0 "$joining_pid" 2>/dev/null; then break; fi
   sleep 1
