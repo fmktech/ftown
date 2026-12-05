@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { startBrowserRelay, browserRelayAvailable } from './workspace/browser-relay.js';
+import { createBrowserSessionApplication } from './workspace/browser-application.js';
+import { createBrowserRtcAnswerer } from './workspace/browser-rtc.js';
 import { attachWorkspaceRendezvous } from './workspace/rendezvous-runtime.js';
 import { startWorkspaceNativeControl } from './workspace/native-client-bridge.js';
 import { acquireReadyWorkspaceBridgeInstance, acquireSoloKeyRotation } from './workspace/cutover.js';
@@ -546,9 +549,15 @@ program
     let stopWorkspaceBrowserGateway: (() => void) | undefined;
     let stopWorkspace: (() => void) | undefined;
     let workspaceRendezvous: ReturnType<typeof attachWorkspaceRendezvous> | undefined;
+    let browserRelay: ReturnType<typeof startBrowserRelay> | undefined;
+    let browserRtc: ReturnType<typeof createBrowserRtcAnswerer> | undefined;
+    const stopBrowserRelay = () => {
+      browserRelay?.close(); browserRtc?.close(); workspaceRuntime?.setBrowserSessions();
+    };
     let publishedGrantState: string | undefined;
     let publishingGrants = false;
     const workspaceChanged = () => {
+      browserRelay?.tick();
       security.workspaceChanged();
       if (!workspaceRuntime || !workspaceRendezvous || publishingGrants) return;
       let state: string;
@@ -570,6 +579,7 @@ program
       auth = { ownerId: identity.endpoint.ownerId, userId: identity.endpoint.ownerId, token: '', centrifugoUrl: 'ws://127.0.0.1/disabled' };
       security = new BridgeSecurityService(identity, bridgeId, dataDir, { workspace: workspaceRuntime, relayUserId: auth.userId, browserOrigin, localOrigin });
       releaseForRestart = async () => {
+        stopBrowserRelay();
         workspaceRendezvous?.close();
         stopWorkspaceBrowserGateway?.();
         stopWorkspace?.();
@@ -1511,6 +1521,19 @@ program
         port: process.env.FTOWN_WORKSPACE_NATIVE_PORT === undefined ? undefined : Number(process.env.FTOWN_WORKSPACE_NATIVE_PORT),
       });
       workspaceRendezvous?.start();
+      if (!networkLocalOnly && browserRelayAvailable()) {
+        try {
+          browserRtc = createBrowserRtcAnswerer({ onCarrier(carrier, { memberId }) {
+            if (browserRelay) browserRelay.sessions.accept(carrier, { mode: 'session', memberId });
+            else carrier.close();
+          } });
+          browserRelay = startBrowserRelay({ dataDir, memberId: security.endpoint.id, brokerOrigin: browserOrigin,
+            refreshMemberGrants: () => workspaceRendezvous!.refreshGrants(),
+            application: createBrowserSessionApplication({ localApi: localApiServer, loopback: loopbackServer, rtc: browserRtc }) });
+          workspaceRuntime.setBrowserSessions(browserRelay.sessions);
+          partialStartup.push(stopBrowserRelay);
+        } catch { stopBrowserRelay(); console.warn('[Bridge] Workspace browser relay unavailable'); }
+      }
     }
 
     // Solo: the hub child must be healthy before connecting (L1 gates the
@@ -1595,6 +1618,7 @@ program
         console.log('\n[Bridge] Shutting down...');
         ready = false;
         clearTimeout(startupTimer);
+        stopBrowserRelay();
         workspaceRendezvous?.close();
         stopWorkspaceBrowserGateway?.();
         stopWorkspace?.();

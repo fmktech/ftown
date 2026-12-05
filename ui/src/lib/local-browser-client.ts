@@ -115,7 +115,8 @@ export class LocalBrowserClient implements MessageClient {
     private status: (connected: boolean, error?: string) => void,
     private unauthorized: () => void,
     private bootstrapChanged?: () => void,
-    readonly securityRuntime?: SecureEndpointRuntime) {}
+    readonly securityRuntime?: SecureEndpointRuntime,
+    private sessionRequest?: (path: string, packet: unknown, signal?: AbortSignal) => Promise<unknown>) {}
   get sessionSnapshotBridgeId(): string { return this.boot.bridgeId; }
   newSubscription(channel: string): LocalSubscription {
     if (this.subscriptions.has(channel)) throw new Error(`Duplicate subscription: ${channel}`);
@@ -133,7 +134,7 @@ export class LocalBrowserClient implements MessageClient {
     this.admit(options);
     const remaining = (options?.deadline ?? Date.now() + this.commandTimeoutMs) - Date.now();
     const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(Math.max(1, remaining)), ...(options?.signal ? [options.signal] : [])]);
-    const reply = await localRequest<unknown>(this.device, path, undefined, packet, signal);
+    const reply = this.sessionRequest ? await this.sessionRequest(path, packet, signal) : await localRequest<unknown>(this.device, path, undefined, packet, signal);
     await this.securityRuntime!.receive(reply, channel);
   };
   private admit(options?: MessagePublishOptions): void {

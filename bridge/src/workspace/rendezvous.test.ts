@@ -149,6 +149,43 @@ test('a writer grant refresh rejects during broker backoff so its caller can ret
   assert.equal(requests.mock.callCount(), 1);
 });
 
+test('the writer publishes grants for post-quantum browser devices as well as bridges', {
+  skip: !workspaceRendezvousCryptoAvailable(),
+}, async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'ftown-workspace-browser-grant-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const root = createSigningKey();
+  const workspaceId = digest(Buffer.from(root.publicKey, 'base64url'));
+  const writer = await localWorkspaceMember(dataDir, workspaceId);
+  installWriter(dataDir, root, writer, 'strict');
+  const browser = { id: newSignalId(), role: 'pq-browser', rendezvousGrantDigest: newSignalId() };
+  const unapproved = { id: newSignalId(), role: 'browser' };
+  const snapshot = () => {
+    const state = readWorkspace(dataDir)!;
+    return { ...state, members: [...state.members, browser, unapproved] } as WorkspaceSnapshot;
+  };
+  const grants = new Map<string, unknown>();
+  t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+    const request = parseBrokerRequest(JSON.parse(String(init.body)));
+    assert.equal(request?.type, 'grant');
+    if (request?.type === 'grant') grants.set(request.peer, request.grant);
+    return Response.json({ accepted: true });
+  });
+  const rendezvous = new WorkspaceRendezvous({
+    dataDir, snapshot, memberId: writer.id, signingKey: loadPeerPqIdentity(dataDir)!.key,
+    localOnly: false, brokerOrigin: 'https://broker.example', linked: () => [],
+    accept: async () => { throw new Error('Unexpected offer'); },
+    introduce: async () => { throw new Error('Unexpected introduction'); },
+  });
+  t.after(() => rendezvous.close());
+  await rendezvous.refreshGrants();
+  const leaseUntil = readWorkspace(dataDir)!.leaseUntil;
+  assert.deepEqual(grants.get(rendezvousAddress(workspaceId, browser.id)), { digest: browser.rendezvousGrantDigest, expiresAt: leaseUntil });
+  assert.ok(grants.has(rendezvousAddress(workspaceId, writer.id)));
+  assert.equal(grants.has(rendezvousAddress(workspaceId, unapproved.id)), false);
+  assert.equal(grants.size, 2);
+});
+
 test('a stale hosted grant keeps only that peer pending while subsequent revocations are delivered', {
   skip: !workspaceRendezvousCryptoAvailable(),
 }, async t => {

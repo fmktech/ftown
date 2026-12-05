@@ -1,0 +1,517 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, X509Certificate, type KeyObject } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after, afterEach } from 'node:test';
+import { createPeerPqIdentity } from '../peer-pq-identity.js';
+import {
+  BrowserSessionServer, type BrowserSessionApplication, type BrowserSessionAuthority, type Limits, type SessionContext,
+} from './browser-session.js';
+import { carrierPair, type ByteCarrier } from './pq/carrier.js';
+import type { WorkspaceSnapshot } from './pq/ledger-core.js';
+import {
+  connectBrowserSession, connectPairingSession, type BrowserSession, type TlsClientEngine, type TlsEngine,
+} from './pq/session-client.js';
+import { encodeMessage, type PasskeyAssertion } from './pq/session-protocol.js';
+
+const wasmDir = new URL('../../../ui/wasm/ftown-tls/', import.meta.url);
+const { loadFtownTls } = await import(new URL('ftown-tls.node.mjs', wasmDir).href);
+const lib: TlsEngine & { sha256(b: Uint8Array): Uint8Array } = await loadFtownTls(readFileSync(new URL('dist/ftown-tls.wasm', wasmDir)));
+const hooks = { sha256: (b: Uint8Array) => lib.sha256(b) };
+
+const generateMlDsa = generateKeyPairSync as unknown as (type: 'ml-dsa-87') => { publicKey: KeyObject; privateKey: KeyObject };
+const newId = () => randomBytes(32).toString('base64url');
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+async function until(check: () => boolean, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('Condition not reached');
+    await sleep(5);
+  }
+}
+
+const dirs: string[] = [];
+after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
+async function identity() {
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-browser-session-'));
+  dirs.push(dir);
+  const { cert, key } = await createPeerPqIdentity(dir);
+  const x509 = new X509Certificate(cert);
+  return {
+    cert, key,
+    spki: new Uint8Array(x509.publicKey.export({ type: 'spki', format: 'der' })),
+    certSha256: new Uint8Array(createHash('sha256').update(x509.raw).digest()),
+  };
+}
+const bridgeIdentity = await identity();
+const otherIdentity = await identity();
+
+function device() {
+  const { publicKey, privateKey } = generateMlDsa('ml-dsa-87');
+  return { id: newId(), privateKey, publicKey: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url') };
+}
+function passkey() {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  const point = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, 'base64url'), Buffer.from(jwk.y!, 'base64url')]);
+  return { credentialId: randomBytes(16).toString('base64url'), publicKey: point.toString('base64url'), privateKey };
+}
+const ORIGIN = 'https://app.example.test', RP_ID = 'app.example.test';
+function assertion(key: { privateKey: KeyObject }, challenge: Uint8Array, origin = ORIGIN): PasskeyAssertion {
+  const authenticatorData = Buffer.concat([createHash('sha256').update(RP_ID).digest(), Buffer.from([0x05, 0, 0, 0, 1])]);
+  const clientDataJSON = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: Buffer.from(challenge).toString('base64url'), origin }));
+  const signature = sign('sha256', Buffer.concat([authenticatorData, createHash('sha256').update(clientDataJSON).digest()]), key.privateKey);
+  return { authenticatorData: authenticatorData.toString('base64url'), clientDataJSON: clientDataJSON.toString('base64url'), signature: signature.toString('base64url') };
+}
+
+interface Fixture {
+  workspaceId: string; bridgeId: string; account: string; account2: string;
+  a: ReturnType<typeof device>; b: ReturnType<typeof device>; c: ReturnType<typeof device>;
+  pk: ReturnType<typeof passkey>; pk2: ReturnType<typeof passkey>; pkOther: ReturnType<typeof passkey>;
+  snap: WorkspaceSnapshot; bundle: unknown; clock: { wall: number; mono: number };
+  membership: Set<() => void>; writer: boolean; inviteActive: boolean; pairCalls: { op: string; body: unknown }[];
+  pairResult: (op: string, body: unknown) => Promise<unknown>;
+  calls: { rpc: { ctx: SessionContext; packet: unknown }[]; sockets: number; offers: number };
+  authority: BrowserSessionAuthority; server: BrowserSessionServer; fire(): void;
+}
+
+// Every fixture and carrier is released after each test, including when an assertion failed.
+const live: { carriers: ByteCarrier[]; servers: BrowserSessionServer[] } = { carriers: [], servers: [] };
+afterEach(() => {
+  for (const carrier of live.carriers.splice(0)) carrier.close();
+  for (const server of live.servers.splice(0)) server.close();
+});
+
+function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string; key: string }; floodBytes?: number } = {}): Fixture {
+  const workspaceId = newId(), bridgeId = newId(), account = newId(), account2 = newId();
+  const a = device(), b = device(), c = device();
+  const pk = passkey(), pk2 = passkey(), pkOther = passkey();
+  const clock = { wall: 1_800_000_000_000, mono: 1_000 };
+  const member = (id: string, role: string, publicKey: string, acct?: string) => ({ id, role, publicKey, label: 'x', ...(acct ? { account: acct } : {}) });
+  const snap = {
+    workspaceId, generation: 1, revision: 3, head: newId(), policy: 'strict', writerId: bridgeId, leaseUntil: clock.wall + 3_600_000,
+    members: [member(bridgeId, 'bridge', a.publicKey), member(a.id, 'pq-browser', a.publicKey, account),
+      member(b.id, 'pq-browser', b.publicKey, account), member(c.id, 'pq-browser', c.publicKey, account2)],
+    revoked: [], delegationVersion: 4, browserDevices: { version: 1, origin: ORIGIN, rpId: RP_ID },
+    accounts: [{ id: account, credentials: [{ credentialId: pk.credentialId, publicKey: pk.publicKey }, { credentialId: pk2.credentialId, publicKey: pk2.publicKey }], revokedCredentials: [] },
+      { id: account2, credentials: [{ credentialId: pkOther.credentialId, publicKey: pkOther.publicKey }], revokedCredentials: [] }],
+  } as unknown as WorkspaceSnapshot;
+  const f = {
+    workspaceId, bridgeId, account, account2, a, b, c, pk, pk2, pkOther, snap, clock,
+    bundle: { kind: 'bundle', filler: 'q"'.repeat(150_000), n: [1, 2, 3] },
+    membership: new Set<() => void>(), writer: true, inviteActive: true, pairCalls: [] as { op: string; body: unknown }[],
+    pairResult: async (op: string, body: unknown): Promise<unknown> => ({ echo: op, body }),
+    calls: { rpc: [] as { ctx: SessionContext; packet: unknown }[], sockets: 0, offers: 0 },
+  } as Fixture;
+  f.authority = {
+    workspaceId, bridgeMemberId: bridgeId, identity: options.identity ?? bridgeIdentity,
+    snapshot: () => f.snap, exportBundle: () => f.bundle as never, isWriter: () => f.writer,
+    onMembershipChanged(listener) { f.membership.add(listener); return () => f.membership.delete(listener); },
+    pairing: {
+      inviteActive: () => f.inviteActive,
+      request: async (op, body) => { f.pairCalls.push({ op, body }); return f.pairResult(op, body); },
+    },
+  };
+  const application: BrowserSessionApplication = {
+    async rpc(ctx, _path, packet) { f.calls.rpc.push({ ctx, packet }); return { status: 200, body: { echo: packet } }; },
+    openSocket(_ctx, _id, peer) {
+      f.calls.sockets++;
+      return {
+        receive(data) {
+          if (data === 'flood') { for (let i = 0; i < 100; i++) peer.send('z'.repeat(100_000)); return; }
+          peer.send('echo:' + data);
+        },
+        close() {},
+      };
+    },
+    async acceptOffer(_ctx, _id, sdp) { f.calls.offers++; return { sdp: 'answer:' + sdp }; },
+  };
+  f.server = new BrowserSessionServer(f.authority, application, {
+    now: () => f.clock.wall, monotonic: () => f.clock.mono, limits: options.limits,
+  });
+  live.servers.push(f.server);
+  f.fire = () => { for (const listener of f.membership) listener(); };
+  return f;
+}
+
+/** Wraps the WASM engine so a test can rewrite or observe the plaintext the client writes. */
+function tamperingEngine(rewrite: (plaintext: Uint8Array) => Uint8Array): TlsEngine {
+  return {
+    tlsClient(pins) {
+      const inner = lib.tlsClient(pins);
+      return new Proxy(inner, {
+        get(target, key) {
+          if (key === 'write') return (bytes: Uint8Array) => target.write(rewrite(bytes));
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as TlsClientEngine;
+    },
+  };
+}
+const decode = (frame: Uint8Array) => JSON.parse(Buffer.from(frame.subarray(4)).toString());
+function rewriteHello(change: (hello: Record<string, unknown>) => Record<string, unknown> | Uint8Array, record?: Uint8Array[]): TlsEngine {
+  let done = false;
+  return tamperingEngine(bytes => {
+    if (done) return bytes;
+    done = true;
+    record?.push(new Uint8Array(bytes));
+    const out = change(decode(bytes));
+    return out instanceof Uint8Array ? out : encodeMessage(out);
+  });
+}
+
+function connect(f: Fixture, options: {
+  who?: ReturnType<typeof device>; account?: string; tls?: TlsEngine; carrier?: ByteCarrier; peer?: ByteCarrier; spki?: Uint8Array;
+  certSha256?: Uint8Array | null; bridgeId?: string; workspaceId?: string; signer?: (m: Uint8Array) => Promise<Uint8Array>;
+  expect?: { memberId?: string }; timeoutMs?: number; kind?: 'relay' | 'direct';
+} = {}) {
+  const who = options.who ?? f.a;
+  const [client, server, control] = carrierPair({ kind: options.kind });
+  live.carriers.push(client, server);
+  f.server.accept(options.peer ?? server, options.expect);
+  const signs = { count: 0 };
+  const session = connectBrowserSession({
+    tls: options.tls ?? lib, carrier: options.carrier ?? client, hooks,
+    workspaceId: options.workspaceId ?? f.workspaceId,
+    bridge: { memberId: options.bridgeId ?? f.bridgeId, spki: options.spki ?? bridgeIdentity.spki,
+      ...(options.certSha256 === null ? {} : { certSha256: options.certSha256 ?? bridgeIdentity.certSha256 }) },
+    device: {
+      memberId: who.id, accountId: options.account ?? f.account,
+      sign: async message => { signs.count++; return options.signer ? options.signer(message) : new Uint8Array(sign(null, message, who.privateKey)); },
+    },
+    view: { generation: 1, revision: 3, head: f.snap.head }, timeoutMs: options.timeoutMs ?? 5000,
+  });
+  return { session, control, signs, client, server };
+}
+const unlockWith = (key: ReturnType<typeof passkey>, opts: { credentialId?: string } = {}) =>
+  async (challenge: Uint8Array) => ({ credentialId: opts.credentialId ?? key.credentialId, assertion: assertion(key, challenge) });
+async function unlocked(f: Fixture, options: Parameters<typeof connect>[1] = {}) {
+  const c = connect(f, options);
+  const session = await c.session;
+  await session.unlock(unlockWith(f.pk));
+  return { ...c, session };
+}
+function closed(session: BrowserSession) {
+  return new Promise<Error | undefined>(resolve => session.onClose(resolve));
+}
+
+// 1
+test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked roster, clean close', async () => {
+  const f = fixture();
+  const { session } = connect(f);
+  const s = await session;
+  assert.equal(s.unlockState.unlocked, false);
+  assert.equal(s.view.leaseUntil, f.snap.leaseUntil);
+  assert.equal(s.view.head, f.snap.head);
+  const state = await s.unlock(unlockWith(f.pk));
+  assert.deepEqual(state, { unlocked: true, until: f.clock.wall + 15 * 60_000 });
+  assert.equal(f.server.unlockedUntil(f.a.id), f.clock.wall + 15 * 60_000);
+  assert.deepEqual(await s.rpc('envelope', { hi: 1 }), { status: 200, body: { echo: { hi: 1 } } });
+  assert.equal(f.calls.rpc[0].ctx.memberId, f.a.id);
+  assert.equal(f.calls.rpc[0].ctx.accountId, f.account);
+  assert.equal(f.calls.rpc[0].ctx.carrier, 'relay');
+  const socket = await s.openSocket('sock-1');
+  const got: string[] = [];
+  socket.onMessage(data => got.push(data));
+  await socket.send('one');
+  await socket.send('two');
+  await until(() => got.length === 2);
+  assert.deepEqual(got, ['echo:one', 'echo:two']);
+  assert.equal(await s.offerDirect('v=0 offer'), 'answer:v=0 offer');
+  const roster = await s.fetchRoster();
+  assert.ok(JSON.stringify(f.bundle).length > 131_072);
+  assert.deepEqual(roster, f.bundle);
+  assert.equal(f.server.sessions(f.a.id), 1);
+  const ended = closed(s);
+  s.close();
+  await ended;
+  await until(() => f.server.sessions() === 0);
+  await assert.rejects(s.rpc('events', {}), /closed/);
+  f.server.close();
+});
+
+// 2
+test('client pinning: wrong SPKI, wrong certificate hash, other server certificate all fail before any hello', async () => {
+  const f = fixture();
+  for (const opts of [{ spki: otherIdentity.spki, certSha256: null }, { certSha256: new Uint8Array(32).fill(7) }]) {
+    const c = connect(f, opts as Parameters<typeof connect>[1]);
+    await assert.rejects(c.session, /TLS failed/);
+    assert.equal(c.signs.count, 0, 'no proof was produced, so no hello could be sent');
+  }
+  const other = fixture({ identity: otherIdentity });
+  const c = connect(other);
+  await assert.rejects(c.session, /TLS failed/);
+  assert.equal(c.signs.count, 0);
+  await until(() => f.server.sessions() === 0 && other.server.sessions() === 0);
+  f.server.close(); other.server.close();
+});
+
+// 3
+test('device proof: other key, other member, other bridge, other workspace, replayed hello are refused', async () => {
+  const f = fixture();
+  await assert.rejects(connect(f, { signer: async m => new Uint8Array(sign(null, m, f.b.privateKey)) }).session, /refused: unknown/);
+  // Proof computed for member B (with A's key), hello rewritten to claim A.
+  await assert.rejects(connect(f, { who: { ...f.b, privateKey: f.a.privateKey }, tls: rewriteHello(h => ({ ...h, member: f.a.id })) }).session, /refused: unknown/);
+  // Proof for another bridge id (exporter context and challenge both differ).
+  await assert.rejects(connect(f, { bridgeId: newId() }).session, /refused: unknown/);
+  // Proof for another workspace, hello rewritten to name the right one.
+  await assert.rejects(connect(f, { workspaceId: newId(), tls: rewriteHello(h => ({ ...h, workspace: f.workspaceId })) }).session, /refused: unknown/);
+  await assert.rejects(connect(f, { workspaceId: newId() }).session, /refused: unknown/);
+  // Replay: capture a valid hello and send it on a second session.
+  const recorded: Uint8Array[] = [];
+  const first = await connect(f, { tls: rewriteHello(h => h, recorded) }).session;
+  assert.equal(recorded.length, 1);
+  await assert.rejects(connect(f, { tls: rewriteHello(() => recorded[0]) }).session, /refused: unknown/);
+  first.close();
+  // expect.memberId must match.
+  await assert.rejects(connect(f, { expect: { memberId: f.b.id } }).session, /refused: unknown/);
+  // A revoked or non-device member.
+  f.snap = { ...f.snap, revoked: [f.a.id] };
+  await assert.rejects(connect(f).session, /refused: unknown/);
+  f.server.close();
+});
+
+// 4
+test('ordering: an application message before hello closes; before unlock it gets error locked', async () => {
+  const f = fixture();
+  const c = connect(f, { tls: rewriteHello(() => ({ t: 'rpc', id: 1, path: 'envelope', packet: {} })) });
+  const error = await c.session.catch(e => e as Error);
+  assert.ok(error instanceof Error && !/refused/.test(error.message), String(error));
+  const s = await connect(f).session;
+  await assert.rejects(s.rpc('envelope', { x: 1 }), /locked/);
+  await assert.rejects(s.openSocket('w1'), /refused/);
+  await assert.rejects(s.offerDirect('v=0'), /locked/);
+  assert.deepEqual(await s.fetchRoster(), f.bundle, 'roster is allowed while locked');
+  assert.equal(f.calls.rpc.length, 0);
+  assert.equal(f.calls.sockets, 0);
+  assert.equal(f.calls.offers, 0);
+  s.close();
+  f.server.close();
+});
+
+// 5
+test('unlock refusals: wrong key, wrong credential, other account, other nonce, other session; five close', async () => {
+  const f = fixture();
+  const s = await connect(f).session;
+  const s2 = await connect(f, { who: f.b }).session;
+  let otherChallenge: Uint8Array | undefined;
+  await assert.rejects(s2.unlock(async ch => { otherChallenge = ch; throw new Error('cancel'); }), /cancel/);
+  let firstChallenge: Uint8Array | undefined;
+  await assert.rejects(s.unlock(async ch => { firstChallenge = ch; return { credentialId: f.pk.credentialId, assertion: assertion(f.pk2, ch) }; }), /Unlock refused/);
+  await assert.rejects(s.unlock(unlockWith(f.pk, { credentialId: 'unknown-credential' })), /Unlock refused/);
+  await assert.rejects(s.unlock(unlockWith(f.pkOther)), /Unlock refused/);
+  // Reused nonce: a correct assertion over the first (consumed) challenge.
+  await assert.rejects(s.unlock(async () => ({ credentialId: f.pk.credentialId, assertion: assertion(f.pk, firstChallenge!) })), /Unlock refused/);
+  assert.equal(s.unlockState.unlocked, false);
+  const ended = closed(s);
+  await assert.rejects(s.unlock(async () => ({ credentialId: f.pk.credentialId, assertion: assertion(f.pk, otherChallenge!) })));
+  await ended;
+  assert.equal(f.server.unlockedUntil(f.a.id), null);
+  s2.close();
+  // The session ends after the fifth refusal; also a cancelled unlock (above) did not count.
+  f.server.close();
+});
+
+test('unlock window: shared by later sessions, ends on time, locks and closes sockets, can be reopened', async () => {
+  const f = fixture();
+  const { session: s } = await unlocked(f);
+  const s2 = await connect(f).session;
+  assert.equal(s2.unlockState.unlocked, true, 'a second session of the same member starts unlocked');
+  assert.equal((await s2.rpc('events', 1)).status, 200);
+  const socket = await s.openSocket('live');
+  const socketClosed = new Promise<void>(resolve => socket.onClose(resolve));
+  let locked = 0;
+  s.onLocked(() => locked++);
+  f.clock.wall += 15 * 60_000 - 1; f.clock.mono += 15 * 60_000 - 1;
+  assert.equal((await s.rpc('events', 2)).status, 200);
+  f.clock.wall += 2; f.clock.mono += 2;
+  await assert.rejects(s.rpc('events', 3), /locked/);
+  await socketClosed;
+  assert.equal(locked, 1);
+  assert.equal(s.unlockState.unlocked, false);
+  assert.equal(f.server.unlockedUntil(f.a.id), null);
+  await assert.rejects(s2.rpc('events', 4), /locked/);
+  const before = f.calls.rpc.length;
+  await s.unlock(unlockWith(f.pk2));
+  assert.equal((await s.rpc('events', 5)).status, 200);
+  assert.equal(f.calls.rpc.length, before + 1);
+  s.close(); s2.close();
+  f.server.close();
+});
+
+test('unlock window follows the injected monotonic clock even if the wall clock is set back', async () => {
+  const f = fixture();
+  const { session: s } = await unlocked(f);
+  f.clock.wall -= 3_600_000; f.clock.mono += 15 * 60_000;
+  await assert.rejects(s.rpc('events', 1), /locked/);
+  s.close();
+  f.server.close();
+});
+
+// 6
+test('revocation: removing a member closes only its sessions; removing the unlocking credential locks', async () => {
+  const f = fixture();
+  const { session: sa } = await unlocked(f);
+  const sb = await connect(f, { who: f.b }).session;
+  await sb.unlock(unlockWith(f.pk2));
+  const aClosed = closed(sa);
+  f.snap = { ...f.snap, members: f.snap.members.filter(m => m.id !== f.a.id) };
+  f.fire();
+  await aClosed;
+  assert.equal((await sb.rpc('events', 1)).status, 200, 'sibling device on the same account is unaffected');
+  let locked = false;
+  sb.onLocked(() => { locked = true; });
+  f.snap = { ...f.snap, accounts: f.snap.accounts.map(a => a.id === f.account ? { ...a, credentials: a.credentials.filter(c => c.credentialId !== f.pk2.credentialId), revokedCredentials: [f.pk2.credentialId] } : a) };
+  f.fire();
+  await until(() => locked);
+  await assert.rejects(sb.rpc('events', 2), /locked/);
+  assert.equal(f.server.sessions(f.b.id), 1, 'locked, not closed');
+  await sb.unlock(unlockWith(f.pk));
+  assert.equal((await sb.rpc('events', 3)).status, 200);
+  sb.close();
+  f.server.close();
+});
+
+test('expired lease refuses new sessions and closes existing ones at the next message', async () => {
+  const f = fixture();
+  const { session: s } = await unlocked(f);
+  f.clock.wall = f.snap.leaseUntil;
+  await assert.rejects(connect(f).session, /refused: expired/);
+  const ended = closed(s);
+  await assert.rejects(s.rpc('events', 1));
+  await ended;
+  assert.equal(f.calls.rpc.length, 0);
+  f.server.close();
+});
+
+// 7
+test('limits: fifth session per member, oversized message, slow hello, stalled handshake', async () => {
+  const f = fixture({ limits: { helloMs: 200, handshakeMs: 300, outboundQueueBytes: 1024 * 1024 } });
+  const sessions = [];
+  for (let i = 0; i < 4; i++) sessions.push(await connect(f).session);
+  await assert.rejects(connect(f).session, /refused: unknown/);
+  for (const s of sessions) s.close();
+  await until(() => f.server.sessions() === 0);
+
+  const big = Buffer.alloc(4 + 16); big.writeUInt32BE(262_145);
+  const so = await connect(f, { tls: tamperingEngine(bytes => (decode(bytes).t === 'ws-open' ? big : bytes)) }).session;
+  const ended = closed(so);
+  void so.openSocket('boom').catch(() => undefined);
+  await ended;
+
+  await assert.rejects(connect(f, { signer: async m => { await sleep(400); return new Uint8Array(sign(null, m, f.a.privateKey)); } }).session);
+  const stalled = connect(f);
+  stalled.control.inject('a', 'stall');
+  await assert.rejects(stalled.session);
+  await until(() => f.server.sessions() === 0);
+  f.server.close();
+});
+
+test('limits: output flood against a stalled carrier hits the queue cap', async () => {
+  const f = fixture({ limits: { outboundQueueBytes: 512 * 1024 } });
+  const c = connect(f);
+  const s = await c.session;
+  await s.unlock(unlockWith(f.pk));
+  const socket = await s.openSocket('flood');
+  c.control.inject('b', 'stall');
+  const ended = closed(s);
+  await socket.send('flood');
+  await until(() => f.server.sessions() === 0);
+  s.close();
+  await ended;
+  f.server.close();
+});
+
+// 8
+test('pairing: refused when not the writer or the invitation is inactive; ops forwarded; bundle after approval', async () => {
+  const f = fixture();
+  const writer = { memberId: f.bridgeId, spkiSha256: new Uint8Array(createHash('sha256').update(bridgeIdentity.spki).digest()) };
+  const pair = (inviteId = randomUUID(), tls: TlsEngine = lib) => {
+    const [client, server] = carrierPair();
+    live.carriers.push(client, server);
+    f.server.accept(server, { mode: 'pair' });
+    return connectPairingSession({ tls, carrier: client, workspaceId: f.workspaceId, writer, inviteId, timeoutMs: 5000 });
+  };
+  f.writer = false;
+  await assert.rejects(pair(), /refused: unknown/);
+  f.writer = true; f.inviteActive = false;
+  await assert.rejects(pair(), /refused: unknown/);
+  f.inviteActive = true;
+  const p = await pair();
+  assert.deepEqual(await p.request('begin', { a: 1 }), { result: { echo: 'begin', body: { a: 1 } } });
+  f.pairResult = async () => { throw new Error('secret reason'); };
+  await assert.rejects(p.request('proof', {}), /^Error: Pairing request refused$/);
+  f.pairResult = async () => ({ status: 'pending' });
+  assert.deepEqual(await p.request('receipt', {}), { result: { status: 'pending' } });
+  f.pairResult = async () => ({ status: 'approved', memberId: 'm', state: f.bundle });
+  assert.deepEqual(await p.request('receipt', { r: 1 }), { result: { status: 'approved', memberId: 'm' }, roster: f.bundle });
+  assert.deepEqual(f.pairCalls.map(c => c.op), ['begin', 'proof', 'receipt', 'receipt']);
+  p.close();
+  // A session-mode message in pairing mode closes the session.
+  let swap = false;
+  const q = await pair(randomUUID(), tamperingEngine(bytes => (swap ? encodeMessage({ t: 'roster' }) : bytes)));
+  swap = true;
+  await assert.rejects(q.request('begin', {}));
+  // Two pairing sessions per invitation.
+  const invite = randomUUID();
+  const one = await pair(invite), two = await pair(invite);
+  await assert.rejects(pair(invite), /refused: unknown/);
+  one.close(); two.close();
+  // A pairing message in session mode closes the session.
+  const s = await connect(f, { tls: tamperingEngine(bytes => (decode(bytes).t === 'ws-open' ? encodeMessage({ t: 'pair', id: 1, op: 'begin', body: {} }) : bytes)) }).session;
+  const ended = closed(s);
+  void s.openSocket('x').catch(() => undefined);
+  await ended;
+  f.server.close();
+});
+
+// 9
+for (const fault of ['drop', 'duplicate', 'corrupt'] as const) {
+  test(`carrier fault (${fault}) ends the session on both sides without delivering altered data`, async () => {
+    const f = fixture();
+    const c = connect(f);
+    const s = await c.session;
+    await s.unlock(unlockWith(f.pk));
+    const ended = closed(s);
+    c.control.inject('a', fault);
+    const first = s.rpc('envelope', { n: 1 }).catch(e => e);
+    const second = s.rpc('envelope', { n: 2 }).catch(e => e);
+    const error = await ended;
+    assert.ok(error instanceof Error);
+    await first; await second;
+    await until(() => f.server.sessions() === 0);
+    // Only an unaltered, first-delivered record may reach the application: the original copy of a duplicate.
+    if (fault === 'duplicate') assert.deepEqual(f.calls.rpc.map(call => call.packet), [{ n: 1 }]);
+    else assert.equal(f.calls.rpc.length, 0);
+    f.server.close();
+  });
+}
+
+test('pipelined application messages in the hello write never reach the application before proof and unlock', async () => {
+  const f = fixture();
+  const extra = Buffer.concat([
+    encodeMessage({ t: 'rpc', id: 7, path: 'envelope', packet: { early: true } }),
+    encodeMessage({ t: 'ws-open', id: 'early' }), encodeMessage({ t: 'rtc-offer', id: 'early', sdp: 'v=0' }),
+  ]);
+  const pipeline = (hello: Record<string, unknown>) => new Uint8Array(Buffer.concat([encodeMessage(hello), extra]));
+  // Bad proof: refused, nothing processed.
+  await assert.rejects(connect(f, { signer: async m => new Uint8Array(sign(null, m, f.b.privateKey)), tls: rewriteHello(pipeline) }).session, /refused: unknown/);
+  // Valid proof but locked: the pipelined messages get error locked (the client treats the unknown rpc id as a violation).
+  await connect(f, { tls: rewriteHello(pipeline) }).session.then(s => s.close(), () => undefined);
+  await sleep(100);
+  assert.equal(f.calls.rpc.length, 0);
+  assert.equal(f.calls.sockets, 0);
+  assert.equal(f.calls.offers, 0);
+});
+
+test('fifth unlock refusal is delivered before the session closes', async () => {
+  const f = fixture();
+  const s = await connect(f).session;
+  for (let i = 0; i < 4; i++) await assert.rejects(s.unlock(unlockWith(f.pkOther)), /Unlock refused/);
+  const ended = closed(s);
+  await assert.rejects(s.unlock(unlockWith(f.pkOther)), /Unlock refused/);
+  await ended;
+  await until(() => f.server.sessions() === 0);
+});

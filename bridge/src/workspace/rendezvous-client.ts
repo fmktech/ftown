@@ -14,7 +14,7 @@ export class RendezvousBroker {
 
   constructor(origin: string, private readonly fetcher = fetch) {
     const url = new URL(origin);
-    if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password) throw new Error('Workspace rendezvous requires an HTTPS origin');
+    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) || url.origin !== origin || url.username || url.password) throw new Error('Workspace rendezvous requires an HTTPS origin');
     this.url = new URL(RENDEZVOUS_PATH, url);
   }
 

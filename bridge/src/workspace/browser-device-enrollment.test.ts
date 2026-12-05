@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { loadPeerPqIdentity } from '../peer-pq-identity.js';
+import { generateEndpoint } from '../security/crypto.js';
+import { createSoftPasskey, type SoftPasskey } from '../security/ledger/testing.js';
+import type { PasskeySignature } from '../security/ledger/protocol.js';
+import {
+  addAccountCredential,
+  canonical,
+  createSigningKey,
+  digest,
+  exportWorkspaceState,
+  importWorkspaceState,
+  installWriter,
+  peerLedgerVersions,
+  readWorkspace,
+  revokeAccountCredential,
+  revokeWorkspaceMember,
+  signPq,
+  verifyWorkspaceState,
+  type WorkspaceMember,
+} from './authority.js';
+import { authorizeBrowserDevices, initializeWorkspace } from './device.js';
+import {
+  approveWorkspaceJoin,
+  beginWorkspaceJoin,
+  cancelWorkspaceInvite,
+  browserInviteGrants,
+  createWorkspaceInvite,
+  listWorkspaceInvites,
+  submitWorkspaceProof,
+  workspaceJoinReceipt,
+} from './enrollment.js';
+import {
+  handleNativeJoinRequest,
+  joinNativeWorkspace,
+  nativeLocator,
+  refreshWorkspaceFromWriter,
+  startWorkspaceEnrollmentListener,
+} from './listener.js';
+
+const origin = 'https://workspace.example';
+const rpId = 'workspace.example';
+const phrase = 'disposable fixture passphrase';
+const b64 = (bytes = 32) => randomBytes(bytes).toString('base64url');
+
+function scratch(t: { after(fn: () => void): void }) {
+  const base = mkdtempSync(join(tmpdir(), 'ftown-browser-device-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  return base;
+}
+async function browserWorkspace(t: { after(fn: () => void): void }) {
+  const dir = scratch(t);
+  const root = createSigningKey();
+  const workspaceId = digest(Buffer.from(root.publicKey, 'base64url'));
+  const bridge = await generateEndpoint(workspaceId, 'bridge');
+  installWriter(dir, root, {
+    role: 'bridge', id: bridge.endpoint.id, bridgeId: 'writer', label: 'Bridge', endpoint: bridge.endpoint,
+    publicKey: createSigningKey().publicKey, authPublicKey: (await createSoftPasskey({ origin, rpId })).publicKey,
+    certFingerprint: Array(32).fill('AB').join(':'),
+  }, 'strict', undefined, undefined, { browserDevices: { version: 1, origin, rpId } });
+  return { dir, workspaceId };
+}
+async function device(workspaceId: string, account: string) {
+  const endpoint = (await generateEndpoint(workspaceId, 'browser')).endpoint;
+  const key = createSigningKey();
+  const member: WorkspaceMember = {
+    role: 'pq-browser', id: endpoint.id, label: 'Phone', endpoint, publicKey: key.publicKey,
+    keyProtection: 'wrapped', appContext: 'standalone', account, rendezvousGrantDigest: b64(),
+  };
+  return { key, member };
+}
+const credentialOf = (passkey: SoftPasskey) => ({ credentialId: passkey.credentialId, publicKey: passkey.publicKey });
+function begin(dir: string, member: WorkspaceMember, credential?: { credentialId: string; publicKey: string }) {
+  const invite = createWorkspaceInvite(dir, { role: 'pq-browser' });
+  const secret = { inviteId: invite.inviteId, secret: invite.secret };
+  const nonce = b64();
+  const started = beginWorkspaceJoin(dir, { ...secret, member, nonce, ...(credential ? { credential } : {}) });
+  return { invite, started, nonce, bytes: Buffer.from(started.challenge, 'base64url'), receipt: { ...secret, requestId: started.requestId } };
+}
+function prove(dir: string, flow: ReturnType<typeof begin>, proof: { device?: string; account?: PasskeySignature; credentialId: string }) {
+  return submitWorkspaceProof(dir, { ...flow.receipt, proof: proof as never });
+}
+
+test('authorizing browser devices waits for replicas, reissues the delegation, and records versions only for members', async (t) => {
+  const base = scratch(t);
+  const writer = join(base, 'writer'), peer = join(base, 'peer'), stale = join(base, 'stale'), kit = join(base, 'kit');
+  await initializeWorkspace(writer, kit, phrase, 'strict', { label: 'Writer' });
+  const server = await startWorkspaceEnrollmentListener(writer, { host: '127.0.0.1', port: 0 });
+  t.after(() => server.close());
+  const pin = loadPeerPqIdentity(writer)!.fingerprint256;
+  const join_ = async (dir: string, label: string) => {
+    const invite = createWorkspaceInvite(writer, { role: 'bridge' });
+    const locator = nativeLocator({ host: '127.0.0.1', port: server.port, workspaceId: invite.workspaceId, fingerprint: pin }, invite.inviteId);
+    return joinNativeWorkspace(dir, locator, invite.secret, { label, lan: { host: '127.0.0.1', port: 47641 },
+      onPending: (code, id) => void approveWorkspaceJoin(writer, id, code) });
+  };
+  await join_(peer, 'Laptop');
+  await join_(stale, 'Old desktop');
+  const laptop = readWorkspace(writer)!.members.find((m) => m.label === 'Laptop')!;
+  const old = readWorkspace(writer)!.members.find((m) => m.label === 'Old desktop')!;
+  revokeWorkspaceMember(writer, old.id, readWorkspace(writer)!.head);
+  await assert.rejects(refreshWorkspaceFromWriter(stale), /No enrolled workspace replica answered/);
+  assert.equal(peerLedgerVersions(writer)[old.id], undefined);
+
+  const missing = join(base, 'missing-kit');
+  await assert.rejects(authorizeBrowserDevices(writer, missing, phrase, { origin }), (error: Error) =>
+    error.message.includes('Laptop (' + laptop.id + ')') && error.message.includes('--acknowledge') && !error.message.includes(old.id));
+  await assert.rejects(authorizeBrowserDevices(writer, kit, phrase, { origin, acknowledge: [old.id] }), /Not an enrolled bridge or client/);
+  await assert.rejects(authorizeBrowserDevices(writer, missing, phrase, { origin, acknowledge: [laptop.id] }), (error: Error) =>
+    !/have not confirmed/.test(error.message));
+  await assert.rejects(authorizeBrowserDevices(writer, kit, 'not the passphrase', { origin, acknowledge: [laptop.id] }), /Could not unlock/);
+  await assert.rejects(authorizeBrowserDevices(writer, kit, phrase, { origin: 'http://workspace.example' }), /HTTPS origin/);
+  assert.equal(readWorkspace(writer)!.delegationVersion, 3);
+
+  await refreshWorkspaceFromWriter(peer);
+  assert.equal(peerLedgerVersions(writer)[laptop.id]?.version, 4);
+  const before = readWorkspace(writer)!;
+  const after = await authorizeBrowserDevices(writer, kit, phrase, { origin });
+  assert.equal(after.generation, before.generation + 1);
+  assert.equal(after.delegationVersion, 4);
+  assert.deepEqual(after.browserDevices, { version: 1, origin, rpId });
+  assert.deepEqual(after.accounts, []);
+  assert.equal(canonical(after.members), canonical(before.members));
+  assert.deepEqual(after.revoked, before.revoked);
+  assert.ok(after.revoked.includes(old.id));
+  assert.equal(after.writerId, before.writerId);
+
+  const replica = importWorkspaceState(peer, exportWorkspaceState(writer), before.workspaceId);
+  assert.equal(replica.generation, after.generation);
+  assert.equal(replica.delegationVersion, 4);
+  const again = await authorizeBrowserDevices(writer, kit, phrase, { origin });
+  assert.equal(again.generation, after.generation);
+  assert.equal(again.head, after.head);
+  await assert.rejects(authorizeBrowserDevices(writer, kit, phrase, { origin: 'https://other.example' }), /already authorized for a different origin/);
+  assert.equal(readWorkspace(writer)!.generation, after.generation);
+});
+
+test('a v3 workspace refuses browser device invitations', async (t) => {
+  const base = scratch(t);
+  const writer = join(base, 'writer');
+  await initializeWorkspace(writer, join(base, 'kit'), phrase, 'standard');
+  assert.throws(() => createWorkspaceInvite(writer, { role: 'pq-browser' }), /browser-devices authorize/);
+  const strict = join(base, 'strict');
+  await initializeWorkspace(strict, join(base, 'kit2'), phrase, 'strict');
+  assert.throws(() => createWorkspaceInvite(strict, { role: 'browser', origin }), /browser-devices authorize/);
+});
+
+test('a new account enrolls its first device with a device signature and a passkey assertion', async (t) => {
+  const w = await browserWorkspace(t);
+  const passkey = await createSoftPasskey({ origin, rpId });
+  const account = b64();
+  const phone = await device(w.workspaceId, account);
+  assert.throws(() => createWorkspaceInvite(w.dir, { role: 'pq-browser', remoteFingerprint: Array(32).fill('CD').join(':') }), /Remote enrollment/);
+  const flow = begin(w.dir, phone.member, credentialOf(passkey));
+  assert.equal(flow.invite.origin, origin);
+  const other = await createSoftPasskey({ origin, rpId });
+  assert.throws(() => beginWorkspaceJoin(w.dir, { ...flow.receipt, member: phone.member, nonce: b64(), credential: credentialOf(passkey) }), /already bound/);
+  assert.throws(() => beginWorkspaceJoin(w.dir, { ...flow.receipt, member: phone.member, nonce: flow.nonce, credential: credentialOf(other) }), /already bound/);
+  assert.equal(beginWorkspaceJoin(w.dir, { ...flow.receipt, member: phone.member, nonce: flow.nonce, credential: credentialOf(passkey) }).requestId,
+    flow.started.requestId);
+  await assert.rejects(Promise.resolve().then(() => handleNativeJoinRequest(w.dir, '/begin', {
+    ...flow.receipt, member: phone.member, nonce: b64() }, { fingerprint256: undefined } as never)), /Wrong initiating device/);
+  const result = await prove(w.dir, flow, { device: signPq(phone.key.privateKey, flow.bytes), account: await passkey.sign(flow.bytes),
+    credentialId: passkey.credentialId });
+  assert.equal(result.comparison, flow.started.comparison);
+  const listed = listWorkspaceInvites(w.dir).find((row) => row.inviteId === flow.invite.inviteId)!;
+  assert.deepEqual(
+    { deviceKey: listed.deviceKey, keyProtection: listed.keyProtection, appContext: listed.appContext, account: listed.account },
+    { deviceKey: digest(Buffer.from(phone.member.publicKey, 'base64url')), keyProtection: 'wrapped', appContext: 'standalone',
+      account: { id: account, status: 'new', devices: 0 } },
+  );
+  const head = readWorkspace(w.dir)!;
+  approveWorkspaceJoin(w.dir, flow.invite.inviteId, flow.started.comparison);
+  const receipt = workspaceJoinReceipt(w.dir, flow.receipt);
+  assert.equal(receipt.status, 'approved');
+  assert.equal(receipt.state!.records.length, head.revision + 2);
+  assert.deepEqual(receipt.state!.records.slice(-2).map((r) => r.body.op.type), ['account-credential', 'add']);
+  const state = verifyWorkspaceState(receipt.state, w.workspaceId);
+  assert.ok(state.members.some((m) => m.id === phone.member.id && m.account === account));
+  assert.deepEqual(state.accounts, [{ id: account, credentials: [credentialOf(passkey)], revokedCredentials: [] }]);
+});
+
+test('further devices on an account need its active passkey, and credentials rotate without touching device records', async (t) => {
+  const w = await browserWorkspace(t);
+  const passkey = await createSoftPasskey({ origin, rpId });
+  const intruder = await createSoftPasskey({ origin, rpId });
+  const account = b64();
+  const phone = await device(w.workspaceId, account);
+  const first = begin(w.dir, phone.member, credentialOf(passkey));
+  await prove(w.dir, first, { device: signPq(phone.key.privateKey, first.bytes), account: await passkey.sign(first.bytes), credentialId: passkey.credentialId });
+  approveWorkspaceJoin(w.dir, first.invite.inviteId, first.started.comparison);
+
+  const unknown = await device(w.workspaceId, b64());
+  assert.throws(() => begin(w.dir, unknown.member), /Unknown workspace account/);
+  const laptop = await device(w.workspaceId, account);
+  assert.throws(() => begin(w.dir, laptop.member, credentialOf(intruder)), /account already exists/);
+
+  // Every proof needs both signatures; the attempt limit allows five tries per invitation.
+  const flow = begin(w.dir, laptop.member);
+  const device_ = signPq(laptop.key.privateKey, flow.bytes);
+  const assertion = await passkey.sign(flow.bytes);
+  await assert.rejects(prove(w.dir, flow, { device: device_, account: await intruder.sign(flow.bytes), credentialId: passkey.credentialId }), /Invalid enrollment proof/);
+  await assert.rejects(prove(w.dir, flow, { device: signPq(phone.key.privateKey, flow.bytes), account: assertion, credentialId: passkey.credentialId }), /Invalid enrollment proof/);
+  await assert.rejects(prove(w.dir, flow, { account: assertion, credentialId: passkey.credentialId }), /Invalid enrollment proof/);
+  await assert.rejects(prove(w.dir, flow, { device: device_, credentialId: passkey.credentialId }), /Invalid enrollment proof/);
+  assert.equal(listWorkspaceInvites(w.dir).find((row) => row.inviteId === flow.invite.inviteId)!.comparison, undefined);
+  await prove(w.dir, flow, { device: device_, account: assertion, credentialId: passkey.credentialId });
+  assert.deepEqual(listWorkspaceInvites(w.dir).find((row) => row.inviteId === flow.invite.inviteId)!.account, { id: account, status: 'existing', devices: 1 });
+  approveWorkspaceJoin(w.dir, flow.invite.inviteId, flow.started.comparison);
+  const two = readWorkspace(w.dir)!;
+  assert.deepEqual(two.members.filter((m) => m.account === account).map((m) => m.id).sort(), [phone.member.id, laptop.member.id].sort());
+  const records = () => readWorkspace(w.dir)!.members.filter((m) => m.role === 'pq-browser').map((m) => canonical(m)).sort();
+  const devicesBefore = records();
+
+  const replacement = await createSoftPasskey({ origin, rpId });
+  addAccountCredential(w.dir, account, credentialOf(replacement), readWorkspace(w.dir)!.head);
+  revokeAccountCredential(w.dir, account, passkey.credentialId, readWorkspace(w.dir)!.head);
+  assert.deepEqual(records(), devicesBefore);
+  assert.deepEqual(readWorkspace(w.dir)!.accounts, [{ id: account, credentials: [credentialOf(replacement)], revokedCredentials: [passkey.credentialId] }]);
+  const tablet = await device(w.workspaceId, account);
+  const stale = begin(w.dir, tablet.member);
+  await assert.rejects(prove(w.dir, stale, { device: signPq(tablet.key.privateKey, stale.bytes), account: await passkey.sign(stale.bytes),
+    credentialId: passkey.credentialId }), /Invalid enrollment proof/);
+  await prove(w.dir, stale, { device: signPq(tablet.key.privateKey, stale.bytes), account: await replacement.sign(stale.bytes),
+    credentialId: replacement.credentialId });
+
+  // A passkey revoked between verification and approval no longer admits the device.
+  const watch = await device(w.workspaceId, account);
+  const late = begin(w.dir, watch.member);
+  await prove(w.dir, late, { device: signPq(watch.key.privateKey, late.bytes), account: await replacement.sign(late.bytes), credentialId: replacement.credentialId });
+  const spare = await createSoftPasskey({ origin, rpId });
+  addAccountCredential(w.dir, account, credentialOf(spare), readWorkspace(w.dir)!.head);
+  approveWorkspaceJoin(w.dir, stale.invite.inviteId, stale.started.comparison);
+  revokeAccountCredential(w.dir, account, replacement.credentialId, readWorkspace(w.dir)!.head);
+  const pinned = readWorkspace(w.dir)!.head;
+  assert.throws(() => approveWorkspaceJoin(w.dir, late.invite.inviteId, late.started.comparison), /passkey that verified this device was revoked/);
+  assert.equal(readWorkspace(w.dir)!.head, pinned);
+
+  revokeWorkspaceMember(w.dir, phone.member.id, readWorkspace(w.dir)!.head);
+  const final = readWorkspace(w.dir)!;
+  assert.ok(!final.members.some((m) => m.id === phone.member.id));
+  assert.ok(final.members.some((m) => m.id === laptop.member.id));
+  assert.equal(canonical(final.members.find((m) => m.id === laptop.member.id)), canonical(two.members.find((m) => m.id === laptop.member.id)));
+  assert.equal(final.accounts.length, 1);
+  assert.deepEqual(final.accounts[0].credentials, [credentialOf(spare)]);
+});
+
+test('an approval that would break the ledger rules changes nothing', async (t) => {
+  const w = await browserWorkspace(t);
+  const passkey = await createSoftPasskey({ origin, rpId });
+  const account = b64();
+  const phone = await device(w.workspaceId, account);
+  const flow = begin(w.dir, phone.member, credentialOf(passkey));
+  await prove(w.dir, flow, { device: signPq(phone.key.privateKey, flow.bytes), account: await passkey.sign(flow.bytes), credentialId: passkey.credentialId });
+  // Another approval claims the same passkey for a different account first.
+  addAccountCredential(w.dir, b64(), credentialOf(passkey), readWorkspace(w.dir)!.head);
+  const head = readWorkspace(w.dir)!.head;
+  assert.throws(() => approveWorkspaceJoin(w.dir, flow.invite.inviteId, flow.started.comparison), /already used or revoked/);
+  assert.equal(readWorkspace(w.dir)!.head, head);
+  assert.ok(!readWorkspace(w.dir)!.members.some((m) => m.id === phone.member.id));
+});
+
+test('cancelling a verified browser request prevents later approval and retires its grant', async t => {
+  const w = await browserWorkspace(t);
+  const pk = await createSoftPasskey({ origin, rpId });
+  const phone = await device(w.workspaceId, b64());
+  const flow = begin(w.dir, phone.member, credentialOf(pk));
+  await prove(w.dir, flow, { device: signPq(phone.key.privateKey, flow.bytes), account: await pk.sign(flow.bytes), credentialId: pk.credentialId });
+  const before = readWorkspace(w.dir)!;
+  assert.equal(browserInviteGrants(w.dir)[0].active, true);
+  cancelWorkspaceInvite(w.dir, flow.invite.inviteId);
+  assert.equal(listWorkspaceInvites(w.dir).length, 0);
+  assert.equal(browserInviteGrants(w.dir)[0].active, false);
+  assert.throws(() => approveWorkspaceJoin(w.dir, flow.invite.inviteId, flow.started.comparison, before.head), /review the current request/);
+  const after = readWorkspace(w.dir)!;
+  assert.deepEqual([after.head, after.accounts, after.members], [before.head, before.accounts, before.members]);
+});

@@ -1,0 +1,670 @@
+/**
+ * Bridge side of the authenticated browser session (see pq/session-protocol.ts). TLS 1.3 with one fixed profile runs
+ * over an untrusted byte carrier; the device proves itself by signing a TLS exporter value, then unlocks with a
+ * WebAuthn assertion bound to the same session. No application message is processed before both succeed.
+ */
+import { constants, createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { Duplex } from 'node:stream';
+import { createSecureContext, TLSSocket, type SecureContext } from 'node:tls';
+import { isPeerPqCertificate } from '../peer-pq-identity.js';
+import { verifyPasskeyAssertion } from '../security/ledger/webauthn.js';
+import { verifyPq } from './authority.js';
+import type { ByteCarrier } from './pq/carrier.js';
+import type { WorkspaceBundle, WorkspaceMember, WorkspaceSnapshot } from './pq/ledger-core.js';
+import {
+  ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_OFFERS_IN_FLIGHT, MAX_PAIR_IN_FLIGHT,
+  MAX_RPC_IN_FLIGHT, MAX_SOCKETS, MAX_UNLOCK_REFUSALS, MAX_WS_DATA_CHARS, SESSION_VERSION, TLS_PROFILE,
+  accountUnlockChallenge, deviceAuthChallenge, encodeMessage, exporterContext, pairReceiptApproved, parseClientPair,
+  parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type HelloPair, type HelloSession,
+} from './pq/session-protocol.js';
+
+export interface BrowserSessionAuthority {
+  readonly workspaceId: string;
+  readonly bridgeMemberId: string;
+  readonly identity: { cert: string; key: string };
+  snapshot(): WorkspaceSnapshot;
+  exportBundle(): WorkspaceBundle;
+  isWriter(): boolean;
+  onMembershipChanged(listener: () => void): () => void;
+  pairing?: {
+    inviteActive(inviteId: string): boolean;
+    request(op: 'begin' | 'proof' | 'receipt', body: unknown, inviteId: string): Promise<unknown>;
+  };
+}
+export interface SessionContext { memberId: string; accountId: string; carrier: 'relay' | 'direct'; sessionId: string }
+export interface BrowserSessionApplication {
+  rpc(session: SessionContext, path: 'envelope' | 'events', packet: unknown, signal: AbortSignal): Promise<{ status: number; body?: unknown }>;
+  openSocket(session: SessionContext, id: string, peer: { send(data: string): void; close(): void }): { receive(data: string): void; close(): void } | null;
+  acceptOffer?(session: SessionContext, id: string, sdp: string, hostOnly?: boolean): Promise<{ sdp: string } | null>;
+}
+export interface Limits {
+  handshakeMs: number;
+  helloMs: number;
+  idleMs: number;
+  sessionsPerMember: number;
+  pairingSessionsPerInvite: number;
+  sessionsTotal: number;
+  outboundQueueBytes: number;
+  inboundBufferBytes: number;
+  rpcInFlight: number;
+  sockets: number;
+}
+const DEFAULT_LIMITS: Limits = {
+  handshakeMs: 10_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMember: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
+  outboundQueueBytes: 8 * 1024 * 1024, inboundBufferBytes: 1024 * 1024, rpcInFlight: MAX_RPC_IN_FLIGHT, sockets: MAX_SOCKETS,
+};
+/** The lifetime of the existing standard browser unlock flow. */
+const DEFAULT_UNLOCK_LIFETIME_MS = 15 * 60_000;
+const ROSTER_LOW_WATER = 1024 * 1024;
+const REFUSAL_LINGER_MS = 1_000;
+const MAX_TIMER_MS = 0x7fffffff;
+
+const hooks = { sha256: (bytes: Uint8Array) => new Uint8Array(createHash('sha256').update(bytes).digest()) };
+const nonce = () => randomBytes(32).toString('base64url');
+
+interface UnlockWindow { deadline: number; until: number; credentialId: string; accountId: string; timer: ReturnType<typeof setTimeout> | undefined }
+
+function activeDevice(snapshot: WorkspaceSnapshot, memberId: string): { member: WorkspaceMember; accountId: string } | null {
+  if (snapshot.revoked.includes(memberId)) return null;
+  const member = snapshot.members.find(candidate => candidate.id === memberId);
+  if (!member || member.role !== 'pq-browser' || !member.account) return null;
+  if (!snapshot.accounts.some(account => account.id === member.account)) return null;
+  return { member, accountId: member.account };
+}
+function activeCredential(snapshot: WorkspaceSnapshot, accountId: string, credentialId: string): string | null {
+  const account = snapshot.accounts.find(candidate => candidate.id === accountId);
+  if (!account || account.revokedCredentials.includes(credentialId)) return null;
+  return account.credentials.find(credential => credential.credentialId === credentialId)?.publicKey ?? null;
+}
+
+export class BrowserSessionServer {
+  readonly #authority: BrowserSessionAuthority;
+  readonly #application: BrowserSessionApplication;
+  readonly #now: () => number;
+  readonly #monotonic: () => number;
+  readonly #limits: Limits;
+  readonly #unlockLifetimeMs: number;
+  readonly #context: SecureContext;
+  readonly #sessions = new Set<ServerSession>();
+  readonly #windows = new Map<string, UnlockWindow>();
+  readonly #unsubscribe: () => void;
+  #closed = false;
+
+  constructor(authority: BrowserSessionAuthority, application: BrowserSessionApplication, options: {
+    now?(): number; monotonic?(): number; limits?: Partial<Limits>; unlockLifetimeMs?: number;
+  } = {}) {
+    this.#authority = authority;
+    this.#application = application;
+    this.#now = options.now ?? (() => Date.now());
+    this.#monotonic = options.monotonic ?? (() => performance.now());
+    this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
+    this.#unlockLifetimeMs = options.unlockLifetimeMs ?? DEFAULT_UNLOCK_LIFETIME_MS;
+    if (!(this.#unlockLifetimeMs > 0)) throw new Error('Invalid unlock lifetime');
+    if (!isPeerPqCertificate(new X509Certificate(authority.identity.cert))) throw new Error('Browser sessions require an ML-DSA-87 bridge identity');
+    this.#context = createSecureContext({
+      minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ciphers: TLS_PROFILE.cipher, ecdhCurve: TLS_PROFILE.group, sigalgs: 'mldsa87',
+      secureOptions: constants.SSL_OP_NO_TICKET, cert: authority.identity.cert, key: authority.identity.key,
+    });
+    this.#unsubscribe = authority.onMembershipChanged(() => this.#membershipChanged());
+  }
+
+  accept(carrier: ByteCarrier, expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string } = {}): void {
+    if (this.#closed || this.#sessions.size >= this.#limits.sessionsTotal) {
+      try { carrier.close(); } catch { /* Already closed. */ }
+      return;
+    }
+    const session = new ServerSession(this, carrier, expect);
+    this.#sessions.add(session);
+    session.start();
+  }
+
+  unlockedUntil(memberId: string): number | null {
+    const window = this.#liveWindow(memberId);
+    return window ? window.until : null;
+  }
+
+  sessions(memberId?: string): number {
+    let count = 0;
+    for (const session of this.#sessions) if (!session.closed && (memberId === undefined || session.memberId === memberId)) count++;
+    return count;
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#unsubscribe();
+    for (const session of [...this.#sessions]) session.close(true);
+    for (const window of this.#windows.values()) clearTimeout(window.timer);
+    this.#windows.clear();
+  }
+
+  // ---- Internal API used by ServerSession ----
+
+  get authority() { return this.#authority; }
+  get application() { return this.#application; }
+  get limits() { return this.#limits; }
+  get context() { return this.#context; }
+  now() { return this.#now(); }
+
+  removed(session: ServerSession) { this.#sessions.delete(session); }
+
+  countMember(memberId: string, except: ServerSession): number {
+    let count = 0;
+    for (const session of this.#sessions) if (session !== except && !session.closed && session.memberId === memberId) count++;
+    return count;
+  }
+
+  countInvite(inviteId: string, except: ServerSession): number {
+    let count = 0;
+    for (const session of this.#sessions) if (session !== except && !session.closed && session.inviteId === inviteId) count++;
+    return count;
+  }
+
+  /** Current snapshot, or null when the roster cannot be read or this bridge cannot serve it. */
+  servingSnapshot(): WorkspaceSnapshot | null {
+    try {
+      const snapshot = this.#authority.snapshot();
+      if (snapshot.workspaceId !== this.#authority.workspaceId) return null;
+      if (snapshot.revoked.includes(this.#authority.bridgeMemberId)) return null;
+      if (!snapshot.members.some(member => member.id === this.#authority.bridgeMemberId && member.role === 'bridge')) return null;
+      return snapshot;
+    } catch { return null; }
+  }
+
+  /** Re-check one member against the roster: close its sessions or end its unlock window as needed. Returns true if still active. */
+  enforce(memberId: string): boolean {
+    const snapshot = this.servingSnapshot();
+    const device = snapshot && snapshot.leaseUntil > this.#now() ? activeDevice(snapshot, memberId) : null;
+    if (!snapshot || !device) {
+      this.#endWindow(memberId, false);
+      for (const session of [...this.#sessions]) if (session.memberId === memberId) session.close();
+      return false;
+    }
+    const window = this.#windows.get(memberId);
+    if (window && (window.accountId !== device.accountId || !activeCredential(snapshot, window.accountId, window.credentialId))) {
+      this.#endWindow(memberId, true);
+    } else {
+      this.#liveWindow(memberId);
+    }
+    return true;
+  }
+
+  /** The member's unlock window if it is still open; an elapsed window is ended (and its sessions locked) here. */
+  #liveWindow(memberId: string): UnlockWindow | null {
+    const window = this.#windows.get(memberId);
+    if (!window) return null;
+    if (this.#monotonic() >= window.deadline || this.#now() >= window.until) {
+      this.#endWindow(memberId, true);
+      return null;
+    }
+    return window;
+  }
+
+  windowOpen(memberId: string): UnlockWindow | null { return this.#liveWindow(memberId); }
+
+  openWindow(memberId: string, accountId: string, credentialId: string, leaseUntil: number): number {
+    const now = this.#now();
+    const until = Math.min(now + this.#unlockLifetimeMs, leaseUntil);
+    const previous = this.#windows.get(memberId);
+    clearTimeout(previous?.timer);
+    const window: UnlockWindow = { deadline: this.#monotonic() + (until - now), until, credentialId, accountId, timer: undefined };
+    this.#windows.set(memberId, window);
+    this.#schedule(memberId, window);
+    return until;
+  }
+
+  #schedule(memberId: string, window: UnlockWindow) {
+    const remaining = Math.max(1, Math.min(MAX_TIMER_MS, Math.ceil(window.deadline - this.#monotonic())));
+    window.timer = setTimeout(() => {
+      if (this.#windows.get(memberId) !== window) return;
+      if (this.#liveWindow(memberId)) this.#schedule(memberId, window);
+    }, remaining);
+    window.timer.unref?.();
+  }
+
+  #endWindow(memberId: string, notify: boolean) {
+    const window = this.#windows.get(memberId);
+    if (!window) return;
+    clearTimeout(window.timer);
+    this.#windows.delete(memberId);
+    for (const session of this.#sessions) if (session.memberId === memberId) session.windowEnded(notify);
+  }
+
+  #membershipChanged() {
+    if (this.#closed) return;
+    const snapshot = this.servingSnapshot();
+    const writer = (() => { try { return this.#authority.isWriter(); } catch { return false; } })();
+    const members = new Set<string>();
+    for (const session of [...this.#sessions]) {
+      if (session.mode === 'pair' && (!snapshot || !writer)) session.close();
+      if (session.memberId) members.add(session.memberId);
+    }
+    for (const memberId of this.#windows.keys()) members.add(memberId);
+    for (const memberId of members) this.enforce(memberId);
+  }
+}
+
+type Phase = 'handshake' | 'hello' | 'open' | 'closing' | 'closed';
+
+class ServerSession {
+  readonly #server: BrowserSessionServer;
+  readonly #carrier: ByteCarrier;
+  readonly #expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string };
+  readonly #wire: Duplex;
+  readonly #decoder = new FrameDecoder();
+  readonly #sessionId = randomBytes(16).toString('base64url');
+  #socket: TLSSocket | undefined;
+  #phase: Phase = 'handshake';
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #pendingCarrier = 0;
+  #queue: Promise<void> = Promise.resolve();
+  #unlockBinding: Buffer | null = null;
+  #deviceBinding: Buffer | null = null;
+  #nonce: string | null = null;
+  #refusals = 0;
+  #rosterBusy = false;
+  readonly #rpcs = new Map<number, AbortController>();
+  readonly #sockets = new Map<string, { receive(data: string): void; close(): void }>();
+  readonly #offers = new Set<string>();
+  #pairInFlight = 0;
+  #finished = false;
+  mode: 'session' | 'pair' | undefined;
+  memberId: string | undefined;
+  inviteId: string | undefined;
+  #accountId = '';
+
+  constructor(server: BrowserSessionServer, carrier: ByteCarrier, expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string }) {
+    this.#server = server;
+    this.#carrier = carrier;
+    this.#expect = expect;
+    // Node TLS needs a byte stream; each write completes only when the carrier accepted it (back-pressure).
+    this.#wire = new Duplex({
+      read() {},
+      write: (chunk: Buffer, _encoding, done) => {
+        if (this.#phase === 'closed') return done(new Error('Session closed'));
+        this.#pendingCarrier += chunk.length;
+        carrier.write(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.length)).then(
+          () => { this.#pendingCarrier -= chunk.length; done(); this.#lingerCheck(); },
+          () => { done(new Error('Carrier write failed')); this.close(true); },
+        );
+      },
+    });
+  }
+
+  get closed() { return this.#phase === 'closed' || this.#phase === 'closing'; }
+
+  start() {
+    const limits = this.#server.limits;
+    this.#carrier.onClose(() => this.close(true));
+    this.#carrier.onData(bytes => {
+      if (this.closed) return;
+      if (!(bytes instanceof Uint8Array) || this.#wire.readableLength + bytes.length > limits.inboundBufferBytes) return this.close();
+      this.#wire.push(Buffer.from(bytes));
+    });
+    this.#wire.on('error', () => this.close());
+    this.#arm(limits.handshakeMs);
+    try {
+      const socket = new TLSSocket(this.#wire, { isServer: true, secureContext: this.#server.context, requestCert: false, rejectUnauthorized: false });
+      this.#socket = socket;
+      socket.on('error', () => this.close());
+      socket.once('close', () => this.close());
+      socket.once('end', () => this.close());
+      socket.once('secure', () => this.#secure());
+      socket.once('finish', () => { this.#finished = true; this.#lingerCheck(); });
+      socket.on('data', (data: Buffer) => this.#receive(data));
+    } catch { this.close(); }
+  }
+
+  #arm(ms: number) {
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => this.close(), ms);
+    this.#timer.unref?.();
+  }
+
+  #secure() {
+    const socket = this.#socket;
+    if (!socket || this.#phase !== 'handshake') return this.close();
+    try {
+      if (socket.getProtocol() !== TLS_PROFILE.version || socket.getCipher()?.standardName !== TLS_PROFILE.cipher || socket.isSessionReused()) {
+        return this.close();
+      }
+      const context = Buffer.from(exporterContext(this.#server.authority.workspaceId, this.#server.authority.bridgeMemberId));
+      this.#deviceBinding = socket.exportKeyingMaterial(EXPORTER_LENGTH, DEVICE_AUTH_LABEL, context);
+      this.#unlockBinding = socket.exportKeyingMaterial(EXPORTER_LENGTH, ACCOUNT_UNLOCK_LABEL, context);
+    } catch { return this.close(); }
+    this.#phase = 'hello';
+    this.#arm(this.#server.limits.helloMs);
+  }
+
+  #receive(data: Buffer) {
+    if (this.closed) return;
+    if (this.#phase !== 'hello' && this.#phase !== 'open') return this.close();
+    let messages: Record<string, unknown>[];
+    try { messages = this.#decoder.push(data); } catch { return this.close(); }
+    for (const message of messages) {
+      if (this.#phase === 'open') this.#arm(this.#server.limits.idleMs);
+      // Messages are handled strictly in order; only unlock verification and pairing awaits inside the queue.
+      this.#queue = this.#queue.then(() => this.closed ? undefined : this.#handle(message)).catch(() => this.close());
+    }
+  }
+
+  #send(message: object): boolean {
+    const socket = this.#socket;
+    if (this.closed || !socket) return false;
+    try {
+      socket.write(encodeMessage(message));
+    } catch { this.close(); return false; }
+    if (this.#queued() > this.#server.limits.outboundQueueBytes) { this.close(); return false; }
+    return true;
+  }
+
+  #queued() {
+    return (this.#socket?.writableLength ?? 0) + this.#wire.writableLength + this.#pendingCarrier;
+  }
+
+  /**
+   * Send a final message and close_notify, then close once the carrier accepted every byte, or after
+   * REFUSAL_LINGER_MS at most. Nothing from the peer is processed meanwhile.
+   */
+  #refuse(message: object) {
+    if (this.closed || !this.#socket) return this.close();
+    this.#phase = 'closing';
+    this.#teardown();
+    this.#timer = setTimeout(() => this.close(true), REFUSAL_LINGER_MS);
+    this.#timer.unref?.();
+    try { this.#socket.end(encodeMessage(message)); } catch { return this.close(true); }
+  }
+
+  #lingerCheck() {
+    if (this.#phase === 'closing' && this.#finished && this.#pendingCarrier === 0 && this.#wire.writableLength === 0) this.close(true);
+  }
+
+  async #handle(raw: Record<string, unknown>) {
+    if (this.#phase === 'hello') {
+      let hello;
+      try { hello = parseHello(raw); } catch { return this.close(); }
+      if (this.#expect.mode && this.#expect.mode !== hello.mode) return this.#refuse({ t: 'refused', reason: 'unknown' });
+      if (hello.mode === 'session') return this.#helloSession(hello);
+      return this.#helloPair(hello);
+    }
+    if (this.#phase !== 'open') return;
+    if (this.mode === 'pair') {
+      let message: ClientPair;
+      try { message = parseClientPair(raw); } catch { return this.close(); }
+      return this.#pair(message);
+    }
+    let message;
+    try { message = parseClientSession(raw); } catch { return this.close(); }
+    const memberId = this.memberId!;
+    if (!this.#server.enforce(memberId) || this.closed) return;
+    if (message.t === 'roster') return this.#sendRoster();
+    if (message.t === 'unlock') return this.#unlock(message.credentialId, message.assertion);
+    if (!this.#server.windowOpen(memberId)) {
+      if (this.closed) return;
+      return void this.#send({ t: 'error', id: message.id, code: 'locked' });
+    }
+    return this.#application(message);
+  }
+
+  #helloSession(hello: HelloSession) {
+    const server = this.#server, authority = server.authority;
+    const refuse = (reason: 'unknown' | 'expired') => this.#refuse({ t: 'refused', reason });
+    const snapshot = server.servingSnapshot();
+    if (!snapshot || hello.workspace !== authority.workspaceId) return refuse('unknown');
+    if (this.#expect.memberId !== undefined && this.#expect.memberId !== hello.member) return refuse('unknown');
+    const device = activeDevice(snapshot, hello.member);
+    if (!device || !snapshot.browserDevices || !this.#deviceBinding) return refuse('unknown');
+    const challenge = deviceAuthChallenge(hooks, { workspaceId: authority.workspaceId, bridge: authority.bridgeMemberId, member: hello.member, binding: this.#deviceBinding });
+    this.#deviceBinding.fill(0);
+    this.#deviceBinding = null;
+    if (!verifyPq(device.member.publicKey, Buffer.from(challenge), hello.proof)) return refuse('unknown');
+    // Only an authenticated device learns that the lease has lapsed.
+    if (!(snapshot.leaseUntil > server.now())) return refuse('expired');
+    if (server.countMember(hello.member, this) >= server.limits.sessionsPerMember) return refuse('unknown');
+    this.mode = 'session';
+    this.memberId = hello.member;
+    this.#accountId = device.accountId;
+    this.#phase = 'open';
+    this.#arm(server.limits.idleMs);
+    const window = server.windowOpen(hello.member);
+    if (window && window.accountId === device.accountId && activeCredential(snapshot, window.accountId, window.credentialId)) {
+      this.#send({ t: 'welcome', v: SESSION_VERSION, mode: 'session', view: this.#view(snapshot), unlock: { until: window.until } });
+    } else {
+      this.#nonce = nonce();
+      this.#send({ t: 'welcome', v: SESSION_VERSION, mode: 'session', view: this.#view(snapshot), unlock: { nonce: this.#nonce } });
+    }
+  }
+
+  #view(snapshot: WorkspaceSnapshot) {
+    return { generation: snapshot.generation, revision: snapshot.revision, head: snapshot.head, leaseUntil: snapshot.leaseUntil };
+  }
+
+  #helloPair(hello: HelloPair) {
+    const server = this.#server, authority = server.authority;
+    this.#deviceBinding?.fill(0);
+    this.#deviceBinding = null;
+    this.#unlockBinding?.fill(0);
+    this.#unlockBinding = null;
+    const refuse = () => this.#refuse({ t: 'refused', reason: 'unknown' });
+    try {
+      if (hello.workspace !== authority.workspaceId || !server.servingSnapshot() || !authority.isWriter() || !authority.pairing) return refuse();
+      if (this.#expect.inviteId !== undefined && this.#expect.inviteId !== hello.invite) return refuse();
+      if (!authority.pairing.inviteActive(hello.invite)) return refuse();
+    } catch { return refuse(); }
+    if (server.countInvite(hello.invite, this) >= server.limits.pairingSessionsPerInvite) return refuse();
+    this.mode = 'pair';
+    this.inviteId = hello.invite;
+    this.#phase = 'open';
+    this.#arm(server.limits.idleMs);
+    this.#send({ t: 'welcome', v: SESSION_VERSION, mode: 'pair' });
+  }
+
+  async #pair(message: ClientPair) {
+    const authority = this.#server.authority;
+    if (++this.#pairInFlight > MAX_PAIR_IN_FLIGHT) return this.close();
+    try {
+      let writer = false;
+      try { writer = authority.isWriter(); } catch { /* Treated as not the writer. */ }
+      if (!writer || !authority.pairing) return this.close();
+      let result: unknown;
+      try { result = await authority.pairing.request(message.op, message.body, this.inviteId!); } catch {
+        // The device learns only that the request failed.
+        return void this.#send({ t: 'pair', id: message.id, ok: false });
+      }
+      if (this.closed) return;
+      if (!pairReceiptApproved(message.op, result)) {
+        try { encodeMessage({ t: 'pair', id: message.id, ok: true, result }); } catch { return void this.#send({ t: 'pair', id: message.id, ok: false }); }
+        return void this.#send({ t: 'pair', id: message.id, ok: true, result });
+      }
+      const { state, ...summary } = result as Record<string, unknown>;
+      let bundle: unknown = state;
+      let chunks;
+      try {
+        if (typeof bundle !== 'object' || bundle === null) bundle = authority.exportBundle();
+        chunks = rosterChunks(JSON.stringify(bundle));
+        encodeMessage({ t: 'pair', id: message.id, ok: true, result: summary });
+      } catch { return void this.#send({ t: 'pair', id: message.id, ok: false }); }
+      if (!this.#send({ t: 'pair', id: message.id, ok: true, result: summary })) return;
+      await this.#sendChunks(chunks);
+    } finally { this.#pairInFlight--; }
+  }
+
+  async #sendRoster() {
+    if (this.#rosterBusy) return this.close();
+    let chunks;
+    try { chunks = rosterChunks(JSON.stringify(this.#server.authority.exportBundle())); } catch { return this.close(); }
+    this.#rosterBusy = true;
+    // Do not hold the message queue while a large roster drains.
+    void this.#sendChunks(chunks).finally(() => { this.#rosterBusy = false; });
+  }
+
+  async #sendChunks(chunks: ReturnType<typeof rosterChunks>) {
+    for (const chunk of chunks) {
+      while (!this.closed && this.#queued() > ROSTER_LOW_WATER) await new Promise(resolve => setTimeout(resolve, 5));
+      if (!this.#send(chunk)) return;
+    }
+  }
+
+  async #unlock(credentialId: string, assertion: { authenticatorData: string; clientDataJSON: string; signature: string }) {
+    const server = this.#server, authority = server.authority, memberId = this.memberId!;
+    const current = this.#nonce;
+    if (!current || !this.#unlockBinding) return this.close();
+    this.#nonce = null;
+    const snapshot = server.servingSnapshot();
+    const publicKey = snapshot ? activeCredential(snapshot, this.#accountId, credentialId) : null;
+    let ok = false;
+    if (snapshot?.browserDevices && publicKey) {
+      const challenge = accountUnlockChallenge(hooks, {
+        workspaceId: authority.workspaceId, bridge: authority.bridgeMemberId, member: memberId, account: this.#accountId,
+        binding: this.#unlockBinding, nonce: current,
+      });
+      ok = await verifyPasskeyAssertion({
+        publicKey, rpId: snapshot.browserDevices.rpId, origins: [snapshot.browserDevices.origin], challenge, signature: assertion,
+      });
+    }
+    if (this.closed) return;
+    if (ok && server.enforce(memberId) && !this.closed) {
+      const latest = server.servingSnapshot();
+      if (latest && activeCredential(latest, this.#accountId, credentialId) === publicKey) {
+        const until = server.openWindow(memberId, this.#accountId, credentialId, latest.leaseUntil);
+        this.#nonce = null;
+        this.#send({ t: 'unlocked', until });
+        return;
+      }
+    }
+    if (this.closed) return;
+    if (++this.#refusals >= MAX_UNLOCK_REFUSALS) return this.#refuse({ t: 'unlock-refused', nonce: nonce() });
+    this.#nonce = nonce();
+    this.#send({ t: 'unlock-refused', nonce: this.#nonce });
+  }
+
+  #context(): SessionContext {
+    return { memberId: this.memberId!, accountId: this.#accountId, carrier: this.#carrier.kind, sessionId: this.#sessionId };
+  }
+
+  #application(message: ClientApp) {
+    const app = this.#server.application, limits = this.#server.limits;
+    switch (message.t) {
+      case 'rpc': {
+        if (this.#rpcs.has(message.id) || this.#rpcs.size >= limits.rpcInFlight) return this.close();
+        const controller = new AbortController();
+        this.#rpcs.set(message.id, controller);
+        const id = message.id;
+        void (async () => {
+          let reply: object;
+          try {
+            const result = await app.rpc(this.#context(), message.path, message.packet, controller.signal);
+            const status = result?.status;
+            reply = Number.isInteger(status) && status >= 100 && status <= 599
+              ? (result.body === undefined ? { t: 'rpc', id, status } : { t: 'rpc', id, status, body: result.body })
+              : { t: 'rpc', id, status: 500 };
+            encodeMessage(reply);
+          } catch { reply = { t: 'rpc', id, status: 500 }; }
+          // A call that was cancelled by a lock or close already got its answer.
+          if (this.#rpcs.get(id) !== controller) return;
+          this.#rpcs.delete(id);
+          this.#send(reply);
+        })();
+        return;
+      }
+      case 'ws-open': {
+        const id = message.id;
+        if (this.#sockets.has(id)) return this.close();
+        if (this.#sockets.size >= limits.sockets) return void this.#send({ t: 'ws-closed', id });
+        let handle: { receive(data: string): void; close(): void } | null = null;
+        const peer = {
+          send: (data: string) => {
+            if (this.#sockets.get(id) !== handle || handle === null) return;
+            if (typeof data !== 'string' || data.length > MAX_WS_DATA_CHARS) {
+              this.#sockets.delete(id);
+              try { handle.close(); } catch { /* ignore */ }
+              return void this.#send({ t: 'ws-close', id });
+            }
+            this.#send({ t: 'ws', id, data });
+          },
+          close: () => {
+            if (handle === null || this.#sockets.get(id) !== handle) return;
+            this.#sockets.delete(id);
+            this.#send({ t: 'ws-close', id });
+          },
+        };
+        try { handle = app.openSocket(this.#context(), id, peer); } catch { handle = null; }
+        if (!handle || this.closed) return void this.#send({ t: 'ws-closed', id });
+        this.#sockets.set(id, handle);
+        return void this.#send({ t: 'ws-opened', id });
+      }
+      case 'ws': {
+        const handle = this.#sockets.get(message.id);
+        if (!handle) return;
+        try { handle.receive(message.data); } catch { this.#closeSocket(message.id, true); }
+        return;
+      }
+      case 'ws-close': return void this.#closeSocket(message.id, false);
+      case 'rtc-offer': {
+        const id = message.id;
+        if (this.#offers.has(id)) return this.close();
+        if (this.#carrier.kind !== 'relay' || !app.acceptOffer || this.#offers.size >= MAX_OFFERS_IN_FLIGHT) return void this.#send({ t: 'rtc-refused', id });
+        this.#offers.add(id);
+        void (async () => {
+          let answer: { sdp: string } | null = null;
+          try { answer = await app.acceptOffer!(this.#context(), id, message.sdp, message.hostOnly); } catch { answer = null; }
+          if (!this.#offers.delete(id) || this.closed) return;
+          const reply: Record<string, unknown> = { t: 'rtc-answer', id, sdp: answer?.sdp };
+          try { parseServerSession(reply); this.#send(reply); } catch { this.#send({ t: 'rtc-refused', id }); }
+        })();
+        return;
+      }
+      case 'ping': return void this.#send({ t: 'pong', id: message.id });
+      case 'pong': return;
+    }
+  }
+
+  #closeSocket(id: string, notify: boolean) {
+    const handle = this.#sockets.get(id);
+    if (!handle) return;
+    this.#sockets.delete(id);
+    try { handle.close(); } catch { /* ignore */ }
+    if (notify) this.#send({ t: 'ws-close', id });
+  }
+
+  /** The member's unlock window ended: stop application work and, when asked, send `locked` with a fresh nonce. */
+  windowEnded(notify: boolean) {
+    if (this.closed || this.#phase !== 'open') return;
+    for (const id of [...this.#sockets.keys()]) this.#closeSocket(id, true);
+    for (const [id, controller] of [...this.#rpcs]) {
+      this.#rpcs.delete(id);
+      controller.abort();
+      this.#send({ t: 'error', id, code: 'locked' });
+    }
+    for (const id of [...this.#offers]) { this.#offers.delete(id); this.#send({ t: 'rtc-refused', id }); }
+    if (notify && this.#nonce === null) {
+      this.#nonce = nonce();
+      this.#send({ t: 'locked', nonce: this.#nonce });
+    }
+  }
+
+  #teardown() {
+    clearTimeout(this.#timer);
+    this.#deviceBinding?.fill(0);
+    this.#deviceBinding = null;
+    this.#unlockBinding?.fill(0);
+    this.#unlockBinding = null;
+    this.#nonce = null;
+    for (const controller of this.#rpcs.values()) controller.abort();
+    this.#rpcs.clear();
+    for (const handle of this.#sockets.values()) { try { handle.close(); } catch { /* ignore */ } }
+    this.#sockets.clear();
+    this.#offers.clear();
+  }
+
+  /** During a refusal linger only the linger itself (or the peer closing the carrier) may finish the close. */
+  close(force = false) {
+    if (this.#phase === 'closed' || (this.#phase === 'closing' && !force)) return;
+    this.#phase = 'closed';
+    this.#teardown();
+    this.#socket?.destroy();
+    this.#wire.destroy();
+    try { this.#carrier.close(); } catch { /* Already closed. */ }
+    this.#server.removed(this);
+  }
+}

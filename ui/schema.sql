@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS workspace_rendezvous_grants (
   digest TEXT,
   expires_at BIGINT,
   recorded_at BIGINT NOT NULL DEFAULT FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint,
+  scope TEXT CHECK (scope IS NULL OR (digest IS NOT NULL AND scope <> peer)),
   PRIMARY KEY(namespace, peer),
   CHECK ((digest IS NULL) = (expires_at IS NULL))
 );

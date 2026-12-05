@@ -28,6 +28,7 @@ export interface TerminalHandle {
 }
 
 interface TerminalProps {
+  workspacePath?: string;
   transport: TerminalTransportApi | null;
   sessionId: string | null;
   bridgeId: string | null;
@@ -98,12 +99,16 @@ const CENTRIFUGO_REASON_TITLES: Record<Exclude<FallbackReason, null>, string> = 
 function TransportModeBadge({
   mode,
   fallbackReason,
+  workspacePath,
 }: {
+  workspacePath?: string;
   mode: TerminalTransportMode | null;
   fallbackReason?: FallbackReason;
 }) {
   if (!mode) return null;
-  const config = TRANSPORT_MODE_BADGES[mode];
+  const config = mode === 'local' && workspacePath
+    ? { ...TRANSPORT_MODE_BADGES.local, label: workspacePath, title: 'Authenticated workspace terminal' }
+    : TRANSPORT_MODE_BADGES[mode];
   const title =
     mode === "centrifugo" && fallbackReason
       ? CENTRIFUGO_REASON_TITLES[fallbackReason]
@@ -140,7 +145,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ transport, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt }, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -495,7 +500,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
               </div>
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 max-w-full py-1">
-                <TransportModeBadge mode={mode} fallbackReason={fallbackReason} />
+                <TransportModeBadge workspacePath={workspacePath} mode={mode} fallbackReason={fallbackReason} />
                 {usage && (usage.inputTokens > 0 || usage.outputTokens > 0) ? (
                   <span
                     title="Input tokens / Output tokens (live)"

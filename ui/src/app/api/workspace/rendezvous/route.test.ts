@@ -1,6 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { expect, test } from 'vitest';
+import jwt from 'jsonwebtoken';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { parseRelayResponse, relayPairChannel } from '../../../../../../bridge/src/workspace/rendezvous-wire';
 import { POST } from './route';
+
+const mocks = vi.hoisted(() => ({
+  authorizeRelay: vi.fn(),
+  consumeRateLimit: vi.fn(async (_scope: string, _key: string, _config: unknown) => ({ allowed: true })),
+}));
+vi.mock('./store', () => ({
+  authorizeRelay: mocks.authorizeRelay, enqueueSignal: vi.fn(), getGrant: vi.fn(), readSignals: vi.fn(), updateGrant: vi.fn(),
+}));
+vi.mock('@/lib/login-rate-limit', () => ({ consumeRateLimit: mocks.consumeRateLimit }));
 
 const id = () => randomBytes(32).toString('base64url');
 const offer = () => ({ type: 'offer', from: id(), to: id(), id: id(), expiresAt: Date.now() + 15_000,
@@ -26,4 +37,108 @@ test('the public endpoint admits only bounded, addressed signaling before checki
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ error: status === 401 ? 'unauthorized' : 'invalid_request' });
   }
+});
+
+describe('relay tokens', () => {
+  const SECRET = 'c'.repeat(48);
+  const namespace = id();
+  const peer = id();
+  beforeEach(() => {
+    vi.stubEnv('CENTRIFUGO_TOKEN_SECRET', SECRET);
+    vi.stubEnv('NEXT_PUBLIC_CENTRIFUGO_URL', 'wss://relay.example/connection/websocket');
+    mocks.authorizeRelay.mockReset();
+    mocks.consumeRateLimit.mockReset().mockResolvedValue({ allowed: true });
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  test('an authorized caller receives one subscription token per requested pair channel', async () => {
+    const peers = [id(), id()];
+    const grantExpiry = Date.now() + 120_000;
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: grantExpiry });
+    const request = { type: 'relay', namespace, peer, secret: id(), peers };
+    const response = await post(request);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mocks.authorizeRelay).toHaveBeenCalledWith(request);
+    expect(mocks.consumeRateLimit).toHaveBeenCalledWith('workspace-rendezvous-relay', `${namespace}:${peer}`, expect.anything());
+    const body = parseRelayResponse(await response.json(), request);
+    expect(body).not.toBeNull();
+    expect(body!.expiresAt).toBe(Math.floor(grantExpiry / 1000) * 1000);
+    const verify = (token: string) => jwt.verify(token, SECRET, { audience: 'ftown:centrifugo', algorithms: ['HS256'] }) as jwt.JwtPayload;
+    const connection = verify(body!.token);
+    expect(connection.sub).toBe('');
+    expect(connection.exp! * 1000).toBe(body!.expiresAt);
+    expect(connection.channel).toBeUndefined();
+    body!.channels.forEach((entry, index) => {
+      const claims = verify(entry.token);
+      expect(claims).toMatchObject({ sub: '', channel: relayPairChannel(namespace, peer, peers[index]), exp: connection.exp });
+    });
+  });
+
+  test('token lifetime is capped at five minutes', async () => {
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 3_600_000 });
+    const response = await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] });
+    const body = await response.json() as { expiresAt: number };
+    expect(body.expiresAt).toBeLessThanOrEqual(Date.now() + 300_000);
+    expect(body.expiresAt).toBeGreaterThan(Date.now() + 290_000);
+  });
+
+  test('a refused authorization reveals nothing about which condition failed', async () => {
+    mocks.authorizeRelay.mockResolvedValue(null);
+    const response = await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'unauthorized' });
+  });
+
+  test('malformed requests are refused before the store is consulted', async () => {
+    const other = id();
+    const inputs = [
+      { type: 'relay', namespace, peer, secret: id(), peers: [] },
+      { type: 'relay', namespace, peer, secret: id(), peers: Array.from({ length: 33 }, id) },
+      { type: 'relay', namespace, peer, secret: id(), peers: [other, other] },
+      { type: 'relay', namespace, peer, secret: id(), peers: [peer] },
+      { type: 'relay', namespace, peer, secret: id(), peers: ['not-an-address'] },
+      { type: 'relay', namespace, peer, secret: id(), peers: [`${other.slice(0, 42)}B`] },
+      { type: 'relay', namespace, peer, secret: id(), peers: [`${other}#`] },
+      { type: 'relay', namespace: `${namespace.slice(0, 42)}B`, peer, secret: id(), peers: [other] },
+      { type: 'relay', namespace, peer: peer.slice(0, 42), secret: id(), peers: [other] },
+      { type: 'relay', namespace, peer, secret: id(), peers: [other], extra: true },
+    ];
+    for (const input of inputs) {
+      const response = await post(input);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_request' });
+    }
+    expect(mocks.authorizeRelay).not.toHaveBeenCalled();
+  });
+
+  test('32 peers are accepted', async () => {
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 60_000 });
+    const response = await post({ type: 'relay', namespace, peer, secret: id(), peers: Array.from({ length: 32 }, id) });
+    expect(response.status).toBe(200);
+  });
+
+  test('rate limits apply per address and per IP', async () => {
+    mocks.consumeRateLimit.mockImplementation(async (scope: string) => ({ allowed: scope !== 'workspace-rendezvous-relay' }));
+    expect((await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] })).status).toBe(429);
+    mocks.consumeRateLimit.mockImplementation(async (scope: string) => ({ allowed: scope !== 'workspace-rendezvous-ip' }));
+    expect((await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] })).status).toBe(429);
+    expect(mocks.authorizeRelay).not.toHaveBeenCalled();
+  });
+
+  test('an unusable relay URL is a server error, not a token', async () => {
+    vi.stubEnv('NEXT_PUBLIC_CENTRIFUGO_URL', 'ws://relay.example/connection/websocket');
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 60_000 });
+    expect((await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] })).status).toBe(503);
+  });
+
+  test('a grant may carry a scope that is a different address', async () => {
+    const authority = id();
+    const base = { type: 'grant', authority, peer, revision: 1, grant: { digest: id(), expiresAt: Date.now() + 60_000 } };
+    const { parseBrokerRequest } = await import('../../../../../../bridge/src/workspace/rendezvous-wire');
+    expect(parseBrokerRequest({ ...base, grant: { ...base.grant, only: id() } })).not.toBeNull();
+    expect(parseBrokerRequest({ ...base, grant: { ...base.grant, only: peer } })).toBeNull();
+    expect(parseBrokerRequest({ ...base, grant: { ...base.grant, only: 'x' } })).toBeNull();
+    expect(parseBrokerRequest(base)).toEqual(base);
+  });
 });

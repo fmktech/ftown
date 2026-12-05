@@ -46,6 +46,7 @@ export interface LoopbackPeerOptions {
   securityRuntime?: SecureEndpointRuntime;
   /** Injectable for tests; defaults to the browser-native WebSocket. */
   wsFactory?: WebSocketFactory;
+  sessionSocket?: (pairId: string) => WebSocketLike;
 }
 
 /**
@@ -95,6 +96,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   private readonly commandsKnown = new Promise<boolean>(resolve => { this.settleCommands = resolve; });
   private commandsTimer: ReturnType<typeof setTimeout> | null = null;
   private outgoing: Promise<void> = Promise.resolve();
+  private readonly sessionSocket?: LoopbackPeerOptions['sessionSocket'];
   private readonly wsFactory: WebSocketFactory;
 
   private ws: WebSocketLike | null = null;
@@ -117,6 +119,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
     this.socketOrigin = opts.gatewayOrigin ? workspaceGatewayOrigin(opts.gatewayOrigin).replace(/^https:/, 'wss:') : `ws://127.0.0.1:${opts.port}`;
     this.bridgeId = opts.bridgeId;
     this.securityRuntime = opts.securityRuntime;
+    this.sessionSocket = opts.sessionSocket;
     this.wsFactory = opts.wsFactory ?? defaultWebSocketFactory;
   }
 
@@ -128,7 +131,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
     });
     this.connectTimer = setTimeout(
       () => this.fail(new Error('loopback timeout')),
-      LOOPBACK_TIMEOUT_MS,
+      this.sessionSocket ? 15_000 : LOOPBACK_TIMEOUT_MS,
     );
     // A synchronous constructor throw (e.g. Safari mixed-content block on
     // ws://127.0.0.1) must become a rejection, never a synchronous throw, so
@@ -143,7 +146,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   private openSocket(): void {
     const url = `${this.socketOrigin}/ws?pairId=${encodeURIComponent(this.pairId)}`;
-    const ws = this.wsFactory(url);
+    const ws = this.sessionSocket ? this.sessionSocket(this.pairId) : this.wsFactory(url);
     this.ws = ws;
     ws.onopen = () => this.onOpen();
     ws.onmessage = (ev) => this.onFrame(ev.data);

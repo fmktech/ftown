@@ -77,10 +77,16 @@ export class WorkspaceRuntime {
       return requireWorkspaceMember(this.dataDir, id);
     } catch { return null; }
   }
+  private browserSessions?: { unlockedUntil(id: string): number | null };
+  setBrowserSessions(server?: { unlockedUntil(id: string): number | null }): void {
+    this.browserSessions = server;
+  }
   approvedEndpoint(id: string): ApprovedEndpoint | null {
     const member = this.active(id);
     if (!member || member.id === this.identity.endpoint.id) return null;
     if (member.role === 'browser' && (this.snapshot.policy !== 'standard' || !this.browserAccess.unlocked(id))) return null;
+    // A post-quantum browser device is admitted only through its authenticated session transport.
+    if (member.role === 'pq-browser' && !this.browserSessions?.unlockedUntil(id)) return null;
     return { endpoint: member.endpoint, label: member.label, permissions: ['read','control'],
       approvedAt: new Date(member.approvedAt ?? 0).toISOString(), expiresAt: new Date(this.snapshot.leaseUntil).toISOString(), grantId: null, source: 'account' };
   }
@@ -93,7 +99,7 @@ export class WorkspaceRuntime {
   }
   peerBridges(): LedgerBridge[] {
     if (!this.active(this.identity.endpoint.id)) return [];
-    return this.snapshot.members.flatMap(member => member.role === 'bridge' && member.bridgeId && member.id !== this.identity.endpoint.id
+    return this.snapshot.members.flatMap(member => member.role === 'bridge' && member.bridgeId && member.authPublicKey && member.id !== this.identity.endpoint.id
       ? [{ bridgeId: member.bridgeId, endpoint: member.endpoint, authPublicKey: member.authPublicKey, label: member.label, approvedAt: member.approvedAt ?? 0 }] : []);
   }
   allowRoute(id: string, route: InboundTransportContext): boolean {
@@ -101,6 +107,8 @@ export class WorkspaceRuntime {
     if (!member) return false;
     if (member.role === 'bridge') return route.transport === 'bridge-link' && route.authenticatedEndpointId === id;
     if (member.role === 'client') return route.authenticatedEndpointId === id;
+    if (member.role === 'pq-browser') return route.authenticatedEndpointId === id && !!this.browserSessions?.unlockedUntil(id) &&
+      (route.transport === 'local-http' || route.transport === 'local-events' || route.transport === 'loopback-ws');
     return this.snapshot.policy === 'standard' && this.browserAccess.unlocked(id) &&
       (route.transport === 'local-http' || route.transport === 'local-events' || route.transport === 'loopback-ws' || route.transport === 'webrtc');
   }

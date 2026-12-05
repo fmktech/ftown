@@ -22,7 +22,7 @@ import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
-import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, DashboardEventPosition, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
+import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, DashboardEventPosition, InboundTransportContext, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService, applicationJson, type LedgerStatus } from './security/bridge/security.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
@@ -487,6 +487,58 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     if (epoch !== security.receiverEpoch) return { events: [], cursor: this.localEventSequence, reset: true, epoch: security.receiverEpoch };
     const page = await this.readEventPage(after, 4000, security.options.relayUserId);
     return applicationJson({ ...page, epoch });
+  }
+
+  /**
+   * Runs one sealed packet from POST /api/security/envelope or /events. Shared by the HTTP route and the authenticated browser-device
+   * session; only the session passes `authenticatedEndpointId`, which the workspace policy then requires to match the sender.
+   */
+  private async executeSecureRequest(security: BridgeSecurityService, kind: 'envelope' | 'events', body: unknown, options: {
+    authenticatedEndpointId?: string; signal: AbortSignal;
+    observe: (observer: SecureExecutionObserver | undefined, messageId: string) => (executionSucceeded: boolean) => void;
+  }): Promise<SecureEnvelope> {
+    if (Buffer.byteLength(JSON.stringify(body)) > 450000) throw new Error('Packet too large');
+    const events = kind === 'events';
+    const packet = body as unknown as SecureEnvelope | EnrollmentPacket;
+    const observer = scopedUpdateObserver(this.secureObserver);
+    const envelope = packet.type === 'ftown_enrollment' ? packet.envelope : packet;
+    const delivery = options.observe(observer, envelope?.messageId ?? '');
+    const transport = events ? 'local-events' : 'local-http';
+    const route: InboundTransportContext = { transport, channel: `${transport}:${security.bridgeId}`, bridgeId: security.bridgeId, pairId: null };
+    if (options.authenticatedEndpointId !== undefined) route.authenticatedEndpointId = options.authenticatedEndpointId;
+    let result: SecureEnvelope;
+    try { result = await executeSecurePacket(security, packet, route, async message => {
+      if (events && (message.application.route.kind !== 'http' || message.application.route.method !== 'GET'
+        || !message.application.route.path.startsWith('/api/browser/events?'))) throw new Error('Invalid event route');
+      return this.dispatchSecure(message, options.signal);
+    }, undefined, observer); } catch (error) { delivery(false); throw error; }
+    delivery(true);
+    return result;
+  }
+
+  /** The browser-device session's equivalent of POST /api/security/{envelope,events}; same responses as the HTTP route. */
+  async secureSessionRpc(kind: 'envelope' | 'events', body: unknown, authenticatedEndpointId: string, signal: AbortSignal): Promise<{ status: number; body: unknown }> {
+    const security = this.security;
+    if (!security || !this.securityInfo) return { status: 503, body: { error: 'security_setup_required', code: 'security_setup_required' } };
+    const invalid = { status: 400, body: { error: 'invalid_envelope', code: 'invalid_envelope' } };
+    if (typeof authenticatedEndpointId !== 'string' || !authenticatedEndpointId || signal.aborted) return invalid;
+    let onAbort: (() => void) | undefined;
+    // The inner events wait is not cancellable, so an aborted call answers at once and its eventual result is dropped.
+    const aborted = new Promise<never>((_resolve, reject) => { onAbort = () => reject(new Error('Aborted')); signal.addEventListener('abort', onAbort, { once: true }); });
+    aborted.catch(() => undefined);
+    try {
+      const running = this.executeSecureRequest(security, kind, body, { authenticatedEndpointId, signal,
+        // The session writes the answer onto its own TLS stream; a request aborted meanwhile counts as undelivered.
+        observe: (observer, messageId) => succeeded => {
+          if (succeeded && !signal.aborted) observer?.delivered(messageId); else observer?.failed(messageId);
+        } });
+      running.catch(() => undefined);
+      return { status: 200, body: await Promise.race([running, aborted]) };
+    } catch {
+      return invalid;
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
   }
 
   async dispatchSecure(message: VerifiedApplication, clientGone?: AbortSignal): Promise<ApplicationJson> {
@@ -1407,23 +1459,14 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (req.method === 'POST' && (path === '/api/security/envelope' || path === '/api/security/events')) {
         const security = this.security;
         void parseBody(req).then(async body => {
-          if (Buffer.byteLength(JSON.stringify(body)) > 450000) throw new Error('Packet too large');
-          const events = path === '/api/security/events';
-          const packet = body as unknown as SecureEnvelope | EnrollmentPacket;
-          const observer = scopedUpdateObserver(this.secureObserver);
-          const envelope = packet.type === 'ftown_enrollment' ? packet.envelope : packet;
-          const delivery = observeHttpDelivery(res, observer, envelope?.messageId ?? '');
-          let result: SecureEnvelope;
-          // Propagate a mid-request client disconnect to the inner in-process request (long-polls must stop being "live").
           const clientGone = new AbortController();
-          res.once('close', () => { if (!res.writableEnded) clientGone.abort(); });
-          try { result = await executeSecurePacket(security, packet, { transport: events ? 'local-events' : 'local-http',
-            channel: `${events ? 'local-events' : 'local-http'}:${security.bridgeId}`, bridgeId: security.bridgeId, pairId: null }, async message => {
-              if (events && (message.application.route.kind !== 'http' || message.application.route.method !== 'GET'
-                || !message.application.route.path.startsWith('/api/browser/events?'))) throw new Error('Invalid event route');
-              return this.dispatchSecure(message, clientGone.signal);
-            }, undefined, observer); } catch (error) { delivery(false); throw error; }
-          delivery(true);
+          const result = await this.executeSecureRequest(security, path === '/api/security/events' ? 'events' : 'envelope', body, {
+            signal: clientGone.signal, observe: (observer, messageId) => {
+              const delivery = observeHttpDelivery(res, observer, messageId);
+              // Propagate a mid-request client disconnect to the inner in-process request (long-polls must stop being "live").
+              res.once('close', () => { if (!res.writableEnded) clientGone.abort(); });
+              return delivery;
+            } });
           if (!res.destroyed) jsonResponse(res, 200, result);
         }).catch(() => { if (!res.headersSent) jsonResponse(res, 400, { error: 'invalid_envelope', code: 'invalid_envelope' }); });
         return;

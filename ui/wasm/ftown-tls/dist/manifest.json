@@ -1,0 +1,19 @@
+{
+  "openssl": "3.6.5",
+  "opensslSha256": "a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98",
+  "emsdk": "7.0.2",
+  "files": {
+    "ftown-tls.wasm": {
+      "bytes": 1534788,
+      "sha256": "f946797af19ba223aba572a4cb7e08b2251008a62ad1172ccee5e0898534af98"
+    },
+    "ftown-tls.web.mjs": {
+      "bytes": 12358,
+      "sha256": "875e61eadc878ee987581c1e4f510bd58d9e54f4adf451ce68af3c6df4101ecc"
+    },
+    "ftown-tls.node.mjs": {
+      "bytes": 12699,
+      "sha256": "213c14cdcc7282bc4ae52afbb5eb01944b99958edc9f945cee3de72efd3e3730"
+    }
+  }
+}

@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { after, test, type TestContext } from 'node:test';
+import { cleanup, PeerConnection, type DataChannel } from 'node-datachannel';
+import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, validBrowserSdp } from './browser-rtc.js';
+import type { SessionContext } from './browser-session.js';
+import type { ByteCarrier } from './pq/carrier.js';
+
+after(() => cleanup());
+
+const session = (memberId: string): SessionContext => ({ memberId, accountId: 'account', carrier: 'relay', sessionId: 'session' });
+
+async function eventually(condition: () => boolean, ms = 10_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(condition(), 'condition not reached');
+}
+
+/** A loopback "device" with no ICE servers. */
+async function device(t: TestContext, channels: { label: string; config?: object }[] = [{ label: BROWSER_SESSION_CHANNEL }]) {
+  const pc = new PeerConnection('test-device', { iceServers: [] });
+  t.after(() => { try { pc.close(); } catch { /* closed */ } });
+  const dcs: DataChannel[] = [];
+  const gathered = new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('gather timeout')), 5_000);
+    pc.onGatheringStateChange(state => {
+      if (state !== 'complete') return;
+      clearTimeout(timer);
+      resolve(pc.localDescription()!.sdp);
+    });
+  });
+  for (const channel of channels) dcs.push(pc.createDataChannel(channel.label, channel.config ?? {}));
+  return { pc, dcs, offer: await gathered };
+}
+
+function answerer(t: TestContext, limits = {}) {
+  const carriers: { carrier: ByteCarrier; memberId: string }[] = [];
+  const rtc = createBrowserRtcAnswerer({ localOnly: true, limits, onCarrier: (carrier, info) => carriers.push({ carrier, memberId: info.memberId }) });
+  t.after(() => rtc.close());
+  return { rtc, carriers };
+}
+
+test('offer, answer and a ByteCarrier that round-trips bytes both ways', async t => {
+  const { rtc, carriers } = answerer(t);
+  const peer = await device(t);
+  const answer = await rtc.acceptOffer(session('member-a'), 'offer-1', peer.offer);
+  assert.ok(answer);
+  assert.ok(validBrowserSdp(answer.sdp));
+  assert.doesNotMatch(answer.sdp, /typ relay/);
+  const dc = peer.dcs[0];
+  const opened = new Promise<void>(resolve => dc.onOpen(resolve));
+  const fromBridge: Buffer[] = [];
+  dc.onMessage(message => { fromBridge.push(Buffer.from(message as Buffer)); });
+  peer.pc.setRemoteDescription(answer.sdp, 'answer');
+  await opened;
+  await eventually(() => carriers.length === 1);
+  const { carrier, memberId } = carriers[0];
+  assert.equal(memberId, 'member-a');
+  assert.equal(carrier.kind, 'direct');
+
+  const received: Uint8Array[] = [];
+  carrier.onData(bytes => received.push(bytes));
+  const upstream = randomBytes(40_000);
+  for (let offset = 0; offset < upstream.length; offset += 16_000) dc.sendMessageBinary(upstream.subarray(offset, offset + 16_000));
+  await eventually(() => received.reduce((sum, bytes) => sum + bytes.length, 0) === upstream.length);
+  assert.deepEqual(Buffer.concat(received), upstream);
+
+  const big = randomBytes(200 * 1024);
+  await carrier.write(big);
+  await eventually(() => fromBridge.reduce((sum, bytes) => sum + bytes.length, 0) === big.length);
+  assert.ok(fromBridge.every(chunk => chunk.length <= 16 * 1024));
+  assert.deepEqual(Buffer.concat(fromBridge), big);
+
+  // A text message ends the carrier.
+  const closed = new Promise<void>(resolve => carrier.onClose(() => resolve()));
+  dc.sendMessage('text');
+  await closed;
+  await assert.rejects(carrier.write(new Uint8Array(1)));
+  assert.equal(rtc.size(), 0);
+});
+
+test('an oversized inbound message closes the carrier', async t => {
+  const { rtc, carriers } = answerer(t);
+  const peer = await device(t);
+  const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
+  assert.ok(answer);
+  peer.pc.setRemoteDescription(answer.sdp, 'answer');
+  await eventually(() => carriers.length === 1);
+  const closed = new Promise<void>(resolve => carriers[0].carrier.onClose(() => resolve()));
+  peer.dcs[0].sendMessageBinary(randomBytes(64 * 1024 + 1));
+  await closed;
+  assert.equal(rtc.size(), 0);
+});
+
+test('invalid offers are refused', async t => {
+  const { rtc } = answerer(t);
+  const peer = await device(t);
+  const relay = peer.offer.replace(/\r\n$/, '') + '\r\na=candidate:1 1 UDP 1 192.0.2.1 3478 typ relay raddr 0.0.0.0 rport 0\r\n';
+  assert.equal(await rtc.acceptOffer(session('member-a'), 'relay', relay), null);
+  assert.equal(await rtc.acceptOffer(session('member-a'), 'big', peer.offer + 'a=x:' + 'y'.repeat(20_000) + '\r\n'), null);
+  assert.equal(await rtc.acceptOffer(session('member-a'), 'bare-cr', peer.offer.replace('\r\n', '\r')), null);
+  assert.equal(await rtc.acceptOffer(session('member-a'), 'prefix', 'x' + peer.offer), null);
+  assert.equal(await rtc.acceptOffer(session('member-a'), 'garbage', 'v=0\r\nnot sdp\r\n'), null);
+  assert.equal(rtc.size(), 0);
+});
+
+for (const [name, channels] of [
+  ['a wrong label', [{ label: 'other' }]],
+  ['a second data channel', [{ label: BROWSER_SESSION_CHANNEL }, { label: BROWSER_SESSION_CHANNEL }]],
+  ['a subprotocol', [{ label: BROWSER_SESSION_CHANNEL, config: { protocol: 'x' } }]],
+] as const) {
+  test(`${name} closes the connection`, async t => {
+    const { rtc, carriers } = answerer(t);
+    const peer = await device(t, channels.map(channel => ({ ...channel })));
+    const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
+    assert.ok(answer);
+    const states: string[] = [];
+    peer.pc.onStateChange(state => states.push(state));
+    peer.pc.setRemoteDescription(answer.sdp, 'answer');
+    await eventually(() => rtc.size() === 0);
+    // A carrier, if it was handed out before the second channel arrived, is closed with the connection.
+    for (const { carrier } of carriers) await assert.rejects(carrier.write(new Uint8Array(1)));
+  });
+}
+
+test('per-member and total limits, the open timeout, closeMember and close', async t => {
+  const { rtc } = answerer(t, { perMember: 2, total: 3, openMs: 300 });
+  const offers = await Promise.all([1, 2, 3, 4].map(() => device(t)));
+  assert.ok(await rtc.acceptOffer(session('member-a'), '1', offers[0].offer));
+  assert.ok(await rtc.acceptOffer(session('member-a'), '2', offers[1].offer));
+  assert.equal(await rtc.acceptOffer(session('member-a'), '3', offers[2].offer), null);
+  assert.ok(await rtc.acceptOffer(session('member-b'), '3', offers[2].offer));
+  assert.equal(await rtc.acceptOffer(session('member-c'), '4', offers[3].offer), null);
+  assert.equal(rtc.size(), 3);
+  // Nobody applied the answers: every connection is closed when the open window ends.
+  await eventually(() => rtc.size() === 0, 5_000);
+
+  const more = await Promise.all([1, 2, 3].map(() => device(t)));
+  assert.ok(await rtc.acceptOffer(session('member-a'), '5', more[0].offer));
+  assert.ok(await rtc.acceptOffer(session('member-b'), '6', more[1].offer));
+  rtc.closeMember('member-a');
+  assert.equal(rtc.size('member-a'), 0);
+  assert.equal(rtc.size('member-b'), 1);
+  rtc.close();
+  assert.equal(rtc.size(), 0);
+  assert.equal(await rtc.acceptOffer(session('member-c'), '7', more[2].offer), null);
+});
+
+test('close() tears down an open carrier', async t => {
+  const { rtc, carriers } = answerer(t);
+  const peer = await device(t);
+  const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
+  assert.ok(answer);
+  peer.pc.setRemoteDescription(answer.sdp, 'answer');
+  await eventually(() => carriers.length === 1);
+  const closed = new Promise<void>(resolve => carriers[0].carrier.onClose(() => resolve()));
+  const remoteClosed = new Promise<void>(resolve => peer.dcs[0].onClosed(resolve));
+  rtc.close();
+  await closed;
+  await remoteClosed;
+  assert.equal(rtc.size(), 0);
+});

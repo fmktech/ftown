@@ -1,0 +1,278 @@
+// Relay connection for workspace pair channels. Runs in browsers and Node: no Node-only imports. rendezvous-wire.ts
+// imports node:crypto, so the relay naming and response checks it defines are mirrored here and kept equal by tests.
+import { Centrifuge, UnauthorizedError, type Subscription } from 'centrifuge';
+import { decodeBase64Url } from './relay-stream.js';
+
+export const RELAY_PATH = '/api/workspace/rendezvous';
+export const RELAY_MAX_PEERS = 32;
+export const RELAY_TOKEN_TTL_MS = 5 * 60_000;
+const MAX_RELAY_URL_LENGTH = 2048;
+const MAX_RELAY_JWT_LENGTH = 4096;
+const MAX_RESPONSE_BYTES = 256 * 1024;
+
+export interface RelayIdentity { namespace: string; peer: string; secret: string }
+export interface RelayGrant {
+  url: string; token: string; expiresAt: number; channels: { peer: string; channel: string; token: string }[];
+}
+export type RelayState = 'connecting' | 'connected' | 'disconnected' | 'unauthorized' | 'closed';
+type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
+
+export interface RelayClientOptions {
+  brokerOrigin: string;
+  fetch: Fetcher;
+  identity: RelayIdentity;
+  /** Addresses this client pairs with. Each gets one channel. */
+  peers: string[];
+  /** WebSocket constructor; browsers omit it. */
+  websocket?: unknown;
+  onChannelLost?(peer: string): void;
+  onState?(state: RelayState, detail?: { code?: number; reason?: string }): void;
+}
+
+export class RelayAuthorizationError extends Error {
+  constructor(readonly status?: number) { super('The relay broker refused this device'); this.name = 'RelayAuthorizationError'; }
+}
+
+const address = (value: unknown): value is string =>
+  typeof value === 'string' && value.length === 43 && decodeBase64Url(value)?.length === 32;
+
+export function relayPairChannel(namespace: string, a: string, b: string): string {
+  if (!address(namespace) || !address(a) || !address(b) || a === b) throw new Error('A relay channel joins two distinct rendezvous addresses');
+  const [low, high] = a < b ? [a, b] : [b, a];
+  return `wsr:${namespace}.${low}.${high}`;
+}
+
+const exact = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const jwtText = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= MAX_RELAY_JWT_LENGTH && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
+const loopback = (hostname: string) =>
+  hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
+
+export function relayUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_RELAY_URL_LENGTH) return null;
+  let url: URL;
+  try { url = new URL(value); } catch { return null; }
+  if (url.username || url.password || url.hash) return null;
+  return url.protocol === 'wss:' || (url.protocol === 'ws:' && loopback(url.hostname)) ? url.href : null;
+}
+
+/** Accept only the exact user and channels requested, in request order. */
+export function parseRelayResponse(
+  value: unknown, request: { namespace: string; peer: string; peers: readonly string[] }, now = Date.now(),
+): RelayGrant | null {
+  if (!exact(value, ['url', 'token', 'expiresAt', 'channels']) || !jwtText(value.token) ||
+      typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= now ||
+      value.expiresAt > now + RELAY_TOKEN_TTL_MS + 5 * 60_000 || !Array.isArray(value.channels) ||
+      value.channels.length !== request.peers.length) return null;
+  const url = relayUrl(value.url);
+  if (!url) return null;
+  const channels: RelayGrant['channels'] = [];
+  for (const [index, entry] of value.channels.entries()) {
+    const peer = request.peers[index];
+    if (!exact(entry, ['peer', 'channel', 'token']) || entry.peer !== peer || !jwtText(entry.token)) return null;
+    let channel: string;
+    try { channel = relayPairChannel(request.namespace, request.peer, peer); } catch { return null; }
+    if (entry.channel !== channel) return null;
+    channels.push({ peer, channel, token: entry.token });
+  }
+  return { url, token: value.token, expiresAt: value.expiresAt, channels };
+}
+
+export interface RelayChannel {
+  readonly peer: string;
+  readonly channel: string;
+  /** Resolves once the server has confirmed this subscription. */
+  ready(timeoutMs?: number): Promise<void>;
+  publish(data: unknown): Promise<void>;
+  onPublication(listener: (data: unknown) => void): void;
+}
+
+export class RelayClient {
+  private readonly endpoint: string;
+  private readonly abort = new AbortController();
+  private url?: string;
+  private centrifuge?: Centrifuge;
+  private readonly subscriptions = new Map<string, Subscription>();
+  private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
+  private readonly renewing = new Map<string, Promise<void>>();
+  private stopped = false;
+
+  constructor(private readonly options: RelayClientOptions) {
+    const origin = new URL(options.brokerOrigin);
+    if ((origin.protocol !== 'https:' && !(origin.protocol === 'http:' && loopback(origin.hostname))) || origin.origin !== options.brokerOrigin) throw new Error('The relay broker needs an HTTPS origin');
+    const peers = options.peers;
+    if (peers.length < 1 || peers.length > RELAY_MAX_PEERS || new Set(peers).size !== peers.length ||
+        !peers.every(peer => address(peer) && peer !== options.identity.peer)) throw new Error('Relay peers must be distinct other addresses');
+    if (!address(options.identity.namespace) || !address(options.identity.peer)) throw new Error('Relay identities must be rendezvous addresses');
+    this.endpoint = new URL(RELAY_PATH, origin).href;
+  }
+
+  private state(state: RelayState, detail?: { code?: number; reason?: string }): void {
+    this.options.onState?.(state, detail);
+  }
+
+  private stop(state: RelayState, detail?: { code?: number; reason?: string }): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.abort.abort();
+    this.centrifuge?.disconnect();
+    this.state(state, detail);
+  }
+
+  private async request(peers: string[]): Promise<RelayGrant> {
+    if (this.stopped) throw new RelayAuthorizationError();
+    if (!peers.length || peers.length > RELAY_MAX_PEERS || new Set(peers).size !== peers.length ||
+        !peers.every(peer => address(peer) && peer !== this.options.identity.peer)) throw new Error('Invalid relay peers');
+    const { namespace, peer, secret } = this.options.identity;
+    const response = await this.options.fetch(this.endpoint, {
+      method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(10_000)]), headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'relay', namespace, peer, secret, peers }),
+    });
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      await response.body?.cancel();
+      throw new RelayAuthorizationError(response.status);
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`The relay broker is unavailable (${response.status})`);
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new RelayAuthorizationError();
+    let body: unknown;
+    try {
+      const decoder = new TextDecoder();
+      let text = '', bytes = 0;
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        bytes += part.value.byteLength;
+        if (bytes > MAX_RESPONSE_BYTES) { await reader.cancel(); throw new RelayAuthorizationError(); }
+        text += decoder.decode(part.value, { stream: true });
+      }
+      try { body = JSON.parse(text + decoder.decode()); } catch { throw new RelayAuthorizationError(); }
+    } finally { reader.releaseLock(); }
+    const grant = parseRelayResponse(body, { namespace, peer, peers });
+    if (this.stopped || !grant || (this.url && this.url !== grant.url)) throw new RelayAuthorizationError();
+    return grant;
+  }
+
+  async connect(): Promise<RelayChannel[]> {
+    if (this.centrifuge) throw new Error('The relay client is already connected');
+    let grant: RelayGrant;
+    try { grant = await this.request(this.options.peers); } catch (error) {
+      if (error instanceof RelayAuthorizationError) this.stop('unauthorized');
+      throw error;
+    }
+    this.url = grant.url;
+    const centrifuge = new Centrifuge(grant.url, {
+      token: grant.token,
+      getToken: async () => {
+        for (const peer of this.subscriptions.keys()) {
+          try { return (await this.request([peer])).token; }
+          catch (error) { if (!(error instanceof RelayAuthorizationError)) throw error; }
+        }
+        throw new UnauthorizedError('Relay authorization expired');
+      },
+      ...(this.options.websocket ? { websocket: this.options.websocket } : {}),
+    });
+    this.centrifuge = centrifuge;
+    centrifuge.on('connecting', ctx => { if (!this.stopped) this.state('connecting', { code: ctx.code, reason: ctx.reason }); });
+    centrifuge.on('connected', () => { if (!this.stopped) this.state('connected'); });
+    centrifuge.on('disconnected', ctx => {
+      if (this.stopped) return;
+      this.stopped = true; this.abort.abort();
+      this.state(ctx.code === 1 || (ctx.code >= 3500 && ctx.code < 4000) ? 'unauthorized' : 'disconnected', { code: ctx.code, reason: ctx.reason });
+    });
+    const channels = this.subscribe(grant);
+    centrifuge.connect();
+    return channels;
+  }
+
+  async addPeers(peers: string[]): Promise<RelayChannel[]> {
+    if (!this.centrifuge || peers.some(peer => this.subscriptions.has(peer))) throw new Error('Invalid relay subscription');
+    return this.subscribe(await this.request(peers));
+  }
+
+  removePeer(peer: string): void {
+    const sub = this.subscriptions.get(peer);
+    if (!sub) return;
+    this.subscriptions.delete(peer);
+    this.tokens.delete(peer);
+    sub.unsubscribe();
+    this.centrifuge?.removeSubscription(sub);
+  }
+
+  private async renew(peer: string, previous: string): Promise<string> {
+    const cached = this.tokens.get(peer);
+    if (cached && cached.token !== previous && cached.expiresAt > Date.now() + 1000) return cached.token;
+    let pending = this.renewing.get(peer);
+    if (!pending) {
+      const all = [...this.subscriptions.keys()];
+      const index = all.indexOf(peer);
+      if (index < 0) throw new RelayAuthorizationError();
+      const start = Math.floor(index / RELAY_MAX_PEERS) * RELAY_MAX_PEERS;
+      const group = all.slice(start, start + RELAY_MAX_PEERS).filter(id => !this.renewing.has(id));
+      pending = this.request(group).then(grant => {
+        for (const entry of grant.channels) if (this.subscriptions.has(entry.peer))
+          this.tokens.set(entry.peer, { token: entry.token, expiresAt: grant.expiresAt });
+      }).finally(() => { for (const id of group) this.renewing.delete(id); });
+      for (const id of group) this.renewing.set(id, pending);
+    }
+    try { await pending; }
+    catch (error) {
+      // A departed sibling must not invalidate another channel's renewal.
+      if (!(error instanceof RelayAuthorizationError) || this.subscriptions.size <= 1 || !this.subscriptions.has(peer)) throw error;
+      const grant = await this.request([peer]);
+      this.tokens.set(peer, { token: grant.channels[0].token, expiresAt: grant.expiresAt });
+    }
+    const next = this.tokens.get(peer);
+    if (!next || !this.subscriptions.has(peer)) throw new RelayAuthorizationError();
+    return next.token;
+  }
+
+  private subscribe(grant: RelayGrant): RelayChannel[] {
+    const centrifuge = this.centrifuge!;
+    return grant.channels.map(entry => {
+      const listeners: ((data: unknown) => void)[] = [];
+      let lastToken = entry.token;
+      this.tokens.set(entry.peer, { token: lastToken, expiresAt: grant.expiresAt });
+      const subscription = centrifuge.newSubscription(entry.channel, {
+        token: entry.token,
+        getToken: async () => {
+          try { lastToken = await this.renew(entry.peer, lastToken); return lastToken; }
+          catch (error) {
+            if (error instanceof RelayAuthorizationError) throw new UnauthorizedError('Relay authorization expired');
+            throw error;
+          }
+        },
+      });
+      subscription.on('publication', ctx => { for (const listener of listeners) listener(ctx.data); });
+      const lost = () => {
+        if (this.subscriptions.get(entry.peer) !== subscription) return;
+        this.removePeer(entry.peer);
+        if (this.options.onChannelLost) this.options.onChannelLost(entry.peer);
+        else this.stop('unauthorized');
+      };
+      subscription.on('unsubscribed', ctx => { if (ctx.code !== 0) lost(); });
+      subscription.on('error', ctx => {
+        if (ctx.error.code === 103) lost();
+      });
+      this.subscriptions.set(entry.peer, subscription);
+      subscription.subscribe();
+      return {
+        peer: entry.peer, channel: entry.channel,
+        ready: (timeoutMs?: number) => subscription.ready(timeoutMs),
+        publish: async (data: unknown) => { await subscription.publish(data); },
+        onPublication: (listener: (data: unknown) => void) => { listeners.push(listener); },
+      } satisfies RelayChannel;
+    });
+  }
+
+  close(): void {
+    for (const peer of this.subscriptions.keys()) this.removePeer(peer);
+    this.stop('closed');
+  }
+}

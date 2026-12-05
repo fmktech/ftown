@@ -49,3 +49,9 @@ ftown workspace export "$CHECKPOINT" --data-dir "$WRITER_DATA"
 ```
 
 Use `--role bridge` for an application bridge invitation. Get the endpoint ID and current head for a revocation from `workspace status`. Protect exported checkpoints and preserve the writer's trust and continuity stores. If the writer is lost, follow [writer loss and trust recovery](workspace-cutover.md#writer-loss-and-trust-recovery) with the offline recovery kit and an independently verified checkpoint, then start the replacement with `ftown workspace writer`.
+
+## Serve browser device enrollment
+
+After authorizing the dashboard origin with the recovery kit, add `--browser-relay https://ftown.ia.br` to the dedicated writer command. It publishes scoped invitation grants and serves pairing requests. Application bridges must use workspace rendezvous to serve browser sessions. Start each application bridge with `ftown start --api-url https://ftown.ia.br`. Keep the enrollment listener on its private address for replica sync. Select an application bridge after the browser receives its signed receipt.
+
+See [browser and installed app pairing](bridge-workspace.md#pair-a-browser-profile-or-installed-workspace-app) for the invitation, approval and revocation commands.

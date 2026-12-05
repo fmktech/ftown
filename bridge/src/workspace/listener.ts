@@ -15,8 +15,10 @@ import {
   exportWorkspaceState,
   get,
   importWorkspaceState,
+  LEDGER_VERSION,
   put,
   readWorkspace,
+  recordPeerLedgerVersion,
   signPq,
   transaction,
   type WorkspaceBundle,
@@ -61,6 +63,7 @@ export function handleNativeJoinRequest(
       if (
         data.member?.certFingerprint !== fingerprint ||
         data.member.role === 'browser' ||
+        data.member.role === 'pq-browser' ||
         data.member.publicKey !== cert.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
       )
         throw new Error('Wrong initiating device');
@@ -175,6 +178,11 @@ export async function startWorkspaceEnrollmentListener(
             !s.members.some((m) => m.id === id && m.certFingerprint === fingerprint)
           )
             throw new Error('Not a trusted workspace peer');
+          try {
+            recordPeerLedgerVersion(dir, id!, (input as { ledger?: unknown }).ledger);
+          } catch {
+            /* An unsigned readiness observation never blocks signed state delivery. */
+          }
           // Also supplies signed head and lease to stale, enrolled peers. No application capability is granted here.
           const known = (input as { known?: ReturnType<typeof workspaceVersion> }).known;
           result = known && sameVersion(s, known) ? null : exportWorkspaceState(dir);
@@ -326,7 +334,7 @@ async function refreshReplica(dir: string, signal?: AbortSignal): Promise<boolea
   const known = workspaceVersion(s);
   const responses = await Promise.allSettled(
     Array.from({ length: count }, (_, i) =>
-      remote(dir, candidates[(start + i) % candidates.length], '/state', { id: self.id, known }, 4000, signal),
+      remote(dir, candidates[(start + i) % candidates.length], '/state', { id: self.id, known, ledger: LEDGER_VERSION }, 4000, signal),
     ),
   );
   signal?.throwIfAborted();

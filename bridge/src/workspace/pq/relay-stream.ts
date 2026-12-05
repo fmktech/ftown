@@ -1,0 +1,315 @@
+// Ordered byte streams multiplexed over one relay pair channel. The relay delivers a channel's publications in order and
+// echoes each publication to its sender, so a stream detects loss instead of repairing it.
+// Runs in browsers and Node: no Node-only imports.
+
+export const RELAY_FRAME_VERSION = 1;
+export const MAX_RELAY_PAYLOAD_BYTES = 48 * 1024;
+export const RELAY_SEND_WINDOW = 8;
+const MAX_PAYLOAD_TEXT = Math.ceil(MAX_RELAY_PAYLOAD_BYTES * 4 / 3);
+const STREAM_ID_BYTES = 16;
+const MAX_BUFFERED_BYTES = 1024 * 1024;
+const MAX_CLOSED_IDS = 256;
+
+export type RelayFrameType = 'open' | 'data' | 'close';
+export interface RelayFrame { v: 1; s: string; d: 0 | 1; n: number; t: RelayFrameType; p?: string }
+
+export class RelayStreamError extends Error {
+  constructor(message: string) { super(message); this.name = 'RelayStreamError'; }
+}
+
+class OpenTimeout extends RelayStreamError {}
+
+export interface RelayStream {
+  readonly id: string;
+  /** Resolves once every chunk is published within the send window; rejects if the stream closes first. */
+  write(bytes: Uint8Array): Promise<void>;
+  onData(listener: (bytes: Uint8Array) => void): void;
+  onClose(listener: (error?: Error) => void): void;
+  close(): Promise<void>;
+}
+
+export interface RelayStreamOptions {
+  /** Publish one frame to the pair channel. A rejection closes the stream that sent it. */
+  publish(frame: RelayFrame): Promise<void>;
+  /** Called once per stream the other party opens. Without it, inbound streams are refused. */
+  accept?(stream: RelayStream): void;
+  maxInboundStreams?: number;
+  /** Close a stream whose open exchange does not complete within this time. */
+  openTimeoutMs?: number;
+  randomBytes?(length: number): Uint8Array;
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const B64_INDEX = new Map([...B64].map((char, index) => [char, index]));
+
+export function encodeBase64Url(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const chunk = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    const chars = i + 2 < bytes.length ? 4 : i + 1 < bytes.length ? 3 : 2;
+    for (let j = 0; j < chars; j++) out += B64[(chunk >> (18 - 6 * j)) & 63];
+  }
+  return out;
+}
+
+/** Strict decoding: rejects padding, foreign characters and aliases with surplus bits. */
+export function decodeBase64Url(text: string): Uint8Array | null {
+  if (text.length % 4 === 1) return null;
+  const out = new Uint8Array(Math.floor(text.length * 3 / 4));
+  let bits = 0;
+  let value = 0;
+  let index = 0;
+  for (const char of text) {
+    const digit = B64_INDEX.get(char);
+    if (digit === undefined) return null;
+    value = (value << 6) | digit;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[index++] = (value >> bits) & 255;
+    }
+    value &= (1 << bits) - 1;
+  }
+  return value === 0 ? out : null;
+}
+
+const randomDefault = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+
+function streamId(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 22 && decodeBase64Url(value)?.length === STREAM_ID_BYTES;
+}
+
+type Parsed = { frame: RelayFrame; payload?: Uint8Array } | { invalid: string | null };
+
+function parseFrame(data: unknown): Parsed {
+  let value = data;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return { invalid: null }; }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { invalid: null };
+  const record = value as Record<string, unknown>;
+  const stream = streamId(record.s) ? record.s : null;
+  const keys = Object.keys(record);
+  const hasPayload = Object.hasOwn(record, 'p');
+  if (keys.length !== (hasPayload ? 6 : 5) || !['v', 's', 'd', 'n', 't'].every(key => Object.hasOwn(record, key)) ||
+      record.v !== RELAY_FRAME_VERSION || !stream || (record.d !== 0 && record.d !== 1) ||
+      typeof record.n !== 'number' || !Number.isSafeInteger(record.n) || record.n < 0 ||
+      (record.t !== 'open' && record.t !== 'data' && record.t !== 'close')) return { invalid: stream };
+  const frame: RelayFrame = { v: 1, s: stream, d: record.d, n: record.n, t: record.t };
+  if (!hasPayload) return record.t === 'data' ? { invalid: stream } : { frame };
+  if (record.t !== 'data' || typeof record.p !== 'string' || record.p.length > MAX_PAYLOAD_TEXT) return { invalid: stream };
+  const payload = decodeBase64Url(record.p);
+  if (!payload || payload.length === 0 || payload.length > MAX_RELAY_PAYLOAD_BYTES) return { invalid: stream };
+  frame.p = record.p;
+  return { frame, payload };
+}
+
+class Stream implements RelayStream {
+  private sent = 0;
+  private expected = 0;
+  private inFlight = 0;
+  private waiters: (() => void)[] = [];
+  private queue: Promise<void> = Promise.resolve();
+  private buffered: Uint8Array[] = [];
+  private bufferedBytes = 0;
+  private dataListener?: (bytes: Uint8Array) => void;
+  private closeListener?: (error?: Error) => void;
+  private closed?: { error?: Error };
+  private timer?: ReturnType<typeof setTimeout>;
+  private closing?: Promise<void>;
+  private opened = false;
+
+  constructor(readonly id: string, readonly direction: 0 | 1, private readonly mux: RelayStreamMux, timeoutMs: number, private onAccepted?: (error?: Error) => void) {
+    if (direction === 0) {
+      this.timer = setTimeout(() => this.fail(new OpenTimeout('The relay stream was not accepted in time')), timeoutMs);
+    }
+  }
+
+  send(t: RelayFrameType, payload?: Uint8Array): Promise<void> {
+    const frame: RelayFrame = { v: 1, s: this.id, d: this.direction, n: this.sent++, t };
+    if (payload) frame.p = encodeBase64Url(payload);
+    this.inFlight++;
+    const sent = this.mux.publishFrame(frame).finally(() => {
+      this.inFlight--;
+      this.waiters.shift()?.();
+    });
+    sent.catch(() => this.fail(new RelayStreamError('The relay refused a stream frame')));
+    return sent;
+  }
+
+  private async slot(): Promise<void> {
+    while (this.inFlight >= RELAY_SEND_WINDOW && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
+    if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
+  }
+
+  write(bytes: Uint8Array): Promise<void> {
+    if (this.closing && !this.closed) return Promise.reject(new RelayStreamError('The relay stream is closing'));
+    const run = this.queue.then(async () => {
+      if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
+      for (let offset = 0; offset < bytes.length; offset += MAX_RELAY_PAYLOAD_BYTES) {
+        await this.slot();
+        void this.send('data', bytes.subarray(offset, offset + MAX_RELAY_PAYLOAD_BYTES)).catch(() => {});
+      }
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  onData(listener: (bytes: Uint8Array) => void): void {
+    this.dataListener = listener;
+    const pending = this.buffered;
+    this.buffered = [];
+    this.bufferedBytes = 0;
+    for (const bytes of pending) listener(bytes);
+  }
+
+  onClose(listener: (error?: Error) => void): void {
+    this.closeListener = listener;
+    if (this.closed) listener(this.closed.error);
+  }
+
+  /** Ends the stream after writes already accepted have been published. */
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    if (this.closed) return Promise.resolve();
+    this.closing = this.queue.then(async () => {
+      if (this.closed) return;
+      await this.send('close').catch(() => {});
+      if (!this.closed) this.finish();
+    });
+    return this.closing;
+  }
+
+  fail(error: Error): void {
+    if (this.closed) return;
+    void this.send('close').catch(() => {});
+    this.finish(error);
+  }
+
+  private finish(error?: Error): void {
+    this.closed = { error };
+    this.onAccepted?.(error ?? new RelayStreamError('The relay stream closed before opening'));
+    this.onAccepted = undefined;
+    clearTimeout(this.timer);
+    for (const wake of this.waiters.splice(0)) wake();
+    this.mux.forget(this);
+    this.closeListener?.(error);
+  }
+
+  receive(frame: RelayFrame, payload?: Uint8Array): void {
+    if (frame.n !== this.expected) {
+      this.fail(new RelayStreamError(frame.n < this.expected ? 'The relay repeated a stream frame' : 'The relay lost a stream frame'));
+      return;
+    }
+    this.expected++;
+    if (frame.t === 'open') {
+      if (frame.n !== 0 || this.opened) return this.fail(new RelayStreamError('The relay stream was opened twice'));
+      this.opened = true;
+      this.onAccepted?.();
+      this.onAccepted = undefined;
+      clearTimeout(this.timer);
+      return;
+    }
+    if (!this.opened) return this.fail(new RelayStreamError('The relay stream sent data before it was accepted'));
+    if (frame.t === 'close') {
+      this.finish();
+      return;
+    }
+    if (this.dataListener) return this.dataListener(payload!);
+    this.bufferedBytes += payload!.length;
+    if (this.bufferedBytes > MAX_BUFFERED_BYTES) return this.fail(new RelayStreamError('The relay stream has no reader'));
+    this.buffered.push(payload!);
+  }
+}
+
+/** Multiplexes streams over one pair channel. Feed every publication of the channel to `receive`. */
+export class RelayStreamMux {
+  private readonly local = new Map<string, Stream>();
+  private readonly remote = new Map<string, Stream>();
+  private readonly closedIds = new Set<string>();
+  private readonly maxInbound: number;
+  private readonly openTimeoutMs: number;
+  private readonly random: (length: number) => Uint8Array;
+  private shut = false;
+
+  constructor(private readonly options: RelayStreamOptions) {
+    this.maxInbound = options.maxInboundStreams ?? 4;
+    this.openTimeoutMs = options.openTimeoutMs ?? 15_000;
+    this.random = options.randomBytes ?? randomDefault;
+  }
+
+  publishFrame(frame: RelayFrame): Promise<void> {
+    return this.options.publish(frame);
+  }
+
+  open(): RelayStream { return this.start(this.openTimeoutMs); }
+
+  /** New invitation grants can precede the listener. Retry only the open exchange, before exposing a writable stream. */
+  async openWhenReady(): Promise<RelayStream> {
+    for (let attempt = 0; ; attempt++) {
+      let stream: RelayStream;
+      const accepted = new Promise<void>((resolve, reject) => {
+        stream = this.start(Math.min(this.openTimeoutMs, 1500 * (attempt + 1)), error => error ? reject(error) : resolve());
+      });
+      try { await accepted; return stream!; }
+      catch (error) { if (!(error instanceof OpenTimeout) || attempt >= 3) throw error; }
+    }
+  }
+
+  private start(timeoutMs: number, onAccepted?: (error?: Error) => void): RelayStream {
+    if (this.shut) throw new RelayStreamError('The relay channel is closed');
+    let id: string;
+    do id = encodeBase64Url(this.random(STREAM_ID_BYTES)); while (this.local.has(id) || this.remote.has(id) || this.closedIds.has(id));
+    const stream = new Stream(id, 0, this, timeoutMs, onAccepted);
+    this.local.set(id, stream);
+    void stream.send('open').catch(() => {});
+    return stream;
+  }
+
+  receive(data: unknown): void {
+    if (this.shut) return;
+    const parsed = parseFrame(data);
+    if ('invalid' in parsed) {
+      if (parsed.invalid === null) return;
+      const stream = this.local.get(parsed.invalid) ?? this.remote.get(parsed.invalid);
+      stream?.fail(new RelayStreamError('The relay delivered a malformed stream frame'));
+      return;
+    }
+    const { frame, payload } = parsed;
+    // Our own frames come back as echoes: d = 0 on streams we opened, d = 1 on streams we accepted.
+    if (frame.d === 0 ? this.local.has(frame.s) : this.remote.has(frame.s)) return;
+    if (this.closedIds.has(frame.s)) return;
+    const owned = frame.d === 1 ? this.local.get(frame.s) : this.remote.get(frame.s);
+    if (owned) return owned.receive(frame, payload);
+    if (frame.d === 1 || frame.t !== 'open' || frame.n !== 0) return;
+    const stream = new Stream(frame.s, 1, this, this.openTimeoutMs);
+    this.remote.set(frame.s, stream);
+    stream.receive(frame);
+    if (!this.options.accept || this.remote.size > this.maxInbound) {
+      stream.fail(new RelayStreamError('The relay channel refused another stream'));
+      return;
+    }
+    void stream.send('open').catch(() => {});
+    this.options.accept(stream);
+  }
+
+  forget(stream: Stream): void {
+    (stream.direction === 0 ? this.local : this.remote).delete(stream.id);
+    this.closedIds.add(stream.id);
+    if (this.closedIds.size > MAX_CLOSED_IDS) this.closedIds.delete(this.closedIds.values().next().value!);
+  }
+
+  disconnect(): void {
+    for (const stream of [...this.local.values(), ...this.remote.values()]) stream.fail(new RelayStreamError('Relay disconnected'));
+  }
+
+  async close(): Promise<void> {
+    this.shut = true;
+    await Promise.all([...this.local.values(), ...this.remote.values()].map(stream => stream.close()));
+  }
+}
+
+export function relayCarrier(stream: RelayStream): import('./carrier.js').ByteCarrier {
+  return { kind: 'relay', write: bytes => stream.write(bytes), close: () => stream.close(),
+    onData: listener => stream.onData(listener), onClose: listener => stream.onClose(listener) };
+}

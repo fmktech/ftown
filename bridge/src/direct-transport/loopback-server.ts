@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { MAX_ENVELOPE_BYTES } from '../security/crypto.js';
 import type { BridgeSecurityService } from '../security/bridge/security.js';
 import { EncryptedPeerChannel, type DirectCommands } from '../security/bridge/direct.js';
+import type { InboundTransportContext } from '../security/protocol.js';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
@@ -74,6 +75,34 @@ export interface LoopbackPeerServerOptions {
   onCommand?: DirectCommands;
 }
 
+/** What a LoopbackPeer needs from its socket: a `ws` WebSocket, or a stream of an authenticated browser-device session. */
+interface PeerSocket {
+  readonly open: boolean;
+  send(data: string): void;
+  close(): void;
+}
+
+const PAIR_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** A workspace browser must complete the encrypted hello within this time or is dropped. */
+const WORKSPACE_HELLO_MS = 8_000;
+
+function webSocketPeer(ws: WebSocket): PeerSocket {
+  return {
+    get open() { return ws.readyState === WebSocket.OPEN; },
+    send(data) { if (ws.readyState === WebSocket.OPEN) ws.send(data); },
+    close() {
+      try { ws.close(); } catch { /* already gone */ }
+      try { ws.terminate(); } catch { /* already gone */ }
+    },
+  };
+}
+
+function decode(data: RawData): string {
+  if (typeof data === 'string') return data;
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf-8');
+  return Buffer.from(data as Buffer).toString('utf-8');
+}
+
 /**
  * One browser WebSocket (one tab). Owns hello gating, per-session monotonic seq,
  * attach set, and app-level ping/pong keepalive — mirrors DirectPeer semantics
@@ -81,7 +110,8 @@ export interface LoopbackPeerServerOptions {
  */
 class LoopbackPeer {
   private readonly server: LoopbackPeerServer;
-  private readonly ws: WebSocket;
+  private readonly socket: PeerSocket;
+  readonly pairId: string;
   private helloOk = false;
   private closed = false;
   private readonly attached = new Set<string>();
@@ -94,21 +124,27 @@ class LoopbackPeer {
 
   get authenticated(): boolean { return this.helloOk; }
 
-  constructor(server: LoopbackPeerServer, ws: WebSocket, pairId: string) {
+  constructor(server: LoopbackPeerServer, socket: PeerSocket, pairId: string, authenticatedEndpointId?: string) {
     this.server = server;
-    this.ws = ws;
-    if (server.security) this.secure = new EncryptedPeerChannel(server.security, { transport: 'loopback-ws',
-      channel: `direct:loopback-ws:${server.bridgeId}:${pairId}`, bridgeId: server.bridgeId, pairId },
-      json => { if (ws.readyState === WebSocket.OPEN) ws.send(json); }, frame => this.handleFrame(JSON.stringify(frame)),
-      () => { this.helloOk = true; }, () => server.remove(this), server.onCommand);
-    ws.on('message', (data: RawData, isBinary: boolean) => {
-      if (isBinary) return;
-      if (!this.secure) { server.remove(this); return; }
-      void this.secure.receive(this.decode(data));
-    });
-    ws.on('close', () => this.server.remove(this));
-    ws.on('error', () => this.server.remove(this));
+    this.socket = socket;
+    this.pairId = pairId;
+    if (server.security) {
+      const route: InboundTransportContext = { transport: 'loopback-ws', channel: `direct:loopback-ws:${server.bridgeId}:${pairId}`,
+        bridgeId: server.bridgeId, pairId };
+      if (authenticatedEndpointId !== undefined) route.authenticatedEndpointId = authenticatedEndpointId;
+      this.secure = new EncryptedPeerChannel(server.security, route,
+        json => socket.send(json), frame => this.handleFrame(JSON.stringify(frame)),
+        () => { this.helloOk = true; }, () => server.remove(this), server.onCommand);
+    }
     this.startKeepalive();
+  }
+
+  get isClosed(): boolean { return this.closed; }
+
+  receive(data: string): void {
+    if (this.closed) return;
+    if (!this.secure) { this.server.remove(this); return; }
+    void this.secure.receive(data);
   }
 
   hasAttached(sessionId: string): boolean {
@@ -141,14 +177,7 @@ class LoopbackPeer {
     this.attached.clear();
     this.seq.clear();
     this.secure?.close();
-    try { this.ws.close(); } catch { /* already gone */ }
-    try { this.ws.terminate(); } catch { /* already gone */ }
-  }
-
-  private decode(data: RawData): string {
-    if (typeof data === 'string') return data;
-    if (Array.isArray(data)) return Buffer.concat(data).toString('utf-8');
-    return Buffer.from(data as Buffer).toString('utf-8');
+    this.socket.close();
   }
 
   private startKeepalive(): void {
@@ -230,7 +259,7 @@ class LoopbackPeer {
   }
 
   private send(msg: DirectMessage): void {
-    if (this.closed || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.closed || !this.socket.open) return;
     try {
       this.secure?.send(msg);
     } catch {
@@ -336,12 +365,58 @@ export class LoopbackPeerServer {
   acceptWorkspaceBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, pairId: string): void {
     if (!this.security?.options.workspace || !this.originAllowed(req.headers.origin)) { socket.destroy(); return; }
     this.wss.handleUpgrade(req, socket, head, ws => {
-      const peer = new LoopbackPeer(this, ws, pairId);
-      this.peers.add(peer);
-      const timeout = setTimeout(() => { if (!peer.authenticated) this.remove(peer); }, 8_000);
+      const peer = this.addWebSocketPeer(ws, pairId);
+      const timeout = setTimeout(() => { if (!peer.authenticated) this.remove(peer); }, WORKSPACE_HELLO_MS);
       timeout.unref();
       ws.once('close', () => clearTimeout(timeout));
     });
+  }
+
+  /**
+   * A terminal socket carried by an authenticated browser-device session: the in-process equivalent of
+   * acceptWorkspaceBrowser. The encrypted hello and every frame still pass the workspace policy, which also requires the
+   * packet sender to be `authenticatedEndpointId`. Returns null when refused.
+   */
+  acceptSessionSocket(pairId: string, authenticatedEndpointId: string, peer: { send(data: string): void; close(): void },
+    options: { helloTimeoutMs?: number } = {}): { receive(data: string): void; close(): void } | null {
+    if (!this.security?.options.workspace || typeof pairId !== 'string' || !PAIR_ID.test(pairId)
+      || typeof authenticatedEndpointId !== 'string' || !authenticatedEndpointId) return null;
+    for (const existing of this.peers) if (existing.pairId === pairId && !existing.isClosed) return null;
+    let open = true;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const loopback = new LoopbackPeer(this, {
+      get open() { return open; },
+      send(data) { if (open) peer.send(data); },
+      close() {
+        if (!open) return;
+        open = false;
+        clearTimeout(timeout);
+        try { peer.close(); } catch { /* already gone */ }
+      },
+    }, pairId, authenticatedEndpointId);
+    this.peers.add(loopback);
+    timeout = setTimeout(() => { if (!loopback.authenticated) this.remove(loopback); }, options.helloTimeoutMs ?? WORKSPACE_HELLO_MS);
+    timeout.unref();
+    return {
+      receive: data => {
+        if (!open) return;
+        if (typeof data !== 'string' || Buffer.byteLength(data) > MAX_ENVELOPE_BYTES) { this.remove(loopback); return; }
+        loopback.receive(data);
+      },
+      close: () => this.remove(loopback),
+    };
+  }
+
+  private addWebSocketPeer(ws: WebSocket, pairId: string): LoopbackPeer {
+    const peer = new LoopbackPeer(this, webSocketPeer(ws), pairId);
+    ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (isBinary) return;
+      peer.receive(decode(data));
+    });
+    ws.on('close', () => this.remove(peer));
+    ws.on('error', () => this.remove(peer));
+    this.peers.add(peer);
+    return peer;
   }
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     let url: URL;
@@ -373,7 +448,7 @@ export class LoopbackPeerServer {
     }
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      this.peers.add(new LoopbackPeer(this, ws, pairId));
+      this.addWebSocketPeer(ws, pairId);
     });
   }
 

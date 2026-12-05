@@ -3,11 +3,13 @@ import { NextResponse } from 'next/server';
 import { BoundedJsonError, readBoundedJson } from '@/lib/bounded-json';
 import { rateLimitKeyIp } from '@/lib/client-ip';
 import { consumeRateLimit } from '@/lib/login-rate-limit';
+import { signWorkspaceRelayTokens } from '@/lib/relay-jwt';
 import { getRequiredSecret } from '@/lib/secrets';
 import {
-  BROKER_TOKEN_TTL_MS, decodeSignalBytes, MAX_RENDEZVOUS_REQUEST_BYTES, parseBrokerRequest, rendezvousNamespace, signalId,
+  BROKER_TOKEN_TTL_MS, decodeSignalBytes, MAX_RENDEZVOUS_REQUEST_BYTES, parseBrokerRequest, relayPairChannel, relayUrl,
+  rendezvousNamespace, RELAY_TOKEN_TTL_MS, signalId, type BrokerRequest,
 } from '../../../../../../bridge/src/workspace/rendezvous-wire';
-import { enqueueSignal, getGrant, readSignals, updateGrant, type GrantIdentity } from './store';
+import { authorizeRelay, enqueueSignal, getGrant, readSignals, updateGrant, type GrantIdentity } from './store';
 
 export const runtime = 'nodejs';
 const headers = { 'Cache-Control': 'no-store' };
@@ -40,6 +42,19 @@ function readToken(request: Request): GrantIdentity | null {
   return { namespace, peer, revision };
 }
 
+async function relay(message: Extract<BrokerRequest, { type: 'relay' }>): Promise<NextResponse> {
+  const url = relayUrl(process.env.NEXT_PUBLIC_CENTRIFUGO_URL);
+  if (!url) return error(503, 'unavailable');
+  const grant = await authorizeRelay(message);
+  if (!grant) return error(401, 'unauthorized');
+  const channels = message.peers.map(peer => relayPairChannel(message.namespace, message.peer, peer));
+  const minted = signWorkspaceRelayTokens({ channels, expiresAt: Math.min(Date.now() + RELAY_TOKEN_TTL_MS, grant.expiresAt) });
+  return reply(200, {
+    url, token: minted.token, expiresAt: minted.expiresAt,
+    channels: message.peers.map((peer, index) => ({ peer, channel: channels[index], token: minted.channels[index] })),
+  });
+}
+
 export async function POST(request: Request): Promise<NextResponse> {
   try {
     let body: unknown;
@@ -48,13 +63,18 @@ export async function POST(request: Request): Promise<NextResponse> {
     const message = parseBrokerRequest(body);
     if (!message) return error(400, 'invalid_request');
 
-    if (message.type === 'grant' || message.type === 'credential') {
+    if (message.type === 'grant' || message.type === 'credential' || message.type === 'relay') {
       const ip = await consumeRateLimit('workspace-rendezvous-ip', rateLimitKeyIp(request).slice(0, 128), { maxAttempts: 180, lockoutMs: 60_000 });
       if (!ip.allowed) return error(429, 'rate_limited');
       if (message.type === 'grant') {
         const admin = await consumeRateLimit('workspace-rendezvous-admin', rendezvousNamespace(message.authority), { maxAttempts: 90, lockoutMs: 60_000 });
         if (!admin.allowed) return error(429, 'rate_limited');
         return await updateGrant(message) ? reply(200, { accepted: true }) : error(409, 'stale_grant');
+      }
+      if (message.type === 'relay') {
+        const caller = await consumeRateLimit('workspace-rendezvous-relay', `${message.namespace}:${message.peer}`, { maxAttempts: 30, lockoutMs: 60_000 });
+        if (!caller.allowed) return error(429, 'rate_limited');
+        return await relay(message);
       }
       const grant = await getGrant(message);
       if (!grant) return error(401, 'unauthorized');

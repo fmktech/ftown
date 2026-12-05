@@ -34,15 +34,21 @@ import { createRendezvousIdentity, workspaceRendezvousCryptoAvailable } from './
 import { rendezvousCapabilityDigest, signalId } from './rendezvous-wire.js';
 import { lanAddress, privateHost } from '../peer-lan-address.js';
 import { workspaceGatewayOrigin } from './browser-invitation.js';
+import { validAccountOrigin } from './pq/ledger-core.js';
 import {
+  activeWriter,
   createSigningKey,
+  current,
   digest,
   installWriter,
   get,
+  peerLedgerVersions,
   put,
   transaction,
   readWorkspace,
   verifyWorkspaceState,
+  LEDGER_VERSION,
+  type WorkspaceSnapshot,
   type WorkspaceBundle,
   type WorkspaceMember,
   type WorkspacePolicy,
@@ -338,4 +344,54 @@ export async function acceptWorkspaceHandoff(
   if (local.id !== enrolled.id || local.publicKey !== enrolled.publicKey)
     throw new Error('This is not the designated successor');
   return installWriter(dir, root, local, previous.policy, handoff.checkpoint, handoff);
+}
+
+/** Reissues the current writer delegation as version 4, naming the dashboard origin trusted for browser devices. */
+export async function authorizeBrowserDevices(
+  dir: string,
+  kitPath: string,
+  passphrase: string,
+  options: { origin: string; acknowledge?: string[] },
+): Promise<WorkspaceSnapshot> {
+  let rpId: string;
+  try {
+    rpId = new URL(options.origin).hostname;
+  } catch {
+    rpId = '';
+  }
+  if (!rpId || !validAccountOrigin(options.origin, rpId))
+    throw new Error('Use the HTTPS origin of the dashboard, for example https://ftown.example.com');
+  const { bundle, state } = transaction(dir, (db) => {
+    activeWriter(db);
+    const bundle = current(db);
+    return { bundle, state: verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId) };
+  });
+  const identity = await readLedgerIdentity(dir);
+  const writer = state.members.find((m) => m.id === state.writerId);
+  if (!writer || identity?.endpointId !== writer.id || identity.accountId !== state.workspaceId)
+    throw new Error('Run this command on the enrollment bridge');
+  if (state.browserDevices) {
+    if (state.browserDevices.origin === options.origin) return state;
+    throw new Error('Browser devices are already authorized for a different origin');
+  }
+  const peers = state.members.filter((m) => (m.role === 'bridge' || m.role === 'client') && m.id !== writer.id);
+  const acknowledged = new Set(options.acknowledge ?? []);
+  const unknown = [...acknowledged].filter((id) => !peers.some((m) => m.id === id));
+  if (unknown.length)
+    throw new Error('Not an enrolled bridge or client in this workspace: ' + unknown.join(', '));
+  const versions = peerLedgerVersions(dir);
+  const unconfirmed = peers.filter((m) => !acknowledged.has(m.id) && !((versions[m.id]?.version ?? 0) >= LEDGER_VERSION));
+  if (unconfirmed.length)
+    throw new Error(
+      'These devices have not confirmed that they can read the updated workspace ledger:\n' +
+        unconfirmed.map((m) => '  ' + m.label + ' (' + m.id + ')').join('\n') +
+        '\nUpgrade ftown on each one and start it so it syncs with this bridge, or pass --acknowledge <endpoint-id> to accept that the device stops syncing until it is upgraded.',
+    );
+  const root = readKit(kitPath, passphrase);
+  if (digest(Buffer.from(root.publicKey, 'base64url')) !== state.workspaceId)
+    throw new Error('Recovery kit does not match this workspace');
+  return installWriter(dir, root, writer, state.policy, bundle, undefined, {
+    browserDevices: { version: 1, origin: options.origin, rpId },
+    reissue: true,
+  });
 }
