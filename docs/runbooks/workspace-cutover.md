@@ -2,6 +2,22 @@
 
 Cut over one bridge at a time, starting with the enrollment bridge. Each bridge keeps its existing data directory and application bridge ID. Its workspace endpoint, signing and transport keys are generated independently. Existing account devices, passkeys and peer pins do not grant workspace access. Enroll every bridge, native client and eligible browser individually.
 
+## Import work into a freshly enrolled bridge
+
+If you renamed the old `~/.ftown` and already initialized or joined a workspace in a fresh one, use the local data import. Keep the old folder and stop both bridge processes. Leave tmux running if the sessions should reattach on the same computer. With the default destination, run:
+
+```sh
+ftown migrate --from "$HOME/.ftown-old" --dry-run
+ftown migrate --from "$HOME/.ftown-old"
+ftown start
+```
+
+Use the actual backup folder name. The command also accepts an old custom bridge data directory. For a custom destination, add `--data-dir /path/to/new/data` to both migration commands and to startup.
+
+The import preserves session IDs, ancestry, terminal logs, inboxes, archive history, and hosted boards with tickets and discussions. Existing destination sessions, tombstones and session registry mappings take precedence. A conflicting project name or ID stops the import before publication. Repeating the command skips previously imported projects. If publication was interrupted, repeat the same command to finish it.
+
+The destination keeps its enrollment, bridge ID, paired devices, provider credentials and local setup. Working directories, git worktrees and provider-native transcripts stay at their existing filesystem paths. The next start uses the normal tmux reattach or harness resume behavior for sessions saved as running. Local bridge references are rebound to the destination. References to other computers keep those computers’ original bridge IDs, which matters if those computers also enrolled with new identities.
+
 ## Before staging
 
 1. Rehearse with two disposable bridges and copies of representative projects, tickets and sessions. Verify the release and use the workspace-capable build on all pilot devices. Test the writer-loss procedure with a disposable recovery kit.
