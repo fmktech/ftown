@@ -1,0 +1,168 @@
+import { peerHybridTlsAvailable } from '../peer-tls-channel.js';
+import { activeWriter, leaseOrdering, transaction } from './authority.js';
+import { createBrowserSessionAuthority } from './browser-authority.js';
+import { BrowserSessionServer, type BrowserSessionApplication } from './browser-session.js';
+import { loadWorkspaceRendezvousKey } from './device.js';
+import { browserInviteGrants } from './enrollment.js';
+import { RelayClient, RelayAuthorizationError, RELAY_MAX_PEERS, type RelayChannel } from './pq/relay-client.js';
+import { inviteRelayId } from './pq/relay-identity.js';
+import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
+import { RendezvousBroker, RendezvousBrokerError } from './rendezvous-client.js';
+import { rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace } from './rendezvous-wire.js';
+
+type Expected = { mode: 'session'; memberId: string } | { mode: 'pair'; inviteId: string };
+interface Options {
+  dataDir: string; memberId: string; brokerOrigin: string; application: BrowserSessionApplication; pairingOnly?: boolean;
+  refreshMemberGrants?(): Promise<void>;
+}
+
+/** One relay connection per bridge. Each subscribed channel fixes the identity allowed on every stream. */
+export function startBrowserRelay(options: Options) {
+  const { dataDir, memberId, brokerOrigin } = options;
+  const abort = new AbortController();
+  const broker = new RendezvousBroker(brokerOrigin);
+  const listeners = new Set<() => void>();
+  const authority = createBrowserSessionAuthority(dataDir, memberId, fn => { listeners.add(fn); return () => listeners.delete(fn); });
+  const sessions = new BrowserSessionServer(authority, options.application);
+  const published = new Map<string, string>();
+  const publishing = new Set<string>();
+  const publicationRetry = new Map<string, number>();
+  const muxes = new Map<string, RelayStreamMux>();
+  const probeIndividually = new Set<string>();
+  const denied = new Map<string, { revision: string; retryAt: number }>();
+  let endpoints = new Map<string, Expected>();
+  let client: RelayClient | undefined, namespace: string | undefined;
+  let refreshing = false;
+  let busy = false, retryAt = 0, delay = 1000, revision = '';
+  const retiring = new Map<string, Promise<void>>();
+  const dropMux = (peer: string) => {
+    const mux = muxes.get(peer);
+    muxes.delete(peer);
+    if (!mux) return retiring.get(peer) ?? Promise.resolve();
+    const source = client;
+    const done = mux.close().finally(() => {
+      source?.removePeer(peer);
+      if (retiring.get(peer) === done) retiring.delete(peer);
+    });
+    retiring.set(peer, done);
+    return done;
+  };
+  const reset = () => {
+    const old = client;
+    if (!old) return;
+    for (const peer of muxes.keys()) dropMux(peer);
+    client = undefined;
+    const deadline = setTimeout(() => old.close(), 2000);
+    deadline.unref();
+    void Promise.all(retiring.values()).finally(() => { clearTimeout(deadline); old.close(); });
+  };
+  function attach(channel: RelayChannel, source: RelayClient) {
+    if (client !== source || !endpoints.has(channel.peer)) { source.removePeer(channel.peer); return; }
+    const mux = new RelayStreamMux({ publish: data => channel.publish(data), maxInboundStreams: 4, accept(stream) {
+      const expect = endpoints.get(channel.peer);
+      if (client !== source || !expect) stream.close();
+      else sessions.accept(relayCarrier(stream), expect);
+    } });
+    muxes.set(channel.peer, mux);
+    channel.onPublication(data => mux.receive(data));
+  }
+  const tick = () => {
+    if (abort.signal.aborted) return;
+    for (const listener of listeners) listener();
+    try {
+      const roster = authority.snapshot();
+      const ns = roster.rendezvousNamespace;
+      const self = roster.members.find(m => m.id === memberId && m.role === 'bridge');
+      const key = loadWorkspaceRendezvousKey(dataDir);
+      if (!ns || !roster.browserDevices || !self || roster.leaseUntil <= Date.now() || !key?.secret ||
+          self.rendezvousGrantDigest !== rendezvousCapabilityDigest(key.secret)) { endpoints.clear(); reset(); return; }
+      if (ns !== namespace) { reset(); published.clear(); denied.clear(); probeIndividually.clear(); namespace = ns; }
+      const writer = authority.isWriter();
+      const address = (id: string) => rendezvousAddress(roster.workspaceId, id);
+      const own = address(memberId);
+      const next = new Map<string, Expected>();
+      if (!options.pairingOnly) for (const m of roster.members) {
+        if (m.role === 'pq-browser' && m.rendezvousGrantDigest) next.set(address(m.id), { mode: 'session', memberId: m.id });
+      }
+      const order = leaseOrdering(roster);
+      if (writer) {
+        const invites = browserInviteGrants(dataDir);
+        const present = new Set<string>();
+        const writerAuthority = invites.length ? rendezvousAuthority(transaction(dataDir, activeWriter), roster.workspaceId) : '';
+        if (invites.length && rendezvousNamespace(writerAuthority) !== ns) throw new Error('Writer namespace mismatch');
+        for (const row of invites) {
+          const peer = address(inviteRelayId(row.inviteId));
+          present.add(peer);
+          const grant = row.active ? { digest: row.relayDigest, expiresAt: row.expiresAt, only: own } : null;
+          const state = grant ? String(row.expiresAt) : 'spent';
+          if (row.active && published.has(peer) && published.get(peer) !== 'spent') next.set(peer, { mode: 'pair', inviteId: row.inviteId });
+          if (published.get(peer) === state || publishing.has(peer) || publishing.size >= 4 ||
+              Date.now() < (publicationRetry.get(peer) ?? 0)) continue;
+          publishing.add(peer);
+          void broker.grant({ type: 'grant', peer, authority: writerAuthority, revision: order, grant }, abort.signal)
+            .then(() => { if (namespace === ns) { published.set(peer, state); publicationRetry.delete(peer); } })
+            .catch(error => publicationRetry.set(peer, Date.now() + (error instanceof RendezvousBrokerError && error.status === 429 ? 60_000 : 5000)))
+            .finally(() => publishing.delete(peer));
+        }
+        for (const peer of published.keys()) if (!present.has(peer)) published.delete(peer);
+      }
+      endpoints = next;
+      revision = String(order);
+      for (const peer of muxes.keys()) if (!next.has(peer)) void dropMux(peer);
+      for (const peer of denied.keys()) if (!next.has(peer)) denied.delete(peer);
+      for (const peer of probeIndividually) if (!next.has(peer)) probeIndividually.delete(peer);
+      if (!next.size) { reset(); return; }
+      if (busy || Date.now() < retryAt) return;
+      // A replica can receive the signed roster before the writer publishes its broker grants.
+      const missing = [...next.keys()].filter(peer => {
+        const refusal = denied.get(peer);
+        return !muxes.has(peer) && !retiring.has(peer) && (!refusal || refusal.revision !== revision || Date.now() >= refusal.retryAt);
+      });
+      if (!missing.length) return;
+      busy = true;
+      const unchecked = missing.filter(peer => !probeIndividually.has(peer));
+      const peers = unchecked.length ? unchecked.slice(0, RELAY_MAX_PEERS) : missing.slice(0, 1);
+      const attemptRevision = revision;
+      const source: RelayClient = client ?? new RelayClient({ brokerOrigin, fetch, identity: { namespace: ns, peer: own, secret: key.secret },
+        peers, onChannelLost(lost) { dropMux(lost); denied.set(lost, { revision, retryAt: Date.now() + 30_000 }); },
+        onState(state) {
+          if (client !== source) return;
+          if (state === 'connecting' && muxes.size) {
+            // With relay history disabled a dropped WebSocket invalidates all in-flight TLS streams.
+            for (const mux of muxes.values()) mux.disconnect();
+          }
+          if (state === 'disconnected' || state === 'unauthorized') reset();
+        } });
+      const existing = !!client;
+      client = source;
+      const connect = async () => {
+        if (writer && options.refreshMemberGrants && !refreshing) {
+          refreshing = true;
+          void options.refreshMemberGrants().catch(() => {}).finally(() => { refreshing = false; });
+        }
+        if (client !== source) return;
+        const channels = existing ? await source.addPeers(peers) : await source.connect();
+        for (const channel of channels) { attach(channel, source); denied.delete(channel.peer); probeIndividually.delete(channel.peer); }
+        delay = 1000;
+      };
+      void connect().catch(error => {
+        if (error instanceof RelayAuthorizationError) {
+          if (peers.length > 1) {
+            // The broker rejects a whole batch when one grant is pending.
+            for (const peer of peers) probeIndividually.add(peer);
+          } else {
+            const [peer] = peers;
+            if (!denied.has(peer)) console.warn('[Bridge] Browser relay grant pending or refused');
+            denied.set(peer, { revision: attemptRevision, retryAt: Date.now() + 5000 });
+          }
+        }
+        else { retryAt = Date.now() + delay; delay = Math.min(30_000, 2 * delay); }
+        if (!existing && client === source) reset();
+      }).finally(() => { busy = false; });
+    } catch { endpoints.clear(); reset(); }
+  };
+  tick();
+  return { tick, sessions, close() { abort.abort(); endpoints.clear(); reset(); sessions.close(); } };
+}
+
+export function browserRelayAvailable() { return peerHybridTlsAvailable(true); }

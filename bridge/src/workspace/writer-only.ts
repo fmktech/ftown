@@ -8,6 +8,9 @@ import { acquireReadyWorkspaceBridgeInstance } from './cutover.js';
 import { createPrivateFile } from './device.js';
 import { DEFAULT_ENROLLMENT_PORT, startWorkspaceEnrollmentListener } from './listener.js';
 
+import { startBrowserRelay } from './browser-relay.js';
+import { WorkspaceRendezvous } from './rendezvous.js';
+
 type WriterAddress = { host: string; port?: string };
 
 function enrollmentAddress(options: WriterAddress, minimumPort: number): { host: string; port: number } {
@@ -20,7 +23,7 @@ function enrollmentAddress(options: WriterAddress, minimumPort: number): { host:
 }
 
 /** Serve the existing native enrollment protocol without starting the bridge application. */
-export async function runWorkspaceWriter(dataDir: string, options: WriterAddress): Promise<void> {
+export async function runWorkspaceWriter(dataDir: string, options: WriterAddress & { browserRelay?: string }): Promise<void> {
   const address = enrollmentAddress(options, 0);
   const uid = process.getuid?.();
   if (uid === undefined || uid === 0) throw new Error('Run the enrollment writer under a dedicated non-root Unix account');
@@ -49,7 +52,24 @@ export async function runWorkspaceWriter(dataDir: string, options: WriterAddress
 
     const listener = await startWorkspaceEnrollmentListener(directory, address);
     let renewal: NodeJS.Timeout | undefined;
+    let relayTimer: NodeJS.Timeout | undefined;
+    let relay: ReturnType<typeof startBrowserRelay> | undefined;
+    let grants: WorkspaceRendezvous | undefined;
     try {
+      if (options.browserRelay) {
+        const snapshot = () => {
+          const roster = readWorkspace(directory);
+          if (!roster) throw new Error('Workspace unavailable');
+          return roster;
+        };
+        grants = new WorkspaceRendezvous({ dataDir: directory, memberId: state.writerId, snapshot, signingKey: identity.key,
+          localOnly: false, brokerOrigin: options.browserRelay, linked: () => [],
+          accept: async () => { throw new Error('Pairing only'); }, introduce: async () => { throw new Error('Pairing only'); } });
+        relay = startBrowserRelay({ dataDir: directory, memberId: state.writerId, brokerOrigin: options.browserRelay, pairingOnly: true,
+          refreshMemberGrants: () => grants!.refreshGrants(), application: { rpc: async () => ({ status: 403 }), openSocket: () => null } });
+        // Approval can add a device between ticks, even if its invitation has already gone away.
+        relayTimer = setInterval(() => { relay!.tick(); void grants!.refreshGrants().catch(() => {}); }, 1000);
+      }
       createPrivateFile(join(directory, 'workspace-v3', 'writer-only'), 'writer-only\n');
       renewal = setInterval(() => {
         try { exportWorkspaceState(directory); }
@@ -66,7 +86,7 @@ export async function runWorkspaceWriter(dataDir: string, options: WriterAddress
         console.log(JSON.stringify({ host: address.host, port: listener.port, workspaceId: state.workspaceId }));
       });
     } finally {
-      clearInterval(renewal);
+      clearInterval(renewal); clearInterval(relayTimer); relay?.close(); grants?.close();
       listener.close();
     }
   } finally {

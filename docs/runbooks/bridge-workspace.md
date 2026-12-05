@@ -15,7 +15,7 @@ The strict policy is the default. Keep the recovery kit and its passphrase avail
 
 The `--local-only` flag limits FTown discovery and data connections to available private paths, including a reachable VPN. The separate writer account provides enrollment isolation. Use `ftown bridges --probe --json` to see the authenticated peer, link type and negotiated protection. A direct link can reconnect after both ends restart. Machine reboot preserves project data. Terminals depend on the underlying session runtime.
 
-## Connect a strict client
+## Connect an installed strict client
 
 On the enrollment bridge itself, run `ftown dashboard`, confirm the local client enrollment on first use, and open the one-use browser URL it prints. Keep the command running. For a workspace in a custom data directory, pass `--data-dir` with that directory.
 
@@ -35,7 +35,26 @@ Each invitation file opens one short-lived signal slot for a single WebRTC negot
 
 `ftown workspace cancel <invite-id>` cancels an unused invitation. Revoking a member also cancels outstanding remote invitations. If approval was saved but the joining device lost its receipt, repeat the writer command with `--resume invite.json` and a fresh `--out` path. Share that new file with the same joining profile. The writer reuses the approved receipt and creates a fresh single-use signal slot. After enrollment, native dashboard control still needs a private route to its target bridge.
 
-## Connect an ordinary browser
+## Pair a browser profile or installed workspace app
+
+On the writer, authorize the HTTPS dashboard origin with the offline recovery kit. The command lists any enrolled peers whose support for the updated delegation still needs confirmation. Start application bridges with the same dashboard origin and with public workspace rendezvous enabled.
+
+```sh
+ftown workspace browser-devices authorize --origin https://ftown.ia.br --recovery-kit /private/path/ftown-recovery.json
+ftown invite --role browser --qr /private/path/ftown-pair.svg
+```
+
+1. Open the private link in the browser profile you want to enroll. For an installed iPhone app, add the workspace connect page to the Home Screen, open it there and paste the invitation. Give the installation a recognizable name.
+2. Choose **Prepare device**. Select an existing workspace passkey to add a device to that account, or create a passkey for a new workspace account. Choose **Confirm with passkey** to prove both the installation key and the account credential.
+3. On the writer, run `ftown workspace pending`. Compare the displayed code and review the device, account and prior device count. Key storage and app context are installation-reported labels. Run `ftown approve <invite-id> <comparison>` when they match.
+4. After receipt, select a bridge and unlock it with an active account passkey. Reopen the workspace connect page or installed app to reconnect. A separate browser profile or standalone app needs its own approved installation. A synced replica can continue serving enrolled devices during its signed lease when the writer goes offline.
+5. To revoke one installation, find its endpoint ID and current head with `ftown workspace status`, then run `ftown workspace revoke --head <head> -- <endpoint-id>`. Synced bridges close that device’s live sessions. Other devices on the account have independent keys and grants.
+
+Browser sessions use pinned TLS 1.3 over a scoped encrypted relay and upgrade to a fresh authenticated session over WebRTC when reachable. The dashboard reports the current path. Device keys use native ML-DSA-87 where available or a software signer with its seed wrapped at rest. The browser trusts its OS and the dashboard origin serving the application. That origin can use an installation key and read its open sessions. Self-hosted deployments need the workspace relay namespace, migration `0016_workspace_relay_scope.sql`, and bridge runtimes supporting ML-DSA-87 certificates and the hybrid TLS group.
+
+See the [browser workspace security design](../workspace/security-design.md) for the enrollment, transport and revocation controls.
+
+## Connect a standard passkey browser through a private gateway
 
 Choose `ftown init --policy standard` when you want standard WebAuthn access. This mode trusts the origin that serves the dashboard JavaScript. If someone else operates that origin and you need protection from a modified client, use the independently verified strict client. Start the enrollment bridge with `--api-url` set to the stable HTTPS FTown UI origin you use. In a second terminal on that bridge:
 
@@ -55,7 +74,7 @@ export FTOWN_WORKSPACE_BROWSER_KEY=/private/path/studio-key.pem
 ftown start --api-url https://your-ftown-ui.example
 ```
 
-Pass `--browser-gateway https://studio.example:8443` when generating the invitation from another shell. Configure each gateway to accept the same dashboard origin. The gateway serves encrypted browser operations and the terminal socket. The dashboard origin continues to serve the UI and owns the WebAuthn passkey. Ordinary ES256 passkeys use classical signatures. A strict workspace enforces the native credential at the destination.
+Pass `--browser-gateway https://studio.example:8443` when generating the invitation from another shell. Configure each gateway to accept the same dashboard origin. The gateway serves encrypted browser operations and the terminal socket. The dashboard origin continues to serve the UI and owns the WebAuthn passkey. Ordinary ES256 passkeys use classical signatures. The private gateway admits standard browser members. The separately authorized device flow above uses an installation key on every session.
 
 To make an alternate gateway available automatically, set `FTOWN_WORKSPACE_BROWSER_ORIGIN` on that bridge when running `ftown init --policy standard` or `ftown join`, and use the same address when starting the gateway. Unlock the browser once while a bridge with the current roster is reachable. A successful unlock saves the verified bridge identities and their signed gateway addresses in that browser profile. On a later unlock, the browser checks those private addresses and prompts with the same passkey at the same dashboard origin. The alternate needs an unexpired signed lease and a roster at least as current as the one the browser saved. A passkey prompt goes only to the gateway the browser selected for that unlock.
 
@@ -69,7 +88,7 @@ Transfer the URL through a trusted channel and open it in the enrolled browser p
 
 ## Network behavior
 
-Peers prefer an established authenticated path, then private TCP on LAN/VPN. Initial signed address hints and private discovery help them find each other after restart. An active same-workspace peer can introduce two others. Where enabled, remote rendezvous exchanges opaque, bounded signaling frames for a direct WebRTC connection. The shared service can observe IPs, timing and opaque channel identifiers. Commands, replies, terminal data, rosters and files stay on authenticated device connections. If network policy or NAT prevents a direct connection, use a private VPN or restore connectivity. An uncertain write should be checked at the destination before resubmission.
+Peers prefer an established authenticated path, then private TCP on LAN/VPN. Initial signed address hints and private discovery help them find each other after restart. An active same-workspace peer can introduce two others. Where enabled, remote rendezvous exchanges opaque, bounded signaling frames for a direct WebRTC connection. The shared service can observe IPs, timing and opaque channel identifiers. Native commands, replies, terminal data, rosters and files stay on authenticated device connections. Authorized browser installations can carry their TLS sessions through the shared relay. If network policy or NAT prevents a direct connection, use a private VPN or restore connectivity. An uncertain write should be checked at the destination before resubmission.
 
 The default TCP ports are 47641 for peer data, 47642 for enrollment/roster synchronization and 47644 for native client control. Configure `FTOWN_PEER_LAN_PORT`, `FTOWN_WORKSPACE_ENROLLMENT_PORT` and `FTOWN_WORKSPACE_NATIVE_PORT` when necessary. Keep listeners on trusted private interfaces. Public rendezvous uses the FTown app host and its workspace-rendezvous database migration. `FTOWN_WORKSPACE_PRESENCE=0` opts out of idle public signaling presence. `--local-only` also disables public signaling for outbound FTown dials.
 
@@ -81,7 +100,7 @@ The default TCP ports are 47641 for peer data, 47642 for enrollment/roster synch
 | Enrollment writer is offline | Bridges can use and forward a currently signed roster. New enrollment, revocation and lease renewal need the writer. |
 | Both bridges restart while disconnected from the internet | They can reconnect from persisted private hints or pairwise LAN discovery while their signed authorizations are valid. |
 | Web UI host is offline | An installed client serves its bundled UI. A standard browser that saved its workspace shell can reopen it and unlock a reachable private gateway. A first visit needs the web UI host. |
-| Networks permit only relayed data | FTown reports that the destination is unreachable. A private VPN can provide the direct route. |
+| Networks permit only relayed data | Authorized browser devices use the encrypted relay. For native links, a private VPN can provide the direct route. |
 
 ## Revoke, hand off and migrate
 

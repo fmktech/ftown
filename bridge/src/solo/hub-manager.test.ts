@@ -233,29 +233,27 @@ describe('writeHubConfig', () => {
     assert.equal(client.allow_anonymous_connect_without_token, false);
   });
 
-  it('keeps explicit namespace options and non-namespaced defaults in sync with development config', async () => {
-    const prodConfigPath = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..', 'centrifugo', 'config.json');
-    const prodConfig = JSON.parse(readFileSync(prodConfigPath, 'utf8')) as { channel: { namespaces: unknown; without_namespace: Record<string, unknown> } };
-    assert.deepEqual(HUB_NAMESPACES, prodConfig.channel.namespaces);
-    for (const [key, value] of Object.entries(HUB_CHANNEL_DEFAULTS)) {
-      assert.deepEqual(value, prodConfig.channel.without_namespace[key], `without_namespace.${key} drifted`);
+  it('emits the shared dashboard policies and omits the hosted workspace relay namespace', async () => {
+    type Config = { channel: { namespaces: Array<{ name: string } & Record<string, unknown>>; without_namespace: Record<string, unknown> } };
+    const dev = JSON.parse(readFileSync(new URL('../../../centrifugo/config.json', import.meta.url), 'utf8')) as Config;
+    const configPath = path.join(tmpDir('cfg-drift'), 'hub.json');
+    await writeHubConfig(configPath, { port: 8043, secret: 'drift-guard-secret-value' });
+    const solo = JSON.parse(readFileSync(configPath, 'utf8')) as Config;
+    // Only the hosted workspace broker issues scoped subscription tokens for wsr.
+    assert.deepEqual(solo.channel.namespaces, dev.channel.namespaces.filter(namespace => namespace.name !== 'wsr'));
+    for (const key of Object.keys(HUB_CHANNEL_DEFAULTS)) {
+      assert.deepEqual(solo.channel.without_namespace[key], dev.channel.without_namespace[key], `without_namespace.${key} drifted`);
     }
     // Named namespaces do not inherit without_namespace. Both dashboard
     // channels need their own explicit recovery and retention policy.
-    const sessions = HUB_NAMESPACES.find(namespace => namespace.name === 'sessions');
+    const sessions = solo.channel.namespaces.find(namespace => namespace.name === 'sessions');
     assert.equal(sessions?.force_recovery, true);
     assert.equal(sessions?.history_size, 500);
     assert.equal(sessions?.history_ttl, '1h');
-    const board = HUB_NAMESPACES.find(namespace => namespace.name === 'session-board');
+    const board = solo.channel.namespaces.find(namespace => namespace.name === 'session-board');
     assert.equal(board?.force_recovery, true);
     assert.equal(board?.history_size, 5);
     assert.equal(board?.history_ttl, '60s');
-    const dir = tmpDir('cfg-drift');
-    const configPath = path.join(dir, 'hub.json');
-    await writeHubConfig(configPath, { port: 8043, secret: 'drift-guard-secret-value' });
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as { channel: { namespaces: unknown; without_namespace: Record<string, unknown> } };
-    assert.deepEqual(parsed.channel.namespaces, prodConfig.channel.namespaces);
-    for (const [key, value] of Object.entries(HUB_CHANNEL_DEFAULTS)) assert.deepEqual(parsed.channel.without_namespace[key], value);
   });
 
   it('starts from nested v6 port and token fields without an HTTP listener or real child', async () => {

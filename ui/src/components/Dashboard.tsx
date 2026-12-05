@@ -80,6 +80,7 @@ interface DashboardProps {
   transport: TerminalTransportApi | null;
   onDisconnect: () => void;
   localMode?: boolean;
+  workspacePath?: string;
   /**
    * Set only by the account (passkey ledger) dashboard: the signed-in accountId. Solo (userId "solo") and local ("local") leave it
    * unset, so their Security panel keeps the invitation flow.
@@ -135,7 +136,7 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
   return changed ? next : previous;
 }
 
-export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, localMode = false, accountId = null }: DashboardProps) {
+export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspacePath, localMode = false, accountId = null }: DashboardProps) {
   const connectCommand = buildBridgeCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const startCommand = buildBridgeStartCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -376,9 +377,9 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
     return [...known.values()];
   }, [bridges, securityRuntime, securityGeneration, peerRoutes]);
   const bridgeIdentities = useBridgeIdentities(accountId ?? userId, securityBridges, rawSessions);
-  const currentComputerIds = useMemo(() => deriveCurrentComputerIds({ localMode, connectionStatus,
+  const currentComputerIds = useMemo(() => workspacePath ? new Set<string>() : deriveCurrentComputerIds({ localMode, connectionStatus,
     localBridgeId: client?.sessionSnapshotBridgeId, sessions: rawSessions, transport, bridges: securityBridges }),
-  [localMode, connectionStatus, client, rawSessions, transport, securityBridges, localityGeneration]);
+  [localMode, workspacePath, connectionStatus, client, rawSessions, transport, securityBridges, localityGeneration]);
   const executeSecurity = useCallback(<C extends SecurityCommand>(command: C): Promise<SecurityCommandResults[C["type"]]> => {
     if (!client?.executeSecurity) return Promise.reject({ code: "security_setup_required" });
     return client.executeSecurity(command);
@@ -1020,6 +1021,7 @@ PY`;
             <HeaderTooltip label={`Computers: ${bridges.length} connected`} className="flex items-center">
               <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${bridges.length} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{bridges.length}</span></span></button>
             </HeaderTooltip>
+            {workspacePath ? <span role="status">{workspacePath}</span> : <>
             <HeaderTooltip label={selectedTransportMode === "local" ? "Local: this computer" : localMode && connectionStatus === "connected" ? "Local: controller connected" : "Local: not in use"} focusable className={`${selectedTransportMode === "local" || localMode ? "flex" : "hidden md:flex"} items-center`}>
               <span role="img" aria-label={selectedTransportMode === "local" ? "Selected terminal: Local" : localMode && connectionStatus === "connected" ? "Local controller connected" : "No selected Local terminal"} style={{ color: selectedTransportMode === "local" || localMode && connectionStatus === "connected" ? "var(--status-running)" : "var(--text-faint)" }}><NavigationIcon kind="local" /></span>
             </HeaderTooltip>
@@ -1032,6 +1034,7 @@ PY`;
                   <span role="img" aria-label={`Cloud ${connectionStatus}${selectedTransportMode === "centrifugo" ? "; selected terminal: Cloud" : ""}`} style={{ color: connectionStatus === "connected" ? "var(--text-muted)" : "var(--status-pending)" }}><NavigationIcon kind="cloud" /></span>
                 </CloudConnectionNotice>
               </div>}
+            </>}
           </div>
           <HeaderTooltip label="Dashboard menu" className="flex md:hidden">
           <button ref={navigationButtonRef} type="button" className="btn-ghost flex min-h-11 min-w-11 items-center justify-center" aria-label={showNavigation ? "Close navigation menu" : "Open navigation menu"} aria-expanded={showNavigation} aria-controls="dashboard-navigation" onClick={() => setShowNavigation(value => !value)}><NavigationIcon kind="menu" /></button>
@@ -1045,7 +1048,7 @@ PY`;
             <PushNotificationsControl localMode={localMode} accountId={userId} presentation="responsive" />
             <HeaderTooltip label="Security: computer and browser access" className="flex"><button type="button" className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center" style={{ padding: "4px 6px" }} aria-label="Open security" onClick={() => openSecurity()}><SecurityLockIcon state="unknown" /><span className="md:sr-only">Security</span></button></HeaderTooltip>
             {!accountId && <HeaderTooltip label={localMode ? "Switch to cloud" : "Switch to this computer"} className="flex"><a href={localMode ? "/dashboard" : "/local"} style={{ padding: "4px 6px" }} aria-label={localMode ? "Use Cloud" : "Use This computer"} onClick={localMode ? () => closeNavigation() : event => { event.preventDefault(); closeNavigation(); void prepareLocalAccess().then(() => { window.location.href = "/local"; }); }} className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center"><NavigationIcon kind="switch" /><span className="md:sr-only">{localMode ? "Cloud" : "This computer"}</span></a></HeaderTooltip>}
-            <p className="text-xs text-[var(--text-muted)] md:hidden">{localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`} · Selected terminal: {selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
+            <p className="text-xs text-[var(--text-muted)] md:hidden">{workspacePath ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"
@@ -1152,7 +1155,7 @@ PY`;
                     e.currentTarget.style.background = "none";
                   }}
                 >
-                  {localMode ? "Forget this browser" : "Disconnect"}
+                  {workspacePath ? "Return to bridges" : localMode ? "Forget this browser" : "Disconnect"}
                 </button>
               </div>
             )}
@@ -1480,8 +1483,10 @@ PY`;
           <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
           <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && commandReadyIds.has(selectedSession.bridgeId)} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
           <Terminal
+            key={workspacePath}
+            workspacePath={workspacePath}
             ref={terminalRef}
-            transport={transport}
+            transport={workspacePath === "Reconnecting" ? null : transport}
             sessionId={selectedSessionId}
             bridgeId={selectedSession?.bridgeId ?? null}
             isRunning={selectedSession?.status === "running"}

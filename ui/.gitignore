@@ -1,3 +1,13 @@
 
 # solo panel packaging output
 dist-package/
+
+# ftown-tls build product copied by scripts/sync-ftown-tls.mjs
+public/workspace/ftown-tls.wasm
+
+!/wasm/ftown-tls/dist/
+/wasm/ftown-tls/dist/*
+!/wasm/ftown-tls/dist/manifest.json
+!/wasm/ftown-tls/dist/ftown-tls.wasm
+!/wasm/ftown-tls/dist/ftown-tls.web.mjs
+!/wasm/ftown-tls/dist/ftown-tls.node.mjs

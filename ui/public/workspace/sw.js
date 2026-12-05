@@ -1,13 +1,14 @@
 /* Offline access is explicitly enabled after browser enrollment. Each build installs its public shell as one unit. */
 const origin = self.location.origin;
 const shell = '/workspace/connect';
+const wasm = '/workspace/ftown-tls.wasm';
 const build = new URL(self.location.href).searchParams.get('build');
 const cacheName = 'ftown-workspace-shell-' + build;
 const assetPath = /^\/_next\/static\/[a-zA-Z0-9_./%()~-]+\.(?:js|css|woff2?)$/;
 function asset(value, base) {
   const url = new URL(value, base);
   const deployment = !url.search || /^\?dpl=[a-zA-Z0-9_-]{1,100}$/.test(url.search);
-  return url.origin === origin && deployment && assetPath.test(url.pathname) ? url.href : null;
+  return url.origin === origin && deployment && (assetPath.test(url.pathname) || url.pathname === wasm) ? url.href : null;
 }
 function request(url) {
   return new Request(url, { credentials: 'omit', redirect: 'error', cache: 'reload', referrerPolicy: 'no-referrer' });
@@ -18,7 +19,7 @@ async function cacheShell() {
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) throw new Error('Workspace shell unavailable');
   const html = await response.clone().text();
   if (!html.includes('<meta name="ftown-workspace-build" content="' + build + '"')) throw new Error('Workspace build changed');
-  const resources = new Set();
+  const resources = new Set([new URL(wasm, origin).href]);
   for (const match of html.matchAll(/\b(?:src|href)=["']([^"']+)["']/g)) {
     const url = asset(match[1], origin);
     if (url) resources.add(url);

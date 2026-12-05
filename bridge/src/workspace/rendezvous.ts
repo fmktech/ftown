@@ -135,7 +135,8 @@ export class WorkspaceRendezvous {
     // The ledger issues a new lease with each membership revision. Resending a current grant is idempotent.
     let conflict: RendezvousBrokerError | undefined;
     const revoke = roster.revoked.map(id => ({ id, grant: null }));
-    const active = roster.members.flatMap(member => member.role === 'bridge' && signalId(member.rendezvousGrantDigest)
+    const active = roster.members.flatMap(member => (member.role === 'bridge' || member.role === 'pq-browser') &&
+      signalId(member.rendezvousGrantDigest)
       ? [{ id: member.id, grant: { digest: member.rendezvousGrantDigest, expiresAt: roster.leaseUntil } }] : []);
     for (const update of [...revoke, ...active]) {
       const peer = rendezvousAddress(roster.workspaceId, update.id);

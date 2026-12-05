@@ -10,7 +10,7 @@
       "http://localhost:3002"
     ],
     "allow_anonymous_connect_without_token": false,
-    "channel_limit": 256,
+    "channel_limit": 1024,
     "queue_max_size": 67108864,
     "stale_close_delay": "30s",
     "ping_interval": "10s",
@@ -101,6 +101,21 @@
         "force_push_join_leave": true,
         "allow_presence_for_subscriber": true,
         "allow_publish_for_client": true
+      },
+      {
+        "name": "wsr",
+        "channel_regex": "^[A-Za-z0-9_-]{43}\\.[A-Za-z0-9_-]{43}\\.[A-Za-z0-9_-]{43}$",
+        "allow_publish_for_subscriber": true,
+        "allow_publish_for_anonymous": true,
+        "allow_subscribe_for_client": false,
+        "allow_publish_for_client": false,
+        "allow_user_limited_channels": false,
+        "allow_history_for_subscriber": false,
+        "allow_presence_for_subscriber": false,
+        "presence": false,
+        "join_leave": false,
+        "force_push_join_leave": false,
+        "force_recovery": false
       }
     ]
   },

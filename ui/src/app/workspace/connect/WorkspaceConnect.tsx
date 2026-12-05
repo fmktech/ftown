@@ -18,7 +18,52 @@ function feedback(error: unknown, gateway?: string): string {
   return error instanceof Error ? error.message : 'Could not connect to the workspace.';
 }
 
+import { PasteInvitation } from './PasteInvitation';
+import { PqWorkspace, pairStorageKey } from './PqWorkspace';
+import { parseWorkspacePairingLink, type WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
+import { listDevices, loadDevice } from '@/lib/pq/device-store';
+
 export function WorkspaceConnect() {
+  const [view, setView] = useState<'loading' | 'legacy' | 'device'>('loading');
+  const [pair, setPair] = useState<WorkspacePairingLink | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    const route = async () => {
+      const fragment = window.location.hash;
+      const key = pairStorageKey();
+      if (fragment && !fragment.startsWith('#pair=')) { sessionStorage.removeItem(key); setView('legacy'); return; }
+      const raw = fragment || sessionStorage.getItem(key);
+      if (raw) {
+        if (fragment) history.replaceState(history.state, '', location.pathname + location.search);
+        // An approved installation may still fetch its receipt after the invitation closes.
+        const now = Date.now();
+        const resuming = !fragment && sessionStorage.getItem(key) === raw;
+        const link = parseWorkspacePairingLink(raw, location.origin, resuming ? now - 15 * 60_000 : now);
+        if (link.expiresAt <= now) {
+          const pending = (await loadDevice(link.workspaceId))?.pending as import('@/lib/pq/pair-device').PendingPair | undefined;
+          if (pending?.inviteId !== link.inviteId || !pending.verified) throw new Error('The workspace invitation has expired');
+        }
+        if (!live) return;
+        sessionStorage.setItem(key, raw); setPair(link); setView('device'); return;
+      }
+      const rows = await listDevices().catch(() => []);
+      if (live) setView(rows.some(row => row.ok && row.device.state === 'enrolled') ? 'device' : 'legacy');
+    };
+    void route().catch(e => { sessionStorage.removeItem(pairStorageKey()); if (live) setError(e.message); });
+    return () => { live = false; };
+  }, []);
+  if (error) return <main className="space-y-4 p-6"><p role="alert">{error}</p>
+    <button className={button} onClick={() => location.replace(location.pathname)}>Return to workspaces</button></main>;
+  if (view === 'loading') return <main role="status">Opening workspace…</main>;
+  const openPair = (fragment: string) => {
+    const link = parseWorkspacePairingLink(fragment, location.origin);
+    sessionStorage.setItem(pairStorageKey(), fragment); setPair(link); setView('device');
+  };
+  return view === 'device' ? <PqWorkspace key={pair?.inviteId} invitation={pair} onInvitation={openPair} /> : <LegacyWorkspaceConnect onInvitation={openPair} />;
+}
+
+function LegacyWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: string) => void }) {
   const [invite, setInvite] = useState<WorkspaceBrowserInvitation | null>(null);
   const [device, setDevice] = useState<WorkspaceBrowserDevice | null>(null);
   const [label, setLabel] = useState('This browser');
@@ -219,7 +264,8 @@ export function WorkspaceConnect() {
           sessionStorage.removeItem(enrollmentKey); sessionStorage.removeItem(inviteKey); setChecking(false); setInvite(null); setAttempt(null); setDevice(rememberedWorkspace()); setError('');
         }}>Close invitation</button>
       </> : <>
-        <p className="text-sm">Open the private browser invitation from your enrollment bridge. To connect from your phone, join the bridge’s Wi-Fi or VPN and use its HTTPS gateway invitation.</p>
+        <p className="text-sm">Open the private invitation from your enrollment bridge. To pair an installed app, paste the device invitation here.</p>
+        <PasteInvitation open={onInvitation} />
         <button className="btn-ghost min-h-11" onClick={() => setStrict(true)}>Use the installed client</button>
       </>}
       {!strict && (device || invite) && !prepared && !checking && <button className="btn-ghost min-h-11" onClick={() => { setError(''); setRetry(value => value + 1); }}>Reconnect to bridge</button>}

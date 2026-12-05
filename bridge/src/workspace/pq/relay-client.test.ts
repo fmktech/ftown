@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import test from 'node:test';
+import * as wire from '../rendezvous-wire.js';
+import * as client from './relay-client.js';
+
+const id = () => randomBytes(32).toString('base64url');
+const jwtLike = 'aaa.bbb.ccc';
+
+test('the browser-safe relay naming and response checks match rendezvous-wire', () => {
+  assert.equal(client.RELAY_MAX_PEERS, wire.RELAY_MAX_PEERS);
+  assert.equal(client.RELAY_TOKEN_TTL_MS, wire.RELAY_TOKEN_TTL_MS);
+  assert.equal(client.RELAY_PATH, wire.RENDEZVOUS_PATH);
+  const [namespace, peer, other] = [id(), id(), id()];
+  const [low, high] = [peer, other].sort();
+  for (const pair of [client.relayPairChannel, wire.relayPairChannel]) {
+    assert.equal(pair(namespace, peer, other), `wsr:${namespace}.${low}.${high}`);
+    assert.equal(pair(namespace, other, peer), `wsr:${namespace}.${low}.${high}`);
+    assert.throws(() => pair(namespace, peer, peer));
+    // A 32-byte value never ends in 'B' in canonical base64url.
+    for (const bad of [[`${namespace.slice(0, 42)}B`, peer, other], [namespace, peer.slice(0, 42), other], [namespace, peer, `${other}#`],
+      [namespace, peer, `${other}=`], ['x', peer, other]]) assert.throws(() => pair(bad[0], bad[1], bad[2]));
+  }
+  const request = { namespace, peer, peers: [other] };
+  const good = {
+    url: 'wss://relay.example/connection/websocket', token: jwtLike,
+    expiresAt: Date.now() + 60_000, channels: [{ peer: other, channel: client.relayPairChannel(namespace, peer, other), token: jwtLike }],
+  };
+  const variants: unknown[] = [
+    good,
+    { ...good, url: 'ws://relay.example/connection/websocket' },
+    { ...good, url: 'ws://localhost:8000/connection/websocket' },
+    { ...good, user: '' },
+    { ...good, channels: [{ ...good.channels[0], channel: client.relayPairChannel(namespace, other, id()) }] },
+    { ...good, channels: [{ ...good.channels[0], peer: id() }] },
+    { ...good, expiresAt: Date.now() - 1 },
+    { ...good, expiresAt: Date.now() + 60 * 60_000 },
+    { ...good, expiresAt: Date.now() + 11 * 60_000 },
+    { ...good, channels: [{ ...good.channels[0], channel: client.relayPairChannel(id(), peer, other) }] },
+    { ...good, channels: [] },
+    { ...good, token: 'not a jwt' },
+    { ...good, extra: 1 },
+  ];
+  for (const value of variants) {
+    assert.deepEqual(client.parseRelayResponse(value, request), wire.parseRelayResponse(value, request));
+  }
+  assert.ok(client.parseRelayResponse(good, request));
+  assert.equal(client.parseRelayResponse(variants[1], request), null);
+});
+
+test('a broker refusal stops the client instead of retrying', async () => {
+  let calls = 0;
+  const relay = new client.RelayClient({
+    brokerOrigin: 'https://broker.example', peers: [id()], identity: { namespace: id(), peer: id(), secret: id() },
+    fetch: async () => { calls++; return Response.json({ error: 'unauthorized' }, { status: 401 }); },
+  });
+  await assert.rejects(relay.connect(), client.RelayAuthorizationError);
+  await assert.rejects(relay.connect(), /already|refused/);
+  assert.equal(calls, 1);
+});

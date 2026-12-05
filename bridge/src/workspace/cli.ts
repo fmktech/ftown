@@ -8,11 +8,14 @@ import { resolveDefaultDataDir, resolveFtownHome } from '../ftown-home.js';
 import { privateHost, lanAddress, type PeerLanAddress } from '../peer-lan-address.js';
 import { workspaceBrowserBookmarkLink, workspaceBrowserLink } from './browser-invitation.js';
 import {
+  digest,
   exportWorkspaceState,
   importWorkspaceState,
+  peerLedgerVersions,
   prepareWorkspaceHandoff,
   type WriterHandoff,
   readWorkspace,
+  revokeAccountCredential,
   revokeWorkspaceMember,
   verifyWorkspaceState,
   workspaceRole,
@@ -25,7 +28,14 @@ import {
   assertWorkspaceCutoverReady,
   assertWorkspaceCutoverRecoveryAllowed,
 } from './cutover.js';
-import { acceptWorkspaceHandoff, createPrivateFile, initializeWorkspace, recoverWorkspace } from './device.js';
+import {
+  acceptWorkspaceHandoff,
+  authorizeBrowserDevices,
+  createPrivateFile,
+  initializeWorkspace,
+  recoverWorkspace,
+} from './device.js';
+import { createWorkspacePairingLink } from './pq/pairing-link.js';
 import {
   approveWorkspaceJoin,
   cancelWorkspaceInvite,
@@ -171,7 +181,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
     .command('invite')
     .description('Create a one-use enrollment invitation')
     .option('--json', 'Print the machine-readable invitation (automatic when output is piped)')
-    .option('--role <role>', 'bridge, client, or browser (defaults to bridge)')
+    .option('--role <role>', 'bridge, client, browser, or pq-browser (defaults to bridge)')
     .option('--origin <origin>', 'Trusted HTTPS dashboard origin (defaults to the running bridge’s API origin)')
     .option('--host <private-ip>', 'Enrollment listener address')
     .option('--port <port>', 'Enrollment listener port')
@@ -187,7 +197,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
       assertWorkspaceCutoverReady(dir());
       const role = options.role === undefined ? undefined : workspaceRole.parse(options.role);
       if (options.remoteRequest) {
-        if (role === 'browser' || !options.broker || !options.out || options.origin || options.host || options.port ||
+        if (role === 'browser' || role === 'pq-browser' || !options.broker || !options.out || options.origin || options.host || options.port ||
             options.qr || options.browserGateway || options.browserPort)
           throw new Error('Use a native role with --remote-request, --broker and --out');
         const { serveRemoteWorkspaceInvite } = await import('./remote-enrollment.js');
@@ -204,6 +214,50 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
         return;
       }
       if (options.broker || options.out || options.resume || options.publicIce) throw new Error('Use --remote-request for remote enrollment');
+      if (role === 'pq-browser' || (role === 'browser' && readWorkspace(dir())?.delegationVersion === 4)) {
+        if (options.origin || options.browserGateway || options.browserPort || options.host || options.port)
+          throw new Error('Browser device invitations use the authorized dashboard origin; remove --origin, --browser-gateway, --browser-port, --host and --port');
+        const invite = createWorkspaceInvite(dir(), { role: 'pq-browser' });
+        const state = readWorkspace(dir());
+        if (!state?.rendezvousNamespace || state.workspaceId !== invite.workspaceId) {
+          cancelWorkspaceInvite(dir(), invite.inviteId);
+          throw new Error('This workspace has no rendezvous namespace. Transfer or reissue its writer before inviting browser devices.');
+        }
+        const url = createWorkspacePairingLink({
+          version: 1,
+          workspaceId: invite.workspaceId,
+          namespace: state.rendezvousNamespace,
+          writerId: invite.writer.id,
+          writerKeyDigest: digest(Buffer.from(invite.writer.publicKey, 'base64url')),
+          inviteId: invite.inviteId,
+          secret: invite.secret,
+          expiresAt: invite.expiresAt,
+          origin: invite.origin!,
+        });
+        if (options.qr) {
+          try {
+            const { writeWorkspaceInviteQr } = await import('./browser-qr.js');
+            await writeWorkspaceInviteQr(resolve(options.qr), url);
+          } catch (error) {
+            cancelWorkspaceInvite(dir(), invite.inviteId);
+            throw error;
+          }
+        }
+        if (process.stdout.isTTY && !options.json) {
+          console.log(`Open this private link in the browser you want to enroll:\n${url}`);
+          if (options.qr) console.log(`QR code: ${resolve(options.qr)}`);
+          console.log(`Invitation ID: ${invite.inviteId}. When the browser shows a code, compare it with ftown workspace pending and run: ftown approve ${invite.inviteId} <code>`);
+          return;
+        }
+        print({
+          inviteId: invite.inviteId,
+          role: invite.role,
+          expiresAt: invite.expiresAt,
+          url,
+          ...(options.qr ? { qr: resolve(options.qr) } : {}),
+        });
+        return;
+      }
       if (options.qr && role !== 'browser') throw new Error('QR output requires a standard browser invitation');
       let browserPort: number | undefined;
       let browserOrigin: string | undefined = options.origin;
@@ -359,6 +413,69 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
         { workspaceId: state.workspaceId, endpointId: member.id, gatewayOrigin }) });
     });
   workspace.command('pending').action(() => print(listWorkspaceInvites(dir())));
+  const browserDevices = workspace
+    .command('browser-devices')
+    .description('Let browsers enroll their own post-quantum device keys');
+  browserDevices
+    .command('authorize')
+    .description('Reissue the writer delegation with the trusted dashboard origin for browser devices')
+    .requiredOption('--origin <origin>', 'HTTPS dashboard origin that owns the account passkeys')
+    .requiredOption('--recovery-kit <file>', 'Encrypted recovery kit for this workspace')
+    .option('--passphrase-file <file>', 'Read the kit passphrase from an owner-only file')
+    .option(
+      '--acknowledge <endpoint-id>',
+      'Proceed although this device has not confirmed it can read the updated ledger (repeatable)',
+      (value: string, previous: string[] = []) => [...previous, value],
+    )
+    .action(async (opts) => {
+      const state = await authorizeBrowserDevices(
+        dir(),
+        resolve(opts.recoveryKit),
+        await secretInput('Recovery passphrase', opts.passphraseFile),
+        { origin: opts.origin, acknowledge: opts.acknowledge },
+      );
+      print({
+        workspaceId: state.workspaceId,
+        generation: state.generation,
+        head: state.head,
+        origin: state.browserDevices?.origin,
+      });
+    });
+  browserDevices.command('status').action(() => {
+    const state = readWorkspace(dir());
+    if (!state) throw new Error('Workspace not initialized');
+    const versions = peerLedgerVersions(dir());
+    print({
+      authorized: !!state.browserDevices,
+      ...(state.browserDevices ? { origin: state.browserDevices.origin } : {}),
+      devices: state.members
+        .filter((m) => m.role === 'bridge' || m.role === 'client')
+        .map((m) => ({
+          endpointId: m.id,
+          label: m.label,
+          role: m.role,
+          ...(m.id === state.writerId ? { writer: true } : {}),
+          ledgerVersion: versions[m.id]?.version ?? null,
+          observedAt: versions[m.id] ? new Date(versions[m.id].at).toISOString() : null,
+        })),
+    });
+  });
+  workspace.command('accounts').action(() => {
+    const state = readWorkspace(dir());
+    if (!state) throw new Error('Workspace not initialized');
+    print(
+      state.accounts.map((account) => ({
+        id: account.id,
+        credentials: account.credentials.map((c) => c.credentialId),
+        revokedCredentials: account.revokedCredentials.length,
+        devices: state.members.filter((m) => m.role === 'pq-browser' && m.account === account.id).map((m) => m.id),
+      })),
+    );
+  });
+  workspace
+    .command('account-credential-revoke <account-id> <credential-id>')
+    .requiredOption('--head <hash>', 'Expected head from workspace status')
+    .action((account, credentialId, opt) => print(revokeAccountCredential(dir(), account, credentialId, opt.head)));
   workspace.command('remote-request <file>')
     .description('Save the public native keys for an independently shared remote enrollment request')
     .action(async file => {
@@ -458,6 +575,7 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
     .description('Run native enrollment and state sync under a dedicated Unix account')
     .requiredOption('--host <private-ip>', 'Private LAN or VPN listen address')
     .option('--port <port>', 'Enrollment listener port')
+    .option('--browser-relay <origin>', 'Serve browser pairing through the workspace relay broker')
     .action(async (opts) => (await import('./writer-only.js')).runWorkspaceWriter(dir(), opts));
   workspace
     .command('owner')

@@ -1,0 +1,115 @@
+import type { BrowserSession, SessionSocket } from '../../../../bridge/src/workspace/pq/session-client';
+import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
+import type { WebSocketLike } from '../direct-transport/loopback-peer';
+import type { DeviceConnection } from './workspace-connection';
+import { openDirectCarrier } from './direct-carrier';
+
+type Path = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
+
+/** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
+export function workspaceDashboardTransport(initial: DeviceConnection, signal: AbortSignal, options: {
+  reconnect(): Promise<DeviceConnection>; changed(path: Path): void; locked(): void;
+}) {
+  let relay: DeviceConnection | undefined;
+  let direct: BrowserSession | undefined;
+  let busy = false, retryMs = 1000, hostOnly = true;
+  let restoreRelay = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const unlock = initial.session.unlockState;
+  const leaseTimer = setTimeout(options.locked, unlock.unlocked ? Math.max(0, unlock.until - Date.now()) : 0);
+  const sockets = new Set<() => void>();
+  const current = () => {
+    const session = direct ?? relay?.session;
+    if (!session?.unlockState.unlocked) throw new Error('Workspace session unavailable');
+    return session;
+  };
+  const schedule = (ms: number) => {
+    clearTimeout(timer);
+    if (!signal.aborted) timer = setTimeout(recover, ms);
+  };
+  const adopt = (link: DeviceConnection) => {
+    relay = link;
+    link.session.onLocked(options.locked);
+    link.session.onClose(() => {
+      if (relay !== link || signal.aborted) return;
+      relay = undefined; link.close();
+      restoreRelay = true; retryMs = 1000;
+      if (!direct) options.changed('Reconnecting');
+      schedule(0);
+    });
+  };
+  async function recover() {
+    if (busy || signal.aborted) return;
+    busy = true;
+    try {
+      if (!relay) {
+        restoreRelay = false;
+        const link = await options.reconnect();
+        if (signal.aborted) { link.close(); return; }
+        if (!link.session.unlockState.unlocked) { link.close(); options.locked(); return; }
+        adopt(link);
+        if (!direct) options.changed('Encrypted relay');
+      }
+      if (!direct && relay) {
+        const source = relay;
+        const local = hostOnly;
+        hostOnly = !local;
+        const carrier = await openDirectCarrier(source.session, signal, local);
+        const next = await source.authenticate(carrier);
+        if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
+        direct = next; hostOnly = true;
+        next.onClose(() => {
+          if (direct !== next || signal.aborted) return;
+          direct = undefined; options.changed(relay ? 'Encrypted relay' : 'Reconnecting'); schedule(1000);
+        });
+        next.onLocked(options.locked);
+        for (const close of [...sockets]) close();
+        options.changed('Direct connection');
+      }
+      retryMs = 1000;
+    } catch (error) {
+      if (!signal.aborted && !direct && !relay && error instanceof RelayAuthorizationError) { options.locked(); return; }
+      retryMs = Math.min(relay ? 60_000 : 10_000, 2 * retryMs);
+    } finally {
+      busy = false;
+      if (!relay || !direct) schedule(restoreRelay ? 0 : retryMs);
+    }
+  }
+  const wake = () => { if (!document.hidden) schedule(0); };
+  adopt(initial);
+  window.addEventListener('online', wake);
+  window.addEventListener('pageshow', wake);
+  document.addEventListener('visibilitychange', wake);
+  signal.addEventListener('abort', () => {
+    clearTimeout(timer); clearTimeout(leaseTimer); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
+  }, { once: true });
+  schedule(0);
+  return {
+    async request(path: string, packet: unknown, requestSignal?: AbortSignal) {
+      if (path !== '/api/security/events' && path !== '/api/security/envelope') throw new Error('Unknown workspace route');
+      const result = await current().rpc(path.endsWith('/events') ? 'events' : 'envelope', packet, requestSignal);
+      if (result.status !== 200) throw new Error('Encrypted workspace request refused');
+      return result.body;
+    },
+    socket(pairId: string): WebSocketLike {
+      let inner: SessionSocket | undefined;
+      let state = 0;
+      const finish = () => { if (state === 3) return; state = 3; sockets.delete(finish); inner?.close(); socket.onclose?.({}); };
+      const socket: WebSocketLike = { get readyState() { return state; }, onclose: null, onmessage: null, onopen: null, onerror: null,
+        close: finish, send(data) {
+          if (!inner || state !== 1) throw new Error('Terminal socket closed');
+          void inner.send(data).catch(finish);
+        } };
+      const session = current();
+      sockets.add(finish);
+      void session.openSocket(pairId).then(open => {
+        if (state === 3) { open.close(); return; }
+        inner = open; state = 1; open.onClose(finish); open.onMessage(data => socket.onmessage?.({ data }));
+        if (state === 1) socket.onopen?.({});
+      }).catch(finish);
+      return socket;
+    },
+  };
+}
+export type WorkspaceDashboardTransport = ReturnType<typeof workspaceDashboardTransport>;

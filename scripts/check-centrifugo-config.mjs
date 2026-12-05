@@ -28,6 +28,11 @@ function namespaces(fly) {
     { name: 'commands', ...permissions, allow_publish_for_client: true },
     { name: 'bridges', ...permissions, presence: true, join_leave: true, force_push_join_leave: true,
       allow_presence_for_subscriber: true, allow_publish_for_client: true },
+    { name: 'wsr', channel_regex: String.raw`^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$`,
+      allow_publish_for_subscriber: true, allow_publish_for_anonymous: true,
+      allow_subscribe_for_client: false, allow_publish_for_client: false, allow_user_limited_channels: false,
+      allow_history_for_subscriber: false, allow_presence_for_subscriber: false,
+      presence: false, join_leave: false, force_push_join_leave: false, force_recovery: false },
   ];
 }
 
@@ -40,9 +45,9 @@ export function expectedConfiguration(kind) {
     token: { audience: 'ftown:centrifugo', ...(!fly ? { hmac_secret_key: legacy ? '__CENTRIFUGO_TOKEN_HMAC_SECRET_KEY__' : e2e ? 'e2e-centrifugo-token-secret-0123456789abcdef' : 'your-centrifugo-token-secret-change-me' } : {}) },
     allowed_origins: fly ? ['https://ftown.ia.br'] : legacy ? ['*'] : e2e ? [...origins, 'https://localhost:8444'] : origins,
     allow_anonymous_connect_without_token: false,
-    ...(fly ? { disallow_anonymous_connection_tokens: true, connection_limit: 240,
+    ...(fly ? { disallow_anonymous_connection_tokens: false, connection_limit: 240,
       user_connection_limit: 128, connection_rate_limit: 50 } : {}),
-    channel_limit: fly ? 512 : legacy ? 4096 : 256,
+    channel_limit: legacy ? 4096 : 1024,
     queue_max_size: fly ? 8388608 : 67108864, stale_close_delay: '30s',
     ping_interval: '10s', pong_timeout: '5s',
   };
