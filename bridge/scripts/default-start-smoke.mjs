@@ -1,5 +1,5 @@
 // ROOT EXECUTION ONLY after build. Isolated HOME/PATH; no cloud/provider/database.
-// Prepared bare no-args startup is deliberately NOT run: it uses the cloud URL.
+// The standalone local fixture exercises shell and CLI control.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';

@@ -109,13 +109,18 @@ test.describe("mail delivery service", () => {
     }
   });
 
-  // (5) nudge/injection — SKIPPED. The idle nudge IS loopback-observable (it
-  // runner.write()s a one-line pointer into the session PTY, visible via
-  // /api/sessions/:id/screen), but it fires only after MAIL_NUDGE_DELAY_MS (5s)
-  // AND the long single-line pointer is subject to xterm/PTY line-wrapping, so a
-  // substring assertion on the rendered screen is genuinely flaky. Per the task's
-  // "SKIP rather than a flaky check" guidance, we do not assert it here.
-  test.skip("nudge injects a mail pointer into the session PTY", async () => {
-    // Intentionally empty: see the comment above for why this is skipped.
+  test("nudge injects a mail pointer into the session PTY", async () => {
+    const id = await createShellSessionApi(`e2e-nudge-${Date.now()}`);
+    try {
+      const sender = `NudgeSender${Date.now()}`;
+      await postMail(id, { body: "Wake the session", from: sender });
+      await expect.poll(async () => {
+        const screen = await bridgeApiFetch("GET", `/api/sessions/${id}/screen`);
+        expect(screen.status).toBe(200);
+        return (screen.body as { lines: string[] }).lines.join("").replace(/\s+/g, "");
+      }, { timeout: 20_000 }).toContain("ftownharnessmailread");
+    } finally {
+      await deleteSessionQuietly(id);
+    }
   });
 });

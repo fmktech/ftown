@@ -24,9 +24,9 @@ export function usage(): string {
   return `Usage: ftown [bridge options]
        ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
 
-With no subcommand, start the bridge. Run setup explicitly before the first start.
+With no subcommand, start the bridge. Run setup, then ftown init or ftown join before the first workspace start.
 Add --bridge <name|id> (or set FTOWN_BRIDGE) to run sessions, status, board, events, attention, brief,
-worktrees, plan, projects, boards, tickets or discuss commands on another bridge of your account.
+worktrees, plan, projects, boards, tickets or discuss commands on another bridge of your workspace.
 
 Subcommands:
   migrate     Import sessions and projects from an old bridge folder
@@ -41,7 +41,7 @@ Subcommands:
   client     Join and use a workspace with the trusted native client
   sessions   List, create, read and drive ftown agent sessions
   harness    Inspect and drive the local ftown-bridge harness
-  security   Pair browsers and inspect/revoke encrypted endpoints
+  security   Manage Solo browser access and inspect encrypted endpoints
   env        Manage per-provider machine tokens (~/.ftown/env.json)
   accounts   Manage registered Claude and Codex accounts
   quota      Subscription quota left, routing advice and model lists per harness (--json for agents)
@@ -56,7 +56,7 @@ Subcommands:
   brief      Manager brief for a session (show, set, note)
   worktrees  List or prune bridge-owned git worktrees
   plan       Manager plan list (add, start, done, drop, todo, edit, rm)
-  bridges    List the other bridges of this account (--probe to check which answer)
+  bridges    List the other bridges of this workspace (--probe to check which answer)
   instructions  Read bridge guidance or sync shared global instructions
   transfer   Copy a folder once between paired bridges`;
 }

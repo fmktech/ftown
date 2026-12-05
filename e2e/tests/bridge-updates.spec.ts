@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, sharedAccountId, waitForBridgeOnline } from "../helpers/app";
+import { login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
@@ -9,7 +9,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await login(page);
     await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === "/api/version" && response.ok()),
-      page.reload(),
+      reconnectDashboard(page),
     ]);
     await waitForBridgeOnline(page);
     const bridgeId = readBridgePointer().bridgeId;

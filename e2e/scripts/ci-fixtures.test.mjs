@@ -42,17 +42,6 @@ function playwrightConfig(browserHome, platform = 'linux', ci = true) {
   }, { process: { platform, env: { ...(ci ? { CI: 'true' } : {}), ...(browserHome === undefined ? {} : { E2E_BROWSER_HOME: browserHome }) } } }).default;
 }
 
-test('without CI the second passkey runs after the chromium project instead of as the setup teardown', () => {
-  const config = playwrightConfig(undefined, 'linux', false);
-  assert.deepEqual(Array.from(config.projects, project => project.name), ['setup', 'chromium', 'second-passkey']);
-  const [setup, chromium, secondPasskey] = config.projects;
-  // A partial local run (one file, --project=chromium) must not add the permanent passkey: no teardown.
-  assert.equal(setup.teardown, undefined);
-  assert.deepEqual(Array.from(chromium.dependencies), ['setup']);
-  // A plain local run is ordered setup -> chromium -> second-passkey.
-  assert.deepEqual(Array.from(secondPasskey.dependencies), ['chromium']);
-});
-
 test('setup and chromium projects share browser security settings; chromium depends on setup', () => {
   const config = playwrightConfig();
   assert.equal(config.workers, 1);
@@ -62,14 +51,8 @@ test('setup and chromium projects share browser security settings; chromium depe
   assert.equal(config.timeout, 90_000);
   assert.equal(config.expect.timeout, 15_000);
   assert.equal(config.use.actionTimeout, 15_000);
-  assert.deepEqual(Array.from(config.projects, project => project.name), ['setup', 'chromium', 'second-passkey']);
-  const [setup, chromium, secondPasskey] = config.projects;
-  // The permanent second authority runs last, as the setup project's teardown (after chromium, pass or fail).
-  assert.equal(setup.teardown, 'second-passkey');
-  assert.equal(secondPasskey.dependencies, undefined);
-  assert.equal(secondPasskey.use, chromium.use);
-  assert.ok(secondPasskey.testMatch.test(path.join(e2e, 'tests', 'second-passkey.spec.ts')));
-  assert.ok(chromium.testIgnore.test(path.join(e2e, 'tests', 'second-passkey.spec.ts')));
+  assert.deepEqual(Array.from(config.projects, project => project.name), ['setup', 'chromium']);
+  const [setup, chromium] = config.projects;
   assert.ok(setup.testMatch.test(path.join(e2e, 'tests', 'account.setup.ts')));
   assert.equal(setup.testMatch.test(path.join(e2e, 'tests', 'account.setup.ts.extra')), false);
   assert.equal(setup.dependencies, undefined);
@@ -171,15 +154,6 @@ test('parsePairingOutput returns the last link+code pair, else null', () => {
   assert.equal(parsePairingOutput(`${link(1)}\nType this code on the page to confirm it is this computer: 12345\n`), null);
 });
 
-test('session creation retry helper recognizes only encrypted admission refusals', () => {
-  const { TRANSIENT_CREATE_SESSION_REFUSAL } = helper('e2e/helpers/app.ts', {
-    '@playwright/test': {}, './config': {}, './bridge-api': {}, './passkey': {}, './readiness': {},
-  });
-  assert.equal(TRANSIENT_CREATE_SESSION_REFUSAL.test('Encrypted request rejected'), true);
-  assert.equal(TRANSIENT_CREATE_SESSION_REFUSAL.test('Bridge is starting'), false);
-  assert.equal(TRANSIENT_CREATE_SESSION_REFUSAL.test('permission_denied'), false);
-});
-
 test('isolated bridge readiness waits for the marker and reports timeout or exit', async () => {
   const { waitForBridgeReady } = helper('e2e/helpers/ledger-bridge.ts', {
     'node:child_process': {}, 'node:fs': {}, 'node:fs/promises': {}, 'node:path': path,
@@ -202,6 +176,7 @@ test('replacement bridge keeps the exact entrypoint, no removed flags, isolated 
   const tmuxDir = '/tmp/ftpk-Zz9Yy8';
   const spawned = []; const writes = []; const readiness = []; let unreferenced = false;
   const proc = {
+    execPath: "/usr/bin/node",
     env: { HOME: '/unowned', USERPROFILE: '/unowned', FTOWN_DATA_DIR: '/unowned/data', FTOWN_PUBLIC_URL: 'leak', TMUX: 'leak',
       TMUX_PANE: '%1', TMUX_TMPDIR: '/unowned/tmux', XDG_CONFIG_HOME: '/unowned/.config', OPENCODE_CONFIG_DIR: '/unowned/opencode', KEEP: 'preserved' },
     getuid: () => 501,
@@ -215,23 +190,23 @@ test('replacement bridge keeps the exact entrypoint, no removed flags, isolated 
     'node:child_process': { spawn: (...args) => { spawned.push(args); return { pid: 901, unref() { unreferenced = true; } }; } },
     'node:fs': {
       openSync: () => 33,
+      closeSync: () => {},
       readFileSync: file => {
         if (file === path.join(e2e, '.bridge.tmux')) return `${tmuxDir}\n`;
+        if (file === path.join(home, 'workspace-ports')) return '32001\n32002\n32003\n';
         assert.equal(file, path.join(e2e, '.bridge.pid')); return '73\n';
       },
       writeFileSync: (...args) => writes.push(args),
     },
     'node:path': path,
     './config': { E2E_DIR: e2e, BRIDGE_HOME: home, UI_BASE_URL: 'http://localhost:3001' },
-    './passkey': { sharedAccountId: () => 'acct-43-chars' },
-    './centrifugo': { waitForBridgePresence: async (account, opts) => { readiness.push(['presence', account, opts.min]); } },
     './bridge-api': { readBridgePointer: candidate => { assert.equal(candidate, home); readiness.push(['pointer', 901]); return { pid: 901 }; } },
     './ledger-bridge': { isolatedBridgeEnv },
   }, { process: proc, setTimeout: () => { throw new Error('unexpected readiness wait'); } });
   assert.equal(await restartBridge(), 901);
   assert.equal(spawned.length, 1);
   const [executable, args, options] = spawned[0];
-  assert.equal(executable, 'node');
+  assert.equal(executable, '/usr/bin/node');
   assert.deepEqual(Array.from(args), [path.join(root, 'bridge/dist/index.js'), '--api-url', 'http://localhost:3001']);
   for (const removed of ['--token', '--account', '--bootstrap']) assert.equal(args.includes(removed), false, removed);
   assert.equal(options.cwd, home);
@@ -241,8 +216,11 @@ test('replacement bridge keeps the exact entrypoint, no removed flags, isolated 
   assert.equal(options.env.TMUX_TMPDIR, tmuxDir);
   assert.equal(options.env.KEEP, 'preserved');
   for (const key of ['TMUX', 'TMUX_PANE', 'FTOWN_PUBLIC_URL', 'XDG_CONFIG_HOME', 'OPENCODE_CONFIG_DIR']) assert.equal(options.env[key], undefined, key);
-  assert.deepEqual(Object.keys(options.env).filter(k => k.startsWith('FTOWN_')), ['FTOWN_DATA_DIR']);
+  assert.deepEqual(Object.keys(options.env).filter(k => k.startsWith('FTOWN_')), ['FTOWN_DATA_DIR', 'FTOWN_PEER_LAN_PORT', 'FTOWN_WORKSPACE_ENROLLMENT_PORT', 'FTOWN_WORKSPACE_NATIVE_PORT']);
   assert.equal(options.detached, true); assert.equal(unreferenced, true);
   assert.deepEqual(JSON.parse(JSON.stringify(writes)), [[path.join(e2e, '.bridge.pid'), '901\n']]);
-  assert.deepEqual(readiness, [['pointer', 901], ['presence', 'acct-43-chars', 1]]);
+  assert.deepEqual(readiness, [['pointer', 901]]);
+  assert.equal(options.env.FTOWN_PEER_LAN_PORT, '32001');
+  assert.equal(options.env.FTOWN_WORKSPACE_ENROLLMENT_PORT, '32002');
+  assert.equal(options.env.FTOWN_WORKSPACE_NATIVE_PORT, '32003');
 });

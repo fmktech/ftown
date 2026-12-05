@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "../helpers/fixtures";
 import {
   login,
-  waitForBridgeOnline,
+  reconnectDashboard, waitForBridgeOnline,
   createShellSession,
   openSession,
   runMarkerInTerminal,
@@ -179,7 +179,7 @@ test.describe("session lifecycle", () => {
     const regions = page.locator("#dashboard-sidebar section").filter({ has: page.getByRole("button", { name: new RegExp(names.join("|")) }) });
     const order = () => regions.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
     await expect.poll(order).toEqual([names[2], names[0], names[1]]);
-    await page.reload();
+    await reconnectDashboard(page);
     await expect.poll(order).toEqual([names[2], names[0], names[1]]);
   });
 
@@ -209,7 +209,7 @@ test.describe("session lifecycle", () => {
         const result = await bridgeApiFetch("GET", `/api/sessions/${id}`);
         return (result.body as { session?: { projectName?: string } }).session?.projectName;
       }).toBe(project);
-      await page.reload();
+      await reconnectDashboard(page);
       await expect(target.getByRole("button", { name: new RegExp(name) })).toBeVisible();
       await target.getByRole("button", { name: /^Open board for / }).click();
       const board = page.getByRole("main").getByRole("region", { name: project + " board" });
@@ -302,7 +302,7 @@ test.describe("session lifecycle", () => {
       await settings.getByRole("button", { name: "Delete project" }).click();
       await settings.getByRole("button", { name: "Confirm delete" }).click();
       await expect(settings).toBeHidden();
-      await page.reload();
+      await reconnectDashboard(page);
       await expect(source).toBeVisible();
       await expect(renamedProject).toHaveCount(0);
     } finally {
@@ -478,8 +478,7 @@ test.describe("session lifecycle", () => {
       .toBe("running");
 
     // --- KILL + respawn the bridge on the SAME scratch HOME ---
-    // The old transport dies with the old process; the new bridge re-onboards off
-    // its persisted identity + refresh token and runs SessionResurrection.
+    // The new process reopens the same workspace identity and resurrects its sessions.
     await restartBridge();
 
     // RESURRECTION SIGNAL (the exact assertion): the SAME session id re-appears in
@@ -495,8 +494,7 @@ test.describe("session lifecycle", () => {
       .toBe("running");
 
     // Re-onboard the client against the fresh bridge and re-attach the pty.
-    await page.reload();
-    await waitForBridgeOnline(page);
+    await reconnectDashboard(page);
     await openSession(page, name);
     const row = page.getByRole("button", { name: new RegExp(name) });
     await expect(row.getByTitle(/Running|Idle/).first()).toBeVisible({ timeout: 30_000 });
@@ -505,20 +503,31 @@ test.describe("session lifecycle", () => {
     await runMarkerInTerminal(page, `POST${Date.now()}`);
   });
 
-  /**
-   * RETRY: the affordance EXISTS but is unreachable in a shell-only harness.
-   *
-   * Retry is a selected-session header button (className "btn-warn",
-   * getByRole("button",{name:"Retry"})) that renders ONLY when the selected
-   * session's status === 'error'. It is NOT in the session context menu and is NOT
-   * shown for a 'completed'/'done' session. A plain-zsh shell session that is
-   * stopped becomes 'completed', never 'error', and this harness has no
-   * deterministic, cost-free way to drive a session into 'error' via the UI. Rather
-   * than fabricate a failure state, this case is skipped with the affordance
-   * documented (per the task: SKIP with a note when there is no honest path).
-   */
-  test.skip("retry a stopped/errored session round-trips a new marker", async () => {
-    // Intentionally skipped — Retry UI confirmed to exist (selected-session header,
-    // error-gated) but not reachable with the shell-only harness. See note above.
+  test("retry an errored session round-trips a new marker", async ({ page }) => {
+    const name = `Retry fixture ${randomUUID()}`;
+    const directory = join(BRIDGE_HOME, `retry-${randomUUID()}`);
+    const launch = join(directory, "launch");
+    let id = "";
+    await mkdir(directory);
+    try {
+      await writeFile(launch, "#!/bin/sh\nexit 17\n", { mode: 0o755 });
+      const created = await bridgeApiFetch("POST", "/api/sessions", {
+        body: { projectName: "E2E", name, shellType: "shell", command: launch, workingDir: directory },
+      });
+      expect(created.status).toBe(201);
+      id = (created.body as { session: { id: string } }).session.id;
+      await expect.poll(() => statusOf(id)).toBe("error");
+
+      await writeFile(launch, "#!/bin/sh\nexec /bin/zsh -l\n");
+      await login(page);
+      await waitForBridgeOnline(page);
+      await openSession(page, name);
+      await page.getByTestId("terminal-header").getByRole("button", { name: "Retry", exact: true }).click();
+      await expect.poll(() => statusOf(id)).toBe("running");
+      await runMarkerInTerminal(page, `RETRY${Date.now()}`);
+    } finally {
+      if (id) await removeSessionQuietly(id);
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

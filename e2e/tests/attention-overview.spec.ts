@@ -1,10 +1,9 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, waitForBridgeOnline } from "../helpers/app";
+import { login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer, type BridgePointer } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 
@@ -91,41 +90,14 @@ async function selectSession(page: Page, name: string): Promise<void> {
   await page.locator("#dashboard-sidebar button[draggable='true']").filter({ has: page.getByText(name, { exact: true }) }).getByText(name, { exact: true }).click();
 }
 
-/** The bridge pointer carries the local identity fields the encrypted command path needs. */
-interface CommandPointer extends BridgePointer {
-  dataDir?: string;
-  ownerId?: string;
-  endpoint?: { id: string; kind: string; ownerId: string };
-}
-
-interface CommandOutcome {
-  success: boolean;
-  error?: string;
-  code?: string;
-}
-
-/**
- * Run one bridge command over the same encrypted local path the dashboard uses
- * and return its command_response. A command that the bridge cannot answer
- * resolves with a typed error; a command the bridge never answers would hang
- * here instead, which is exactly the failure this test guards against.
- */
-async function bridgeCommand(type: string, payload: Record<string, unknown>): Promise<CommandOutcome> {
-  const pointer = readBridgePointer() as CommandPointer;
-  const { localApplication } = await import(pathToFileURL(join(E2E_DIR, "..", "bridge", "dist", "security", "bridge", "local-client.js")).href) as {
-    localApplication: (pointer: unknown, application: unknown) => Promise<{ response?: { success?: boolean; error?: string; data?: { code?: string } } }>;
+/** Use the parent session's real encrypted HTTP answer endpoint. */
+async function answerNotice(parentId: string, childId: string, eventId: string) {
+  const { apiResponse } = await import(pathToFileURL(join(E2E_DIR, "..", "bridge", "dist", "cli-client.js")).href) as {
+    apiResponse: (pointer: BridgePointer, method: string, path: string, body: unknown, headers: Record<string, string>, signal: AbortSignal) =>
+      Promise<{ status: number; body: unknown }>;
   };
-  const requestId = `e2e-${type}-${randomUUID()}`;
-  // The bridge requires the command route's sessionId to be the payload's sessionId.
-  const sessionId = typeof payload.sessionId === "string" ? payload.sessionId : null;
-  const response = await localApplication(pointer, {
-    type: "application",
-    route: { kind: "command", command: type, requestId, sessionId },
-    data: { type, requestId, payload: { bridgeId: pointer.bridgeId, ...payload } },
-    mcp: null,
-  });
-  const command = response?.response;
-  return { success: command?.success === true, error: command?.error, code: command?.data?.code };
+  return apiResponse(readBridgePointer(), "POST", `/api/sessions/${childId}/attention/${eventId}/answer`,
+    { answers: [{ selected: [0] }] }, { "x-ftown-session-id": parentId }, AbortSignal.timeout(10_000));
 }
 
 async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
@@ -197,7 +169,7 @@ test("parent overview lists a child question, opens it, and the child receives t
     await shot(page, testInfo, "attention-overview-desktop");
 
     await page.setViewportSize({ width: 320, height: 844 });
-    await page.reload();
+    await reconnectDashboard(page);
     const mobileOverview = page.getByRole("region", { name: `Overview: ${parentName}` });
     await expect(mobileOverview).toBeVisible({ timeout: 30_000 });
     const mobilePanel = mobileOverview.getByRole("region", { name: "Child attention requests" });
@@ -276,16 +248,16 @@ test("a notice and a retired child's item are answered with a typed error, never
     await expect(item.getByRole("button", { name: "Send answer" })).toHaveCount(0);
 
     // The bridge answers the notice with a typed error instead of staying silent.
-    const answered = await bridgeCommand("answer_session_attention", { sessionId: childId, eventId, answers: [{ selected: [0] }] });
-    expect(answered.success, `${answered.error}`).toBe(false);
-    expect(answered.code).toBe("attention_not_answerable");
+    const answered = await answerNotice(parentId, childId, eventId);
+    expect(answered.status).toBe(409);
+    expect(answered.body).toMatchObject({ code: "attention_not_answerable" });
 
-    // Once the child is retired its item is gone with it: a typed error, not silence.
     const removed = await bridgeApiFetch("DELETE", `/api/sessions/${childId}`);
     expect(removed.status, JSON.stringify(removed.body)).toBe(200);
-    const retired = await bridgeCommand("answer_session_attention", { sessionId: childId, eventId, answers: [{ selected: [0] }] });
-    expect(retired.success, `${retired.error}`).toBe(false);
-    expect(retired.code).toBe("session_unavailable");
+    await expect(item).toHaveCount(0);
+    const retired = await answerNotice(parentId, childId, eventId);
+    expect(retired.status).toBe(404);
+    expect(retired.body).toMatchObject({ code: "unknown_session" });
   } finally {
     if (childId) await bridgeApiFetch("DELETE", `/api/sessions/${childId}`).catch(() => undefined);
     if (parentId) await bridgeApiFetch("DELETE", `/api/sessions/${parentId}`).catch(() => undefined);

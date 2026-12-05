@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, sharedAccountId, waitForBridgeOnline } from "../helpers/app";
+import { login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 
@@ -72,7 +72,7 @@ async function expectBadgeGeometry(row: Locator) {
   expect(metrics.link.y + metrics.link.height).toBeLessThanOrEqual(metrics.button.y + metrics.button.height);
 }
 
-interface ReceivedHook { channel: string; eventName: string; gzip: boolean; originalBytes: number; notificationType?: string; toolName?: string }
+interface ReceivedHook { channel: string; eventName: string; notificationType?: string; toolName?: string }
 
 async function observeHooks(page: Page): Promise<{ received: ReceivedHook[]; brokerFrames: string[] }> {
   const received: ReceivedHook[] = [];
@@ -102,7 +102,7 @@ async function observeHooks(page: Page): Promise<{ received: ReceivedHook[]; bro
         const header: unknown = JSON.parse(new TextDecoder().decode(additionalData));
         if (!Array.isArray(header) || header.length !== 13 || header[0] !== "ftown/e2ee/v1"
           || header[1] !== "ftown_encrypted" || header[2] !== 1 || header[8] !== "application"
-          || typeof header[7] !== "string" || !header[7].startsWith("direct:")) return result;
+          || typeof header[7] !== "string" || !header[7].startsWith("local-events:")) return result;
         const bytes = new Uint8Array(result);
         const gzip = bytes[0] === 0x1f && bytes[1] === 0x8b;
         const plaintext = gzip
@@ -110,15 +110,15 @@ async function observeHooks(page: Page): Promise<{ received: ReceivedHook[]; bro
           : new TextDecoder().decode(result);
         const application: unknown = JSON.parse(plaintext);
         if (!object(application) || application.type !== "application" || !object(application.route)
-          || application.route.kind !== "response" || !object(application.data) || !object(application.data.response)) return result;
-        const page = application.data.response.data;
+          || application.route.kind !== "response" || !object(application.data)) return result;
+        const page = application.data;
         if (!object(page) || !Array.isArray(page.events)) return result;
         const observer = globalThis as unknown as { __recordDecryptedHook: (event: ReceivedHook) => Promise<void> };
         for (const item of page.events) {
           if (!object(item) || typeof item.channel !== "string" || !object(item.data)) continue;
           const event = item.data;
           if (event.type !== "hook_event" || typeof event.eventName !== "string" || !object(event.data)) continue;
-          await observer.__recordDecryptedHook({ channel: item.channel, eventName: event.eventName, gzip, originalBytes: new TextEncoder().encode(plaintext).byteLength,
+          await observer.__recordDecryptedHook({ channel: item.channel, eventName: event.eventName,
             notificationType: typeof event.data.notification_type === "string" ? event.data.notification_type : undefined,
             toolName: typeof event.data.tool_name === "string" ? event.data.tool_name : undefined });
         }
@@ -234,8 +234,7 @@ for (const viewport of [
 
       // The full list on reload must retain persisted metadata, even before
       // another live update has occurred.
-      await page.reload();
-      await waitForBridgeOnline(page);
+      await reconnectDashboard(page);
       await showWorkspace();
       await expect(sessionRow(page, targetName).getByRole("button", { name: /^Review pull request: PR #123 in fmktech\/ftown(?:[:;])/ })).toBeVisible();
       await expect(sessionRow(page, otherName).locator("[data-pull-request-badge]")).toHaveCount(0);
@@ -280,8 +279,7 @@ for (const viewport of [
       expect((observerAttention.body as AttentionPage).events).not.toEqual(expect.arrayContaining([
         expect.objectContaining({ id: attention.event.id }),
       ]));
-      await page.goto("/dashboard");
-      await waitForBridgeOnline(page);
+      await reconnectDashboard(page, { reload: false });
       await showWorkspace();
       const shortcut = page.getByRole("button", { name: /^Inbox, [1-9]\d* waiting$/ });
       const region = page.getByRole("region", { name: "Inbox", exact: true });
@@ -290,8 +288,7 @@ for (const viewport of [
       await expect(shortcut).toBeVisible(); await checkInbox();
       await expect(page.getByRole("alert").filter({ hasText: message })).toHaveCount(0);
       await screenshot("restored-attention-with-pr");
-      await page.reload();
-      await waitForBridgeOnline(page);
+      await reconnectDashboard(page);
       await showWorkspace();
       await expect(shortcut).toBeVisible(); await checkInbox();
       await expect(page.getByRole("alert").filter({ hasText: message })).toHaveCount(0);
@@ -427,7 +424,7 @@ for (const viewport of [
       expect(thinkingHook.status, JSON.stringify(thinkingHook.body)).toBeGreaterThanOrEqual(200);
       expect(thinkingHook.status, JSON.stringify(thinkingHook.body)).toBeLessThan(300);
       await expect.poll(() => receivedHooks.slice(beforeThinking).some(event =>
-        event.channel.startsWith(`events:${targetId}#`) && event.eventName === "PostToolUse" && event.gzip && event.originalBytes < 96 * 1024,
+        event.channel.startsWith(`events:${targetId}#`) && event.eventName === "PostToolUse" && event.toolName === "exec_command",
       )).toBe(true);
       await showWorkspace();
       await expect(originalRow(page, targetName).getByText(/^◌\s*thinking\.\.\.$/)).toBeVisible();
@@ -454,8 +451,7 @@ for (const viewport of [
       const dismissedEvent = (dismissed.body as AttentionPage).events.find(event => event.id === attention.event.id);
       expect(dismissedEvent?.resolvedAt).toBeTruthy();
       expect(dismissedEvent?.resolution).toBe("manual");
-      await page.reload();
-      await waitForBridgeOnline(page);
+      await reconnectDashboard(page);
       await showWorkspace();
       await expect(originalRow(page, targetName)).toBeVisible();
       await expect(region.getByRole("button", { name: new RegExp(targetName) })).toHaveCount(0);
@@ -477,8 +473,7 @@ for (const viewport of [
       await expect(menu).toHaveCount(0);
       await originalRow(page, targetName).getByText(targetName, { exact: true }).click();
       await expect(replacementLink).toHaveCount(0);
-      await page.reload();
-      await waitForBridgeOnline(page);
+      await reconnectDashboard(page);
       await showWorkspace();
       await expect(originalRow(page, targetName)).toBeVisible();
       await expect(originalRow(page, targetName).getByText(/PR #/)).toHaveCount(0);

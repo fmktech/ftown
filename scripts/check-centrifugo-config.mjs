@@ -16,11 +16,17 @@ const defaults = {
   presence: true, join_leave: true, force_push_join_leave: true,
   allow_presence_for_subscriber: true, history_size: 500, history_ttl: '24h', force_recovery: true,
 };
-function namespaces(fly) {
+function namespaces(workspaceOnly) {
   const permissions = { allow_publish_for_subscriber: true, allow_subscribe_for_client: true, allow_user_limited_channels: true };
+  const workspace = { name: 'wsr', channel_regex: String.raw`^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$`,
+      allow_publish_for_subscriber: true, allow_publish_for_anonymous: true,
+      allow_subscribe_for_client: false, allow_publish_for_client: false, allow_user_limited_channels: false,
+      allow_history_for_subscriber: false, allow_presence_for_subscriber: false,
+      presence: false, join_leave: false, force_push_join_leave: false, force_recovery: false };
+  if (workspaceOnly) return [workspace];
   return [
     { name: 'terminal', ...permissions, allow_history_for_subscriber: true,
-      history_size: fly ? 20 : 10000, history_ttl: fly ? '5m' : '24h', force_recovery: !fly, allow_publish_for_client: true },
+      history_size: 10000, history_ttl: '24h', force_recovery: true, allow_publish_for_client: true },
     { name: 'sessions', ...permissions, history_size: 500, history_ttl: '1h', force_recovery: true, allow_publish_for_client: true },
     { name: 'session-board', ...permissions, history_size: 5, history_ttl: '60s', force_recovery: true, allow_publish_for_client: true },
     { name: 'terminal-input', ...permissions, allow_publish_for_client: true },
@@ -28,11 +34,7 @@ function namespaces(fly) {
     { name: 'commands', ...permissions, allow_publish_for_client: true },
     { name: 'bridges', ...permissions, presence: true, join_leave: true, force_push_join_leave: true,
       allow_presence_for_subscriber: true, allow_publish_for_client: true },
-    { name: 'wsr', channel_regex: String.raw`^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$`,
-      allow_publish_for_subscriber: true, allow_publish_for_anonymous: true,
-      allow_subscribe_for_client: false, allow_publish_for_client: false, allow_user_limited_channels: false,
-      allow_history_for_subscriber: false, allow_presence_for_subscriber: false,
-      presence: false, join_leave: false, force_push_join_leave: false, force_recovery: false },
+    workspace,
   ];
 }
 
@@ -56,7 +58,10 @@ export function expectedConfiguration(kind) {
     admin: legacy ? { enabled: true, password: '__CENTRIFUGO_ADMIN_PASSWORD__', secret: '__CENTRIFUGO_ADMIN_SECRET__' }
       : e2e ? { enabled: true, password: 'admin', secret: 'admin-secret' } : { enabled: false },
     http_api: fly ? { disabled: true } : { key: legacy ? '__CENTRIFUGO_API_KEY__' : e2e ? 'e2e-centrifugo-api-key-0123456789abcdef' : 'your-centrifugo-api-key-change-me' },
-    channel: { without_namespace: defaults, namespaces: namespaces(fly || legacy) },
+    channel: {
+      without_namespace: fly || legacy ? { allow_user_limited_channels: false, allow_publish_for_client: false, allow_subscribe_for_client: false } : defaults,
+      namespaces: namespaces(fly || legacy),
+    },
     websocket: { message_size_limit: fly ? 1048576 : 33554432, compression: true, compression_min_size: 1024 },
     log: { level: 'info' },
   };

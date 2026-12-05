@@ -41,12 +41,10 @@ for (const [name, change] of [
   ['public health listener', c => { c.http_server.internal_address = '0.0.0.0'; }],
   ['API enabled', c => { c.http_api.disabled = false; }],
   ['missing namespace', c => { c.channel.namespaces.pop(); }],
-  ['publish permission changed', c => { c.channel.namespaces[0].allow_publish_for_client = false; }],
-  ['history policy changed', c => { c.channel.namespaces[0].history_size = 10000; }],
-  ['sessions recovery disabled', c => { c.channel.namespaces.find(n => n.name === 'sessions').force_recovery = false; }],
-  ['board recovery disabled', c => { c.channel.namespaces.find(n => n.name === 'session-board').force_recovery = false; }],
-  ['board retention expanded', c => { c.channel.namespaces.find(n => n.name === 'session-board').history_size = 500; }],
-  ['board account isolation disabled', c => { c.channel.namespaces.find(n => n.name === 'session-board').allow_user_limited_channels = false; }],
+  ['workspace channel grants bypassed', c => { c.channel.namespaces[0].allow_publish_for_client = true; }],
+  ['workspace history enabled', c => { c.channel.namespaces[0].history_size = 10; }],
+  ['account channel restored', c => { c.channel.namespaces.push({ name: 'bridges', allow_user_limited_channels: true }); }],
+  ['unnamespaced account subscriptions allowed', c => { c.channel.without_namespace.allow_user_limited_channels = true; }],
 ]) test(`rejects ${name}`, () => {
   const config = load('fly'); change(config);
   assert.throws(() => validateConfiguration(config, 'fly'));

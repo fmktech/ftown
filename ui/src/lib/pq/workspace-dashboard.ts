@@ -17,7 +17,7 @@ type Owner = {
   online: boolean;
   terminalGeneration: number;
 };
-export type WorkspaceComputer = { bridgeId: string; label: string; path?: WorkspacePath; online: boolean; terminalGeneration: number };
+export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; path?: WorkspacePath; online: boolean; terminalGeneration: number };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
   return !!left && left.id === right.id && left.publicKey === right.publicKey &&
@@ -27,7 +27,7 @@ function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMembe
 
 export function workspaceBridges(roster: WorkspaceSnapshot) {
   return roster.members.filter((m): m is WorkspaceMember & { bridgeId: string } =>
-    m.role === 'bridge' && !!m.bridgeId && !!m.rendezvousGrantDigest);
+    m.role === 'bridge' && !!m.bridgeId);
 }
 
 /** Owns authenticated connections for one enrolled installation and workspace. */
@@ -54,9 +54,9 @@ export class WorkspaceDashboard {
   member(id: string) { return workspaceBridges(this.roster).find(member => member.bridgeId === id); }
 
   private changed() {
-    this.computers = workspaceBridges(this.roster).map(({ bridgeId, label }) => {
+    this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
-      return { bridgeId, label, path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
+      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
     });
     for (const listener of this.listeners) listener();
   }
@@ -77,7 +77,7 @@ export class WorkspaceDashboard {
     const previous = this.security.pinnedBridges();
     const retained = previous.filter(pin => pin.endpoint.id === byId.get(pin.bridgeId)?.endpoint.id);
     if (retained.length !== previous.length) this.security.replacePins(retained);
-    this.security.replacePins(members.map(m => ({ bridgeId: m.bridgeId, endpoint: m.endpoint, permissions: ['read', 'control'] })));
+    this.security.replacePins(members.filter(m => m.rendezvousGrantDigest).map(m => ({ bridgeId: m.bridgeId, endpoint: m.endpoint, permissions: ['read', 'control'] })));
     this.changed();
   }
 
@@ -108,7 +108,7 @@ export class WorkspaceDashboard {
       signal.throwIfAborted();
       this.acceptConnectionRoster(link);
       verified = id ? this.member(id) : undefined;
-      if (!verified || !id || !sameEnrollment(verified, member) || this.owners.has(id) || !link.session.unlockState.unlocked)
+      if (!verified?.rendezvousGrantDigest || !id || !sameEnrollment(verified, member) || this.owners.has(id) || !link.session.unlockState.unlocked)
         throw new Error('Bridge is unavailable for this session');
     } catch (error) {
       controller.abort(); link.close(); throw error;

@@ -65,10 +65,9 @@ export async function clickPreviewLinkAndExpectSelected(page: Page, fromFileName
 }
 
 export interface CliOutput { code: number; stdout: string; stderr: string }
-export interface PreviewReadObservation { state: string; previewId: string; transport: "cloud" | "direct" | "local"; offset?: number; encoding?: "gzip" }
+export interface PreviewReadObservation { state: string; previewId: string; transport: "workspace"; offset?: number; encoding?: "gzip" }
 export interface PreviewTransportObservation {
   reads: PreviewReadObservation[];
-  encryptedLocalRequests: number;
   leaked: boolean;
   markers: Set<string>;
 }
@@ -201,8 +200,8 @@ export function previewSimpleHtml(marker: string, version: number): string {
 }
 
 /** Passive crypto observation keeps real authentication and every native result intact. */
-export async function observePreviewTransport(page: Page, localPort: number): Promise<PreviewTransportObservation> {
-  const observation: PreviewTransportObservation = { reads: [], encryptedLocalRequests: 0, leaked: false, markers: new Set() };
+export async function observePreviewTransport(page: Page): Promise<PreviewTransportObservation> {
+  const observation: PreviewTransportObservation = { reads: [], leaked: false, markers: new Set() };
   const inspect = (text: string) => { if ([...observation.markers].some((marker) => text.includes(marker))) observation.leaked = true; };
   page.on("websocket", (socket) => {
     if (!["/connection/websocket", "/ws"].includes(new URL(socket.url()).pathname)) return;
@@ -211,12 +210,6 @@ export async function observePreviewTransport(page: Page, localPort: number): Pr
       inspect(text);
     });
     socket.on("framesent", (frame) => inspect(typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8")));
-  });
-  page.on("request", (request) => {
-    if (request.url() !== `http://127.0.0.1:${localPort}/api/security/envelope` || request.method() !== "POST") return;
-    const text = request.postData() ?? ""; inspect(text);
-    try { const value: unknown = JSON.parse(text); if (record(value) && value.type === "ftown_encrypted" && value.purpose === "application") observation.encryptedLocalRequests++; }
-    catch { /* The UI's normal error path remains responsible for malformed transport. */ }
   });
   await page.exposeFunction("__recordSessionPreviewRead", (entry: PreviewReadObservation) => {
     if (observation.reads.length < 500) observation.reads.push(entry);
@@ -230,7 +223,7 @@ export async function observePreviewTransport(page: Page, localPort: number): Pr
         const algorithm = args[0];
         if (typeof algorithm === "string" || algorithm.name !== "AES-GCM") return result;
         const header: unknown = JSON.parse(new TextDecoder().decode((algorithm as AesGcmParams).additionalData));
-        if (!Array.isArray(header) || header[0] !== "ftown/e2ee/v1" || typeof header[7] !== "string") return result;
+        if (!Array.isArray(header) || header[0] !== "ftown/e2ee/v1" || typeof header[7] !== "string" || !header[7].startsWith("local-http:")) return result;
         const bytes = new Uint8Array(result);
         const plaintext = bytes[0] === 0x1f && bytes[1] === 0x8b
           ? await new Response(new Blob([result]).stream().pipeThrough(new DecompressionStream("gzip"))).text()
@@ -241,7 +234,7 @@ export async function observePreviewTransport(page: Page, localPort: number): Pr
         if (typeof value.state !== "string" || typeof value.previewId !== "string") return result;
         const binding = globalThis as typeof globalThis & { __recordSessionPreviewRead: (entry: PreviewReadObservation) => Promise<void> };
         await binding.__recordSessionPreviewRead({ state: value.state, previewId: value.previewId,
-          transport: header[7].startsWith("direct:") ? "direct" : header[7].startsWith("local-http:") ? "local" : "cloud", ...(value.encoding === "gzip" ? { encoding: "gzip" } : {}),
+          transport: "workspace", ...(value.encoding === "gzip" ? { encoding: "gzip" } : {}),
           ...(typeof value.offset === "number" ? { offset: value.offset } : {}) });
       } catch { /* Observing cannot alter successful native decryption. */ }
       return result;

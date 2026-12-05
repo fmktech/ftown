@@ -1,27 +1,22 @@
-import { expect, type BrowserContext } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { openSession } from "../helpers/app";
 import { test } from "../helpers/fixtures";
-import { login } from "../helpers/app";
+import { terminalRoundTrip, withShells } from "../helpers/pq-transport";
+import { loginWorkspace } from "../helpers/pq-workspace";
 
-/**
- * Regression guard (found by this suite). A browser enrolled right after another
- * ledger change (here: a second browser signing in) can reach the bridges before
- * they applied its add_device and be refused (approval_required). The bridge must
- * then refresh its ledger and the dashboard retry, so the new browser becomes
- * ready on its own, without a reload.
- */
-test("a browser enrolled right after another ledger change becomes ready without a reload", async ({ browser }) => {
-  test.setTimeout(120_000);
-  const contexts: BrowserContext[] = [];
+test("a second workspace installation opens a terminal as soon as its enrollment is approved", async ({ page, browser }) => {
+  test.setTimeout(180_000);
+  const name = "Enrollment shell " + randomUUID();
+  const second = await browser.newContext();
   try {
-    for (const label of ["E2E race browser A", "E2E race browser B"]) {
-      const context = await browser.newContext(); contexts.push(context);
-      const page = await context.newPage();
-      await login(page, { browserLabel: label });
-    }
-    const late = contexts[1].pages()[0];
-    await expect(late.getByRole("button", { name: "Create a new session", exact: true }),
-      "the second browser must reach a ready computer without reloading").toBeEnabled({ timeout: 30_000 });
+    await withShells([name], async () => {
+      await loginWorkspace(page, { browserLabel: "Race browser A", bridge: "writer" });
+      const late = await second.newPage();
+      await loginWorkspace(late, { browserLabel: "Race browser B", bridge: "writer" });
+      await openSession(late, name);
+      await terminalRoundTrip(late);
+    });
   } finally {
-    for (const context of contexts) await context.close().catch(() => {});
+    await second.close();
   }
 });

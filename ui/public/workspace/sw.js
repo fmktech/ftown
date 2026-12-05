@@ -59,7 +59,7 @@ self.addEventListener('fetch', event => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== origin) return;
-  if (req.mode === 'navigate' && url.pathname === shell && !url.search) {
+  if (req.mode === 'navigate' && url.pathname === shell && (!url.search || url.search === '?gateway=1')) {
     event.respondWith((async () => {
       try {
         const live = await fetch(req, { signal: AbortSignal.timeout(2500) });

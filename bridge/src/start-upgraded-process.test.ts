@@ -20,7 +20,7 @@ test('the upgraded bridge keeps the launcher PID managed by the service', {
   await writeFile(launcher, `
     import { runStart } from ${JSON.stringify(module)};
     console.log("launcher " + process.pid);
-    await runStart([], {
+    await runStart(['--local'], {
       env: { HOME: process.env.HOME, PATH: process.env.PATH },
       assertReady() {}, loadBridge: async () => ({}), version: () => "1.0.0",
       fetchLatest: async () => "1.0.1", beginUpgrade: () => ({ commit() {} }),

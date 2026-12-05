@@ -9,6 +9,7 @@ import { appContext } from '@/lib/pq/capabilities';
 import { deleteDevice, listDevices, loadDevice, updateDevice, type StoredDevice } from '@/lib/pq/device-store';
 import { beginPair, prepareDevice, provePair, selectAccount, waitForApproval, type PendingPair } from '@/lib/pq/pair-device';
 import { loadPageWasm } from '@/lib/pq/wasm';
+import { refreshDeviceRoster } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
@@ -16,9 +17,9 @@ import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from 
 const button = 'btn-accent min-h-11 px-4';
 export const pairStorageKey = () => 'ftown.workspace.pair.v1.' + appContext();
 
-export function PqWorkspace({ invitation, onInvitation }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void }) {
+export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void; savedGateway: boolean }) {
   const [invite, setInvite] = useState(invitation);
-  const [devices, setDevices] = useState<StoredDevice[]>([]);
+  const [devices, setDevices] = useState<StoredDevice[] | null>(null);
   const [device, setDevice] = useState<StoredDevice | null>(null);
   const [pending, setPending] = useState<PendingPair>();
   const [label, setLabel] = useState(appContext() === 'standalone' ? 'This installed app' : 'This browser');
@@ -66,6 +67,46 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
     void load().catch(err => { if (live) setError(err.message); });
     return () => { live = false; };
   }, [invite]);
+  const acceptRoster = useCallback((next: WorkspaceSnapshot) => {
+    setRoster(previous => previous && previous.workspaceId === next.workspaceId &&
+      (previous.generation > next.generation || (previous.generation === next.generation && previous.revision > next.revision))
+      ? previous : next);
+    active.current?.updateRoster(next);
+  }, []);
+
+  useEffect(() => {
+    if (invite || device?.state !== 'enrolled') return;
+    const controller = new AbortController();
+    let refreshing = false;
+    const refresh = async () => {
+      if (refreshing || document.hidden || navigator.onLine === false) return;
+      refreshing = true;
+      try {
+        await refreshDeviceRoster(device, controller.signal, next => {
+          if (!controller.signal.aborted) acceptRoster(next);
+        });
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          reset();
+          setRoster(null);
+          setError(cause instanceof Error ? cause.message : 'Workspace roster unavailable');
+        }
+      } finally { refreshing = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener('online', refresh);
+    window.addEventListener('pageshow', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('pageshow', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [device, invite, acceptRoster, reset]);
+
   async function run(work: (signal: AbortSignal) => Promise<void>) {
     if (busy) return;
     reset();
@@ -126,11 +167,17 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
         <button className="btn-ghost min-h-11" onClick={() => { reset(); sessionStorage.removeItem(pairStorageKey()); location.replace(location.pathname); }}>Close invitation</button>
         <p className="text-sm">FTown’s dashboard origin can use the key and read an open session. On iPhone, open the invitation inside the Home Screen app to pair that installation.</p>
       </> : <>
-        <details><summary>Pair another workspace</summary><PasteInvitation open={onInvitation} /></details>
-        {devices.map(d => <button className="btn-ghost min-h-11" key={d.key} onClick={() => void run(async signal => {
+        {devices?.length ? <details><summary>Pair another workspace</summary><PasteInvitation open={onInvitation} /></details>
+          : devices && <>
+            <p>On the workspace’s enrollment bridge, run <code>ftown invite --role browser</code>. Open the link on this device or paste it here.</p>
+            <PasteInvitation open={onInvitation} />
+          </>}
+        {savedGateway && <a className="btn-ghost inline-flex min-h-11 items-center" href="?gateway=1">Open saved private gateway</a>}
+        {devices?.map(d => <button className="btn-ghost min-h-11" key={d.key} onClick={() => void run(async signal => {
           const state = await loadRoster(d.workspaceId, await loadPageWasm()); if (!signal.aborted) { setDevice(d); setRoster(state); }
         })}>{d.label} · {d.workspaceId.slice(0, 8)}</button>)}
         {roster && <><h2 className="font-semibold">Bridges</h2>{workspaceBridges(roster).map(m =>
+          !m.rendezvousGrantDigest ? <p key={m.id} className="px-4 py-2">{m.label} · Private network only</p> :
           <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => { setError(''); setSelection(m); }}>{m.label}</button>)}</>}
         {device?.state === 'enrolled' && <details><summary>Manage this installation</summary>
           <button disabled={busy} className="btn-ghost min-h-11" onClick={() => void run(async () => {
@@ -145,7 +192,7 @@ export function PqWorkspace({ invitation, onInvitation }: { invitation: Workspac
             });
           }}>Remove local enrollment</button>
         </details>}
-        {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={setRoster}
+        {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={acceptRoster}
           onConnected={openDashboard} onCancel={() => setSelection(null)} />}
       </>}
       {busy && !waiting && <p role="status">Connecting…</p>}

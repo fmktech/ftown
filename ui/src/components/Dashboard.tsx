@@ -46,7 +46,6 @@ import { NewSessionModal, SessionDefaults } from "./NewSessionModal";
 import { CloudConnectionNotice } from "./CloudConnectionNotice";
 import { HeaderTooltip } from "./HeaderTooltip";
 import { SessionHeaderActions } from "./SessionHeaderActions";
-import { PushNotificationsControl, detachPushSubscription } from "./PushNotificationsControl";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
 import { StatusDot } from "@/lib/StatusDot";
 import { usePersistentState } from "@/lib/use-persistent-state";
@@ -1057,7 +1056,6 @@ PY`;
               <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M1 1v5h5" /><path d="M3.51 10a5 5 0 1 0 .49-5.38L1 6" /></svg>
               <span>Reconnect and refresh</span>
             </button>
-            <PushNotificationsControl localMode={localMode} accountId={userId} presentation="responsive" />
             <HeaderTooltip label="Security: computer and browser access" className="flex"><button type="button" className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center" style={{ padding: "4px 6px" }} aria-label="Open security" onClick={() => openSecurity()}><SecurityLockIcon state="unknown" /><span className="md:sr-only">Security</span></button></HeaderTooltip>
             {!accountId && <HeaderTooltip label={localMode ? "Switch to cloud" : "Switch to this computer"} className="flex"><a href={localMode ? "/dashboard" : "/local"} style={{ padding: "4px 6px" }} aria-label={localMode ? "Use Cloud" : "Use This computer"} onClick={localMode ? () => closeNavigation() : event => { event.preventDefault(); closeNavigation(); void prepareLocalAccess().then(() => { window.location.href = "/local"; }); }} className="btn-ghost flex min-h-11 items-center gap-2 md:min-h-8 md:w-8 md:justify-center"><NavigationIcon kind="switch" /><span className="md:sr-only">{localMode ? "Cloud" : "This computer"}</span></a></HeaderTooltip>}
             <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
@@ -1143,7 +1141,7 @@ PY`;
                 <button
                   onClick={() => {
                     setShowUserMenu(false);
-                    void detachPushSubscription().catch(() => {}).finally(onDisconnect);
+                    onDisconnect?.();
                   }}
                   style={{
                     display: "block",
@@ -1419,7 +1417,7 @@ PY`;
               upgradedBridges={upgradedBridges}
               bridgeIdentities={bridgeIdentities}
               projectBridges={projectBridges}
-              projectComputers={securityBridges.filter(b => b.security.status !== "revoked").map(b => ({ id: b.bridgeId, label: b.label || b.bridgeId }))}
+              projectComputers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, label: b.label || b.bridgeId }))}
               onProjectBridgesChange={(project, ids) => setPlacements(previous => {
                 const next = new Map(previous);
                 if (ids === undefined) next.delete(project); else next.set(project, ids);
@@ -1475,7 +1473,7 @@ PY`;
           {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
             unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home bridge online · no data connection" : "Waiting for a secure connection to the home bridge") : "Home bridge offline"}
             online={updateIds.includes(openBoard.bridgeId)}
-            bridgeNames={new Map(securityBridges.filter(b => b.security.status !== "revoked").map(b => [b.bridgeId, bridgeIdentities.get(b.bridgeId)?.name ?? (b.label || b.bridgeId)]))}
+            bridgeNames={new Map(securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => [b.bridgeId, bridgeIdentities.get(b.bridgeId)?.name ?? (b.label || b.bridgeId)]))}
             onOpenSession={handleSelectSession}
             onLaunch={ticketId => {
               setLaunchTicket({ project: openBoard, ticketId });
@@ -1521,7 +1519,7 @@ PY`;
 
       </div>
 
-      {showBridges && <BridgesDialog computers={securityBridges.filter(b => b.security.status !== "revoked").map(b => {
+      {showBridges && <BridgesDialog computers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => {
         const workspaceComputer = workspaceById?.get(b.bridgeId);
         const gateway = peerRoutes.get(b.bridgeId)?.gateway;
         return {
@@ -1540,7 +1538,6 @@ PY`;
         routing={setModelRoutingBridgeId} />}
       <SecurityPanel open={showSecurity} onClose={() => setShowSecurity(false)} bridges={securityBridges}
         currentEndpointId={securityRuntime?.identity.endpoint.id ?? null} currentComputerIds={currentComputerIds} execute={executeSecurity}
-        accountId={localMode ? null : accountId}
         initialBridgeId={securityBridgeId} />
       {instructionBridge && <InstructionsDialog bridgeId={instructionBridge} name={bridgeIdentities.get(instructionBridge)?.name || instructionBridge}
         send={rpc.sendCommand} close={() => setInstructionBridge(null)} />}

@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, sharedAccountId, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
+import { login, reconnectDashboard, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 
 async function postHook(sessionId: string, hookEvent: string, data: Record<string, string> = {}) {
@@ -40,7 +40,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
         await page.screenshot({ path: info.outputPath(`inbox-${viewport.name}.png`), fullPage: true });
         await firstEntry.getByRole("button", { name: "Open session" }).click(); if (mobile) await page.getByRole("tab", { name: "Terminal", exact: true }).click(); await expect(page.locator(".xterm-rows").first()).toContainText(marker, { timeout: 30_000 });
         await workspace(); await expect(trigger).toBeVisible(); await openInbox(); await expect(firstEntry.getByText(message, { exact: true })).toBeVisible(); await closeInbox();
-        await page.goto("about:blank"); await postHook(first, "UserPromptSubmit"); await page.goto("/dashboard"); await waitForBridgeOnline(page); await workspace();
+        await page.goto("about:blank"); await postHook(first, "UserPromptSubmit"); await reconnectDashboard(page, { reload: false }); await workspace();
         // C1: a prompt never auto-resolves explicit items, so both stay waiting.
         await expect(page.getByRole("button", { name: "Inbox, 2 waiting" })).toBeVisible();
         await page.getByRole("button", { name: `More actions for ${secondName}`, exact: true }).click();
@@ -50,7 +50,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
         await page.getByText("Hidden projects", { exact: true }).click();
         await page.getByRole("button", { name: `Show ${secondName}`, exact: true }).click();
         await expect(page.getByRole("button", { name: "Inbox, 2 waiting" })).toBeVisible(); await postHook(second, "UserPromptSubmit");
-        await expect(page.getByRole("button", { name: "Inbox, 2 waiting" })).toBeVisible(); await page.reload(); await waitForBridgeOnline(page); await workspace();
+        await expect(page.getByRole("button", { name: "Inbox, 2 waiting" })).toBeVisible(); await reconnectDashboard(page); await workspace();
         await expect(originalRow(page, firstName)).toBeVisible(); await expect(originalRow(page, secondName)).toBeVisible(); await expect(page.getByRole("button", { name: "Inbox, 2 waiting" })).toBeVisible();
       } finally { for (const id of ids.reverse()) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }
     });

@@ -17,7 +17,7 @@ import {
 const binary = process.env.FTOWN_TEST_CENTRIFUGO_BIN;
 const skip = binary ? false : 'set FTOWN_TEST_CENTRIFUGO_BIN to a Centrifugo 6.x binary to run the relay isolation tests';
 const repo = new URL('../../../', import.meta.url);
-const configPath = new URL('centrifugo/config.json', repo);
+const configPath = new URL('centrifugo/config.fly.json', repo);
 
 interface Party { namespace: string; address: string }
 const id = () => randomBytes(32).toString('base64url');
@@ -77,20 +77,18 @@ class Raw {
 const errorCode = (reply: Record<string, any>) => reply.error?.code ?? reply.disconnect?.code;
 
 let child: ChildProcess | undefined;
-let namespaces: string[] = [];
 let wsUrl = '';
 let dir = '';
 
 test.before(async () => {
   if (!binary) return;
   const config = JSON.parse(await readFile(configPath, 'utf8'));
-  namespaces = config.channel.namespaces.map((namespace: { name: string }) => namespace.name).filter((name: string) => name !== 'wsr');
-  assert.ok(namespaces.length > 0);
-  secret = config.client.token.hmac_secret_key;
+  secret = randomBytes(32).toString('base64url');
+  config.client.token.hmac_secret_key = secret;
   audience = config.client.token.audience;
   assert.equal(audience, 'ftown:centrifugo');
   const port = await freePort();
-  config.http_server = { ...(config.http_server ?? {}), port };
+  config.http_server = { address: '127.0.0.1', port };
   dir = await mkdtemp(join(tmpdir(), 'ftown-relay-isolation-'));
   await writeFile(join(dir, 'config.json'), JSON.stringify(config));
   child = spawn(binary, ['--config', join(dir, 'config.json')], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -204,16 +202,18 @@ test('two parties of one tenant exchange 200 KiB each way through the relay clie
   }
 });
 
-test('a relay connection is refused on every other namespace and on channels without a namespace', { skip, timeout: 20_000 }, async () => {
-  const relay = await connected(RELAY_USER);
-  try {
-    for (const prefix of [...namespaces.map(name => `${name}:`), '']) {
-      for (const channel of [`${prefix}x`, `${prefix}x#someaccount`, `${prefix}x#`]) {
-        assert.equal(errorCode(await subscribe(relay, channel)), 103, `subscribe ${channel}`);
-        assert.equal(errorCode(await relay.call({ publish: { channel, data: { x: 1 } } })), 103, `publish ${channel}`);
+test('the hosted relay retires account channels for both old account tokens and workspace connections', { skip, timeout: 20_000 }, async () => {
+  const retired = ['bridges', 'commands', 'events', 'sessions', 'session-board', 'terminal', 'terminal-input'];
+  for (const subject of ['someaccount', RELAY_USER]) {
+    const relay = await connected(subject);
+    try {
+      for (const channel of [...retired.map(name => `${name}:x#someaccount`), 'x#someaccount', 'x']) {
+        const expected = channel.includes(':') ? 102 : 103;
+        assert.equal(errorCode(await subscribe(relay, channel)), expected, `subscribe ${channel}`);
+        assert.equal(errorCode(await relay.call({ publish: { channel, data: { x: 1 } } })), expected, `publish ${channel}`);
       }
-    }
-  } finally { relay.close(); }
+    } finally { relay.close(); }
+  }
 });
 
 test('an account-mode connection is refused on relay channels', { skip, timeout: 20_000 }, async () => {

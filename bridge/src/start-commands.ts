@@ -203,7 +203,8 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
   const helpOnly = args.length === 1 && (args[0] === '--help' || args[0] === '-h');
   // A workspace installs verified software independently of the legacy registry updater.
   const dataDir = startupDataDir(args);
-  const skipUpdate = args.includes('--local-only') || hasWorkspaceStartupState(dataDir) || ['pair', 'devices', 'revoke'].includes(argv[0]) || argv.includes('--rotate-key') || argv.includes('--no-update') || argv.includes('--help') || argv.includes('-h')
+  const offlineMode = args.includes('--solo') || args.includes('--local');
+  const skipUpdate = !offlineMode || args.includes('--local-only') || hasWorkspaceStartupState(dataDir) || ['pair', 'devices', 'revoke'].includes(argv[0]) || argv.includes('--rotate-key') || argv.includes('--no-update') || argv.includes('--help') || argv.includes('-h')
     || env.FTOWN_NO_AUTO_UPDATE === '1' || env.FTOWN_UPGRADE_DONE === '1' || !!env.FTOWN_VERSION
     || !!env.CI || !!env.NODE_TEST_CONTEXT || env.NODE_ENV === 'test';
   if (!skipUpdate) {

@@ -33,6 +33,16 @@ const nextConfig: NextConfig = {
     config.resolve.alias['zod$'] = path.join(path.dirname(require.resolve('zod/package.json')), 'index.js');
     return config;
   },
+  async rewrites() {
+    return {
+      beforeFiles: process.env.NEXT_PUBLIC_SOLO === "1" ? [
+        { source: "/sw.js", destination: "/solo-sw.js" },
+        { source: "/manifest.json", destination: "/solo-manifest.json" },
+      ] : [],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async headers() {
     return [
       {

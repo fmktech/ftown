@@ -51,6 +51,7 @@ it('saves anonymous shell assets from one build and restores them with the host 
   expect(w.fetch.mock.calls.every(([req]) => req.credentials === 'omit')).toBe(true);
   w.files.clear();
   expect(await (await w.navigate(shell))?.text()).toBe(html);
+  expect(await (await w.navigate(shell + '?gateway=1'))?.text()).toBe(html);
   expect(await (await w.navigate(js, 'GET', 'cors'))?.text()).toBe('dashboard');
   expect(await (await w.navigate(wasm, 'GET', 'cors'))?.text()).toBe('wasm');
   for (const path of ['/dashboard', '/login', shell + '?invite=other', '/api/security/info', '/api/workspace/browser']) expect(w.navigate(path)).toBeUndefined();

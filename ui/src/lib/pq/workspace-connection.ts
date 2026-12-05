@@ -6,7 +6,7 @@ import { RelayAuthorizationError, RelayClient } from '../../../../bridge/src/wor
 import { inviteRelayId, inviteRelaySecret, relayAddress } from '../../../../bridge/src/workspace/pq/relay-identity';
 import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/pq/relay-stream';
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
-import { acceptRosterUpdate, loadRoster, saveWorkspaceUnlock } from './ledger-store';
+import { acceptRosterUpdate, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
 import type { StoredDevice } from './device-store';
 import { loadPageWasm, type FtownTls } from './wasm';
@@ -16,7 +16,7 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
   const peer = relayAddress(wasm, workspaceId, target);
   let mux: RelayStreamMux | undefined;
   let connected = false;
-  const relay = new RelayClient({ brokerOrigin: location.origin, fetch: (input, init) => fetch(input, init), peers: [peer],
+  const relay = new RelayClient({ brokerOrigin: location.origin, fetch: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal }), peers: [peer],
     identity: { namespace, peer: relayAddress(wasm, workspaceId, id), secret }, onState(state) {
       if (state === 'connected') connected = true;
       if (connected && state !== 'connected') mux?.disconnect();
@@ -33,7 +33,11 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
   try {
     const [ch] = await relay.connect();
     mux = new RelayStreamMux({ publish: frame => ch.publish(frame) });
-    ch.onPublication(data => mux!.receive(data));
+    // This mux only dials. A second tab or a roster probe can open another
+    // stream on the same channel; only the bridge answers those opens.
+    ch.onPublication(data => {
+      if (typeof data === 'object' && data !== null && 'd' in data && data.d === 1) mux!.receive(data);
+    });
     await ch.ready(10_000);
     signal.throwIfAborted();
     const carrier = relayCarrier(await mux.openWhenReady());
@@ -67,7 +71,9 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
   } catch (error) { link.close(); throw error; }
 }
 
-export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
+class InactiveWorkspaceDevice extends Error {}
+
+async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
@@ -76,9 +82,10 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
     const member = state.members.find(m => m.id === device.endpoint.endpoint.id && m.role === 'pq-browser');
     const bridge = state.members.find(m => m.role === 'bridge' && m.id === target.id);
     if (state.browserDevices?.origin !== location.origin || member?.publicKey !== device.publicKey ||
-        member.account !== device.account!.id || !bridge?.certFingerprint || bridge.publicKey !== target.publicKey ||
+        member.account !== device.account!.id) throw new InactiveWorkspaceDevice('This workspace enrollment is no longer active');
+    if (!bridge?.certFingerprint || bridge.publicKey !== target.publicKey ||
         bridge.certFingerprint !== target.certFingerprint || bridge.endpoint.publicKey !== target.endpoint.publicKey)
-      throw new Error('This workspace enrollment is no longer active');
+      throw new Error('This bridge enrollment is no longer active');
     return bridge;
   }
   const bridge = checked(roster);
@@ -88,12 +95,12 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
   const link = await openRelay(wasm, workspaceId, roster.rendezvousNamespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, signal);
   try {
     const session = await authenticate(link.carrier);
-    const { snapshot, unlockReceipt } = await acceptRosterUpdate(workspaceId, await session.fetchRoster(), wasm);
+    const bundle = await session.fetchRoster();
+    signal.throwIfAborted();
+    const { snapshot, unlockReceipt } = await acceptRosterUpdate(workspaceId, bundle, wasm);
     checked(snapshot);
     if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('This bridge needs a current workspace roster');
     signal.throwIfAborted();
-    if (!session.unlockState.unlocked && unlockReceipt?.body.member === device.endpoint.endpoint.id &&
-        unlockReceipt.body.account === device.account.id) await session.resumeUnlock(unlockReceipt);
     const unlock: typeof session.unlock = async assert => {
       const result = await session.unlock(assert);
       if (result.unlocked && result.receipt && result.receipt.body.issuer === bridge.id) {
@@ -102,8 +109,42 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
       }
       return result;
     };
-    return { session, snapshot, authenticate, unlock, close() { session.close(); return link.close(); } };
+    return { session, snapshot, authenticate, unlock, unlockReceipt, close() { session.close(); return link.close(); } };
   } catch (error) { link.close(); throw error; }
+}
+
+export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
+  const link = await verifiedDeviceLink(device, target, signal);
+  try {
+    const receipt = link.unlockReceipt;
+    if (!link.session.unlockState.unlocked && receipt?.body.member === device.endpoint.endpoint.id &&
+        receipt.body.account === device.account?.id) await link.session.resumeUnlock(receipt);
+    const { unlockReceipt: _receipt, ...connection } = link;
+    return connection;
+  } catch (error) { await link.close(); throw error; }
+}
+
+/** Ask the writer first. If unavailable, replicas may know different revisions. */
+export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot) => void) {
+  const cached = await loadRoster(device.workspaceId, await loadPageWasm());
+  if (!cached || signal.aborted) return;
+  const bridges = cached.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest);
+  bridges.sort((a, b) => Number(b.id === cached.writerId) - Number(a.id === cached.writerId));
+  for (const bridge of bridges) {
+    signal.throwIfAborted();
+    const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+    try {
+      const link = await verifiedDeviceLink(device, bridge, attempt);
+      try {
+        attempt.throwIfAborted();
+        publish(link.snapshot);
+        if (bridge.id === link.snapshot.writerId) return;
+      } finally { await link.close(); }
+    } catch (error) {
+      if (error instanceof RosterQuarantinedError || error instanceof InactiveWorkspaceDevice || signal.aborted) throw error;
+      // An offline or lagging replica does not invalidate the cached roster.
+    }
+  }
 }
 
 export type DeviceConnection = Awaited<ReturnType<typeof openDeviceSession>>;

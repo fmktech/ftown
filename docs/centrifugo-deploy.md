@@ -175,10 +175,9 @@ known, restrict it to that origin plus the WSS hosts
    backup/restart → `deploy OK`. Verify the intended application's realtime
    behavior after success; configuration validation alone is not a live check.
 
-The namespace set is `terminal`, `sessions`, `terminal-input`, `events`,
-`commands`, and `bridges`. The former `loops` namespace was removed with bridge
-0.19.38; see [retirement notes](automation-sunset.md) before reverting config or
-bridges. This action does not cut over DNS, shut down Fly, or prove AWS retirement.
+The hosted relay uses the `wsr` namespace. Workspace rendezvous issues one
+subscription grant per peer pair. Deploy the same workspace-only channel
+configuration to every public relay serving this hostname.
 
 ---
 
@@ -231,51 +230,17 @@ gh variable list
 
 ---
 
-## Same-key config sync = brief reconnect blip (no bridge re-pair)
+## Reconnecting after a config change
 
-For a same-key config sync, preserve the **existing** GitHub secret values, so
-`client.token.hmac_secret_key` remains **unchanged**. Applying the config restarts
-Centrifugo, which drops live websocket connections — but because the signing key
-did not change, everything re-attaches on its own:
+Applying the relay config restarts Centrifugo and closes its WebSockets.
+Enrolled bridges and browsers can reconnect with their current grants and
+request fresh relay tokens through `/api/workspace/rendezvous`. Direct bridge
+connections can continue while the relay restarts.
 
-- **Bridges** auto-reconnect and re-authenticate with their **still-valid**
-  tokens. No Bridge Command re-pair is needed.
-- **Browser tabs** re-attach automatically. The only exception: a tab that has
-  been open **past the 24h token expiry** needs a page reload to mint a fresh
-  token.
+## Rotating the relay signing key
 
-Net effect: a **brief reconnect blip** measured in seconds, no manual
-intervention.
-
----
-
-## (Optional) Key rotation
-
-Rotating `token_hmac_secret_key` is a **separate, scheduled operation** — not
-part of a config sync, and not required here. It is more expensive because of how
-bridge auth currently works.
-
-The UI signs the Centrifugo JWT **and** the bridge refresh token with the same
-`CENTRIFUGO_TOKEN_SECRET` (`ui/src/app/api/auth/bridge/route.ts:67-74`; the
-shared `secret` argument is on line 73), and the refresh flow verifies the
-incoming token with that same secret and never re-issues the refresh token under
-a new key. So rotating the key **invalidates
-every outstanding bridge refresh token**: bridges can no longer silently refresh.
-
-**Cost of a rotation:**
-
-- **Every bridge** must be restarted and re-paired with a fresh **Bridge
-  Command** (its old refresh token no longer verifies). Sessions themselves
-  survive because the bridge id is persisted at `~/.ftown/data/bridge-id`, so a
-  re-paired bridge re-attaches to its existing session.
-- **Every browser tab** must reload to obtain a token signed with the new key.
-
-Coordinate it so the UI host's `CENTRIFUGO_TOKEN_SECRET` env is updated to the
-new value and the UI is restarted right after the server flips, to keep the
-rejection window short.
-
-**Recommended long-term fix:** sign the bridge **refresh token** with a
-**separate, non-rotated secret** (distinct from `CENTRIFUGO_TOKEN_SECRET`). Then
-rotating the Centrifugo signing key no longer invalidates refresh tokens, and a
-rotation becomes **auto-recover** — bridges refresh through the restart with no
-re-pair, exactly like a same-key sync.
+Coordinate the relay's `client.token.hmac_secret_key` with the web deployment's
+`CENTRIFUGO_TOKEN_SECRET`. During the switch, the relay rejects tokens signed
+with the previous key. Workspace enrollment is held in the bridge ledger and
+remains valid. Verify an enrolled browser can obtain a fresh pair grant and
+open a terminal through the updated relay.

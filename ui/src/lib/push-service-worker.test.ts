@@ -1,7 +1,7 @@
 import { expect,it } from "vitest";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-const source=readFileSync(new URL("../../public/sw.js",import.meta.url),"utf8");
+const source=readFileSync(new URL("../../public/solo-sw.js",import.meta.url),"utf8");
 function worker(){
  const listeners=new Map<string,(event:Record<string,unknown>)=>void>();const shown:unknown[]=[];const opened:string[]=[];const receipts=new Map();
  let chain=Promise.resolve();

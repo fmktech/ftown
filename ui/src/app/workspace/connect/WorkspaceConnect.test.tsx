@@ -72,3 +72,11 @@ it('resumes an unconfirmed remote passkey after reload and unlocks only after th
   expect(browser.createWorkspaceCredential).toHaveBeenCalledTimes(1);
   expect(browser.unlockWorkspace).toHaveBeenCalledWith(device, selection);
 });
+
+it('clears a retired account pairing fragment and directs the owner to request a workspace invitation', async () => {
+  window.history.replaceState(null, '', '/workspace/connect#req=old-account-link');
+  render(<WorkspaceConnect />);
+  expect((await screen.findByRole('alert')).textContent).toMatch(/request a new browser invitation/i);
+  expect(window.location.hash).toBe('');
+  expect(browser.checkBrowserPolicy).not.toHaveBeenCalled();
+});
