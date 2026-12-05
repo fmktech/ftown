@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -68,6 +68,37 @@ test('import a renamed .ftown home without replacing current sessions, tombstone
   assert.equal(await run(), 0);
   assert.deepEqual((await store.listArchived()).map(s => [s.id, s.bridgeId, s.name]),
     [['removed', 'air-now', undefined], ['old-archive', 'air-now', 'before'], ['old-archive', 'air-now', 'after']]);
+});
+
+test('imports a home nested in a backup container and preserves its registry', async t => {
+  const { old, data, session, destination, run } = fixture(t);
+  session(data, 'worker');
+  writeFileSync(join(old, 'session-registry.json'), JSON.stringify({ byConversation: { resume: 'worker' } }));
+  const container = old + '-wrapper';
+  mkdirSync(container);
+  renameSync(old, join(container, '.ftown'));
+  renameSync(container, old);
+  assert.equal(await run(), 0);
+  assert.equal((await new SessionStore(destination).loadSession('worker'))?.bridgeId, 'air-now');
+  assert.equal(JSON.parse(readFileSync(join(destination, 'session-registry.json'), 'utf8')).byConversation.resume, 'worker');
+});
+
+test('identifies the missing side and asks for a specific source when a container holds several backups', async t => {
+  const { data, destination, old, run } = fixture(t);
+  rmSync(join(data, 'bridge-id'));
+  await assert.rejects(run(), /No source bridge identity/);
+  for (const dir of [join(old, '.ftown', 'data'), join(old, 'data-loop-demo')]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'bridge-id'), 'backup');
+  }
+  await assert.rejects(run(), error => {
+    assert.ok(error instanceof Error);
+    assert.deepEqual(error.message.split('\n').slice(1), [join(old, '.ftown'), join(old, 'data-loop-demo')]);
+    return true;
+  });
+  rmSync(join(destination, 'bridge-id'));
+  await assert.rejects(runFtown(['migrate', '--from', join(old, '.ftown'), '--data-dir', destination]), /No bridge identity in destination/);
+  assert.equal(existsSync(join(destination, 'sessions')), false);
 });
 
 test('a running bridge or invalid source prevents publishing any imported sessions', async t => {
