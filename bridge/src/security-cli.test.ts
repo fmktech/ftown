@@ -37,7 +37,7 @@ test('security help lists recovery commands without accessing a bridge or printi
   assert.equal(await runSecurity(['--help']), 0);
   const output = log.mock.calls.map(call => call.arguments.map(String).join(' ')).join('\n');
   for (const command of ['invite', 'devices', 'revoke', 'proxy']) assert.ok(output.includes(command));
-  // Account computers pair by a passkey link printed by `ftown start`; the v1 approval commands are gone.
+  // Workspace enrollment has its own commands.
   for (const command of ['pair-status', 'pair-confirm', 'pair-reject', 'pair-link']) assert.ok(!output.includes(command), command);
   assert.ok(!output.includes('#invite='));
 });
@@ -118,7 +118,7 @@ test('soloPanelOrigin answers with the pointer origin only when that panel names
   } finally { await info.close(); }
 });
 
-test('soloPanelOrigin keeps the hosted flow when nothing answers or the answer is not security info', async () => {
+test('soloPanelOrigin rejects an unreachable or unrecognized panel', async () => {
   const free = await stubServer(() => { /* bound only to reserve the port */ });
   await free.close();
   assert.equal(await soloPanelOrigin(`http://127.0.0.1:${free.port}`, 'b'), null);
@@ -146,34 +146,24 @@ test('a custom-port solo panel prints its invitation on its own origin instead o
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a solo origin that stopped naming this bridge falls back to the configured API origin', async t => {
+test('local CLI mode and an unverified Solo panel cannot issue hosted browser invitations', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ftown-security-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = t.mock.method(console, 'log', () => {});
-  try {
-    writeFileSync(join(dir, 'bridge.json'),
-      JSON.stringify({ port: 1, token: 'local-token', bridgeId: 'b', ownerId: 'solo:b', soloOrigin: 'http://localhost:18042', apiUrl: 'https://ftown.ia.br' }));
-    const fetchImpl = (async () => new Response(JSON.stringify({ bridgeId: 'another-bridge' }), { status: 200 })) as typeof fetch;
-    const send = async () => INVITATION as unknown as ApplicationJson;
-    assert.equal(await runSecurity(['--data-dir', dir, 'invite'], send, fetchImpl), 0);
-    const output = log.mock.calls.map(call => call.arguments.map(String).join(' ')).join('\n');
-    assert.ok(output.startsWith('https://ftown.ia.br/connect#invite='), output);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('without a persisted solo origin the invitation stays on the configured API origin', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'ftown-security-cli-'));
-  const log = t.mock.method(console, 'log', () => {});
-  try {
-    writeFileSync(join(dir, 'bridge.json'), JSON.stringify({ port: 1, token: 'local-token', bridgeId: 'b', ownerId: 'solo:b', apiUrl: 'https://ftown.ia.br' }));
-    const fetchImpl = (async () => { throw new Error('no solo panel'); }) as typeof fetch;
-    const send = async () => INVITATION as unknown as ApplicationJson;
-    assert.equal(await runSecurity(['--data-dir', dir, 'invite'], send, fetchImpl), 0);
-    const output = log.mock.calls.map(call => call.arguments.map(String).join(' ')).join('\n');
-    assert.ok(output.startsWith('https://ftown.ia.br/connect#invite='), output);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  const errors = t.mock.method(console, 'error', () => {});
+  for (const soloOrigin of [undefined, 'http://localhost:18042']) {
+    writeFileSync(join(dir, 'bridge.json'), JSON.stringify({ port: 1, token: 'local-token', bridgeId: 'b', ownerId: 'solo:b', soloOrigin }));
+    const fetchImpl = async () => new Response(JSON.stringify({ bridgeId: 'another-bridge' }));
+    const send = t.mock.fn(async () => INVITATION as unknown as ApplicationJson);
+    assert.equal(await runSecurity(['--data-dir', dir, 'invite'], send, fetchImpl), 1);
+    assert.equal(send.mock.callCount(), 0);
+  }
+  assert.equal(log.mock.callCount(), 0);
+  assert.match(String(errors.mock.calls[0].arguments[0]), /ftown init or ftown join/);
+  assert.match(String(errors.mock.calls[1].arguments[0]), /verify the Solo panel/);
 });
 
 test('the bridge pointer writer persists the solo panel origin the invite CLIs read', async () => {
-  const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+  const source = await readFile(new URL('./bridge-runtime.ts', import.meta.url), 'utf8');
   assert.match(source, /soloOrigin: `http:\/\/localhost:\$\{solo\.front\.port\}`/);
 });

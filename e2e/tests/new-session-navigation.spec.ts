@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { createShellSession, login, runMarkerInTerminal, sharedAccountId, waitForBridgeOnline } from "../helpers/app";
+import { createShellSession, login, runMarkerInTerminal, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 
 interface SessionRow { id: string; name: string; status: string }

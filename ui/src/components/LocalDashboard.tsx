@@ -12,16 +12,16 @@ import { securityErrorMessage } from "@/lib/security-presentation";
 import type { WorkspaceBrowserPeer } from '../../../bridge/src/workspace/browser-invitation';
 
 type Runtime = { client: LocalBrowserClient; transport: HybridTerminalTransport; security: SecureEndpointRuntime; device: LocalDevice };
-/** The signed-in account dashboard, at the configured public URL when there is one (it reaches this computer itself, over loopback too). */
-function accountDashboardUrl(): string {
-  try { return new URL("/dashboard", process.env.NEXT_PUBLIC_FTOWN_PUBLIC_URL?.trim() || window.location.origin).href; } catch { return "/dashboard"; }
+/** The hosted enrollment page for a bridge moving into a workspace. */
+function workspaceDashboardUrl(): string {
+  try { return new URL("/workspace/connect", process.env.NEXT_PUBLIC_FTOWN_PUBLIC_URL?.trim() || window.location.origin).href; } catch { return "/workspace/connect"; }
 }
 /** An account bridge refuses invitations (account_managed): its browsers come only from the passkey ledger, via the dashboard. */
 function AccountManagedComputer({ onBack }: { onBack: () => void }) {
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
-    <h1 className="text-xl font-semibold">This computer belongs to your account</h1>
-    <p className="text-sm text-[var(--text-muted)]">Its bridge is managed by your FTown account, so browsers join with your passkey, not with an invitation. Open your dashboard and sign in there: it reaches this computer directly, including over loopback when you are on it.</p>
-    <a href={accountDashboardUrl()} className="btn-accent inline-flex min-h-11 w-full items-center justify-center">Open your dashboard</a>
+    <h1 className="text-xl font-semibold">This computer uses an older account bridge</h1>
+    <p className="text-sm text-[var(--text-muted)]">Upgrade this bridge and enroll it in your workspace. On the workspace writer, use <code>ftown invite --role browser</code> to pair this browser.</p>
+    <a href={workspaceDashboardUrl()} className="btn-accent inline-flex min-h-11 w-full items-center justify-center">Open workspaces</a>
     <button className="btn-ghost min-h-11" onClick={onBack}>Use another port</button>
   </section></main>;
 }
@@ -119,6 +119,6 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
     {busy && <button className="btn-ghost min-h-11" onClick={disconnect}>Cancel</button>}
     <button className="btn-ghost min-h-11" onClick={() => { const saved = readDevice(); if (saved) forgetDevice(saved.port); setPort(""); }}>Forget saved bridge port</button>
     <p className="text-xs text-[var(--text-faint)]">Encrypted controls require HTTPS or trustworthy localhost. Clearing browser key storage requires fresh approval; there is no plaintext fallback.</p>
-    <a href="/login" className="inline-flex min-h-11 items-center text-sm text-[var(--accent)]">Use Cloud instead</a>
+    <a href="/workspace/connect" className="inline-flex min-h-11 items-center text-sm text-[var(--accent)]">Open workspaces</a>
   </section></main>;
 }

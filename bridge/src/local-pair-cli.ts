@@ -18,7 +18,7 @@ export function readLocalPointer(dataDir?: string): Pointer {
   const home = resolveFtownHome(dataDir ? resolve(dataDir) : defaultDir, defaultDir);
   let pointer: Pointer;
   try { pointer = JSON.parse(readFileSync(join(home, 'bridge.json'), 'utf8')); }
-  catch { throw new Error('No running bridge found. Run ftown start --local or start your cloud bridge first.'); }
+  catch { throw new Error('No running bridge found. Start the bridge and try again.'); }
   if (!Number.isInteger(pointer.port) || pointer.port < 1 || pointer.port > 65535 || typeof pointer.token !== 'string' || !pointer.token) {
     throw new Error('Invalid bridge pointer. Restart the bridge and try again.');
   }
@@ -33,13 +33,14 @@ export async function localAdminRequest<T>(pointer: Pointer, path: string, metho
 }
 
 export async function pairLocalBrowser(pointer: Pointer): Promise<void> {
+  const origin = await invitationOrigin(pointer);
   const invitation = await securityCommand(pointer, 'security_invite', { label: 'Browser' }) as unknown as BridgeInvitation;
-  console.log(invitationLink(invitation, await invitationOrigin(pointer.soloOrigin, pointer.bridgeId, pointer.apiUrl)));
+  console.log(invitationLink(invitation, origin));
 }
 
 export function registerLocalBrowserCommands(program: Command): void {
   const pointerFor = (command: Command) => readLocalPointer(command.optsWithGlobals().dataDir as string | undefined);
-  program.command('pair').description('Approve a browser for direct local control (no cloud login)')
+  program.command('pair').description('Pair a browser with this Solo panel')
     .option('--data-dir <path>', 'Data directory of the running bridge')
     .action(async (_opts, command: Command) => { await pairLocalBrowser(pointerFor(command)); });
   program.command('devices').description('List browsers approved for local control')

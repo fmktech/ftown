@@ -9,7 +9,7 @@ import { E2E_DIR, UI_BASE_URL } from "./helpers/config";
 // `{ ...process.env, HOME: <test bridge home> }`, so an inherited production
 // bridge's FTOWN_* / tmux variables (a run started inside an ftown session) must
 // never reach them. FTOWN_PUBLIC_URL / FTOWN_TRUSTED_PROXY are the harness's own
-// settings and are kept (the UI's creation limits only matter to the UI process).
+// settings and are kept.
 for (const name of Object.keys(process.env)) {
   if ((name.startsWith("FTOWN_") && !["FTOWN_PUBLIC_URL", "FTOWN_TRUSTED_PROXY"].includes(name))
     || name === "TMUX" || name === "TMUX_PANE" || name === "TMUX_TMPDIR") delete process.env[name];
@@ -67,17 +67,9 @@ const chromiumUse: NonNullable<PlaywrightTestConfig["use"]> = {
   },
 };
 
-/**
- * Services (UI, TLS terminator, the two shared bridges) are started OUTSIDE
- * Playwright by scripts/start-services.sh, with scratch HOMEs and recorded PIDs
- * for precise teardown. The server holds many accounts; the suite's default is
- * the shared account A: the `setup` project creates it through /login
- * (virtual-authenticator passkey), exports the passkey to e2e/.run-account.json
- * and pairs both shared bridges through /pair. Every spec then signs in its own
- * browser contexts with that passkey; specs that need an unrelated account B
- * create one (helpers/second-account.ts). Specs share account A and the
- * bridges, so they run serially.
- */
+// The external service script starts two bridges in one disposable workspace.
+// Setup creates a shared passkey through PQ enrollment. Tests share the
+// workspace but enroll independent browser installations, so run serially.
 export default defineConfig({
   testDir: "./tests",
   fullyParallel: false,
@@ -99,31 +91,11 @@ export default defineConfig({
     {
       name: "setup",
       testMatch: /account\.setup\.ts$/,
-      // CI: after every project that depends on setup has finished, whatever their outcome. Not locally, where a
-      // partial run (one file, `--project=chromium`) would then add another permanent passkey each time: there
-      // `second-passkey` depends on `chromium` instead (below).
-      teardown: process.env.CI ? "second-passkey" : undefined,
       use: chromiumUse,
     },
     {
       name: "chromium",
       dependencies: ["setup"],
-      testIgnore: /second-passkey\.spec\.ts$/,
-      use: chromiumUse,
-    },
-    {
-      // Adds a PERMANENT second passkey to the shared account (authorities are add-only), after which every
-      // browser must "Choose passkey" before signing: it must run last.
-      // CI: as the setup project's teardown (above). Locally: after the whole `chromium` project, as its dependant,
-      // so a plain `npx playwright test` is ordered setup -> chromium -> second-passkey, while `--project=chromium`
-      // and a single chromium spec file never reach it. A project without this edge is scheduled alongside
-      // `chromium`'s dependencies, i.e. right after setup, and breaks every later test that signs.
-      // Consequences locally: it is skipped when a chromium test failed, and selecting it alone
-      // (`--project=second-passkey`) runs setup and chromium first; add `--no-deps` to run only it on a stack whose
-      // setup already ran.
-      name: "second-passkey",
-      dependencies: process.env.CI ? undefined : ["chromium"],
-      testMatch: /second-passkey\.spec\.ts$/,
       use: chromiumUse,
     },
   ],

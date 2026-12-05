@@ -1,6 +1,6 @@
 {
   "name": "ftown-bridge",
-  "version": "0.30.91",
+  "version": "0.30.92",
   "description": "CLI bridge for ftown — generic PTY-over-Centrifugo relay",
   "type": "module",
   "main": "dist/index.js",
@@ -31,7 +31,7 @@
     "harness": "tsx src/harness-cli.ts"
   },
   "engines": {
-    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
+    "node": "^24.22.1 || >=26.12.1"
   },
   "keywords": [
     "pty",

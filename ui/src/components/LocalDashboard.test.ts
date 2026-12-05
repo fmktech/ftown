@@ -93,8 +93,8 @@ it('an account bridge is never sent through invitations: /local points to the ac
   render(React.createElement(LocalDashboard));
   fireEvent.change(screen.getByLabelText('Local bridge port'), { target: { value: '40123' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect locally' }));
-  expect(await screen.findByRole('heading', { name: 'This computer belongs to your account' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Open your dashboard' }).getAttribute('href')).toBe('https://ftown.example/dashboard');
+  expect(await screen.findByRole('heading', { name: 'This computer uses an older account bridge' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open workspaces' }).getAttribute('href')).toBe('https://ftown.example/workspace/connect');
   expect(screen.queryByText(/ftown security invite/)).toBeNull(); expect(screen.queryByText('Local dashboard true')).toBeNull();
   expect(cryptoState.handshake).not.toHaveBeenCalled(); expect(cryptoState.loadIdentity).not.toHaveBeenCalled(); expect(cryptoState.readPins).not.toHaveBeenCalled();
   expect(readDevice()).toBeNull();
@@ -109,5 +109,5 @@ it('a Solo/--local bridge keeps the invitation instructions and never shows the 
   fireEvent.change(screen.getByLabelText('Local bridge port'), { target: { value: '40123' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect locally' }));
   await screen.findByText('Local dashboard true');
-  expect(screen.queryByText('This computer belongs to your account')).toBeNull(); expect(cryptoState.handshake).toHaveBeenCalledOnce();
+  expect(screen.queryByText('This computer uses an older account bridge')).toBeNull(); expect(cryptoState.handshake).toHaveBeenCalledOnce();
 });

@@ -63,7 +63,12 @@ interface InviteRow {
   cancelled?: boolean;
   attempts: number;
 }
+export class BridgeGrantRequired extends Error {
+  constructor() { super('This workspace supports hosted browsers. Restart enrollment with the supported ftown runtime, or use a new invitation with --lan-only for private-network access.'); }
+}
+
 export interface InvitationRequest {
+  lanOnly?: boolean;
   inviteId: string;
   secret: string;
   member: WorkspaceMember;
@@ -227,6 +232,8 @@ export function beginWorkspaceJoin(dir: string, query: InvitationRequest, remote
       b = current(db),
       d = b.delegation.body;
     const member = validateMember(query.member, d.workspaceId, d.policy, d.version === 4);
+    if (!row.approved && row.role === 'bridge' && member.role === 'bridge' && d.version === 4 && !member.rendezvousGrantDigest && query.lanOnly !== true)
+      throw new BridgeGrantRequired();
     const credential = beginCredential(b, row, member, query.credential);
     if (
       row.role !== member.role ||

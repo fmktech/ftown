@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, sharedAccountId, waitForBridgeOnline } from "../helpers/app";
+import { login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { atomicHtml, createPreviewFixture, previewHtml } from "../helpers/session-preview";
 import { makeConversationAgent } from "../helpers/preview-conversation";
@@ -43,7 +43,7 @@ test("real encrypted conversation reaches a supported agent inbox and retains CL
   const denied = await bridgeApiFetch("POST", `/api/sessions/${shell}/preview-chat/send`, { body: { id: randomUUID(), text: "unsupported" } }); expect(denied.status).toBe(409);
   await select(page, other); await openChat(page); await expect(page.getByText("First line\nSecond line", { exact: true })).toHaveCount(0);
   await select(page, name); await openChat(page); await expect(page.getByText("Agent reply from the real CLI.\nSecond line.", { exact: true })).toBeVisible();
-  await page.reload(); await waitForBridgeOnline(page); await select(page, name); await openChat(page);
+  await reconnectDashboard(page); await select(page, name); await openChat(page);
   await expect(page.getByText("Agent reply from the real CLI.\nSecond line.", { exact: true })).toBeVisible();
  } finally { await fixture.cleanup(); }
 });

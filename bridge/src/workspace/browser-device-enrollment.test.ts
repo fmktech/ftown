@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { createRendezvousIdentity, workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
 import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { generateEndpoint } from '../security/crypto.js';
 import { createSoftPasskey, type SoftPasskey } from '../security/ledger/testing.js';
@@ -24,7 +25,7 @@ import {
   verifyWorkspaceState,
   type WorkspaceMember,
 } from './authority.js';
-import { authorizeBrowserDevices, initializeWorkspace } from './device.js';
+import { approveBridgeGrantRequest, authorizeBrowserDevices, initializeWorkspace, loadWorkspaceRendezvousKey, writeBridgeGrantRequest } from './device.js';
 import {
   approveWorkspaceJoin,
   beginWorkspaceJoin,
@@ -139,6 +140,54 @@ test('authorizing browser devices waits for replicas, reissues the delegation, a
   await assert.rejects(authorizeBrowserDevices(writer, kit, phrase, { origin: 'https://other.example' }), /already authorized for a different origin/);
   assert.equal(readWorkspace(writer)!.generation, after.generation);
 });
+
+test('a LAN-only bridge gains hosted access in place through its signed request and the writer’s recovery authority',
+  { skip: !workspaceRendezvousCryptoAvailable() }, async t => {
+    const base = scratch(t), writer = join(base, 'writer'), replica = join(base, 'replica'), kit = join(base, 'kit');
+    await initializeWorkspace(writer, kit, phrase, 'strict');
+    const before = await authorizeBrowserDevices(writer, kit, phrase, { origin });
+    const listener = await startWorkspaceEnrollmentListener(writer, { host: '127.0.0.1', port: 0 });
+    t.after(() => listener.close());
+    const enroll = async (dir: string, lanOnly: boolean) => {
+      const invite = createWorkspaceInvite(writer, { role: 'bridge' });
+      const locator = nativeLocator({ host: '127.0.0.1', port: listener.port, workspaceId: before.workspaceId,
+        fingerprint: loadPeerPqIdentity(writer)!.fingerprint256 }, invite.inviteId);
+      return joinNativeWorkspace(dir, locator, invite.secret, { lanOnly, label: lanOnly ? 'Studio' : 'Laptop',
+        onPending: (code, id) => void approveWorkspaceJoin(writer, id, code) });
+    };
+    const joined = await enroll(replica, true);
+    const member = joined.members.find(m => m.label === 'Studio')!;
+    assert.equal(member.rendezvousGrantDigest, undefined);
+    const standard = await enroll(join(base, 'laptop'), false);
+    assert.ok(standard.members.find(m => m.label === 'Laptop')?.rendezvousGrantDigest);
+    const invite = createWorkspaceInvite(writer, { role: 'bridge' });
+    assert.throws(() => beginWorkspaceJoin(writer, { inviteId: invite.inviteId, secret: invite.secret, nonce: b64(), member }), /--lan-only/);
+
+    // A pre-capability installation can already have a private KEM key with no broker secret.
+    const original = createRendezvousIdentity();
+    writeFileSync(join(replica, 'security', 'workspace-rendezvous-key.json'), JSON.stringify({
+      privateKey: original.privateKey, publicKey: original.publicKey }), { mode: 0o600 });
+    const file = join(base, 'request.json');
+    await writeBridgeGrantRequest(replica, file);
+    chmodSync(file, 0o644); // The request is signed public material suitable for copying.
+    const request = JSON.parse(readFileSync(file, 'utf8'));
+    const local = loadWorkspaceRendezvousKey(replica)!;
+    assert.equal(local.publicKey, original.publicKey);
+    assert.ok(local.secret && !JSON.stringify(request).includes(local.secret));
+    assert.equal(request.body.rendezvousGrantDigest, local.digest);
+    const altered = join(base, 'altered.json');
+    writeFileSync(altered, JSON.stringify({ ...request, body: { ...request.body, memberId: before.writerId } }));
+    assert.throws(() => approveBridgeGrantRequest(writer, altered, kit, phrase), /Invalid bridge grant/);
+    assert.equal(readWorkspace(writer)!.head, standard.head);
+    const repaired = approveBridgeGrantRequest(writer, file, kit, phrase);
+    assert.equal(repaired.generation, before.generation + 1);
+    assert.equal(repaired.rendezvousNamespace, before.rendezvousNamespace);
+    assert.deepEqual(repaired.members, standard.members.map(m => m.id === member.id
+      ? { ...m, rendezvousEncryptionKey: original.publicKey, rendezvousGrantDigest: local.digest } : m));
+    assert.equal(approveBridgeGrantRequest(writer, file, kit, phrase).head, repaired.head);
+    await refreshWorkspaceFromWriter(replica);
+    assert.equal(readWorkspace(replica)!.head, repaired.head);
+  });
 
 test('a v3 workspace refuses browser device invitations', async (t) => {
   const base = scratch(t);

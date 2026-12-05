@@ -29,3 +29,24 @@ it('retires an enrollment when a signed roster replaces a computer while its unl
     expect(dashboard.client.securityRuntime.bridge('laptop')?.endpoint.id).toBe(replacement.endpoint.id);
   } finally { dashboard.dispose(); }
 });
+
+it('lists a fourth private-only bridge, then enables its browser route after a signed grant update', async () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000002';
+  const device = { workspaceId, endpoint: await generateEndpoint(workspaceId, 'browser') } as StoredDevice;
+  const members = await Promise.all(['Laptop', 'Build', 'Server', 'Mac Studio'].map(async (label, index) => {
+    const { endpoint } = await generateEndpoint(workspaceId, 'bridge');
+    return { role: 'bridge' as const, bridgeId: label, label, id: endpoint.id, endpoint, publicKey: endpoint.publicKey,
+      rendezvousGrantDigest: index < 3 ? endpoint.id : undefined };
+  }));
+  const roster: WorkspaceSnapshot = { workspaceId, head: 'initial', generation: 1, revision: 1, policy: 'strict',
+    writerId: members[0].id, leaseUntil: Date.now() + 30_000, accounts: [], members: members.slice(0, 3), revoked: [], delegationVersion: 4 };
+  const dashboard = new WorkspaceDashboard(device, roster);
+  try {
+    dashboard.updateRoster({ ...roster, members, head: 'added', revision: 2 });
+    expect(dashboard.snapshot()).toHaveLength(4);
+    expect(dashboard.snapshot()[3]).toMatchObject({ label: 'Mac Studio', online: false, privateOnly: true });
+    dashboard.updateRoster({ ...roster, members: [...members.slice(0, 3), { ...members[3], rendezvousGrantDigest: members[3].id }],
+      head: 'granted', revision: 3 });
+    expect(dashboard.snapshot()[3]).toMatchObject({ label: 'Mac Studio', online: false, privateOnly: false });
+  } finally { dashboard.dispose(); }
+});

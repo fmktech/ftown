@@ -607,9 +607,7 @@ under `~/.ftown/skills/ftown/` (linked into ~/.agents/skills,
 or `~/.config/opencode/skills`). `ftown setup --repair` restores a missing
 OpenCode link. Ordinary starts only check it.
 
-An unpaired `ftown start` prints a `/pair` link and a 6-digit code: open the link on a device with the
-account passkey and type the code. A computer removed from the account resets its own identity, keeps its
-tmux sessions, and shows a new pairing link; `ftown start --new-identity` does the same by hand.
+Run `ftown init` on the first bridge and `ftown join` with the writer's invitation on each additional bridge. Start an enrolled bridge with `ftown start`. Open https://ftown.ia.br/ for the browser workspace. To inspect an old bridge before migration, run `ftown workspace cutover inspect`.
 
 ### Automatic PR result mail
 

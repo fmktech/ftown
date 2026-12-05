@@ -8,9 +8,8 @@ name: Release solo panel bundle
 # `ui-v<version>` where <version> is the bridge version (bridge/package.json)
 # — the bridge fetches `ftown-ui-standalone-<version>.tar.gz` plus its
 # `.sha256` sidecar from this release. Solo builds set NEXT_PUBLIC_SOLO=1:
-# root page redirects to /local, SessionProvider is not mounted (contract
-# S8), and the build must contain no middleware or /api/auth artifacts (S21,
-# asserted below). `workflow_dispatch` allows a manual re-cut of an existing
+# the root redirects to /local and the standalone panel serves no hosted
+# account API. `workflow_dispatch` allows a manual re-cut of an existing
 # version.
 
 on:
@@ -74,15 +73,9 @@ jobs:
       - name: Test
         run: npm test
 
-      # ui/src/lib/auth.ts calls getRequiredSecret("AUTH_SECRET") at module
-      # load, so `next build` needs a value (>=32 chars, must not match
-      # /change-me/i) while collecting page data. Build-time only — never
-      # read at runtime, and the solo bridge never passes AUTH_SECRET to the
-      # panel. Mirrors how e2e.yml sources e2e/env.sh for the same reason.
       - name: Build standalone (solo mode)
         env:
           NEXT_PUBLIC_SOLO: '1'
-          AUTH_SECRET: 'build-time-placeholder-solo-panel-not-a-real-secret-0000' # gitleaks:allow
         run: npm run build
 
       - name: Assemble standalone directory
@@ -98,13 +91,7 @@ jobs:
           fi
           echo "SOLO_DIST=$DIST" >> "$GITHUB_ENV"
 
-      # S21 note: this repo builds hosted and solo modes from ONE source tree,
-      # so hosted artifacts (middleware, /api/auth routes) ARE compiled into
-      # every standalone bundle. Their reachability is neutralized at the
-      # bridge's solo front, which claims all /api/* for the bridge and proxies
-      # only page/static paths to this child — enforced by routing-precedence
-      # unit tests in bridge/src/solo/solo-server.test.ts, not by packaging.
-      - name: Smoke (root redirects to /local, /local serves)
+      - name: Smoke Solo entry points and retired hosted authentication
         run: |
           PORT=4123 HOSTNAME=127.0.0.1 node "$SOLO_DIST/server.js" &
           SERVER_PID=$!
@@ -121,6 +108,8 @@ jobs:
             sleep 1
           done
           LOCATION=$(curl -s -o /dev/null -w '%{redirect_url}' http://127.0.0.1:4123/)
+          AUTH_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4123/api/auth/relay-token)"
+          [ "$AUTH_CODE" = "404" ] || { echo "::error::retired relay-token route returned $AUTH_CODE"; exit 1; }
           echo "root=$ROOT_CODE location=$LOCATION local=$LOCAL_CODE"
           [ "$ROOT_CODE" = "307" ] || { echo "::error::solo root did not redirect"; exit 1; }
           case "$LOCATION" in */local) ;; *) echo "::error::redirect target not /local"; exit 1;; esac

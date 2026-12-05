@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { mkdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { expect, type CDPSession, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, sharedAccountId, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
-import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
+import { login, reconnectDashboard, waitForBridgeOnline, runMarkerInTerminal } from "../helpers/app";
+import { bridgeApiFetch } from "../helpers/bridge-api";
 import { UI_BASE_URL } from "../helpers/config";
-import { publishLedgerHeadNotice } from "../helpers/security-nudge";
+import { controlBroker, expectTerminalPath } from "../helpers/pq-transport";
 import { assertSanitized, atomicHtml, clickPreviewLinkAndExpectSelected, createPreviewFixture, inPreviewFrame, observePreviewTransport, previewHtml, previewMarkdown, previewSimpleHtml, sessionRecord } from "../helpers/session-preview";
 
 /**
@@ -129,8 +129,8 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
     prohibitedRequests++;
     await route.fulfill({ status: 200, contentType: "text/plain", body: "intercepted forbidden preview request" });
   });
-  const pointer = readBridgePointer();
-  const transport = await observePreviewTransport(page, pointer.port);
+  const transport = await observePreviewTransport(page);
+  const broker = await controlBroker(page);
   transport.markers.add(marker); transport.markers.add(path); transport.markers.add('"previewSource"');
   try {
     await atomicHtml(path, first);
@@ -155,8 +155,7 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
     await expect(documentFrame(page, fileName).locator("#security")).toHaveAttribute("data-fetch", "blocked");
     expect(await page.locator("body").getAttribute("data-preview-escaped")).toBeNull();
     expect(prohibitedRequests).toBe(0);
-    await expect.poll(() => transport.reads.filter((entry) => entry.previewId === registration && entry.state === "chunk" && entry.transport === "direct").length).toBeGreaterThan(1);
-    expect(transport.reads.some(entry => entry.transport === "cloud")).toBe(false);
+    await expect.poll(() => transport.reads.filter((entry) => entry.previewId === registration && entry.state === "chunk" && entry.transport === "workspace").length).toBeGreaterThan(1);
     expect(transport.leaked).toBe(false);
 
     const count = documentFrame(page, fileName).getByRole("button", { name: /^Count:/ });
@@ -233,38 +232,23 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
       });
       observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "hidden", "class"] });
     }, suffix);
-    // The ledger client does not poll; it re-reads the ledger when the relay announces a new head.
-    // Announce one and observe the resulting ledger read: that trust refresh must not interrupt the preview.
-    const accountRead = page.waitForResponse(response => new URL(response.url()).pathname === "/api/account/ledger"
-      && response.request().method() === "GET" && response.status() === 200, { timeout: 30_000 });
-    await publishLedgerHeadNotice(page, sharedAccountId());
-    await accountRead;
-    const afterTrustRefresh = transport.reads.filter(entry => entry.previewId === registration && entry.state === "unchanged").length;
-    await expect.poll(() => transport.reads.filter(entry => entry.previewId === registration && entry.state === "unchanged").length,
-      { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(afterTrustRefresh);
-    await expect(iframe(page, fileName)).toBeVisible();
-    await expect(iframe(page, fileName)).toHaveAttribute("data-preview-node", suffix);
-    await expect(iframe(page, fileName)).not.toHaveAttribute("data-preview-interrupted", "true");
-    await expect(previewRegion(page)).not.toContainText(/Checking preview access|Reconnect to load preview/);
-    await expect(count).toHaveText("Count: 1");
-    const cloudState = page.locator('[role="img"][aria-label^="Cloud "]').first();
+    await expectTerminalPath(page, "Direct connection");
+    const unchangedCount = () => transport.reads.filter(entry => entry.previewId === registration && entry.state === "unchanged").length;
     try {
-      await context.setOffline(true);
-      await expect(cloudState).toHaveAttribute("aria-label", /^Cloud (connecting|disconnected|error)/, { timeout: 15_000 });
+      await broker.disconnect();
+      const before = unchangedCount();
+      await expect.poll(unchangedCount, { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(before);
+      await expectTerminalPath(page, "Direct connection");
       await expect(iframe(page, fileName)).toBeVisible();
       await expect(iframe(page, fileName)).toHaveAttribute("data-preview-node", suffix);
       await expect(count).toHaveText("Count: 1");
-    } finally { await context.setOffline(false); }
-    await expect(cloudState).toHaveAttribute("aria-label", /^Cloud connected/, { timeout: 30_000 });
-    const afterReconnect = transport.reads.filter(entry => entry.previewId === registration && entry.state === "unchanged").length;
-    await expect.poll(() => transport.reads.filter(entry => entry.previewId === registration && entry.state === "unchanged").length,
-      { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(afterReconnect);
-    await expect(iframe(page, fileName)).toHaveAttribute("data-preview-node", suffix);
+    } finally {
+      await broker.reconnect();
+    }
+    const afterOutage = unchangedCount();
+    await expect.poll(unchangedCount, { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(afterOutage);
     await expect(iframe(page, fileName)).not.toHaveAttribute("data-preview-interrupted", "true");
-    await expect(count).toHaveText("Count: 1");
-    const unchanged = transport.reads.filter((entry) => entry.previewId === registration && entry.state === "unchanged").length;
-    await expect.poll(() => transport.reads.filter((entry) => entry.previewId === registration && entry.state === "unchanged").length,
-      { timeout: UNCHANGED_ANSWER_MS }).toBeGreaterThan(unchanged);
+    await expect(previewRegion(page)).not.toContainText(/Checking preview access|Reconnect to load preview/);
     await expect(count).toHaveText("Count: 1");
 
     await expect(separator(page)).toBeVisible();
@@ -440,22 +424,13 @@ test("real CLI preview is encrypted, interactive, revision-consistent and isolat
       expect(preview.files[0].kind).toBe("html");
     }
 
-    // The shared bridge is an account bridge: its browsers come only from the passkey ledger, so its
-    // /local page opens no invitation-based local HTTP session (LocalDashboard: account_managed) and
-    // sends the owner back to the account dashboard. Back there, after a full page load, the preview
-    // is read again end-to-end encrypted and still shows the current revision.
-    const readsBefore = transport.reads.filter((entry) => entry.previewId === replacement).length;
-    const localRequestsBefore = transport.encryptedLocalRequests;
-    await page.goto(`/local?port=${pointer.port}`);
-    await expect(page.getByRole("heading", { name: "This computer belongs to your account", exact: true })).toBeVisible();
-    await page.getByRole("link", { name: "Open your dashboard", exact: true }).click();
-    await page.waitForURL("**/dashboard");
-    await waitForBridgeOnline(page);
+    // Reopen through the workspace picker. The bridge serves the current
+    // revision after the previous dashboard document and its iframe are gone.
+    const readsBefore = transport.reads.filter(entry => entry.previewId === replacement).length;
+    await reconnectDashboard(page);
     await selectSession(page, targetName);
     await expect(documentFrame(page, fileName).getByRole("heading", { name: `${marker} version 4`, exact: true })).toBeVisible();
     await expect.poll(() => transport.reads.filter((entry) => entry.previewId === replacement).length).toBeGreaterThan(readsBefore);
-    expect(transport.encryptedLocalRequests).toBe(localRequestsBefore);
-    expect(transport.reads.some((entry) => entry.transport === "local")).toBe(false);
     expect(transport.leaked).toBe(false);
     await selectSession(page, otherName);
     const clear = await fixture.cli(other, ["preview", "--clear"]);
@@ -501,8 +476,7 @@ test("multi-file preview with markdown selector and cross-file links", async ({ 
     await route.fulfill({ status: 200, contentType: "text/plain", body: "forbidden" });
   });
 
-  const pointer = readBridgePointer();
-  const transport = await observePreviewTransport(page, pointer.port);
+  const transport = await observePreviewTransport(page);
   transport.markers.add(marker);
   transport.markers.add(aPath);
   transport.markers.add(mdPath);
@@ -653,8 +627,7 @@ test("six or more files use a native select to switch the preview", async ({ pag
     prohibitedRequests++;
     await route.fulfill({ status: 200, contentType: "text/plain", body: "forbidden" });
   });
-  const pointer = readBridgePointer();
-  const transport = await observePreviewTransport(page, pointer.port);
+  const transport = await observePreviewTransport(page);
   transport.markers.add(marker);
   transport.markers.add('"previewSource"');
   for (const file of files) transport.markers.add(join(fixture.directory, file));
@@ -712,8 +685,7 @@ test("a deleted sibling shows a named error while the other file still renders",
     prohibitedRequests++;
     await route.fulfill({ status: 200, contentType: "text/plain", body: "forbidden" });
   });
-  const pointer = readBridgePointer();
-  const transport = await observePreviewTransport(page, pointer.port);
+  const transport = await observePreviewTransport(page);
   transport.markers.add(marker);
   transport.markers.add(aPath);
   transport.markers.add(mdPath);
@@ -770,8 +742,7 @@ test("a file name containing '<' registers and cross-file links still switch", a
     prohibitedRequests++;
     await route.fulfill({ status: 200, contentType: "text/plain", body: "forbidden" });
   });
-  const pointer = readBridgePointer();
-  const transport = await observePreviewTransport(page, pointer.port);
+  const transport = await observePreviewTransport(page);
   transport.markers.add(marker);
   transport.markers.add(aPath);
   transport.markers.add(weirdPath);

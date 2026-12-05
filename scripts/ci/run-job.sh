@@ -119,7 +119,6 @@ JS
     timeout 120s node bridge/scripts/centrifugo-security-smoke.mjs
     (cd "$E2E_DIR" && npx playwright install --with-deps --no-shell chromium)
     services_started=1; bash "$E2E_DIR/scripts/start-services.sh"
-    # The `setup` project creates the server's one passkey account and pairs both bridges first.
     (cd "$E2E_DIR" && npx playwright test ${shard:+--shard="$shard"})
     ;;
 esac

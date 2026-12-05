@@ -17,7 +17,7 @@ import { createSoftPasskey } from '../security/ledger/testing.js';
 import { addAccountCredential, revokeAccountCredential, createSigningKey, exportWorkspaceState, importWorkspaceState, ledgerHooks, readWorkspace, revokeWorkspaceMember, signPq, verifyWorkspaceState } from './authority.js';
 import type { BrowserSessionApplication } from './browser-session.js';
 import { startBrowserRelay } from './browser-relay.js';
-import { authorizeBrowserDevices, initializeWorkspace } from './device.js';
+import { approveBridgeGrantRequest, authorizeBrowserDevices, initializeWorkspace, writeBridgeGrantRequest } from './device.js';
 import { approveWorkspaceJoin, createWorkspaceInvite } from './enrollment.js';
 import { joinNativeWorkspace, nativeLocator, startWorkspaceEnrollmentListener } from './listener.js';
 import { connectBrowserSession, connectPairingSession } from './pq/session-client.js';
@@ -97,7 +97,7 @@ test('writer approval, replica sessions and independent live revocation over a r
   cleanup.push(() => listener.close());
   const invite = createWorkspaceInvite(writerDir, { role: 'bridge' });
   await joinNativeWorkspace(replicaDir, nativeLocator({ host: '127.0.0.1', port: listener.port, workspaceId: initial.workspaceId,
-    fingerprint: invite.writer.certFingerprint! }, invite.inviteId), invite.secret, { label: 'Replica',
+    fingerprint: invite.writer.certFingerprint! }, invite.inviteId), invite.secret, { label: 'Replica', lanOnly: true,
     onPending: (code, id) => { approveWorkspaceJoin(writerDir, id, code); } });
   const replica = readWorkspace(writerDir)!.members.find(m => m.label === 'Replica')!;
   const state = await authorizeBrowserDevices(writerDir, kit, phrase, { origin, acknowledge: [replica.id] });
@@ -185,6 +185,13 @@ test('writer approval, replica sessions and independent live revocation over a r
   }
   const first = await enroll(true), sibling = await enroll(false);
   t.diagnostic('Both independently approved devices received their signed receipts');
+  assert.ok(!grants.get(state.rendezvousNamespace + ':' + address(replica.id)));
+  const grantRequest = join(root, 'replica-grant.json');
+  await writeBridgeGrantRequest(replicaDir, grantRequest);
+  approveBridgeGrantRequest(writerDir, grantRequest, kit, phrase);
+  sync();
+  await publisher.refreshGrants();
+
   async function connect(device: typeof first, direct?: ByteCarrier) {
     const carrier = direct ?? await open(device.memberId, device.relaySecret, replica.id);
     const session = await connectBrowserSession({ tls, carrier, workspaceId, bridge: { memberId: replica.id, spki: Buffer.from(replica.publicKey, 'base64url'),

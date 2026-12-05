@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runStart, type StartDependencies } from './start-commands.js';
+
+// A developer's own workspace must never influence launch or upgrade fixtures.
+const originalHome = process.env.HOME;
+let isolatedHome: string;
+before(() => {
+  isolatedHome = mkdtempSync(join(tmpdir(), 'ftown-start-options-'));
+  process.env.HOME = isolatedHome;
+});
+after(() => {
+  if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  rmSync(isolatedHome, { recursive: true, force: true });
+});
 
 test('start checks readiness before loading native bridge code and forwards options unchanged', async () => {
   const calls: string[] = [];
@@ -74,7 +89,7 @@ test('upgrade installs exact latest then starts installed copy with original arg
 
 test('update opt outs and help never query; no-update is removed before bridge parsing', async () => {
   const seen: string[][] = [];
-  for (const [args, env] of [[['--no-update', '--solo'], {}], [['--help'], {}], [[], { CI: '1' }], [[], { FTOWN_VERSION: '1.0.0' }], [[], { FTOWN_UPGRADE_DONE: '1' }], [[], { FTOWN_NO_AUTO_UPDATE: '1' }], [[], { NODE_TEST_CONTEXT: 'child' }]] as Array<[string[], NodeJS.ProcessEnv]>) {
+  for (const [args, env] of [[['--no-update', '--solo'], {}], [['--help'], {}], [[], {}], [['--local-only'], {}], [[], { CI: '1' }], [[], { FTOWN_VERSION: '1.0.0' }], [[], { FTOWN_UPGRADE_DONE: '1' }], [[], { FTOWN_NO_AUTO_UPDATE: '1' }], [[], { NODE_TEST_CONTEXT: 'child' }]] as Array<[string[], NodeJS.ProcessEnv]>) {
     await runStart(args, { env, fetchLatest: async () => { throw new Error('unexpected fetch'); }, assertReady: () => {}, loadBridge: async () => ({ runBridge: async argv => { seen.push(argv); return 0; } }) });
   }
   assert.deepEqual(seen[0], ['--solo']);
@@ -85,9 +100,9 @@ test('registry failure and failed setup fall back to current bridge', async () =
   const originalWarn = console.warn; console.warn = () => { warnings++; };
   const common: StartDependencies = { env: {}, version: () => '1.2.3', assertReady: () => {}, loadBridge: async () => ({ runBridge: async () => { runs++; return 4; } }), debug: message => debug.push(message), beginUpgrade: () => ({ commit: () => {}, rollback: () => 'current' as const }) };
   try {
-    assert.equal(await runStart([], { ...common, fetchLatest: async () => { throw new Error('offline'); } }), 4);
+    assert.equal(await runStart(['--local'], { ...common, fetchLatest: async () => { throw new Error('offline'); } }), 4);
     assert.equal(debug.length, 1);
-    assert.equal(await runStart([], { ...common, fetchLatest: async () => '1.2.4', spawn: async () => 1 }), 4);
+    assert.equal(await runStart(['--local'], { ...common, fetchLatest: async () => '1.2.4', spawn: async () => 1 }), 4);
     assert.equal(warnings, 1); assert.equal(runs, 2);
   } finally { console.warn = originalWarn; }
 });
@@ -109,7 +124,7 @@ test('failed setup uses the bridge loaded while the current installation was rea
 
 test('failed rollback prevents starting an unverified installation', async () => {
   let started = false;
-  await assert.rejects(runStart([], {
+  await assert.rejects(runStart(['--local'], {
     env: {}, version: () => '1.0.0', fetchLatest: async () => '1.0.1', assertReady: () => {},
     loadBridge: async () => ({ runBridge: async () => { started = true; return 0; } }),
     beginUpgrade: () => ({ commit: () => {}, rollback: () => { throw new Error('restore failed'); } }),

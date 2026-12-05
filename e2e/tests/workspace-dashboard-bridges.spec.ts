@@ -24,7 +24,7 @@ test("one workspace passkey unlock opens both bridge terminals and routes input 
   const authenticator = await virtualAuthenticator(page);
   await withWorkspaceBridges(async ({ writer, member, invitation, approveBrowser, stopMember, sessionNames }) => {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    await page.goto("/workspace/connect");
+    await page.goto("/");
     await page.getByLabel("Private invitation link").fill(invitation);
     await button("Open invitation").click();
     await button("Prepare device").click();

@@ -19,12 +19,13 @@ vi.mock("@/lib/secure-message-client", () => ({
 vi.mock("@/lib/direct-transport/hybrid-terminal-transport", () => ({ HybridTerminalTransport: class { dispose() {} connectRemembered() {} } }));
 import { useCentrifugo } from "./useCentrifugo";
 
+const soloCallbacks = { tokenRefresher: vi.fn(), onUnauthorized: vi.fn() };
 const runtime = { pinnedBridges: () => [], onChange: () => () => {} } as unknown as SecureEndpointRuntime;
 const jwt = `a.${btoa(JSON.stringify({ exp: 4102444800 }))}.c`;
 beforeEach(() => { mocks.created.length = 0; mocks.wrapped.length = 0; });
 
 it("rawClient is the instance backing client and is null exactly when client is", () => {
-  const { result, rerender } = renderHook((p: { token: string | null }) => useCentrifugo(p.token, "wss://c.test", "u@test", { securityRuntime: runtime }), { initialProps: { token: jwt as string | null } });
+  const { result, rerender } = renderHook((p: { token: string | null }) => useCentrifugo(p.token, "wss://c.test", "u@test", { securityRuntime: runtime, ...soloCallbacks }), { initialProps: { token: jwt as string | null } });
   expect(result.current.client).toBe(mocks.wrapped[0]);
   expect(result.current.rawClient).not.toBeNull();
   expect(result.current.rawClient).toBe(mocks.created[0]);
@@ -35,7 +36,7 @@ it("rawClient is the instance backing client and is null exactly when client is"
 });
 
 it("rawClient changes identity when a new client is created", () => {
-  const { result, rerender } = renderHook((p: { url: string }) => useCentrifugo(jwt, p.url, "u@test", { securityRuntime: runtime }), { initialProps: { url: "wss://a.test" } });
+  const { result, rerender } = renderHook((p: { url: string }) => useCentrifugo(jwt, p.url, "u@test", { securityRuntime: runtime, ...soloCallbacks }), { initialProps: { url: "wss://a.test" } });
   const first = result.current.rawClient;
   expect(first).toBe(mocks.created[0]);
   rerender({ url: "wss://b.test" });

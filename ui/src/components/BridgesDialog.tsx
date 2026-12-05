@@ -38,6 +38,7 @@ interface Props {
 function computerStatus(bridge: Computer): string {
   const workspace = bridge.workspaceComputer;
   if (workspace) {
+    if (workspace.privateOnly) return "Private network only";
     if (workspace.online) return "Online";
     if (workspace.path === "Reconnecting") return workspace.path;
     return workspace.path ? "Connecting" : "Not connected";
@@ -81,7 +82,7 @@ export function BridgesDialog({ computers, resources, connect, create, updates, 
           <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{computerStatus(bridge)}</span></header>
         {workspace?.online && workspace.path && <p className="computer-version">{workspace.path}</p>}
         {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
-        {workspace && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>Connect</button>}
+        {workspace && !workspace.privateOnly && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>Connect</button>}
         {(!workspace || workspace.online) && <>
           <p className="computer-version">Bridge version <strong>{version ?? "Unknown"}</strong>{version && !runningVersion && " (last reported)"}</p>
           {sample && ram ? <dl className="computer-load" title={`Sampled at ${new Date(sample.sampledAt).toLocaleTimeString()}`}>

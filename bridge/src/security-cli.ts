@@ -3,10 +3,9 @@ import { Command, CommanderError } from 'commander';
 import { readLocalPointer } from './local-pair-cli.js';
 import { SecurityCommandError, apiResponse, securityCommand } from './cli-client.js';
 import type { BridgeInvitation } from './security/protocol.js';
+import type { BridgePointer } from './wire-types.js';
 
-/** Printed instead of an invitation by an account bridge: its browsers come only from the passkey ledger (account_managed). */
-export const ACCOUNT_MANAGED_INVITE_MESSAGE = 'This computer belongs to your ftown account (account_managed): browsers sign in with your passkey and '
-  + 'appear in Security, so invitations are only for --local and --solo bridges.';
+export const ACCOUNT_MANAGED_INVITE_MESSAGE = 'Browser access is managed by the workspace (account_managed). On the workspace writer, run ftown invite --role browser.';
 
 /** A refusal whose own message is the explanation (not the generic "is the bridge running" line). */
 class SecurityCliRefusal extends Error {}
@@ -14,23 +13,18 @@ class SecurityCliRefusal extends Error {}
 /** The line printed for a security command the bridge refused: its typed code, explained when known. */
 export function securityRefusalMessage(error: SecurityCommandError): string {
   if (error.code === 'account_managed') {
-    return 'This computer belongs to your ftown account (account_managed): its browsers come from your passkey ledger; add or remove them in Security.';
+    return 'Browser access is managed by the workspace (account_managed). Use ftown workspace status or ftown workspace revoke on the writer.';
   }
   return `The bridge refused this security command: ${error.message}`;
 }
 
-/** An account bridge's pointer names its accountId as owner; Solo and --local name `solo:<bridgeId>`. */
-function accountManaged(ownerId: string | undefined): boolean {
-  return typeof ownerId === 'string' && ownerId.length > 0 && !ownerId.startsWith('solo:');
-}
-
-export function invitationLink(invitation: BridgeInvitation, apiUrl = 'https://ftown.ia.br'): string {
+export function invitationLink(invitation: BridgeInvitation, apiUrl: string): string {
   const url = new URL('/connect', apiUrl);
   url.hash = `invite=${encodeURIComponent(JSON.stringify(invitation))}`;
   return url.href;
 }
 
-/** A probe of the solo panel origin may take at most this long before falling back to the hosted link. */
+/** A probe of the solo panel origin may take at most this long. */
 const SOLO_PROBE_TIMEOUT_MS = 1500;
 
 /** The one /api/security/info field that identifies whose panel answered; extra fields are ignored. */
@@ -41,8 +35,6 @@ type FrontInfo = { bridgeId?: unknown };
  * pointer as soloOrigin), so its invitation links belong there, not on the
  * hosted one. The origin is still verified to name THIS bridge: a stale or
  * wrong pointer must never hand the invitation to a different bridge's panel.
- * Null keeps the hosted flow (hosted pointers, --local bridges, a front that
- * no longer answers with this bridge's identity).
  */
 export async function soloPanelOrigin(soloOrigin: string | undefined, bridgeId: string | undefined, fetchImpl: typeof fetch = fetch): Promise<string | null> {
   if (!soloOrigin || !bridgeId) return null;
@@ -54,10 +46,13 @@ export async function soloPanelOrigin(soloOrigin: string | undefined, bridgeId: 
   } catch { return null; }
 }
 
-/** The base an invitation link is printed on: the solo panel origin when it verifies, else the configured API origin. */
-export async function invitationOrigin(soloOrigin: string | undefined, bridgeId: string | undefined,
-  apiUrl: string | undefined, fetchImpl: typeof fetch = fetch): Promise<string> {
-  return (await soloPanelOrigin(soloOrigin, bridgeId, fetchImpl)) ?? apiUrl ?? 'https://ftown.ia.br';
+/** Only a verified Solo panel serves private-key browser invitations. */
+export async function invitationOrigin(pointer: BridgePointer, fetchImpl: typeof fetch = fetch): Promise<string> {
+  if (pointer.ownerId && !pointer.ownerId.startsWith('solo:')) throw new SecurityCliRefusal(ACCOUNT_MANAGED_INVITE_MESSAGE);
+  if (!pointer.soloOrigin) throw new SecurityCliRefusal('Local CLI mode has no browser panel. For hosted browser access, enroll a workspace with ftown init or ftown join.');
+  const origin = await soloPanelOrigin(pointer.soloOrigin, pointer.bridgeId, fetchImpl);
+  if (!origin) throw new SecurityCliRefusal('Could not verify the Solo panel. Check that this Solo bridge and its panel are running.');
+  return origin;
 }
 
 export async function runSecurity(argv: string[], send: typeof securityCommand = securityCommand,
@@ -71,9 +66,9 @@ export async function runSecurity(argv: string[], send: typeof securityCommand =
     .option('--label <label>', 'Device label', 'Browser')
     .action(async options => {
       const current = pointer();
-      if (accountManaged(current.ownerId)) throw new SecurityCliRefusal(ACCOUNT_MANAGED_INVITE_MESSAGE);
+      const origin = await invitationOrigin(current, fetchImpl);
       const invite = await send(current, 'security_invite', { label: String(options.label) }) as unknown as BridgeInvitation;
-      print(invitationLink(invite, await invitationOrigin(current.soloOrigin, current.bridgeId, current.apiUrl, fetchImpl)));
+      print(invitationLink(invite, origin));
     });
   program.command('devices').description('List locally approved encrypted endpoints').action(async () => {
     const result = await securityCommand(pointer(), 'security_devices'); print(JSON.stringify(result));

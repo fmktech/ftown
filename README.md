@@ -1,6 +1,6 @@
 # ftown
 
-A remote CLI agent orchestrator that lets you manage and stream **Claude Code, Cursor Agent, Codex, Grok, Muse Code, Antigravity, Pi, Oh My Pi (OMP), Kimi Code, opencode,** and shell sessions through a web dashboard. Account terminals connect directly to the computer running the session, using a local WebSocket on the same machine or WebRTC across machines.
+A remote CLI agent orchestrator that lets you manage and stream **Claude Code, Cursor Agent, Codex, Grok, Muse Code, Antigravity, Pi, Oh My Pi (OMP), Kimi Code, opencode,** and shell sessions through a web dashboard. Each terminal connects to the bridge that owns its session. Open [ftown.ia.br](https://ftown.ia.br/) in an enrolled browser or installed PWA to access your workspace.
 
 ## Demo
 
@@ -14,104 +14,33 @@ https://github.com/user-attachments/assets/e9c1ce70-70b0-4ba0-81d8-080d4eeef445
 
 ## Architecture
 
-The [communication map](docs/design/communications-map.md) traces browser, CLI and bridge traffic, lists every Centrifugo channel, and shows which operations still work during an outage.
+The [workspace design](docs/workspace/security-design.md) describes the current browser and bridge protocols. The [communication map](docs/design/communications-map.md) documents the preceding account-based design.
 
 The [design structure matrix](docs/design/design-structure-matrix.md) maps direct dependencies between the FTown subsystems and traces the runtime connections between services.
 
 The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Browser dashboard commands and ordinary bridge-to-bridge requests use the [shared request router](bridge/src/protocol/comms.ts). Each adapter supplies the routes allowed for that operation. All attempts draw on one deadline. Reads can switch routes after a lost reply. A write can switch routes only when the previous attempt was provably unsent. Keep bridge filesystem state and browser UI state in their respective implementations.
 
-Account bridges exchange session data over loopback or authenticated WebRTC. The dashboard can forward supported commands through one directly connected bridge to an owner on another bridge. The destination authenticates the browser and confirms delivery. Centrifugo provides presence, trust updates and signaling. A bridge can appear online while it has no data connection. An already authenticated local or WebRTC connection stays usable during a relay outage. When Centrifugo returns, the dashboard resumes discovery and skips the relay handshake for owners it still reaches directly.
+### Workspace enrollment and traffic
 
-The dashboard shares one presence snapshot across the Computers list, connection setup and ledger discovery. Join and leave events update it immediately. A visible dashboard reconciles it once a minute and refreshes it on return to the tab. Ledger agreement requests a fresh snapshot.
+1. On the first computer, run `ftown setup`, `ftown init`, then `ftown start`. Store the recovery kit and its passphrase separately.
+2. Run `ftown invite` on the enrollment bridge to add another computer. Run the displayed join command there, compare the codes, and approve the request on the enrollment bridge.
+3. Authorize your HTTPS dashboard origin and use `ftown invite --role browser` for each browser profile or installed PWA. Open the private link and approve the matching device on the enrollment bridge. Return to the homepage to reopen that installation’s workspace. [Browser enrollment and recovery](docs/runbooks/bridge-workspace.md)
+
+The enrollment bridge signs the workspace roster. Other bridges verify that roster locally. Each browser installation proves possession of its device key and uses its account passkey to unlock. A signed lease lets a bridge continue serving approved devices when the enrollment bridge is offline.
 
 ```mermaid
-flowchart TB
-  Browser["Browser / PWA<br/>Separate non-extractable HPKE + ECDSA keys<br/>Pinned signed account history"]
-  Relay["Centrifugo relay<br/>Presence, trust and WebRTC setup"]
-  Bridge["Bridge: trusted plaintext endpoint<br/>Local identity + approved-device policy<br/>Sessions, terminal history and mail"]
-  Account["Account login / approval<br/>Pending requests + signed public roster<br/>Service orders and delivers updates"]
-  Push["Push provider<br/>Generic notice + opaque routing references"]
-  Agent["Local agents, tools and files"]
-  Provider["External model providers"]
-  Browser <-->|"Presence, trust and connection setup"| Relay
-  Relay <-->|"Presence, trust and connection setup"| Bridge
-  Browser <-->|"Same application encryption over local HTTP/WS or WebRTC"| Bridge
-  Browser <-->|"HTTPS: account/approval metadata"| Account
-  Bridge <-->|"HTTPS: pending requests + signed public history"| Account
-  Bridge -->|"Generic notification only"| Push
-  Push --> Browser
-  Bridge <-->|"Decrypted local dispatch; local hooks are plaintext"| Agent
-  Agent <-->|"Provider's own protocol/trust boundary"| Provider
+flowchart LR
+  Browser["Enrolled browser or PWA"]
+  Broker["Workspace rendezvous and scoped relay"]
+  Writer["Enrollment bridge"]
+  Peer["Member bridge"]
+  Browser <-->|"Pinned TLS over WebRTC or scoped relay"| Peer
+  Browser <-->|"Discovery and encrypted relay traffic"| Broker
+  Broker <--> Peer
+  Writer <-->|"Signed roster updates over authenticated peer link"| Peer
 ```
 
-- **UI** (`/ui`) connects to account bridges over loopback or WebRTC for terminal I/O, commands and live session events.
-- **Bridge** (`/bridge`) owns the PTYs and session state. Bridges signal through the relay to open peer links for remote operations, file copies and project moves.
-- **Centrifugo** (`/centrifugo`) introduces endpoints and distributes account trust updates. The separate Solo deployment can carry application traffic through its own LAN hub.
-
-## Encryption and device trust
-
-Application content is encrypted between approved Browser/PWA and bridge
-endpoints using HPKE Auth (P-256, HKDF-SHA256, AES-256-GCM). Commands,
-terminal I/O and history, session names and paths, mail, prompts/results,
-attention text, PR details, and WebRTC SDP/ICE use authenticated encryption on
-every transport. Direct transport failure can select another encrypted route;
-it cannot enable plaintext fallback. Older clients and bridges require upgrade
-and explicit pairing.
-
-Your account is rooted in a passkey (for example in iCloud Keychain) and a
-signed account ledger: the list of your passkeys, browsers and computers. Only
-your passkey can change that list, and each change asks for Touch ID or your
-device's other unlock prompt. The ftown server stores and relays the ledger but
-cannot add or remove anything: every browser and computer checks it from its
-first entry.
-
-**Create the account.** On the ftown site, open **Create an account**, enter an
-account name, create the passkey and name this browser. Then add a second
-passkey: the passkey is the only key to the account. A server can hold many
-accounts; the operator controls creation with `REGISTRATION_ENABLED`.
-
-**Sign in on another browser.** Choose **Sign in with passkey**; the passkey
-adds that browser to the ledger. A browser that is already in the ledger signs
-in with its own key, without a prompt.
-
-**Pair a computer.**
-
-1. Run `ftown start` on the computer. It prints a private `/pair` link and a
-   6-digit code. The link works once and expires after 10 minutes.
-2. Open the link on a signed-in device that has your passkey, type the 6-digit
-   code shown in the computer's terminal (the page never shows it), and approve
-   with your passkey. A wrong code blocks the approval.
-3. The computer checks the ledger, then prints the account fingerprint and the
-   name of the passkey that approved it. Restarts reuse this pairing.
-
-If the link expires or is not approved, run `ftown start` again. A computer
-still holding account data from an earlier ftown version clears it once and
-pairs again.
-
-**Remove a browser or computer** in **Security**; each removal asks for your
-passkey. A removed computer loses access at once, keeps its tmux sessions,
-resets its own identity and prints a new pairing link.
-`ftown start --new-identity` does the same by hand. A computer that cannot reach
-the server for 24 hours pauses access from your browsers until it reconnects.
-
-**Lost passkey.** Add a second passkey in **Security** so one loss is not
-final. If every passkey is lost, the account cannot be recovered: create a new
-account, then run `ftown start --new-identity` on each computer to pair it with
-the new account.
-
-Each browser keeps its keys in its own storage (IndexedDB); clearing site data
-means signing in with the passkey again. `--local` and `--solo` bridges never
-use an account: they pair browsers with `ftown security invite` links instead.
-
-Routing metadata remains visible: account/bridge/session identifiers, hostname,
-online state, endpoint keys, sizes and timing. Login, public-key
-directory and device metadata use HTTPS. Push notifications contain only a
-generic notice and opaque routing references. Minimal health/discovery and
-local hook ingestion are explicit plaintext exceptions. The bridge decrypts
-before dispatching local tools; this protocol does not encrypt their files or
-replace their provider security. Endpoint software and same-origin browser code
-remain trusted. No anonymity, forward secrecy, or hardware-backed key protection
-is claimed. See [operational setup](docs/e2ee-operations.md).
+Bridges own their sessions, project databases and files. The broker uses workspace-scoped credentials for discovery and forwarding. Routed application bytes remain encrypted between the browser and the destination bridge. The hosted origin serves the browser code and is part of the installation’s trust boundary. [Workspace architecture](docs/workspace/security-design.md)
 
 ## Features
 
@@ -136,41 +65,9 @@ Full guide: [docs/solo.md](docs/solo.md)
 
 ### Direct connections
 
-- A terminal attaches through a same-machine loopback WebSocket or a WebRTC data channel. When neither connects, the dashboard shows the connection state and retries. A direct terminal link to the owner is required.
-- Dashboard commands can also reach the owner through one paired bridge. A missing data path leaves cached state visible. If a submitted change loses its confirmation, refresh the owner’s state before trying it again. For structured attention questions, the dashboard checks the answer recorded by the owner and keeps the draft if it cannot confirm delivery.
-- Account-mode peers use Centrifugo for discovery, signaling and trust. Terminal frames, commands, previews, project data and session events travel directly. Solo can still use its own LAN hub.
-- Loopback access requires an approved endpoint and authenticated pair binding. An approved bridge can also tell the browser its loopback port through a gateway. When the owner authenticates on that local socket, the browser switches to it automatically.
+Bridges prefer an available authenticated LAN or peer connection. Run `ftown bridges --probe` to see the network path and negotiated protection. For the hosted browser, each selected bridge has its own pinned TLS session. A reachable WebRTC path can take over from the scoped relay. In **Computers**, bridge names come from the signed workspace roster. Select **Connect** to open a bridge’s sessions.
 
-### Post-quantum protection for bridge links
-
-Updated account bridges carry commands and binary transfers over TLS 1.3 with hybrid key exchange inside their ordered WebRTC channel. Run `ftown bridges --json` on a bridge to see how it reaches each peer.
-
-| Active link protection | Key establishment | Authentication |
-| --- | --- | --- |
-| `pinned-pq-tls` | P-384 plus ML-KEM-1024 | Both bridges prove possession of an ML-DSA-87 certificate pinned by the operator |
-| `hybrid-tls` | X25519 plus ML-KEM-768 | Classical device identities authenticate the certificate fingerprints during signaling |
-| `classical` | Existing WebRTC transport | Existing device identities |
-| `null` | No open data link | |
-
-**Pair two bridges independently.** On each machine, run `ftown security pq init` in a trusted local terminal. Verify the full bridge ID, endpoint ID and certificate fingerprint from that physical machine through an independent channel. Enter those three public values on the opposite machine with `ftown security pq trust <bridge-id> <endpoint-id> <fingerprint>`. Restart both bridges and check for `pinned-pq-tls`. Back up each local identity and pin database using your trusted backup process. `init` is idempotent.
-
-Set `FTOWN_PEER_HYBRID_TLS=pinned` on startup to accept only independently pinned peers. A pin on one side requires the other side to be provisioned before it can connect. List local pins with `ftown security pq list`. To block a pinned endpoint, run `ftown security pq revoke <endpoint-id>` and restart that bridge.
-
-**Rotate a peer’s credentials.** Collect its current binding with `ftown security pq list` on the trusting bridge. Verify the replacement bridge ID, endpoint ID and full certificate fingerprint through your independent channel. Run `ftown security pq rotate <bridge-id> <old-endpoint-id> <old-fingerprint> <new-endpoint-id> <new-fingerprint>` on each trusting bridge, then restart it. A certificate or endpoint can change independently. A revoked peer needs a new endpoint and certificate. Each bridge remembers the retired values.
-
-If this machine’s classical account endpoint changes while its PQ identity survives, keep the original data directory. Confirm the original PQ fingerprint against your independent pairing record and run `ftown security pq rebind-local <old-local-endpoint-id> <verified-local-fingerprint>`. This moves existing pins, revocations and retirement history to the new local endpoint. Rotate this machine’s endpoint binding on every peer.
-
-If a local certificate expires or its private key is lost, stop the bridge and make an offline backup of its data directory, including the existing `security/peer-pq-identity.json` if present and the pin database. Restore a still-valid original identity from a trusted backup if available. To replace it, move the old identity file to private offline storage, keep the pin database in place and run `ftown security pq init`. Verify the new fingerprint independently and rotate this bridge’s binding on its peers before restarting.
-
-During a rolling upgrade the default `prefer` policy permits first contact with older bridges and remembers the minimum after a successful hybrid connection. `FTOWN_PEER_HYBRID_TLS=required` requires hybrid key exchange on first contact and still permits classical authentication for unpinned peers. Independently verified pins take precedence in every mode. ML-DSA certificate authentication requires runtime support for the [IETF ML-DSA TLS profile](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/).
-
-After `ftown security pq init`, an account bridge with pin support listens for private peer connections on TCP 47641 and uses UDP multicast on port 47643 for LAN discovery. It accepts data connections only from independently pinned peers on private addresses. Allow these ports on your trusted LAN or VPN. Set `FTOWN_PEER_LAN_PORT` to change the TCP port.
-
-These modes protect the bridge-to-bridge hop. Browser envelopes, account enrollment and recovery, passkeys and release verification have their own trust paths.
-
-### Bridge-owned workspaces
-
-Create the first workspace with `ftown init`, start its bridge, and use `ftown invite` to enroll another computer. Peers on a LAN or VPN can reconnect without the hosted relay. Run `ftown start --local-only` to disable public rendezvous and STUN. Strict workspaces use independently enrolled post-quantum device credentials. Standard workspaces can also accept a WebAuthn browser through a private gateway. See [setup, browser pairing and recovery](docs/runbooks/bridge-workspace.md).
+For a private-network deployment, `ftown start --local-only` disables public rendezvous and STUN. [Bridge-owned workspace setup](docs/runbooks/bridge-workspace.md)
 
 ### Live file previews
 
@@ -200,12 +97,10 @@ A preview can contain up to 12 pages. Each packaged page travels over the sessio
 - Live per-session token/model usage for harnesses with structured native session logs
 - Hook forwarding to the dashboard (Claude/Codex settings, Cursor hooks, and ftown's bundled Pi and OMP extension)
 - Native Pi and OMP tools for session discovery/control, project discussion replies, direct session mail, token usage, terminal inspection, and archives
-- Optional [Web Push notifications](docs/push-notifications.md) for agent questions and the first observed idle transition per agent on hosted deployments
 - Multiple concurrent sessions with session management
 - Multi-bridge support (connect multiple machines)
 - Mobile-optimized responsive UI
-- Authentication via NextAuth with rate-limited login
-- Auto-refreshing bridge tokens (30-day refresh tokens)
+- Per-installation browser enrollment and workspace passkey unlock
 - Connection diagnostics overlay for troubleshooting
 
 ### Copy a folder between bridges
@@ -246,7 +141,7 @@ creates a one-time snapshot. Stop writes to the source while it is being read.
 
 ## Prerequisites
 
-- Node.js 22+
+- Bridge runtime with native ML-KEM support: Node.js 24.22.1 or later in the 24.x series, or Node.js 26.12.1 and later.
 - PostgreSQL database (e.g., [Neon](https://neon.tech))
 - [Centrifugo](https://centrifugal.dev) v5 server
 - On bridge machines: install and authenticate whichever agent CLIs you plan to run. For Pi: `npm install -g @mariozechner/pi-coding-agent`, then run `pi` and `/login` (or provide a supported provider API key).
@@ -262,7 +157,7 @@ New tasks start a fresh OMP conversation. Reviving an archived session resumes i
 ### Bridge platforms
 
 The bridge supports macOS, Linux and WSL2. On Windows, run the bridge in WSL2.
-Install Node.js 22+, Git, tmux, Bash and a POSIX shell on the bridge machine,
+Install a supported Node.js runtime, Git, tmux, Bash and a POSIX shell on the bridge machine,
 then install and authenticate the agent CLIs you want to use. Git enables
 worktrees and PR status; without tmux, sessions use the direct runtime. The
 hooks do not require `jq` or `curl`. Setup currently checks both and may print
@@ -283,7 +178,7 @@ apk add --no-cache git tmux bash
 sudo zypper install -y git tmux bash
 ```
 
-Install Node.js 22 or newer separately if your distribution's package is older.
+Check `node --version` in the shell or service that launches FTown. Install a supported Node.js version separately if your distribution ships an older one.
 On macOS, install the same bridge prerequisites (for example,
 `brew install node git tmux`); Bash and a POSIX shell are included with macOS.
 
@@ -347,21 +242,15 @@ npm install
 npm run build
 ```
 
-Start a new computer and pair it with your passkey:
+Install FTown on the first bridge and initialize the workspace:
 
 ```bash
 npx ftown setup
-npx ftown start --api-url http://localhost:3000
+ftown init
+ftown start --api-url http://localhost:3000
 ```
 
-Open the printed `/pair` link on a signed-in device that has your passkey, type
-the 6-digit code from the terminal and approve. Use HTTPS or trustworthy
-localhost for the browser: passkeys need a secure context.
-
-Pairing stores only the computer's own keys and its copy of the signed account
-ledger under the bridge data directory (`~/.ftown/data/security/`, `0600`).
-Each hour the bridge proves its key to obtain a one-hour relay token; there is
-no refresh token or bootstrap token.
+Authorize the local dashboard origin before issuing browser invitations. For remote access use your public HTTPS origin. [Browser enrollment commands](docs/runbooks/bridge-workspace.md#pair-a-browser-profile-or-installed-workspace-app)
 
 Run setup from the package entrypoint before first start. For an upgrade, use
 the exact new package version shown by the startup readiness hint:
@@ -417,9 +306,9 @@ app deployment does not wait for migration success.
 
 | Variable | Description |
 |----------|-------------|
+| `AUTH_SECRET` | Independent secret for the workspace rendezvous broker (at least 32 characters) |
 | `CENTRIFUGO_TOKEN_SECRET` | Shared HMAC secret (must match Centrifugo config) |
 | `NEXT_PUBLIC_CENTRIFUGO_URL` | WebSocket URL for Centrifugo |
-| `AUTH_SECRET` | NextAuth.js secret (`npx auth secret`) |
 | `DATABASE_URL` | PostgreSQL connection string |
 
 ### Centrifugo
@@ -437,8 +326,6 @@ Run all three components on a single machine accessible to your LAN. If you just
 ```bash
 # Generate a strong HMAC secret for Centrifugo + UI
 openssl rand -base64 64
-# Generate an auth secret for NextAuth
-npx auth secret
 ```
 
 **2. Start PostgreSQL** (or use a hosted service like Neon):
@@ -478,12 +365,11 @@ cd ui
 cp .env.local.example .env.local
 ```
 
-Edit `.env.local`:
+Set `AUTH_SECRET` to a separate random value from `openssl rand -base64 48`. Edit `.env.local`:
 
 ```env
 CENTRIFUGO_TOKEN_SECRET=<same secret as centrifugo config>
 NEXT_PUBLIC_CENTRIFUGO_URL=ws://192.168.1.100:8000/connection/websocket
-AUTH_SECRET=<your nextauth secret>
 DATABASE_URL=postgresql://ftown:changeme@localhost:5432/ftown
 ```
 
@@ -493,17 +379,7 @@ npm run build
 npm start  # Runs on port 3000
 ```
 
-**5. Connect a bridge** from any machine on the LAN:
-
-```bash
-npx ftown setup
-npx ftown start --api-url http://192.168.1.100:3000
-```
-
-Open the printed `/pair` link on a device that has your passkey and type the
-6-digit code from the terminal (see Quick Start above).
-
----
+**5. Connect a bridge.** Initialize or join the workspace, then start the bridge with `--api-url` set to the dashboard’s HTTPS origin. For a browser on another computer, use HTTPS with a trusted certificate. [Workspace enrollment](docs/runbooks/bridge-workspace.md)
 
 ### Hosted production
 
@@ -511,126 +387,9 @@ The target production layout uses Fly.io for Centrifugo, Vercel for the UI,
 and Neon for the database. See the hardened, rollback-safe
 [Fly.io rollout runbook](docs/centrifugo-fly-rollout.md).
 
-#### Legacy Centrifugo on EC2
+#### Centrifugo
 
-The EC2 instructions below are retained for rollback and self-hosting. New
-hosted deployments should use the Fly.io runbook above.
-
-**1. Launch an EC2 instance** (t3.micro is sufficient):
-
-- Amazon Linux 2023 or Ubuntu 22.04
-- Security group: allow inbound TCP 80, 443 from `0.0.0.0/0`
-- Attach an Elastic IP for a stable address
-
-**2. Install Docker and start Centrifugo:**
-
-```bash
-sudo yum install -y docker  # Amazon Linux
-sudo systemctl enable --now docker
-
-# Create config directory
-sudo mkdir -p /opt/centrifugo
-```
-
-**3. Create production config** at `/opt/centrifugo/config.json`:
-
-```json
-{
-  "token_hmac_secret_key": "<your-secret>",
-  "api_key": "<your-api-key>",
-  "admin": false,
-  "token_audience": "ftown:centrifugo",
-  "allowed_origins": ["https://your-domain.vercel.app"],
-  "allow_anonymous_connect_without_token": false,
-  "allow_user_limited_channels": true,
-  "allow_publish_for_subscriber": false,
-  "allow_subscribe_for_client": false,
-  "allow_history_for_subscriber": true,
-  "presence": true,
-  "join_leave": true,
-  "force_push_join_leave": true,
-  "allow_presence_for_subscriber": true,
-  "history_size": 500,
-  "history_ttl": "24h",
-  "force_recovery": true,
-  "namespaces": [
-    {
-      "name": "terminal",
-      "allow_publish_for_subscriber": true,
-      "allow_subscribe_for_client": true,
-      "allow_user_limited_channels": true,
-      "allow_history_for_subscriber": true,
-      "history_size": 10000,
-      "history_ttl": "24h",
-      "force_recovery": true
-    },
-    {
-      "name": "sessions",
-      "allow_publish_for_subscriber": true,
-      "allow_subscribe_for_client": true,
-      "allow_user_limited_channels": true,
-      "history_size": 0,
-      "history_ttl": "0s",
-      "force_recovery": false
-    },
-    {
-      "name": "terminal-input",
-      "allow_publish_for_subscriber": true,
-      "allow_subscribe_for_client": true,
-      "allow_user_limited_channels": true
-    },
-    {
-      "name": "events",
-      "allow_publish_for_subscriber": true,
-      "allow_subscribe_for_client": true,
-      "allow_user_limited_channels": true,
-      "history_size": 100,
-      "history_ttl": "1h"
-    },
-    {
-      "name": "commands",
-      "allow_publish_for_subscriber": true,
-      "allow_subscribe_for_client": true,
-      "allow_user_limited_channels": true
-    },
-    {
-      "name": "bridges",
-      "allow_publish_for_subscriber": true,
-      "allow_subscribe_for_client": true,
-      "allow_user_limited_channels": true,
-      "presence": true,
-      "join_leave": true,
-      "force_push_join_leave": true,
-      "allow_presence_for_subscriber": true
-    }
-  ],
-  "tls_autocert": true,
-  "tls_autocert_host_whitelist": "centrifugo.yourdomain.com",
-  "tls_autocert_cache_dir": "/centrifugo/autocert",
-  "tls_autocert_http": true,
-  "tls_autocert_http_addr": ":80",
-  "address": "0.0.0.0",
-  "port": 443,
-  "internal_port": 9000,
-  "client_channel_limit": 256,
-  "ping_interval": "10s",
-  "pong_timeout": "5s",
-  "log_level": "info"
-}
-```
-
-**4. Run Centrifugo with TLS:**
-
-```bash
-sudo docker run -d --name centrifugo \
-  --restart unless-stopped \
-  -p 80:80 -p 443:443 \
-  -v /opt/centrifugo/config.json:/centrifugo/config.json \
-  -v /opt/centrifugo/autocert:/centrifugo/autocert \
-  centrifugo/centrifugo:v5
-```
-
-**5. Point DNS** — Create an A record for `centrifugo.yourdomain.com` pointing to the Elastic IP. Centrifugo handles Let's Encrypt TLS automatically via `tls_autocert`.
+Deploy the checked-in production relay configuration for your platform. Its workspace namespaces restrict subscriptions to the channels in the bridge-issued grants. Apply the relay deployment when retiring the old account installation so an outstanding account token can no longer use the old channels.
 
 #### UI on Vercel
 
@@ -642,9 +401,9 @@ sudo docker run -d --name centrifugo \
 
 | Variable | Value |
 |----------|-------|
+| `AUTH_SECRET` | Independent secret for the workspace rendezvous broker (at least 32 characters) |
 | `CENTRIFUGO_TOKEN_SECRET` | Same secret as Centrifugo config |
 | `NEXT_PUBLIC_CENTRIFUGO_URL` | `wss://centrifugo.yourdomain.com/connection/websocket` |
-| `AUTH_SECRET` | Your NextAuth secret |
 | `DATABASE_URL` | Your Neon connection string |
 
 **4. Deploy.** Vercel auto-deploys on push to `main`.
@@ -678,15 +437,7 @@ before the feature PR is merged or promoted, as described in
 
 #### Bridge
 
-On any machine where you want to run Claude or Cursor Agent sessions:
-
-```bash
-npx ftown setup
-npx ftown start --api-url https://your-domain.vercel.app
-```
-
-Open the printed `/pair` link on a device that has your passkey, type the
-6-digit code shown in the terminal and approve with the passkey.
+Initialize the first bridge or join an existing workspace, then run `ftown start --api-url https://your-domain.vercel.app`. Authorize that origin and issue a browser invitation on the enrollment bridge. [Setup commands](docs/runbooks/bridge-workspace.md)
 
 ## Upgrade notes
 

@@ -31,6 +31,23 @@ async function preparedInstallation(t: TestContext) {
   return { home, data, env: { PATH: process.env.PATH, HOME: home, OPENCODE_CONFIG_DIR: config, XDG_CONFIG_HOME: join(home, 'config') } };
 }
 
+test('default startup requires workspace enrollment before opening a listener or changing a saved identity', async t => {
+  const { home, data, env } = await preparedInstallation(t);
+  await mkdir(data, { recursive: true });
+  const start = () => promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/ftown-cli.ts', 'start', '--data-dir', data], {
+    cwd: fileURLToPath(new URL('../../', import.meta.url)), env, timeout: 20_000,
+  });
+  for (const enrolledInOldAccount of [false, true]) {
+    if (enrolledInOldAccount) await writeFile(join(data, 'bridge-id'), 'old-bridge');
+    await assert.rejects(start(), /ftown init.*ftown join.*ftown workspace cutover inspect/);
+    for (const missing of [join(data, 'local-api-port'), join(home, '.ftown', 'bridge.json')]) {
+      await assert.rejects(readFile(missing), { code: 'ENOENT' });
+    }
+    if (enrolledInOldAccount) assert.equal(await readFile(join(data, 'bridge-id'), 'utf8'), 'old-bridge');
+    else await assert.rejects(readFile(join(data, 'bridge-id')), { code: 'ENOENT' });
+  }
+});
+
 test('Solo rotation replaces the stored key while its bridge owns the data directory', async t => {
   const { data, env } = await preparedInstallation(t);
   const cli = (...args: string[]) => promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/ftown-cli.ts', 'start', '--solo', '--data-dir', data, ...args], {

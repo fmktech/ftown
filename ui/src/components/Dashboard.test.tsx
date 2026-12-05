@@ -78,11 +78,11 @@ vi.mock("./CloudConnectionNotice", () => ({ CloudConnectionNotice: ({ children }
 function session(id: string, name: string, fields: Partial<Session> = {}): Session {
   return { id, name, bridgeId: "bridge-a", status: "running", shellType: "shell", createdAt: "2026-10-16T00:00:00Z", updatedAt: "2026-10-16T00:00:00Z", ...fields };
 }
-function dashboard(localMode = false, accountId: string | null = null) {
+function dashboard(localMode = false, accountId: string | null = null, workspaceComputers?: import("@/lib/pq/workspace-dashboard").WorkspaceComputer[]) {
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
     snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   return render(<Dashboard client={client} connectionStatus="connected" connectionError={null}
-    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} />);
+    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} />);
 }
 
 beforeEach(() => {
@@ -1151,38 +1151,33 @@ describe("reconnect and refresh", () => {
   });
 });
 
-describe("account mode navigation", () => {
-  it("offers no switch to /local: the account dashboard already reaches this computer, loopback included", () => {
-    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    dashboard(false, "A".repeat(43));
-    const nav = screen.getByRole("navigation", { name: "Dashboard actions" });
-    expect(within(nav).queryByRole("link", { name: "Use This computer" })).toBeNull();
-    expect(within(nav).getByRole("button", { name: "Open security" })).toBeTruthy();
-    cleanup(); dashboard();
-    expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("link", { name: "Use This computer" })).toBeTruthy();
-  });
+it("links the local dashboard back to workspaces and omits that switch inside a workspace", () => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  dashboard(true);
+  const actions = () => within(screen.getByRole("navigation", { name: "Dashboard actions" }));
+  expect(actions().getByRole("link", { name: "Open workspaces" }).getAttribute("href")).toBe("/workspace/connect");
+  cleanup();
+  dashboard(true, null, []);
+  expect(actions().queryByRole("link", { name: "Open workspaces" })).toBeNull();
+  expect(actions().queryByRole("link", { name: "Use Cloud" })).toBeNull();
 });
 
 describe("navigation and selected-session actions", () => {
-  it("keeps one notification controller in a dismissible mobile disclosure and restores focus", async () => {
+  it("dismisses the mobile navigation disclosure and restores focus", async () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     dashboard();
     const trigger = screen.getByRole("button", { name: "Open navigation menu" });
     expect(screen.queryByRole("navigation", { name: "Dashboard actions" })).toBeNull();
-    expect(document.querySelectorAll("[data-push-state]")).toHaveLength(1);
     fireEvent.click(trigger);
     const nav = screen.getByRole("navigation", { name: "Dashboard actions" });
     const security = within(nav).getByRole("button", { name: "Open security" });
     fireEvent.mouseEnter(security);
     expect(screen.getByRole("tooltip").textContent).toBe("Security: computer and browser access");
     fireEvent.mouseLeave(security);
-    expect(within(nav).getByRole("link", { name: "Use This computer" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "Enable push notifications" })).toBeTruthy();
     expect(nav.getAttribute("role")).toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
-    expect(document.querySelectorAll("[data-push-state]")).toHaveLength(1);
     fireEvent.click(trigger);
     fireEvent.pointerDown(document.body);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");

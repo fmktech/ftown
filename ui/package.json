@@ -22,7 +22,6 @@
     "@hpke/common": "1.10.1",
     "@hpke/core": "1.9.0",
     "@neondatabase/serverless": "^1.0.2",
-    "@vercel/analytics": "^2.0.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-unicode11": "^0.9.0",
     "@xterm/xterm": "^6.0.0",
@@ -31,12 +30,10 @@
     "jsonwebtoken": "^9.0.2",
     "marked": "18.1.2",
     "next": "^15.5.28",
-    "next-auth": "^5.0.0-beta.32",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "sharp": "^0.35.5",
     "uuid": "^11.1.1",
-    "web-push": "^3.6.7",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -49,7 +46,6 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@types/uuid": "^10.0.0",
-    "@types/web-push": "^3.6.4",
     "commander": "13.1.0",
     "jsdom": "^29.1.1",
     "pg": "^8.13.1",

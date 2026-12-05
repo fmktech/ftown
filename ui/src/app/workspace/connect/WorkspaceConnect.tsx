@@ -21,18 +21,31 @@ function feedback(error: unknown, gateway?: string): string {
 import { PasteInvitation } from './PasteInvitation';
 import { PqWorkspace, pairStorageKey } from './PqWorkspace';
 import { parseWorkspacePairingLink, type WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
-import { listDevices, loadDevice } from '@/lib/pq/device-store';
+import { loadDevice } from '@/lib/pq/device-store';
 
 export function WorkspaceConnect() {
-  const [view, setView] = useState<'loading' | 'legacy' | 'device'>('loading');
+  const [view, setView] = useState<'loading' | 'gateway' | 'device'>('loading');
+  const [savedGateway, setSavedGateway] = useState(false);
+  const incoming = useRef<string | null>(null);
   const [pair, setPair] = useState<WorkspacePairingLink | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     let live = true;
     const route = async () => {
-      const fragment = window.location.hash;
+      const fragment = incoming.current ??= window.location.hash;
       const key = pairStorageKey();
-      if (fragment && !fragment.startsWith('#pair=')) { sessionStorage.removeItem(key); setView('legacy'); return; }
+      // A standard workspace gateway is only opened through its own invitation or an explicit selection.
+      if (/^#invite=[A-Za-z0-9_-]{1,4096}$/.test(fragment) || fragment.startsWith('#gateway=') || fragment === '#installed' ||
+          (!fragment && location.search === '?gateway=1')) {
+        sessionStorage.removeItem(key);
+        history.replaceState(history.state, '', location.pathname + '?gateway=1' + fragment);
+        setView('gateway');
+        return;
+      }
+      if (fragment && !fragment.startsWith('#pair=')) {
+        history.replaceState(history.state, '', location.pathname);
+        throw new Error('This link cannot open a workspace. Request a new browser invitation from your bridge.');
+      }
       const raw = fragment || sessionStorage.getItem(key);
       if (raw) {
         if (fragment) history.replaceState(history.state, '', location.pathname + location.search);
@@ -47,8 +60,8 @@ export function WorkspaceConnect() {
         if (!live) return;
         sessionStorage.setItem(key, raw); setPair(link); setView('device'); return;
       }
-      const rows = await listDevices().catch(() => []);
-      if (live) setView(rows.some(row => row.ok && row.device.state === 'enrolled') ? 'device' : 'legacy');
+      setSavedGateway(!!rememberedWorkspace() || !!sessionStorage.getItem(enrollmentKey) || !!sessionStorage.getItem(inviteKey));
+      setView('device');
     };
     void route().catch(e => { sessionStorage.removeItem(pairStorageKey()); if (live) setError(e.message); });
     return () => { live = false; };
@@ -58,12 +71,13 @@ export function WorkspaceConnect() {
   if (view === 'loading') return <main role="status">Opening workspace…</main>;
   const openPair = (fragment: string) => {
     const link = parseWorkspacePairingLink(fragment, location.origin);
+    history.replaceState(history.state, '', location.pathname);
     sessionStorage.setItem(pairStorageKey(), fragment); setPair(link); setView('device');
   };
-  return view === 'device' ? <PqWorkspace key={pair?.inviteId} invitation={pair} onInvitation={openPair} /> : <LegacyWorkspaceConnect onInvitation={openPair} />;
+  return view === 'device' ? <PqWorkspace key={pair?.inviteId} invitation={pair} onInvitation={openPair} savedGateway={savedGateway} /> : <PrivateWorkspaceConnect onInvitation={openPair} />;
 }
 
-function LegacyWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: string) => void }) {
+function PrivateWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: string) => void }) {
   const [invite, setInvite] = useState<WorkspaceBrowserInvitation | null>(null);
   const [device, setDevice] = useState<WorkspaceBrowserDevice | null>(null);
   const [label, setLabel] = useState('This browser');
@@ -82,7 +96,7 @@ function LegacyWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: str
   const router = useRouter();
   const lock = useCallback(() => { setSelection(null); setUntil(0); }, []);
   const openBookmark = useCallback((fragment: string) => {
-    router.replace(window.location.pathname, { scroll: false });
+    router.replace(window.location.pathname + '?gateway=1', { scroll: false });
     const enrolled = rememberedWorkspace();
     if (!enrolled) throw new Error('Enroll this browser before importing a workspace gateway.');
     setDevice(importWorkspaceGateway(enrolled, parseWorkspaceBrowserBookmark(fragment)));
@@ -104,7 +118,7 @@ function LegacyWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: str
       }
       const fragment = incoming || sessionStorage.getItem(inviteKey);
       if (fragment) {
-        if (incoming) router.replace(window.location.pathname, { scroll: false });
+        if (incoming) router.replace(window.location.pathname + '?gateway=1', { scroll: false });
         if (fragment === '#installed') { sessionStorage.removeItem(inviteKey); setStrict(true); return; }
         const value = parseWorkspaceBrowserLink(fragment, window.location.origin);
         sessionStorage.setItem(inviteKey, fragment);

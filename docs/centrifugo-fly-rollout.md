@@ -156,18 +156,9 @@ is expected.
 - The allowed web origin connects and an unrelated origin is rejected.
 - Both custom certificates are valid before their DNS records move.
 - AWS remains healthy and its DNS targets are recorded for rollback.
-- Production `REGISTRATION_ENABLED` is absent or `false`; use `true` only for a
-  controlled onboarding window, then disable it again.
-- The production database contains only the intended accounts; disabling future
-  registration does not remove accounts created earlier. (Since 2026-11-10 a
-  server can hold many accounts; see `docs/runbooks/multi-account-operations.md`.)
-
-The current channel model permits authenticated browser clients to publish to
-several user-scoped namespaces. Production registration is therefore
-fail-closed for a controlled onboarding window, but this is not a tenant-isolation
-boundary. Add server-enforced publisher ownership checks before intentionally
-inviting untrusted additional users; the Fly migration itself does not fix that
-application-level authorization gap.
+- The running relay configuration exposes only the grant-scoped `wsr`
+  namespace. An enrolled browser can reconnect to a workspace bridge and use
+  its terminal with that configuration.
 
 ## Rollback
 
@@ -196,8 +187,8 @@ After 24–48 hours of healthy Fly traffic and an expired DNS rollback window:
    GitHub. Keep only the Fly app-scoped token and runtime HMAC secret.
 4. Rotate the Fly deploy token on its expiry schedule.
 
-Rotating the HMAC signing secret is a separate coordinated operation because it
-invalidates existing connection tokens and may require bridge/client re-pairing.
+Rotate the HMAC signing secret together with the workspace rendezvous service.
+Enrolled endpoints can request fresh connection and pair tokens after rotation.
 
 ## Security upgrade to 6.10.2
 

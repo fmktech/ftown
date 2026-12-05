@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import { test } from "../helpers/fixtures";
-import { login, runMarkerInTerminal, sharedAccountId, waitForBridgeOnline } from "../helpers/app";
+import { login, runMarkerInTerminal, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 import { createPreviewFixture, previewSimpleHtml } from "../helpers/session-preview";
@@ -38,7 +38,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       // The successful reply re-reads the snapshot, so the item drops without Dismiss.
       await expect(item).toHaveCount(0);
       await inbox.getByRole("button", { name: "Back to workspace" }).click(); await expect(trigger).toBeFocused();
-      await page.reload(); await waitForBridgeOnline(page); if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
+      await reconnectDashboard(page); if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
       await page.getByRole("button", { name: /^Inbox, / }).click(); await expect(page.getByRole("region", { name: "Inbox" }).locator(`[data-inbox-entry="${id}"]`)).toHaveCount(0);
     } finally { if (id) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }
   });
@@ -298,7 +298,7 @@ test("a human prompt typed in the terminal leaves the agent_needs_input item in 
     expect(hook.status).toBe(200);
     // The same prompt clears the permission notice and leaves the explicit item: after a reload the Inbox and the pane still show it.
     await expect.poll(openItems, { timeout: 30_000 }).toEqual(["agent_needs_input"]);
-    await page.reload(); await waitForBridgeOnline(page);
+    await reconnectDashboard(page);
     await waitingTrigger(page).click();
     const inbox = page.getByRole("region", { name: "Inbox", exact: true });
     await expect(inbox.locator(`[data-inbox-entry="${id}"]`).getByText(`Please review ${stamp}`)).toBeVisible({ timeout: 30_000 });

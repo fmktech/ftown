@@ -47,12 +47,30 @@ ftown invite --role browser --qr /private/path/ftown-pair.svg
 1. Open the private link in the browser profile you want to enroll. For an installed iPhone app, add the workspace connect page to the Home Screen, open it there and paste the invitation. Give the installation a recognizable name.
 2. Choose **Prepare device**. Select an existing workspace passkey to add a device to that account, or create a passkey for a new workspace account. Choose **Confirm with passkey** to prove both the installation key and the account credential.
 3. On the writer, run `ftown workspace pending`. Compare the displayed code and review the device, account and prior device count. Key storage and app context are installation-reported labels. Run `ftown approve <invite-id> <comparison>` when they match.
-4. After receipt, select a bridge and unlock the workspace with an active account passkey. This browser installation can reuse the unlock for up to 12 hours, starting with the first confirmation. In the dashboard, open **Computers** to see the signed names of the other bridges in this workspace. Choose **Connect** beside another bridge. An updated bridge accepts the same installation’s unlock after checking its own roster and lease. Older bridges can still prompt separately. Sessions from both bridges appear together in the sidebar. Each terminal keeps its connection to the bridge that owns the session. Reopen the workspace connect page or installed app to reconnect. A separate browser profile or standalone app needs its own approved installation. A synced replica can continue serving enrolled devices during its signed lease when the writer goes offline.
+4. After receipt, select a bridge and unlock the workspace with an active account passkey. This browser installation can reuse the unlock for up to 12 hours, starting with the first confirmation. In the dashboard, open **Computers** to see the signed names of the other bridges in this workspace. Choose **Connect** beside another bridge. An updated bridge accepts the same installation’s unlock after checking its own roster and lease. Older bridges can still prompt separately. Sessions from both bridges appear together in the sidebar. Each terminal keeps its connection to the bridge that owns the session. Return to the hosted homepage or open the installed app to reconnect. Existing workspace bookmarks and enrolled device keys continue to work at the same origin. A separate browser profile or standalone app needs its own approved installation. A synced replica can continue serving enrolled devices during its signed lease when the writer goes offline.
 5. To revoke one installation, find its endpoint ID and current head with `ftown workspace status`, then run `ftown workspace revoke --head <head> -- <endpoint-id>`. Synced bridges close that device’s live sessions. Other devices on the account have independent keys and grants.
 
 Browser sessions use pinned TLS 1.3 over a scoped encrypted relay and upgrade to a fresh authenticated session over WebRTC when reachable. The dashboard reports the current path. Device keys use native ML-DSA-87 where available or a software signer with its seed wrapped at rest. The browser trusts its OS and the dashboard origin serving the application. That origin can use an installation key and read its open sessions. Self-hosted deployments need the workspace relay namespace, migration `0016_workspace_relay_scope.sql`, and bridge runtimes supporting ML-DSA-87 certificates and the hybrid TLS group.
 
 See the [browser workspace security design](../workspace/security-design.md) for the enrollment, transport and revocation controls.
+
+### A LAN bridge is missing from the hosted dashboard
+
+Use `ftown workspace browser-devices status` to check the hosted browser grant on each signed bridge. A member enrolled on a runtime without native ML-KEM support, such as Node 22, can have working private peer connections and still lack this grant. An explicit `ftown join --lan-only` also leaves it private.
+
+To enable hosted browser access, run the updated bridge under Node 24.22.1 or later in the 24.x series, or Node 26.12.1 and later, with native ML-KEM support. On the affected bridge, create a signed public request:
+
+```sh
+ftown workspace browser-devices request-grant bridge-grant.json
+```
+
+Copy that file to the workspace writer. On the writer, approve it with the workspace recovery kit:
+
+```sh
+ftown workspace browser-devices approve-grant bridge-grant.json --recovery-kit /path/to/ftown-recovery.json
+```
+
+Once the signed roster syncs, an enrolled browser can connect to the bridge. Approval advances the workspace generation, so an open browser may ask for its passkey again. Existing bridge and browser identities, sessions, and project data stay in place.
 
 ## Connect a standard passkey browser through a private gateway
 

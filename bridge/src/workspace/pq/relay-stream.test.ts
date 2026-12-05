@@ -133,7 +133,7 @@ test('concurrent streams stay independent and the inbound limit refuses extras',
   for (let i = 0; i < 5; i++) await tick();
   assert.equal(inbound.length, 2);
   assert.deepEqual(inbound.map(entry => entry.bytes().toString()), ['stream-0', 'stream-1']);
-  assert.ok(await outcomes[2].closed instanceof Error);
+  assert.match((await outcomes[2].closed)?.message ?? '', /refused to open another relay stream/);
 });
 
 test('a stream that is never accepted times out with an error', async () => {

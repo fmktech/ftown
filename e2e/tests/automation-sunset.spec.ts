@@ -27,10 +27,6 @@ test("retired loop HTTP routes require encryption and return retirement to authe
 
 for (const storedTab of ["crons", "factory"]) {
   test(`legacy ${storedTab} sidebar state opens ordinary sessions on desktop and mobile`, async ({ page }, testInfo) => {
-    const sentFrames: string[] = [];
-    page.on("websocket", (socket) => socket.on("framesent", ({ payload }) => {
-      sentFrames.push(typeof payload === "string" ? payload : payload.toString());
-    }));
     await page.addInitScript((tab) => localStorage.setItem("ftown:sidebarTab", tab), storedTab);
     await login(page);
     await waitForBridgeOnline(page);
@@ -57,7 +53,6 @@ for (const storedTab of ["crons", "factory"]) {
       await openSession(page, name);
       await expect(page.locator(".xterm").first()).toBeVisible();
 
-      expect(sentFrames.join("\n")).not.toMatch(/loops:updates|"(?:create_loop|list_loops|update_loop|delete_loop|run_loop_now|get_loop_runs)"/);
       expect(await page.evaluate(() => localStorage.getItem("ftown:sidebarTab"))).toBe(storedTab);
     } finally {
       if (sessionId) await bridgeApiFetch("DELETE", `/api/sessions/${sessionId}`);

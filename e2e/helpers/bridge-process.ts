@@ -1,10 +1,8 @@
 import { spawn } from "node:child_process";
-import { openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { E2E_DIR, BRIDGE_HOME, UI_BASE_URL } from "./config";
-import { sharedAccountId } from "./passkey";
-import { waitForBridgePresence } from "./centrifugo";
 import { readBridgePointer } from "./bridge-api";
 import { isolatedBridgeEnv } from "./ledger-bridge";
 
@@ -15,10 +13,9 @@ import { isolatedBridgeEnv } from "./ledger-bridge";
  * (recorded in e2e/.bridge.tmux), recording its PID in e2e/.bridge.pid. This
  * helper kills that exact PID and relaunches an identical process against the
  * SAME scratch HOME, data dir and tmux dir, so the new bridge resumes its
- * persisted ledger identity (already paired: no link, no passkey) and
+ * persisted workspace identity and
  * resurrects its live sessions. The new PID is written back to e2e/.bridge.pid
- * so stop-services.sh still tears down the right process, and the helper waits
- * until the bridge is present on bridges:presence#<accountId>.
+ * so stop-services.sh still tears down the right process.
  */
 
 export interface RestartBridgeOptions {
@@ -28,8 +25,6 @@ export interface RestartBridgeOptions {
   bridgeHome?: string;
   /** --api-url. Default: the run's public origin. */
   apiUrl?: string;
-  /** Max ms to wait for the new bridge to reappear online. Default 40s. */
-  presenceTimeoutMs?: number;
 }
 
 function isAlive(pid: number): boolean {
@@ -51,9 +46,8 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<void> {
 
 /**
  * Poll until $bridgeHome/.ftown/bridge.json advertises the NEW bridge's pid.
- * On SIGTERM the old bridge unlinks bridge.json while its Centrifugo presence
- * lingers for the presence TTL, so presence alone could return on the stale
- * entry; gating on pid === expectedPid reads the new bridge's advert.
+ * On SIGTERM the old bridge unlinks bridge.json on shutdown. Comparing the advert's
+ * PID distinguishes the restarted bridge from a stale pointer.
  */
 async function waitForBridgePointer(bridgeHome: string, expectedPid: number, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -95,18 +89,29 @@ export async function restartBridge(options: RestartBridgeOptions = {}): Promise
     }
   }
 
+  const [lan, enrollment, native] = readFileSync(join(bridgeHome, "workspace-ports"), "utf8").trim().split("\n");
   const logFd = openSync(join(e2eDir, "bridge.log"), "a");
-  const child = spawn("node", [join(repoDir, "bridge/dist/index.js"), "--api-url", apiUrl], {
-    cwd: bridgeHome,
-    env: isolatedBridgeEnv(bridgeHome, tmuxDir),
-    stdio: ["ignore", logFd, logFd],
-    detached: true,
-  });
+  const child = (() => {
+    try {
+      return spawn(process.execPath, [join(repoDir, "bridge/dist/index.js"), "--api-url", apiUrl], {
+        cwd: bridgeHome,
+        env: {
+          ...isolatedBridgeEnv(bridgeHome, tmuxDir),
+          FTOWN_PEER_LAN_PORT: lan,
+          FTOWN_WORKSPACE_ENROLLMENT_PORT: enrollment,
+          FTOWN_WORKSPACE_NATIVE_PORT: native,
+        },
+        stdio: ["ignore", logFd, logFd],
+        detached: true,
+      });
+    } finally {
+      closeSync(logFd);
+    }
+  })();
   child.unref();
   if (typeof child.pid !== "number") throw new Error("failed to spawn bridge process (no pid)");
   writeFileSync(pidPath, `${child.pid}\n`);
 
   await waitForBridgePointer(bridgeHome, child.pid, 30_000);
-  await waitForBridgePresence(sharedAccountId(), { min: 1, timeoutMs: options.presenceTimeoutMs ?? 40_000 });
   return child.pid;
 }
