@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -53,7 +53,7 @@ describe("requiredForDevice", () => {
 
 describe("relay capability digest", () => {
   it("matches the bridge construction", async () => {
-    const secret = "q9b2Yk3f9eYc3o4B2yX1lNw8Hs8QJ2bB5d1c3E7g0aA";
+    const secret = randomBytes(32).toString("base64url");
     const expected = createHash("sha256").update("ftown/rendezvous/capability/v1\0").update(secret).digest("base64url");
     expect(await relayCapabilityDigest(secret)).toBe(expected);
   });
