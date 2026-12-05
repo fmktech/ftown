@@ -5,6 +5,8 @@
  * a faked PATH and a faked /etc/os-release. Only what ftown cannot run without
  * (a supported Node and a usable shell) is required; the rest is warned about.
  */
+import { bridgeNodeEngine, nodeStatus } from './node-runtime.js';
+export { nodeStatus } from './node-runtime.js';
 import { accessSync, constants, readFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
@@ -139,18 +141,6 @@ export function installHint(manager: PackageManager | 'unknown', packages: strin
   return INSTALL_COMMANDS[manager](packages);
 }
 
-/** Node check. The documented floor is Node.js 22+ (README prerequisites). */
-export function nodeStatus(version: string): { ok: boolean; detail: string } {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
-  if (!match) return { ok: false, detail: `unrecognised Node version "${version}" (Node.js 22+ required)` };
-  const major = Number(match[1]);
-  const ok = Number.isFinite(major) && major >= 22;
-  return {
-    ok,
-    detail: `v${match[1]}.${match[2]}.${match[3]}${ok ? '' : ' (Node.js 22+ required)'}`,
-  };
-}
-
 export interface ShellInfo { path: string; source: string }
 
 const SHELL_NAMES = new Set(['bash', 'zsh', 'sh', 'dash']);
@@ -225,7 +215,7 @@ export function runPreflight(env: PreflightEnv = defaultPreflightEnv()): Preflig
   const hint = installHint(packageManager, missingTools.map((check) => check.name));
   for (const check of checks) {
     if (check.status === 'ok') continue;
-    if (check.name === 'node') check.hint = 'upgrade to Node.js 22+';
+    if (check.name === 'node') check.hint = 'install an official Node.js build matching ' + bridgeNodeEngine;
     else if (check.name === 'shell') check.hint = installHint(packageManager, ['zsh']) || 'install zsh or bash';
     else check.hint = installHint(packageManager, [check.name]);
   }

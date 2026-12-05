@@ -164,6 +164,6 @@ test('local CLI mode and an unverified Solo panel cannot issue hosted browser in
 });
 
 test('the bridge pointer writer persists the solo panel origin the invite CLIs read', async () => {
-  const source = await readFile(new URL('./index.ts', import.meta.url), 'utf8');
+  const source = await readFile(new URL('./bridge-runtime.ts', import.meta.url), 'utf8');
   assert.match(source, /soloOrigin: `http:\/\/localhost:\$\{solo\.front\.port\}`/);
 });

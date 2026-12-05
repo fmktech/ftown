@@ -64,7 +64,7 @@ interface InviteRow {
   attempts: number;
 }
 export class BridgeGrantRequired extends Error {
-  constructor() { super('This workspace supports hosted browsers. Join using Node.js 24 or later with ML-KEM support, or explicitly join with --lan-only.'); }
+  constructor() { super('This workspace supports hosted browsers. Restart enrollment with the supported ftown runtime, or use a new invitation with --lan-only for private-network access.'); }
 }
 
 export interface InvitationRequest {

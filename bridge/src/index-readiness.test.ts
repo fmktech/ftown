@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 
-const indexSource = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+const indexSource = readFileSync(new URL('./bridge-runtime.ts', import.meta.url), 'utf8');
 const indexTree = ts.createSourceFile('index.ts', indexSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const statements: ts.Statement[] = [];
 function collect(node: ts.Node): void {

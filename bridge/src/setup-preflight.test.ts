@@ -40,7 +40,7 @@ function fixture(): Fixture {
   const env: PreflightEnv = {
     env: { PATH: bin },
     platform: 'linux',
-    nodeVersion: 'v24.12.0',
+    nodeVersion: 'v24.22.1',
     osReleasePath: osRelease,
     passwdPath: passwd,
     uid: 1000,
@@ -138,12 +138,16 @@ describe('which — faked PATH', () => {
 });
 
 describe('nodeStatus', () => {
-  it('requires Node 22+ and reports the version', () => {
+  it('requires a supported Node patch line and reports the version', () => {
     assert.equal(nodeStatus('v18.20.0').ok, false);
-    assert.equal(nodeStatus('22.23.4').ok, true);
-    assert.equal(nodeStatus('v24.12.0').ok, true);
+    assert.equal(nodeStatus('22.23.4').ok, false);
+    assert.equal(nodeStatus('v24.22.0').ok, false);
+    assert.equal(nodeStatus('v24.22.1').ok, true);
+    assert.equal(nodeStatus('v25.0.0').ok, false);
+    assert.equal(nodeStatus('v26.12.0').ok, false);
+    assert.equal(nodeStatus('v26.12.1').ok, true);
     assert.equal(nodeStatus('not-a-version').ok, false);
-    assert.match(nodeStatus('v18.20.0').detail, /Node\.js 22\+ required/);
+    assert.match(nodeStatus('v18.20.0').detail, /Install Node\.js/);
   });
 });
 

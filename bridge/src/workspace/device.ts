@@ -153,7 +153,7 @@ export async function writeBridgeGrantRequest(dir: string, path: string) {
     throw new Error('Run this command on an active bridge in a browser-enabled workspace.');
   if (member.rendezvousGrantDigest) throw new Error('This bridge already has a rendezvous grant.');
   if (!workspaceRendezvousCryptoAvailable())
-    throw new Error('Run ftown with Node.js 24 or later with ML-KEM support to enable hosted access.');
+    throw new Error('Run ftown with a supported Node.js build with ML-KEM-1024 to enable hosted access.');
   if (member.rendezvousEncryptionKey && loadWorkspaceRendezvousKey(dir)?.publicKey !== member.rendezvousEncryptionKey)
     throw new Error('Restore the enrolled rendezvous key before continuing.');
   const key = prepareRendezvousKey(dir);

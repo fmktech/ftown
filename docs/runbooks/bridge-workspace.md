@@ -58,7 +58,7 @@ See the [browser workspace security design](../workspace/security-design.md) for
 
 Use `ftown workspace browser-devices status` to check the hosted browser grant on each signed bridge. A member enrolled on a runtime without native ML-KEM support, such as Node 22, can have working private peer connections and still lack this grant. An explicit `ftown join --lan-only` also leaves it private.
 
-To enable hosted browser access, run the updated bridge under Node 24 or newer with ML-KEM support. On the affected bridge, create a signed public request:
+To enable hosted browser access, run the updated bridge under Node 24.22.1 or later in the 24.x series, or Node 26.12.1 and later, with native ML-KEM support. On the affected bridge, create a signed public request:
 
 ```sh
 ftown workspace browser-devices request-grant bridge-grant.json

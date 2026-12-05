@@ -141,7 +141,7 @@ creates a one-time snapshot. Stop writes to the source while it is being read.
 
 ## Prerequisites
 
-- Node.js 22+
+- Bridge runtime with native ML-KEM support: Node.js 24.22.1 or later in the 24.x series, or Node.js 26.12.1 and later.
 - PostgreSQL database (e.g., [Neon](https://neon.tech))
 - [Centrifugo](https://centrifugal.dev) v5 server
 - On bridge machines: install and authenticate whichever agent CLIs you plan to run. For Pi: `npm install -g @mariozechner/pi-coding-agent`, then run `pi` and `/login` (or provide a supported provider API key).
@@ -157,7 +157,7 @@ New tasks start a fresh OMP conversation. Reviving an archived session resumes i
 ### Bridge platforms
 
 The bridge supports macOS, Linux and WSL2. On Windows, run the bridge in WSL2.
-Install Node.js 22+, Git, tmux, Bash and a POSIX shell on the bridge machine,
+Install a supported Node.js runtime, Git, tmux, Bash and a POSIX shell on the bridge machine,
 then install and authenticate the agent CLIs you want to use. Git enables
 worktrees and PR status; without tmux, sessions use the direct runtime. The
 hooks do not require `jq` or `curl`. Setup currently checks both and may print
@@ -178,7 +178,7 @@ apk add --no-cache git tmux bash
 sudo zypper install -y git tmux bash
 ```
 
-Install Node.js 22 or newer separately if your distribution's package is older.
+Check `node --version` in the shell or service that launches FTown. Install a supported Node.js version separately if your distribution ships an older one.
 On macOS, install the same bridge prerequisites (for example,
 `brew install node git tmux`); Bash and a POSIX shell are included with macOS.
 
