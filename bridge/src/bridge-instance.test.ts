@@ -26,9 +26,9 @@ test('a competing process is refused until its data directory owner exits, inclu
   t.after(async () => { child.kill('SIGKILL'); await exited; });
   assert.equal((await Promise.race([once(child, 'message'), exited]))[0], 'acquired');
   await assert.rejects(acquireBridgeInstance(dataDir), /already running/);
-  // A duplicate launch must also refuse to replace the shared installation before
-  // handing off to an updated bridge.
-  await assert.rejects(runStart(['--data-dir=' + dataDir], {
+  // Solo can update via the registry at startup. A duplicate Solo launch must
+  // refuse before replacing the installation or handing off to the new runtime.
+  await assert.rejects(runStart(['--solo', '--data-dir=' + dataDir], {
     env: {}, version: () => '1.0.0', fetchLatest: async () => '2.0.0',
     assertReady: () => {}, loadBridge: async () => ({ runBridge: async () => assert.fail('unexpected launch') }),
     spawn: async () => assert.fail('unexpected setup'),

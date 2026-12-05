@@ -27,7 +27,8 @@ const ready = declaration('ready');
 const dispatch = declaration('dispatchCommand');
 const finishRestart = one(node => ts.isFunctionDeclaration(node) && node.name?.text === 'finishUpdateRestartAdmission');
 const advice = one(node => ts.isExpressionStatement(node)
-  && node.getText(indexTree).startsWith("console.log('[Bridge] Encrypted endpoint ready. Run ftown security invite"));
+  && ts.isCallExpression(node.expression) && node.expression.expression.getText(indexTree) === 'console.log'
+  && node.expression.arguments.some(arg => ts.isStringLiteral(arg) && arg.text.includes('Run ftown security invite')));
 const timer = declaration('startupTimer');
 const cliSource = readFileSync(new URL('./cli-client.ts', import.meta.url), 'utf8');
 const cliTree = ts.createSourceFile('cli-client.ts', cliSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -76,7 +77,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const bridgeStateDir = '/inert';
     const bridgePointerPath = '/inert/bridge.json';
     const hookPort = 1234;
-    const opts = { apiUrl: 'https://invalid.example', local: true };
+    const opts = { apiUrl: 'https://invalid.example', local: Boolean(updateRestart), solo: !updateRestart };
     const BRIDGE_VERSION = '1.0.0';
     const apiToken = 'inert';
     const dataDir = '/inert/data';
@@ -87,6 +88,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const writeFileSync = () => { if (${pointerFails}) throw new Error('inert pointer write failure'); };
     ${pointerPublished?.getText(indexTree) ?? ''}
     const workspaceConfigured = false;
+    const solo = opts.solo ? { front: { port: 8040 } } : null;
     const networkLocalOnly = false;
     const bridgeId = 'isolated-bridge';
     const security = { revalidate: async () => {}, endpoint: { id: 'inert' } };
@@ -164,7 +166,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
   return new AsyncFunction('realSetTimeout', 'realClearTimeout', js)(setTimeout, clearTimeout);
 }
 
-test('invite advice is emitted only when its actual encrypted CLI command can dispatch', async () => {
+test('Solo invite advice is emitted only when its actual encrypted CLI command can dispatch', async () => {
   const result = await startup();
   assert.deepEqual(result.adviceResults, [{ ok: true }], 'The advised invite must succeed at the advertised readiness milestone');
 });
