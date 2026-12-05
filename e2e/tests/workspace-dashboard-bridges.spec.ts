@@ -39,13 +39,12 @@ test("one workspace passkey unlock opens both bridge terminals and routes input 
     const writerCard = page.getByRole("region", { name: writer, exact: true });
     const memberCard = page.getByRole("region", { name: member, exact: true });
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
-    await expect(memberCard.getByText("Not connected", { exact: true })).toBeVisible();
     await authenticator.setPresence(false);
+    await expect(memberCard.getByText("Online", { exact: true })).toBeVisible();
     await page.reload();
     await button(writer).click();
     await button("Computers").click();
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
-    await memberCard.getByRole("button", { name: "Connect", exact: true }).click();
     await expect(memberCard.getByText("Online", { exact: true })).toBeVisible();
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
     await button("Close bridges").click();
