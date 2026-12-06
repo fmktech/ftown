@@ -22,17 +22,6 @@ function stopServer(server) {
   return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 
-/** Simultaneously reserve ports on the same namespace the bridge processes will use. */
-async function reservePorts(count) {
-  const servers = Array.from({ length: count }, () => createServer().listen(0, '::'));
-  try {
-    await Promise.all(servers.map(server => once(server, 'listening')));
-    return servers.map(server => server.address().port);
-  } finally {
-    await Promise.all(servers.map(stopServer));
-  }
-}
-
 async function until(label, read, signal, timeoutMs = 10_000) {
   const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
@@ -110,7 +99,6 @@ test('two real workspace bridges cold-reconnect and keep application traffic on 
   await Promise.all([once(account, 'listening'), once(relay, 'listening')]);
   const accountUrl = 'http://localhost:' + account.address().port;
   const relayUrl = 'ws://127.0.0.1:' + relay.address().port + '/connection/websocket';
-  const ports = await reservePorts(9);
 
   function command(peer, args) {
     return execute(process.execPath, [cli, ...args], {
@@ -125,12 +113,14 @@ test('two real workspace bridges cold-reconnect and keep application traffic on 
     const id = 'fixture-' + name;
     await Promise.all([mkdir(data, { recursive: true }), mkdir(tmux, { recursive: true })]);
     await writeFile(join(data, 'bridge-id'), id + '\n');
+    // Each test has its own network namespace. Its ephemeral ports start at 32768.
+    const lanPort = 20000 + 3 * index;
     const env = { PATH: process.env.PATH, LANG: 'C.UTF-8', HOME: home, USERPROFILE: home, SHELL: '/bin/bash',
       TMUX_TMPDIR: tmux, FTOWN_DATA_DIR: data, FTOWN_CENTRIFUGO_URL: relayUrl,
-      FTOWN_PEER_LAN_PORT: String(ports[index * 3]),
-      FTOWN_WORKSPACE_ENROLLMENT_PORT: String(ports[index * 3 + 1]),
-      FTOWN_WORKSPACE_NATIVE_PORT: String(ports[index * 3 + 2]) };
-    const peer = { id, home, data, env, host: fixtureHosts[index], port: ports[index * 3] };
+      FTOWN_PEER_LAN_PORT: String(lanPort),
+      FTOWN_WORKSPACE_ENROLLMENT_PORT: String(lanPort + 1),
+      FTOWN_WORKSPACE_NATIVE_PORT: String(lanPort + 2) };
+    const peer = { id, home, data, env, host: fixtureHosts[index], port: lanPort };
     peers.push(peer);
     await command(peer, ['setup']);
     return peer;
