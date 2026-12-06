@@ -25,9 +25,11 @@ import {
 import { assertCredentialAvailable, validateAccountCredential, type AccountCredential } from './pq/ledger-core.js';
 
 import type { SessionContext } from './browser-session.js';
-import type { EnrollmentApproved, EnrollmentChallenge, EnrollmentCreated, EnrollmentReview } from './pq/enrollment-rpc.js';
+import type { EnrollmentApproved, EnrollmentCapability, EnrollmentChallenge, EnrollmentCreated, EnrollmentReview } from './pq/enrollment-rpc.js';
 import { createWorkspacePairingLink } from './pq/pairing-link.js';
 import { inviteRelaySecret, relayCapabilityDigest } from './pq/relay-identity.js';
+
+const APPROVED_INVITE_GRACE_MS = 15 * 60_000;
 
 export interface BrowserWorkspaceInvite {
   workspaceId: string;
@@ -38,6 +40,15 @@ export interface BrowserWorkspaceInvite {
   role: WorkspaceMember['role'];
   policy: WorkspacePolicy;
   origin?: string;
+}
+export function workspaceBrowserDeviceLink(invite: BrowserWorkspaceInvite, namespace: string | undefined): string {
+  if (!namespace || invite.role !== 'pq-browser' || !invite.origin)
+    throw new Error('This workspace has no browser rendezvous. Transfer or reissue its writer before inviting browser devices.');
+  return createWorkspacePairingLink({
+    version: 1, workspaceId: invite.workspaceId, namespace, writerId: invite.writer.id,
+    writerKeyDigest: digest(Buffer.from(invite.writer.publicKey, 'base64url')),
+    inviteId: invite.inviteId, secret: invite.secret, expiresAt: invite.expiresAt, origin: invite.origin,
+  });
 }
 interface Pending {
   requestId: string;
@@ -520,7 +531,7 @@ export function browserInviteGrants(dir: string) {
     const roster = verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId);
     return db.prepare("SELECT data FROM invitations WHERE json_extract(data,'$.relayDigest') IS NOT NULL").all().map(raw => {
       const row = JSON.parse(String(raw.data)) as InviteRow;
-      const expiresAt = row.approvedAt ? row.approvedAt + 15 * 60_000 : row.expiresAt;
+      const expiresAt = row.approvedAt ? row.approvedAt + APPROVED_INVITE_GRACE_MS : row.expiresAt;
       const active = (!row.enrollmentGrant || row.approved || matchesEnrollmentGrant(db, roster, row.enrollmentGrant)) &&
         row.role === 'pq-browser' && !row.cancelled && expiresAt > Date.now() &&
         row.generation === roster.generation && (!row.approved || roster.members.some(m => m.id === row.pending?.member.id));
@@ -595,7 +606,24 @@ function checkedPending(state: WorkspaceSnapshot, row: InviteRow, target: z.infe
 }
 
 export function createBrowserEnrollmentRpc(dataDir: string, localMemberId: string) {
-  return async (session: SessionContext, packet: unknown, signal: AbortSignal): Promise<{
+  const writerState = (db: DatabaseSync, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    activeWriter(db);
+    const bundle = current(db);
+    const state = verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId);
+    if (state.writerId !== localMemberId || !state.browserDevices || !state.rendezvousNamespace || state.leaseUntil <= Date.now())
+      throw new Error('Browser enrollment authority unavailable');
+    return state;
+  };
+  const capability = (signal: AbortSignal): { status: number; body?: EnrollmentCapability } => {
+    try {
+      transaction(dataDir, db => writerState(db, signal));
+      return { status: 200, body: { enrollment: 1 } };
+    } catch {
+      return { status: 403 };
+    }
+  };
+  const rpc = async (session: SessionContext, packet: unknown, signal: AbortSignal): Promise<{
     status: number; body?: EnrollmentCreated | EnrollmentReview | EnrollmentChallenge | EnrollmentApproved;
   }> => {
     const parsed = enrollmentRequest.safeParse(packet);
@@ -603,33 +631,26 @@ export function createBrowserEnrollmentRpc(dataDir: string, localMemberId: strin
     const request = parsed.data;
     const scoped = <T>(fn: (db: DatabaseSync, state: WorkspaceSnapshot, grant: EnrollmentGrant) => T) =>
       transaction(dataDir, db => {
-        signal.throwIfAborted();
-        activeWriter(db);
-        const bundle = current(db);
-        const state = verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId);
+        const state = writerState(db, signal);
         const grant = get<EnrollmentGrant>(db, grantSetting(session.memberId));
-        if (state.writerId !== localMemberId || !state.browserDevices || !grant ||
-          grant.memberId !== session.memberId || grant.accountId !== session.accountId)
+        if (!grant || grant.memberId !== session.memberId || grant.accountId !== session.accountId)
           throw new Error('Browser enrollment authority unavailable');
         requireEnrollmentGrant(db, state, grant);
         return fn(db, state, grant);
       });
     const scopedInvite = (db: DatabaseSync, grant: EnrollmentGrant, inviteId: string) => {
       const row = read(db, inviteId);
-      if (row.enrollmentGrant?.id !== grant.id || row.cancelled || row.approved || row.expiresAt <= Date.now())
+      const expiresAt = row.approvedAt === undefined ? row.expiresAt : row.approvedAt + APPROVED_INVITE_GRACE_MS;
+      if (row.enrollmentGrant?.id !== grant.id || row.cancelled || expiresAt <= Date.now() ||
+        (row.approved && request.op !== 'review'))
         throw new Error('Scoped invitation unavailable');
       return row;
     };
     try {
       if (request.op === 'create') return scoped((db, state, grant) => {
-        if (!state.rendezvousNamespace) throw new Error('Workspace rendezvous unavailable');
         const invite = issueInvite(db, state, { role: 'pq-browser' }, grant);
-        const url = createWorkspacePairingLink({
-          version: 1, workspaceId: invite.workspaceId, namespace: state.rendezvousNamespace, writerId: invite.writer.id,
-          writerKeyDigest: digest(Buffer.from(invite.writer.publicKey, 'base64url')),
-          inviteId: invite.inviteId, secret: invite.secret, expiresAt: invite.expiresAt, origin: invite.origin!,
-        });
-        return { status: 200, body: { ...invite, role: 'pq-browser', origin: invite.origin!, url } };
+        const url = workspaceBrowserDeviceLink(invite, state.rendezvousNamespace);
+        return { status: 200, body: { url, inviteId: invite.inviteId, expiresAt: invite.expiresAt } };
       });
 
       if (request.op === 'review' || request.op === 'cancel') return scoped((db, state, grant) => {
@@ -641,6 +662,11 @@ export function createBrowserEnrollmentRpc(dataDir: string, localMemberId: strin
           return { status: 200 };
         }
         const p = row.pending;
+        if (row.approved) {
+          if (!p || !state.members.some(m => m.id === p.member.id && m.account === grant.accountId))
+            throw new Error('Enrolled device unavailable');
+          return { status: 200, body: { status: 'approved', memberId: p.member.id } };
+        }
         const body: EnrollmentReview = p?.verified
           ? { status: 'ready', requestId: p.requestId, comparison: p.comparison, head: state.head, member: p.member }
           : { status: 'waiting' };
@@ -694,4 +720,5 @@ export function createBrowserEnrollmentRpc(dataDir: string, localMemberId: strin
       return { status: 403 };
     }
   };
+  return { capability, rpc };
 }

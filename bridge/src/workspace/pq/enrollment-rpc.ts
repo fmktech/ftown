@@ -1,6 +1,9 @@
 import type { WorkspaceMember } from './ledger-core.js';
 import type { PasskeyAssertion } from './session-protocol.js';
 
+export const ENROLLMENT_CAPABILITY_REQUEST = { type: 'workspace-enrollment-capability', version: 1 } as const;
+export interface EnrollmentCapability { enrollment: 1 }
+
 interface ApprovalTarget {
   inviteId: string;
   requestId: string;
@@ -10,23 +13,19 @@ interface ApprovalTarget {
 
 export type EnrollmentRequest =
   | { op: 'create' }
-  | { op: 'review' | 'cancel'; inviteId: string }
+  | { op: 'review'; inviteId: string }
+  | { op: 'cancel'; inviteId: string }
   | ({ op: 'challenge' } & ApprovalTarget)
   | ({ op: 'approve'; challengeId: string; credentialId: string; assertion: PasskeyAssertion } & ApprovalTarget);
 
-export type EnrollmentCreated = {
-  workspaceId: string;
-  writer: WorkspaceMember;
-  inviteId: string;
-  secret: string;
-  expiresAt: number;
-  role: 'pq-browser';
-  policy: 'standard' | 'strict';
-  origin: string;
+export interface EnrollmentCreated {
   url: string;
-};
+  inviteId: string;
+  expiresAt: number;
+}
 export type EnrollmentReview =
   | { status: 'waiting' }
+  | ({ status: 'approved' } & EnrollmentApproved)
   | ({ status: 'ready'; member: WorkspaceMember } & Omit<ApprovalTarget, 'inviteId'>);
 export interface EnrollmentChallenge {
   challengeId: string;

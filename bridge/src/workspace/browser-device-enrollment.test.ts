@@ -26,7 +26,7 @@ import {
   type WorkspaceMember,
 } from './authority.js';
 import { createBrowserSessionApplication } from './browser-application.js';
-import type { EnrollmentChallenge, EnrollmentCreated, EnrollmentRequest, EnrollmentReview } from './pq/enrollment-rpc.js';
+import { ENROLLMENT_CAPABILITY_REQUEST, type EnrollmentChallenge, type EnrollmentCreated, type EnrollmentRequest, type EnrollmentReview } from './pq/enrollment-rpc.js';
 import { parseWorkspacePairingLink } from './pq/pairing-link.js';
 import { approveBridgeGrantRequest, authorizeBrowserDevices, initializeWorkspace, loadWorkspaceRendezvousKey, writeBridgeGrantRequest } from './device.js';
 import {
@@ -361,6 +361,9 @@ test('encrypted enrollment RPC only adds a device to the approving installationâ
   const rpc = (request: EnrollmentRequest, context = session, application = app()) =>
     application.rpc(context, 'enrollment', request, signal);
 
+  assert.deepEqual(await app().rpc(session, 'envelope', ENROLLMENT_CAPABILITY_REQUEST, signal),
+    { status: 200, body: { enrollment: 1 } });
+  assert.equal((await app(sameAccount.member.id).rpc(session, 'envelope', ENROLLMENT_CAPABILITY_REQUEST, signal)).status, 403);
   assert.equal((await rpc({ op: 'create' })).status, 403);
   assert.throws(() => setBrowserEnrollmentGrant(dir, writer.id, true), /current browser installation/);
   setBrowserEnrollmentGrant(dir, approver.member.id, true);
@@ -372,7 +375,9 @@ test('encrypted enrollment RPC only adds a device to the approving installationâ
   const created = await rpc({ op: 'create' });
   assert.equal(created.status, 200);
   const invite = created.body as EnrollmentCreated;
-  const pairing = parseWorkspacePairingLink(new URL(invite.url).hash, origin);
+  assert.deepEqual(Object.keys(invite).sort(), ['expiresAt', 'inviteId', 'url']);
+  const parseLink = (created: EnrollmentCreated) => parseWorkspacePairingLink(new URL(created.url).hash, origin);
+  const pairing = parseLink(invite);
   const { inviteId, secret } = pairing;
   assert.equal(pairing.workspaceId, workspaceId);
   assert.equal(pairing.writerId, writer.id);
@@ -444,6 +449,9 @@ test('encrypted enrollment RPC only adds a device to the approving installationâ
   assert.deepEqual(approvals.map(a => a.status).sort(), [200, 403]);
   assert.deepEqual(approvals.find(a => a.status === 200)?.body, { memberId: joining.member.id });
   assert.equal((await rpc(finalApproval)).status, 403);
+  assert.deepEqual(await rpc({ op: 'review', inviteId }), { status: 200, body: { status: 'approved', memberId: joining.member.id } });
+  assert.equal((await rpc({ op: 'review', inviteId }, sibling)).status, 403);
+  assert.equal((await rpc({ op: 'cancel', inviteId })).status, 403);
   const joined = workspaceJoinReceipt(dir, receipt);
   assert.equal(joined.status, 'approved');
   assert.equal(joined.state!.records.at(-1)?.body.op.type, 'add');
@@ -451,14 +459,14 @@ test('encrypted enrollment RPC only adds a device to the approving installationâ
 
   const cancellable = (await rpc({ op: 'create' })).body as EnrollmentCreated;
   assert.equal((await rpc({ op: 'cancel', inviteId: cancellable.inviteId })).status, 200);
-  assert.throws(() => beginWorkspaceJoin(dir, { ...cancellable, nonce: b64(), member: joining.member }), /Invitation unavailable/);
+  assert.throws(() => beginWorkspaceJoin(dir, { ...parseLink(cancellable), nonce: b64(), member: joining.member }), /Invitation unavailable/);
   const revoked = (await rpc({ op: 'create' })).body as EnrollmentCreated;
   setBrowserEnrollmentGrant(dir, approver.member.id, false);
   assert.equal((await rpc({ op: 'create' })).status, 403);
-  assert.throws(() => beginWorkspaceJoin(dir, { ...revoked, nonce: b64(), member: joining.member }), /authority unavailable/);
+  assert.throws(() => beginWorkspaceJoin(dir, { ...parseLink(revoked), nonce: b64(), member: joining.member }), /authority unavailable/);
   setBrowserEnrollmentGrant(dir, approver.member.id, true);
   assert.equal((await rpc({ op: 'review', inviteId: revoked.inviteId })).status, 403);
-  assert.throws(() => beginWorkspaceJoin(dir, { ...revoked, nonce: b64(), member: joining.member }), /authority unavailable/);
+  assert.throws(() => beginWorkspaceJoin(dir, { ...parseLink(revoked), nonce: b64(), member: joining.member }), /authority unavailable/);
 
   installWriter(dir, root, writer, 'strict', exportWorkspaceState(dir), undefined, {
     reissue: true, browserDevices: { version: 1, origin, rpId },

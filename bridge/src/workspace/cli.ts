@@ -8,7 +8,6 @@ import { resolveDefaultDataDir, resolveFtownHome } from '../ftown-home.js';
 import { privateHost, lanAddress, type PeerLanAddress } from '../peer-lan-address.js';
 import { workspaceBrowserBookmarkLink, workspaceBrowserLink } from './browser-invitation.js';
 import {
-  digest,
   exportWorkspaceState,
   importWorkspaceState,
   peerLedgerVersions,
@@ -37,11 +36,11 @@ import {
   initializeWorkspace,
   recoverWorkspace,
 } from './device.js';
-import { createWorkspacePairingLink } from './pq/pairing-link.js';
 import {
   approveWorkspaceJoin,
   cancelWorkspaceInvite,
   createWorkspaceInvite,
+  workspaceBrowserDeviceLink,
   setBrowserEnrollmentGrant,
   listWorkspaceInvites,
 } from './enrollment.js';
@@ -222,21 +221,13 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
           throw new Error('Browser device invitations use the authorized dashboard origin; remove --origin, --browser-gateway, --browser-port, --host and --port');
         const invite = createWorkspaceInvite(dir(), { role: 'pq-browser' });
         const state = readWorkspace(dir());
-        if (!state?.rendezvousNamespace || state.workspaceId !== invite.workspaceId) {
+        let url: string;
+        try {
+          url = workspaceBrowserDeviceLink(invite, state?.workspaceId === invite.workspaceId ? state.rendezvousNamespace : undefined);
+        } catch (error) {
           cancelWorkspaceInvite(dir(), invite.inviteId);
-          throw new Error('This workspace has no rendezvous namespace. Transfer or reissue its writer before inviting browser devices.');
+          throw error;
         }
-        const url = createWorkspacePairingLink({
-          version: 1,
-          workspaceId: invite.workspaceId,
-          namespace: state.rendezvousNamespace,
-          writerId: invite.writer.id,
-          writerKeyDigest: digest(Buffer.from(invite.writer.publicKey, 'base64url')),
-          inviteId: invite.inviteId,
-          secret: invite.secret,
-          expiresAt: invite.expiresAt,
-          origin: invite.origin!,
-        });
         if (options.qr) {
           try {
             const { writeWorkspaceInviteQr } = await import('./browser-qr.js');
