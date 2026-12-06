@@ -35,6 +35,21 @@ Each invitation file opens one short-lived signal slot for a single WebRTC negot
 
 `ftown workspace cancel <invite-id>` cancels an unused invitation. Revoking a member also cancels outstanding remote invitations. If approval was saved but the joining device lost its receipt, repeat the writer command with `--resume invite.json` and a fresh `--out` path. Share that new file with the same joining profile. The writer reuses the approved receipt and creates a fresh single-use signal slot. After enrollment, native dashboard control still needs a private route to its target bridge.
 
+## Invite a phone from the dashboard
+
+On an enrolled browser, open **Security**. Its map shows the clients and bridges in the signed workspace roster. Select **This browser** (or its device name) to find its endpoint ID. On the workspace writer, authorize that particular browser once:
+
+```sh
+ftown workspace browser-devices grant-enrollment <endpoint-id>
+```
+
+1. On the authorized browser, open **Security → Add device → Create invitation**. Keep the invitation open.
+2. On the phone, open FTown in the browser or installed PWA you intend to enroll. Select **Scan QR code** and point the camera at the invitation. **Choose QR image** and pasting the private link also work.
+3. Choose **Prepare device**, **Use existing workspace passkey**, and **Confirm with passkey**. The phone needs access to a passkey for the same workspace account.
+4. Compare the code on both devices. On the inviting browser, check the device name, select **Codes match · Approve**, and confirm with your passkey. The phone generates its own installation key and receives approval on the writer’s signed roster.
+
+To remove this browser’s authority to invite devices, run `ftown workspace browser-devices revoke-enrollment <endpoint-id>` on the writer. To enroll the first browser or create a different account, use the writer invitation flow below.
+
 ## Pair a browser profile or installed workspace app
 
 On the writer, authorize the HTTPS dashboard origin with the offline recovery kit. The command lists any enrolled peers whose support for the updated delegation still needs confirmation. Start application bridges with the same dashboard origin and with public workspace rendezvous enabled.

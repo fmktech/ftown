@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { toBase64Url } from '../../../../../bridge/src/workspace/pq/bytes';
 import { Dashboard } from '@/components/Dashboard';
@@ -9,11 +9,11 @@ import type { StoredDevice } from '@/lib/pq/device-store';
 import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
 import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
-export function ConnectedWorkspace({ workspace, onDisconnect, workspaceDeviceActions }: {
+import { InviteDevice } from './InviteDevice';
+
+export function ConnectedWorkspace({ workspace, onDisconnect }: {
   workspace: WorkspaceDashboard;
   onDisconnect(): void;
-  /** Device management controls shown in the Security map toolbar. */
-  workspaceDeviceActions?: ReactNode;
 }) {
   const computers = useSyncExternalStore(workspace.subscribe, workspace.snapshot, workspace.snapshot);
   const roster = useSyncExternalStore(workspace.subscribe, workspace.getRoster, workspace.getRoster);
@@ -29,7 +29,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect, workspaceDeviceAct
       centrifugoUrl=""
       localMode onDisconnect={onDisconnect}
       workspaceComputers={computers} onConnectWorkspaceBridge={connect}
-      workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={workspaceDeviceActions} />
+      workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={<InviteDevice workspace={workspace} />} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}
       onConnected={connected} onCancel={close} />}
   </>;

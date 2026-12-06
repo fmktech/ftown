@@ -1,3 +1,4 @@
+import type { EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
@@ -57,7 +58,7 @@ export class WorkspaceDashboard {
   getRoster = () => this.roster;
   member(id: string) { return workspaceBridges(this.roster).find(member => member.bridgeId === id); }
 
-  enrollment(packet: { op: string }, signal: AbortSignal): Promise<unknown> {
+  enrollment(packet: EnrollmentRequest, signal: AbortSignal): Promise<unknown> {
     const writer = workspaceBridges(this.roster).find(member => member.id === this.roster.writerId);
     const owner = writer && this.owners.get(writer.bridgeId);
     if (!owner?.online || !owner.tunnel) throw new Error('Connect to the workspace writer to manage invitations.');

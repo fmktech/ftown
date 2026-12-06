@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { parseWorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
 import { confirmWorkspacePasskey } from '@/lib/passkey';
+import type { EnrollmentRequest } from '../../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
 const invitation = z.object({ inviteId: z.uuid(), url: z.string(), expiresAt: z.number() });
@@ -43,7 +44,7 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
     lifetime.current = controller;
     return () => { controller.abort(); element?.close(); };
   }, []);
-  const rpc = useCallback((packet: { op: string; [key: string]: unknown }, signal?: AbortSignal) =>
+  const rpc = useCallback((packet: EnrollmentRequest, signal?: AbortSignal) =>
     workspace.enrollment(packet, signal ?? lifetime.current!.signal), [workspace]);
 
   async function create() {
@@ -99,7 +100,9 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
     if (Date.now() >= proof.expiresAt) { checkAgain(); return; }
     setBusy(true); setError('');
     try {
-      const assertion = await confirmWorkspacePasskey({ rpId: location.hostname, credentialId: credential, challenge: proof.challenge });
+      const policy = workspace.getRoster().browserDevices;
+      if (!policy || policy.origin !== location.origin) throw new Error('Workspace browser policy changed.');
+      const assertion = await confirmWorkspacePasskey({ rpId: policy.rpId, credentialId: credential, challenge: proof.challenge });
       lifetime.current!.signal.throwIfAborted();
       const receipt = await rpc({ op: 'approve', inviteId: invite.inviteId, requestId: candidate.requestId, head: candidate.head,
         comparison: candidate.comparison, challengeId: proof.challengeId, credentialId: credential, assertion });
@@ -135,7 +138,7 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
         {image && <img alt="Device invitation QR code" src={image} className="mx-auto w-full max-w-72" style={{ imageRendering: 'pixelated' }} />}
         <label className="block text-sm">Private invitation link<input readOnly type="password" autoComplete="off" value={invite.url} onFocus={e => e.target.select()}
           className="block min-h-11 w-full rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-2" /></label>
-        <button type="button" className="btn-ghost min-h-11" onClick={() => navigator.clipboard.writeText(invite.url)
+        <button type="button" className="btn-ghost min-h-11" onClick={() => Promise.resolve().then(() => navigator.clipboard.writeText(invite.url))
           .then(() => setCopied(true)).catch(() => setError('Select and copy the invitation link.'))}>{copied ? 'Link copied' : 'Copy link'}</button>
         <p role="status" className="text-sm">Waiting for a device · Expires {new Date(invite.expiresAt).toLocaleTimeString()}</p>
       </div>}

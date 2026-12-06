@@ -1,0 +1,66 @@
+import { expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { test } from "../helpers/fixtures";
+import { virtualAuthenticator, isolateClientSource } from "../helpers/passkey";
+import { loginWorkspace, ownerCommand } from "../helpers/pq-workspace";
+
+test.use({ trace: "off", screenshot: "off", video: "off" });
+
+type Roster = { head: string; members: { id: string; role: string; label: string; account?: string }[] };
+
+test("an authorized browser approves a scanned phone invitation and both devices appear in the signed access map", async ({ page, browser }) => {
+  test.setTimeout(180_000);
+  const operator = "Laptop " + randomUUID();
+  const phone = "Phone " + randomUUID();
+  const snapshot = () => ownerCommand<Roster>("workspace", "status");
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await loginWorkspace(page, { browserLabel: operator });
+    const device = (await snapshot()).members.find(m => m.role === "pq-browser" && m.label === operator)!;
+    await page.getByRole("button", { name: "Open security", exact: true }).click();
+    await page.getByRole("button", { name: "Add device", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a device" });
+    const create = dialog.getByRole("button", { name: "Create invitation" });
+    await create.click();
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await expect(dialog.getByRole("img")).toHaveCount(0);
+
+    await ownerCommand("workspace", "browser-devices", "grant-enrollment", device.id);
+    await create.click();
+    const qr = dialog.getByRole("img", { name: "Device invitation QR code" });
+    await expect(qr).toBeVisible();
+    const png = await qr.screenshot();
+
+    await isolateClientSource(mobile);
+    const target = await mobile.newPage();
+    const authenticator = await virtualAuthenticator(target);
+    const [passkey] = await (await virtualAuthenticator(page)).credentials();
+    await authenticator.addCredential(passkey);
+    await target.goto("/");
+    await target.getByLabel("Choose QR image").setInputFiles({ name: "invite.png", mimeType: "image/png", buffer: png });
+    await target.getByLabel("Device name").fill(phone);
+    await target.getByRole("button", { name: "Prepare device" }).click();
+    await target.getByRole("button", { name: "Use existing workspace passkey" }).click();
+    await target.getByRole("button", { name: "Confirm with passkey" }).click();
+    const code = target.getByLabel("Confirmation code");
+    await expect(code).toHaveText(/^[A-F0-9]{10}$/);
+    await expect(dialog.getByLabel("Device confirmation code")).toHaveText(await code.innerText());
+    await expect(dialog.getByText(phone, { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Codes match · Approve" }).click();
+    await expect(dialog.getByRole("status")).toContainText("Device approved");
+    await target.getByRole("button", { name: "Unlock with passkey" }).click();
+    await target.getByRole("button", { name: "Open navigation menu" }).click();
+    await target.getByRole("button", { name: "Open security", exact: true }).click();
+    const map = target.getByRole("region", { name: "Browser and computer access map" });
+    await expect(map.getByText(operator, { exact: true })).toBeVisible();
+    await expect(map.getByText(phone, { exact: true })).toBeVisible();
+    const joined = (await snapshot()).members.find(m => m.role === "pq-browser" && m.label === phone);
+    expect(joined?.account).toBe(device.account);
+    expect(joined?.id).not.toBe(device.id);
+  } finally {
+    await mobile.close();
+    const roster = await snapshot();
+    const joined = roster.members.find(m => m.role === "pq-browser" && m.label === phone);
+    if (joined) await ownerCommand("workspace", "revoke", joined.id, "--head", roster.head);
+  }
+});

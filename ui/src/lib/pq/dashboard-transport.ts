@@ -1,3 +1,4 @@
+import type { EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { BrowserSession, SessionSocket } from '../../../../bridge/src/workspace/pq/session-client';
 import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { WebSocketLike } from '../direct-transport/loopback-peer';
@@ -92,7 +93,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (result.status !== 200) throw new Error('Encrypted workspace request refused');
       return result.body;
     },
-    async enrollment(packet: { op: string }, requestSignal: AbortSignal) {
+    async enrollment(packet: EnrollmentRequest, requestSignal: AbortSignal) {
       const session = current();
       if (packet.op === 'create') {
         // Older bridges reject an unknown RPC path at the framing layer.
