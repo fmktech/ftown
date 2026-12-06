@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { toBase64Url } from '../../../../../bridge/src/workspace/pq/bytes';
 import { Dashboard } from '@/components/Dashboard';
@@ -9,8 +9,14 @@ import type { StoredDevice } from '@/lib/pq/device-store';
 import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
 import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
-export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: WorkspaceDashboard; onDisconnect(): void }) {
+export function ConnectedWorkspace({ workspace, onDisconnect, workspaceDeviceActions }: {
+  workspace: WorkspaceDashboard;
+  onDisconnect(): void;
+  /** Device management controls shown in the Security map toolbar. */
+  workspaceDeviceActions?: ReactNode;
+}) {
   const computers = useSyncExternalStore(workspace.subscribe, workspace.snapshot, workspace.snapshot);
+  const roster = useSyncExternalStore(workspace.subscribe, workspace.getRoster, workspace.getRoster);
   const [member, setMember] = useState<WorkspaceMember | null>(null);
   const connect = useCallback((id: string) => setMember(workspace.member(id) ?? null), [workspace]);
   const close = useCallback(() => setMember(null), []);
@@ -22,7 +28,8 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: Wor
       token=""
       centrifugoUrl=""
       localMode onDisconnect={onDisconnect}
-      workspaceComputers={computers} onConnectWorkspaceBridge={connect} />
+      workspaceComputers={computers} onConnectWorkspaceBridge={connect}
+      workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={workspaceDeviceActions} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}
       onConnected={connected} onCancel={close} />}
   </>;

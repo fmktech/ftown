@@ -8,7 +8,8 @@ import { ProjectBoardPanel } from "./ProjectBoardPanel";
 import { useProjectDirectory, type HomeProject } from "@/hooks/useProjectDirectory";
 import { BridgesDialog } from "./BridgesDialog";
 import { parseResources, type HostResources } from "@/lib/host-resources";
-import { useState, useCallback, useMemo, useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useState, useCallback, useMemo, useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import type { WorkspaceSnapshot } from "../../../bridge/src/workspace/pq/ledger-core";
 import type { MessageClient } from "@/lib/message-client";
 import type { WorkspaceComputer } from "@/lib/pq/workspace-dashboard";
 import { isPreviewDescriptor } from "@/lib/session-preview";
@@ -82,6 +83,10 @@ interface DashboardProps {
   localMode?: boolean;
   workspaceComputers?: readonly WorkspaceComputer[];
   onConnectWorkspaceBridge?: (bridgeId: string) => void;
+  /** Verified signed roster and this installation's endpoint id, for the workspace Security map. */
+  workspaceRoster?: WorkspaceSnapshot;
+  workspaceEndpointId?: string;
+  workspaceDeviceActions?: ReactNode;
   /**
    * Set only by the account (passkey ledger) dashboard: the signed-in accountId. Solo (userId "solo") and local ("local") leave it
    * unset, so their Security panel keeps the invitation flow.
@@ -137,7 +142,7 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
   return changed ? next : previous;
 }
 
-export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, localMode = false, accountId = null }: DashboardProps) {
+export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, localMode = false, accountId = null }: DashboardProps) {
   const connectCommand = buildBridgeCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const startCommand = buildBridgeStartCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -1542,7 +1547,8 @@ PY`;
         routing={setModelRoutingBridgeId} />}
       <SecurityPanel open={showSecurity} onClose={() => setShowSecurity(false)} bridges={securityBridges}
         currentEndpointId={securityRuntime?.identity.endpoint.id ?? null} currentComputerIds={currentComputerIds} execute={executeSecurity}
-        initialBridgeId={securityBridgeId} />
+        initialBridgeId={securityBridgeId} workspaceDeviceActions={workspaceDeviceActions}
+        workspaceAccess={workspaceRoster && workspaceComputers && workspaceEndpointId ? { roster: workspaceRoster, computers: workspaceComputers, currentEndpointId: workspaceEndpointId } : undefined} />
       {instructionBridge && <InstructionsDialog bridgeId={instructionBridge} name={bridgeIdentities.get(instructionBridge)?.name || instructionBridge}
         send={rpc.sendCommand} close={() => setInstructionBridge(null)} />}
       {updateBridgeId && <BridgeUpdatesDialog open name={bridges.find(bridge => bridge.bridgeId === updateBridgeId)?.hostname ?? updateBridgeId}

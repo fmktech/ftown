@@ -53,6 +53,8 @@ export class WorkspaceDashboard {
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.computers;
+  /** The latest signed roster accepted by updateRoster. */
+  getRoster = () => this.roster;
   member(id: string) { return workspaceBridges(this.roster).find(member => member.bridgeId === id); }
 
   enrollment(packet: { op: string }, signal: AbortSignal): Promise<unknown> {
