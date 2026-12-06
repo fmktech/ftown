@@ -42,6 +42,7 @@ import {
   approveWorkspaceJoin,
   cancelWorkspaceInvite,
   createWorkspaceInvite,
+  setBrowserEnrollmentGrant,
   listWorkspaceInvites,
 } from './enrollment.js';
 import {
@@ -445,6 +446,19 @@ export async function runWorkspaceCli(argv: string[], standalone = false): Promi
         head: state.head,
         origin: state.browserDevices?.origin,
       });
+    });
+  new EndpointIdCommand(browserDevices, 'grant-enrollment', '<endpoint-id>')
+    .description('Allow this browser installation to approve additional devices for its account on this local writer')
+    .action(endpointId => {
+      assertWorkspaceCutoverReady(dir());
+      setBrowserEnrollmentGrant(dir(), endpointId, true);
+      print({ endpointId, granted: true });
+    });
+  new EndpointIdCommand(browserDevices, 'revoke-enrollment', '<endpoint-id>')
+    .description('Remove this browser installation’s additional-device enrollment authority on this local writer')
+    .action(endpointId => {
+      setBrowserEnrollmentGrant(dir(), endpointId, false);
+      print({ endpointId, granted: false });
     });
   browserDevices.command('request-grant <file>')
     .description('Sign a hosted rendezvous grant request on this enrolled bridge')

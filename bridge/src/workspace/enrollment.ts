@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 import type { DatabaseSync } from 'node:sqlite';
 import { verifyPasskeyAssertion } from '../security/ledger/webauthn.js';
 import type { PasskeySignature } from '../security/ledger/protocol.js';
@@ -9,6 +10,8 @@ import {
   challenge,
   current,
   digest,
+  get,
+  put,
   ledgerHooks,
   transaction,
   validateMember,
@@ -21,6 +24,9 @@ import {
 } from './authority.js';
 import { assertCredentialAvailable, validateAccountCredential, type AccountCredential } from './pq/ledger-core.js';
 
+import type { SessionContext } from './browser-session.js';
+import type { EnrollmentApproved, EnrollmentChallenge, EnrollmentCreated, EnrollmentReview } from './pq/enrollment-rpc.js';
+import { createWorkspacePairingLink } from './pq/pairing-link.js';
 import { inviteRelaySecret, relayCapabilityDigest } from './pq/relay-identity.js';
 
 export interface BrowserWorkspaceInvite {
@@ -45,6 +51,22 @@ interface Pending {
   /** The account passkey that verified this request. */
   proofCredentialId?: string;
 }
+interface EnrollmentGrant {
+  id: string;
+  workspaceId: string;
+  generation: number;
+  writerId: string;
+  memberId: string;
+  memberDigest: string;
+  accountId: string;
+}
+interface ApprovalChallenge {
+  id: string;
+  sessionId: string;
+  head: string;
+  pendingDigest: string;
+  expiresAt: number;
+}
 interface InviteRow {
   id: string;
   hash: string;
@@ -62,6 +84,8 @@ interface InviteRow {
   relayDigest?: string;
   cancelled?: boolean;
   attempts: number;
+  enrollmentGrant?: EnrollmentGrant;
+  approvalChallenge?: ApprovalChallenge;
 }
 export class BridgeGrantRequired extends Error {
   constructor() { super('This workspace supports hosted browsers. Restart enrollment with the supported ftown runtime, or use a new invitation with --lan-only for private-network access.'); }
@@ -116,6 +140,8 @@ function auth(
     row.generation !== b.delegation.body.generation
   )
     throw new Error('Invitation unavailable');
+  if (row.enrollmentGrant && !row.approved)
+    requireEnrollmentGrant(db, verifyWorkspaceState(b, b.delegation.body.workspaceId), row.enrollmentGrant);
   return row;
 }
 function browserOrigin(b: WorkspaceBundle): string | undefined {
@@ -171,60 +197,67 @@ export function createWorkspaceInvite(
 ): BrowserWorkspaceInvite {
   return transaction(dir, (db) => {
     activeWriter(db);
-    const b = current(db),
-      s = verifyWorkspaceState(b, b.delegation.body.workspaceId);
-    if (!['browser', 'bridge', 'client', 'pq-browser'].includes(options.role)) throw new Error('Invalid invitation role');
-    if (
-      options.remoteFingerprint !== undefined &&
-      (options.role === 'browser' || options.role === 'pq-browser' || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(options.remoteFingerprint))
-    )
-      throw new Error('Remote enrollment requires an independently pinned native device');
-    let origin: string | undefined;
-    if (options.role === 'browser') {
-      if (s.policy !== 'standard') throw new Error('This workspace requires an installed post-quantum client. Run ftown dashboard on the enrollment bridge to open its local browser dashboard, or run "ftown workspace browser-devices authorize" there to let browsers enroll their own post-quantum device keys.');
-      if (!options.origin) throw new Error('Start the bridge or provide --origin with the trusted HTTPS dashboard origin');
-      const value = new URL(options.origin);
-      if (value.protocol !== 'https:' || value.origin !== options.origin)
-        throw new Error('A stable HTTPS origin is required');
-      origin = value.origin;
-    } else if (options.role === 'pq-browser') {
-      if (!s.browserDevices)
-        throw new Error('Browser devices are not authorized for this workspace. Run "ftown workspace browser-devices authorize" on the enrollment bridge.');
-      if (options.origin !== undefined && options.origin !== s.browserDevices.origin)
-        throw new Error('Browser devices are authorized only for ' + s.browserDevices.origin);
-      origin = s.browserDevices.origin;
-    }
-    const now = Date.now(),
-      secret = randomBytes(32).toString('base64url');
-    db.prepare("DELETE FROM invitations WHERE json_extract(data,'$.expiresAt') < ?").run(now - 7 * 86400_000);
-    if (Number(db.prepare('SELECT COUNT(*) AS n FROM invitations').get()?.n) >= 512)
-      throw new Error('Invitation capacity reached');
-    const row: InviteRow = {
-      id: randomUUID(),
-      hash: digest(secret),
-      ...(options.role === 'pq-browser' ? { relayDigest: relayCapabilityDigest(ledgerHooks, inviteRelaySecret(ledgerHooks, secret)) } : {}),
-      role: options.role,
-      ...(origin ? { origin } : {}),
-      issuedAt: now,
-      expiresAt: now + 600_000,
-      generation: s.generation,
-      issuedHead: s.head,
-      ...(options.remoteFingerprint ? { remoteFingerprint: options.remoteFingerprint } : {}),
-      writerNonce: randomBytes(32).toString('base64url'),
-      attempts: 0,
-    };
-    write(db, row);
-    return {
-      workspaceId: s.workspaceId,
-      writer: s.members.find((m) => m.id === s.writerId)!,
-      inviteId: row.id,
-      secret,
-      role: row.role,
-      policy: s.policy,
-      expiresAt: row.expiresAt,
-      ...(origin ? { origin } : {}),
-    };
+    const b = current(db);
+    return issueInvite(db, verifyWorkspaceState(b, b.delegation.body.workspaceId), options);
   });
+}
+function issueInvite(
+  db: DatabaseSync, s: WorkspaceSnapshot,
+  options: { role: WorkspaceMember['role']; origin?: string; remoteFingerprint?: string },
+  enrollmentGrant?: EnrollmentGrant,
+): BrowserWorkspaceInvite {
+  if (!['browser', 'bridge', 'client', 'pq-browser'].includes(options.role)) throw new Error('Invalid invitation role');
+  if (
+    options.remoteFingerprint !== undefined &&
+    (options.role === 'browser' || options.role === 'pq-browser' || !/^(?:[A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(options.remoteFingerprint))
+  )
+    throw new Error('Remote enrollment requires an independently pinned native device');
+  let origin: string | undefined;
+  if (options.role === 'browser') {
+    if (s.policy !== 'standard') throw new Error('This workspace requires an installed post-quantum client. Run ftown dashboard on the enrollment bridge to open its local browser dashboard, or run "ftown workspace browser-devices authorize" there to let browsers enroll their own post-quantum device keys.');
+    if (!options.origin) throw new Error('Start the bridge or provide --origin with the trusted HTTPS dashboard origin');
+    const value = new URL(options.origin);
+    if (value.protocol !== 'https:' || value.origin !== options.origin)
+      throw new Error('A stable HTTPS origin is required');
+    origin = value.origin;
+  } else if (options.role === 'pq-browser') {
+    if (!s.browserDevices)
+      throw new Error('Browser devices are not authorized for this workspace. Run "ftown workspace browser-devices authorize" on the enrollment bridge.');
+    if (options.origin !== undefined && options.origin !== s.browserDevices.origin)
+      throw new Error('Browser devices are authorized only for ' + s.browserDevices.origin);
+    origin = s.browserDevices.origin;
+  }
+  const now = Date.now(),
+    secret = randomBytes(32).toString('base64url');
+  db.prepare("DELETE FROM invitations WHERE json_extract(data,'$.expiresAt') < ?").run(now - 7 * 86400_000);
+  if (Number(db.prepare('SELECT COUNT(*) AS n FROM invitations').get()?.n) >= 512)
+    throw new Error('Invitation capacity reached');
+  const row: InviteRow = {
+    id: randomUUID(),
+    hash: digest(secret),
+    ...(options.role === 'pq-browser' ? { relayDigest: relayCapabilityDigest(ledgerHooks, inviteRelaySecret(ledgerHooks, secret)) } : {}),
+    role: options.role,
+    ...(origin ? { origin } : {}),
+    issuedAt: now,
+    expiresAt: now + 600_000,
+    generation: s.generation,
+    issuedHead: s.head,
+    ...(options.remoteFingerprint ? { remoteFingerprint: options.remoteFingerprint } : {}),
+    writerNonce: randomBytes(32).toString('base64url'),
+    attempts: 0,
+    ...(enrollmentGrant ? { enrollmentGrant } : {}),
+  };
+  write(db, row);
+  return {
+    workspaceId: s.workspaceId,
+    writer: s.members.find((m) => m.id === s.writerId)!,
+    inviteId: row.id,
+    secret,
+    role: row.role,
+    policy: s.policy,
+    expiresAt: row.expiresAt,
+    ...(origin ? { origin } : {}),
+  };
 }
 export function beginWorkspaceJoin(dir: string, query: InvitationRequest, remote = false) {
   return transaction(dir, (db) => {
@@ -234,6 +267,8 @@ export function beginWorkspaceJoin(dir: string, query: InvitationRequest, remote
     const member = validateMember(query.member, d.workspaceId, d.policy, d.version === 4);
     if (!row.approved && row.role === 'bridge' && member.role === 'bridge' && d.version === 4 && !member.rendezvousGrantDigest && query.lanOnly !== true)
       throw new BridgeGrantRequired();
+    if (row.enrollmentGrant && (member.account !== row.enrollmentGrant.accountId || query.credential !== undefined))
+      throw new Error('Invitation requires the existing workspace account');
     const credential = beginCredential(b, row, member, query.credential);
     if (
       row.role !== member.role ||
@@ -368,6 +403,7 @@ export function approveWorkspaceJoin(
       p = row.pending;
     if (
       row.cancelled ||
+      row.enrollmentGrant ||
       !p?.verified ||
       comparison !== p.comparison ||
       row.generation !== current(db).delegation.body.generation ||
@@ -378,22 +414,25 @@ export function approveWorkspaceJoin(
       const currentHead = current(db).lease.body.head;
       if (expectedHead !== undefined && expectedHead !== currentHead)
         throw new Error('Workspace head changed; review membership before approving again');
-      let head = currentHead;
-      if (p.credential)
-        head = append(db, { type: 'account-credential', account: p.member.account!, credential: p.credential }, head).head;
-      else if (p.member.role === 'pq-browser') {
-        const b = current(db);
-        const account = verifyWorkspaceState(b, b.delegation.body.workspaceId).accounts.find((a) => a.id === p.member.account);
-        if (!account?.credentials.some((c) => c.credentialId === p.proofCredentialId))
-          throw new Error('The passkey that verified this device was revoked. Ask the device to enroll again.');
-      }
-      append(db, { type: 'add', member: p.member }, head);
-      row.approved = true;
-      row.approvedAt = Date.now();
-      write(db, row);
+      approvePending(db, row, p, currentHead);
     }
     return p.member;
   });
+}
+function approvePending(db: DatabaseSync, row: InviteRow, p: Pending, currentHead: string): void {
+  let head = currentHead;
+  if (p.credential)
+    head = append(db, { type: 'account-credential', account: p.member.account!, credential: p.credential }, head).head;
+  else if (p.member.role === 'pq-browser') {
+    const b = current(db);
+    const account = verifyWorkspaceState(b, b.delegation.body.workspaceId).accounts.find((a) => a.id === p.member.account);
+    if (!account?.credentials.some((c) => c.credentialId === p.proofCredentialId))
+      throw new Error('The passkey that verified this device was revoked. Ask the device to enroll again.');
+  }
+  append(db, { type: 'add', member: p.member }, head);
+  row.approved = true;
+  row.approvedAt = Date.now();
+  write(db, row);
 }
 export function workspaceJoinReceipt(
   dir: string,
@@ -482,9 +521,177 @@ export function browserInviteGrants(dir: string) {
     return db.prepare("SELECT data FROM invitations WHERE json_extract(data,'$.relayDigest') IS NOT NULL").all().map(raw => {
       const row = JSON.parse(String(raw.data)) as InviteRow;
       const expiresAt = row.approvedAt ? row.approvedAt + 15 * 60_000 : row.expiresAt;
-      const active = row.role === 'pq-browser' && !row.cancelled && expiresAt > Date.now() &&
+      const active = (!row.enrollmentGrant || row.approved || matchesEnrollmentGrant(db, roster, row.enrollmentGrant)) &&
+        row.role === 'pq-browser' && !row.cancelled && expiresAt > Date.now() &&
         row.generation === roster.generation && (!row.approved || roster.members.some(m => m.id === row.pending?.member.id));
       return { inviteId: row.id, relayDigest: row.relayDigest!, expiresAt, active };
     });
   });
+}
+
+const grantSetting = (endpointId: string) => 'browserEnrollmentGrant:' + endpointId;
+const memberDigest = (member: WorkspaceMember) => digest(canonical(member));
+
+function matchesEnrollmentGrant(db: DatabaseSync, state: WorkspaceSnapshot, grant: EnrollmentGrant): boolean {
+  const member = state.members.find(m => m.id === grant.memberId);
+  return grant.workspaceId === state.workspaceId && grant.generation === state.generation &&
+    grant.writerId === state.writerId && state.leaseUntil > Date.now() &&
+    member?.role === 'pq-browser' && member.account === grant.accountId &&
+    memberDigest(member) === grant.memberDigest &&
+    get<EnrollmentGrant>(db, grantSetting(grant.memberId))?.id === grant.id;
+}
+
+function requireEnrollmentGrant(db: DatabaseSync, state: WorkspaceSnapshot, grant: EnrollmentGrant) {
+  if (!matchesEnrollmentGrant(db, state, grant)) throw new Error('Browser enrollment authority unavailable');
+}
+
+/** Writer-local settings are never included in exported membership checkpoints. */
+export function setBrowserEnrollmentGrant(dir: string, endpointId: string, enabled: boolean): void {
+  transaction(dir, db => {
+    activeWriter(db);
+    const bundle = current(db);
+    const state = verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId);
+    const member = state.members.find(m => m.id === endpointId);
+    if (!enabled) {
+      db.prepare('DELETE FROM settings WHERE k=?').run(grantSetting(endpointId));
+      return;
+    }
+    if (member?.role !== 'pq-browser' || !member.account || state.leaseUntil <= Date.now() ||
+      !state.accounts.some(a => a.id === member.account && a.credentials.length))
+      throw new Error('Choose a current browser installation with an active account passkey');
+    const grant: EnrollmentGrant = {
+      id: randomUUID(), workspaceId: state.workspaceId, generation: state.generation, writerId: state.writerId,
+      memberId: member.id, memberDigest: memberDigest(member), accountId: member.account,
+    };
+    put(db, grantSetting(endpointId), grant);
+  });
+}
+
+const encoded = (max: number) => z.string().min(1).max(max).regex(/^[\w-]+$/);
+const inviteTarget = { inviteId: z.uuid() };
+const approvalTarget = {
+  ...inviteTarget, requestId: z.uuid(), comparison: z.string().regex(/^[0-9A-F]{10}$/), head: encoded(43).length(43),
+};
+const enrollmentRequest = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('create') }),
+  z.strictObject({ op: z.literal('review'), ...inviteTarget }),
+  z.strictObject({ op: z.literal('cancel'), ...inviteTarget }),
+  z.strictObject({ op: z.literal('challenge'), ...approvalTarget }),
+  z.strictObject({
+    op: z.literal('approve'), ...approvalTarget, challengeId: z.uuid(), credentialId: encoded(2048),
+    assertion: z.strictObject({ authenticatorData: encoded(8192), clientDataJSON: encoded(16384), signature: encoded(1024) }),
+  }),
+]);
+
+function checkedPending(state: WorkspaceSnapshot, row: InviteRow, target: z.infer<z.ZodObject<typeof approvalTarget>>): Pending {
+  const p = row.pending;
+  const account = state.accounts.find(a => a.id === row.enrollmentGrant!.accountId);
+  if (!p?.verified || p.credential || p.member.role !== 'pq-browser' || p.member.account !== account?.id ||
+    !account?.credentials.some(c => c.credentialId === p.proofCredentialId) ||
+    p.requestId !== target.requestId || p.comparison !== target.comparison || state.head !== target.head ||
+    state.members.some(m => m.id === p.member.id) || state.revoked.includes(p.member.id))
+    throw new Error('Enrollment request changed');
+  return p;
+}
+
+export function createBrowserEnrollmentRpc(dataDir: string, localMemberId: string) {
+  return async (session: SessionContext, packet: unknown, signal: AbortSignal): Promise<{
+    status: number; body?: EnrollmentCreated | EnrollmentReview | EnrollmentChallenge | EnrollmentApproved;
+  }> => {
+    const parsed = enrollmentRequest.safeParse(packet);
+    if (!parsed.success) return { status: 400 };
+    const request = parsed.data;
+    const scoped = <T>(fn: (db: DatabaseSync, state: WorkspaceSnapshot, grant: EnrollmentGrant) => T) =>
+      transaction(dataDir, db => {
+        signal.throwIfAborted();
+        activeWriter(db);
+        const bundle = current(db);
+        const state = verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId);
+        const grant = get<EnrollmentGrant>(db, grantSetting(session.memberId));
+        if (state.writerId !== localMemberId || !state.browserDevices || !grant ||
+          grant.memberId !== session.memberId || grant.accountId !== session.accountId)
+          throw new Error('Browser enrollment authority unavailable');
+        requireEnrollmentGrant(db, state, grant);
+        return fn(db, state, grant);
+      });
+    const scopedInvite = (db: DatabaseSync, grant: EnrollmentGrant, inviteId: string) => {
+      const row = read(db, inviteId);
+      if (row.enrollmentGrant?.id !== grant.id || row.cancelled || row.approved || row.expiresAt <= Date.now())
+        throw new Error('Scoped invitation unavailable');
+      return row;
+    };
+    try {
+      if (request.op === 'create') return scoped((db, state, grant) => {
+        if (!state.rendezvousNamespace) throw new Error('Workspace rendezvous unavailable');
+        const invite = issueInvite(db, state, { role: 'pq-browser' }, grant);
+        const url = createWorkspacePairingLink({
+          version: 1, workspaceId: invite.workspaceId, namespace: state.rendezvousNamespace, writerId: invite.writer.id,
+          writerKeyDigest: digest(Buffer.from(invite.writer.publicKey, 'base64url')),
+          inviteId: invite.inviteId, secret: invite.secret, expiresAt: invite.expiresAt, origin: invite.origin!,
+        });
+        return { status: 200, body: { ...invite, role: 'pq-browser', origin: invite.origin!, url } };
+      });
+
+      if (request.op === 'review' || request.op === 'cancel') return scoped((db, state, grant) => {
+        const row = scopedInvite(db, grant, request.inviteId);
+        if (request.op === 'cancel') {
+          row.cancelled = true;
+          delete row.approvalChallenge;
+          write(db, row);
+          return { status: 200 };
+        }
+        const p = row.pending;
+        const body: EnrollmentReview = p?.verified
+          ? { status: 'ready', requestId: p.requestId, comparison: p.comparison, head: state.head, member: p.member }
+          : { status: 'waiting' };
+        return { status: 200, body };
+      });
+
+      // Every assertion challenge commits to the reviewed request, current head, grant and authenticated session.
+      const result = scoped((db, state, grant) => {
+        const row = scopedInvite(db, grant, request.inviteId);
+        const p = checkedPending(state, row, request);
+        const pendingDigest = digest(canonical(p));
+        const credentials = state.accounts.find(a => a.id === grant.accountId)!.credentials;
+        const options = state.browserDevices!;
+        const approval: ApprovalChallenge | undefined = request.op === 'challenge'
+          ? { id: randomUUID(), expiresAt: Math.min(row.expiresAt, Date.now() + 60_000), sessionId: session.sessionId,
+              head: state.head, pendingDigest }
+          : row.approvalChallenge;
+        if (!approval || approval.expiresAt <= Date.now() || approval.sessionId !== session.sessionId ||
+          approval.head !== state.head || approval.pendingDigest !== pendingDigest)
+          throw new Error('Approval challenge unavailable');
+        const bytes = challenge('browser-enrollment-approval', { grant, inviteId: row.id, approval });
+        if (request.op === 'challenge') {
+          row.approvalChallenge = approval;
+          write(db, row);
+          return { kind: 'challenge' as const, body: { challenge: bytes.toString('base64url'), challengeId: approval.id,
+            expiresAt: approval.expiresAt, credentialIds: credentials.map(c => c.credentialId) } };
+        }
+        if (request.challengeId !== approval.id) throw new Error('Approval challenge unavailable');
+        // Commit consumption before checking the signature, including on a failed assertion.
+        delete row.approvalChallenge;
+        write(db, row);
+        return { kind: 'verification' as const, approval, bytes, options, credential: credentials.find(c => c.credentialId === request.credentialId) };
+      });
+      if (result.kind === 'challenge') return { status: 200, body: result.body };
+      if (request.op !== 'approve' || !result.credential ||
+        !await verifyPasskeyAssertion({
+          rpId: result.options.rpId, origins: [result.options.origin], publicKey: result.credential.publicKey,
+          challenge: result.bytes, signature: request.assertion,
+        })) return { status: 403 };
+      return scoped((db, state, grant) => {
+        const row = scopedInvite(db, grant, request.inviteId);
+        const p = checkedPending(state, row, request);
+        if (result.approval.pendingDigest !== digest(canonical(p)) || result.approval.expiresAt <= Date.now() ||
+          !state.accounts.find(a => a.id === grant.accountId)?.credentials.some(c =>
+            c.credentialId === result.credential!.credentialId && c.publicKey === result.credential!.publicKey))
+          throw new Error('Enrollment authorization changed');
+        approvePending(db, row, p, state.head);
+        return { status: 200, body: { memberId: p.member.id } };
+      });
+    } catch {
+      return { status: 403 };
+    }
+  };
 }
