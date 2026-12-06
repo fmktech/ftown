@@ -123,7 +123,7 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
   }
 
   return <dialog ref={dialog} aria-labelledby="invite-device-title" className="computers-dialog w-[min(95vw,28rem)] p-5"
-    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+    onCancel={event => { event.preventDefault(); if (!busy) { if (invite && !approved && !expired && !error) void cancel(); else close(); } }}>
     <h2 id="invite-device-title" className="mb-3 text-lg font-semibold">Add a device</h2>
     {approved ? <p role="status">Device approved. Finish opening the workspace on the new device.</p>
       : expired ? <p role="status">Invitation expired. Create a new invitation to try again.</p>
@@ -143,8 +143,12 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
         <p role="status" className="text-sm">Waiting for a device · Expires {new Date(invite.expiresAt).toLocaleTimeString()}</p>
       </div>}
     {error && <p className="my-2" role="alert">{error}</p>}
+    {!invite && error.includes('invitation permission') && <div className="my-2 space-y-1 text-sm">
+      <p>To authorize this browser, run this once on the writer:</p>
+      <code className="block break-all select-all">ftown workspace browser-devices grant-enrollment {workspace.device.endpoint.endpoint.id}</code>
+    </div>}
     <div className="mt-4 flex flex-wrap justify-end gap-2">
-      <button type="button" className="btn-ghost min-h-11" disabled={busy} onClick={close}>Close</button>
+      {(!invite || approved || expired || error) && <button type="button" className="btn-ghost min-h-11" disabled={busy} onClick={close}>Close</button>}
       {invite && !approved && !expired && <button type="button" className="btn-ghost min-h-11" disabled={busy} onClick={() => void cancel()}>Cancel invitation</button>}
       {!invite && <button type="button" className="btn-accent min-h-11 px-4" disabled={busy} onClick={() => void create()}>Create invitation</button>}
       {invite && error && !approved && !expired && !proof && <button type="button" className="btn-ghost min-h-11" disabled={busy} onClick={checkAgain}>Check request</button>}

@@ -13,6 +13,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
 }) {
   let relay: DeviceConnection | undefined;
   let direct: BrowserSession | undefined;
+  // A direct upgrade may land between displaying a comparison and confirming it.
+  let approval: { id: string; session: BrowserSession } | undefined;
   let busy = false, retryMs = 1000, hostOnly = true;
   let restoreRelay = false;
   let timer: ReturnType<typeof setTimeout>;
@@ -94,7 +96,9 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       return result.body;
     },
     async enrollment(packet: EnrollmentRequest, requestSignal: AbortSignal) {
-      const session = current();
+      const session = packet.op === 'approve' && approval?.id === packet.challengeId ? approval.session : current();
+      if (packet.op === 'approve' || packet.op === 'cancel') approval = undefined;
+      if (!session.unlockState.unlocked) throw new Error('Unlock the workspace to manage devices.');
       if (packet.op === 'create') {
         // Older bridges reject an unknown RPC path at the framing layer.
         const probe = await session.rpc('envelope', { type: 'workspace-enrollment-capability', version: 1 }, requestSignal);
@@ -103,8 +107,11 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         }
       }
       const reply = await session.rpc('enrollment', packet, requestSignal);
-      if (reply.status === 403) throw new Error('The workspace writer did not authorize this enrollment action.');
+      if (reply.status === 403) throw new Error(packet.op === 'create' ? 'This browser needs invitation permission from the workspace writer.' : 'The writer declined this request. Check the current device request before trying again.');
       if (reply.status !== 200) throw new Error('The writer could not complete this enrollment action.');
+      if (packet.op === 'challenge' && reply.body && typeof reply.body === 'object' && 'challengeId' in reply.body && typeof reply.body.challengeId === 'string') {
+        approval = { id: reply.body.challengeId, session };
+      }
       return reply.body;
     },
     socket(pairId: string): WebSocketLike {

@@ -26,7 +26,7 @@ export function workspaceAccessNodes(roster: WorkspaceSnapshot, computers: reado
     const online = !!computer?.online && !!computer.path && computer.path !== "Reconnecting";
     const writer = member.id === roster.writerId;
     const route = online ? computer!.path! : computer?.connecting ? "Connecting…" : computer?.path === "Reconnecting" ? "Reconnecting…" : "Not connected from this client";
-    return { id: member.bridgeId!, label: member.label, current: online,
+    return { id: member.bridgeId!, label: member.label,
       accessText: `${writer ? "Roster writer · " : ""}Signed workspace member${member.rendezvousGrantDigest ? "" : " · private network only"}`,
       connectionText: online ? `Online · ${route}` : route, lockState: online ? "secured" : "unknown", edge: online ? "current" : "historical" };
   });
