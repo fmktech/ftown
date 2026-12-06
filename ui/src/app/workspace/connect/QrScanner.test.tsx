@@ -2,8 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createWorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
+import jsQR from 'jsqr';
 import { PasteInvitation } from './PasteInvitation';
 
+const dims = vi.hoisted(() => ({ width: 10, height: 10 }));
 const decoded = vi.hoisted(() => ({ value: null as string | null }));
 vi.mock('jsqr', () => ({ default: vi.fn(() => decoded.value === null ? null : { data: decoded.value }) }));
 
@@ -26,7 +28,7 @@ let getUserMedia: ReturnType<typeof vi.fn>;
 let frames: FrameRequestCallback[];
 
 beforeEach(() => {
-  decoded.value = null; frames = [];
+  decoded.value = null; frames = []; clock = 0; dims.width = 10; dims.height = 10; vi.mocked(jsQR).mockClear();
   getUserMedia = vi.fn();
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
@@ -34,15 +36,16 @@ beforeEach(() => {
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 10, height: 10, close: vi.fn() })));
   HTMLMediaElement.prototype.play = vi.fn(async () => {});
   Object.defineProperty(HTMLMediaElement.prototype, 'readyState', { configurable: true, get: () => 4 });
-  Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { configurable: true, get: () => 10 });
-  Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 10 });
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { configurable: true, get: () => dims.width });
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => dims.height });
   HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
-    drawImage: vi.fn(), getImageData: () => ({ data: new Uint8ClampedArray(400), width: 10, height: 10 }),
+    drawImage: vi.fn(), getImageData: (_x: number, _y: number, width: number, height: number) => ({ data: new Uint8ClampedArray(4), width, height }),
   })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-const runFrame = () => act(() => { const callback = frames.shift(); callback?.(0); });
+let clock = 0;
+const runFrame = (step = 200) => act(() => { clock += step; const callback = frames.shift(); callback?.(clock); });
 
 it('opens a valid same-origin invitation from the camera and stops the camera', async () => {
   const { stream, track } = fakeStream();
@@ -172,4 +175,93 @@ it('still accepts a pasted invitation link', () => {
   fireEvent.change(screen.getByLabelText('Private invitation link'), { target: { value: link } });
   fireEvent.click(screen.getByRole('button', { name: 'Open invitation' }));
   expect(open).toHaveBeenCalledWith(new URL(link).hash);
+});
+
+async function startScanning() {
+  const camera = fakeStream();
+  getUserMedia.mockResolvedValue(camera.stream);
+  render(<PasteInvitation open={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }));
+  await waitFor(() => expect(frames).toHaveLength(1));
+  return camera;
+}
+
+it('throttles camera decoding to about six frames per second', async () => {
+  await startScanning();
+  runFrame(200);
+  for (let i = 0; i < 9; i++) runFrame(16);
+  expect(jsQR).toHaveBeenCalledTimes(1);
+  runFrame(16);
+  expect(jsQR).toHaveBeenCalledTimes(2);
+});
+
+it('caps decode dimensions and only resizes the canvas when the stream size changes', async () => {
+  dims.width = 1920; dims.height = 1080;
+  const widthSetter = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
+  await startScanning();
+  runFrame(); runFrame(); runFrame();
+  expect(vi.mocked(jsQR).mock.calls[0].slice(1, 3)).toEqual([720, 405]);
+  expect(widthSetter).toHaveBeenCalledTimes(1);
+  widthSetter.mockRestore();
+});
+
+it('stops the camera when video playback never starts', async () => {
+  vi.useFakeTimers();
+  try {
+    const { stream, track } = fakeStream();
+    getUserMedia.mockResolvedValue(stream);
+    HTMLMediaElement.prototype.play = vi.fn(() => new Promise<void>(() => {}));
+    render(<PasteInvitation open={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(screen.getByRole('alert').textContent).toMatch(/did not start/);
+    expect(track.stop).toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it('stops the camera when no canvas context is available', async () => {
+  const { stream, track } = fakeStream();
+  getUserMedia.mockResolvedValue(stream);
+  HTMLCanvasElement.prototype.getContext = vi.fn(() => null) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  render(<PasteInvitation open={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(/cannot read the camera/);
+  expect(track.stop).toHaveBeenCalled();
+});
+
+it('ignores a file result that finishes after unmount or a newer choice', async () => {
+  const slow = deferred<ImageBitmap>();
+  const bitmaps = vi.mocked(createImageBitmap);
+  bitmaps.mockReturnValueOnce(slow.promise);
+  decoded.value = invite();
+  const open = vi.fn();
+  const view = render(<PasteInvitation open={open} />);
+  const input = screen.getByLabelText('Choose QR image') as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [new File(['x'], 'slow.png', { type: 'image/png' })] } });
+  decoded.value = null;
+  fireEvent.change(input, { target: { files: [new File(['x'], 'fast.png', { type: 'image/png' })] } });
+  expect((await screen.findByRole('alert')).textContent).toMatch(/No QR code/);
+  decoded.value = invite();
+  await act(async () => { slow.resolve({ width: 10, height: 10, close: vi.fn() } as unknown as ImageBitmap); await slow.promise; });
+  expect(open).not.toHaveBeenCalled();
+
+  const late = deferred<ImageBitmap>();
+  bitmaps.mockReturnValueOnce(late.promise);
+  fireEvent.change(input, { target: { files: [new File(['x'], 'late.png', { type: 'image/png' })] } });
+  view.unmount();
+  await act(async () => { late.resolve({ width: 10, height: 10, close: vi.fn() } as unknown as ImageBitmap); await late.promise; });
+  expect(open).not.toHaveBeenCalled();
+});
+
+it('ignores a file result when a camera scan starts meanwhile', async () => {
+  const slow = deferred<ImageBitmap>();
+  vi.mocked(createImageBitmap).mockReturnValueOnce(slow.promise);
+  getUserMedia.mockReturnValue(new Promise(() => {}));
+  decoded.value = invite();
+  const open = vi.fn();
+  render(<PasteInvitation open={open} />);
+  fireEvent.change(screen.getByLabelText('Choose QR image'), { target: { files: [new File(['x'], 'a.png', { type: 'image/png' })] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }));
+  await act(async () => { slow.resolve({ width: 10, height: 10, close: vi.fn() } as unknown as ImageBitmap); await slow.promise; });
+  expect(open).not.toHaveBeenCalled();
 });

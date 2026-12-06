@@ -4,6 +4,8 @@ import { decodeQr, decodeQrFile, invalidInvitation, invitationFragment } from '.
 
 type State = 'idle' | 'starting' | 'scanning';
 const startTimeoutMs = 15_000;
+const maxDecodeSide = 720;
+const decodeIntervalMs = 160; // ~6 decodes per second
 
 function stop(stream: MediaStream | null) { stream?.getTracks().forEach(track => track.stop()); }
 
@@ -51,19 +53,21 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
     const id = ++session.current;
     setState('starting');
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // One deadline covers both camera permission/startup and video playback.
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), startTimeoutMs);
+    });
     try {
       const media = navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' } } });
       // A late stream (after cancel or timeout) must still have its tracks stopped.
       media.then(late => { if (id !== session.current) stop(late); }, () => {});
-      const acquired = await Promise.race([media, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), startTimeoutMs);
-      })]);
+      const acquired = await Promise.race([media, deadline]);
       if (id !== session.current) { stop(acquired); return; }
       stream.current = acquired;
       const element = video.current;
       if (!element) { cancel(); return; }
       element.srcObject = acquired;
-      await element.play();
+      await Promise.race([element.play(), deadline]);
       if (id !== session.current) return;
       setState('scanning');
       scan(id);
@@ -77,14 +81,21 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
   function scan(id: number) {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) { cancel(); setError('This browser cannot read the camera. Choose a photo of the QR code instead.'); return; }
     let lastRejected = '';
-    const tick = () => {
+    let lastDecode = -Infinity;
+    const tick = (now: number) => {
       if (id !== session.current) return;
       const element = video.current;
-      if (context && element && element.readyState >= 2 && element.videoWidth > 0) {
-        canvas.width = element.videoWidth; canvas.height = element.videoHeight;
-        context.drawImage(element, 0, 0);
-        const text = decodeQr(context.getImageData(0, 0, canvas.width, canvas.height));
+      if (now - lastDecode >= decodeIntervalMs && element && element.readyState >= 2 && element.videoWidth > 0) {
+        lastDecode = now;
+        const scale = Math.min(1, maxDecodeSide / Math.max(element.videoWidth, element.videoHeight));
+        const width = Math.max(1, Math.round(element.videoWidth * scale));
+        const height = Math.max(1, Math.round(element.videoHeight * scale));
+        // Resizing clears and reallocates the canvas, so only do it when the stream size changes.
+        if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+        context.drawImage(element, 0, 0, width, height);
+        const text = decodeQr(context.getImageData(0, 0, width, height));
         if (text && text !== lastRejected) {
           if (accept(text, true)) return;
           lastRejected = text;
@@ -100,11 +111,14 @@ export function QrScanner({ open }: { open: (fragment: string) => void }) {
     input.value = '';
     if (!file) return;
     cancel(); setError('');
+    // cancel() bumped the session; a newer scan, file, or unmount bumps it again.
+    const id = session.current;
     try {
       const text = await decodeQrFile(file);
+      if (id !== session.current) return;
       if (!text) { setError('No QR code was found in that image.'); return; }
       accept(text, false);
-    } catch { setError('That image could not be read. Try another photo.'); }
+    } catch { if (id === session.current) setError('That image could not be read. Try another photo.'); }
   }
 
   const active = state !== 'idle';
