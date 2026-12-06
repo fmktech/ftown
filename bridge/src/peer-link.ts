@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PeerConnection } from 'node-datachannel';
-import { STUN_SERVERS } from './direct-transport/contract.js';
+import { ICE_DISCONNECT_GRACE_MS, STUN_SERVERS } from './direct-transport/contract.js';
 import type { InboundTransportContext, SecureEnvelope } from './security/protocol.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 import { parseSecureEnvelope } from './security/crypto.js';
@@ -190,13 +190,25 @@ class PeerLink {
   private readonly pending = new Map<string, Pending>();
   private inFlight = 0;
   private lastUsed = Date.now();
+  private disconnectTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
   private readonly openTimer: ReturnType<typeof setTimeout>;
   private readonly openWaiters: Array<(open: boolean) => void> = [];
 
   constructor(private readonly owner: PeerLinks, readonly pc: LinkPeerConnection | null, peer: LedgerBridge, pairId: string) {
     this.peer = peer; this.pairId = pairId;
-    pc?.onStateChange(state => { if (state === 'disconnected' || state === 'failed' || state === 'closed') this.close(); });
+    pc?.onStateChange(state => {
+      if (this.closed) return;
+      if (state === 'disconnected' && !this.disconnectTimer) {
+        this.disconnectTimer = setTimeout(() => this.close('ICE disconnect timeout'), ICE_DISCONNECT_GRACE_MS);
+        this.disconnectTimer.unref?.();
+      } else if (state === 'connected') {
+        clearTimeout(this.disconnectTimer);
+        this.disconnectTimer = undefined;
+      } else if (state === 'failed' || state === 'closed') {
+        this.close('WebRTC ' + state);
+      }
+    });
     this.openTimer = setTimeout(() => { if (!this.opened) this.close(); }, owner.timings.openMs);
     this.openTimer.unref?.();
   }
@@ -234,7 +246,7 @@ class PeerLink {
       if (!this.isOpen && !this.drainingRoster) return;
       if (typeof message === 'string' && message.startsWith(ROSTER_PREFIX)) {
         if (!this.roster || (!this.drainingRoster && !this.owner.isPeer(this.peer))) { this.close(); return; }
-        try { this.roster.receive(message); } catch { this.close(); }
+        try { this.roster.receive(message); } catch { this.close('roster synchronization refused'); }
       } else if (this.drainingRoster) { this.close(); return; }
       else if (typeof message === 'string') this.receive(message);
       else if (this.owner.isPeer(this.peer) && !this.closed) {
@@ -243,8 +255,8 @@ class PeerLink {
           Buffer.isBuffer(message) ? message : Buffer.from(message));
       }
     });
-    dc.onClosed(() => this.close());
-    dc.onError(() => this.close());
+    dc.onClosed(() => this.close('channel closed'));
+    dc.onError(() => this.close('channel error'));
     const open = () => {
       if (this.closed || this.opened) return;
       if (!this.owner.isPeer(this.peer) || !this.permitted) { this.close(); return; }
@@ -255,7 +267,7 @@ class PeerLink {
       this.opened = true; clearTimeout(this.openTimer); this.lastUsed = Date.now(); this.armIdle(this.owner.timings.idleMs);
       if (this.protection === 'pinned-pq-tls' && this.owner.roster) {
         this.roster = this.owner.roster.attach({ id: this.peer.endpoint.id, fingerprint: this.remoteFingerprint!, local: this.owner.endpointId },
-          frame => (this.drainingRoster || (this.isOpen && this.owner.isPeer(this.peer))) && (dc.sendMessage(frame) || dc.isOpen()), () => this.close());
+          frame => (this.drainingRoster || (this.isOpen && this.owner.isPeer(this.peer))) && (dc.sendMessage(frame) || dc.isOpen()), () => this.close('roster synchronization ended'));
       }
       this.owner.log(`[Peers] Direct link open with ${this.peer.label || this.peer.bridgeId}`);
       for (const waiter of this.openWaiters.splice(0)) waiter(true);
@@ -278,20 +290,21 @@ class PeerLink {
       const timer = setTimeout(() => {
         if (this.pending.delete(packet.messageId)) {
           reject(new PeerLinkError('lost'));
-          if (closeOnTimeout) this.close();
+          if (closeOnTimeout) this.close('request timeout');
         }
       }, timeoutMs);
       this.pending.set(packet.messageId, { resolve, reject, timer });
       if (!this.write(message)) {
         // The channel may have closed after accepting the final frame.
-        clearTimeout(timer); this.pending.delete(packet.messageId); reject(new PeerLinkError('lost')); this.close();
+        clearTimeout(timer); this.pending.delete(packet.messageId); reject(new PeerLinkError('lost')); this.close('send failed');
       }
     });
   }
 
-  close(): void {
+  close(reason = 'link validation failed'): void {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.disconnectTimer);
     this.resolveClosed();
     this.roster?.close();
     clearTimeout(this.openTimer); if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -299,15 +312,19 @@ class PeerLink {
     for (const [id, pending] of this.pending) { clearTimeout(pending.timer); this.pending.delete(id); pending.reject(new PeerLinkError('lost')); }
     try { this.dc?.close(); } catch { /* gone */ }
     try { this.pc?.close(); } catch { /* gone */ }
-    if (this.opened) this.owner.log(`[Peers] Direct link closed with ${this.peer.label || this.peer.bridgeId}`);
+    if (this.opened) this.owner.log(`[Peers] Direct link closed with ${this.peer.label || this.peer.bridgeId} (${this.pc ? 'WebRTC' : 'LAN'}, ${reason})`);
     this.owner.closed(this);
   }
 
   private armIdle(delay: number): void {
     this.idleTimer = setTimeout(() => {
       const quiet = Date.now() - this.lastUsed;
-      if (quiet >= this.owner.timings.idleMs && this.pending.size === 0 && this.inFlight === 0) this.close();
-      else if (!this.closed) this.armIdle(Math.max(1_000, this.owner.timings.idleMs - quiet));
+      if (quiet >= this.owner.timings.idleMs && this.pending.size === 0 && this.inFlight === 0) {
+        // Discovery immediately redials missing workspace peers. Keep one authenticated
+        // roster link alive; both ends use the same pair ID to retire idle duplicates.
+        if (this.roster && this.owner.keepWorkspaceLink(this)) this.armIdle(this.owner.timings.idleMs);
+        else this.close('idle timeout');
+      } else if (!this.closed) this.armIdle(Math.max(1_000, this.owner.timings.idleMs - quiet));
     }, delay);
     this.idleTimer.unref?.();
   }
@@ -396,7 +413,7 @@ export class PeerLinks {
     this.factory = options.factory ?? defaultFactory; this.timings = { ...DEFAULT_TIMINGS, ...options.timings };
     this.log = options.log ?? (message => console.log(message));
     this.stopRevocation = options.onRevoked?.(endpointId => {
-      for (const link of [...this.links]) if (link.peer.endpoint.id === endpointId && !link.drainingRoster) link.close();
+      for (const link of [...this.links]) if (link.peer.endpoint.id === endpointId && !link.drainingRoster) link.close('enrollment revoked');
     }) ?? (() => {});
   }
 
@@ -466,7 +483,7 @@ export class PeerLinks {
   confirmHybrid(peer: LedgerBridge): void {
     this.hybridTls!.remember(peer.endpoint.id);
     for (const link of this.links) {
-      if (link.peer.endpoint.id === peer.endpoint.id && link.protection && !link.permitted) link.close();
+      if (link.peer.endpoint.id === peer.endpoint.id && link.protection && !link.permitted) link.close('peer policy changed');
     }
   }
 
@@ -624,11 +641,21 @@ export class PeerLinks {
   }
 
   /** @internal */
+  keepWorkspaceLink(link: PeerLink): boolean {
+    if (!link.isOpen || !this.isPeer(link.peer)) return false;
+    for (const other of this.links) {
+      if (other.peer.endpoint.id === link.peer.endpoint.id && other.pairId < link.pairId &&
+          other.protection === 'pinned-pq-tls' && other.isOpen) return false;
+    }
+    return true;
+  }
+
+  /** @internal */
   closed(link: PeerLink): void { this.links.delete(link); }
 
   revalidate(): void {
     for (const link of this.links) {
-      if (!link.drainingRoster && (!this.isPeer(link.peer) || (link.protection && !link.permitted))) link.close();
+      if (!link.drainingRoster && (!this.isPeer(link.peer) || (link.protection && !link.permitted))) link.close('peer policy changed');
     }
   }
 
@@ -639,7 +666,7 @@ export class PeerLinks {
 
   closeAll(): void {
     this.stopped = true; this.stopRevocation(); this.lan?.close();
-    for (const link of [...this.links]) link.close();
+    for (const link of [...this.links]) link.close('bridge shutdown');
     this.roster?.close();
   }
 }

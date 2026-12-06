@@ -5,6 +5,7 @@ import { EncryptedPeerChannel, type DirectCommands } from '../security/bridge/di
 import {
   DATA_CHANNEL_LABEL,
   DIRECT_PROTOCOL_VERSION,
+  ICE_DISCONNECT_GRACE_MS,
   PING_INTERVAL_MS,
   STUN_SERVERS,
   type DirectMessage,
@@ -65,7 +66,6 @@ export interface DirectPeerManagerOptions {
   now?: () => number;
 }
 
-const ICE_DISCONNECT_GRACE_MS = 10_000;
 const MAX_MISSED_PINGS = 2;
 /** Peers that never reach channel-open within this window are torn down (leak guard). */
 const PAIRING_TIMEOUT_MS = 30_000;

@@ -91,6 +91,7 @@ export async function startPeerLan(options: Options) {
     sockets.add(socket);
     if (target) outbound.add(target.endpoint.id);
     socket.setNoDelay(true);
+    socket.setKeepAlive(true, 60_000);
     return new Promise(resolve => {
       let done = false;
       let peer: LedgerBridge | undefined, verified: string | undefined;

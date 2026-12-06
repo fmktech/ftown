@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ICE_DISCONNECT_GRACE_MS } from './direct-transport/contract.js';
 import { test } from 'node:test';
 import { FrameAssembler, frameMessage, PeerLinks, type LinkDataChannel, type LinkPeerConnection, type PeerLinksOptions } from './peer-link.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
@@ -49,6 +50,7 @@ const description = 'v=0\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc
 function fixture(available: boolean, requireHybrid: boolean, pinned = false,
   independentTrust?: NonNullable<PeerLinksOptions['hybridTls']>['independentTrust']) {
   let nativeOpen = true;
+  let stateChange: (state: string) => void = () => {};
   let message: (data: Buffer) => void = () => {};
   let remote: string | undefined;
   const dc: LinkDataChannel = {
@@ -56,7 +58,7 @@ function fixture(available: boolean, requireHybrid: boolean, pinned = false,
     onClosed() {}, onError() {}, sendMessage: () => true,
   };
   const pc: LinkPeerConnection = {
-    createDataChannel: () => dc, gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {},
+    createDataChannel: () => dc, gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange(cb) { stateChange = cb; }, onDataChannel() {},
     setRemoteDescription(sdp) { remote = sdp; }, localDescription: () => ({ type: 'offer', sdp: description }),
     onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, close() { dc.close(); },
   };
@@ -67,7 +69,7 @@ function fixture(available: boolean, requireHybrid: boolean, pinned = false,
     execute: async () => { throw new Error('Unexpected request'); }, log() {},
   });
   links.setBinaryHandler((_from, _channel, data) => seen.push(data));
-  return { links, remote: () => remote, seen, receive: () => message(Buffer.from('payload')), pin: () => { pinned = true; } };
+  return { links, state: (state: string) => stateChange(state), remote: () => remote, seen, receive: () => message(Buffer.from('payload')), pin: () => { pinned = true; } };
 }
 
 test('a native-open socket waits for the authenticated answer; an optional peer can negotiate a classical link', async t => {
@@ -91,6 +93,44 @@ test('a native-open socket waits for the authenticated answer; an optional peer 
   f.receive();
   assert.equal(f.seen.length, 1);
   assert.equal(f.links.channel(peer.bridgeId), null);
+});
+
+test('a brief WebRTC disconnect preserves the channel while a sustained disconnect retires it', async t => {
+  const f = fixture(false, false);
+  t.after(() => f.links.closeAll());
+  assert.equal(await f.links.ensure(peer, async () => ({ sdp: description })), true);
+  const channel = f.links.channel(peer.bridgeId);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.state('disconnected');
+  t.mock.timers.tick(ICE_DISCONNECT_GRACE_MS - 1);
+  f.state('connected');
+  t.mock.timers.tick(ICE_DISCONNECT_GRACE_MS);
+  assert.equal(f.links.channel(peer.bridgeId), channel);
+  f.state('disconnected');
+  t.mock.timers.tick(ICE_DISCONNECT_GRACE_MS - 1);
+  f.state('disconnected');
+  assert.equal(f.links.channel(peer.bridgeId), channel);
+  t.mock.timers.tick(1);
+  assert.equal(f.links.channel(peer.bridgeId), null);
+});
+
+test('idle workspace peers retain one authenticated roster channel and retire duplicate links', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const links = new PeerLinks({
+    bridgeId: 'self', endpointId: 'me', peers: () => [peer], timings: { idleMs: 1000 },
+    hybridTls: { available: true, requireHybrid: true, cert: '', key: '', fingerprint, has: () => true, remember() {},
+      independentTrust: { cert: '', key: '', fingerprint256: fingerprint, requireAll: true, fingerprint: () => fingerprint } },
+    roster: { attach: () => ({ draining: () => false, receive() {}, close() {} }), close() {} },
+    execute: async () => { throw new Error('Unexpected request'); }, log() {},
+  });
+  t.after(() => links.closeAll());
+  for (const pair of ['second', 'first']) {
+    const dc: LinkDataChannel = { isOpen: () => true, onOpen() {}, onMessage() {}, onClosed() {}, onError() {}, sendMessage: () => true, close() {} };
+    assert.equal(links.adoptLan(peer, pair, dc, fingerprint), true);
+  }
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(links.status(), [{ bridgeId: peer.bridgeId, pairId: 'first' }]);
 });
 
 test('a repeated setup for an active pair leaves the connection usable', async t => {
