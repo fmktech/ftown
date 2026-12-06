@@ -1,3 +1,4 @@
+import type { EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
@@ -5,13 +6,14 @@ import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-tra
 import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
-import { openDeviceSession, type DeviceConnection } from './workspace-connection';
+import { openDeviceSession, refreshDeviceRoster, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 type Owner = {
   controller: AbortController;
   client?: LocalBrowserClient;
+  tunnel?: ReturnType<typeof workspaceDashboardTransport>;
   member: WorkspaceMember;
   path: WorkspacePath;
   online: boolean;
@@ -52,7 +54,22 @@ export class WorkspaceDashboard {
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.computers;
+  /** The latest signed roster accepted by updateRoster. */
+  getRoster = () => this.roster;
   member(id: string) { return workspaceBridges(this.roster).find(member => member.bridgeId === id); }
+
+  enrollment(packet: EnrollmentRequest, signal: AbortSignal): Promise<unknown> {
+    const writer = workspaceBridges(this.roster).find(member => member.id === this.roster.writerId);
+    const owner = writer && this.owners.get(writer.bridgeId);
+    if (!owner?.online || !owner.tunnel) throw new Error('Connect to the workspace writer to manage invitations.');
+    return owner.tunnel.enrollment(packet, AbortSignal.any([signal, owner.controller.signal, AbortSignal.timeout(15_000)]));
+  }
+
+  refreshRoster() {
+    return refreshDeviceRoster(this.device, AbortSignal.timeout(15_000), next => {
+      if (!this.closed) this.updateRoster(next);
+    });
+  }
 
   private changed() {
     this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
@@ -179,6 +196,7 @@ export class WorkspaceDashboard {
         this.changed();
       },
     });
+    owner.tunnel = tunnel;
     const setOnline = (online: boolean) => {
       if (signal.aborted || !owner.client || online === owner.online || (online && owner.path === 'Reconnecting')) return;
       owner.online = online;

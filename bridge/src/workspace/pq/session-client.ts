@@ -8,7 +8,7 @@ import type { LedgerHooks } from './ledger-core.js';
 import {
   ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_PAIR_IN_FLIGHT, MAX_RPC_IN_FLIGHT, MAX_SDP_BYTES,
   MAX_SOCKETS, MAX_WS_DATA_CHARS, RosterAssembler, SESSION_VERSION, TLS_PROFILE, accountUnlockChallenge, deviceAuthChallenge,
-  encodeMessage, exporterContext, pairReceiptApproved, parseClientSession, parseServerOpening, parseServerPair,
+  encodeMessage, exporterContext, isRpcPath, pairReceiptApproved, parseClientSession, parseServerOpening, parseServerPair,
   parseServerSession, supportsWorkspaceUnlock, isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt, type PairOp, type PasskeyAssertion, type RpcPath, type View,
 } from './session-protocol.js';
 
@@ -472,7 +472,7 @@ export function connectBrowserSession(options: {
     },
     rpc(path, packet, signal) {
       if (channel.closed) return Promise.reject(new SessionClosed('Session closed'));
-      if (path !== 'envelope' && path !== 'events') return Promise.reject(new Error('Invalid path'));
+      if (!isRpcPath(path)) return Promise.reject(new Error('Invalid path'));
       if (signal?.aborted) return Promise.reject(new Error('Aborted'));
       if (rpcs.size >= MAX_RPC_IN_FLIGHT) return Promise.reject(new Error('Too many calls in flight'));
       let id = nextRpc;

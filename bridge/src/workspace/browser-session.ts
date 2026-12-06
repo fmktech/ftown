@@ -17,7 +17,7 @@ import {
   ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_OFFERS_IN_FLIGHT, MAX_PAIR_IN_FLIGHT,
   MAX_RPC_IN_FLIGHT, MAX_SOCKETS, MAX_UNLOCK_REFUSALS, MAX_WS_DATA_CHARS, SESSION_VERSION, TLS_PROFILE,
   accountUnlockChallenge, deviceAuthChallenge, encodeMessage, exporterContext, pairReceiptApproved, parseClientPair,
-  parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type ClientSession, type HelloPair, type HelloSession,
+  parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type ClientSession, type HelloPair, type HelloSession, type RpcPath,
 } from './pq/session-protocol.js';
 
 export interface BrowserSessionAuthority {
@@ -35,7 +35,7 @@ export interface BrowserSessionAuthority {
 }
 export interface SessionContext { memberId: string; accountId: string; carrier: 'relay' | 'direct'; sessionId: string }
 export interface BrowserSessionApplication {
-  rpc(session: SessionContext, path: 'envelope' | 'events', packet: unknown, signal: AbortSignal): Promise<{ status: number; body?: unknown }>;
+  rpc(session: SessionContext, path: RpcPath, packet: unknown, signal: AbortSignal): Promise<{ status: number; body?: unknown }>;
   openSocket(session: SessionContext, id: string, peer: { send(data: string): void; close(): void }): { receive(data: string): void; close(): void } | null;
   acceptOffer?(session: SessionContext, id: string, sdp: string, hostOnly?: boolean): Promise<{ sdp: string } | null>;
 }

@@ -9,8 +9,14 @@ import type { StoredDevice } from '@/lib/pq/device-store';
 import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
 import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
-export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: WorkspaceDashboard; onDisconnect(): void }) {
+import { InviteDevice } from './InviteDevice';
+
+export function ConnectedWorkspace({ workspace, onDisconnect }: {
+  workspace: WorkspaceDashboard;
+  onDisconnect(): void;
+}) {
   const computers = useSyncExternalStore(workspace.subscribe, workspace.snapshot, workspace.snapshot);
+  const roster = useSyncExternalStore(workspace.subscribe, workspace.getRoster, workspace.getRoster);
   const [member, setMember] = useState<WorkspaceMember | null>(null);
   const connect = useCallback((id: string) => setMember(workspace.member(id) ?? null), [workspace]);
   const close = useCallback(() => setMember(null), []);
@@ -22,7 +28,8 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: Wor
       token=""
       centrifugoUrl=""
       localMode onDisconnect={onDisconnect}
-      workspaceComputers={computers} onConnectWorkspaceBridge={connect} />
+      workspaceComputers={computers} onConnectWorkspaceBridge={connect}
+      workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={<InviteDevice workspace={workspace} />} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}
       onConnected={connected} onCancel={close} />}
   </>;

@@ -141,7 +141,10 @@ export interface WorkspaceUnlockReceipt {
   };
   signature: string;
 }
-export type RpcPath = 'envelope' | 'events';
+export type RpcPath = 'envelope' | 'events' | 'enrollment';
+export function isRpcPath(value: unknown): value is RpcPath {
+  return value === 'envelope' || value === 'events' || value === 'enrollment';
+}
 export type PairOp = 'begin' | 'proof' | 'receipt';
 
 export type HelloSession = { t: 'hello'; v: 1; mode: 'session'; workspace: string; member: string; proof: string; view: View };
@@ -249,7 +252,7 @@ export function parseClientSession(value: Record<string, unknown>): ClientSessio
       case 'unlock': return keys(value, ['t', 'credentialId', 'assertion'], ['workspaceReceipt']) &&
         (value.workspaceReceipt === undefined || value.workspaceReceipt === true) && str(value.credentialId, CREDENTIAL_ID) && assertion(value.assertion);
       case 'resume-unlock': return keys(value, ['t', 'receipt']) && isWorkspaceUnlockReceipt(value.receipt);
-      case 'rpc': return keys(value, ['t', 'id', 'path', 'packet']) && msgId(value.id) && (value.path === 'envelope' || value.path === 'events');
+      case 'rpc': return keys(value, ['t', 'id', 'path', 'packet']) && msgId(value.id) && isRpcPath(value.path);
       case 'ws-open': case 'ws-close': case 'ping': case 'pong': return keys(value, ['t', 'id']) && str(value.id, SOCKET_ID);
       case 'ws': return keys(value, ['t', 'id', 'data']) && str(value.id, SOCKET_ID) && typeof value.data === 'string' && value.data.length <= MAX_WS_DATA_CHARS;
       case 'rtc-offer': return keys(value, ['t', 'id', 'sdp'], ['hostOnly']) && (value.hostOnly === undefined || value.hostOnly === true) && str(value.id, SOCKET_ID) && sdpOk(value.sdp);

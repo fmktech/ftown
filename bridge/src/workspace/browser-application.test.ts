@@ -10,6 +10,7 @@ import { BridgeSecurityService } from '../security/bridge/security.js';
 import { LocalApiServer } from '../local-api-server.js';
 import { LoopbackPeerServer } from '../direct-transport/loopback-server.js';
 import { DIRECT_PROTOCOL_VERSION, type DirectMessage } from '../direct-transport/contract.js';
+import { ENROLLMENT_CAPABILITY_REQUEST } from './pq/enrollment-rpc.js';
 import { createBrowserSessionApplication } from './browser-application.js';
 import type { SessionContext } from './browser-session.js';
 
@@ -92,6 +93,8 @@ test('the session packet path dispatches only for the endpoint the transport aut
   const signal = new AbortController().signal;
   const device = session(f.device.endpoint.id);
 
+  const refused = { status: 400, body: { error: 'invalid_envelope', code: 'invalid_envelope' } };
+  assert.deepEqual(await app.rpc(device, 'envelope', ENROLLMENT_CAPABILITY_REQUEST, signal), refused);
   assert.equal((await app.rpc(device, 'envelope', await packet(f, f.device, localChannel), signal)).status, 200);
   const sent = await packet(f, f.device, localChannel, command());
   const answer = await app.rpc(device, 'envelope', sent, signal);
@@ -101,7 +104,6 @@ test('the session packet path dispatches only for the endpoint the transport aut
   assert.equal((await opened(f, f.device, answer.body, localChannel)).data.type, 'command_response');
 
   // The same member's packet arriving on another member's authenticated session, and the reverse, are refused.
-  const refused = { status: 400, body: { error: 'invalid_envelope', code: 'invalid_envelope' } };
   assert.deepEqual(await app.rpc(session(f.other.endpoint.id), 'envelope', await packet(f, f.device, localChannel, command()), signal), refused);
   assert.deepEqual(await app.rpc(device, 'envelope', await packet(f, f.other, localChannel), signal), refused);
   assert.deepEqual(await app.rpc(device, 'envelope', await packet(f, f.other, localChannel, command()), signal), refused);

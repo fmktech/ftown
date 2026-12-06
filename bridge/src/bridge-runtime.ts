@@ -1375,7 +1375,8 @@ program
           } });
           browserRelay = startBrowserRelay({ dataDir, memberId: security.endpoint.id, brokerOrigin: browserOrigin,
             refreshMemberGrants: () => workspaceRendezvous!.refreshGrants(),
-            application: createBrowserSessionApplication({ localApi: localApiServer, loopback: loopbackServer, rtc: browserRtc }) });
+            application: createBrowserSessionApplication({ localApi: localApiServer, loopback: loopbackServer, rtc: browserRtc,
+              enrollment: { dataDir, writerId: security.endpoint.id } }) });
           workspaceRuntime.setBrowserSessions(browserRelay.sessions);
           partialStartup.push(stopBrowserRelay);
         } catch { stopBrowserRelay(); console.warn('[Bridge] Workspace browser relay unavailable'); }

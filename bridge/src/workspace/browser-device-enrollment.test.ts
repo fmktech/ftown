@@ -25,6 +25,9 @@ import {
   verifyWorkspaceState,
   type WorkspaceMember,
 } from './authority.js';
+import { createBrowserSessionApplication } from './browser-application.js';
+import { ENROLLMENT_CAPABILITY_REQUEST, type EnrollmentChallenge, type EnrollmentCreated, type EnrollmentRequest, type EnrollmentReview } from './pq/enrollment-rpc.js';
+import { parseWorkspacePairingLink } from './pq/pairing-link.js';
 import { approveBridgeGrantRequest, authorizeBrowserDevices, initializeWorkspace, loadWorkspaceRendezvousKey, writeBridgeGrantRequest } from './device.js';
 import {
   approveWorkspaceJoin,
@@ -34,6 +37,7 @@ import {
   createWorkspaceInvite,
   listWorkspaceInvites,
   submitWorkspaceProof,
+  setBrowserEnrollmentGrant,
   workspaceJoinReceipt,
 } from './enrollment.js';
 import {
@@ -64,7 +68,7 @@ async function browserWorkspace(t: { after(fn: () => void): void }) {
     publicKey: createSigningKey().publicKey, authPublicKey: (await createSoftPasskey({ origin, rpId })).publicKey,
     certFingerprint: Array(32).fill('AB').join(':'),
   }, 'strict', undefined, undefined, { browserDevices: { version: 1, origin, rpId } });
-  return { dir, workspaceId };
+  return { dir, workspaceId, root };
 }
 async function device(workspaceId: string, account: string) {
   const endpoint = (await generateEndpoint(workspaceId, 'browser')).endpoint;
@@ -328,4 +332,149 @@ test('cancelling a verified browser request prevents later approval and retires 
   assert.throws(() => approveWorkspaceJoin(w.dir, flow.invite.inviteId, flow.started.comparison, before.head), /review the current request/);
   const after = readWorkspace(w.dir)!;
   assert.deepEqual([after.head, after.accounts, after.members], [before.head, before.accounts, before.members]);
+});
+
+test('encrypted enrollment RPC only adds a device to the approving installation’s existing account', async (t) => {
+  const { dir, workspaceId, root } = await browserWorkspace(t);
+  const passkey = await createSoftPasskey({ origin, rpId });
+  const accountId = b64();
+  const enroll = async (account: string, passkey: SoftPasskey, fresh: boolean) => {
+    const browser = await device(workspaceId, account);
+    const flow = begin(dir, browser.member, fresh ? credentialOf(passkey) : undefined);
+    await prove(dir, flow, { device: signPq(browser.key.privateKey, flow.bytes), account: await passkey.sign(flow.bytes),
+      credentialId: passkey.credentialId });
+    approveWorkspaceJoin(dir, flow.invite.inviteId, flow.started.comparison);
+    return browser;
+  };
+  const approver = await enroll(accountId, passkey, true);
+  const sameAccount = await enroll(accountId, passkey, false);
+  const otherAccountId = b64();
+  await enroll(otherAccountId, await createSoftPasskey({ origin, rpId }), true);
+  const writer = readWorkspace(dir)!.members.find(m => m.id === readWorkspace(dir)!.writerId)!;
+  const app = (writerId = writer.id) => createBrowserSessionApplication({
+    localApi: { secureSessionRpc: async () => assert.fail('Enrollment went to the packet API') },
+    loopback: { acceptSessionSocket: () => null },
+    enrollment: { dataDir: dir, writerId },
+  });
+  const session = { memberId: approver.member.id, accountId, carrier: 'relay' as const, sessionId: b64() };
+  const signal = new AbortController().signal;
+  const rpc = (request: EnrollmentRequest, context = session, application = app()) =>
+    application.rpc(context, 'enrollment', request, signal);
+
+  assert.deepEqual(await app().rpc(session, 'envelope', ENROLLMENT_CAPABILITY_REQUEST, signal),
+    { status: 200, body: { enrollment: 1 } });
+  assert.equal((await app(sameAccount.member.id).rpc(session, 'envelope', ENROLLMENT_CAPABILITY_REQUEST, signal)).status, 403);
+  assert.equal((await rpc({ op: 'create' })).status, 403);
+  assert.throws(() => setBrowserEnrollmentGrant(dir, writer.id, true), /current browser installation/);
+  setBrowserEnrollmentGrant(dir, approver.member.id, true);
+  setBrowserEnrollmentGrant(dir, sameAccount.member.id, true);
+  assert.equal((await rpc({ op: 'create' }, session, app(sameAccount.member.id))).status, 403);
+  assert.equal((await rpc({ op: 'create' }, { ...session, accountId: otherAccountId })).status, 403);
+  assert.equal((await app().rpc(session, 'enrollment', { op: 'create', accountId: otherAccountId }, signal)).status, 400);
+
+  const created = await rpc({ op: 'create' });
+  assert.equal(created.status, 200);
+  const invite = created.body as EnrollmentCreated;
+  assert.deepEqual(Object.keys(invite).sort(), ['expiresAt', 'inviteId', 'url']);
+  const parseLink = (created: EnrollmentCreated) => parseWorkspacePairingLink(new URL(created.url).hash, origin);
+  const pairing = parseLink(invite);
+  const { inviteId, secret } = pairing;
+  assert.equal(pairing.workspaceId, workspaceId);
+  assert.equal(pairing.writerId, writer.id);
+  assert.deepEqual(await rpc({ op: 'review', inviteId }), { status: 200, body: { status: 'waiting' } });
+  const sibling = { ...session, memberId: sameAccount.member.id };
+  for (let i = 0; i < 8; i++) assert.equal((await rpc({ op: 'create' }, sibling)).status, 200);
+  assert.equal((await rpc({ op: 'create' }, sibling)).status, 429);
+  assert.equal((await rpc({ op: 'review', inviteId }, sibling)).status, 403);
+  assert.equal((await rpc({ op: 'cancel', inviteId }, sibling)).status, 403);
+
+  const wrong = await device(workspaceId, otherAccountId);
+  assert.throws(() => beginWorkspaceJoin(dir, { inviteId, secret, member: wrong.member, nonce: b64() }), /existing workspace account/);
+  const joining = await device(workspaceId, accountId);
+  assert.throws(() => beginWorkspaceJoin(dir, { inviteId, secret, member: joining.member, nonce: b64(),
+    credential: credentialOf(passkey) }), /existing workspace account/);
+  const started = beginWorkspaceJoin(dir, { inviteId, secret, member: joining.member, nonce: b64() });
+  const receipt = { inviteId, secret, requestId: started.requestId };
+  const phoneChallenge = Buffer.from(started.challenge, 'base64url');
+  const phoneAssertion = await passkey.sign(phoneChallenge);
+  const phoneDeviceProof = signPq(joining.key.privateKey, phoneChallenge);
+  const targetBeforeProof = { inviteId, requestId: started.requestId, comparison: started.comparison, head: readWorkspace(dir)!.head };
+  assert.equal((await rpc({ op: 'challenge', ...targetBeforeProof })).status, 403);
+  await submitWorkspaceProof(dir, { ...receipt, proof: { credentialId: passkey.credentialId, device: phoneDeviceProof, account: phoneAssertion } });
+  assert.throws(() => approveWorkspaceJoin(dir, inviteId, started.comparison), /review the current request/);
+  assert.equal(workspaceJoinReceipt(dir, receipt).status, 'pending');
+
+  const review = async () => {
+    const response = await rpc({ op: 'review', inviteId });
+    assert.equal(response.status, 200);
+    const body = response.body as EnrollmentReview;
+    assert.equal(body.status, 'ready');
+    assert.equal(body.member.id, joining.member.id);
+    return { inviteId, requestId: body.requestId, comparison: body.comparison, head: body.head };
+  };
+  let target = await review();
+  const getChallenge = async () => {
+    const response = await rpc({ op: 'challenge', ...target });
+    assert.equal(response.status, 200);
+    const body = response.body as EnrollmentChallenge;
+    assert.ok(body.credentialIds.includes(passkey.credentialId));
+    return body;
+  };
+  const approval = (challengeId: string, assertion: PasskeySignature) =>
+    ({ op: 'approve' as const, ...target, challengeId, assertion, credentialId: passkey.credentialId });
+  const sign = (c: EnrollmentChallenge, uv = true) => passkey.sign(Buffer.from(c.challenge, 'base64url'), { uv });
+  assert.equal((await rpc({ op: 'challenge', ...target, comparison: 'ABCDEFABCD' === target.comparison ? '1234567890' : 'ABCDEFABCD' })).status, 403);
+
+  const reuse = await getChallenge();
+  assert.equal((await rpc(approval(reuse.challengeId, phoneAssertion))).status, 403);
+  assert.equal((await rpc(approval(reuse.challengeId, await sign(reuse)))).status, 403);
+  const noUv = await getChallenge();
+  assert.equal((await rpc(approval(noUv.challengeId, await sign(noUv, false)))).status, 403);
+
+  const expired = await getChallenge();
+  const expiredApproval = approval(expired.challengeId, await sign(expired));
+  t.mock.timers.enable({ apis: ['Date'], now: expired.expiresAt });
+  assert.equal((await rpc(expiredApproval)).status, 403);
+  t.mock.timers.reset();
+
+  const stale = await getChallenge();
+  const staleApproval = approval(stale.challengeId, await sign(stale));
+  const backup = await createSoftPasskey({ origin, rpId });
+  addAccountCredential(dir, accountId, credentialOf(backup), target.head);
+  assert.equal((await rpc(staleApproval)).status, 403);
+  target = await review();
+
+  const final = await getChallenge();
+  const finalApproval = approval(final.challengeId, await sign(final));
+  assert.equal((await rpc(finalApproval, { ...session, sessionId: b64() })).status, 403);
+  const approvals = await Promise.all([rpc(finalApproval), rpc(finalApproval)]);
+  assert.deepEqual(approvals.map(a => a.status).sort(), [200, 403]);
+  assert.deepEqual(approvals.find(a => a.status === 200)?.body, { memberId: joining.member.id });
+  assert.equal((await rpc(finalApproval)).status, 403);
+  assert.deepEqual(await rpc({ op: 'review', inviteId }), { status: 200, body: { status: 'approved', memberId: joining.member.id } });
+  assert.equal((await rpc({ op: 'review', inviteId }, sibling)).status, 403);
+  assert.equal((await rpc({ op: 'cancel', inviteId })).status, 403);
+  const joined = workspaceJoinReceipt(dir, receipt);
+  assert.equal(joined.status, 'approved');
+  assert.equal(joined.state!.records.at(-1)?.body.op.type, 'add');
+  assert.equal(verifyWorkspaceState(joined.state, workspaceId).revision, readWorkspace(dir)!.revision);
+
+  const cancellable = (await rpc({ op: 'create' })).body as EnrollmentCreated;
+  assert.equal((await rpc({ op: 'cancel', inviteId: cancellable.inviteId })).status, 200);
+  assert.throws(() => beginWorkspaceJoin(dir, { ...parseLink(cancellable), nonce: b64(), member: joining.member }), /Invitation unavailable/);
+  const revoked = (await rpc({ op: 'create' })).body as EnrollmentCreated;
+  setBrowserEnrollmentGrant(dir, approver.member.id, false);
+  assert.equal((await rpc({ op: 'create' })).status, 403);
+  assert.throws(() => beginWorkspaceJoin(dir, { ...parseLink(revoked), nonce: b64(), member: joining.member }), /authority unavailable/);
+  setBrowserEnrollmentGrant(dir, approver.member.id, true);
+  assert.equal((await rpc({ op: 'review', inviteId: revoked.inviteId })).status, 403);
+  assert.throws(() => beginWorkspaceJoin(dir, { ...parseLink(revoked), nonce: b64(), member: joining.member }), /authority unavailable/);
+
+  installWriter(dir, root, writer, 'strict', exportWorkspaceState(dir), undefined, {
+    reissue: true, browserDevices: { version: 1, origin, rpId },
+  });
+  assert.equal((await rpc({ op: 'create' })).status, 403);
+  setBrowserEnrollmentGrant(dir, approver.member.id, true);
+  revokeWorkspaceMember(dir, approver.member.id, readWorkspace(dir)!.head);
+  assert.equal((await rpc({ op: 'create' })).status, 403);
 });

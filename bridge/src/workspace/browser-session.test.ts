@@ -13,7 +13,7 @@ import type { WorkspaceSnapshot } from './pq/ledger-core.js';
 import {
   connectBrowserSession, connectPairingSession, type BrowserSession, type TlsClientEngine, type TlsEngine,
 } from './pq/session-client.js';
-import { encodeMessage, type PasskeyAssertion } from './pq/session-protocol.js';
+import { encodeMessage, type PasskeyAssertion, type RpcPath } from './pq/session-protocol.js';
 
 const wasmDir = new URL('../../../ui/wasm/ftown-tls/', import.meta.url);
 const { loadFtownTls } = await import(new URL('ftown-tls.node.mjs', wasmDir).href);
@@ -72,7 +72,7 @@ interface Fixture {
   snap: WorkspaceSnapshot; bundle: unknown; clock: { wall: number; mono: number };
   membership: Set<() => void>; writer: boolean; inviteActive: boolean; pairCalls: { op: string; body: unknown }[];
   pairResult: (op: string, body: unknown) => Promise<unknown>;
-  calls: { rpc: { ctx: SessionContext; packet: unknown }[]; sockets: number; offers: number };
+  calls: { rpc: { ctx: SessionContext; path: RpcPath; packet: unknown }[]; sockets: number; offers: number };
   authority: BrowserSessionAuthority; server: BrowserSessionServer; fire(): void;
 }
 
@@ -102,7 +102,7 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
     bundle: { kind: 'bundle', filler: 'q"'.repeat(150_000), n: [1, 2, 3] },
     membership: new Set<() => void>(), writer: true, inviteActive: true, pairCalls: [] as { op: string; body: unknown }[],
     pairResult: async (op: string, body: unknown): Promise<unknown> => ({ echo: op, body }),
-    calls: { rpc: [] as { ctx: SessionContext; packet: unknown }[], sockets: 0, offers: 0 },
+    calls: { rpc: [] as { ctx: SessionContext; path: RpcPath; packet: unknown }[], sockets: 0, offers: 0 },
   } as Fixture;
   f.authority = {
     workspaceId, bridgeMemberId: bridgeId, identity: options.identity ?? bridgeIdentity,
@@ -114,7 +114,7 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
     },
   };
   const application: BrowserSessionApplication = {
-    async rpc(ctx, _path, packet) { f.calls.rpc.push({ ctx, packet }); return { status: 200, body: { echo: packet } }; },
+    async rpc(ctx, path, packet) { f.calls.rpc.push({ ctx, path, packet }); return { status: 200, body: { echo: packet } }; },
     openSocket(_ctx, _id, peer) {
       f.calls.sockets++;
       return {
@@ -227,6 +227,9 @@ test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked ros
   assert.equal(f.calls.rpc[0].ctx.memberId, f.a.id);
   assert.equal(f.calls.rpc[0].ctx.accountId, f.account);
   assert.equal(f.calls.rpc[0].ctx.carrier, 'relay');
+  const request = { op: 'create' };
+  assert.deepEqual(await s.rpc('enrollment', request), { status: 200, body: { echo: request } });
+  assert.equal(f.calls.rpc[1].path, 'enrollment');
   const socket = await s.openSocket('sock-1');
   const got: string[] = [];
   socket.onMessage(data => got.push(data));
