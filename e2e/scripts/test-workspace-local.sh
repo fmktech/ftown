@@ -16,6 +16,8 @@ fi
 inside_namespace='
   set -euo pipefail
   export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+  # Keep dynamic listeners and outbound connections outside the fixed fixture ports.
+  sysctl -qw net.ipv4.ip_local_port_range="32768 60999"
   ip link set lo up
   ip address add 10.197.42.1/24 dev lo
   ip address add 10.197.42.2/24 dev lo
