@@ -36,6 +36,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   }, [device?.state]);
   const [error, setError] = useState('');
   const current = useRef<AbortController | null>(null);
+  const entryAttempt = useRef<string | null>(null);
   const active = useRef<WorkspaceDashboard | null>(null);
   const reset = useCallback(() => {
     current.current?.abort(); current.current = null;
@@ -83,8 +84,16 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       if (refreshing || document.hidden || navigator.onLine === false) return;
       refreshing = true;
       try {
-        await refreshDeviceRoster(device, controller.signal, next => {
-          if (!controller.signal.aborted) acceptRoster(next);
+        await refreshDeviceRoster(device, controller.signal, (next, respondingBridgeId) => {
+          if (controller.signal.aborted) return;
+          acceptRoster(next);
+          if (!active.current && entryAttempt.current !== device.key) {
+            const member = workspaceBridges(next).find(m => m.id === respondingBridgeId && m.rendezvousGrantDigest);
+            if (member) {
+              entryAttempt.current = device.key;
+              setSelection(member);
+            }
+          }
         });
       } catch (cause) {
         if (!controller.signal.aborted) {
@@ -177,11 +186,12 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           </>}
         {savedGateway && <a className="btn-ghost inline-flex min-h-11 items-center" href="?gateway=1">Open saved private gateway</a>}
         {devices?.map(d => <button className="btn-ghost min-h-11" key={d.key} onClick={() => void run(async signal => {
+          entryAttempt.current = null;
           const state = await loadRoster(d.workspaceId, await loadPageWasm()); if (!signal.aborted) { setDevice(d); setRoster(state); }
         })}>{d.label} · {d.workspaceId.slice(0, 8)}</button>)}
         {roster && <><h2 className="font-semibold">Bridges</h2>{workspaceBridges(roster).map(m =>
           !m.rendezvousGrantDigest ? <p key={m.id} className="px-4 py-2">{m.label} · Private network only</p> :
-          <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => { setError(''); setSelection(m); }}>{m.label}</button>)}</>}
+          <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => { entryAttempt.current = device?.key ?? null; setError(''); setSelection(m); }}>{m.label}</button>)}</>}
         {device?.state === 'enrolled' && <details><summary>Manage this installation</summary>
           <button disabled={busy} className="btn-ghost min-h-11" onClick={() => void run(async () => {
             if (shellSaved) await removeWorkspaceShell(); else await enableWorkspaceShell();

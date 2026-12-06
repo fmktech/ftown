@@ -49,7 +49,7 @@ it('uses a reachable replica and publishes its verified roster without presentin
   await refreshDeviceRoster(device, new AbortController().signal, publish);
   expect(relayPeers).toEqual(['writer', 'replica']);
   expect(accept).toHaveBeenCalledWith('workspace', 'signed bundle', expect.anything());
-  expect(publish).toHaveBeenCalledWith(next);
+  expect(publish).toHaveBeenCalledWith(next, 'replica');
   expect(session.unlock).not.toHaveBeenCalled();
   expect(session.resumeUnlock).not.toHaveBeenCalled();
   expect(session.close).toHaveBeenCalledOnce();

@@ -197,6 +197,20 @@ function closed(session: BrowserSession) {
   return new Promise<Error | undefined>(resolve => session.onClose(resolve));
 }
 
+test('an unlocked browser detects a silent carrier after a bridge disappears', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = fixture();
+  const { session, control } = await unlocked(f);
+  let reason: Error | undefined;
+  session.onClose(error => { reason = error; });
+  control.inject('a', 'stall');
+  t.mock.timers.tick(30_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(session.unlockState.unlocked, true);
+  t.mock.timers.tick(30_000);
+  assert.match(reason?.message ?? '', /heartbeat/i);
+});
+
 // 1
 test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked roster, clean close', async () => {
   const f = fixture();

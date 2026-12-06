@@ -10,16 +10,16 @@ function roster(labels: string[], revision: number) {
   return { workspaceId: device.workspaceId, generation: 1, revision, head: String(revision),
     members: labels.map(label => ({ role: 'bridge', bridgeId: label, id: label, label, rendezvousGrantDigest: label === 'Mac Studio' ? undefined : label })) } as WorkspaceSnapshot;
 }
-vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: () => <dialog open />, ConnectedWorkspace: () => null }));
+vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel }: { onCancel(): void }) => <dialog open><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: async () => [{ ok: true, device }] }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: async () => roster(['Laptop', 'Desktop', 'Server'], 1) }));
 vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn() }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it('shows cached bridges offline, then discovers a newly enrolled bridge without opening either computer', async () => {
+it('opens a reachable bridge when connectivity returns and respects cancellation on later roster refreshes', async () => {
   const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
-  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2)));
+  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2), 'Laptop'));
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
   await screen.findByRole('button', { name: 'Laptop' });
   expect(refreshDeviceRoster).not.toHaveBeenCalled();
@@ -27,5 +27,7 @@ it('shows cached bridges offline, then discovers a newly enrolled bridge without
   await act(async () => { fireEvent(window, new Event('online')); });
   expect(await screen.findByText('Mac Studio · Private network only')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Mac Studio/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await act(async () => { fireEvent(window, new Event('pageshow')); });
   expect(screen.queryByRole('dialog')).toBeNull();
 });

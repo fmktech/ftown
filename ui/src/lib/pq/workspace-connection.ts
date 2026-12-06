@@ -132,7 +132,7 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
 }
 
 /** Ask the writer first. If unavailable, replicas may know different revisions. */
-export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot) => void) {
+export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void) {
   const cached = await loadRoster(device.workspaceId, await loadPageWasm());
   if (!cached || signal.aborted) return;
   const bridges = cached.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest);
@@ -144,7 +144,7 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
       const link = await verifiedDeviceLink(device, bridge, attempt);
       try {
         attempt.throwIfAborted();
-        publish(link.snapshot);
+        publish(link.snapshot, bridge.id);
         if (bridge.id === link.snapshot.writerId) return;
       } finally { await link.close(); }
     } catch (error) {

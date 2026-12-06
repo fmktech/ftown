@@ -43,6 +43,7 @@ export async function withWorkspaceBridges(run: (fixture: {
   invitation: string;
   approveBrowser(code: string): Promise<void>;
   stopMember(): Promise<void>;
+  startMember(): Promise<void>;
   sessionNames(): Promise<string[][]>;
 }) => Promise<void>) {
   if ([UI_BASE_URL, CENTRIFUGO_WS_URL].some(url => !["localhost", "127.0.0.1"].includes(new URL(url).hostname))) {
@@ -84,10 +85,12 @@ export async function withWorkspaceBridges(run: (fixture: {
           if (proc.exitCode !== null) throw new Error(label + " exited before readiness");
           return ready;
         }, { message: label + " readiness", timeout: 35_000 }).toBe(true);
-        await command("sessions", "create", "--name", label + " shell", "--workdir", home, "--project", "Dashboard fixture", "--shell", "shell", "--command", "exec env HISTFILE=/dev/null /bin/bash --norc");
         return proc;
       }
-      return { label, home, command, start, lan };
+      async function createShell() {
+        await command("sessions", "create", "--name", label + " shell", "--workdir", home, "--project", "Dashboard fixture", "--shell", "shell", "--command", "exec env HISTFILE=/dev/null /bin/bash --norc");
+      }
+      return { label, home, command, start, createShell, lan };
     }
     const writer = await owner("Dashboard Writer", 0);
     const member = await owner("Dashboard Member", 1);
@@ -98,6 +101,7 @@ export async function withWorkspaceBridges(run: (fixture: {
     await writer.command("init", "--name", writer.label, "--lan", writer.lan, ...recovery);
     await writer.command("workspace", "browser-devices", "authorize", "--origin", UI_BASE_URL, ...recovery);
     await writer.start();
+    await writer.createShell();
     const invite = JSON.parse(await writer.command("invite", "--role", "bridge", "--host", "127.0.0.1"));
     const secret = join(root, "join");
     await writeFile(secret, invite.secret, { mode: 0o600 });
@@ -112,7 +116,8 @@ export async function withWorkspaceBridges(run: (fixture: {
     await expect.poll(async () => code = await comparison(invite.inviteId)).toMatch(/^[0-9A-F]{10}$/);
     await writer.command("approve", invite.inviteId, code!);
     await joining;
-    const memberProcess = await member.start();
+    let memberProcess = await member.start();
+    await member.createShell();
     const browser = JSON.parse(await writer.command("invite", "--role", "pq-browser"));
     if (new URL(browser.url).origin !== new URL(UI_BASE_URL).origin) throw new Error("Unexpected browser invitation origin");
     await run({
@@ -123,7 +128,12 @@ export async function withWorkspaceBridges(run: (fixture: {
         const list: { sessions: { name: string }[] } = JSON.parse(await owner.command("sessions", "list"));
         return list.sessions.map(session => session.name);
       })),
-      stopMember: () => stop(memberProcess),
+      stopMember: async () => {
+        const exited = once(memberProcess, 'exit');
+        memberProcess.kill('SIGKILL');
+        await exited;
+      },
+      startMember: async () => { memberProcess = await member.start(); },
       async approveBrowser(code) {
         await expect.poll(() => comparison(browser.inviteId)).toBe(code);
         await writer.command("approve", browser.inviteId, code);
