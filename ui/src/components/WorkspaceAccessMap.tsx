@@ -14,7 +14,10 @@ export interface WorkspaceAccessMapProps {
   deviceActions?: ReactNode;
 }
 
-const clientKind = (member: WorkspaceMember) => member.role === "client" || member.appContext === "standalone" ? "Native app" : "Browser";
+function clientKind(member: WorkspaceMember) {
+  if (member.role === "client") return "Native app";
+  return member.appContext === "standalone" ? "Installed web app" : "Browser";
+}
 
 /** Builds map nodes. A solid edge is drawn only for a route this installation has verified as online right now. */
 export function workspaceAccessNodes(roster: WorkspaceSnapshot, computers: readonly WorkspaceComputer[], currentEndpointId: string) {
