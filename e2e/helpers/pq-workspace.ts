@@ -64,7 +64,7 @@ async function enroll(page: Page, browserLabel: string, credential?: VirtualCred
     const id = test.info().testId;
     if (!devicesByTest.has(id)) devicesByTest.set(id, new Set());
     devicesByTest.get(id)!.add(endpointId);
-    await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible({ timeout: 45_000 });
+    await expect(code).toBeHidden({ timeout: 45_000 });
     enrolled.add(page.context());
   } finally {
     if (!approved) await ownerCommand("workspace", "cancel", inviteId);

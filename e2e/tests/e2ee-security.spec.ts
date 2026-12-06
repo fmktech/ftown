@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rendezvousAddress } from "../../bridge/src/workspace/rendezvous-wire";
 import { expect } from "@playwright/test";
 import { openSession } from "../helpers/app";
 import { test } from "../helpers/fixtures";
@@ -35,6 +36,8 @@ test("workspace terminal contents stay encrypted on the relay", async ({ page })
 });
 
 type WorkspaceStatus = {
+  workspaceId: string;
+  writerId: string;
   head: string;
   members: { id: string; label: string; role: string; publicKey: string; account?: string }[];
 };
@@ -52,7 +55,7 @@ test("two installations sharing a workspace passkey retain independent device ke
       const second = await other.newPage();
       await loginWorkspace(second, { browserLabel: secondLabel, bridge: "writer" });
       const snapshot = () => ownerCommand<WorkspaceStatus>("workspace", "status");
-      const { members } = await snapshot();
+      const { members, workspaceId, writerId } = await snapshot();
       const first = members.find(member => member.role === "pq-browser" && member.label === firstLabel);
       const otherDevice = members.find(member => member.role === "pq-browser" && member.label === secondLabel);
       expect(first).toBeDefined();
@@ -72,6 +75,13 @@ test("two installations sharing a workspace passkey retain independent device ke
       const remaining = (await snapshot()).members.map(member => member.id);
       expect(remaining).not.toContain(first!.id);
       expect(remaining).toContain(otherDevice!.id);
+      // Exercise denial on the writer that committed the revocation. A replica can still be syncing.
+      const writerPeer = rendezvousAddress(workspaceId, writerId);
+      await page.route("**/api/workspace/rendezvous", route => {
+        const request = route.request().postDataJSON();
+        if (request.type === "relay" && !request.peers.includes(writerPeer)) return route.abort("internetdisconnected");
+        return route.continue();
+      });
       await page.reload();
       await page.getByRole("button", { name: "E2E Writer", exact: true }).click();
       const denied = page.getByRole("dialog", { name: "Connect to E2E Writer", exact: true });

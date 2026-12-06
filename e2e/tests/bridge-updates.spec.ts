@@ -93,5 +93,6 @@ test("application build change requires an explicit reload", async ({ page }) =>
     page.waitForEvent("framenavigated", { predicate: frame => frame === page.mainFrame() }),
     reload.click(),
   ]);
-  await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Computers", exact: true })).toBeVisible({ timeout: 45_000 });
+  expect(await page.evaluate(() => performance.timeOrigin)).not.toBe(originalDocument);
 });
