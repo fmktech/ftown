@@ -6,11 +6,11 @@ import { randomUUID } from 'node:crypto';
 const candidate = process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.FTOWN_BUILD_ID;
 const buildId = candidate && /^[A-Za-z0-9._-]{1,100}$/.test(candidate) ? candidate : randomUUID();
 
-const securityHeaders = [
+const permissions = (camera: string) => ({ key: "Permissions-Policy", value: `camera=${camera}, microphone=(), geolocation=()` });
+const baseHeaders = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
   { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'none'; object-src 'none'" },
 ];
 
@@ -45,10 +45,9 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
-      {
-        source: "/(.*)",
-        headers: securityHeaders,
-      },
+      // Only the device invitation page may use the camera, for same-origin QR scanning.
+      { source: "/((?!workspace/connect/?$).*)", headers: [...baseHeaders, permissions("()")] },
+      { source: "/workspace/connect", headers: [...baseHeaders, permissions("(self)")] },
     ];
   },
 };
