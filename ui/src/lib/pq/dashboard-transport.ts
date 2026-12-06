@@ -92,6 +92,20 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (result.status !== 200) throw new Error('Encrypted workspace request refused');
       return result.body;
     },
+    async enrollment(packet: { op: string }, requestSignal: AbortSignal) {
+      const session = current();
+      if (packet.op === 'create') {
+        // Older bridges reject an unknown RPC path at the framing layer.
+        const probe = await session.rpc('envelope', { type: 'workspace-enrollment-capability', version: 1 }, requestSignal);
+        if (probe.status !== 200 || (probe.body as { enrollment?: number } | undefined)?.enrollment !== 1) {
+          throw new Error('Update the workspace writer to invite devices from the dashboard.');
+        }
+      }
+      const reply = await session.rpc('enrollment', packet, requestSignal);
+      if (reply.status === 403) throw new Error('The workspace writer did not authorize this enrollment action.');
+      if (reply.status !== 200) throw new Error('The writer could not complete this enrollment action.');
+      return reply.body;
+    },
     socket(pairId: string): WebSocketLike {
       let inner: SessionSocket | undefined;
       let state = 0;

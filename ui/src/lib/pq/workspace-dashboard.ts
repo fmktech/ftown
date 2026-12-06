@@ -12,6 +12,7 @@ import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 type Owner = {
   controller: AbortController;
   client?: LocalBrowserClient;
+  tunnel?: ReturnType<typeof workspaceDashboardTransport>;
   member: WorkspaceMember;
   path: WorkspacePath;
   online: boolean;
@@ -53,6 +54,13 @@ export class WorkspaceDashboard {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   snapshot = () => this.computers;
   member(id: string) { return workspaceBridges(this.roster).find(member => member.bridgeId === id); }
+
+  enrollment(packet: { op: string }, signal: AbortSignal): Promise<unknown> {
+    const writer = workspaceBridges(this.roster).find(member => member.id === this.roster.writerId);
+    const owner = writer && this.owners.get(writer.bridgeId);
+    if (!owner?.online || !owner.tunnel) throw new Error('Connect to the workspace writer to manage invitations.');
+    return owner.tunnel.enrollment(packet, AbortSignal.any([signal, owner.controller.signal, AbortSignal.timeout(15_000)]));
+  }
 
   private changed() {
     this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
@@ -179,6 +187,7 @@ export class WorkspaceDashboard {
         this.changed();
       },
     });
+    owner.tunnel = tunnel;
     const setOnline = (online: boolean) => {
       if (signal.aborted || !owner.client || online === owner.online || (online && owner.path === 'Reconnecting')) return;
       owner.online = online;
