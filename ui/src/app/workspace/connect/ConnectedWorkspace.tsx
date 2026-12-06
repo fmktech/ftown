@@ -14,6 +14,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: Wor
   const [member, setMember] = useState<WorkspaceMember | null>(null);
   const connect = useCallback((id: string) => setMember(workspace.member(id) ?? null), [workspace]);
   const close = useCallback(() => setMember(null), []);
+  const connected = useCallback(() => { close(); workspace.connectAvailable(); }, [close, workspace]);
   return <>
     <Dashboard client={workspace.client} transport={workspace.terminals} userId={workspace.device.workspaceId}
       connectionStatus={computers.some(computer => computer.online) ? 'connected' : 'connecting'}
@@ -23,7 +24,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: { workspace: Wor
       localMode onDisconnect={onDisconnect}
       workspaceComputers={computers} onConnectWorkspaceBridge={connect} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}
-      onConnected={close} onCancel={close} />}
+      onConnected={connected} onCancel={close} />}
   </>;
 }
 
@@ -81,6 +82,10 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       setError(cause instanceof Error ? cause.message : 'Could not connect to this bridge.');
       setLink(undefined); setBusy(false);
     };
+    if (workspace && !workspace.reserveConnection(member, attempt.controller)) {
+      onCancel();
+      return;
+    }
     void openDeviceSession(device, member, attempt.controller.signal).then(async connection => {
       if (pending.current !== attempt) { connection.close(); return; }
       attempt.link = connection;
@@ -102,7 +107,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       attempt.controller.abort();
       attempt.link?.close();
     };
-  }, [device, member, workspace, onRoster, attach, attemptNumber]);
+  }, [device, member, workspace, onRoster, attach, attemptNumber, onCancel]);
 
   const unlock = async () => {
     const attempt = pending.current;

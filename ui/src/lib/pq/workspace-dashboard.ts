@@ -17,7 +17,7 @@ type Owner = {
   online: boolean;
   terminalGeneration: number;
 };
-export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; path?: WorkspacePath; online: boolean; terminalGeneration: number };
+export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; path?: WorkspacePath; online: boolean; terminalGeneration: number };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
   return !!left && left.id === right.id && left.publicKey === right.publicKey &&
@@ -35,6 +35,7 @@ export class WorkspaceDashboard {
   private readonly security: SecureEndpointRuntime;
   readonly client: WorkspaceMessageClient;
   readonly terminals = new WorkspaceTerminalTransport();
+  private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController }>();
   private readonly owners = new Map<string, Owner>();
   private readonly listeners = new Set<() => void>();
   private computers: WorkspaceComputer[] = [];
@@ -56,7 +57,7 @@ export class WorkspaceDashboard {
   private changed() {
     this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
-      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
+      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId), path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
     });
     for (const listener of this.listeners) listener();
   }
@@ -70,6 +71,9 @@ export class WorkspaceDashboard {
     this.roster = next;
     const members = workspaceBridges(next);
     const byId = new Map(members.map(member => [member.bridgeId, member]));
+    for (const [id, attempt] of this.pending) {
+      if (generationChanged || !sameEnrollment(byId.get(id), attempt.member)) attempt.controller.abort();
+    }
     for (const [id, owner] of this.owners) {
       if (generationChanged || !sameEnrollment(byId.get(id), owner.member)) this.detach(id);
     }
@@ -79,6 +83,39 @@ export class WorkspaceDashboard {
     if (retained.length !== previous.length) this.security.replacePins(retained);
     this.security.replacePins(members.filter(m => m.rendezvousGrantDigest).map(m => ({ bridgeId: m.bridgeId, endpoint: m.endpoint, permissions: ['read', 'control'] })));
     this.changed();
+  }
+
+  reserveConnection(member: WorkspaceMember, controller: AbortController) {
+    const id = member.bridgeId;
+    if (!id || this.closed || controller.signal.aborted || !member.rendezvousGrantDigest ||
+        !sameEnrollment(this.member(id), member) || this.owners.has(id) || this.pending.has(id)) return false;
+    this.pending.set(id, { member, controller });
+    controller.signal.addEventListener('abort', () => {
+      if (this.pending.get(id)?.controller !== controller) return;
+      this.pending.delete(id);
+      this.changed();
+    }, { once: true });
+    this.changed();
+    return true;
+  }
+
+  /** Try the installation's existing unlock on each eligible computer, without opening a prompt. */
+  connectAvailable() {
+    for (const member of workspaceBridges(this.roster)) {
+      const controller = new AbortController();
+      if (!this.reserveConnection(member, controller)) continue;
+      void openDeviceSession(this.device, member, controller.signal).then(async link => {
+        if (!controller.signal.aborted && link.session.unlockState.unlocked) {
+          await this.attach(member, link, controller);
+        } else {
+          controller.abort();
+          await link.close();
+        }
+      }).catch(() => {
+        // Keep the current dashboard usable. The next roster refresh or a manual connection can retry.
+        controller.abort();
+      });
+    }
   }
 
   private acceptConnectionRoster(link: DeviceConnection) {
@@ -114,6 +151,7 @@ export class WorkspaceDashboard {
       controller.abort(); link.close(); throw error;
     }
     const owner: Owner = { controller, member: verified, path: 'Encrypted relay', online: false, terminalGeneration: 0 };
+    this.pending.delete(id);
     this.owners.set(id, owner);
     const locked = () => { if (this.owners.get(id) === owner) this.detach(id); };
     signal.addEventListener('abort', locked, { once: true });
@@ -180,6 +218,7 @@ export class WorkspaceDashboard {
 
   dispose() {
     this.closed = true;
+    for (const attempt of this.pending.values()) attempt.controller.abort();
     for (const id of this.owners.keys()) this.detach(id);
     this.client.dispose(); this.terminals.dispose(); this.security.dispose();
     this.listeners.clear();

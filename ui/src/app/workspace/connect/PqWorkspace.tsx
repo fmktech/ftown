@@ -72,6 +72,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       (previous.generation > next.generation || (previous.generation === next.generation && previous.revision > next.revision))
       ? previous : next);
     active.current?.updateRoster(next);
+    active.current?.connectAvailable();
   }, []);
 
   useEffect(() => {
@@ -132,7 +133,9 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     active.current = workspace;
     setSelection(null);
     setDashboard(workspace);
+    workspace.connectAvailable();
   }, []);
+  const cancelSelection = useCallback(() => setSelection(null), []);
   if (dashboard) return <ConnectedWorkspace workspace={dashboard} onDisconnect={leave} />;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8">
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
@@ -193,7 +196,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           }}>Remove local enrollment</button>
         </details>}
         {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={acceptRoster}
-          onConnected={openDashboard} onCancel={() => setSelection(null)} />}
+          onConnected={openDashboard} onCancel={cancelSelection} />}
       </>}
       {busy && !waiting && <p role="status">Connecting…</p>}
     </section>
