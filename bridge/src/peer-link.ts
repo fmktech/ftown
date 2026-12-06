@@ -642,10 +642,13 @@ export class PeerLinks {
 
   /** @internal */
   keepWorkspaceLink(link: PeerLink): boolean {
-    if (!link.isOpen || !this.isPeer(link.peer)) return false;
+    if (this.links.size >= MAX_LINKS || !link.isOpen || !this.isPeer(link.peer)) return false;
     for (const other of this.links) {
-      if (other.peer.endpoint.id === link.peer.endpoint.id && other.pairId < link.pairId &&
-          other.protection === 'pinned-pq-tls' && other.isOpen) return false;
+      if (other === link || other.peer.endpoint.id !== link.peer.endpoint.id ||
+          other.protection !== 'pinned-pq-tls' || !other.isOpen) continue;
+      // Prefer a LAN socket when both transports exist, then break ties identically on both ends.
+      if (other.pc === null && link.pc !== null) return false;
+      if ((other.pc === null) === (link.pc === null) && other.pairId < link.pairId) return false;
     }
     return true;
   }
