@@ -230,6 +230,7 @@ export function connectBrowserSession(options: {
   const sockets = new Map<string, SocketEntry>();
   const offers = new Map<string, ReturnType<typeof deferred<string>>>();
   let nextOffer = 1, nextPing = 1;
+  let awaitingHeartbeat = false;
   const lockedListeners: (() => void)[] = [];
   const closeListeners: ((error?: Error) => void)[] = [];
   let keepalive: ReturnType<typeof setInterval> | undefined;
@@ -288,11 +289,17 @@ export function connectBrowserSession(options: {
       bridgeView = opening.view;
       if ('until' in opening.unlock) unlockState = { unlocked: true, until: opening.unlock.until };
       else nonce = opening.unlock.nonce;
-      keepalive = setInterval(() => { void channel.send({ t: 'ping', id: 'k' + nextPing++ }).catch(() => undefined); }, options.keepaliveMs ?? KEEPALIVE_MS);
+      keepalive = setInterval(() => {
+        // Publishing to the relay can succeed after the receiving bridge restarts.
+        if (awaitingHeartbeat) return channel.close(new Error('Bridge heartbeat timed out'));
+        awaitingHeartbeat = true;
+        void channel.send({ t: 'ping', id: 'k' + nextPing++ }).catch(() => undefined);
+      }, options.keepaliveMs ?? KEEPALIVE_MS);
       opened.resolve(session);
       return;
     }
     const message = parseServerSession(raw);
+    awaitingHeartbeat = false;
     switch (message.t) {
       case 'roster': {
         if (!roster) return violation();

@@ -25,17 +25,15 @@ test("a project board is read over the member's own connection while the writer 
   try {
     const broker = await controlBroker(page);
     const roster = await ownerCommand<{ workspaceId: string; writerId: string; members: { id: string; label: string }[] }>("workspace", "status");
-    const memberId = roster.members.find(record => record.label === "E2E Member")!.id;
-    const memberPeer = rendezvousAddress(roster.workspaceId, memberId);
     const writerPeer = rendezvousAddress(roster.workspaceId, roster.writerId);
-    // Enrollment uses the writer. Once this browser dials the member, cut its route to the writer.
-    let dialingMember = false;
+    // Permit the invitation identity to reach the writer, then isolate the enrolled installation.
+    let invitationPeer: string | undefined;
     let writerBlocked = false;
     await page.route("**/api/workspace/rendezvous", route => {
       const message = route.request().postDataJSON();
       if (message.type === "relay") {
-        if (message.peers.includes(memberPeer)) dialingMember = true;
-        if (dialingMember && message.peers.includes(writerPeer)) {
+        invitationPeer ??= message.peer;
+        if (message.peer !== invitationPeer && message.peers.includes(writerPeer)) {
           writerBlocked = true;
           return route.abort("internetdisconnected");
         }

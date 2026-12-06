@@ -63,7 +63,6 @@ test("two installations sharing a workspace passkey retain independent device ke
       expect(first!.publicKey).not.toBe(otherDevice!.publicKey);
 
       await page.reload();
-      await page.getByRole("button", { name: "E2E Writer", exact: true }).click();
       await openSession(page, name);
       await terminalRoundTrip(page);
       await openSession(second, name);

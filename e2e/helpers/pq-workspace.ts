@@ -89,8 +89,8 @@ export async function loginWorkspace(
 
   const entry = `${UI_BASE_URL}/workspace/connect`;
   if (!reusePage || page.url().split("?")[0] !== entry) await page.goto(entry);
-  await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible();
   if (!enrolled.has(page.context())) {
+    await expect(page.getByRole("heading", { name: "Your workspaces", exact: true })).toBeVisible();
     await enroll(page, options.browserLabel ?? "E2E browser", fixtureCredential);
     if (!fixtureCredential) {
       const credentials = await authenticator.credentials();
@@ -101,7 +101,6 @@ export async function loginWorkspace(
   }
 
   const first = options.bridge ?? "writer";
-  await button(page, labels[first]).click({ timeout: 45_000 });
   await unlockBridge(page, labels[first], button(page, "Computers"));
   if (options.bridge) return;
 

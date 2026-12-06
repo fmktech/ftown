@@ -17,9 +17,9 @@ vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: async () => roster(['Lapto
 vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn() }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it('shows cached bridges offline, then discovers a newly enrolled bridge without opening either computer', async () => {
+it('shows cached bridges offline, then discovers a newly enrolled bridge while a private-only bridge stays unavailable', async () => {
   const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
-  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2)));
+  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2), 'Laptop'));
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
   await screen.findByRole('button', { name: 'Laptop' });
   expect(refreshDeviceRoster).not.toHaveBeenCalled();
@@ -27,5 +27,5 @@ it('shows cached bridges offline, then discovers a newly enrolled bridge without
   await act(async () => { fireEvent(window, new Event('online')); });
   expect(await screen.findByText('Mac Studio · Private network only')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Mac Studio/ })).toBeNull();
-  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('dialog')).toBeTruthy();
 });
