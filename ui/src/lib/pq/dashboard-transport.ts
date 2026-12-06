@@ -1,4 +1,4 @@
-import type { EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
+import { ENROLLMENT_CAPABILITY_REQUEST, type EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { BrowserSession, SessionSocket } from '../../../../bridge/src/workspace/pq/session-client';
 import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { WebSocketLike } from '../direct-transport/loopback-peer';
@@ -101,12 +101,13 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (!session.unlockState.unlocked) throw new Error('Unlock the workspace to manage devices.');
       if (packet.op === 'create') {
         // Older bridges reject an unknown RPC path at the framing layer.
-        const probe = await session.rpc('envelope', { type: 'workspace-enrollment-capability', version: 1 }, requestSignal);
+        const probe = await session.rpc('envelope', ENROLLMENT_CAPABILITY_REQUEST, requestSignal);
         if (probe.status !== 200 || (probe.body as { enrollment?: number } | undefined)?.enrollment !== 1) {
           throw new Error('Update the workspace writer to invite devices from the dashboard.');
         }
       }
       const reply = await session.rpc('enrollment', packet, requestSignal);
+      if (reply.status === 429) throw new Error('The writer has too many recent invitations. Try again later.');
       if (reply.status === 403) throw new Error(packet.op === 'create' ? 'This browser needs invitation permission from the workspace writer.' : 'The writer declined this request. Check the current device request before trying again.');
       if (reply.status !== 200) throw new Error('The writer could not complete this enrollment action.');
       if (packet.op === 'challenge' && reply.body && typeof reply.body === 'object' && 'challengeId' in reply.body && typeof reply.body.challengeId === 'string') {

@@ -6,7 +6,7 @@ import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-tra
 import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
-import { openDeviceSession, type DeviceConnection } from './workspace-connection';
+import { openDeviceSession, refreshDeviceRoster, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
@@ -63,6 +63,12 @@ export class WorkspaceDashboard {
     const owner = writer && this.owners.get(writer.bridgeId);
     if (!owner?.online || !owner.tunnel) throw new Error('Connect to the workspace writer to manage invitations.');
     return owner.tunnel.enrollment(packet, AbortSignal.any([signal, owner.controller.signal, AbortSignal.timeout(15_000)]));
+  }
+
+  refreshRoster() {
+    return refreshDeviceRoster(this.device, AbortSignal.timeout(15_000), next => {
+      if (!this.closed) this.updateRoster(next);
+    });
   }
 
   private changed() {

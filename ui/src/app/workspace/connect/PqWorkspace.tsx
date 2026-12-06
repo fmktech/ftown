@@ -181,7 +181,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       </> : <>
         {devices?.length ? <details><summary>Pair another workspace</summary><PasteInvitation open={onInvitation} /></details>
           : devices && <>
-            <p>On the workspace’s enrollment bridge, run <code>ftown invite --role browser</code>. Open the link on this device or paste it here.</p>
+            <p>Scan an invitation from <strong>Security → Add device</strong> on your enrolled computer, or paste the private link below. For the first device, run <code>ftown invite --role browser</code> on the workspace writer.</p>
             <PasteInvitation open={onInvitation} />
           </>}
         {savedGateway && <a className="btn-ghost inline-flex min-h-11 items-center" href="?gateway=1">Open saved private gateway</a>}

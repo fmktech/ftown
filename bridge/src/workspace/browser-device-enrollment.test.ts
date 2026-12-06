@@ -383,6 +383,8 @@ test('encrypted enrollment RPC only adds a device to the approving installationâ
   assert.equal(pairing.writerId, writer.id);
   assert.deepEqual(await rpc({ op: 'review', inviteId }), { status: 200, body: { status: 'waiting' } });
   const sibling = { ...session, memberId: sameAccount.member.id };
+  for (let i = 0; i < 8; i++) assert.equal((await rpc({ op: 'create' }, sibling)).status, 200);
+  assert.equal((await rpc({ op: 'create' }, sibling)).status, 429);
   assert.equal((await rpc({ op: 'review', inviteId }, sibling)).status, 403);
   assert.equal((await rpc({ op: 'cancel', inviteId }, sibling)).status, 403);
 

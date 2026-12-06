@@ -32,12 +32,41 @@ test("an authorized browser approves a scanned phone invitation and both devices
     const png = await qr.screenshot();
 
     await isolateClientSource(mobile);
+    await mobile.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }));
     const target = await mobile.newPage();
     const authenticator = await virtualAuthenticator(target);
     const [passkey] = await (await virtualAuthenticator(page)).credentials();
     await authenticator.addCredential(passkey);
-    await target.goto("/");
+    const entry = await target.goto("/");
+    expect(entry?.headers()["permissions-policy"]).toBe("camera=(self), microphone=(), geolocation=()");
+    const other = await target.request.get("/workspace/manifest.json");
+    expect(other.headers()["permissions-policy"]).toBe("camera=(), microphone=(), geolocation=()");
     await target.getByLabel("Choose QR image").setInputFiles({ name: "invite.png", mimeType: "image/png", buffer: png });
+    await expect(target.getByLabel("Device name")).toBeVisible();
+    await target.getByRole("button", { name: "Close invitation" }).click();
+
+    // Supply camera frames from the actual displayed QR, exercising browser video playback and decoding.
+    await expect(target.getByRole("button", { name: "Scan QR code" })).toBeVisible();
+    await target.evaluate(async data => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + data;
+      await image.decode();
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext("2d")!;
+        const stream = canvas.captureStream(15);
+        const draw = () => {
+          if (!stream.active) return;
+          context.drawImage(image, 0, 0);
+          requestAnimationFrame(draw);
+        };
+        draw();
+        return stream;
+      } });
+    }, png.toString("base64"));
+    await target.getByRole("button", { name: "Scan QR code" }).click();
     await target.getByLabel("Device name").fill(phone);
     await target.getByRole("button", { name: "Prepare device" }).click();
     await target.getByRole("button", { name: "Use existing workspace passkey" }).click();
@@ -48,6 +77,9 @@ test("an authorized browser approves a scanned phone invitation and both devices
     await expect(dialog.getByText(phone, { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Codes match · Approve" }).click();
     await expect(dialog.getByRole("status")).toContainText("Device approved");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    const operatorMap = page.getByRole("region", { name: "Browser and computer access map" });
+    await expect(operatorMap.getByText(phone, { exact: true })).toBeVisible({ timeout: 15_000 });
     await target.getByRole("button", { name: "Unlock with passkey" }).click();
     await target.getByRole("button", { name: "Open navigation menu" }).click();
     await target.getByRole("button", { name: "Open security", exact: true }).click();

@@ -94,6 +94,11 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
     return () => { controller.abort(); clearTimeout(timer); };
   }, [invite, expired, approved, refresh, workspace, rpc]);
 
+  useEffect(() => {
+    // The normal periodic roster refresh will also pick up the change if the writer reconnects.
+    if (approved) void workspace.refreshRoster().catch(() => {});
+  }, [approved, workspace]);
+
   const checkAgain = () => { setProof(undefined); setCandidate(undefined); setError(''); setRefresh(n => n + 1); };
   async function approve() {
     if (!proof || !invite || !candidate || !credential) return;

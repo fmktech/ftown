@@ -648,6 +648,12 @@ export function createBrowserEnrollmentRpc(dataDir: string, localMemberId: strin
     };
     try {
       if (request.op === 'create') return scoped((db, state, grant) => {
+        // Retain completed requests through the receipt window. Keep capacity for invites from the writer CLI.
+        db.prepare("DELETE FROM invitations WHERE json_extract(data, '$.enrollmentGrant') IS NOT NULL AND json_extract(data, '$.expiresAt') < ?")
+          .run(Date.now() - APPROVED_INVITE_GRACE_MS);
+        const usage = db.prepare(`SELECT COUNT(*) AS total,
+          COUNT(CASE WHEN json_extract(data, '$.enrollmentGrant.memberId') = ? THEN 1 END) AS device FROM invitations`).get(grant.memberId)!;
+        if (Number(usage.device) >= 8 || Number(usage.total) >= 448) return { status: 429 };
         const invite = issueInvite(db, state, { role: 'pq-browser' }, grant);
         const url = workspaceBrowserDeviceLink(invite, state.rendezvousNamespace);
         return { status: 200, body: { url, inviteId: invite.inviteId, expiresAt: invite.expiresAt } };
