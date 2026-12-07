@@ -19,6 +19,7 @@ export const MAX_UNLOCK_REFUSALS = 5;
 export const EXPORTER_LENGTH = 32;
 // Encoded into ordinary v1 nonces so legacy clients can still complete their bridge-local unlock.
 export const WORKSPACE_UNLOCK_NONCE_PREFIX = 'ftwu01';
+export const EXTENDED_UNLOCK_NONCE_MARKER = 'ftwu02';
 const encodedUnlockNoncePrefix = toBase64Url(utf8(WORKSPACE_UNLOCK_NONCE_PREFIX));
 export const DEVICE_AUTH_LABEL = 'EXPERIMENTAL ftown workspace device auth v1';
 export const ACCOUNT_UNLOCK_LABEL = 'EXPERIMENTAL ftown workspace account unlock v1';
@@ -56,6 +57,11 @@ export function supportsWorkspaceUnlock(nonce: string, generation: number): bool
   if (!nonce.startsWith(encodedUnlockNoncePrefix)) return false;
   const bytes = fromBase64Url(nonce, 32);
   return new DataView(bytes.buffer).getUint32(12) === generation;
+}
+
+export function supportsExtendedWorkspaceUnlock(nonce: string, generation: number): boolean {
+  return supportsWorkspaceUnlock(nonce, generation) &&
+    toBase64Url(fromBase64Url(nonce, 32).subarray(16, 22)) === toBase64Url(utf8(EXTENDED_UNLOCK_NONCE_MARKER));
 }
 
 /** The WebAuthn challenge that unlocks a device's account on this bridge for this TLS session. */
@@ -162,7 +168,7 @@ export type ClientApp =
   | { t: 'pong'; id: string };
 export type ClientSession =
   | { t: 'roster' }
-  | { t: 'unlock'; credentialId: string; assertion: PasskeyAssertion; workspaceReceipt?: true }
+  | { t: 'unlock'; credentialId: string; assertion: PasskeyAssertion; workspaceReceipt?: true; extendedUnlock?: true }
   | { t: 'resume-unlock'; receipt: WorkspaceUnlockReceipt }
   | ClientApp;
 export type ClientPair = { t: 'pair'; id: number; op: PairOp; body: unknown };
@@ -249,7 +255,8 @@ export function parseClientSession(value: Record<string, unknown>): ClientSessio
   const ok = (() => {
     switch (value.t) {
       case 'roster': return keys(value, ['t']);
-      case 'unlock': return keys(value, ['t', 'credentialId', 'assertion'], ['workspaceReceipt']) &&
+      case 'unlock': return keys(value, ['t', 'credentialId', 'assertion'], ['workspaceReceipt', 'extendedUnlock']) &&
+        (value.extendedUnlock === undefined || (value.extendedUnlock === true && value.workspaceReceipt === true)) &&
         (value.workspaceReceipt === undefined || value.workspaceReceipt === true) && str(value.credentialId, CREDENTIAL_ID) && assertion(value.assertion);
       case 'resume-unlock': return keys(value, ['t', 'receipt']) && isWorkspaceUnlockReceipt(value.receipt);
       case 'rpc': return keys(value, ['t', 'id', 'path', 'packet']) && msgId(value.id) && isRpcPath(value.path);

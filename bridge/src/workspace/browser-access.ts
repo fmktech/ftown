@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { WORKSPACE_BROWSER_UNLOCK_MS } from './browser-unlock-lifetime.js';
+import { LEGACY_BROWSER_UNLOCK_MS } from './browser-unlock-lifetime.js';
 import { z } from 'zod';
 import type { EndpointIdentity, EndpointPublic } from '../security/protocol.js';
 import { endpointSchema } from '../security/bridge/metadata.js';
@@ -120,7 +120,7 @@ export class WorkspaceBrowserAccess {
         && candidate.credentialId === member.credentialId && candidate.origin === member.origin && candidate.rpId === member.rpId))
       throw new Error('Workspace membership changed');
     const wall = Date.now();
-    const until = Math.min(current.leaseUntil, wall + WORKSPACE_BROWSER_UNLOCK_MS);
+    const until = Math.min(current.leaseUntil, wall + LEGACY_BROWSER_UNLOCK_MS);
     this.sessions.set(endpoint.id, { until, deadline: performance.now() + (until - wall) });
     return { result: { until, directory: gatewayDirectory(current) } };
   }

@@ -9,7 +9,7 @@ import {
   ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_PAIR_IN_FLIGHT, MAX_RPC_IN_FLIGHT, MAX_SDP_BYTES,
   MAX_SOCKETS, MAX_WS_DATA_CHARS, RosterAssembler, SESSION_VERSION, TLS_PROFILE, accountUnlockChallenge, deviceAuthChallenge,
   encodeMessage, exporterContext, isRpcPath, pairReceiptApproved, parseClientSession, parseServerOpening, parseServerPair,
-  parseServerSession, supportsWorkspaceUnlock, isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt, type PairOp, type PasskeyAssertion, type RpcPath, type View,
+  parseServerSession, supportsExtendedWorkspaceUnlock, supportsWorkspaceUnlock, isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt, type PairOp, type PasskeyAssertion, type RpcPath, type View,
 } from './session-protocol.js';
 
 /** What the session needs from one TLS client connection of the WASM module. */
@@ -426,13 +426,15 @@ export function connectBrowserSession(options: {
       unlockPending = pending;
       try {
         const workspaceReceipt = supportsWorkspaceUnlock(nonce, bridgeView.generation);
+        const extendedUnlock = supportsExtendedWorkspaceUnlock(nonce, bridgeView.generation);
         const binding = channel.exporter(ACCOUNT_UNLOCK_LABEL, context);
         const challenge = accountUnlockChallenge(hooks, {
           workspaceId, bridge: bridge.memberId, member: device.memberId, account: device.accountId, binding, nonce,
         });
         binding.fill(0);
         const { credentialId, assertion } = await assert(challenge);
-        const message = { t: 'unlock', credentialId, ...(workspaceReceipt && { workspaceReceipt: true }), assertion: {
+        const message = { t: 'unlock', credentialId, ...(workspaceReceipt && { workspaceReceipt: true }),
+          ...(extendedUnlock && { extendedUnlock: true }), assertion: {
           authenticatorData: assertion?.authenticatorData, clientDataJSON: assertion?.clientDataJSON, signature: assertion?.signature,
         } };
         parseClientSession(message);
