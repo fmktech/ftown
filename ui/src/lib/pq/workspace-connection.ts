@@ -52,16 +52,12 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
   } catch (error) { close(); throw error; }
 }
 
-export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal) {
-  const wasm = await loadPageWasm();
-  const dial = () => openRelay(wasm, invite.workspaceId, invite.namespace, inviteRelayId(invite.inviteId),
-    inviteRelaySecret(wasm, invite.secret), invite.writerId, signal);
-  let link: Awaited<ReturnType<typeof dial>>;
+async function dialWhileGrantPublishes<T>(dial: () => Promise<T>, signal: AbortSignal, expiresAt = Infinity): Promise<T> {
   for (let attempt = 0; ; attempt++) {
-    try { link = await dial(); break; }
+    try { return await dial(); }
     catch (error) {
-      // A freshly issued invitation may reach the browser before the writer publishes its grant.
-      if (!(error instanceof RelayAuthorizationError) || error.status !== 401 || attempt >= 3 || Date.now() >= invite.expiresAt) throw error;
+      // The writer publishes relay grants asynchronously after issuing or approving an invitation.
+      if (!(error instanceof RelayAuthorizationError) || error.status !== 401 || attempt >= 3 || Date.now() >= expiresAt) throw error;
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const done = () => { signal.removeEventListener('abort', cancel); resolve(); };
@@ -71,6 +67,14 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
       });
     }
   }
+}
+
+export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal) {
+  const wasm = await loadPageWasm();
+  const link = await dialWhileGrantPublishes(
+    () => openRelay(wasm, invite.workspaceId, invite.namespace, inviteRelayId(invite.inviteId),
+      inviteRelaySecret(wasm, invite.secret), invite.writerId, signal),
+    signal, invite.expiresAt);
   try {
     const session = await connectPairingSession({ tls: wasm, carrier: link.carrier, workspaceId: invite.workspaceId,
       inviteId: invite.inviteId, writer: { memberId: invite.writerId, spkiSha256: fromBase64Url(invite.writerKeyDigest, 32) } });
@@ -99,7 +103,10 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   const authenticate = (carrier: ByteCarrier) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
     bridge: { memberId: bridge.id, spki: mlDsa87Spki(bridge.publicKey), certSha256: fromHex(bridge.certFingerprint!.replaceAll(':', '').toLowerCase()) },
     device: { ...deviceSigner(device, wasm), accountId: device.account!.id }, view: roster });
-  const link = await openRelay(wasm, workspaceId, roster.rendezvousNamespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, signal);
+  const namespace = roster.rendezvousNamespace;
+  const link = await dialWhileGrantPublishes(
+    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, signal),
+    signal, roster.leaseUntil);
   try {
     const session = await authenticate(link.carrier);
     const bundle = await session.fetchRoster();
