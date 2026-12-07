@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as publisher from './publish-packages.mjs';
-import { assertPublishAccepted, checkReleaseTag, isStagedVersionConflict, lookupVersion, packPackages, parsePackResult, publishPackages, releasePlan, releaseTag, VISIBILITY_BACKOFF_FACTOR, VISIBILITY_INITIAL_INTERVAL_MS, VISIBILITY_MAX_INTERVAL_MS, VISIBILITY_TIMEOUT_MS, waitForPublishedPackages } from './publish-packages.mjs';
+import { assertPublishAccepted, checkReleaseTag, isStagedVersionConflict, lookupVersion, packPackages, parsePackResult, publishPackages, releasePlan, releaseTag, waitForPublishedPackages } from './publish-packages.mjs';
 
 const commit = 'a'.repeat(40);
 const version = '1.2.3';
@@ -26,11 +26,13 @@ test('visible same-commit versions need no wait', async () => {
   assert.deepEqual(clock.messages, ['npm visibility confirmed: ftown@1.2.3, ftown-bridge@1.2.3']);
 });
 
-test('visibility wait defaults cover the observed provenance lag and back off', () => {
-  assert.equal(VISIBILITY_TIMEOUT_MS, 20 * 60 * 1000);
-  assert.equal(VISIBILITY_INITIAL_INTERVAL_MS, 5_000);
-  assert.equal(VISIBILITY_MAX_INTERVAL_MS, 30_000);
-  assert.equal(VISIBILITY_BACKOFF_FACTOR, 2);
+test('the tag job can confirm a package that becomes public 56 minutes after npm accepted it', async () => {
+  const clock = visibilityClock();
+  const lag = 56 * 60_000;
+  await waitForPublishedPackages(version, commit, { ...clock,
+    lookup: (name) => name === 'ftown-bridge' && clock.now() < lag ? undefined : metadata,
+  });
+  assert.ok(clock.now() >= lag);
 });
 
 test('tag verification waits for delayed visibility and polls only missing versions', async () => {
