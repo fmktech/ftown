@@ -110,7 +110,7 @@ jobs:
     needs: [version, release-panel, publish]
     if: needs.version.outputs.package_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 100 # Includes setup and the 90-minute registry visibility check.
     permissions:
       contents: write
     defaults:

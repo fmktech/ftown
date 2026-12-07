@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const PACKAGE_NAMES = ['ftown', 'ftown-bridge'];
-/** npm's PUT returns before the public packument updates. 0.26 took ~5 min; ftown@0.27.0 took 19m19s. */
-export const VISIBILITY_TIMEOUT_MS = 20 * 60 * 1000;
+/** npm accepted ftown-bridge@0.30.95 about 56 minutes before its metadata became public. */
+export const VISIBILITY_TIMEOUT_MS = 90 * 60 * 1000;
 export const VISIBILITY_INITIAL_INTERVAL_MS = 5_000;
 export const VISIBILITY_MAX_INTERVAL_MS = 30_000;
 export const VISIBILITY_BACKOFF_FACTOR = 2;
