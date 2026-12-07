@@ -28,6 +28,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const [dashboard, setDashboard] = useState<WorkspaceDashboard | null>(null);
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  const [receiptAttempt, setReceiptAttempt] = useState(0);
   const [shellSaved, setShellSaved] = useState(false);
   useEffect(() => {
     if (device?.state !== 'enrolled' || !offlineShellEnabled()) return;
@@ -41,7 +42,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const reset = useCallback(() => {
     current.current?.abort(); current.current = null;
     active.current?.dispose(); active.current = null;
-    setSelection(null); setDashboard(null); setBusy(false); setWaiting(false);
+    setSelection(null); setDashboard(null); setBusy(false);
   }, []);
   const leave = useCallback(() => { reset(); setError(''); }, [reset]);
   useEffect(() => () => { current.current?.abort(); active.current?.dispose(); }, []);
@@ -125,19 +126,55 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     setBusy(true); setError('');
     try { await work(controller.signal); }
     catch (err) { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Workspace unavailable'); }
-    finally { if (!controller.signal.aborted) { setBusy(false); setWaiting(false); } }
+    finally { if (!controller.signal.aborted) { setBusy(false); } }
   }
   async function persist(next: PendingPair) {
     await updateDevice(invite!.workspaceId, { state: 'pending', pending: next });
     setPending(next);
     return next;
   }
-  const check = async (p: PendingPair, signal: AbortSignal) => {
-    setWaiting(true);
-    const enrolled = await waitForApproval(invite!, device!, p, signal);
-    if (signal.aborted) return;
-    sessionStorage.removeItem(pairStorageKey()); setDevice(enrolled); setPending(undefined); setInvite(null);
-  };
+  // Restoring a verified request needs only a receipt read. Passkey proof stays tied to its original request.
+  useEffect(() => {
+    if (!invite || !device || !pending?.verified || pending.inviteId !== invite.inviteId) return;
+    let attempt: AbortController | undefined;
+    const resume = () => {
+      if (document.hidden || !navigator.onLine) {
+        attempt?.abort();
+        attempt = undefined;
+        setWaiting(false);
+        return;
+      }
+      if (attempt) return;
+      const controller = new AbortController();
+      attempt = controller;
+      setWaiting(true);
+      setError('');
+      void waitForApproval(invite, device, pending, controller.signal).then(enrolled => {
+        if (controller.signal.aborted) return;
+        sessionStorage.removeItem(pairStorageKey());
+        setDevice(enrolled);
+        setPending(undefined);
+        setInvite(null);
+      }).catch(cause => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Could not collect the approval from the writer.');
+      }).finally(() => {
+        if (attempt === controller) { attempt = undefined; setWaiting(false); }
+      });
+    };
+    resume();
+    window.addEventListener('online', resume);
+    window.addEventListener('offline', resume);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      attempt?.abort();
+      attempt = undefined;
+      window.removeEventListener('online', resume);
+      window.removeEventListener('offline', resume);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [invite, device, pending, receiptAttempt]);
   const openDashboard = useCallback((workspace: WorkspaceDashboard) => {
     active.current = workspace;
     setSelection(null);
@@ -166,11 +203,14 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
                 await persist(await beginPair(invite, device, account, signal));
               })}>{pending ? 'Resume enrollment' : newAccount ? 'Create workspace passkey' : 'Use existing workspace passkey'}</button>)}
           </> : <>
-            {pending.verified && <><p>Compare this code with the request on the enrollment bridge.</p><output aria-label="Confirmation code" className="block font-mono text-2xl">{pending.comparison}</output></>}
-            {waiting ? <p role="status">Waiting for writer approval…</p> : <button className={button} disabled={busy} onClick={() => void run(async signal => {
-              const proven = pending.verified ? pending : await persist(await provePair(invite, device, pending, signal));
-              await check(proven, signal);
-            })}>{pending.verified ? 'Check approval' : 'Confirm with passkey'}</button>}
+            {pending.verified ? <>
+              <p>Compare this code on the device that created the invitation. Approve it there.</p>
+              <output aria-label="Confirmation code" className="block font-mono text-2xl">{pending.comparison}</output>
+              {waiting ? <p role="status">Waiting for writer approval…</p> :
+                <button className={button} onClick={() => setReceiptAttempt(n => n + 1)}>Check approval</button>}
+            </> : <button className={button} disabled={busy} onClick={() => void run(async signal => {
+              await persist(await provePair(invite, device, pending, signal));
+            })}>Confirm with passkey</button>}
           </>}
         </>}
         {pending && !pending.requestId && <button className="btn-ghost min-h-11" disabled={busy} onClick={() => void run(async () => {

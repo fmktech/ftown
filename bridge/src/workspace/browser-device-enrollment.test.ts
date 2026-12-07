@@ -459,6 +459,28 @@ test('encrypted enrollment RPC only adds a device to the approving installationâ
   assert.equal(joined.state!.records.at(-1)?.body.op.type, 'add');
   assert.equal(verifyWorkspaceState(joined.state, workspaceId).revision, readWorkspace(dir)!.revision);
 
+  // A phone can keep its installation key but lose the first receipt before it saves enrollment.
+  const retry = async (member: WorkspaceMember) => {
+    const link = parseLink((await rpc({ op: 'create' })).body as EnrollmentCreated);
+    const started = beginWorkspaceJoin(dir, { ...link, nonce: b64(), member });
+    const bytes = Buffer.from(started.challenge, 'base64url');
+    const request = { inviteId: link.inviteId, secret: link.secret, requestId: started.requestId };
+    await submitWorkspaceProof(dir, { ...request, proof: { credentialId: passkey.credentialId,
+      device: signPq(joining.key.privateKey, bytes), account: await passkey.sign(bytes) } });
+    return { request, target: { inviteId: link.inviteId, requestId: started.requestId, comparison: started.comparison, head: readWorkspace(dir)!.head } };
+  };
+  const beforeRetry = readWorkspace(dir)!.head;
+  const lostReceipt = await retry(joining.member);
+  target = lostReceipt.target;
+  assert.equal(workspaceJoinReceipt(dir, lostReceipt.request).status, 'pending');
+  const reapproval = await getChallenge();
+  assert.equal((await rpc(approval(reapproval.challengeId, await sign(reapproval)))).status, 200);
+  assert.equal(workspaceJoinReceipt(dir, lostReceipt.request).memberId, joining.member.id);
+  assert.equal(readWorkspace(dir)!.head, beforeRetry);
+  const changed = await retry({ ...joining.member, rendezvousGrantDigest: b64() });
+  assert.equal((await rpc({ op: 'challenge', ...changed.target })).status, 409);
+  assert.equal(workspaceJoinReceipt(dir, changed.request).status, 'pending');
+
   const cancellable = (await rpc({ op: 'create' })).body as EnrollmentCreated;
   assert.equal((await rpc({ op: 'cancel', inviteId: cancellable.inviteId })).status, 200);
   assert.throws(() => beginWorkspaceJoin(dir, { ...parseLink(cancellable), nonce: b64(), member: joining.member }), /Invitation unavailable/);

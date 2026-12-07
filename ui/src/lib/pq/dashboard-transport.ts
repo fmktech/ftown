@@ -107,6 +107,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         }
       }
       const reply = await session.rpc('enrollment', packet, requestSignal);
+      if (reply.status === 409) throw new Error('This installation already has a different enrollment. Open its original workspace profile or pair a separate browser profile.');
       if (reply.status === 429) throw new Error('The writer has too many recent invitations. Try again later.');
       if (reply.status === 403) throw new Error(packet.op === 'create' ? 'This browser needs invitation permission from the workspace writer.' : 'The writer declined this request. Check the current device request before trying again.');
       if (reply.status !== 200) throw new Error('The writer could not complete this enrollment action.');

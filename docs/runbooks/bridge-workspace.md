@@ -48,6 +48,8 @@ ftown workspace browser-devices grant-enrollment <endpoint-id>
 3. Choose **Prepare device**, **Use existing workspace passkey**, and **Confirm with passkey**. The phone needs access to a passkey for the same workspace account.
 4. Compare the code on both devices. On the inviting browser, check the device name, select **Codes match · Approve**, and confirm with your passkey. The phone generates its own installation key and receives approval on the writer’s signed roster.
 
+If the phone still shows **Check approval**, look at the inviting browser. **Device approved** means the writer recorded the phone. Return to the same phone app while the writer is online to collect its signed receipt. The app resumes this check when it returns to the foreground. If the invitation or receipt has expired, create a fresh invitation for the same phone app and workspace account, compare the new code and approve it. The writer can return a new receipt for the existing installation without adding a second device or replacing its keys.
+
 To remove this browser’s authority to invite devices, run `ftown workspace browser-devices revoke-enrollment <endpoint-id>` on the writer. To enroll the first browser or create a different account, use the writer invitation flow below.
 
 ## Pair a browser profile or installed workspace app

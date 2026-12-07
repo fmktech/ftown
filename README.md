@@ -2,6 +2,42 @@
 
 A remote CLI agent orchestrator that lets you manage and stream **Claude Code, Cursor Agent, Codex, Grok, Muse Code, Antigravity, Pi, Oh My Pi (OMP), Kimi Code, opencode,** and shell sessions through a web dashboard. Each terminal connects to the bridge that owns its session. Open [ftown.ia.br](https://ftown.ia.br/) in an enrolled browser or installed PWA to access your workspace.
 
+## Set up your first hosted workspace
+
+These steps use the hosted dashboard at [ftown.ia.br](https://ftown.ia.br/). The first bridge is the **writer**. It records which computers and browser installations belong to your workspace. On that computer, use a [supported Node.js version](#prerequisites) and run:
+
+```sh
+npx ftown@latest setup
+```
+
+Open a new terminal so `ftown` is on your PATH. For a **new workspace**, run:
+
+```sh
+ftown init --recovery-kit "$HOME/ftown-recovery.json"
+ftown workspace browser-devices authorize --origin https://ftown.ia.br --recovery-kit "$HOME/ftown-recovery.json"
+ftown start --api-url https://ftown.ia.br
+```
+
+The first command asks you to create a recovery passphrase. The second asks for it again to authorize the dashboard. Keep the encrypted kit somewhere private and offline, with its passphrase stored separately. Leave the bridge running. For an existing legacy installation, see the [cutover guide](docs/runbooks/workspace-cutover.md).
+
+### Pair the first browser
+
+1. In a **second terminal on the writer**, run `ftown invite --role browser`. Open the private link in the browser profile you want to enroll. The invitation is valid for ten minutes.
+2. **In the browser**, enter a device name and choose **Prepare device → Create workspace passkey → Confirm with passkey**. Keep the confirmation code on screen.
+3. **On the writer**, run `ftown workspace pending`. Check the device name and match its code with the browser. Run `ftown approve <invite-id> <comparison>` using the matching request’s values.
+4. **In the browser**, choose **Unlock with passkey** when prompted. Open **Security** to see the enrolled browser and bridges. On future visits, open the hosted dashboard in the same profile.
+
+### Invite a phone from the paired browser
+
+1. **On the paired browser**, open **Security → Add device → Create invitation**. The first time, the dialog shows a command beginning with `ftown workspace browser-devices grant-enrollment`. Run that exact command once **on the writer**, then select **Create invitation** again. Keep the dialog open.
+2. **On the phone**, open FTown and tap **Scan QR code**. You can also choose a QR image or paste the private link. To enroll an iPhone Home Screen app, open FTown from its Home Screen icon and scan there. Name the phone, then choose **Prepare device → Use existing workspace passkey → Confirm with passkey**. The phone needs access to a passkey for the same workspace account.
+3. **Back on the inviting browser**, compare the phone’s name and code, choose **Codes match · Approve**, and confirm with your passkey. **Device approved** confirms the writer has recorded it.
+4. **Back on the phone**, keep the same app open to receive the approval and choose **Unlock with passkey**. If it shows **Check approval**, tap it with the writer online. For an expired invitation, [recover the approval in the same app](docs/runbooks/bridge-workspace.md#invite-a-phone-from-the-dashboard). Each browser profile or installed app has its own device key.
+
+### Add another bridge
+
+On the new computer, run `npx ftown@latest setup` and open a new terminal. On the writer, run `ftown invite`. On the new computer, run the printed `ftown join` command and paste its one-use secret at the prompt. On the writer, run `ftown workspace pending`, compare the codes, and approve the matching request with `ftown approve <invite-id> <comparison>`. On the new computer, run `ftown start --api-url https://ftown.ia.br`. The enrolled browser can now find both bridges under **Computers**. This flow uses a shared LAN or private VPN. For bridges on different networks, see [remote enrollment](docs/runbooks/bridge-workspace.md#enroll-a-native-device-across-networks).
+
 ## Demo
 
 ### Desktop
@@ -20,11 +56,7 @@ The [design structure matrix](docs/design/design-structure-matrix.md) maps direc
 
 The browser and bridge share [wire contracts](bridge/src/protocol) for session previews, preview chat and direct transport. Browser code imports them through `@ftown/protocol/*`. The bridge compiles the same source into its npm package. Browser dashboard commands and ordinary bridge-to-bridge requests use the [shared request router](bridge/src/protocol/comms.ts). Each adapter supplies the routes allowed for that operation. All attempts draw on one deadline. Reads can switch routes after a lost reply. A write can switch routes only when the previous attempt was provably unsent. Keep bridge filesystem state and browser UI state in their respective implementations.
 
-### Workspace enrollment and traffic
-
-1. On the first computer, run `ftown setup`, `ftown init`, then `ftown start`. Store the recovery kit and its passphrase separately.
-2. Run `ftown invite` on the enrollment bridge to add another computer. Run the displayed join command there, compare the codes, and approve the request on the enrollment bridge.
-3. Authorize your HTTPS dashboard origin and use `ftown invite --role browser` for each browser profile or installed PWA. Open the private link and approve the matching device on the enrollment bridge. Return to the homepage to reopen that installation’s workspace. [Browser enrollment and recovery](docs/runbooks/bridge-workspace.md)
+### Workspace traffic
 
 The enrollment bridge signs the workspace roster. Other bridges verify that roster locally. Each browser installation proves possession of its device key and uses its account passkey to unlock. A signed lease lets a bridge continue serving approved devices when the enrollment bridge is offline.
 
@@ -142,8 +174,8 @@ creates a one-time snapshot. Stop writes to the source while it is being read.
 ## Prerequisites
 
 - Bridge runtime with native ML-KEM support: Node.js 24.22.1 or later in the 24.x series, or Node.js 26.12.1 and later.
-- PostgreSQL database (e.g., [Neon](https://neon.tech))
-- [Centrifugo](https://centrifugal.dev) v5 server
+- For self-hosting the dashboard: a PostgreSQL database (e.g., [Neon](https://neon.tech))
+- For self-hosting the dashboard: a [Centrifugo](https://centrifugal.dev) v5 server
 - On bridge machines: install and authenticate whichever agent CLIs you plan to run. For Pi: `npm install -g @mariozechner/pi-coding-agent`, then run `pi` and `/login` (or provide a supported provider API key).
 
 With Oh My Pi (`omp`) on the bridge PATH, select **Oh My Pi (omp)** in the dashboard or create a session with the CLI.
@@ -207,6 +239,8 @@ under `/mnt/` for better filesystem performance. For Solo, open the printed
 access from other devices.
 
 ## Quick Start
+
+This section is for running the dashboard and its services yourself. To use the hosted dashboard, follow [Set up your first hosted workspace](#set-up-your-first-hosted-workspace).
 
 ### 1. Centrifugo
 
