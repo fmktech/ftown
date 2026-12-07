@@ -75,11 +75,19 @@ test("an authorized browser approves a scanned phone invitation and both devices
     await expect(code).toHaveText(/^[A-F0-9]{10}$/);
     await expect(dialog.getByLabel("Device confirmation code")).toHaveText(await code.innerText());
     await expect(dialog.getByText(phone, { exact: true })).toBeVisible();
+    // The mobile OS can reload the app while the user compares codes, then lose connectivity.
+    const confirmedCode = await code.innerText();
+    await target.reload();
+    await expect(code).toHaveText(confirmedCode);
+    await expect(target.getByText("Waiting for writer approval…", { exact: true })).toBeVisible();
+    await mobile.setOffline(true);
+    await expect(target.getByRole("button", { name: "Check approval" })).toBeVisible();
     await dialog.getByRole("button", { name: "Codes match · Approve" }).click();
     await expect(dialog.getByRole("status")).toContainText("Device approved");
     await dialog.getByRole("button", { name: "Close" }).click();
     const operatorMap = page.getByRole("region", { name: "Browser and computer access map" });
     await expect(operatorMap.getByText(phone, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await mobile.setOffline(false);
     await target.getByRole("button", { name: "Unlock with passkey" }).click();
     await target.getByRole("button", { name: "Open navigation menu" }).click();
     await target.getByRole("button", { name: "Open security", exact: true }).click();

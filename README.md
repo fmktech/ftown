@@ -32,7 +32,7 @@ The first command asks you to create a recovery passphrase. The second asks for 
 1. **On the paired browser**, open **Security → Add device → Create invitation**. The first time, the dialog shows a command beginning with `ftown workspace browser-devices grant-enrollment`. Run that exact command once **on the writer**, then select **Create invitation** again. Keep the dialog open.
 2. **On the phone**, open FTown and tap **Scan QR code**. You can also choose a QR image or paste the private link. To enroll an iPhone Home Screen app, open FTown from its Home Screen icon and scan there. Name the phone, then choose **Prepare device → Use existing workspace passkey → Confirm with passkey**. The phone needs access to a passkey for the same workspace account.
 3. **Back on the inviting browser**, compare the phone’s name and code, choose **Codes match · Approve**, and confirm with your passkey. **Device approved** confirms the writer has recorded it.
-4. **Back on the phone**, keep the same app open to receive the approval and choose **Unlock with passkey**. If it shows **Check approval**, tap it with the writer online. Each browser profile or installed app has its own device key.
+4. **Back on the phone**, keep the same app open to receive the approval and choose **Unlock with passkey**. If it shows **Check approval**, tap it with the writer online. For an expired invitation, [recover the approval in the same app](docs/runbooks/bridge-workspace.md#invite-a-phone-from-the-dashboard). Each browser profile or installed app has its own device key.
 
 ### Add another bridge
 

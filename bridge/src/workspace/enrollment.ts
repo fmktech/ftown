@@ -430,17 +430,33 @@ export function approveWorkspaceJoin(
     return p.member;
   });
 }
+class EnrollmentConflict extends Error {}
+
+function previouslyEnrolled(state: WorkspaceSnapshot, proposed: WorkspaceMember): boolean {
+  const existing = state.members.find(member => member.id === proposed.id);
+  if (!existing || proposed.role !== 'pq-browser') return false;
+  // The ledger adds the approval timestamp. All submitted installation fields must still match.
+  const { approvedAt: _recorded, ...recorded } = existing;
+  const { approvedAt: _proposed, ...submitted } = proposed;
+  if (state.revoked.includes(existing.id) || canonical(recorded) !== canonical(submitted))
+    throw new EnrollmentConflict('This installation is enrolled with different account or device details.');
+  return true;
+}
+
 function approvePending(db: DatabaseSync, row: InviteRow, p: Pending, currentHead: string): void {
   let head = currentHead;
+  let alreadyEnrolled = false;
   if (p.credential)
     head = append(db, { type: 'account-credential', account: p.member.account!, credential: p.credential }, head).head;
   else if (p.member.role === 'pq-browser') {
     const b = current(db);
-    const account = verifyWorkspaceState(b, b.delegation.body.workspaceId).accounts.find((a) => a.id === p.member.account);
+    const state = verifyWorkspaceState(b, b.delegation.body.workspaceId);
+    const account = state.accounts.find(a => a.id === p.member.account);
     if (!account?.credentials.some((c) => c.credentialId === p.proofCredentialId))
       throw new Error('The passkey that verified this device was revoked. Ask the device to enroll again.');
+    alreadyEnrolled = previouslyEnrolled(state, p.member);
   }
-  append(db, { type: 'add', member: p.member }, head);
+  if (!alreadyEnrolled) append(db, { type: 'add', member: p.member }, head);
   row.approved = true;
   row.approvedAt = Date.now();
   write(db, row);
@@ -600,8 +616,9 @@ function checkedPending(state: WorkspaceSnapshot, row: InviteRow, target: z.infe
   if (!p?.verified || p.credential || p.member.role !== 'pq-browser' || p.member.account !== account?.id ||
     !account?.credentials.some(c => c.credentialId === p.proofCredentialId) ||
     p.requestId !== target.requestId || p.comparison !== target.comparison || state.head !== target.head ||
-    state.members.some(m => m.id === p.member.id) || state.revoked.includes(p.member.id))
+    state.revoked.includes(p.member.id))
     throw new Error('Enrollment request changed');
+  previouslyEnrolled(state, p.member);
   return p;
 }
 
@@ -722,8 +739,8 @@ export function createBrowserEnrollmentRpc(dataDir: string, localMemberId: strin
         approvePending(db, row, p, state.head);
         return { status: 200, body: { memberId: p.member.id } };
       });
-    } catch {
-      return { status: 403 };
+    } catch (cause) {
+      return { status: cause instanceof EnrollmentConflict ? 409 : 403 };
     }
   };
   return { capability, rpc };
