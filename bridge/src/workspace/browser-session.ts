@@ -9,7 +9,7 @@ import { createSecureContext, TLSSocket, type SecureContext } from 'node:tls';
 import { isPeerPqCertificate } from '../peer-pq-identity.js';
 import { verifyPasskeyAssertion } from '../security/ledger/webauthn.js';
 import { verifyPq } from './authority.js';
-import { WORKSPACE_BROWSER_UNLOCK_MS } from './browser-unlock-lifetime.js';
+import { LEGACY_BROWSER_UNLOCK_MS, WORKSPACE_BROWSER_UNLOCK_MS } from './browser-unlock-lifetime.js';
 import { issueUnlockReceipt, nonceDeadline, unlockNonce, validUnlockReceipt } from './browser-unlock-receipt.js';
 import type { ByteCarrier } from './pq/carrier.js';
 import type { WorkspaceBundle, WorkspaceMember, WorkspaceSnapshot } from './pq/ledger-core.js';
@@ -574,8 +574,11 @@ class ServerSession {
     if (!latest || !scopeCurrent(latest, memberId, scope)) return this.#unlockRefused();
     const now = server.now();
     const portable = message.t === 'unlock' && message.workspaceReceipt;
-    const cap = resumed?.body.expiresAt ?? (portable ? nonceDeadline(current, scope.generation, now) ?? 0 : latest.leaseUntil);
-    const expiry = Math.min(latest.leaseUntil, cap);
+    // Older dashboards schedule a single timer and require the original shorter window.
+    const extended = portable && message.extendedUnlock;
+    const lifetime = extended ? WORKSPACE_BROWSER_UNLOCK_MS : LEGACY_BROWSER_UNLOCK_MS;
+    const deadline = portable ? nonceDeadline(current, scope.generation, now, lifetime) ?? 0 : now + lifetime;
+    const expiry = resumed?.body.expiresAt ?? (extended ? deadline : Math.min(latest.leaseUntil, deadline));
     if (expiry <= now) return this.#unlockRefused();
     const until = server.openWindow(memberId, scope, expiry);
     const receipt = portable ? issueUnlockReceipt(authority.identity.key, {

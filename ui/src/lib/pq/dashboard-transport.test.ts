@@ -40,3 +40,20 @@ it('restores a lost relay immediately after an in-flight direct attempt ends and
     expect(old.rpc).toHaveBeenCalledTimes(1);
   } finally { controller.abort(); }
 });
+
+it('keeps the dashboard unlocked for the full 30-day deadline', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const windowMs = 30 * 24 * 60 * 60_000;
+  const locked = vi.fn();
+  vi.mocked(openDirectCarrier).mockReturnValue(new Promise(() => {}));
+  const link = { close() {}, session: { unlockState: { unlocked: true, until: Date.now() + windowMs },
+    onLocked() {}, onClose() {} } } as unknown as DeviceConnection;
+  try {
+    workspaceDashboardTransport(link, controller.signal, { reconnect: async () => link, changed() {}, locked });
+    await vi.advanceTimersByTimeAsync(windowMs - 1);
+    expect(locked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(locked).toHaveBeenCalledOnce();
+  } finally { controller.abort(); }
+});

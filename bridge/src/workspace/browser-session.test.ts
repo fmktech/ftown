@@ -221,8 +221,8 @@ test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked ros
   assert.equal(s.view.head, f.snap.head);
   const state = await s.unlock(unlockWith(f.pk));
   assert.ok(state.unlocked);
-  assert.equal(state.until, f.clock.wall + 12 * 3_600_000);
-  assert.equal(f.server.unlockedUntil(f.a.id), f.clock.wall + 12 * 3_600_000);
+  assert.equal(state.until, f.clock.wall + 30 * 86_400_000);
+  assert.equal(f.server.unlockedUntil(f.a.id), f.clock.wall + 30 * 86_400_000);
   assert.deepEqual(await s.rpc('envelope', { hi: 1 }), { status: 200, body: { echo: { hi: 1 } } });
   assert.equal(f.calls.rpc[0].ctx.memberId, f.a.id);
   assert.equal(f.calls.rpc[0].ctx.accountId, f.account);
@@ -342,7 +342,9 @@ test('unlock window: shared by later sessions, ends on time, locks and closes so
   const socketClosed = new Promise<void>(resolve => socket.onClose(resolve));
   let locked = 0;
   s.onLocked(() => locked++);
-  f.clock.wall += 12 * 3_600_000 - 1; f.clock.mono += 12 * 3_600_000 - 1;
+  f.clock.wall += 30 * 86_400_000 - 1; f.clock.mono += 30 * 86_400_000 - 1;
+  f.snap = { ...f.snap, leaseUntil: f.clock.wall + 86_400_000 };
+  f.fire();
   assert.equal((await s.rpc('events', 2)).status, 200);
   f.clock.wall += 2; f.clock.mono += 2;
   await assert.rejects(s.rpc('events', 3), /locked/);
@@ -364,7 +366,10 @@ test('unlock window follows the injected monotonic clock even if the wall clock 
   const { session: s } = await unlocked(f);
   const state = s.unlockState;
   assert.ok(state.unlocked && state.receipt);
-  f.clock.wall -= 3_600_000; f.clock.mono += 12 * 3_600_000;
+  f.clock.wall += 29 * 86_400_000 + 3_600_000; f.clock.mono += 29 * 86_400_000 + 3_600_000;
+  f.snap = { ...f.snap, leaseUntil: f.clock.wall + 86_400_000 };
+  f.fire();
+  f.clock.wall -= 3_600_000; f.clock.mono += 86_400_000 - 3_600_000;
   await assert.rejects(s.rpc('events', 1), /locked/);
   assert.equal(await s.resumeUnlock(state.receipt), false);
   s.close();
@@ -390,7 +395,9 @@ test('a verified browser opens a second bridge with one passkey and the original
   const second = await connect({ ...f, bridgeId: otherId, server },
     { spki: otherIdentity.spki, certSha256: otherIdentity.certSha256 }).session;
   assert.equal(second.unlockState.unlocked, false);
-  f.clock.wall += 4 * 3_600_000; f.clock.mono += 4 * 3_600_000;
+  f.clock.wall += 7 * 86_400_000; f.clock.mono += 7 * 86_400_000;
+  local = f.snap = { ...f.snap, leaseUntil: f.clock.wall + 86_400_000 };
+  f.fire();
   // Even a receipt with an authentic bridge signature still requires the passkey
   // that the recipient currently recognizes. A refused receipt leaves passkey unlock available.
   const replaceCredential = (key: string) => ({ ...f.snap, accounts: f.snap.accounts.map(a => a.id !== f.account ? a :
@@ -408,7 +415,7 @@ test('a verified browser opens a second bridge with one passkey and the original
   assert.equal(await second.resumeUnlock(receipt), false);
   const fresh = await second.unlock(unlockWith(f.pk));
   assert.ok(fresh.unlocked);
-  assert.equal(fresh.until, f.clock.wall + 12 * 3_600_000);
+  assert.equal(fresh.until, f.clock.wall + 30 * 86_400_000);
 });
 
 test('changing generation requires a fresh TLS device proof even before the first unlock', async () => {
@@ -587,7 +594,7 @@ test('fifth unlock refusal is delivered before the session closes', async () => 
   await until(() => f.server.sessions() === 0);
 });
 
-test('a v1 passkey unlock on an upgraded bridge receives the v1 response shape', async () => {
+test('a v1 passkey unlock on an upgraded bridge receives a 12-hour deadline and the v1 response shape', async () => {
   const f = fixture();
   const tls = tamperingEngine(bytes => {
     const message = decode(bytes);
@@ -597,7 +604,7 @@ test('a v1 passkey unlock on an upgraded bridge receives the v1 response shape',
   });
   const session = await connect(f, { tls }).session;
   const state = await session.unlock(unlockWith(f.pk));
-  assert.deepEqual(state, { unlocked: true, until: f.server.unlockedUntil(f.a.id) });
+  assert.deepEqual(state, { unlocked: true, until: f.clock.wall + 12 * 3_600_000 });
   assert.equal((await session.rpc('events', {})).status, 200);
 });
 

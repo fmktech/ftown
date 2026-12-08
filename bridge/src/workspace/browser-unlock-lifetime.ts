@@ -1,1 +1,2 @@
-export const WORKSPACE_BROWSER_UNLOCK_MS = 12 * 60 * 60_000;
+export const WORKSPACE_BROWSER_UNLOCK_MS = 30 * 24 * 60 * 60_000;
+export const LEGACY_BROWSER_UNLOCK_MS = 12 * 60 * 60_000;

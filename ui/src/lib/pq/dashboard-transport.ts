@@ -19,7 +19,16 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   let restoreRelay = false;
   let timer: ReturnType<typeof setTimeout>;
   const unlock = initial.session.unlockState;
-  const leaseTimer = setTimeout(options.locked, unlock.unlocked ? Math.max(0, unlock.until - Date.now()) : 0);
+  const unlockUntil = unlock.unlocked ? unlock.until : Date.now();
+  let unlockTimer: ReturnType<typeof setTimeout>;
+  const scheduleUnlockExpiry = () => {
+    // Browser timers take a signed 32-bit delay, which is shorter than 30 days.
+    unlockTimer = setTimeout(() => {
+      if (Date.now() >= unlockUntil) options.locked();
+      else scheduleUnlockExpiry();
+    }, Math.max(0, Math.min(unlockUntil - Date.now(), 0x7fffffff)));
+  };
+  scheduleUnlockExpiry();
   const sockets = new Set<() => void>();
   const current = () => {
     const session = direct ?? relay?.session;
@@ -84,7 +93,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   window.addEventListener('pageshow', wake);
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
-    clearTimeout(timer); clearTimeout(leaseTimer); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    clearTimeout(timer); clearTimeout(unlockTimer); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);
