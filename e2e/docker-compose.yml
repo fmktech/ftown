@@ -1,6 +1,6 @@
 # Self-contained infra for the direct-transport e2e suite.
 #   postgres        - plain Postgres (throwaway; DB user rows are left behind)
-#   neon-http-shim  - HTTPS :443 speaking the Neon HTTP query protocol so the UI's
+#   neon-http-shim  - HTTPS speaking the Neon HTTP query protocol so the UI's
 #                     @neondatabase/serverless neon() driver can reach Postgres
 #                     WITHOUT any change to ui/src (it forces https://<host>/sql).
 #   centrifugo      - reuses the repo's centrifugo/config.json (dev secrets).
@@ -36,8 +36,8 @@ services:
     volumes:
       - ./certs:/certs:ro
     ports:
-      # neon() forces port 443 with TLS; publish the shim there on the host.
-      - "443:443"
+      # Docker allocates a free loopback port for the test UI.
+      - "127.0.0.1::443"
 
   centrifugo:
     image: centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d

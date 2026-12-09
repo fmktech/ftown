@@ -42,12 +42,20 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
   await Promise.all([ui,tls].map(port=>new Promise((resolve,reject)=>{const server=net.createServer();server.once('error',reject);server.listen(port,'127.0.0.1',()=>server.close(error=>error?reject(error):resolve()));})));
 })().catch(()=>{console.error(`[start] preflight failed: verify exact test homes, DB selectors, public URL, PID ownership and ports ${process.env.E2E_UI_PORT}/${process.env.E2E_TLS_PORT}.`);process.exitCode=1;});
 JS
+# Resolve Docker's published port before creating processes or PID records.
+shim_address="$(docker compose -f "$E2E_DIR/docker-compose.yml" port neon-http-shim 443)"
+if [[ ! "$shim_address" =~ ^127[.]0[.]0[.]1:([0-9]+)$ ]]; then
+  echo "[start] Expected a loopback port for the Neon HTTP shim" >&2
+  exit 1
+fi
+shim_port="${BASH_REMATCH[1]}"
+
 # TLS endpoint for the UI; all ports/processes belong to this run.
 node "$E2E_DIR/scripts/tls-proxy.mjs" > "$E2E_DIR/tls.log" 2>&1 &
 echo $! > "$E2E_DIR/.tls.pid"
 
 # --- UI (next start, prod) ---
-( cd "$REPO/ui" && exec node "$REPO/ui/node_modules/next/dist/bin/next" start -p "$E2E_UI_PORT" ) > "$E2E_DIR/ui.log" 2>&1 &
+( cd "$REPO/ui" && NEON_SHIM_PORT="$shim_port" exec node --import "$E2E_DIR/scripts/route-neon-fetch.mjs" "$REPO/ui/node_modules/next/dist/bin/next" start -p "$E2E_UI_PORT" ) > "$E2E_DIR/ui.log" 2>&1 &
 echo $! > "$E2E_DIR/.ui.pid"
 echo "[start] ui pid $(cat "$E2E_DIR/.ui.pid") on :$E2E_UI_PORT (public origin $FTOWN_PUBLIC_URL)"
 
