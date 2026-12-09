@@ -34,7 +34,7 @@ async function preparedInstallation(t: TestContext) {
 test('default startup requires workspace enrollment before opening a listener or changing a saved identity', async t => {
   const { home, data, env } = await preparedInstallation(t);
   await mkdir(data, { recursive: true });
-  const start = () => promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/ftown-cli.ts', 'start', '--data-dir', data], {
+  const start = () => promisify(execFile)(process.execPath, ['--import', 'tsx', 'src/ftown-cli.ts', 'start', '--foreground', '--data-dir', data], {
     cwd: fileURLToPath(new URL('../../', import.meta.url)), env, timeout: 20_000,
   });
   for (const enrolledInOldAccount of [false, true]) {

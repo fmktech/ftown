@@ -1415,6 +1415,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     }
   }
 
+  private lifecycle?: { ready(): boolean; stop(): boolean };
+  setLifecycle(lifecycle: { ready(): boolean; stop(): boolean }) { this.lifecycle = lifecycle; }
+
   private handleRequest(req: IncomingMessage, res: ServerResponse): void {
     if (!isLoopbackHost(req.headers.host, this.port)) {
       jsonResponse(res, 421, { error: 'Misdirected request' });
@@ -1472,6 +1475,18 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         return;
       }
       jsonResponse(res, 404, { error: 'Not found' }); return;
+    }
+    if (path === '/api/bridge/process' && this.lifecycle && (req.method === 'GET' || req.method === 'POST')) {
+      const presented = extractBearer(req);
+      if (!presented || !this.authToken || !constantTimeEq(presented, this.authToken) || securityOrigin) {
+        jsonResponse(res, 401, { error: 'Unauthorized' }); return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'GET') {
+        jsonResponse(res, 200, { pid: process.pid, ready: this.lifecycle.ready() }); return;
+      }
+      jsonResponse(res, this.lifecycle.stop() ? 202 : 409, {});
+      return;
     }
     if (path === '/hook' && req.method === 'POST') {
       const presented = extractBearer(req);

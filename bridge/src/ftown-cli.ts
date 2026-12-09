@@ -5,7 +5,7 @@ export { isCliEntry } from './cli-entry.js';
 
 export function usage(): string {
   return `Usage: ftown [bridge options]
-       ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
+       ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|stop|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
 
 With no subcommand, start the bridge. Run setup, then ftown init or ftown join before the first workspace start.
 Add --bridge <name|id> (or set FTOWN_BRIDGE) to run sessions, status, board, events, attention, brief,
@@ -19,7 +19,8 @@ Subcommands:
   approve     Approve an enrollment after comparing both screens
   workspace   Inspect membership, revoke a device, sync or recover a writer
   setup      Install or upgrade local CLI, hooks, plugins and skill (--repair to recheck)
-  start      Start the bridge (--solo for a single-port LAN deployment)
+  start      Start a workspace bridge in the background (--foreground to keep it in this terminal)
+  stop       Gracefully stop the local bridge
   dashboard   Open this workspace writer’s local browser dashboard
   client     Join and use a workspace with the trusted native client
   sessions   List, create, read and drive ftown agent sessions
@@ -59,8 +60,12 @@ export async function runFtown(argv: string[], start?: (argv: string[]) => Promi
   }
   if (startRequested) {
     const launch = start ?? (await import('./start-commands.js')).runStart;
-    return launch(group === 'start' ? rawArgs : argv);
+    const args = group === 'start' ? rawArgs : argv;
+    if (start) return launch(args);
+    const { runBridgeStart } = await import('./bridge-lifecycle.js');
+    return runBridgeStart(args, launch, group === 'start');
   }
+  if (group === 'stop') return (await import('./bridge-lifecycle.js')).stopBridge(rawArgs);
   if (['init', 'join', 'invite', 'approve', 'workspace'].includes(group)) {
     const { runWorkspaceCli } = await import('./workspace/cli.js');
     return runWorkspaceCli(argv, standalone);

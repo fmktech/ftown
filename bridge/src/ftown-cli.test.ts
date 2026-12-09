@@ -15,7 +15,7 @@ async function capture(run: () => Promise<unknown>): Promise<string> {
 
 describe('in-process canonical commands', () => {
   it('discovers setup and groups, rejecting the retired workflow route', async () => {
-    assert.match(usage(), /setup\|start\|sessions\|harness\|env/);
+    assert.match(usage(), /setup\|start\|stop\|sessions\|harness\|env/);
     assert.doesNotMatch(usage(), /workflows/);
     let code: number | undefined;
     await capture(async () => { code = await runFtown(['workflows']); });
@@ -94,7 +94,7 @@ describe('in-process canonical commands', () => {
     assert.deepEqual(recipients, ['/api/sessions/worker/inbox']);
   });
   it('routes quota to the quota CLI with its own help and usage exit codes', async () => {
-    assert.match(usage(), /setup\|start\|sessions\|harness\|env\|accounts\|security\|quota/);
+    assert.match(usage(), /setup\|start\|stop\|sessions\|harness\|env\|accounts\|security\|quota/);
     assert.match(usage(), /quota {6}Subscription quota left, routing advice and model lists per harness \(--json for agents\)/);
     const text = await capture(async () => {
       assert.equal(await runFtown(['quota', '--help']), 0);

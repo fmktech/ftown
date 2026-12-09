@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { resolveDefaultDataDir } from './ftown-home.js';
+import { join } from 'node:path';
+import { startupDataDir } from './ftown-home.js';
 import { debuglog } from 'node:util';
 import { reexec } from './identity-reset.js';
 import { assertUpdateReservationAllowed } from './update-handoff.js';
@@ -159,15 +159,6 @@ async function spawnCommand(command: string, args: string[], env: NodeJS.Process
     child.once('error', reject);
     child.once('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
   });
-}
-
-function startupDataDir(args: string[]): string {
-  let dataDir = resolveDefaultDataDir();
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--data-dir' && args[i + 1]) dataDir = resolve(args[++i]);
-    else if (args[i].startsWith('--data-dir=')) dataDir = resolve(args[i].slice('--data-dir='.length));
-  }
-  return dataDir;
 }
 
 async function reserveStartupUpgrade(args: string[]): Promise<UpgradeTransaction> {

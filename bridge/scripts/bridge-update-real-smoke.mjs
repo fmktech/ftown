@@ -6,17 +6,29 @@ import { spawn, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 if (process.platform !== 'linux') throw new Error('Run this isolated smoke on Linux');
+const mode = process.argv.includes('--workspace') ? 'workspace' : 'local';
 const bridge = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = await realpath(await mkdtemp(join(tmpdir(), 'ftown-real-update-')));
 const home = join(root, 'home'), fixture = join(root, 'fixture'), logs = join(root, 'logs');
 await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(fixture, { mode: 0o700 }), mkdir(logs, { mode: 0o700 })]);
 const path = `${dirname(process.execPath)}:/usr/bin:/bin`;
-const env = { HOME: home, PATH: path, LANG: 'C.UTF-8' };
+const env = { HOME: home, PATH: path, LANG: 'C.UTF-8', FTOWN_PEER_LAN_PORT: '0', FTOWN_WORKSPACE_ENROLLMENT_PORT: '0', FTOWN_WORKSPACE_NATIVE_PORT: '0', FTOWN_WORKSPACE_PRESENCE: '0' };
+if (mode === 'workspace') {
+  env.FTOWN_PEER_LAN_PORT = String(await new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '0.0.0.0', () => {
+      const { port } = server.address();
+      server.close(error => error ? reject(error) : resolvePort(port));
+    });
+  }));
+}
 const installed = join(home, '.ftown', 'cli', 'dist', 'ftown-cli.js');
 const pointerPath = join(home, '.ftown', 'bridge.json');
 const receiptPath = join(home, '.ftown', 'updates', 'operation.json');
@@ -72,7 +84,7 @@ async function bounded(child, ms) {
   });
   try {
     const code = await Promise.race([completion, deadline]);
-    if (code !== 0) throw new Error('Command failed');
+    if (code !== 0) throw new Error(`Command failed (exit ${code}, signal ${child.signalCode})`);
   } finally { clearTimeout(timer); }
 }
 async function command(label, binary, args, cwd, timeoutMs = 300_000) {
@@ -131,7 +143,7 @@ const {runBridge}=await import(pathToFileURL(join(runtime,'index.js')).href);
 const {createUpdateReleaseApi}=await import(pathToFileURL(join(runtime,'update-release.js')).href);
 const {reserveUpdate,writeUpdateReceipt,prepareHandoff}=await import(pathToFileURL(join(runtime,'update-handoff.js')).href);
 const config=JSON.parse(await readFile(process.argv[2],'utf8'));
-await runBridge(['--local','--allow-updates'], 'ftown start');
+await runBridge([...(config.mode === 'local' ? ['--local'] : []),'--allow-updates','--api-url','http://localhost'], 'ftown start');
 process.send({type:'started'});
 process.on('message', async message => {
  if (message?.type!=='stage') return;
@@ -150,7 +162,7 @@ process.on('message', async message => {
   const operation={id:op,targetVersion:config.version,phase:'staging',startedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),error:null};
   await writeUpdateReceipt(stagingRoot,{schema:1,bridgeId:pointer.bridgeId,operation});
   const prepared=await api.prepareRelease(release,{operationId:op,stagingRoot,signal:AbortSignal.timeout(300000)});
-  const descriptor={mode:'local',home,dataDir:join(home,'.ftown','data'),cwd:home,apiUrl:pointer.apiUrl,bridgeId:pointer.bridgeId,ownerId:pointer.ownerId,endpointId:pointer.endpoint.id};
+  const descriptor={mode:config.mode,background:true,home,dataDir:join(home,'.ftown','data'),cwd:home,apiUrl:pointer.apiUrl,bridgeId:pointer.bridgeId,ownerId:pointer.ownerId,endpointId:pointer.endpoint.id};
   const handoff=await prepareHandoff(prepared,descriptor,AbortSignal.timeout(15000));
   const lock=JSON.parse(await readFile(join(home,'.ftown','update-reservation.json'),'utf8'));
   process.send({type:'prepared',op,helperPid:lock.ownerPid});
@@ -173,9 +185,15 @@ try {
   const tarball = join(root, `ftown-${version}.tgz`);
   const integrity = `sha512-${createHash('sha512').update(await readFile(tarball)).digest('base64')}`;
   const configPath = join(root, 'fixture.json');
-  await writeFile(configPath, JSON.stringify({ version, engine: info.engines.node, integrity, tarball }), { mode: 0o600 });
+  await writeFile(configPath, JSON.stringify({ version, engine: info.engines.node, integrity, tarball, mode }), { mode: 0o600 });
   phase = 'initial setup';
   await command('setup', process.execPath, [join(bridge, 'dist', 'ftown-cli.js'), 'setup'], home);
+  if (mode === 'workspace') {
+    phase = 'workspace init';
+    const passphrase = join(root, 'passphrase');
+    await writeFile(passphrase, 'fixture-only update smoke passphrase\n', { mode: 0o600 });
+    await command('init', process.execPath, [installed, 'init', '--passphrase-file', passphrase, '--recovery-kit', join(root, 'recovery.json')], home);
+  }
   const controllerPath = join(root, 'controller.mjs'); await writeFile(controllerPath, controllerSource, { mode: 0o600 });
   controllerLog = openSync(join(logs, 'controller.log'), 'w', 0o600);
   old = fork(controllerPath, [configPath], { cwd: home, env, stdio: ['ignore', controllerLog, controllerLog, 'ipc'] });
@@ -185,7 +203,9 @@ try {
   phase = 'old bridge';
   await waitFor(() => messages.find(m => m.type === 'started'), 30_000, 'old controller startup');
   const before = await waitFor(async () => { const p = await json(pointerPath); return p?.pid === old.pid && await status(old.pid) ? p : null; }, 45_000, 'authenticated old bridge');
-  assert.equal(before.ownerId, `solo:${before.bridgeId}`); assert(before.endpoint?.id && before.port);
+  if (mode === 'local') assert.equal(before.ownerId, `solo:${before.bridgeId}`);
+  else assert.notEqual(before.ownerId, `solo:${before.bridgeId}`);
+  assert(before.endpoint?.id && before.port);
   old.send({ type: 'stage' });
   phase = 'real npm staging and helper preparation';
   const prepared = await waitFor(() => { if (messages.some(m => m.type === 'error')) throw new Error('Controller staging failed'); return messages.find(m => m.type === 'prepared'); }, 320_000, 'prepared helper');
@@ -226,7 +246,10 @@ try {
   assert.equal(JSON.parse(await readFile(join(home, '.ftown', 'cli', 'package.json'), 'utf8')).version, version);
   await waitFor(() => status(replacementIdentity.pid), 30_000, 'authenticated replacement harness status');
   await awaitExit(helperIdentity, 20_000);
-  console.log(`PASS: local fixture ${info.version} -> ${version}; same bridge identity and port; authenticated replacement ready`);
+  assert.match(await readFile(join(logs, 'controller.log'), 'utf8'), /Update restart ready and listening for commands/);
+  await command('stop', process.execPath, [installed, 'stop'], home, 40_000);
+  await awaitExit(replacementIdentity, 10_000);
+  console.log(`PASS: ${mode} fixture ${info.version} -> ${version}; same bridge identity and port; authenticated replacement ready`);
 } catch (error) {
   // Logs remain private and are not printed; retained scratch path is useful if cleanup cannot prove exit.
   console.error(`FAIL during ${phase}: ${error instanceof Error ? error.message : 'unknown error'}`);
