@@ -383,8 +383,10 @@ test('a verified browser opens a second bridge with one passkey and the original
   f.snap = { ...f.snap, members: [...f.snap.members, otherMember] };
   const { session } = await unlocked(f);
   const unlockedState = session.unlockState;
-  assert.ok(unlockedState.unlocked && unlockedState.receipt);
-  const { receipt, until: originalEnd } = unlockedState;
+  assert.ok(unlockedState.unlocked && unlockedState.receipt && unlockedState.legacyReceipt);
+  const { receipt, legacyReceipt, until: originalEnd } = unlockedState;
+  assert.equal(legacyReceipt.body.expiresAt, f.clock.wall + 12 * 3_600_000);
+  assert.equal(legacyReceipt.body.assertion.signature, receipt.body.assertion.signature);
   session.close();
   f.server.close(); // The recipient verifies the receipt with its own local ledger.
   let local = f.snap;
@@ -395,6 +397,11 @@ test('a verified browser opens a second bridge with one passkey and the original
   const second = await connect({ ...f, bridgeId: otherId, server },
     { spki: otherIdentity.spki, certSha256: otherIdentity.certSha256 }).session;
   assert.equal(second.unlockState.unlocked, false);
+  const legacyConnection = await connect({ ...f, bridgeId: otherId, server },
+    { spki: otherIdentity.spki, certSha256: otherIdentity.certSha256 }).session;
+  assert.equal(await legacyConnection.resumeUnlock(legacyReceipt), true);
+  assert.equal((await legacyConnection.rpc('events', {})).status, 200);
+  legacyConnection.close();
   f.clock.wall += 7 * 86_400_000; f.clock.mono += 7 * 86_400_000;
   local = f.snap = { ...f.snap, leaseUntil: f.clock.wall + 86_400_000 };
   f.fire();

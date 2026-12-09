@@ -585,8 +585,15 @@ class ServerSession {
       workspace: authority.workspaceId, issuer, member: memberId, account: scope.accountId, credentialId, generation: scope.generation,
       nonce: signedNonce, binding: binding.toString('base64url'), expiresAt: until, assertion,
     }) : undefined;
+    const legacyDeadline = message.t === 'unlock' && message.compatibleUnlock
+      ? nonceDeadline(current, scope.generation, now, LEGACY_BROWSER_UNLOCK_MS)
+      : null;
+    const legacyExpiry = Math.min(until, latest.leaseUntil, legacyDeadline ?? 0);
+    const legacyReceipt = receipt && legacyExpiry > now
+      ? issueUnlockReceipt(authority.identity.key, { ...receipt.body, expiresAt: legacyExpiry })
+      : undefined;
     this.#nonce = null;
-    this.#send({ t: 'unlocked', until, ...(receipt && { receipt }) });
+    this.#send({ t: 'unlocked', until, ...(receipt && { receipt }), ...(legacyReceipt && { legacyReceipt }) });
   }
 
   #unlockRefused() {
