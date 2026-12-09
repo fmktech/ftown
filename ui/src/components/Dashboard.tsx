@@ -499,6 +499,7 @@ PY`;
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedComputer = selectedSession ? workspaceById?.get(selectedSession.bridgeId) : undefined;
   const workspacePath = selectedComputer?.path;
+  const lockedComputer = workspaceComputers?.find(computer => computer.needsUnlock);
   const openComputers = workspaceComputers?.filter(computer => computer.path);
   const workspaceStatus = openComputers && (selectedSession ? workspacePath ?? "Not connected"
     : openComputers.length === 1 ? openComputers[0].path : "Workspace");
@@ -1184,6 +1185,11 @@ PY`;
         </div>
       </header>
 
+      {lockedComputer && onConnectWorkspaceBridge && <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">
+        <p role="status" className="text-sm">{lockedComputer.label} requires a fresh passkey confirmation.</p>
+        <button type="button" className="btn-accent min-h-11 shrink-0 px-4" disabled={lockedComputer.connecting}
+          onClick={() => onConnectWorkspaceBridge(lockedComputer.bridgeId)}>Unlock with passkey</button>
+      </div>}
       <AppUpdateNotice />
 
       {/* ── CLI Token bar ── */}

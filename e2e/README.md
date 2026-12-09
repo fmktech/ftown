@@ -20,7 +20,7 @@ export E2E_DIR="$PWD" E2E_UI_PORT=3001 E2E_PUBLIC_URL=http://localhost:3001
 export COMPOSE_PROJECT_NAME=ftown-e2e-local          # optional: isolate from other checkouts
 set -a; source env.sh; set +a                        # also drops inherited FTOWN_*/TMUX* variables
 npm ci
-npm run infra:up                                     # needs :443 :8000 :5432 free
+npm run infra:up                                     # needs :8000 :5432 free
 node scripts/setup-db.mjs --reset
 ( cd ../ui && npm ci && npm run build )              # NEXT_PUBLIC_* are inlined: rebuild after changing the origin
 ( cd ../bridge && npm ci && npm run build )

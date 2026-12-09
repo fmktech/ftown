@@ -30,7 +30,7 @@ export NEXT_PUBLIC_CENTRIFUGO_URL="ws://localhost:8000/connection/websocket"
 # Test-only proxy mode lets Playwright contexts exercise independent rate-limit
 # buckets when all browser traffic originates from one local machine.
 export FTOWN_TRUSTED_PROXY="1"
-# host = localhost so neon() targets https://localhost/sql -> the neon-http-shim.
+# The UI fixture routes localhost Neon queries to the shim’s published HTTPS port.
 export DATABASE_URL="postgresql://ftown:ftown@localhost/ftown" # gitleaks:allow
 # Trust the shim's self-signed cert (honoured by Node global fetch / undici).
 export NODE_EXTRA_CA_CERTS="${E2E_DIR}/certs/cert.pem"

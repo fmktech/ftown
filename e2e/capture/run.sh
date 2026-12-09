@@ -11,7 +11,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 [[ "$(hostname)" == demo-workstation ]] || fail "actual hostname must be demo-workstation"
 [[ ! -e /home/user/demo-workspace && ! -L /home/user/demo-workspace ]] || fail "demo workspace already exists"
 export PATH="/home/user/ftown-capture-tools/node_modules/.bin:$PATH"
-for tool in node npm npx docker zsh tmux certutil openssl ffmpeg ffprobe ss codex claude pi; do
+for tool in node npm npx docker zsh tmux certutil openssl ffmpeg ffprobe codex claude pi; do
   command -v "$tool" >/dev/null || fail "missing prerequisite: $tool"
 done
 node -e 'const [a,b,c]=process.versions.node.split(".").map(Number);if(a!==24||b<22||(b===22&&c<1))process.exit(1)' || fail "Node 24.22.1 or newer within major version 24 is required"
@@ -82,17 +82,7 @@ for kind in container network volume; do
 done
 node <<'JS' || fail "one or more required ports are unavailable"
 const net=require("node:net");
-const {execFileSync}=require("node:child_process");
 (async()=>{
-  // Unprivileged Linux users cannot bind :443. Inspect all TCP listeners
-  // instead, including wildcard and IPv6 addresses; reject malformed output.
-  const rows=execFileSync("ss",["-H","-ltn"],{encoding:"utf8",timeout:10000});
-  for(const row of rows.split("\n").filter(line=>line.trim())){
-    const fields=row.trim().split(/\s+/);
-    const match=fields[3]?.match(/:(\d+)$/);
-    if(fields.length<5||fields[0]!=="LISTEN"||!match)throw Error("invalid ss output");
-    if(Number(match[1])===443)throw Error("port 443 is in use");
-  }
   for(const port of [5432,8000,3000,8444])for(const host of ["0.0.0.0","::"]){await new Promise((resolve,reject)=>{const s=net.createServer();s.once("error",reject);s.listen({port,host,ipv6Only:host==="::",exclusive:true},()=>s.close(e=>e?reject(e):resolve()));});}
 })().catch(()=>process.exit(1));
 JS
@@ -175,7 +165,7 @@ printf 'build\n' > "$LOCK/stage"
 (cd "$REPO/ui" && npm run build)
 (cd "$REPO/bridge" && npm run build)
 printf 'services\n' > "$LOCK/stage"; services=1
-bash "$E2E_DIR/scripts/start-services.sh"
+COMPOSE_PROJECT_NAME="$PROJECT" bash "$E2E_DIR/scripts/start-services.sh"
 printf 'capture\n' > "$LOCK/stage"
 (cd "$E2E_DIR" && npx playwright test --config capture/playwright.config.ts)
 printf "[capture] capture complete; staging retained at %s\n" "$FTOWN_CAPTURE_DIR"

@@ -1,9 +1,12 @@
+// @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
 import { generateEndpoint } from '@security/crypto';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { StoredDevice } from './device-store';
 import type { DeviceConnection } from './workspace-connection';
 import { WorkspaceDashboard } from './workspace-dashboard';
+import { LocalBrowserClient } from '../local-browser-client';
+import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 
 it('retires an enrollment when a signed roster replaces a computer while its unlock prompt is open', async () => {
   const workspaceId = '00000000-0000-4000-8000-000000000001';
@@ -49,4 +52,39 @@ it('lists a fourth private-only bridge, then enables its browser route after a s
       head: 'granted', revision: 3 });
     expect(dashboard.snapshot()[3]).toMatchObject({ label: 'Mac Studio', online: false, privateOnly: false });
   } finally { dashboard.dispose(); }
+});
+
+it('keeps an expired bridge marked for passkey confirmation until a fresh unlock attaches', async () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000003';
+  const device = { workspaceId, endpoint: await generateEndpoint(workspaceId, 'browser') } as StoredDevice;
+  const { endpoint } = await generateEndpoint(workspaceId, 'bridge');
+  const member: WorkspaceMember = { role: 'bridge', id: endpoint.id, endpoint, bridgeId: 'studio', label: 'Mac Studio',
+    publicKey: endpoint.publicKey, rendezvousGrantDigest: endpoint.id };
+  const roster: WorkspaceSnapshot = { workspaceId, head: 'first', generation: 1, revision: 1, policy: 'strict',
+    writerId: member.id, leaseUntil: Date.now() + 30_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
+  const dashboard = new WorkspaceDashboard(device, roster);
+  const connection = (until: number) => ({ snapshot: roster, close: vi.fn(), session: {
+    unlockState: { unlocked: true, until }, onClose() {}, onLocked() {},
+  } }) as unknown as DeviceConnection;
+  vi.useFakeTimers();
+  const handshake = vi.spyOn(SecureEndpointRuntime.prototype, 'handshake').mockResolvedValue();
+  const start = vi.spyOn(LocalBrowserClient.prototype, 'start').mockImplementation(() => {});
+  try {
+    const link = connection(Date.now() + 1000);
+    await dashboard.attach(member, link, new AbortController());
+    expect(dashboard.snapshot()[0].needsUnlock).toBeFalsy();
+
+    vi.setSystemTime(Date.now() + 1000);
+    window.dispatchEvent(new Event('pageshow'));
+    expect(dashboard.snapshot()).toMatchObject([{ bridgeId: 'studio', online: false, needsUnlock: true }]);
+    expect(link.close).toHaveBeenCalledOnce();
+
+    await dashboard.attach(member, connection(Date.now() + 1000), new AbortController());
+    expect(dashboard.snapshot()[0].needsUnlock).toBeFalsy();
+  } finally {
+    dashboard.dispose();
+    handshake.mockRestore();
+    start.mockRestore();
+    vi.useRealTimers();
+  }
 });

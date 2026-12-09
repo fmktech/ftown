@@ -3,9 +3,9 @@
 // @neondatabase/serverless `neon(url)` (the HTTP driver used by ui/src/lib/db.ts)
 // always POSTs to `https://<DATABASE_URL_host>/sql` on port 443 with TLS and the
 // headers `Neon-Connection-String`, `Neon-Raw-Text-Output: true`,
-// `Neon-Array-Mode: true`. There is no code-free way to redirect that endpoint,
-// so for CI/local we stand up a tiny HTTPS server on :443 that speaks the same
-// wire protocol and executes queries against a plain Postgres over TCP with `pg`.
+// `Neon-Array-Mode: true`. The test UI routes its requests to this shim’s
+// published HTTPS port. The shim speaks the same wire protocol and executes
+// queries against a plain Postgres over TCP with `pg`.
 //
 // Request body: { query, params } (single) or [{ query, params }, ...] (batch).
 // Response: { command, rowCount, rowAsArray, fields:[{name,dataTypeID}], rows:[[...]] }
