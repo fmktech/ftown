@@ -9,10 +9,12 @@ const wasm = '/workspace/ftown-tls.wasm';
 const css = '/_next/static/css/styles.css';
 const js = '/_next/static/chunks/dashboard.js?dpl=current';
 const font = '/_next/static/media/interface.woff2';
+const branding = ['manifest.json', 'favicon.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']
+  .map(path => '/workspace/' + path);
 const html = `<meta name="ftown-workspace-build" content="fixture"><script src="${js}"></script>
 <link rel="stylesheet" href="${css}"><a href="/dashboard">Account</a><img src="/api/private-session">`;
 function worker() {
-  const files = new Map([[wasm, 'wasm'], [shell, html], [css, `@font-face{src:url(${font})}`], [js, 'dashboard'], [font, 'font']]);
+  const files = new Map([[wasm, 'wasm'], [shell, html], [css, `@font-face{src:url(${font})}`], [js, 'dashboard'], [font, 'font'], ...branding.map(path => [path, path] as const)]);
   const stored = new Map<string,Response>();
   const address = (v: string | Request) => new URL(typeof v === 'string' ? v : v.url, origin).href;
   const fetch = vi.fn(async (v: Request) => {
@@ -47,13 +49,14 @@ function worker() {
 it('saves anonymous shell assets from one build and restores them with the host offline', async () => {
   const w = worker();
   await w.install();
-  expect([...w.stored.keys()].map(url => url.slice(origin.length)).sort()).toEqual([wasm, shell, css, js, font].sort());
+  expect([...w.stored.keys()].map(url => url.slice(origin.length)).sort()).toEqual([wasm, shell, css, js, font, ...branding].sort());
   expect(w.fetch.mock.calls.every(([req]) => req.credentials === 'omit')).toBe(true);
   w.files.clear();
   expect(await (await w.navigate(shell))?.text()).toBe(html);
   expect(await (await w.navigate(shell + '?gateway=1'))?.text()).toBe(html);
   expect(await (await w.navigate(js, 'GET', 'cors'))?.text()).toBe('dashboard');
   expect(await (await w.navigate(wasm, 'GET', 'cors'))?.text()).toBe('wasm');
+  for (const path of branding) expect(await (await w.navigate(path, 'GET', 'cors'))?.text()).toBe(path);
   for (const path of ['/dashboard', '/login', shell + '?invite=other', '/api/security/info', '/api/workspace/browser']) expect(w.navigate(path)).toBeUndefined();
   expect(w.navigate('https://gateway.example/api/security/envelope', 'POST', 'cors')).toBeUndefined();
 });

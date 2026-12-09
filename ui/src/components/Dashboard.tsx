@@ -33,6 +33,7 @@ import { SessionList, SessionAccountBadge } from "./SessionList";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 import { queueSessionReply } from "@/lib/session-reply";
+import { WorkspaceNotifications } from "./WorkspaceNotifications";
 import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./ChildrenAttentionPanel";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
@@ -510,6 +511,10 @@ PY`;
   const inbox = inboxEntries(projectSessions, sessionActivity, bridges, new Set(), new Set(), commandReadyIds, canReply, peerRoutes);
   // Parent-routed non-escalated items wait "with parent": they never count toward needs-you counts or pushes.
   const waitingCount = waitingInboxCount(inbox);
+  const openInboxFromNotification = useCallback(() => {
+    setOpenBoard(null);
+    setInboxOpen(true);
+  }, []);
   const inboxRef = useRef(inbox);
   inboxRef.current = inbox;
   // Open attention per session for the overview's children table, from the same entries the inbox renders.
@@ -1503,7 +1508,9 @@ PY`;
               requestAnimationFrame(() => trigger?.focus());
               scheduleTerminalRenderAdjustment();
             }} />}
-          <SessionInboxPage entries={inbox} open={inboxOpen} onClose={() => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); }}
+          <SessionInboxPage entries={inbox} open={inboxOpen}
+            notificationSettings={workspaceComputers && <WorkspaceNotifications key={userId} workspaceId={userId}
+              entries={inbox} waitingCount={waitingCount} openInbox={openInboxFromNotification} />} onClose={() => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); }}
             onOpenSession={id => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }} onDismiss={entry => clearSessionAttention(entry.session.id, entry.notice)} onReply={replyToInbox} onAnswer={answerInbox} />
           <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
           <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && commandReadyIds.has(selectedSession.bridgeId)} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
