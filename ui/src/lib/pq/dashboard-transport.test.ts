@@ -22,7 +22,7 @@ it('restores a lost relay immediately after an in-flight direct attempt ends and
   const old = connection(), next = connection();
   const changed = vi.fn(), reconnect = vi.fn(async () => next.link);
   try {
-    const transport = workspaceDashboardTransport(old.link, controller.signal, { reconnect, changed, locked: vi.fn() });
+    const transport = workspaceDashboardTransport(old.link, controller.signal, { reconnect, changed, locked: vi.fn(), unavailable: vi.fn() });
     await vi.advanceTimersByTimeAsync(1);
     await transport.request('/api/security/envelope', { id: 'before' });
     old.drop();
@@ -50,7 +50,7 @@ it('keeps the dashboard unlocked for the full 30-day deadline', async () => {
   const link = { close() {}, session: { unlockState: { unlocked: true, until: Date.now() + windowMs },
     onLocked() {}, onClose() {} } } as unknown as DeviceConnection;
   try {
-    workspaceDashboardTransport(link, controller.signal, { reconnect: async () => link, changed() {}, locked });
+    workspaceDashboardTransport(link, controller.signal, { reconnect: async () => link, changed() {}, locked, unavailable() {} });
     await vi.advanceTimersByTimeAsync(windowMs - 1);
     expect(locked).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);

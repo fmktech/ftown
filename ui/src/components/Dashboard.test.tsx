@@ -78,11 +78,11 @@ vi.mock("./CloudConnectionNotice", () => ({ CloudConnectionNotice: ({ children }
 function session(id: string, name: string, fields: Partial<Session> = {}): Session {
   return { id, name, bridgeId: "bridge-a", status: "running", shellType: "shell", createdAt: "2026-10-16T00:00:00Z", updatedAt: "2026-10-16T00:00:00Z", ...fields };
 }
-function dashboard(localMode = false, accountId: string | null = null, workspaceComputers?: import("@/lib/pq/workspace-dashboard").WorkspaceComputer[]) {
+function dashboard(localMode = false, accountId: string | null = null, workspaceComputers?: import("@/lib/pq/workspace-dashboard").WorkspaceComputer[], onConnectWorkspaceBridge?: (bridgeId: string) => void) {
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
     snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
   return render(<Dashboard client={client} connectionStatus="connected" connectionError={null}
-    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} />);
+    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} />);
 }
 
 beforeEach(() => {
@@ -1440,4 +1440,15 @@ describe("trackIdleSince", () => {
     expect(trackIdleSince(stamped, activity([["a", { activity: "idle" }]]))).toBe(stamped);
     expect(trackIdleSince({}, activity([["a", { activity: "thinking" }]]))).toEqual({});
   });
+});
+
+it("offers to unlock the bridge that requires a fresh passkey", () => {
+  const connect = vi.fn();
+  dashboard(true, null, [
+    { bridgeId: "offline", label: "Offline Mac", privateOnly: false, online: false, terminalGeneration: 0 },
+    { bridgeId: "locked", label: "Mac Studio", privateOnly: false, online: false, terminalGeneration: 0, needsUnlock: true },
+  ], connect);
+  expect(screen.getByText("Mac Studio requires a fresh passkey confirmation.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Unlock with passkey" }));
+  expect(connect).toHaveBeenCalledExactlyOnceWith("locked");
 });

@@ -19,7 +19,7 @@ type Owner = {
   online: boolean;
   terminalGeneration: number;
 };
-export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; path?: WorkspacePath; online: boolean; terminalGeneration: number };
+export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath; online: boolean; terminalGeneration: number };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
   return !!left && left.id === right.id && left.publicKey === right.publicKey &&
@@ -38,6 +38,7 @@ export class WorkspaceDashboard {
   readonly client: WorkspaceMessageClient;
   readonly terminals = new WorkspaceTerminalTransport();
   private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController }>();
+  private readonly lockedMembers = new Map<string, WorkspaceMember>();
   private readonly owners = new Map<string, Owner>();
   private readonly listeners = new Set<() => void>();
   private computers: WorkspaceComputer[] = [];
@@ -74,7 +75,8 @@ export class WorkspaceDashboard {
   private changed() {
     this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
-      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId), path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
+      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId),
+        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
     });
     for (const listener of this.listeners) listener();
   }
@@ -88,6 +90,9 @@ export class WorkspaceDashboard {
     this.roster = next;
     const members = workspaceBridges(next);
     const byId = new Map(members.map(member => [member.bridgeId, member]));
+    for (const [id, member] of this.lockedMembers) {
+      if (generationChanged || !sameEnrollment(byId.get(id), member)) this.lockedMembers.delete(id);
+    }
     for (const [id, attempt] of this.pending) {
       if (generationChanged || !sameEnrollment(byId.get(id), attempt.member)) attempt.controller.abort();
     }
@@ -122,11 +127,17 @@ export class WorkspaceDashboard {
       const controller = new AbortController();
       if (!this.reserveConnection(member, controller)) continue;
       void openDeviceSession(this.device, member, controller.signal).then(async link => {
-        if (!controller.signal.aborted && link.session.unlockState.unlocked) {
+        if (controller.signal.aborted) { link.close(); return; }
+        if (link.session.unlockState.unlocked) {
           await this.attach(member, link, controller);
         } else {
-          controller.abort();
-          await link.close();
+          try {
+            this.acceptConnectionRoster(link);
+            if (!controller.signal.aborted && member.bridgeId) this.lockedMembers.set(member.bridgeId, member);
+          } finally {
+            controller.abort();
+            link.close();
+          }
         }
       }).catch(() => {
         // Keep the current dashboard usable. The next roster refresh or a manual connection can retry.
@@ -169,9 +180,15 @@ export class WorkspaceDashboard {
     }
     const owner: Owner = { controller, member: verified, path: 'Encrypted relay', online: false, terminalGeneration: 0 };
     this.pending.delete(id);
+    this.lockedMembers.delete(id);
     this.owners.set(id, owner);
-    const locked = () => { if (this.owners.get(id) === owner) this.detach(id); };
-    signal.addEventListener('abort', locked, { once: true });
+    const detach = () => { if (this.owners.get(id) === owner) this.detach(id); };
+    const locked = () => {
+      if (this.owners.get(id) !== owner) return;
+      this.lockedMembers.set(id, owner.member);
+      detach();
+    };
+    signal.addEventListener('abort', detach, { once: true });
     const tunnel = workspaceDashboardTransport(link, signal, {
       reconnect: async () => {
         const fresh = await openDeviceSession(this.device, owner.member, signal);
@@ -183,6 +200,7 @@ export class WorkspaceDashboard {
         } catch (error) { fresh.close(); throw error; }
       },
       locked,
+      unavailable: detach,
       changed: path => {
         if (signal.aborted) return;
         if (owner.path === path) return;
@@ -227,11 +245,11 @@ export class WorkspaceDashboard {
       });
       signal.throwIfAborted();
       owner.client = new LocalBrowserClient({ bridgeId: id, port: boot.localPort }, boot,
-        setOnline, locked, undefined, this.security, tunnel.request);
+        setOnline, detach, undefined, this.security, tunnel.request);
       if (owner.path !== 'Reconnecting') replaceTerminal(owner.client);
       owner.client.start();
       this.changed();
-    } catch (error) { locked(); throw error; }
+    } catch (error) { detach(); throw error; }
   }
 
   dispose() {

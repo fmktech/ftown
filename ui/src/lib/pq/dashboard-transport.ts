@@ -9,7 +9,7 @@ export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnect
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
 export function workspaceDashboardTransport(initial: DeviceConnection, signal: AbortSignal, options: {
-  reconnect(): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void;
+  reconnect(): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void; unavailable(): void;
 }) {
   let relay: DeviceConnection | undefined;
   let direct: BrowserSession | undefined;
@@ -80,14 +80,18 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       }
       retryMs = 1000;
     } catch (error) {
-      if (!signal.aborted && !direct && !relay && error instanceof RelayAuthorizationError) { options.locked(); return; }
+      if (!signal.aborted && !direct && !relay && error instanceof RelayAuthorizationError) { options.unavailable(); return; }
       retryMs = Math.min(relay ? 60_000 : 10_000, 2 * retryMs);
     } finally {
       busy = false;
       if (!relay || !direct) schedule(restoreRelay ? 0 : retryMs);
     }
   }
-  const wake = () => { if (!document.hidden) schedule(0); };
+  const wake = () => {
+    if (document.hidden || signal.aborted) return;
+    if (Date.now() >= unlockUntil) options.locked();
+    else schedule(0);
+  };
   adopt(initial);
   window.addEventListener('online', wake);
   window.addEventListener('pageshow', wake);
