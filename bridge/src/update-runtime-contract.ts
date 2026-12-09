@@ -21,7 +21,8 @@ export interface PreparedRelease {
 }
 
 export interface RestartDescriptor {
-  mode: 'cloud' | 'local';
+  mode: 'cloud' | 'local' | 'workspace';
+  background?: boolean;
   home: string;
   dataDir: string;
   cwd: string;

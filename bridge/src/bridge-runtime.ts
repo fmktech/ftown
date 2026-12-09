@@ -1088,11 +1088,14 @@ program
       try { return commandName === 'ftown start' && realpathSync(process.argv[1]) === realpathSync(join(homedir(), '.ftown', 'cli', 'dist', 'ftown-cli.js')); }
       catch { return false; }
     })();
+    let stopping = false;
+    const workspaceUpdates = !workspaceConfigured || program.getOptionValueSource('allowUpdates') === 'cli';
     const updates = new BridgeUpdateCoordinator({
       bridgeId, currentVersion: BRIDGE_VERSION, stagingRoot, resuming: !!updateRestart,
-      restart: { mode: opts.local ? 'local' : 'cloud', home: updateHome, dataDir: join(updateHome, '.ftown', 'data'), cwd: process.cwd(),
+      restart: { mode: workspaceConfigured ? 'workspace' : opts.local ? 'local' : 'cloud',
+        background: process.env.FTOWN_BACKGROUND_BRIDGE === '1', home: updateHome, dataDir: join(updateHome, '.ftown', 'data'), cwd: process.cwd(),
         apiUrl: opts.apiUrl, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id },
-      support: () => !opts.allowUpdates || networkLocalOnly || workspaceConfigured ? 'not_enabled' : process.platform === 'win32' || !!opts.solo ||
+      support: () => !opts.allowUpdates || !workspaceUpdates || networkLocalOnly || stopping ? 'not_enabled' : process.platform === 'win32' || !!opts.solo ||
         !canonicalLaunch || realpathSync(dataDir) !== realpathSync(defaultDataDir) ? 'unsupported_launch' : null,
       busy: async () => {
         if (!resurrectionComplete || watchReattachInFlight.size) return true;
@@ -1450,7 +1453,7 @@ program
 
     partialStartup.push(() => clearTimeout(startupTimer));
     const autoUpdateTimer = setInterval(() => {
-      if (ready) void updates.checkAutomaticUpdate().catch(error => console.error('[Bridge] Automatic update check failed:', error));
+      if (ready && process.env.FTOWN_NO_AUTO_UPDATE !== '1') void updates.checkAutomaticUpdate().catch(error => console.error('[Bridge] Automatic update check failed:', error));
     }, 30 * 60_000);
     autoUpdateTimer.unref();
     partialStartup.push(() => clearInterval(autoUpdateTimer));
@@ -1512,6 +1515,18 @@ program
     };
     releaseForRestart = shutdown;
 
+    localApiServer.setLifecycle({
+      ready: () => ready && !stopping,
+      stop: () => {
+        if (stopping) return true;
+        if (updates.inProgress) return false;
+        try { assertUpdateReservationAllowed(homedir()); } catch { return false; }
+        stopping = true;
+        // Let the accepted response flush before closing local listeners.
+        setImmediate(() => void shutdownAndExit());
+        return true;
+      },
+    });
     let receivedStopSignal = false;
     const onStopSignal = (signal: NodeJS.Signals): void => {
       if (receivedStopSignal) {

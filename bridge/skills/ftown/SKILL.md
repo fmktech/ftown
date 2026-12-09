@@ -39,6 +39,8 @@ npx ftown@<new-version> setup
 
 Create the first bridge with `ftown init` or enroll another computer with `ftown join` and the invitation from the workspace writer. Then run `ftown start`. Open https://ftown.ia.br/ to use an enrolled browser or to pair it with the writer’s browser invitation. An existing account bridge can inspect its migration options with `ftown workspace cutover inspect`.
 
+For an enrolled workspace, `ftown start` runs in the background and logs to `~/.ftown/logs/bridge.log`. Use `ftown stop` to stop it gracefully, `--foreground` to attach it to the terminal, or `--allow-updates` to opt into periodic stable npm upgrades. For a custom data directory, pass the same `--data-dir` to stop. The log lives under that directory’s `logs/`.
+
 `ftown start --solo` serves a standalone LAN panel. `ftown start --local` runs an offline shell and CLI bridge. These explicit modes can check npm for updates at startup. Use `--no-update` or `FTOWN_NO_AUTO_UPDATE=1` to skip that check.
 
 Use `ftown setup --repair` to repair that current copied version or detect new

@@ -76,7 +76,7 @@ export async function withWorkspaceBridges(run: (fixture: {
       await writeFile(join(home, "owner"), label);
       const lan = "127.0.0.1:" + env.FTOWN_PEER_LAN_PORT;
       async function start() {
-        const proc = spawn(process.execPath, [cli, "start", "--api-url", UI_BASE_URL], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"] });
+        const proc = spawn(process.execPath, [cli, "start", "--foreground", "--api-url", UI_BASE_URL], { cwd: home, env, stdio: ["ignore", "pipe", "pipe"] });
         processes.push(proc);
         let ready = false;
         createInterface({ input: proc.stdout }).on("line", line => { if (line.includes("Ready and listening for commands")) ready = true; });

@@ -168,6 +168,7 @@ export async function reportUpdateReady(identity: { version: string; bridgeId: s
     const onMessage = (m: unknown) => { const v = m as Record<string, unknown> | null; if (v?.type === 'ready-ack' && v.operationId === c.operationId && v.token === c.token) { clearTimeout(timer); process.off('message', onMessage); resolvePromise(); } };
     process.on('message', onMessage); process.send!({ type: 'ready', operationId: c.operationId, token: c.token, ...identity }, error => { if (error) { clearTimeout(timer); process.off('message', onMessage); reject(new Error('Update readiness acknowledgement failed')); } });
   });
+  processContext = null;
 }
 export async function readUpdateReceipt(stagingRoot: string): Promise<UpdateReceipt | null> {
   const p = join(stagingRoot, 'operation.json');
@@ -196,12 +197,19 @@ function awaitMessage(child: ChildProcess, type: string, op: string, token: stri
   });
 }
 /** Forward only ordinary runtime settings and the explicit trusted-LAN opt-in. */
+const restartEnvironment = new Set([
+  'FTOWN_DIRECT_ADDRESS', 'FTOWN_NO_AUTO_UPDATE', 'FTOWN_PEER_HYBRID_TLS', 'FTOWN_PEER_LAN_ADDRESSES',
+  'FTOWN_PEER_LAN_PORT', 'FTOWN_WORKSPACE_BROWSER_BIND', 'FTOWN_WORKSPACE_BROWSER_CERT',
+  'FTOWN_WORKSPACE_BROWSER_KEY', 'FTOWN_WORKSPACE_BROWSER_ORIGIN', 'FTOWN_WORKSPACE_ENROLLMENT_PORT',
+  'FTOWN_WORKSPACE_NATIVE_PORT', 'FTOWN_WORKSPACE_PRESENCE',
+]);
+
 export function selectUpdateLaunchEnvironment(source: Record<string, unknown>): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(source)) {
     if (typeof value !== 'string') continue;
     if (/^(PATH|SHELL|TERM|LANG|LC_[A-Z_]+|TZ|TMPDIR)$/.test(name)
-      || (name === 'FTOWN_ALLOW_INSECURE_API' && value === '1')) result[name] = value;
+      || restartEnvironment.has(name) || (name === 'FTOWN_ALLOW_INSECURE_API' && value === '1')) result[name] = value;
   }
   return result;
 }
@@ -234,7 +242,7 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
     || prepared.jobDir !== join(restart.home, '.ftown', 'updates', prepared.operationId)
     || prepared.packageRoot !== join(prepared.jobDir, 'install', 'node_modules', 'ftown')
     || prepared.packageEntry !== join(prepared.packageRoot, 'dist', 'ftown-cli.js')
-    || restart.dataDir !== join(restart.home, '.ftown', 'data') || !['local','cloud'].includes(restart.mode)
+    || restart.dataDir !== join(restart.home, '.ftown', 'data') || !['local','cloud','workspace'].includes(restart.mode)
     || ![restart.bridgeId,restart.ownerId,restart.endpointId].every(x => typeof x === 'string' && x.length > 0 && x.length <= 256)) throw new Error('Invalid update handoff');
   privateDir(prepared.jobDir);
   const lock = readLock(restart.home); if (!lock || lock.operationId !== prepared.operationId || lock.ownerPid !== process.pid) throw new Error('Update reservation ownership lost');
@@ -244,7 +252,7 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
   const source = fileURLToPath(import.meta.url); const bytes = readFileSync(source);
   if (!source.endsWith('.js')) throw new Error('Update helper requires installed runtime');
   const fd = openSync(helperPath, 'wx', 0o500); try { writeFileSync(fd, bytes); } finally { closeSync(fd); } chmodSync(helperPath, 0o500);
-  const helper = fork(helperPath, ['--ftown-update-helper'], { detached: true, cwd: prepared.jobDir, env: { HOME: restart.home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, stdio: ['ignore','ignore','ignore','ipc'] });
+  const helper = fork(helperPath, ['--ftown-update-helper'], { detached: true, cwd: prepared.jobDir, env: { HOME: restart.home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, stdio: ['ignore', restart.background ? 'inherit' : 'ignore', restart.background ? 'inherit' : 'ignore', 'ipc'] });
   helper.on('error', () => undefined);
   if (!helper.pid) throw new Error('Update helper failed to start');
   try {
@@ -343,9 +351,11 @@ async function helperMain(): Promise<void> {
     const installed = join(restart.home, '.ftown', 'cli', 'dist', 'ftown-cli.js');
     const info = JSON.parse(readFileSync(join(restart.home, '.ftown', 'cli', 'package.json'), 'utf8')) as { version?: string; ftownUpdateProtocol?: number };
     if (info.version !== p.targetVersion || info.ftownUpdateProtocol !== 1) throw new Error('Installed update mismatch');
-    const args = [installed, 'start', '--allow-updates', '--data-dir', restart.dataDir, '--bridge-id', restart.bridgeId, '--api-url', restart.apiUrl];
+    const args = [installed, 'start', '--allow-updates', '--data-dir', restart.dataDir, '--api-url', restart.apiUrl];
+    if (restart.mode !== 'workspace') args.push('--bridge-id', restart.bridgeId);
+    if (restart.background) env.FTOWN_BACKGROUND_BRIDGE = '1';
     if (restart.mode === 'local') args.push('--local');
-    child = fork(installed, args.slice(1), { cwd: restart.cwd, env, detached: true, stdio: ['ignore','ignore','ignore','ipc'] });
+    child = fork(installed, args.slice(1), { cwd: restart.cwd, env, detached: true, stdio: ['ignore', restart.background ? 'inherit' : 'ignore', restart.background ? 'inherit' : 'ignore', 'ipc'] });
     const ready = await new Promise<boolean>((ok) => {
       const t = setTimeout(() => ok(false), 60_000);
       child!.on('message', m => { const v = m as Record<string, unknown> | null;

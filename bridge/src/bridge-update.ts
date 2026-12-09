@@ -80,6 +80,7 @@ export class BridgeUpdateCoordinator {
       this.operation.targetVersion === receipt.operation.targetVersion &&
       ['succeeded', 'failed'].includes(receipt.operation.phase)) this.operation = receipt.operation;
   }
+  get inProgress(): boolean { return this.active() || this.deps.admission.isFrozen; }
   private active(): boolean { return this.operation !== null && ['staging', 'prepared', 'restarting'].includes(this.operation.phase); }
   async snapshot(principal: VerifiedPrincipal, refresh = false): Promise<BridgeUpdateStatus> {
     await this.deps.authorize(principal, 'read');

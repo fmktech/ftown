@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,7 +20,7 @@ for (const path of [home, work, bin, source]) mkdirSync(path, { recursive: true 
 for (const [name, file] of [['node', process.execPath], ['bash', '/bin/bash'], ['sh', '/bin/sh']]) symlinkSync(file, join(bin, name));
 const env = { HOME: home, USERPROFILE: home, PATH: bin, SHELL: '/bin/sh', TERM: 'xterm-256color' };
 const ftown = join(home, '.ftown'), installed = join(ftown, 'ftown');
-let child; let output = '';
+let child; let background = false; let output = '';
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 async function invoke(file, args, expected = 0) {
   try {
@@ -83,10 +83,26 @@ try {
   assert.equal(existsSync(entry), false);
   await start(installed, local); await stop();
   await start(installed, ['start', ...local]); await stop();
+  background = true;
+  const launched = await invoke(installed, ['start', '--background', ...local]);
+  assert.match(launched.stdout, /Bridge running.*Logs:/);
+  const pointer = JSON.parse(readFileSync(join(ftown, 'bridge.json'), 'utf8'));
+  const log = join(ftown, 'logs', 'bridge.log');
+  assert.equal(statSync(log).mode & 0o077, 0);
+  assert.match(readFileSync(log, 'utf8'), /Ready and listening for commands/);
+  assert.match((await invoke(installed, ['start', '--background', ...local])).stdout, /Bridge already running/);
+  assert.equal(JSON.parse(readFileSync(join(ftown, 'bridge.json'), 'utf8')).pid, pointer.pid);
+  const unmanaged = await fetch(`http://127.0.0.1:${pointer.port}/api/bridge/process`, { method: 'POST' });
+  assert.equal(unmanaged.status, 401);
+  assert.match((await invoke(installed, ['stop'])).stdout, /Bridge stopped/);
+  background = false;
+  assert.equal(existsSync(join(ftown, 'bridge.json')), false);
+  assert.match(readFileSync(log, 'utf8'), /Shutting down/);
+  assert.match((await invoke(installed, ['stop'])).stdout, /not running/);
   console.log(JSON.stringify({ result: 'PASS', version, coldBareDefault: 'readiness error; no writes',
     explicitHelp: 'read-only', rootFlags: 'package symlink and installed alias after cache removal',
     explicitStart: true, harnessStatus: true, cloud: false, providers: false, database: false,
     cleanup: 'owned process groups and scratch HOME/cache/workspace removed' }));
 } finally {
-  try { await stop(); } finally { rmSync(temporary, { recursive: true, force: true }); }
+  try { if (background) await invoke(installed, ['stop']); await stop(); } finally { rmSync(temporary, { recursive: true, force: true }); }
 }

@@ -297,12 +297,17 @@ This installs that version's CLI/runtime assets, hooks/plugins, ftown skill and
 PATH entries. The skill is linked into `~/.agents/skills`, `~/.claude/skills`,
 and the OpenCode skills directory (`$OPENCODE_CONFIG_DIR/skills`, otherwise
 `$XDG_CONFIG_HOME/opencode/skills` or `~/.config/opencode/skills`). Start that
-copied version with `ftown start`, or use `ftown start --solo` for Solo.
-`npx ftown start` accepts the same options. The installed alias runs
-independently of the original npm cache. Before startup, it checks npm for a newer
-version and installs it with setup; use `ftown start --no-update` or
-`FTOWN_NO_AUTO_UPDATE=1` to skip this check. Offline checks are skipped. CI and
-Docker Solo images do not automatically update. Ordinary bridge
+copied version with `ftown start`. It runs a workspace bridge in the background
+and appends logs to `~/.ftown/logs/bridge.log`. Run `ftown stop` to stop it
+gracefully, or use `ftown start --foreground` with a service manager or for
+interactive logs. For a custom data directory, use the same `--data-dir` with
+both commands. Its log is under that directory’s `logs/`.
+
+`ftown start --solo` and `ftown start --local` remain foreground commands unless
+you pass `--background`. These modes can check npm at startup. Use `--no-update`
+to skip that check, or set `FTOWN_NO_AUTO_UPDATE=1` to also skip periodic
+automatic checks. The installed alias runs independently of the original npm
+cache. CI and Docker Solo images do not automatically update. Ordinary bridge
 starts only check readiness, including the OpenCode skill link, and write
 runtime connection state. They do not create the link. Use installed
 `ftown setup --repair` to recheck the current copied version, restore its
@@ -314,7 +319,7 @@ safely repeat them while preserving customized assets and saved data.
 
 Setup provides:
 
-- `ftown` — `setup`, `start`, `sessions`, `harness`, and `env` commands (existing launchers remain compatible)
+- `ftown` — `setup`, `start`, `stop`, `sessions`, `harness`, and `env` commands (existing launchers remain compatible)
 - `~/.ftown/harness-agent.md` — short pointer to the authoritative installed ftown skill
 - `~/.ftown/bridge.json` — port + token while bridge is running
 
@@ -475,11 +480,11 @@ Initialize the first bridge or join an existing workspace, then run `ftown start
 
 ## Upgrade notes
 
-The dashboard can check an approved bridge for a stable update. Assisted updates
-are enabled by default for an unsupervised single bridge on POSIX, started from
-its installed CLI with `ftown start` and the default FTown home and data directory.
-Use `ftown start --no-allow-updates` to disable them; older bridges may need
-`ftown start --allow-updates`. Supported bridges check for a stable release every 30 minutes and update automatically.
+Enable automatic upgrades for an enrolled workspace bridge with
+`ftown start --allow-updates`. This opts the installed CLI into the stable npm
+release channel. Supported bridges check every 30 minutes. Run with
+`--no-allow-updates` to disable assisted upgrades. For a service manager, let
+the manager own upgrades and use `--foreground --no-allow-updates`.
 You can also start an update from Computers. Running tmux sessions stay active while
 the bridge restarts and reattaches. Updates wait for direct sessions to finish. Windows, Solo, development builds, custom
 instances and service-managed bridges use their normal manager or manual setup

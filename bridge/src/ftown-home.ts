@@ -45,3 +45,12 @@ export function resolveFtownHome(dataDir: string, defaultDataDir?: string): stri
 
 /** Compatibility helper for tests; default resolution no longer caches HOME. */
 export function resetFtownHomeForTests(): void {}
+
+export function startupDataDir(args: string[]): string {
+  let dataDir = resolveDefaultDataDir();
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--data-dir' && args[i + 1]) dataDir = resolve(args[++i]);
+    else if (args[i].startsWith('--data-dir=')) dataDir = resolve(args[i].slice('--data-dir='.length));
+  }
+  return dataDir;
+}
