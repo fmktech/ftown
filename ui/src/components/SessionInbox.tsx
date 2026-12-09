@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ManualInputNotice } from "@/lib/hook-events";
 import { isWithParentNotice } from "@/lib/hook-events";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
@@ -147,7 +147,7 @@ export function SessionInboxTrigger({ count, collapsed, open, onOpen, buttonRef 
   </button>;
 }
 
-export function SessionInboxPage({ entries, open, onClose, onOpenSession, onDismiss, onReply, onAnswer }: { entries: readonly InboxEntry[]; open: boolean; onClose: () => void; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult> }) {
+export function SessionInboxPage({ entries, open, onClose, onOpenSession, onDismiss, onReply, onAnswer, notificationSettings }: { entries: readonly InboxEntry[]; open: boolean; onClose: () => void; onOpenSession: (id: string) => void; onDismiss: (entry: InboxEntry) => Promise<void>; onReply: (entry: InboxEntry, message: string) => Promise<void>; onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>; notificationSettings?: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [answerNotice, setAnswerNotice] = useState<{ message: string; warn: boolean } | null>(null);
   useEffect(() => { if (open) heading.current?.focus(); setAnswerNotice(null); }, [open]);
@@ -161,6 +161,7 @@ export function SessionInboxPage({ entries, open, onClose, onOpenSession, onDism
   return <section aria-label="Inbox" hidden={!open} className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[var(--bg-surface)] text-[var(--text-primary)]">
     <div className="mx-auto w-full max-w-3xl p-4 sm:p-6">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h1 ref={heading} tabIndex={-1} className="text-lg font-semibold">Inbox</h1><button type="button" aria-label="Back to workspace" title="Back to workspace" className="btn-ghost inline-flex h-11 w-11 items-center justify-center sm:h-8 sm:w-8 [@media(pointer:coarse)]:!h-11 [@media(pointer:coarse)]:!w-11" style={{ padding: 0 }} onClick={onClose}><svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5m7-7-7 7 7 7" /></svg></button></div>
+      {notificationSettings}
       {answerNotice && <p role="status" className={`mb-3 rounded-md border border-[var(--border-muted)] p-2 text-sm ${answerNotice.warn ? "text-[var(--status-pending)]" : "text-[var(--text-primary)]"}`}>{answerNotice.message}</p>}
       {entries.length ? <div className="space-y-3">{entries.map(entry => <InboxItem key={noticeKey(entry.session.id, entry.notice)} entry={entry} onOpenSession={onOpenSession} onDismiss={onDismiss} onReply={onReply} onAnswer={answer} />)}</div> : <p className="text-sm text-[var(--text-muted)]">No messages.</p>}
     </div>

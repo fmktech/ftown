@@ -5,10 +5,17 @@ const wasm = '/workspace/ftown-tls.wasm';
 const build = new URL(self.location.href).searchParams.get('build');
 const cacheName = 'ftown-workspace-shell-' + build;
 const assetPath = /^\/_next\/static\/[a-zA-Z0-9_./%()~-]+\.(?:js|css|woff2?)$/;
+const workspaceAssets = [
+  '/workspace/manifest.json',
+  '/workspace/favicon.png',
+  '/workspace/apple-touch-icon.png',
+  '/workspace/icon-192.png',
+  '/workspace/icon-512.png',
+];
 function asset(value, base) {
   const url = new URL(value, base);
   const deployment = !url.search || /^\?dpl=[a-zA-Z0-9_-]{1,100}$/.test(url.search);
-  return url.origin === origin && deployment && (assetPath.test(url.pathname) || url.pathname === wasm) ? url.href : null;
+  return url.origin === origin && deployment && (assetPath.test(url.pathname) || url.pathname === wasm || workspaceAssets.includes(url.pathname)) ? url.href : null;
 }
 function request(url) {
   return new Request(url, { credentials: 'omit', redirect: 'error', cache: 'reload', referrerPolicy: 'no-referrer' });
@@ -19,7 +26,7 @@ async function cacheShell() {
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) throw new Error('Workspace shell unavailable');
   const html = await response.clone().text();
   if (!html.includes('<meta name="ftown-workspace-build" content="' + build + '"')) throw new Error('Workspace build changed');
-  const resources = new Set([new URL(wasm, origin).href]);
+  const resources = new Set([wasm, ...workspaceAssets].map(path => new URL(path, origin).href));
   for (const match of html.matchAll(/\b(?:src|href)=["']([^"']+)["']/g)) {
     const url = asset(match[1], origin);
     if (url) resources.add(url);
@@ -70,4 +77,24 @@ self.addEventListener('fetch', event => {
   } else if (asset(req.url, origin)) {
     event.respondWith((async () => (await (await caches.open(cacheName)).match(req.url)) ?? fetch(req))());
   }
+});
+
+self.addEventListener('notificationclick', event => {
+  const data = event.notification.data;
+  if (data?.type !== 'ftown-workspace-attention' || !/^[A-Za-z0-9_-]{1,200}$/.test(data.sessionId) ||
+      (data.attentionId !== null && !/^[A-Za-z0-9_-]{1,200}$/.test(data.attentionId))) return;
+  event.notification.close();
+  event.waitUntil((async () => {
+    const pages = await self.clients.matchAll({ type: 'window' });
+    const page = pages.find(client => new URL(client.url).pathname === shell);
+    if (page) {
+      page.postMessage({ type: 'ftown-open-session', sessionId: data.sessionId, attentionId: data.attentionId });
+      await page.focus();
+      return;
+    }
+    const url = new URL(shell, origin);
+    url.searchParams.set('session', data.sessionId);
+    if (data.attentionId) url.searchParams.set('attention', data.attentionId);
+    await self.clients.openWindow(url.href);
+  })());
 });

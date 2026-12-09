@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { WorkspaceMember, WorkspaceSnapshot } from "../../../bridge/src/workspace/pq/ledger-core";
 import { WorkspaceAccessMap, workspaceAccessNodes } from "./WorkspaceAccessMap";
@@ -33,4 +33,18 @@ it("shows no live edge when no bridge is online and renders device actions", () 
   expect(screen.getByRole("button", { name: "Add device" })).toBeTruthy();
   expect(screen.getByText("Workspace roster")).toBeTruthy();
   expect(document.querySelectorAll('[data-certainty="current"]').length).toBe(0);
+});
+
+it("keeps a renamed client’s display name across reloads without changing its signed label", () => {
+  const map = <WorkspaceAccessMap roster={roster} computers={[]} currentEndpointId="ep-me" />;
+  const view = render(map);
+  fireEvent.click(screen.getByRole("button", { name: /Browser app:/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Display name on this device" }), { target: { value: "My phone" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+  expect(screen.getByRole("button", { name: /Browser My phone:/ })).toBeTruthy();
+  view.unmount();
+  render(map);
+  expect(screen.getByRole("button", { name: /Browser My phone:/ })).toBeTruthy();
+  expect(roster.members.find(member => member.id === "app")?.label).toBe("app");
+  localStorage.clear();
 });
