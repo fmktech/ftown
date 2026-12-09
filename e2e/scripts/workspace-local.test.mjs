@@ -127,7 +127,7 @@ test('two real workspace bridges cold-reconnect and keep application traffic on 
   }
 
   async function start(peer) {
-    const started = capture(spawn(process.execPath, [cli, 'start', '--local-only', '--api-url', accountUrl], {
+    const started = capture(spawn(process.execPath, [cli, 'start', '--foreground', '--local-only', '--api-url', accountUrl], {
       cwd: peer.home, env: peer.env, stdio: ['ignore', 'pipe', 'pipe'],
     }));
     processes.push(started);
