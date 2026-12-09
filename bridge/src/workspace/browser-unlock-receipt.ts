@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { challenge, signPq, verifyPq } from './authority.js';
 import { WORKSPACE_BROWSER_UNLOCK_MS } from './browser-unlock-lifetime.js';
-import { EXTENDED_UNLOCK_NONCE_MARKER, WORKSPACE_UNLOCK_NONCE_PREFIX, type WorkspaceUnlockReceipt } from './pq/session-protocol.js';
+import { COMPATIBLE_UNLOCK_NONCE_MARKER, WORKSPACE_UNLOCK_NONCE_PREFIX, type WorkspaceUnlockReceipt } from './pq/session-protocol.js';
 
 const domain = 'pq-browser-workspace-unlock-v1';
 
@@ -13,7 +13,7 @@ export function unlockNonce(now: number, generation: number): string {
     bytes.write(WORKSPACE_UNLOCK_NONCE_PREFIX, 0, 'ascii');
     bytes.writeUIntBE(Math.floor(now), 6, 6);
     bytes.writeUInt32BE(generation, 12);
-    bytes.write(EXTENDED_UNLOCK_NONCE_MARKER, 16, 'ascii');
+    bytes.write(COMPATIBLE_UNLOCK_NONCE_MARKER, 16, 'ascii');
   }
   return bytes.toString('base64url');
 }

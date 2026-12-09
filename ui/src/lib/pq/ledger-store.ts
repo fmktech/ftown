@@ -3,7 +3,7 @@ import {
   ML_DSA_87_SIGNATURE_BYTES, ML_DSA_87_SPKI_PREFIX, advanceWorkspaceView, bundleSchema, mlDsa87Spki, mlKem1024Spki, verifyWorkspaceState,
   type LedgerHooks, type WorkspaceBundle, type WorkspaceSnapshot,
 } from "../../../../bridge/src/workspace/pq/ledger-core";
-import { isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt } from "../../../../bridge/src/workspace/pq/session-protocol";
+import { isWorkspaceUnlockReceipt, receiptUsesLegacyLifetime, type WorkspaceUnlockReceipt } from "../../../../bridge/src/workspace/pq/session-protocol";
 import { appContext, type AppContext } from "./capabilities";
 import { DEVICES, ROSTERS, deviceKey, openDeviceDatabase, requestResult, transactionDone, type StoredDevice } from "./device-store";
 import type { FtownTls } from "./wasm";
@@ -19,6 +19,7 @@ export interface RosterRecord {
   bundle: WorkspaceBundle | null;
   quarantined?: { reason: string; at: number };
   unlockReceipt?: WorkspaceUnlockReceipt;
+  legacyUnlockReceipt?: WorkspaceUnlockReceipt;
 }
 
 export class RosterQuarantinedError extends Error {
@@ -71,7 +72,8 @@ function activeUnlockReceipt(value: unknown, snapshot: WorkspaceSnapshot): Works
 }
 
 /** The browser record and its receipt share one lifetime, including removal and quarantine. */
-export async function saveWorkspaceUnlock(device: StoredDevice, receipt: WorkspaceUnlockReceipt, snapshot: WorkspaceSnapshot) {
+export async function saveWorkspaceUnlock(device: StoredDevice, receipt: WorkspaceUnlockReceipt, snapshot: WorkspaceSnapshot,
+  legacyReceipt?: WorkspaceUnlockReceipt) {
   if (device.appContext !== appContext() || receipt.body.member !== device.endpoint.endpoint.id ||
       receipt.body.account !== device.account?.id || !activeUnlockReceipt(receipt, snapshot)) return;
   const db = await openDeviceDatabase();
@@ -87,17 +89,30 @@ export async function saveWorkspaceUnlock(device: StoredDevice, receipt: Workspa
       request.onsuccess = () => {
         const record = request.result as RosterRecord | undefined;
         if (record?.workspaceId !== device.workspaceId || record.appContext !== device.appContext || record.quarantined) return;
-        const existing = activeUnlockReceipt(record.unlockReceipt, snapshot);
-        if (existing?.body.member === receipt.body.member && existing.body.account === receipt.body.account &&
-            existing.body.expiresAt >= receipt.body.expiresAt) return;
-        store.put({ ...record, unlockReceipt: receipt } satisfies RosterRecord);
+        let unlockReceipt = activeUnlockReceipt(record.unlockReceipt, snapshot);
+        let legacyUnlockReceipt = activeUnlockReceipt(record.legacyUnlockReceipt, snapshot);
+        if (unlockReceipt && receiptUsesLegacyLifetime(unlockReceipt)) {
+          if (!legacyUnlockReceipt || legacyUnlockReceipt.body.expiresAt < unlockReceipt.body.expiresAt) legacyUnlockReceipt = unlockReceipt;
+          unlockReceipt = undefined;
+        }
+        for (const candidate of [receipt, legacyReceipt]) {
+          if (!candidate || candidate.body.member !== receipt.body.member || candidate.body.account !== receipt.body.account ||
+              !activeUnlockReceipt(candidate, snapshot)) continue;
+          if (receiptUsesLegacyLifetime(candidate)) {
+            if (!legacyUnlockReceipt || candidate.body.expiresAt > legacyUnlockReceipt.body.expiresAt) legacyUnlockReceipt = candidate;
+          } else if (!unlockReceipt || candidate.body.expiresAt > unlockReceipt.body.expiresAt) {
+            unlockReceipt = candidate;
+          }
+        }
+        store.put({ ...record, unlockReceipt: unlockReceipt ?? legacyUnlockReceipt,
+          legacyUnlockReceipt: unlockReceipt ? legacyUnlockReceipt : undefined } satisfies RosterRecord);
       };
     };
     await done;
   } finally { db.close(); }
 }
 
-type AcceptedRoster = { snapshot: WorkspaceSnapshot; changed: boolean; unlockReceipt?: WorkspaceUnlockReceipt };
+type AcceptedRoster = { snapshot: WorkspaceSnapshot; changed: boolean; unlockReceipt?: WorkspaceUnlockReceipt; legacyUnlockReceipt?: WorkspaceUnlockReceipt };
 
 /**
  * Verifies `next` and stores it when it advances the stored view. Divergent history or a dropped revocation
@@ -123,9 +138,11 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
         try {
           let previous: WorkspaceBundle | null = null;
           let cachedReceipt: unknown;
+          let cachedLegacyReceipt: unknown;
           if (stored.result !== undefined) {
             const record = validRecord(stored.result, key, workspaceId, context);
             cachedReceipt = record.unlockReceipt;
+            cachedLegacyReceipt = record.legacyUnlockReceipt;
             if (record.bundle !== null) {
               // Re-verify what is stored, including signatures, before it decides what may replace it.
               verifyWorkspaceState(record.bundle, workspaceId, hooks);
@@ -146,10 +163,11 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
             throw error;
           }
           const unlockReceipt = activeUnlockReceipt(cachedReceipt, result.state);
-          if (result.changed || (cachedReceipt !== undefined && !unlockReceipt)) {
-            rosters.put({ key, workspaceId, appContext: context, bundle: result.bundle, unlockReceipt } satisfies RosterRecord);
+          const legacyUnlockReceipt = activeUnlockReceipt(cachedLegacyReceipt, result.state);
+          if (result.changed || (cachedReceipt !== undefined && !unlockReceipt) || (cachedLegacyReceipt !== undefined && !legacyUnlockReceipt)) {
+            rosters.put({ key, workspaceId, appContext: context, bundle: result.bundle, unlockReceipt, legacyUnlockReceipt } satisfies RosterRecord);
           }
-          outcome = { snapshot: result.state, changed: result.changed, unlockReceipt };
+          outcome = { snapshot: result.state, changed: result.changed, unlockReceipt, legacyUnlockReceipt };
         } catch (error) { fail(error); }
       };
     };

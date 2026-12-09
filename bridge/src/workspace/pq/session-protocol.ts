@@ -1,3 +1,4 @@
+import { LEGACY_BROWSER_UNLOCK_MS } from '../browser-unlock-lifetime.js';
 /**
  * Wire protocol of the authenticated browser session, carried inside TLS 1.3 between a browser device and a bridge.
  * Shared by both ends; no platform imports.
@@ -20,6 +21,7 @@ export const EXPORTER_LENGTH = 32;
 // Encoded into ordinary v1 nonces so legacy clients can still complete their bridge-local unlock.
 export const WORKSPACE_UNLOCK_NONCE_PREFIX = 'ftwu01';
 export const EXTENDED_UNLOCK_NONCE_MARKER = 'ftwu02';
+export const COMPATIBLE_UNLOCK_NONCE_MARKER = 'ftwu03';
 const encodedUnlockNoncePrefix = toBase64Url(utf8(WORKSPACE_UNLOCK_NONCE_PREFIX));
 export const DEVICE_AUTH_LABEL = 'EXPERIMENTAL ftown workspace device auth v1';
 export const ACCOUNT_UNLOCK_LABEL = 'EXPERIMENTAL ftown workspace account unlock v1';
@@ -59,9 +61,26 @@ export function supportsWorkspaceUnlock(nonce: string, generation: number): bool
   return new DataView(bytes.buffer).getUint32(12) === generation;
 }
 
-export function supportsExtendedWorkspaceUnlock(nonce: string, generation: number): boolean {
+function advertisesUnlockMarker(nonce: string, generation: number, marker: string): boolean {
   return supportsWorkspaceUnlock(nonce, generation) &&
-    toBase64Url(fromBase64Url(nonce, 32).subarray(16, 22)) === toBase64Url(utf8(EXTENDED_UNLOCK_NONCE_MARKER));
+    toBase64Url(fromBase64Url(nonce, 32).subarray(16, 22)) === toBase64Url(utf8(marker));
+}
+
+export function supportsCompatibleWorkspaceUnlock(nonce: string, generation: number): boolean {
+  return advertisesUnlockMarker(nonce, generation, COMPATIBLE_UNLOCK_NONCE_MARKER);
+}
+
+export function supportsExtendedWorkspaceUnlock(nonce: string, generation: number): boolean {
+  return supportsCompatibleWorkspaceUnlock(nonce, generation) ||
+    advertisesUnlockMarker(nonce, generation, EXTENDED_UNLOCK_NONCE_MARKER);
+}
+
+export function receiptUsesLegacyLifetime(receipt: WorkspaceUnlockReceipt): boolean {
+  try {
+    const timestamp = new DataView(fromBase64Url(receipt.body.nonce, 32).buffer);
+    const issuedAt = timestamp.getUint16(6) * 2 ** 32 + timestamp.getUint32(8);
+    return receipt.body.expiresAt <= issuedAt + LEGACY_BROWSER_UNLOCK_MS;
+  } catch { return false; }
 }
 
 /** The WebAuthn challenge that unlocks a device's account on this bridge for this TLS session. */
@@ -168,7 +187,7 @@ export type ClientApp =
   | { t: 'pong'; id: string };
 export type ClientSession =
   | { t: 'roster' }
-  | { t: 'unlock'; credentialId: string; assertion: PasskeyAssertion; workspaceReceipt?: true; extendedUnlock?: true }
+  | { t: 'unlock'; credentialId: string; assertion: PasskeyAssertion; workspaceReceipt?: true; extendedUnlock?: true; compatibleUnlock?: true }
   | { t: 'resume-unlock'; receipt: WorkspaceUnlockReceipt }
   | ClientApp;
 export type ClientPair = { t: 'pair'; id: number; op: PairOp; body: unknown };
@@ -180,7 +199,7 @@ export type Refused = { t: 'refused'; reason: 'unknown' | 'expired' };
 export type RosterChunk = { t: 'roster'; seq: number; last: boolean; data: string };
 export type ServerSession =
   | RosterChunk
-  | { t: 'unlocked'; until: number; receipt?: WorkspaceUnlockReceipt }
+  | { t: 'unlocked'; until: number; receipt?: WorkspaceUnlockReceipt; legacyReceipt?: WorkspaceUnlockReceipt }
   | { t: 'unlock-refused'; nonce: string }
   | { t: 'locked'; nonce: string }
   | { t: 'rpc'; id: number; status: number; body?: unknown }
@@ -255,7 +274,8 @@ export function parseClientSession(value: Record<string, unknown>): ClientSessio
   const ok = (() => {
     switch (value.t) {
       case 'roster': return keys(value, ['t']);
-      case 'unlock': return keys(value, ['t', 'credentialId', 'assertion'], ['workspaceReceipt', 'extendedUnlock']) &&
+      case 'unlock': return keys(value, ['t', 'credentialId', 'assertion'], ['workspaceReceipt', 'extendedUnlock', 'compatibleUnlock']) &&
+        (value.compatibleUnlock === undefined || (value.compatibleUnlock === true && value.extendedUnlock === true)) &&
         (value.extendedUnlock === undefined || (value.extendedUnlock === true && value.workspaceReceipt === true)) &&
         (value.workspaceReceipt === undefined || value.workspaceReceipt === true) && str(value.credentialId, CREDENTIAL_ID) && assertion(value.assertion);
       case 'resume-unlock': return keys(value, ['t', 'receipt']) && isWorkspaceUnlockReceipt(value.receipt);
@@ -299,7 +319,8 @@ export function parseServerSession(value: Record<string, unknown>): ServerSessio
   const ok = (() => {
     switch (value.t) {
       case 'roster': return rosterChunk(value);
-      case 'unlocked': return keys(value, ['t', 'until'], ['receipt']) && stamp(value.until) &&
+      case 'unlocked': return keys(value, ['t', 'until'], ['receipt', 'legacyReceipt']) && stamp(value.until) &&
+        (value.legacyReceipt === undefined || (isWorkspaceUnlockReceipt(value.receipt) && isWorkspaceUnlockReceipt(value.legacyReceipt))) &&
         (value.receipt === undefined || isWorkspaceUnlockReceipt(value.receipt));
       case 'unlock-refused': case 'locked': return keys(value, ['t', 'nonce']) && str(value.nonce, NONCE);
       case 'rpc': return keys(value, ['t', 'id', 'status'], ['body']) && msgId(value.id) &&

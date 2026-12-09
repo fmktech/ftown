@@ -9,7 +9,7 @@ import {
   ACCOUNT_UNLOCK_LABEL, DEVICE_AUTH_LABEL, EXPORTER_LENGTH, FrameDecoder, MAX_PAIR_IN_FLIGHT, MAX_RPC_IN_FLIGHT, MAX_SDP_BYTES,
   MAX_SOCKETS, MAX_WS_DATA_CHARS, RosterAssembler, SESSION_VERSION, TLS_PROFILE, accountUnlockChallenge, deviceAuthChallenge,
   encodeMessage, exporterContext, isRpcPath, pairReceiptApproved, parseClientSession, parseServerOpening, parseServerPair,
-  parseServerSession, supportsExtendedWorkspaceUnlock, supportsWorkspaceUnlock, isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt, type PairOp, type PasskeyAssertion, type RpcPath, type View,
+  parseServerSession, receiptUsesLegacyLifetime, supportsCompatibleWorkspaceUnlock, supportsExtendedWorkspaceUnlock, supportsWorkspaceUnlock, isWorkspaceUnlockReceipt, type WorkspaceUnlockReceipt, type PairOp, type PasskeyAssertion, type RpcPath, type View,
 } from './session-protocol.js';
 
 /** What the session needs from one TLS client connection of the WASM module. */
@@ -30,7 +30,7 @@ export type TlsPins =
   | { spki?: undefined; spkiSha256: Uint8Array; certSha256?: Uint8Array };
 export interface TlsEngine { tlsClient(pins: TlsPins): TlsClientEngine }
 
-export type UnlockState = { unlocked: true; until: number; receipt?: WorkspaceUnlockReceipt } | { unlocked: false };
+export type UnlockState = { unlocked: true; until: number; receipt?: WorkspaceUnlockReceipt; legacyReceipt?: WorkspaceUnlockReceipt } | { unlocked: false };
 export interface SessionSocket {
   readonly id: string;
   send(data: string): Promise<void>;
@@ -43,7 +43,7 @@ export interface BrowserSession {
   readonly unlockState: UnlockState;
   unlock(assert: (challenge: Uint8Array) => Promise<{ credentialId: string; assertion: PasskeyAssertion }>): Promise<UnlockState>;
   /** Reuse an existing passkey confirmation. False means a fresh passkey confirmation is required. */
-  resumeUnlock(receipt: WorkspaceUnlockReceipt): Promise<boolean>;
+  resumeUnlock(receipt: WorkspaceUnlockReceipt, legacyReceipt?: WorkspaceUnlockReceipt): Promise<boolean>;
   fetchRoster(): Promise<unknown>;
   rpc(path: RpcPath, packet: unknown, signal?: AbortSignal): Promise<{ status: number; body?: unknown }>;
   /** Resolves once the bridge opened the socket; rejects when it refused. */
@@ -219,7 +219,7 @@ export function connectBrowserSession(options: {
   let unlockState: UnlockState = { unlocked: false };
   let nonce: string | null = null;
   let unlockPending: ReturnType<typeof deferred<UnlockState>> | null = null;
-  let unlockReply: { requestedReceiptFor?: string } | null = null;
+  let unlockReply: { requestedReceiptFor?: string; compatible?: boolean } | null = null;
   let roster: { assembler: RosterAssembler; done: ReturnType<typeof deferred<unknown>> } | null = null;
   const rpcs = new Map<number, { done: ReturnType<typeof deferred<{ status: number; body?: unknown }>>; abandoned: boolean }>();
   let nextRpc = 1;
@@ -309,13 +309,16 @@ export function connectBrowserSession(options: {
       }
       case 'unlocked': {
         if (!unlockPending || !unlockReply) return violation();
-        const body = message.receipt?.body;
-        if (body && (body.credentialId !== unlockReply.requestedReceiptFor || body.workspace !== workspaceId ||
-            body.issuer !== bridge.memberId || body.member !== device.memberId || body.account !== device.accountId ||
-            body.generation !== bridgeView.generation || body.nonce !== nonce || body.expiresAt !== message.until)) return violation();
+        const matches = (body: WorkspaceUnlockReceipt['body']) => body.credentialId === unlockReply?.requestedReceiptFor &&
+          body.workspace === workspaceId && body.issuer === bridge.memberId && body.member === device.memberId &&
+          body.account === device.accountId && body.generation === bridgeView.generation && body.nonce === nonce;
+        const { receipt, legacyReceipt } = message;
+        if (receipt && (!matches(receipt.body) || receipt.body.expiresAt !== message.until)) return violation();
+        if (legacyReceipt && (!unlockReply.compatible || !matches(legacyReceipt.body) ||
+            !receiptUsesLegacyLifetime(legacyReceipt) || legacyReceipt.body.expiresAt > message.until)) return violation();
         unlockReply = null;
         nonce = null;
-        unlockState = { unlocked: true, until: message.until, ...(message.receipt && { receipt: message.receipt }) };
+        unlockState = { unlocked: true, until: message.until, ...(receipt && { receipt }), ...(legacyReceipt && { legacyReceipt }) };
         unlockPending.resolve(unlockState);
         unlockPending = null;
         return;
@@ -426,7 +429,8 @@ export function connectBrowserSession(options: {
       unlockPending = pending;
       try {
         const workspaceReceipt = supportsWorkspaceUnlock(nonce, bridgeView.generation);
-        const extendedUnlock = supportsExtendedWorkspaceUnlock(nonce, bridgeView.generation);
+        // Request 30 days only when the bridge can also issue a receipt older bridges accept.
+        const compatible = supportsCompatibleWorkspaceUnlock(nonce, bridgeView.generation);
         const binding = channel.exporter(ACCOUNT_UNLOCK_LABEL, context);
         const challenge = accountUnlockChallenge(hooks, {
           workspaceId, bridge: bridge.memberId, member: device.memberId, account: device.accountId, binding, nonce,
@@ -434,12 +438,12 @@ export function connectBrowserSession(options: {
         binding.fill(0);
         const { credentialId, assertion } = await assert(challenge);
         const message = { t: 'unlock', credentialId, ...(workspaceReceipt && { workspaceReceipt: true }),
-          ...(extendedUnlock && { extendedUnlock: true }), assertion: {
+          ...(compatible && { extendedUnlock: true, compatibleUnlock: true }), assertion: {
           authenticatorData: assertion?.authenticatorData, clientDataJSON: assertion?.clientDataJSON, signature: assertion?.signature,
         } };
         parseClientSession(message);
         if (unlockPending !== pending) throw new SessionClosed('Session closed');
-        unlockReply = workspaceReceipt ? { requestedReceiptFor: credentialId } : {};
+        unlockReply = workspaceReceipt ? { requestedReceiptFor: credentialId, compatible } : {};
         await channel.send(message);
       } catch (error) {
         if (unlockPending === pending) unlockPending = null;
@@ -447,12 +451,16 @@ export function connectBrowserSession(options: {
       }
       return pending.promise;
     },
-    async resumeUnlock(receipt) {
+    async resumeUnlock(receipt, legacyReceipt) {
       if (channel.closed) throw new SessionClosed('Session closed');
       if (unlockState.unlocked) return true;
       if (unlockPending) throw new Error('Unlock already in progress');
-      if (!nonce || !supportsWorkspaceUnlock(nonce, bridgeView.generation) || !isWorkspaceUnlockReceipt(receipt) ||
-          receipt.body.workspace !== workspaceId || receipt.body.member !== device.memberId ||
+      if (!nonce || !supportsWorkspaceUnlock(nonce, bridgeView.generation) || !isWorkspaceUnlockReceipt(receipt)) return false;
+      if (!supportsExtendedWorkspaceUnlock(nonce, bridgeView.generation) && !receiptUsesLegacyLifetime(receipt)) {
+        if (!legacyReceipt) return false;
+        receipt = legacyReceipt;
+      }
+      if (!isWorkspaceUnlockReceipt(receipt) || receipt.body.workspace !== workspaceId || receipt.body.member !== device.memberId ||
           receipt.body.account !== device.accountId || receipt.body.generation !== bridgeView.generation) return false;
       const pending = deferred<UnlockState>();
       unlockPending = pending;

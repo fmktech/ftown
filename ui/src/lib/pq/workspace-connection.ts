@@ -111,7 +111,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     const session = await authenticate(link.carrier);
     const bundle = await session.fetchRoster();
     signal.throwIfAborted();
-    const { snapshot, unlockReceipt } = await acceptRosterUpdate(workspaceId, bundle, wasm);
+    const { snapshot, unlockReceipt, legacyUnlockReceipt } = await acceptRosterUpdate(workspaceId, bundle, wasm);
     checked(snapshot);
     if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('This bridge needs a current workspace roster');
     signal.throwIfAborted();
@@ -119,21 +119,21 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
       const result = await session.unlock(assert);
       if (result.unlocked && result.receipt && result.receipt.body.issuer === bridge.id) {
         // This connection is already unlocked if persistent browser storage is full.
-        await saveWorkspaceUnlock(device, result.receipt, snapshot).catch(() => {});
+        await saveWorkspaceUnlock(device, result.receipt, snapshot, result.legacyReceipt).catch(() => {});
       }
       return result;
     };
-    return { session, snapshot, authenticate, unlock, unlockReceipt, close() { session.close(); return link.close(); } };
+    return { session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
   } catch (error) { link.close(); throw error; }
 }
 
 export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
   const link = await verifiedDeviceLink(device, target, signal);
   try {
-    const receipt = link.unlockReceipt;
+    const { unlockReceipt, legacyUnlockReceipt, ...connection } = link;
+    const receipt = unlockReceipt ?? legacyUnlockReceipt;
     if (!link.session.unlockState.unlocked && receipt?.body.member === device.endpoint.endpoint.id &&
-        receipt.body.account === device.account?.id) await link.session.resumeUnlock(receipt);
-    const { unlockReceipt: _receipt, ...connection } = link;
+        receipt.body.account === device.account?.id) await link.session.resumeUnlock(receipt, legacyUnlockReceipt);
     return connection;
   } catch (error) { await link.close(); throw error; }
 }
