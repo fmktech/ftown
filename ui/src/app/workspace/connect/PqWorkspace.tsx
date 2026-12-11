@@ -80,10 +80,12 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   useEffect(() => {
     if (invite || device?.state !== 'enrolled') return;
     const controller = new AbortController();
-    let refreshing = false;
+    let refreshing = false, lastRefresh = -Infinity;
     const refresh = async () => {
-      if (refreshing || document.hidden || navigator.onLine === false) return;
+      // Phones fire visibilitychange and pageshow on every app switch; each refresh dials the relay broker.
+      if (refreshing || document.hidden || navigator.onLine === false || Date.now() - lastRefresh < 30_000) return;
       refreshing = true;
+      lastRefresh = Date.now();
       try {
         await refreshDeviceRoster(device, controller.signal, (next, respondingBridgeId) => {
           if (controller.signal.aborted) return;
