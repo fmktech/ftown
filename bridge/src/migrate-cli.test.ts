@@ -141,3 +141,28 @@ test('after a process exits during publication, startup waits for the same impor
   try { assert.equal((await new SessionStore(destination).listSessions()).length, 2); }
   finally { lock.close(); }
 });
+
+test('migrate brings the old accounts.json along without overwriting an existing one', async t => {
+  const { old, destination, run } = fixture(t);
+  const { resolveFtownHome } = await import('./ftown-home.js');
+  const home = resolveFtownHome(destination);
+  const registry = { version: 1, accounts: [{ id: 'vitalsigns', harness: 'claude', label: 'vs', configDir: '/Users/me/.claude-vitalsigns' }] };
+  writeFileSync(join(old, 'accounts.json'), JSON.stringify(registry));
+  t.after(() => rmSync(join(home, 'accounts.json'), { force: true }));
+  assert.equal(await run('--dry-run'), 0);
+  assert.equal(existsSync(join(home, 'accounts.json')), false);
+  assert.equal(await run(), 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'accounts.json'), 'utf8')), registry);
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({ version: 1, accounts: [] }));
+  assert.equal(await run(), 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'accounts.json'), 'utf8')).accounts, []);
+});
+
+test('migrate skips an invalid old accounts.json', async t => {
+  const { old, destination, run } = fixture(t);
+  const { resolveFtownHome } = await import('./ftown-home.js');
+  const home = resolveFtownHome(destination);
+  writeFileSync(join(old, 'accounts.json'), JSON.stringify({ version: 1, accounts: [{ id: 'x', harness: 'claude', configDir: '~/.claude-x' }] }));
+  assert.equal(await run(), 0);
+  assert.equal(existsSync(join(home, 'accounts.json')), false);
+});
