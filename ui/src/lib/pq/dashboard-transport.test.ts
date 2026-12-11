@@ -57,3 +57,73 @@ it('keeps the dashboard unlocked for the full 30-day deadline', async () => {
     expect(locked).toHaveBeenCalledOnce();
   } finally { controller.abort(); }
 });
+
+function droppable() {
+  let dropped: () => void = () => {};
+  const link = { close: vi.fn(), session: { rpc: vi.fn(), unlockState: { unlocked: true, until: Date.now() + 86_400_000 },
+    onLocked() {}, onClose(handler: () => void) { dropped = handler; } } } as unknown as DeviceConnection;
+  return { link, drop: () => dropped() };
+}
+
+it('backs off relay reconnects when each replacement relay drops soon after it opens', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  vi.mocked(openDirectCarrier).mockRejectedValue(new Error('ICE unavailable'));
+  let latest = droppable();
+  const reconnect = vi.fn(async () => { latest = droppable(); return latest.link; });
+  try {
+    workspaceDashboardTransport(latest.link, controller.signal, { reconnect, changed() {}, locked() {}, unavailable() {} });
+    await vi.advanceTimersByTimeAsync(1);
+    latest.drop();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reconnect).toHaveBeenCalledOnce();
+    latest.drop();
+    // Each replacement relay dies at once: waits of 1 s, 2 s, 4 s ... instead of an immediate redial.
+    const waits: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const before = reconnect.mock.calls.length;
+      let waited = 0;
+      while (reconnect.mock.calls.length === before) { await vi.advanceTimersByTimeAsync(500); waited += 500; }
+      waits.push(waited);
+      latest.drop();
+    }
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000]);
+  } finally { controller.abort(); }
+});
+
+it('resets the relay backoff after a relay stays up and redials at once', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  vi.mocked(openDirectCarrier).mockRejectedValue(new Error('ICE unavailable'));
+  let latest = droppable();
+  const reconnect = vi.fn(async () => { latest = droppable(); return latest.link; });
+  try {
+    workspaceDashboardTransport(latest.link, controller.signal, { reconnect, changed() {}, locked() {}, unavailable() {} });
+    await vi.advanceTimersByTimeAsync(60_000);
+    latest.drop();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reconnect).toHaveBeenCalledOnce();
+  } finally { controller.abort(); }
+});
+
+it('does not redial the relay while the page is hidden and resumes when it becomes visible', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  vi.mocked(openDirectCarrier).mockRejectedValue(new Error('ICE unavailable'));
+  let latest = droppable();
+  const reconnect = vi.fn(async () => { latest = droppable(); return latest.link; });
+  let hidden = false;
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  try {
+    workspaceDashboardTransport(latest.link, controller.signal, { reconnect, changed() {}, locked() {}, unavailable() {} });
+    await vi.advanceTimersByTimeAsync(60_000);
+    hidden = true;
+    latest.drop();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(reconnect).not.toHaveBeenCalled();
+    hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reconnect).toHaveBeenCalledOnce();
+  } finally { controller.abort(); visibility.mockRestore(); }
+});
