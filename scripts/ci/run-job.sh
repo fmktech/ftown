@@ -50,6 +50,15 @@ case "$job" in
     node --test e2e/scripts/setup-browser-trust.test.mjs
     (cd e2e && npm ci)
     (cd ui && npm ci && npm test && node --test ../e2e/scripts/ci-fixtures.test.mjs)
+    # The relay isolation and browser-relay integration tests skip without a
+    # real Centrifugo. Extract the binary from the same digest-pinned image the
+    # centrifugo job validates, so they run on every PR.
+    centrifugo_dir=$(mktemp -d)
+    centrifugo_container=$(docker create centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d)
+    docker cp "$centrifugo_container:/usr/local/bin/centrifugo" "$centrifugo_dir/centrifugo"
+    docker rm "$centrifugo_container" >/dev/null
+    "$centrifugo_dir/centrifugo" version
+    export FTOWN_TEST_CENTRIFUGO_BIN="$centrifugo_dir/centrifugo"
     (cd bridge && npm ci && npm run build && npm test && node --test ../scripts/release/*.test.mjs)
     npm --prefix e2e run test:workspace-local
     node bridge/scripts/structured-launch-smoke.mjs
