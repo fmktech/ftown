@@ -19,7 +19,10 @@ import type {
   TreeEventLogApi,
   TreeEventLogDeps,
 } from './contract.js';
+import { ChildUpdateNotifier } from './child-updates.js';
 import { PlanStore } from './plan.js';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { TreeEventLog } from './tree-events.js';
 
 export interface CoordinationSessionStore {
@@ -68,6 +71,13 @@ export interface CoordinationDeps {
   now: () => number;
   onBoardChanged?: (rootId: string) => void;
   onAttentionEscalated?: (sessionId: string, item: AttentionItem) => void;
+  /** Queues mail into a local parent's inbox. Without it children's card changes are not pushed. */
+  mailParent?: (parent: Session, body: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  /** Extra parent liveness probe for child update mail (e.g. the runner still holds it). */
+  parentAlive?: (parent: Session) => boolean;
+  /** Timer seams for the child update batch window (tests). */
+  schedule?: (fn: () => void, ms: number) => unknown;
+  cancel?: (timer: unknown) => void;
   /** Optional factory seams for unit tests using *Api fakes. */
   createCards?: (deps: CardStoreDeps) => CardStoreApi;
   createEvents?: (deps: TreeEventLogDeps) => TreeEventLogApi;
@@ -100,7 +110,11 @@ export interface Coordination {
    * Idempotent; never re-notifies an item the live exit path already escalated.
    */
   escalateOrphanedParentItems(): Promise<Array<{ sessionId: string; item: AttentionItem }>>;
+  /** Pushes children's card changes to their parent as mail; undefined without mailParent. */
+  childUpdates?: ChildUpdateNotifier;
 }
+
+const CHILD_UPDATES_FILE = 'child-updates.json';
 
 export function rootOf(session: Pick<Session, 'id' | 'parentSessionId'>): string {
   return session.parentSessionId ?? session.id;
@@ -136,9 +150,12 @@ function boardArchivedSession(record: Session): Session {
 }
 
 export function createCoordination(deps: CoordinationDeps): Coordination {
+  let childUpdates: ChildUpdateNotifier | undefined;
   const events: TreeEventLogApi = (deps.createEvents ?? ((d) => new TreeEventLog(d)))({
     sessionDir: (id) => deps.store.sessionDir(id),
     now: deps.now,
+    // Every append (local emit, remote child event, result mail) reaches the child update notifier.
+    onAppend: (rootId, event) => { void childUpdates?.observe(rootId, event); },
   });
 
   const exitedSessions = new Set<string>();
@@ -315,31 +332,38 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     now: deps.now,
   });
 
-  const digestCursors = new Map<string, number>();
+  if (deps.mailParent) {
+    const mailParent = deps.mailParent;
+    const cursorFile = (id: string) => join(deps.store.sessionDir(id), CHILD_UPDATES_FILE);
+    childUpdates = new ChildUpdateNotifier({
+      events,
+      loadSession: (id) => deps.store.loadSession(id),
+      card: (id) => board.card(id),
+      remoteChildren: deps.remoteChildren,
+      parentAlive: deps.parentAlive,
+      send: mailParent,
+      async loadCursor(id) {
+        try {
+          const value = (JSON.parse(await readFile(cursorFile(id), 'utf8')) as { cursor?: unknown }).cursor;
+          return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+        } catch { return null; }
+      },
+      async saveCursor(id, seq) {
+        const file = cursorFile(id);
+        await mkdir(deps.store.sessionDir(id), { recursive: true, mode: 0o700 });
+        const tmp = `${file}.${process.pid}.${seq}.tmp`;
+        await writeFile(tmp, JSON.stringify({ cursor: seq }), { mode: 0o600 });
+        await rename(tmp, file);
+      },
+      now: deps.now,
+      schedule: deps.schedule,
+      cancel: deps.cancel,
+    });
+  }
 
-  const digest: DigestProvider = {
-    async digestFor(recipientSessionId: string): Promise<string | null> {
-      try {
-        const sessions = await deps.store.listSessions();
-        const hasChildren = sessions.some(
-          (s) => s.parentSessionId === recipientSessionId && s.id !== recipientSessionId,
-        );
-        if (!hasChildren && !(await deps.remoteChildren?.(recipientSessionId))?.length) return null;
-
-        let since = digestCursors.get(recipientSessionId);
-        if (since === undefined) {
-          since = await events.head(recipientSessionId);
-          digestCursors.set(recipientSessionId, since);
-        }
-
-        const result = await board.digest(recipientSessionId, since);
-        digestCursors.set(recipientSessionId, result.cursor);
-        return result.line;
-      } catch {
-        return null;
-      }
-    },
-  };
+  // Children's changes now reach the parent as their own mail (ChildUpdateNotifier),
+  // so mail nudges no longer piggyback a board digest.
+  const digest: DigestProvider = { digestFor: async () => null };
 
   const mailSink: MailEventSink = {
     async onAccepted(message: MailMessage, recipient: Session): Promise<void> {
@@ -379,5 +403,6 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     onSessionExit,
     onSessionStart,
     escalateOrphanedParentItems,
+    ...(childUpdates ? { childUpdates } : {}),
   };
 }

@@ -92,7 +92,8 @@ function publicItem(item: StoredItem): AttentionItem {
   return result;
 }
 
-export const SUBAGENT_IDLE_DELAY_MS = 120_000;
+/** A child idle this long wakes its parent (once per idle period). */
+export const SUBAGENT_IDLE_DELAY_MS = 180_000;
 /** Compatibility for existing consumers of the previous exported constant. */
 export const IDLE_NOTIFICATION_DELAY_MS = SUBAGENT_IDLE_DELAY_MS;
 const LEGACY_IDLE_DELAY_MS = 600_000;
