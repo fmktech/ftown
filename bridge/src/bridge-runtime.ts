@@ -833,7 +833,10 @@ program
       onAttentionEscalated: (sessionId, item) => {
         localApiServer.publishHumanAttention(sessionId, item);
       },
+      mailParent: (parent, body) => localApiServer.acceptSessionMail(parent, body),
+      parentAlive: (parent) => runner.isRunning(parent.id),
     });
+    partialStartup.push(() => coordination.childUpdates?.stop());
     const sessionBoard: SessionBoardSource = {
       board: (query) => coordination.board.board(query),
       events: coordination.events,
