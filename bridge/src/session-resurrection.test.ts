@@ -235,3 +235,85 @@ describe('dead-parent escalation on resurrection (F2)', () => {
     assert.equal(h.deadCalls.length, 1);
   });
 });
+
+describe('resurrection after reboot (no tmux server, Centrifugo disabled)', () => {
+  // Same non-reentrant per-session promise chain as TerminalPump.withSessionWrite.
+  function sessionWriteLock() {
+    const writes = new Map<string, Promise<void>>();
+    return (id: string, task: () => Promise<void>): Promise<void> => {
+      const run = (writes.get(id) ?? Promise.resolve()).then(task);
+      writes.set(id, run.catch(() => undefined));
+      return run;
+    };
+  }
+
+  function rebootHarness(records: Session[]) {
+    const stored = new Map(records.map((record) => [record.id, structuredClone(record)]));
+    const withSessionWrite = sessionWriteLock();
+    const launched: string[] = []; const settled: string[] = [];
+    const store = {
+      listSessions: async () => [...stored.values()].map((record) => structuredClone(record)),
+      listArchived: async () => [],
+      loadSession: async (id: string) => stored.has(id) ? structuredClone(stored.get(id)!) : null,
+      saveSession: async (record: Session) => { stored.set(record.id, structuredClone(record)); },
+    };
+    const runner = {
+      isRunning: () => false,
+      reattach: () => false, // no tmux server after reboot
+      getPreferredRuntime: () => 'tmux',
+      run: (id: string) => { launched.push(id); },
+    };
+    const deps = {
+      store, runner, bridgeId: 'b1', withSessionWrite,
+      sessionFactoryDeps: {
+        store, runner, bridgeId: 'b1', userId: 'u',
+        centrifugo: { publishSessionUpdate: async () => {} }, // disabled: no-op publisher
+        wireTerminalInput: () => {},
+      },
+      publishSessionUpdate: async () => {},
+      wireTerminalInput: () => {},
+      tmux: { available: () => true, list: () => [] as string[], kill: async () => true },
+      // Production wiring: failureMonitor.settle takes the same per-session write.
+      onSessionDead: async (dead: Session) => {
+        await withSessionWrite(dead.id, async () => { settled.push(dead.id); });
+      },
+    } as unknown as SessionResurrectionDeps;
+    return { stored, launched, settled, deps };
+  }
+
+  const claude = (id: string) =>
+    session({ id, shellType: 'claude', claudeSessionId: `cs-${id}`, command: 'claude', workingDir: '/tmp' });
+
+  it('does not stall on the first dead session: every running claude session is respawned', async () => {
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    const h = rebootHarness([session({ id: 'dead-1', shellType: 'shell' }), ...ids.map(claude)]);
+    // Generous timeout: the deadlock must be gone, not papered over by the timeout.
+    const done = new SessionResurrection({ ...h.deps, sessionTimeoutMs: 60_000 }).resurrectSessions();
+    let timer: NodeJS.Timeout | undefined;
+    const outcome = await Promise.race([
+      done.then(() => 'done'),
+      new Promise((resolve) => { timer = setTimeout(() => resolve('stalled'), 5_000); }),
+    ]);
+    clearTimeout(timer);
+    assert.equal(outcome, 'done');
+    assert.equal(h.stored.get('dead-1')!.status, 'error');
+    assert.deepEqual(h.settled, ['dead-1']);
+    assert.deepEqual(h.launched, ids);
+    for (const id of ids) assert.equal(h.stored.get(id)!.status, 'running');
+  });
+
+  it('a session whose resurrection never settles times out and the rest still resurrect', async () => {
+    const h = rebootHarness([session({ id: 'stuck' }), claude('next')]);
+    const store = h.deps.store;
+    let hang = true;
+    const deps = { ...h.deps, sessionTimeoutMs: 50, store: { ...store,
+      loadSession: async (id: string) => {
+        if (id === 'stuck' && hang) { hang = false; return new Promise<Session | null>(() => {}); }
+        return store.loadSession(id);
+      } } } as SessionResurrectionDeps;
+    await new SessionResurrection(deps).resurrectSessions();
+    assert.equal(h.stored.get('stuck')!.status, 'error');
+    assert.match(h.stored.get('stuck')!.errorReason ?? '', /Timed out/);
+    assert.deepEqual(h.launched, ['next']);
+  });
+});

@@ -12,6 +12,19 @@ import { loadProviderEnv } from './provider-env-store.js';
 import { registerSessionWorkspace } from './session-registry.js';
 import { isTmuxAvailable, killTmuxSession, listFtownTmuxSessions } from './tmux.js';
 
+export const RESURRECTION_SESSION_TIMEOUT_MS = 60_000;
+
+class ResurrectionTimeoutError extends Error {}
+
+function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ResurrectionTimeoutError(`Timed out after ${ms}ms: ${label}`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
 export function shouldResurrectStoredSession(session: Session): boolean {
   if (session.status !== 'running' && session.status !== 'pending') return false;
   return !isRetiredAutomationSession(session);
@@ -31,6 +44,8 @@ export interface SessionResurrectionDeps {
    */
   onSessionDead?: (session: Session) => Promise<void>;
   withSessionWrite?: (sessionId: string, task: () => Promise<void>) => Promise<void>;
+  /** Upper bound on one session's resurrection; a stuck session cannot block the rest. */
+  sessionTimeoutMs?: number;
   /** Exact dedicated-socket operations; injectable without touching a live tmux server. */
   tmux?: {
     available(): boolean;
@@ -46,6 +61,14 @@ export interface SessionResurrectionDeps {
  */
 export class SessionResurrection {
   private started = false;
+  /**
+   * Sessions marked dead inside a per-session write whose onSessionDead hook
+   * has not run yet. The hook (failure-monitor settle) takes the SAME
+   * non-reentrant per-session write lock, so it must run only after the
+   * marking write is released — awaiting it inside the lock deadlocked the
+   * whole resurrection loop on the first dead session.
+   */
+  private pendingDead: Session[] = [];
 
   constructor(private readonly deps: SessionResurrectionDeps) {}
 
@@ -58,14 +81,32 @@ export class SessionResurrection {
     console.log(`[Bridge] Marked stale session ${session.id} as error`);
     // The parent is gone: its children's parent-routed questions must reach
     // the human now, exactly as the live exit path escalates them. Saved first
-    // so the escalation reads the dead status.
-    if (this.deps.onSessionDead) {
+    // so the escalation reads the dead status; deferred until the write lock
+    // is released (see pendingDead).
+    if (this.deps.onSessionDead) this.pendingDead.push(session);
+  }
+
+  private async withWrite(sessionId: string, task: () => Promise<void>): Promise<void> {
+    try {
+      await (this.deps.withSessionWrite ?? (async (_id, run) => run()))(sessionId, task);
+    } finally {
+      await this.flushDead();
+    }
+  }
+
+  private async flushDead(): Promise<void> {
+    const dead = this.pendingDead.splice(0);
+    for (const session of dead) {
       try {
-        await this.deps.onSessionDead(session);
+        await withTimeout(this.deps.onSessionDead!(session), this.timeoutMs(), `escalation for ${session.id}`);
       } catch (error) {
         console.error(`[Bridge] Failed to escalate children of dead session ${session.id}:`, error);
       }
     }
+  }
+
+  private timeoutMs(): number {
+    return this.deps.sessionTimeoutMs ?? RESURRECTION_SESSION_TIMEOUT_MS;
   }
 
   private async resurrectSession(sessionId: string): Promise<void> {
@@ -129,7 +170,7 @@ export class SessionResurrection {
     for (const snapshot of sessions) {
       if (!retiredIds.has(snapshot.id)) continue;
       try {
-        await (this.deps.withSessionWrite ?? (async (_id, task) => task()))(snapshot.id, async () => {
+        await this.withWrite(snapshot.id, async () => {
         const current = await store.loadSession(snapshot.id);
         if (!current || !isRetiredAutomationSession(current)) return;
         let cleanupFailed = false;
@@ -187,22 +228,38 @@ export class SessionResurrection {
       }
     }
 
-    for (const session of sessions) {
-      if (!shouldResurrectStoredSession(session)) continue;
+    const candidates = sessions.filter(shouldResurrectStoredSession);
+    console.log(`[Bridge] Resurrecting ${candidates.length} session(s)`);
+    let failed = 0;
+    for (const session of candidates) {
       try {
-        await (this.deps.withSessionWrite ?? (async (_id, task) => task()))(session.id, () => this.resurrectSession(session.id));
+        // The timeout bounds the wait, not the work: a stuck relaunch keeps
+        // its write lock, but the loop moves on to the next session.
+        await withTimeout(this.withWrite(session.id, () => this.resurrectSession(session.id)),
+          this.timeoutMs(), `resurrect ${session.id}`);
       } catch (err) {
+        failed++;
         console.error(`[Bridge] Failed to resurrect session ${session.id}:`, err);
+        // After a timeout the write lock is still held by the stuck task;
+        // mark directly rather than queueing behind it forever.
+        const mark = async () => {
+          const current = await store.loadSession(session.id);
+          if (!current) return;
+          // A timed-out relaunch may still finish; never mark a live process dead.
+          if (err instanceof ResurrectionTimeoutError
+            && (!shouldResurrectStoredSession(current) || this.deps.runner.isRunning(session.id))) return;
+          {
+            await this.markSessionDead(current, err instanceof ResurrectionTimeoutError ? err.message : undefined);
+          }
+        };
         try {
-          await (this.deps.withSessionWrite ?? (async (_id, task) => task()))(session.id, async () => {
-            const current = await store.loadSession(session.id);
-            if (current) await this.markSessionDead(current);
-          });
+          if (err instanceof ResurrectionTimeoutError) { try { await mark(); } finally { await this.flushDead(); } }
+          else await withTimeout(this.withWrite(session.id, mark), this.timeoutMs(), `mark ${session.id}`);
         } catch (markErr) {
           console.error(`[Bridge] Failed to mark session ${session.id} as error:`, markErr);
         }
       }
     }
-
+    console.log(`[Bridge] Session resurrection finished: ${candidates.length - failed} ok, ${failed} failed of ${candidates.length}`);
   }
 }
