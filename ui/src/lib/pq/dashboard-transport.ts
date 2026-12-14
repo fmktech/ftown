@@ -5,6 +5,9 @@ import type { WebSocketLike } from '../direct-transport/loopback-peer';
 import type { DeviceConnection } from './workspace-connection';
 import { openDirectCarrier } from './direct-carrier';
 
+const STABLE_RELAY_MS = 60_000;
+const MAX_RELAY_BACKOFF_MS = 5 * 60_000;
+
 export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
@@ -17,6 +20,9 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   let approval: { id: string; session: BrowserSession } | undefined;
   let busy = false, retryMs = 1000, hostOnly = true;
   let restoreRelay = false;
+  // Each relay dial mints a broker token. A relay that drops soon after it opened (a suspended phone, a
+  // refused stream) must not reset the backoff, or reconnects run at network speed.
+  let relayOpenedAt = 0, relayBackoffMs = 0, shortDrops = 0;
   let timer: ReturnType<typeof setTimeout>;
   const unlock = initial.session.unlockState;
   const unlockUntil = unlock.unlocked ? unlock.until : Date.now();
@@ -35,31 +41,41 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     if (!session?.unlockState.unlocked) throw new Error('Workspace session unavailable');
     return session;
   };
+  let dueAt = 0;
   const schedule = (ms: number) => {
     clearTimeout(timer);
+    dueAt = Date.now() + ms;
     if (!signal.aborted) timer = setTimeout(recover, ms);
   };
   const adopt = (link: DeviceConnection) => {
     relay = link;
+    relayOpenedAt = Date.now();
     link.session.onLocked(options.locked);
     link.session.onClose(() => {
       if (relay !== link || signal.aborted) return;
       relay = undefined; link.close();
+      // The first drop redials at once; consecutive short-lived relays wait 1 s, 2 s, 4 s ... up to the cap.
+      shortDrops = Date.now() - relayOpenedAt >= STABLE_RELAY_MS ? 1 : shortDrops + 1;
+      relayBackoffMs = shortDrops <= 1 ? 0 : Math.min(MAX_RELAY_BACKOFF_MS, 1000 * 2 ** (shortDrops - 2));
       restoreRelay = true; retryMs = 1000;
       if (!direct) options.changed('Reconnecting');
-      schedule(0);
+      schedule(relayBackoffMs);
     });
   };
   async function recover() {
-    if (busy || signal.aborted) return;
+    // A hidden page does not dial; visibilitychange resumes it.
+    if (busy || signal.aborted || document.hidden) return;
     busy = true;
+    let dialing = false;
     try {
       if (!relay) {
+        dialing = true;
         restoreRelay = false;
         const link = await options.reconnect();
         if (signal.aborted) { link.close(); return; }
         if (!link.session.unlockState.unlocked) { link.close(); options.locked(); return; }
         adopt(link);
+        dialing = false;
         if (!direct) options.changed('Encrypted relay');
       }
       if (!direct && relay) {
@@ -82,15 +98,17 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     } catch (error) {
       if (!signal.aborted && !direct && !relay && error instanceof RelayAuthorizationError) { options.unavailable(); return; }
       retryMs = Math.min(relay ? 60_000 : 10_000, 2 * retryMs);
+      if (dialing) relayBackoffMs = Math.min(MAX_RELAY_BACKOFF_MS, Math.max(1000, 2 * relayBackoffMs));
     } finally {
       busy = false;
-      if (!relay || !direct) schedule(restoreRelay ? 0 : retryMs);
+      if (!relay || !direct) schedule(restoreRelay ? relayBackoffMs : retryMs);
     }
   }
   const wake = () => {
     if (document.hidden || signal.aborted) return;
     if (Date.now() >= unlockUntil) options.locked();
-    else schedule(0);
+    // Resuming keeps a pending relay backoff; it only cuts short an idle wait while connected.
+    else schedule(relay ? 0 : Math.max(0, dueAt - Date.now()));
   };
   adopt(initial);
   window.addEventListener('online', wake);

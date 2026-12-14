@@ -257,19 +257,20 @@ async function notifications(t: Parameters<typeof fixture>[0], extra: AttentionN
 async function becomeIdle(store: AttentionStore) {
   await store.record('s1', 'UserPromptSubmit', {}); await store.record('s1', 'Stop', {});
 }
-test('child idle waits two uninterrupted minutes, repeated Stop does not reset and a new cycle rearms', async (t) => {
+test('idle delay is three minutes', () => { assert.equal(IDLE_NOTIFICATION_DELAY_MS, 180_000); });
+test('child idle waits three uninterrupted minutes, repeated Stop does not reset and a new cycle rearms', async (t) => {
   const f = await notifications(t);
   await f.store.record('s1', 'Stop', {}); await f.advance(IDLE_NOTIFICATION_DELAY_MS);
   assert.equal(f.signals.length, 0, 'unknown to idle does not arm');
   await becomeIdle(f.store); const original = (await f.ledger()).idleCycle;
-  await f.advance(119_999); assert.equal(f.signals.length, 0);
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1); assert.equal(f.signals.length, 0);
   await f.store.record('s1', 'Stop', {}); assert.deepEqual((await f.ledger()).idleCycle, original);
   await f.advance(1); assert.deepEqual(f.signals, [{ sessionId: 's1', cycleId: original.id, startedAt: original.startedAt }]);
   assert.equal((await f.ledger()).idleCycle.notifiedAt, new Date(f.time.options.now()).toISOString());
   await f.store.record('s1', 'Stop', {}); await f.advance(600_000);
   assert.equal(f.signals.length, 1); assert.equal(f.emitted.length, 0, 'no human idle notice');
   await becomeIdle(f.store); const next = (await f.ledger()).idleCycle; assert.notEqual(next.id, original.id);
-  await f.advance(119_999); assert.equal(f.signals.length, 1);
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1); assert.equal(f.signals.length, 1);
   await f.advance(1); assert.equal(f.signals[1].cycleId, next.id);
 });
 test('question pushes remain immediate and deduplicated while idle produces no push', async (t) => {
@@ -286,12 +287,12 @@ test('question pushes remain immediate and deduplicated while idle produces no p
 test('busy, session end, stop/removal and shutdown cancel without reviving deleted sessions', async (t) => {
   const f = await notifications(t);
   for (const event of ['PreToolUse', 'UserPromptSubmit', 'SessionEnd']) {
-    await becomeIdle(f.store); await f.advance(119_999); await f.store.record('s1', event, {}); await f.advance(1);
+    await becomeIdle(f.store); await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1); await f.store.record('s1', event, {}); await f.advance(1);
     assert.equal((await f.ledger()).idleCycle, undefined, event);
   }
-  await becomeIdle(f.store); await f.store.cancelIdleNotification('s1'); await f.advance(120_000);
+  await becomeIdle(f.store); await f.store.cancelIdleNotification('s1'); await f.advance(IDLE_NOTIFICATION_DELAY_MS);
   assert.equal((await f.ledger()).idleCycle, undefined);
-  await becomeIdle(f.store); f.store.stopNotifications(); await f.advance(120_000);
+  await becomeIdle(f.store); f.store.stopNotifications(); await f.advance(IDLE_NOTIFICATION_DELAY_MS);
   assert.equal(f.signals.length, 0); assert.equal(f.time.tasks.size, 0);
   const deleted = await notifications(t); await becomeIdle(deleted.store); await rm(join(deleted.dir, 's1'), { recursive: true });
   await assert.rejects(deleted.store.cancelIdleNotification('s1'), /persisted/); await assert.rejects(stat(join(deleted.dir, 's1')), { code: 'ENOENT' });
@@ -302,18 +303,18 @@ test('restore migrates both marked and unmarked old human cycles and respects ne
     saved.idleCycle.dueAt = new Date(Date.parse(saved.idleCycle.startedAt) + 600_000).toISOString();
     if (marked) saved.idleCycle.notifiedAt = saved.idleCycle.dueAt;
     await writeFile(join(f.dir, 's1/attention.json'), JSON.stringify(saved));
-    f.time.advance(119_999);
+    f.time.advance(IDLE_NOTIFICATION_DELAY_MS - 1);
     const restored = new AttentionStore(f.resolve, 500, (_id, event) => f.emitted.push(event), f.options);
     t.after(() => restored.stopNotifications());
     await restored.restoreIdleNotifications(['s1']); const migrated = await f.ledger();
-    assert.equal(Date.parse(migrated.idleCycle.dueAt) - Date.parse(migrated.idleCycle.startedAt), 120_000);
+    assert.equal(Date.parse(migrated.idleCycle.dueAt) - Date.parse(migrated.idleCycle.startedAt), IDLE_NOTIFICATION_DELAY_MS);
     assert.equal(migrated.idleCycle.notifiedAt, undefined);
     f.time.advance(1); await restored.list('s1'); assert.equal(f.signals.length, 1);
     restored.stopNotifications();
     const again = new AttentionStore(f.resolve, 500, (_id, event) => f.emitted.push(event), f.options);
     t.after(() => again.stopNotifications()); await again.restoreIdleNotifications(['s1']); f.time.advance(600_000); await again.list('s1');
     assert.equal(f.signals.length, 1); assert.equal(f.emitted.length, 0);
-    await again.record('s2', 'Stop', {}); await again.restoreIdleNotifications(['s2']); f.time.advance(120_000); await again.list('s2'); assert.equal(f.signals.length, 1);
+    await again.record('s2', 'Stop', {}); await again.restoreIdleNotifications(['s2']); f.time.advance(IDLE_NOTIFICATION_DELAY_MS); await again.list('s2'); assert.equal(f.signals.length, 1);
   }
 });
 test('overdue restored cycles attempt once, while inactive and corrupt sessions are isolated', async (t) => {
@@ -359,13 +360,13 @@ test('resuming activity fences a callback blocked on asynchronous target lookup'
   let release!: () => void; let entered!: () => void; let sent = 0;
   const checking = new Promise<void>(resolve => { entered = resolve; });
   const f = await notifications(t, { onSubagentIdle: async (_signal, isCurrent) => { entered(); await new Promise<void>(resolve => { release = resolve; }); if (isCurrent()) sent++; } });
-  await becomeIdle(f.store); f.time.advance(120_000); await checking;
+  await becomeIdle(f.store); f.time.advance(IDLE_NOTIFICATION_DELAY_MS); await checking;
   const resumed = f.store.record('s1', 'PreToolUse', {}); release(); await resumed;
   assert.equal(sent, 0); assert.equal((await f.ledger()).idleCycle, undefined);
 });
 test('uncertain callback failure is never retried after a durable attempt marker', async (t) => {
   let attempts = 0; const f = await notifications(t, { onSubagentIdle: async () => { attempts++; throw new Error('may have queued'); } });
-  await becomeIdle(f.store); await f.advance(120_000); assert.equal(attempts, 1); assert.ok((await f.ledger()).idleCycle.notifiedAt);
+  await becomeIdle(f.store); await f.advance(IDLE_NOTIFICATION_DELAY_MS); assert.equal(attempts, 1); assert.ok((await f.ledger()).idleCycle.notifiedAt);
   f.store.stopNotifications(); const restored = new AttentionStore(f.resolve, 500, undefined, f.options);
   t.after(() => restored.stopNotifications()); await restored.restoreIdleNotifications(['s1']); f.time.advance(600_000); await restored.list('s1'); assert.equal(attempts, 1);
 });
@@ -373,7 +374,7 @@ test('concurrent idle/resume/idle preserves newest timer and explicit cancellati
   const f = await notifications(t); await f.store.record('s1', 'UserPromptSubmit', {});
   await Promise.all([f.store.record('s1', 'Stop', {}), f.store.record('s1', 'PreToolUse', {}), f.store.record('s1', 'Stop', {})]);
   const cycle = (await f.ledger()).idleCycle; assert.equal(f.time.tasks.size, 1);
-  await f.advance(120_000); assert.equal(f.signals[0].cycleId, cycle.id);
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS); assert.equal(f.signals[0].cycleId, cycle.id);
   await f.store.record('s1', 'UserPromptSubmit', {}); await Promise.all([f.store.record('s1', 'Stop', {}), f.store.cancelIdleNotification('s1')]);
   assert.equal(f.time.tasks.size, 0); assert.equal((await f.ledger()).idleCycle, undefined);
 });
@@ -891,7 +892,7 @@ test('idle deadlines survive wall steps, restore and early rechecks', async t =>
     const f = await notifications(t);
     await becomeIdle(f.store); f.time.stepWall(jump);
     f.time.fireEarly(); await f.store.list('s1');
-    await f.advance(119_999); assert.equal(f.signals.length, 0);
+    await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1); assert.equal(f.signals.length, 0);
     await f.advance(1); assert.equal(f.signals.length, 1);
     await becomeIdle(f.store); f.store.stopNotifications();
     const recovered = new AttentionStore(f.resolve, 500, undefined, f.options);
@@ -899,7 +900,7 @@ test('idle deadlines survive wall steps, restore and early rechecks', async t =>
     await recovered.restoreIdleNotifications(['s1']); f.time.stepWall(-jump);
     f.time.fireEarly();
     await recovered.list('s1'); await recovered.restoreIdleNotifications(['s1']);
-    await f.advance(119_999); assert.equal(f.signals.length, 1);
+    await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1); assert.equal(f.signals.length, 1);
     await f.advance(1); await recovered.list('s1'); assert.equal(f.signals.length, 2);
   }
 });

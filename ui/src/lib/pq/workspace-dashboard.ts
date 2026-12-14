@@ -19,6 +19,9 @@ type Owner = {
   online: boolean;
   terminalGeneration: number;
 };
+const AUTO_RETRY_MIN_MS = 60_000;
+const AUTO_RETRY_MAX_MS = 30 * 60_000;
+
 export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath; online: boolean; terminalGeneration: number };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
@@ -39,6 +42,8 @@ export class WorkspaceDashboard {
   readonly terminals = new WorkspaceTerminalTransport();
   private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController }>();
   private readonly lockedMembers = new Map<string, WorkspaceMember>();
+  /** Automatic dials that ended locked or failed wait before the next roster refresh retries them. */
+  private readonly autoRetry = new Map<string, { at: number; delayMs: number }>();
   private readonly owners = new Map<string, Owner>();
   private readonly listeners = new Set<() => void>();
   private computers: WorkspaceComputer[] = [];
@@ -87,6 +92,7 @@ export class WorkspaceDashboard {
     if (next.generation === this.roster.generation && next.revision === this.roster.revision && next.head !== this.roster.head)
       throw new Error('Workspace roster changed unexpectedly');
     const generationChanged = this.roster.generation !== next.generation;
+    if (generationChanged) this.autoRetry.clear();
     this.roster = next;
     const members = workspaceBridges(next);
     const byId = new Map(members.map(member => [member.bridgeId, member]));
@@ -123,14 +129,23 @@ export class WorkspaceDashboard {
 
   /** Try the installation's existing unlock on each eligible computer, without opening a prompt. */
   connectAvailable() {
+    const now = Date.now();
     for (const member of workspaceBridges(this.roster)) {
+      const id = member.bridgeId;
+      if (id && now < (this.autoRetry.get(id)?.at ?? 0)) continue;
       const controller = new AbortController();
       if (!this.reserveConnection(member, controller)) continue;
+      const deferred = () => {
+        if (!id || this.closed) return;
+        const delayMs = Math.min(AUTO_RETRY_MAX_MS, 2 * (this.autoRetry.get(id)?.delayMs ?? AUTO_RETRY_MIN_MS / 2));
+        this.autoRetry.set(id, { at: Date.now() + delayMs, delayMs });
+      };
       void openDeviceSession(this.device, member, controller.signal).then(async link => {
         if (controller.signal.aborted) { link.close(); return; }
         if (link.session.unlockState.unlocked) {
           await this.attach(member, link, controller);
         } else {
+          deferred();
           try {
             this.acceptConnectionRoster(link);
             if (!controller.signal.aborted && member.bridgeId) this.lockedMembers.set(member.bridgeId, member);
@@ -140,7 +155,8 @@ export class WorkspaceDashboard {
           }
         }
       }).catch(() => {
-        // Keep the current dashboard usable. The next roster refresh or a manual connection can retry.
+        // Keep the current dashboard usable. A later roster refresh or a manual connection can retry.
+        deferred();
         controller.abort();
       });
     }
@@ -181,6 +197,7 @@ export class WorkspaceDashboard {
     const owner: Owner = { controller, member: verified, path: 'Encrypted relay', online: false, terminalGeneration: 0 };
     this.pending.delete(id);
     this.lockedMembers.delete(id);
+    this.autoRetry.delete(id);
     this.owners.set(id, owner);
     const detach = () => { if (this.owners.get(id) === owner) this.detach(id); };
     const locked = () => {

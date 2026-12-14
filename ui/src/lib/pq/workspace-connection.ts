@@ -82,7 +82,7 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
   } catch (error) { link.close(); throw error; }
 }
 
-class InactiveWorkspaceDevice extends Error {}
+class InactiveWorkspaceDevice extends Error { name = 'InactiveWorkspaceDevice'; }
 
 async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
   const wasm = await loadPageWasm();
@@ -139,6 +139,9 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
 }
 
 /** Ask the writer first. If unavailable, replicas may know different revisions. */
+/** Errors that mean this device can no longer use the workspace, as opposed to a transient outage. */
+export const AUTHORITATIVE_ROSTER_ERRORS = new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']);
+
 export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void) {
   const cached = await loadRoster(device.workspaceId, await loadPageWasm());
   if (!cached || signal.aborted) return;

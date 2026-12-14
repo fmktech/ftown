@@ -358,7 +358,8 @@ export function useSessions(
         if (request.expiry <= Date.now()) requests.delete(id);
       }
     };
-    const requestList = (coalesce = false, bridgeId?: string) => {
+    const retryTimers = new Set<ReturnType<typeof setTimeout>>();
+    const requestList = (coalesce = false, bridgeId?: string, retry = false) => {
       if (!active) return;
       pruneRequests();
       // Recovery callbacks delivered in the same turn share an unanswered
@@ -366,9 +367,21 @@ export function useSessions(
       if (coalesce && coalescingTimer !== undefined
         && [...requests.values()].some(r => !r.bridgeId && r.generation === generation && r.applied.size === 0 && !r.failed)) return;
       const requestId = uuidv4();
-      requests.set(requestId, { bridgeId, generation: ++generation, contextGeneration, cutoff: mutationRef.current,
-        expiry: Date.now() + listReplyWindowMs, applied: new Set(), failed: false, readinessRevision: readinessRevisionRef.current,
-        position: sessionsSubRef.current?.streamPosition?.() ?? streamPosition(sessionPositionRef.current) });
+      const request = { bridgeId, generation: ++generation, contextGeneration, cutoff: mutationRef.current,
+        expiry: Date.now() + listReplyWindowMs, applied: new Set<string>(), failed: false, readinessRevision: readinessRevisionRef.current,
+        position: sessionsSubRef.current?.streamPosition?.() ?? streamPosition(sessionPositionRef.current) };
+      requests.set(requestId, request);
+      if (!retry) {
+        // A reply lost across a mobile suspension leaves the list empty until a
+        // reload. Re-request once when the reply window lapses unanswered.
+        const timer = setTimeout(() => {
+          retryTimers.delete(timer);
+          if (!active || request.generation !== generation || request.applied.size > 0 || request.failed) return;
+          if (document.visibilityState === "hidden") { sessionNeedsSnapshotRef.current = true; return; }
+          requestList(false, bridgeId, true);
+        }, listReplyWindowMs);
+        retryTimers.add(timer);
+      }
       while (requests.size > MAX_LIST_REQUESTS) requests.delete(requests.keys().next().value!);
       clearTimeout(coalescingTimer);
       coalescingTimer = setTimeout(() => { coalescingTimer = undefined; }, 0);
@@ -588,8 +601,19 @@ export function useSessions(
       requestList(false);
       sessionNeedsSnapshotRef.current = false;
     };
+    const resumed = (event: Event) => {
+      if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
+      if (document.visibilityState === "hidden") { sessionNeedsSnapshotRef.current = true; return; }
+      requestList(true);
+    };
     document.addEventListener("visibilitychange", visible);
+    window.addEventListener("pageshow", resumed);
+    window.addEventListener("online", resumed);
     return () => {
+      window.removeEventListener("pageshow", resumed);
+      window.removeEventListener("online", resumed);
+      for (const timer of retryTimers) clearTimeout(timer);
+      retryTimers.clear();
       active = false;
       usageGenerationRef.current += 1;
       unregisterResponse(); unregisterSubscribed();

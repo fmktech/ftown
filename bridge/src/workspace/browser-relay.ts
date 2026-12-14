@@ -35,6 +35,14 @@ export function startBrowserRelay(options: Options) {
   let refreshing = false;
   let busy = false, retryAt = 0, delay = 1000, revision = '';
   const retiring = new Map<string, Promise<void>>();
+  // Every failure path here is otherwise silent; log each distinct state once so a stuck relay is visible.
+  let lastNote = '';
+  const note = (message: string, warn = false) => {
+    if (message === lastNote) return;
+    lastNote = message;
+    (warn ? console.warn : console.log)(`[Bridge] Browser relay: ${message}`);
+  };
+  const short = (peer: string) => peer.split('.').pop()?.slice(0, 8) ?? peer;
   const dropMux = (peer: string) => {
     const mux = muxes.get(peer);
     muxes.delete(peer);
@@ -61,9 +69,10 @@ export function startBrowserRelay(options: Options) {
     const mux = new RelayStreamMux({ publish: data => channel.publish(data), maxInboundStreams: 4, accept(stream) {
       const expect = endpoints.get(channel.peer);
       if (client !== source || !expect) stream.close();
-      else sessions.accept(relayCarrier(stream), expect);
+      else { console.log(`[Bridge] Browser relay: stream opened by ${short(channel.peer)}`); sessions.accept(relayCarrier(stream), expect); }
     } });
     muxes.set(channel.peer, mux);
+    note(`serving ${muxes.size}/${endpoints.size} browser channel(s): ${[...muxes.keys()].map(short).join(', ')}`);
     channel.onPublication(data => mux.receive(data));
   }
   const tick = () => {
@@ -75,7 +84,11 @@ export function startBrowserRelay(options: Options) {
       const self = roster.members.find(m => m.id === memberId && m.role === 'bridge');
       const key = loadWorkspaceRendezvousKey(dataDir);
       if (!ns || !roster.browserDevices || !self || roster.leaseUntil <= Date.now() || !key?.secret ||
-          self.rendezvousGrantDigest !== rendezvousCapabilityDigest(key.secret)) { endpoints.clear(); reset(); return; }
+          self.rendezvousGrantDigest !== rendezvousCapabilityDigest(key.secret)) {
+        note(`idle: ${!ns ? 'no rendezvous namespace' : !roster.browserDevices ? 'browser devices disabled' : !self ? 'this bridge is not a roster member'
+          : roster.leaseUntil <= Date.now() ? 'workspace lease expired' : !key?.secret ? 'missing rendezvous key' : 'rendezvous key does not match the roster grant'}`, true);
+        endpoints.clear(); reset(); return;
+      }
       if (ns !== namespace) { reset(); published.clear(); denied.clear(); probeIndividually.clear(); namespace = ns; }
       const writer = authority.isWriter();
       const address = (id: string) => rendezvousAddress(roster.workspaceId, id);
@@ -111,7 +124,7 @@ export function startBrowserRelay(options: Options) {
       for (const peer of muxes.keys()) if (!next.has(peer)) void dropMux(peer);
       for (const peer of denied.keys()) if (!next.has(peer)) denied.delete(peer);
       for (const peer of probeIndividually) if (!next.has(peer)) probeIndividually.delete(peer);
-      if (!next.size) { reset(); return; }
+      if (!next.size) { note('idle: no browser devices in the roster'); reset(); return; }
       if (busy || Date.now() < retryAt) return;
       // A replica can receive the signed roster before the writer publishes its broker grants.
       const missing = [...next.keys()].filter(peer => {
@@ -131,6 +144,7 @@ export function startBrowserRelay(options: Options) {
             // With relay history disabled a dropped WebSocket invalidates all in-flight TLS streams.
             for (const mux of muxes.values()) mux.disconnect();
           }
+          if (state !== 'connected' && state !== 'connecting') note(`relay connection ${state}`, true);
           if (state === 'disconnected' || state === 'unauthorized') reset();
         } });
       const existing = !!client;
@@ -152,14 +166,14 @@ export function startBrowserRelay(options: Options) {
             for (const peer of peers) probeIndividually.add(peer);
           } else {
             const [peer] = peers;
-            if (!denied.has(peer)) console.warn('[Bridge] Browser relay grant pending or refused');
+            if (!denied.has(peer)) console.warn(`[Bridge] Browser relay grant pending or refused for ${short(peer)}`);
             denied.set(peer, { revision: attemptRevision, retryAt: Date.now() + 5000 });
           }
         }
-        else { retryAt = Date.now() + delay; delay = Math.min(30_000, 2 * delay); }
+        else { note(`connect failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delay / 1000}s`, true); retryAt = Date.now() + delay; delay = Math.min(30_000, 2 * delay); }
         if (!existing && client === source) reset();
       }).finally(() => { busy = false; });
-    } catch { endpoints.clear(); reset(); }
+    } catch (error) { note(`stopped: ${error instanceof Error ? error.message : String(error)}`, true); endpoints.clear(); reset(); }
   };
   tick();
   return { tick, sessions, close() { abort.abort(); endpoints.clear(); reset(); sessions.close(); } };

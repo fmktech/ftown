@@ -143,6 +143,9 @@ export class TreeEventLog implements TreeEventLogApi {
       }
     });
     if (appended) for (const wake of Array.from(this.waiters.get(rootId) ?? [])) wake();
+    if (appended) {
+      try { this.deps.onAppend?.(rootId, event); } catch { /* Observers never fail an append. */ }
+    }
     return event;
   }
 

@@ -416,57 +416,15 @@ describe('coordination wiring', () => {
     assert.equal((h.fakeEvents.byRoot.get('root-1') ?? []).length, 5);
   });
 
-  it('DigestProvider.digestFor only runs for sessions with children and tracks per-recipient cursor from first-seen head', async () => {
+  it('DigestProvider no longer piggybacks a board digest (child updates arrive as their own mail)', async () => {
     const h = createHarness();
     const root = makeSession('root-1', { name: 'Root' });
-    const solo = makeSession('solo-1', { name: 'Solo' });
+    const child = makeSession('child-1', { name: 'w1', parentSessionId: 'root-1' });
     h.sessions.set(root.id, root);
-    h.sessions.set(solo.id, solo);
-
-    // Session without children returns null and never calls board.digest
-    assert.equal(await h.coord.digest.digestFor('solo-1'), null);
+    h.sessions.set(child.id, child);
+    await h.coord.emit(child, 'status', 'done: finished');
     assert.equal(await h.coord.digest.digestFor('root-1'), null);
     assert.equal(h.fakeBoard.digestCalls.length, 0);
-
-    // Add a child to root-1 and pre-populate 2 historical events before first digestFor call
-    const child = makeSession('child-1', { name: 'w1', parentSessionId: 'root-1' });
-    h.sessions.set(child.id, child);
-    await h.coord.emit(child, 'status', 'working: step 1');
-    await h.coord.emit(child, 'status', 'working: step 2');
-    assert.equal(await h.fakeEvents.head('root-1'), 2);
-
-    // First ask starts cursor at current head (2) → nothing new since first seen → returns null
-    const first = await h.coord.digest.digestFor('root-1');
-    assert.equal(first, null);
-    assert.deepEqual(h.fakeBoard.digestCalls, [{ sessionId: 'root-1', sinceSeq: 2 }]);
-
-    // Append new events (seq 3, 4) after first seen
-    await h.coord.emit(child, 'status', 'done: finished');
-    await h.coord.emit(child, 'result', 'All green');
-
-    // Second ask requests digest since 2 and advances cursor to 4
-    const second = await h.coord.digest.digestFor('root-1');
-    assert.equal(second, '[ftown] since 12:00: w1 status | w1 result');
-    assert.deepEqual(h.fakeBoard.digestCalls.at(-1), { sessionId: 'root-1', sinceSeq: 2 });
-
-    // Third ask with no further events queries since 4 and returns null
-    const third = await h.coord.digest.digestFor('root-1');
-    assert.equal(third, null);
-    assert.deepEqual(h.fakeBoard.digestCalls.at(-1), { sessionId: 'root-1', sinceSeq: 4 });
-
-    // Errors return null and never throw
-    h.fakeEvents.shouldThrow = true;
-    assert.equal(await h.coord.digest.digestFor('root-2'), null);
-    h.fakeEvents.shouldThrow = false;
-
-    h.setListSessionsThrow(true);
-    assert.equal(await h.coord.digest.digestFor('root-1'), null);
-    h.setListSessionsThrow(false);
-
-    h.fakeBoard.digestHandler = async () => {
-      throw new Error('digest boom');
-    };
-    assert.equal(await h.coord.digest.digestFor('root-1'), null);
   });
 
   it('MailEventSink.onAccepted emits result event (first line <= 200 chars) only when child sends result to its root', async () => {

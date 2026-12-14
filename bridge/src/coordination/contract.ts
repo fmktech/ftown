@@ -133,7 +133,12 @@ export type TreeEventInput = Omit<TreeEvent, 'seq' | 'ts'>;
 
 export interface TreeEventPage { events: TreeEvent[]; /** highest seq returned, or `since` if none */ cursor: number; timedOut?: boolean }
 
-export interface TreeEventLogDeps { sessionDir(id: string): string; now(): number }
+export interface TreeEventLogDeps {
+  sessionDir(id: string): string;
+  now(): number;
+  /** Called after an event is durably appended (not for a deduped deliveryId replay). */
+  onAppend?(rootId: string, event: TreeEvent): void;
+}
 
 /** Implementation: bridge/src/coordination/tree-events.ts → `export class TreeEventLog implements TreeEventLogApi { constructor(deps: TreeEventLogDeps) }` */
 export interface TreeEventLogApi {

@@ -318,6 +318,7 @@ describe("retirement reconciliation through actual hook callbacks", () => {
     const h = setup();
     const listReads = () => h.commands.filter(command => command.type === "list_sessions").length;
     expect(listReads()).toBe(1); // initial subscription requests its authoritative snapshot
+    h.reply(h.request(), [], "a");
     const created = row("pushed", "a", { status: "running", name: "before" });
     h.publication(created);
     expect(h.result.current.sessions).toEqual([created]);
@@ -336,6 +337,34 @@ describe("retirement reconciliation through actual hook callbacks", () => {
     const h = setup(true); h.reply(h.request(), [row("self"), row("parent-child")], "a");
     h.reply(h.request(), [row("offline", "b")], "b");
     h.recover(false); h.reply(h.request(), [], "a"); expect(h.ids()).toEqual(["offline"]);
+  });
+  it("re-requests an unanswered list once when its reply window lapses while visible", () => {
+    const h = setup(true); const count = () => h.commands.filter(c => c.type === "list_sessions").length;
+    expect(count()).toBe(1);
+    act(() => vi.advanceTimersByTime(29_999));
+    expect(count()).toBe(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(count()).toBe(2);
+    h.reply(h.request(), [row("back")], "a");
+    expect(h.ids()).toEqual(["back"]);
+    act(() => vi.advanceTimersByTime(600_000));
+    expect(count()).toBe(2);
+  });
+  it("does not retry an unanswered list while hidden, and re-requests on persisted pageshow and online", () => {
+    const h = setup(true); const count = () => h.commands.filter(c => c.type === "list_sessions").length;
+    h.reply(h.request(), [], "a");
+    visibility = "hidden";
+    act(() => { h.result.current.refreshSessions(); });
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(count()).toBe(2);
+    visibility = "visible";
+    act(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false })); });
+    expect(count()).toBe(2);
+    act(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
+    expect(count()).toBe(3);
+    act(() => vi.advanceTimersByTime(0));
+    act(() => { window.dispatchEvent(new Event("online")); });
+    expect(count()).toBe(4);
   });
   it("does not issue blind list reads while visible", () => {
     const h = setup(true); h.reply(h.request(), [row("retired")], "a");

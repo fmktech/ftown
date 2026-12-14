@@ -1297,11 +1297,11 @@ it('child idle emits an idle tree event, sends no mail, and rejects ineligible t
   reparentDuringLookup = true; await attempt(); await expectNone(); reparentDuringLookup = false; sessions.set('child', child);
   await attempt();
   assert.equal((await mail.listAll('parent', 0)).length, 0, 'idle no longer sends mail');
-  assert.deepEqual(emitted, [{ sessionId: 'child', kind: 'idle', summary: 'Worker idle for 2m' }]);
+  assert.deepEqual(emitted, [{ sessionId: 'child', kind: 'idle', summary: 'Worker idle for 3m' }]);
   const page = await coord.events.read('parent');
   assert.equal(page.events.length, 1);
   assert.equal(page.events[0].kind, 'idle');
-  assert.equal(page.events[0].summary, 'Worker idle for 2m');
+  assert.equal(page.events[0].summary, 'Worker idle for 3m');
 });
 
 describe('LocalApiServer coordination routes and attention tree events (via dispatchSecure)', () => {

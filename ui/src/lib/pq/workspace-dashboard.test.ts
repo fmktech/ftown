@@ -3,10 +3,12 @@ import { expect, it, vi } from 'vitest';
 import { generateEndpoint } from '@security/crypto';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { StoredDevice } from './device-store';
-import type { DeviceConnection } from './workspace-connection';
+import { openDeviceSession, type DeviceConnection } from './workspace-connection';
 import { WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
+
+vi.mock('./workspace-connection', async actual => ({ ...await actual<typeof import('./workspace-connection')>(), openDeviceSession: vi.fn() }));
 
 it('retires an enrollment when a signed roster replaces a computer while its unlock prompt is open', async () => {
   const workspaceId = '00000000-0000-4000-8000-000000000001';
@@ -87,4 +89,36 @@ it('keeps an expired bridge marked for passkey confirmation until a fresh unlock
     start.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it('backs off automatic dials to a bridge that failed or stayed locked instead of redialing on every roster refresh', async () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000004';
+  const device = { workspaceId, endpoint: await generateEndpoint(workspaceId, 'browser') } as StoredDevice;
+  const { endpoint } = await generateEndpoint(workspaceId, 'bridge');
+  const member: WorkspaceMember = { role: 'bridge', id: endpoint.id, endpoint, bridgeId: 'air', label: 'Air',
+    publicKey: endpoint.publicKey, rendezvousGrantDigest: endpoint.id };
+  const roster: WorkspaceSnapshot = { workspaceId, head: 'h', generation: 1, revision: 1, policy: 'strict',
+    writerId: member.id, leaseUntil: Date.now() + 3_600_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
+  vi.useFakeTimers();
+  const dial = vi.mocked(openDeviceSession).mockRejectedValue(new Error('relay down'));
+  const dashboard = new WorkspaceDashboard(device, roster);
+  try {
+    dashboard.connectAvailable();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dial).toHaveBeenCalledTimes(1);
+    dashboard.connectAvailable();
+    await vi.advanceTimersByTimeAsync(59_999);
+    dashboard.connectAvailable();
+    expect(dial).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    dashboard.connectAvailable();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dial).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(119_999);
+    dashboard.connectAvailable();
+    expect(dial).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    dashboard.connectAvailable();
+    expect(dial).toHaveBeenCalledTimes(3);
+  } finally { dashboard.dispose(); vi.useRealTimers(); dial.mockReset(); }
 });

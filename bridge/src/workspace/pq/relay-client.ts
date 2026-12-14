@@ -265,7 +265,8 @@ export class RelayClient {
       return {
         peer: entry.peer, channel: entry.channel,
         ready: (timeoutMs?: number) => subscription.ready(timeoutMs),
-        publish: async (data: unknown) => { await subscription.publish(data); },
+        // After close() the socket is closing; frames sent then only raise "WebSocket is already in CLOSING or CLOSED state".
+        publish: async (data: unknown) => { if (this.stopped) return; await subscription.publish(data); },
         onPublication: (listener: (data: unknown) => void) => { listeners.push(listener); },
       } satisfies RelayChannel;
     });

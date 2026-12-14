@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { resolveDefaultDataDir, resolveFtownHome } from './ftown-home.js';
 import { acquireReadyWorkspaceBridgeInstance } from './workspace/cutover.js';
 import { stageProjectData } from './migrate-project-data.js';
+import { validateAccount, type AccountsFile } from './accounts.js';
 import { childNames, existsAs, privateDirectory, privateFile, stageSessions } from './migrate-sessions.js';
 
 const pendingName = '.ftown-migrate-pending';
@@ -101,7 +102,25 @@ function publish(stage: string, destination: string, home: string, manifest: Man
   rmSync(completed, { recursive: true, force: true });
 }
 
-export async function migrateBridge(from: string, target: string, dryRun = false) {
+export type AccountsImport = 'imported' | 'kept' | 'none' | 'invalid';
+/** Bring the old home's accounts.json along; never overwrites a registry the new home already has. */
+export function migrateAccounts(sourceHome: string, destinationHome: string, dryRun: boolean): AccountsImport {
+  const from = join(sourceHome, 'accounts.json');
+  const to = join(destinationHome, 'accounts.json');
+  if (!existsAs(from, 'file')) return 'none';
+  if (lstatSync(to, { throwIfNoEntry: false })) return 'kept';
+  let accounts: AccountsFile['accounts'];
+  try {
+    const data = JSON.parse(readFileSync(from, 'utf8')) as AccountsFile;
+    if (data.version !== 1 || !Array.isArray(data.accounts)) return 'invalid';
+    accounts = data.accounts.map(validateAccount);
+    if (new Set(accounts.map(a => a.id)).size !== accounts.length) return 'invalid';
+  } catch { return 'invalid'; }
+  if (!dryRun) privateFile(to, `${JSON.stringify({ version: 1, accounts }, null, 2)}\n`);
+  return 'imported';
+}
+
+async function migrateBridgeData(from: string, target: string, dryRun = false) {
   const { sourceDir, sourceHome } = migrationSource(from);
   if (!lstatSync(target, { throwIfNoEntry: false }))
     throw new Error(`Destination data directory ${target} is missing. Initialize or enroll the destination bridge first.`);
@@ -144,6 +163,13 @@ export async function migrateBridge(from: string, target: string, dryRun = false
   } finally { sourceLock.close(); }
 }
 
+export async function migrateBridge(from: string, target: string, dryRun = false) {
+  const summary = await migrateBridgeData(from, target, dryRun);
+  const { sourceHome } = migrationSource(from);
+  const accounts = migrateAccounts(sourceHome, resolveFtownHome(resolve(target)), dryRun);
+  return { ...summary, accounts };
+}
+
 export async function runMigrate(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: {
     from: { type: 'string' }, 'data-dir': { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
@@ -153,6 +179,9 @@ export async function runMigrate(args: string[]): Promise<number> {
   if (!values.from) throw new Error(usage);
   const summary = await migrateBridge(values.from, values['data-dir'] ?? process.env.FTOWN_DATA_DIR ?? resolveDefaultDataDir(), values['dry-run']);
   console.log(`${values['dry-run'] ? 'Would import' : 'Imported'} ${summary.sessions} sessions, ${summary.archivedSessions} archived sessions and ${summary.projects} hosted projects. Kept ${summary.existingSessions} existing or previously archived sessions.`);
+  if (summary.accounts === 'imported') console.log(`${values['dry-run'] ? 'Would import' : 'Imported'} the harness account registry (accounts.json).`);
+  if (summary.accounts === 'kept') console.log('Kept the existing accounts.json; the old registry was not merged. Compare with `ftown accounts list`.');
+  if (summary.accounts === 'invalid') console.warn('Skipped the old accounts.json because it is invalid. Re-add accounts with `ftown accounts add`.');
   if (summary.unreadableArchiveEntries) console.warn(`Skipped ${summary.unreadableArchiveEntries} unreadable source archive entries. The original archive is still in the old folder.`);
   return 0;
 }
