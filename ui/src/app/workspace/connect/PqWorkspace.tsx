@@ -9,12 +9,14 @@ import { appContext } from '@/lib/pq/capabilities';
 import { deleteDevice, listDevices, loadDevice, updateDevice, type StoredDevice } from '@/lib/pq/device-store';
 import { beginPair, prepareDevice, provePair, selectAccount, waitForApproval, type PendingPair } from '@/lib/pq/pair-device';
 import { loadPageWasm } from '@/lib/pq/wasm';
-import { refreshDeviceRoster } from '@/lib/pq/workspace-connection';
+import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
 
 const button = 'btn-accent min-h-11 px-4';
+const REFRESH_TIMEOUT_MS = 45_000;
+const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
 export const pairStorageKey = () => 'ftown.workspace.pair.v1.' + appContext();
 
 export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void; savedGateway: boolean }) {
@@ -36,12 +38,14 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     void enableWorkspaceShell().catch(() => {});
   }, [device?.state]);
   const [error, setError] = useState('');
+  const [warning, setWarning] = useState('');
   const current = useRef<AbortController | null>(null);
   const entryAttempt = useRef<string | null>(null);
   const active = useRef<WorkspaceDashboard | null>(null);
   const reset = useCallback(() => {
     current.current?.abort(); current.current = null;
     active.current?.dispose(); active.current = null;
+    entryAttempt.current = null;
     setSelection(null); setDashboard(null); setBusy(false);
   }, []);
   const leave = useCallback(() => { reset(); setError(''); }, [reset]);
@@ -80,15 +84,19 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   useEffect(() => {
     if (invite || device?.state !== 'enrolled') return;
     const controller = new AbortController();
-    let refreshing = false, lastRefresh = -Infinity;
-    const refresh = async () => {
+    let refreshing = false, lastRefresh = -Infinity, failures = 0;
+    let retryTimer: number | undefined;
+    const refresh = async (retry = false) => {
       // Phones fire visibilitychange and pageshow on every app switch; each refresh dials the relay broker.
-      if (refreshing || document.hidden || navigator.onLine === false || Date.now() - lastRefresh < 30_000) return;
+      if (refreshing || document.hidden || navigator.onLine === false || (!retry && Date.now() - lastRefresh < 30_000)) return;
+      clearTimeout(retryTimer); retryTimer = undefined;
       refreshing = true;
       lastRefresh = Date.now();
+      // A refresh suspended with the page must not hold `refreshing` forever.
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
       try {
-        await refreshDeviceRoster(device, controller.signal, (next, respondingBridgeId) => {
-          if (controller.signal.aborted) return;
+        await refreshDeviceRoster(device, signal, (next, respondingBridgeId) => {
+          if (signal.aborted) return;
           acceptRoster(next);
           if (!active.current && entryAttempt.current !== device.key) {
             const member = workspaceBridges(next).find(m => m.id === respondingBridgeId && m.rendezvousGrantDigest);
@@ -98,25 +106,38 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
             }
           }
         });
+        failures = 0;
+        setWarning('');
       } catch (cause) {
-        if (!controller.signal.aborted) {
+        if (controller.signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : 'Workspace roster unavailable';
+        if (cause instanceof Error && AUTHORITATIVE_ROSTER_ERRORS.has(cause.name)) {
           reset();
           setRoster(null);
-          setError(cause instanceof Error ? cause.message : 'Workspace roster unavailable');
+          setWarning('');
+          setError(message);
+          return;
+        }
+        // Transient (typically right after resume): keep the roster and any open dashboard.
+        setWarning('Could not refresh the workspace roster; retrying.');
+        if (failures < REFRESH_RETRY_DELAYS_MS.length) {
+          retryTimer = window.setTimeout(() => void refresh(true), REFRESH_RETRY_DELAYS_MS[failures++]);
         }
       } finally { refreshing = false; }
     };
+    const onEvent = () => void refresh();
     void refresh();
-    const timer = window.setInterval(refresh, 60_000);
-    window.addEventListener('online', refresh);
-    window.addEventListener('pageshow', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(onEvent, 60_000);
+    window.addEventListener('online', onEvent);
+    window.addEventListener('pageshow', onEvent);
+    document.addEventListener('visibilitychange', onEvent);
     return () => {
       controller.abort();
       clearInterval(timer);
-      window.removeEventListener('online', refresh);
-      window.removeEventListener('pageshow', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      clearTimeout(retryTimer);
+      window.removeEventListener('online', onEvent);
+      window.removeEventListener('pageshow', onEvent);
+      document.removeEventListener('visibilitychange', onEvent);
     };
   }, [device, invite, acceptRoster, reset]);
 
@@ -184,11 +205,15 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     workspace.connectAvailable();
   }, []);
   const cancelSelection = useCallback(() => setSelection(null), []);
-  if (dashboard) return <ConnectedWorkspace workspace={dashboard} onDisconnect={leave} />;
+  if (dashboard) return <>
+    {warning && <p role="status" className="fixed inset-x-0 top-0 z-50 bg-[var(--bg-surface)] px-4 py-1 text-center text-sm">{warning}</p>}
+    <ConnectedWorkspace workspace={dashboard} onDisconnect={leave} />
+  </>;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8">
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">{invite ? 'Pair this installation' : 'Your workspaces'}</h1>
       {error && <p role="alert">{error}</p>}
+      {!error && warning && <p role="status">{warning}</p>}
       {invite ? <>
         <p>Pair each browser profile and installed app separately. The workspace owner reviews this installation before it can open a terminal.</p>
         {!device ? <>

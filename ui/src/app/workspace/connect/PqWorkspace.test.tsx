@@ -14,7 +14,7 @@ vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel }: 
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: async () => [{ ok: true, device }] }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: async () => roster(['Laptop', 'Desktop', 'Server'], 1) }));
-vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn() }));
+vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 it('opens a reachable bridge when connectivity returns and respects cancellation on later roster refreshes', async () => {
@@ -30,4 +30,29 @@ it('opens a reachable bridge when connectivity returns and respects cancellation
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   await act(async () => { fireEvent(window, new Event('pageshow')); });
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps the roster on a transient refresh failure and re-enters after a later success', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockRejectedValueOnce(new Error('relay unreachable'))
+      .mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'));
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Laptop' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+it('tears down only on an authoritative revocation', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  const revoked = Object.assign(new Error('This workspace enrollment is no longer active'), { name: 'InactiveWorkspaceDevice' });
+  vi.mocked(refreshDeviceRoster).mockReset().mockRejectedValue(revoked);
+  render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  expect((await screen.findByRole('alert')).textContent).toContain('no longer active');
 });
