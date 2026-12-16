@@ -6,7 +6,10 @@ import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, validBrowserSdp } fr
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
 
-after(() => cleanup());
+// node-datachannel's cleanup() dereferences every DataChannel wrapper whose native close callback has not run; one that
+// was garbage-collected first crashes the process (see browser-rtc.ts). Hold this file's own channels until then.
+const channelsUntilCleanup: DataChannel[][] = [];
+after(() => { cleanup(); channelsUntilCleanup.length = 0; });
 
 const session = (memberId: string): SessionContext => ({ memberId, accountId: 'account', carrier: 'relay', sessionId: 'session' });
 
@@ -21,6 +24,7 @@ async function device(t: TestContext, channels: { label: string; config?: object
   const pc = new PeerConnection('test-device', { iceServers: [] });
   t.after(() => { try { pc.close(); } catch { /* closed */ } });
   const dcs: DataChannel[] = [];
+  channelsUntilCleanup.push(dcs);
   const gathered = new Promise<string>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('gather timeout')), 5_000);
     pc.onGatheringStateChange(state => {
