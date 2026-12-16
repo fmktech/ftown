@@ -34,6 +34,37 @@ function rememberNames(names: Map<string, string>, bridges: readonly BridgeInfo[
   try { if (typeof localStorage !== "undefined") localStorage.setItem(BRIDGE_NAMES_STORAGE_KEY, JSON.stringify(Object.fromEntries(names))); } catch { /* this page only */ }
 }
 
+/** When this browser last saw each bridge drop out of presence, so an offline computer can say how long it has been gone. */
+export const BRIDGE_LAST_SEEN_STORAGE_KEY = "ftown.bridgeLastSeen.v1";
+
+export function readLastSeen(): Map<string, number> {
+  const seen = new Map<string, number>();
+  try {
+    if (typeof localStorage === "undefined") return seen;
+    const stored: unknown = JSON.parse(localStorage.getItem(BRIDGE_LAST_SEEN_STORAGE_KEY) ?? "{}");
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return seen;
+    for (const [bridgeId, at] of Object.entries(stored)) {
+      if (seen.size >= MAX_REMEMBERED_NAMES) break;
+      if (/^[A-Za-z0-9_-]{1,200}$/.test(bridgeId) && typeof at === "number" && Number.isFinite(at) && at > 0) seen.set(bridgeId, at);
+    }
+  } catch { /* nothing remembered */ }
+  return seen;
+}
+
+/** Stamps `now` on every bridge in `previous` that is missing from `current`. Returns the same map when nothing dropped. */
+export function recordDropped(lastSeen: ReadonlyMap<string, number>, previous: Iterable<string>, current: ReadonlySet<string>, now: number): ReadonlyMap<string, number> {
+  let next: Map<string, number> | null = null;
+  for (const id of previous) {
+    if (current.has(id)) continue;
+    next ??= new Map(lastSeen);
+    next.delete(id); next.set(id, now);
+  }
+  if (!next) return lastSeen;
+  while (next.size > MAX_REMEMBERED_NAMES) next.delete(next.keys().next().value!);
+  try { if (typeof localStorage !== "undefined") localStorage.setItem(BRIDGE_LAST_SEEN_STORAGE_KEY, JSON.stringify(Object.fromEntries(next))); } catch { /* this page only */ }
+  return next;
+}
+
 /**
  * The bridges to show: those the relay reports, plus any reached directly that the relay does not report (the relay is down, or has
  * not answered yet). A directly reached bridge has completed the encrypted handshake, so it is at least as real as a presence entry.
@@ -57,6 +88,10 @@ export interface BridgeInfo {
 interface UseBridgesResult {
   bridges: BridgeInfo[];
   hasBridges: boolean;
+  /** True once the first presence result has arrived; before that no bridge should be treated as offline. */
+  presenceLoaded: boolean;
+  /** When each bridge was last seen leaving presence (epoch ms), persisted across reloads. */
+  lastSeen: ReadonlyMap<string, number>;
   prepareLocalAccess: () => Promise<void>;
 }
 
@@ -154,6 +189,15 @@ export function useBridges(client: MessageClient | null, userId: string | null,
   }, [transport]);
   useEffect(() => { rememberNames(namesRef.current!, relayBridges); }, [relayBridges]);
   const bridges = useMemo(() => withDirectBridges(relayBridges, direct, namesRef.current!), [relayBridges, direct]);
+  const [presenceLoaded, setPresenceLoaded] = useState(false);
+  const [lastSeen, setLastSeen] = useState<ReadonlyMap<string, number>>(readLastSeen);
+  const previousIdsRef = useRef<string[]>([]);
+  useEffect(() => {
+    const current = new Set(bridges.map(bridge => bridge.bridgeId));
+    const previous = previousIdsRef.current;
+    previousIdsRef.current = [...current];
+    if (previous.some(id => !current.has(id))) setLastSeen(seen => recordDropped(seen, previous, current, Date.now()));
+  }, [bridges]);
   const subRef = useRef<MessageSubscription | null>(null);
   const localAdvertsRef = useRef<unknown[]>([]);
   // Every known client per bridgeId (not deduped) — the source of truth fed
@@ -182,6 +226,7 @@ export function useBridges(client: MessageClient | null, userId: string | null,
       // The presence snapshot is authoritative: replace the full known-client set.
       allClientsRef.current = presenceBridges(result);
       setBridges(dedupeBridges(allClientsRef.current));
+      setPresenceLoaded(true);
     } catch {
       // Presence reads can fail while the relay subscription is healthy.
       if (current()) disconnected();
@@ -199,6 +244,7 @@ export function useBridges(client: MessageClient | null, userId: string | null,
   }, [readPresence]);
 
   useEffect(() => {
+    setPresenceLoaded(false);
     if (!client || !userId) {
       allClientsRef.current = [];
       setBridges([]);
@@ -206,7 +252,7 @@ export function useBridges(client: MessageClient | null, userId: string | null,
     }
 
     if (client.bridgePresence) {
-      const stop = client.bridgePresence.observe(snapshot => setBridges(dedupeBridges(presenceBridges(snapshot))));
+      const stop = client.bridgePresence.observe(snapshot => { setBridges(dedupeBridges(presenceBridges(snapshot))); setPresenceLoaded(true); });
       return () => { stop(); setBridges([]); };
     }
 
@@ -283,5 +329,7 @@ export function useBridges(client: MessageClient | null, userId: string | null,
     prepareLocalAccess,
     bridges,
     hasBridges: bridges.length > 0,
+    presenceLoaded,
+    lastSeen,
   };
 }

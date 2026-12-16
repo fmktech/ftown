@@ -44,6 +44,8 @@ interface TerminalProps {
   shellType?: ShellType;
   /** Fired when a lone ESC (interrupt) keystroke is sent, for optimistic idle. */
   onInterrupt?: () => void;
+  /** Set while the session's computer is offline: no attach is attempted, input is disabled and this notice is shown. */
+  offlineNotice?: string | null;
 }
 
 /** A standalone ESC is an interrupt; arrow/function keys are multi-byte CSI/SS3
@@ -145,7 +147,9 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt }, ref) {
+  // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
+  const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -234,6 +238,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   useEffect(() => { onMobileTapRef.current = onMobileTap; }, [onMobileTap]);
   useEffect(() => { onInterruptRef.current = onInterrupt; }, [onInterrupt]);
   useEffect(() => { shellTypeRef.current = shellType; }, [shellType]);
+  useEffect(() => { if (xtermRef.current) xtermRef.current.options.disableStdin = !!offlineNotice; }, [offlineNotice]);
   // Initialize xterm once
   useEffect(() => {
     if (!containerRef.current) return;
@@ -595,6 +600,17 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           </button>
         )}
       </div>
+
+      {sessionId && offlineNotice && (
+        <div
+          role="status"
+          data-terminal-offline=""
+          className="flex items-center justify-center px-4 text-center"
+          style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5 }}
+        >
+          <p style={{ fontSize: 12, color: "var(--text-muted)" }}>{offlineNotice}</p>
+        </div>
+      )}
 
       {!sessionId && (
         <div

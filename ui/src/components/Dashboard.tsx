@@ -19,6 +19,7 @@ import { Session, ShellType } from "@/types";
 import { CreateSessionOptions, useSessions } from "@/hooks/useSessions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
 import { useBridges } from "@/hooks/useBridges";
+import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
 import { supportsNestedSessionsAndProjectMoves, useBridgeUpdates } from "@/hooks/useBridgeUpdates";
 import { BridgeUpdatesDialog } from "./BridgeUpdatesDialog";
@@ -304,7 +305,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const { bridgeExec } = rpc;
   const { sessions: rawSessions, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
-  const { bridges } = useBridges(client, userId, transport);
+  const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
   useEffect(() => securityRuntime?.onChange(() => setSecurityGeneration(value => value + 1)), [securityRuntime]);
   const { routes: peerRoutes, lastSeen: peerLastSeen } = usePeerRoutes(client, directCommandBridgeIds, securityGeneration, refreshSessions);
@@ -477,6 +478,15 @@ PY`;
   }, [readyBridges, bridgeExec]);
 
   const activeBridgeIds = useMemo(() => new Set(bridges.map((b) => b.bridgeId)), [bridges]);
+  // Reachability is display-only: a session's real status is untouched so it is right again the moment its computer returns.
+  // Any path counts: relay presence (incl. directly attached bridges), a direct attachment, a gateway peer route, or the local workspace.
+  const offlineBridges = useMemo(() => {
+    const reachable = reachableBridgeIds(activeBridgeIds, directlyReachableBridgeIds, peerRoutes.keys(),
+      (workspaceComputers ?? []).filter(computer => computer.online).map(computer => computer.bridgeId));
+    const lastSeen = new Map(bridgeLastSeen);
+    for (const [bridgeId, at] of peerLastSeen ?? []) if (at > (lastSeen.get(bridgeId) ?? 0)) lastSeen.set(bridgeId, at);
+    return deriveOfflineBridges(rawSessions.map(session => session.bridgeId), { presenceLoaded, reachableBridgeIds: reachable }, lastSeen);
+  }, [activeBridgeIds, directlyReachableBridgeIds, peerRoutes, workspaceComputers, bridgeLastSeen, peerLastSeen, rawSessions, presenceLoaded]);
 
   const sessions = useMemo(() => {
     const mapped = rawSessions;
@@ -498,6 +508,10 @@ PY`;
     });
   }, [sessions, hiddenProjects]);
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
+  const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
+  const selectedOffline = !!selectedOfflineBridge;
+  const selectedOfflineNotice = selectedSession && selectedOfflineBridge
+    ? offlineNotice(bridgeIdentities.get(selectedSession.bridgeId)?.name || selectedSession.bridgeId, selectedOfflineBridge) : null;
   const selectedComputer = selectedSession ? workspaceById?.get(selectedSession.bridgeId) : undefined;
   const workspacePath = selectedComputer?.path;
   const lockedComputer = workspaceComputers?.find(computer => computer.needsUnlock);
@@ -609,7 +623,7 @@ PY`;
   const selectedTransportMode = selectedSessionId ? transport?.getMode(selectedSessionId) ?? "connecting" : null;
   const sessionHeaderActions = selectedSession ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions hasPreview={Boolean(selectedPreviewDescriptor)} previewOpen={previewOpen}
     running={selectedSession.status === "running"} relaunchLabel={sessionRelaunchLabel ?? null}
-    onPreview={() => { setPreviewOpen(true); if (attentionShown) hideAttention(false); }} onStop={handleStopSession} onRelaunch={handleRelaunchSession} hasReview={!!reviewIdentity} onReview={openReview} hasWaiting={attentionMarker !== null && !inboxOpen && !attentionShown} onWaiting={showAttention} /></> : null;
+    onPreview={() => { setPreviewOpen(true); if (attentionShown) hideAttention(false); }} onStop={handleStopSession} onRelaunch={handleRelaunchSession} hasReview={!!reviewIdentity} onReview={openReview} hasWaiting={attentionMarker !== null && !inboxOpen && !attentionShown} onWaiting={showAttention} offline={offlineBridges.has(selectedSession.bridgeId)} /></> : null;
 
   // Claude's Stop hook does not fire on user interrupt, so a lone ESC leaves the
   // dashboard stuck on "thinking"/"tool_use". Optimistically clear it locally.
@@ -1422,6 +1436,7 @@ PY`;
           </section>}
           <div className="flex-1 overflow-y-auto">
             <SessionList
+              offlineBridges={offlineBridges}
               boards={{ projects: projectDirectory.projects, activeProjectId: openBoard?.id,
                 homes: updateIds.map(id => ({ id, label: bridgeIdentities.get(id)?.name || id })),
                 move: async (project, target) => {
@@ -1513,7 +1528,7 @@ PY`;
               entries={inbox} waitingCount={waitingCount} openInbox={openInboxFromNotification} />} onClose={() => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); }}
             onOpenSession={id => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }} onDismiss={entry => clearSessionAttention(entry.session.id, entry.notice)} onReply={replyToInbox} onAnswer={answerInbox} />
           <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
-          <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && commandReadyIds.has(selectedSession.bridgeId)} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
+          <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && !selectedOffline && commandReadyIds.has(selectedSession.bridgeId)} offlineNotice={selectedOfflineNotice} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
           <Terminal
             key={selectedComputer ? `${selectedComputer.bridgeId}:${selectedComputer.terminalGeneration}` : undefined}
             workspacePath={workspacePath}
@@ -1521,7 +1536,8 @@ PY`;
             transport={workspaceComputers && (!workspacePath || workspacePath === "Reconnecting") ? null : transport}
             sessionId={selectedSessionId}
             bridgeId={selectedSession?.bridgeId ?? null}
-            isRunning={selectedSession?.status === "running"}
+            isRunning={selectedSession?.status === "running" && !selectedOffline}
+            offlineNotice={selectedOfflineNotice}
             bridgeIdentity={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId) : undefined}
             headerActions={sessionHeaderActions}
             sessionName={selectedSession?.name ?? selectedSession?.prompt?.slice(0, 48) ?? null}
