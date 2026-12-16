@@ -159,6 +159,24 @@ const __dirname = dirname(__filename);
 const DEFAULT_API_URL = 'https://ftown.ia.br';
 
 /** Update restart must not admit work until the helper's final private acknowledgement. */
+const STARTUP_SHUTDOWN_WAIT_MS = 10_000;
+
+/** Waits for in-flight startup work, giving up after `ms` (logged) instead of hanging shutdown. */
+export function boundedStartupWait(work: Promise<void> | undefined, ms: number): Promise<void> {
+  if (!work) return Promise.resolve();
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    work.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        console.error(`[Bridge] Startup work still running after ${ms}ms; continuing shutdown`);
+        resolve();
+      }, ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 export async function finishUpdateRestartAdmission(admission: UpdateAdmission, reportReady: () => Promise<void>): Promise<void> {
   await reportReady();
   admission.reopen();
@@ -1497,7 +1515,8 @@ program
             nativeControl?.close(), teamOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
             maintenance, ...deliveries.values(),
             // An already-started resurrection can still attach a PTY. Detach once it finishes.
-            Promise.resolve(startupWork).then(() => terminalOutput.stop()),
+            // Bounded: a stuck startup step must never block shutdown.
+            boundedStartupWait(startupWork, STARTUP_SHUTDOWN_WAIT_MS).then(() => terminalOutput.stop()),
           ]);
           for (const result of drained) if (result.status === 'rejected') throw result.reason;
         } finally {
