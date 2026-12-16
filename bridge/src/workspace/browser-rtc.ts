@@ -39,6 +39,18 @@ export function validBrowserSdp(sdp: unknown): sdp is string {
     && !/(?:^|\n)\s*a=candidate:[^\r\n]*\btyp\s+relay\b/i.test(sdp);
 }
 
+/**
+ * node-datachannel (<= 0.33.7) keeps a raw pointer to every DataChannel wrapper in a static set and only removes it
+ * when the channel's native close callback has run; the wrapper's destructor does not. A channel object that is
+ * garbage-collected before then leaves a dangling pointer that `cleanup()` (called on bridge shutdown) dereferences,
+ * crashing the process. Every channel is therefore held here, with a close listener, until that callback has fired.
+ */
+const liveChannels = new Set<DataChannel>();
+function retainChannel(dc: DataChannel, onClosed: () => void = () => undefined): void {
+  liveChannels.add(dc);
+  dc.onClosed(() => { liveChannels.delete(dc); onClosed(); });
+}
+
 interface Entry { memberId: string; pc: PeerConnection; dc?: DataChannel; carrier?: DirectCarrier; timer?: ReturnType<typeof setTimeout>; closed: boolean }
 
 class DirectCarrier implements ByteCarrier {
@@ -141,13 +153,14 @@ export function createBrowserRtcAnswerer(options: BrowserRtcOptions): BrowserRtc
   function bind(entry: Entry, dc: DataChannel) {
     // Exactly one channel, with the expected label and no subprotocol; anything else ends the connection.
     if (entry.closed || entry.dc || dc.getLabel() !== BROWSER_SESSION_CHANNEL || dc.getProtocol() !== '') {
+      retainChannel(dc);
       try { dc.close(); } catch { /* Already closed. */ }
       end(entry, new Error('Unexpected data channel'));
       return;
     }
     entry.dc = dc;
     const carrier = new DirectCarrier(dc, () => end(entry));
-    dc.onClosed(() => end(entry));
+    retainChannel(dc, () => end(entry));
     dc.onError(() => end(entry, new Error('Browser session channel failed')));
     const open = () => {
       if (entry.closed || entry.carrier) return;
