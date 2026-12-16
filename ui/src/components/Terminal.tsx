@@ -606,7 +606,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           role="status"
           data-terminal-offline=""
           className="flex items-center justify-center px-4 text-center"
-          style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5 }}
+          style={{ position: "absolute", inset: 0, background: "color-mix(in srgb, var(--bg-base, #000) 70%, transparent)", zIndex: 5, pointerEvents: "none" }}
         >
           <p style={{ fontSize: 12, color: "var(--text-muted)" }}>{offlineNotice}</p>
         </div>
