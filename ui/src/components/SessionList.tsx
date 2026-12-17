@@ -15,6 +15,7 @@ import { usePersistentState, stringSetCodec } from "@/lib/use-persistent-state";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { HarnessIcon } from "./HarnessIcon";
 import { SessionStateIndicator } from "./SessionStateIndicator";
+import type { OfflineBridge } from "@/lib/session-reachability";
 import { HandoffDialog, SessionBlockBadge } from "./SessionBlockBadge";
 import { SessionCardChip, formatCardRollup, rollupChildCards } from "./SessionCardChip";
 import { PullRequestBadgePlaceholder, PullRequestLink } from "./PullRequestLink";
@@ -61,6 +62,8 @@ interface SessionListProps {
   collapsed?: boolean;
   onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void>;
   onDismissBlock?: (session: Session) => Promise<void>;
+  /** Computers that are currently unreachable, by bridgeId. Their sessions are greyed and their actions disabled. */
+  offlineBridges?: ReadonlyMap<string, OfflineBridge>;
 }
 
 type ContextMenuState = { kind: "session"; session: Session; x: number; y: number };
@@ -345,8 +348,11 @@ function SessionContextMenu({
   onHandoff,
   onDismissBlock,
   onClose,
+  offline = false,
 }: {
   menu: Extract<ContextMenuState, { kind: "session" }>;
+  /** The session's computer is unreachable: every action that needs it is disabled. */
+  offline?: boolean;
   onRename: (session: Session) => void;
   canMove: boolean;
   onAddChild?: () => void;
@@ -396,18 +402,19 @@ function SessionContextMenu({
         </a>
       )}
       {menu.session.block && onHandoff && (
-        <ContextMenuButton largeOnMobile label="Hand off" color="var(--status-pending)" onClick={() => { onHandoff(menu.session); onClose(); }} />
+        <ContextMenuButton largeOnMobile label="Hand off" color="var(--status-pending)" disabled={offline} onClick={() => { onHandoff(menu.session); onClose(); }} />
       )}
       {menu.session.block && onDismissBlock && (
-        <ContextMenuButton largeOnMobile label="Dismiss badge" onClick={() => { void onDismissBlock(menu.session).catch(console.error); onClose(); }} />
+        <ContextMenuButton largeOnMobile label="Dismiss badge" disabled={offline} onClick={() => { void onDismissBlock(menu.session).catch(console.error); onClose(); }} />
       )}
-      {onAddChild && <ContextMenuButton largeOnMobile label="Create subsession" onClick={() => { onAddChild(); onClose(); }} />}
-      {canMove && <ContextMenuButton largeOnMobile label="Move to project…" onClick={() => { onMoveToProject(); onClose(); }} />}
-      <ContextMenuButton largeOnMobile label="Rename" onClick={() => { onRename(menu.session); onClose(); }} />
-      <ContextMenuButton largeOnMobile label="Clone" onClick={() => { onClone(menu.session); onClose(); }} />
+      {onAddChild && <ContextMenuButton largeOnMobile label="Create subsession" disabled={offline} onClick={() => { onAddChild(); onClose(); }} />}
+      {canMove && <ContextMenuButton largeOnMobile label="Move to project…" disabled={offline} onClick={() => { onMoveToProject(); onClose(); }} />}
+      <ContextMenuButton largeOnMobile label="Rename" disabled={offline} onClick={() => { onRename(menu.session); onClose(); }} />
+      <ContextMenuButton largeOnMobile label="Clone" disabled={offline} onClick={() => { onClone(menu.session); onClose(); }} />
       {isRunning && (
         <ContextMenuButton
           largeOnMobile
+          disabled={offline}
           label="Stop"
           color="var(--status-error)"
           onClick={() => { onStop(menu.session.id); onClose(); }}
@@ -416,6 +423,7 @@ function SessionContextMenu({
       <ContextMenuButton
         largeOnMobile
         label="Remove"
+        disabled={offline}
         color="var(--status-error)"
         onClick={() => { onRemove(menu.session.id); onClose(); }}
       />
@@ -440,6 +448,7 @@ export function SessionList({
   collapsed,
   onHandoff,
   onDismissBlock,
+  offlineBridges,
 }: SessionListProps) {
   const [handoffTarget, setHandoffTarget] = useState<Session | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -627,7 +636,7 @@ export function SessionList({
       parentSessionId: source.parentSessionId, hasChildren: sessions.some(s => s.parentSessionId === source.id) },
       { kind: "session", id: target.id, bridgeId: target.bridgeId, parentSessionId: target.parentSessionId, zone });
     if (!action || action.parentSessionId === (source.parentSessionId ?? null)) return action;
-    if (source.lastKnownOnly || target.lastKnownOnly) return null;
+    if (source.lastKnownOnly || target.lastKnownOnly || offlineBridges?.has(source.bridgeId) || offlineBridges?.has(target.bridgeId)) return null;
     if (action.parentSessionId) {
       const parent = sessionsById.get(action.parentSessionId);
       if (!parent || parent.lastKnownOnly || parent.parentSessionId) return null;
@@ -729,23 +738,27 @@ export function SessionList({
     const dropKey = `session:${session.id}`;
     const isDragOver = dragOverKey === dropKey;
     const depth = treeProps?.depth ?? 0;
+    const offline = offlineBridges?.get(session.bridgeId);
     const isFinished = session.status === "completed" || session.status === "error";
+    const rowOpacity = offline ? 0.5 : isFinished ? 0.55 : 1;
 
     if (collapsed) {
       const act = sessionActivity?.get(session.id);
-      const isRunning = session.status === "running";
+      const isRunning = !offline && session.status === "running";
       const isIdle = isRunning && act?.activity === "idle";
       const isThinking = isRunning && act?.activity === "thinking";
       const isToolUse = isRunning && act?.activity === "tool_use";
 
-      const borderColor = session.status === "error" ? "var(--status-error)"
+      const borderColor = offline ? "var(--border-muted)"
+        : session.status === "error" ? "var(--status-error)"
         : session.status === "pending" ? "var(--status-pending)"
         : isThinking ? "var(--status-thinking)"
         : isToolUse ? "var(--status-tool-use)"
         : isRunning ? "var(--status-done)"
         : "transparent";
 
-      const tooltip = isThinking ? `${displayName}\nthinking...`
+      const tooltip = offline ? `${displayName}\noffline`
+        : isThinking ? `${displayName}\nthinking...`
         : isToolUse ? `${displayName}\nusing ${act?.toolName ?? "tool"}`
         : `${displayName}\n${session.status}`;
 
@@ -767,7 +780,7 @@ export function SessionList({
             transition: "background 0.12s ease, border-color 0.3s ease",
             padding: "6px 8px",
             fontFamily: "var(--font-mono)",
-            opacity: isFinished ? 0.55 : 1,
+            opacity: rowOpacity,
           }}
           onMouseEnter={(e) => {
             if (!isSelected) e.currentTarget.style.background = "var(--bg-hover)";
@@ -800,6 +813,7 @@ export function SessionList({
       <div
         key={session.id}
         data-session-row={session.id}
+        data-offline={offline ? "" : undefined}
         className="min-w-0"
         style={{
           display: "grid",
@@ -863,7 +877,7 @@ export function SessionList({
           transition: "background 0.12s ease, border-color 0.12s ease",
           fontFamily: "var(--font-mono)",
           display: "grid",
-          opacity: isFinished ? 0.55 : 1,
+          opacity: rowOpacity,
         }}
         onMouseEnter={(e) => {
           if (!isSelected) e.currentTarget.style.background = "var(--bg-hover)";
@@ -911,7 +925,7 @@ export function SessionList({
             <span
               onDoubleClick={(e) => {
                 e.stopPropagation();
-                startEditing(session);
+                if (!offline) startEditing(session);
               }}
               title={session.prompt || displayName}
               style={{
@@ -959,7 +973,8 @@ export function SessionList({
             <SessionStateIndicator
               status={session.status}
               activity={sessionActivity?.get(session.id)?.activity}
-              needsInput={Boolean(sessionActivity?.get(session.id)?.attention)}
+              needsInput={!offline && Boolean(sessionActivity?.get(session.id)?.attention)}
+              offline={offline}
             />
             <span
               title={new Date(session.createdAt).toLocaleString()}
@@ -1020,7 +1035,7 @@ export function SessionList({
           </div>
         )}
 
-        {isSelected && session.status === "running" && (() => {
+        {isSelected && !offline && session.status === "running" && (() => {
           const act = sessionActivity?.get(session.id);
           if (!act || act.activity === "idle") return null;
           const isThinking = act.activity === "thinking";
@@ -1076,7 +1091,7 @@ export function SessionList({
         </div>
       </button>
       {hasPullRequest && (
-        <div style={{ gridColumn: 3, gridRow: 1, display: "flex", minWidth: 0, alignItems: "center", justifyContent: "center", pointerEvents: "none", paddingTop: headerTopPadding, paddingBottom: headerBottomMargin, fontFamily: "var(--font-mono)", opacity: isFinished ? 0.55 : 1 }}>
+        <div style={{ gridColumn: 3, gridRow: 1, display: "flex", minWidth: 0, alignItems: "center", justifyContent: "center", pointerEvents: "none", paddingTop: headerTopPadding, paddingBottom: headerBottomMargin, fontFamily: "var(--font-mono)", opacity: rowOpacity }}>
           <PullRequestLink url={session.pullRequestUrl} badge onReview={onReviewPullRequest ? () => onReviewPullRequest(session.id) : undefined} />
         </div>
       )}
@@ -1107,7 +1122,7 @@ export function SessionList({
     const source = locations.get(session.id);
     const allowed = projectBridges?.get(project);
     return Boolean(source && onMoveSessionToProject && project && project !== source.project
-      && !hiddenProjects.has(project) && (!allowed || treeMembers(source.node).every(member => allowed.includes(member.bridgeId))));
+      && !hiddenProjects.has(project) && treeMembers(source.node).every(member => !offlineBridges?.has(member.bridgeId)) && (!allowed || treeMembers(source.node).every(member => allowed.includes(member.bridgeId))));
   }
 
   async function transferTree(root: SessionTreeNode, destination: string, detach = false) {
@@ -1316,6 +1331,7 @@ export function SessionList({
           onHandoff={onHandoff ? (session) => setHandoffTarget(session) : undefined}
           onDismissBlock={onDismissBlock}
           onClose={closeContextMenu}
+          offline={offlineBridges?.has(contextMenu.session.bridgeId)}
         />
       )}
       {handoffTarget && onHandoff && (

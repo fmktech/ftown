@@ -1,0 +1,58 @@
+// @vitest-environment jsdom
+import { createRef } from "react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import type { TerminalHandle } from "@/components/Terminal";
+import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
+
+beforeAll(() => {
+  if (!window.matchMedia) {
+    window.matchMedia = ((q: string) => ({
+      matches: false, media: q, onchange: null,
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+  }
+  if (!("ResizeObserver" in globalThis)) {
+    (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe() {} unobserve() {} disconnect() {}
+    };
+  }
+});
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+function makeTransport() {
+  return {
+    subscribeTerminal: vi.fn(() => () => {}),
+    sendInput: vi.fn(),
+    sendResize: vi.fn(),
+    getMode: vi.fn(() => "centrifugo"),
+    onModeChange: vi.fn(() => () => {}),
+    getDirectlyReachableBridgeIds: vi.fn(() => []),
+    onDirectCommandBridgesChange: vi.fn(() => () => {}),
+    onBridgeReachabilityChange: vi.fn(() => () => {}),
+    getFallbackReason: vi.fn(() => null),
+    dispose: vi.fn(),
+  };
+}
+
+it("does not attach to an offline computer, blocks input, and attaches once it returns", async () => {
+  const { Terminal } = await import("@/components/Terminal");
+  const transport = makeTransport();
+  const ref = createRef<TerminalHandle>();
+  const notice = "laptop is offline (last seen 5m ago). Reconnects automatically.";
+  const props = { ref, transport: transport as unknown as TerminalTransportApi, sessionId: "s1", bridgeId: "b1", isRunning: false, shellType: "claude" as const };
+  const { rerender } = render(<Terminal {...props} offlineNotice={notice} />);
+
+  expect(screen.getByText(notice)).toBeTruthy();
+  expect(transport.subscribeTerminal).not.toHaveBeenCalled();
+  act(() => { ref.current?.sendInput("ls\r"); });
+  expect(transport.sendInput).not.toHaveBeenCalled();
+
+  rerender(<Terminal {...props} isRunning offlineNotice={null} />);
+  expect(screen.queryByText(notice)).toBeNull();
+  expect(transport.subscribeTerminal).toHaveBeenCalled();
+  act(() => { ref.current?.sendInput("ls\r"); });
+  expect(transport.sendInput).toHaveBeenCalledWith("s1", "ls\r");
+});

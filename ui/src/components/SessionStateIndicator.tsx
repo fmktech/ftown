@@ -1,6 +1,7 @@
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { StatusDot } from "@/lib/StatusDot";
 import type { SessionStatus } from "@/types";
+import { offlineLabel, type OfflineBridge } from "@/lib/session-reachability";
 
 type Activity = SessionActivity["activity"];
 
@@ -29,6 +30,20 @@ interface SessionStateIndicatorProps {
   status: SessionStatus;
   activity?: Activity;
   needsInput?: boolean;
+  /** Set when the session's computer is unreachable: replaces the live state with a grey offline badge. */
+  offline?: OfflineBridge;
+}
+
+/** Grey "Offline · last seen 5m ago" badge for sessions whose computer cannot be reached. */
+export function OfflineBadge({ bridge }: { bridge: OfflineBridge }) {
+  const label = offlineLabel(bridge);
+  return (
+    <span role="status" aria-label={label} title={label} data-offline-badge=""
+      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-faint)]">
+      <StatusDot kind="disconnected" pulse={false} />
+      {label}
+    </span>
+  );
 }
 
 /** Icon-only live state used by compact session rows. */
@@ -36,7 +51,9 @@ export function SessionStateIndicator({
   status,
   activity,
   needsInput = false,
+  offline,
 }: SessionStateIndicatorProps) {
+  if (offline) return <OfflineBadge bridge={offline} />;
   const label = sessionStateLabel(status, activity, needsInput);
 
   if (needsInput) {
