@@ -10,6 +10,7 @@ const jwtLike = 'aaa.bbb.ccc';
 test('the browser-safe relay naming and response checks match rendezvous-wire', () => {
   assert.equal(client.RELAY_MAX_PEERS, wire.RELAY_MAX_PEERS);
   assert.equal(client.RELAY_TOKEN_TTL_MS, wire.RELAY_TOKEN_TTL_MS);
+  assert.equal(client.RELAY_LONG_TOKEN_TTL_MS, wire.RELAY_LONG_TOKEN_TTL_MS);
   assert.equal(client.RELAY_PATH, wire.RENDEZVOUS_PATH);
   const [namespace, peer, other] = [id(), id(), id()];
   const [low, high] = [peer, other].sort();

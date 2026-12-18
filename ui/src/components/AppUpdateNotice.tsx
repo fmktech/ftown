@@ -3,7 +3,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 const valid = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(value);
-export function AppUpdateNotice({ reload = () => window.location.reload(), buildId = process.env.FTOWN_UI_BUILD_ID }: { reload?: () => void; buildId?: string } = {}) {
+/** Each check is a hosted request; a long-lived tab or installed app checks at most this often, on load or when shown. */
+export const APP_UPDATE_CHECK_MS = 60 * 60_000;
+const CHECKED_AT = "ftown:app-update-checked-at";
+let checkedAt = 0;
+export function AppUpdateNotice({ reload = () => window.location.reload(), buildId = process.env.FTOWN_UI_BUILD_ID, minIntervalMs = APP_UPDATE_CHECK_MS }: { reload?: () => void; buildId?: string; minIntervalMs?: number } = {}) {
   const [newBuild, setNewBuild] = useState<string | null>(null);
   const suppressed = useRef<string | null>(null);
   const current = buildId;
@@ -14,8 +18,14 @@ export function AppUpdateNotice({ reload = () => window.location.reload(), build
   useEffect(() => {
     if (!valid(current)) return;
     let alive = true; let pending = false; let controller: AbortController | null = null;
-    const check = async () => {
+    const check = async (load = false) => {
       if (pending || document.visibilityState !== "visible") return;
+      // Shared across tabs so app switches and timers do not each cost a request; a page load already hit the host.
+      let last = checkedAt; try { last = Math.max(last, Number(localStorage.getItem(CHECKED_AT)) || 0); } catch { /* storage is optional */ }
+      const now = Date.now();
+      if (!load && now >= last && now - last < minIntervalMs) return;
+      checkedAt = now;
+      try { localStorage.setItem(CHECKED_AT, String(now)); } catch { /* storage is optional */ }
       pending = true; controller = new AbortController();
       try {
         const response = await fetch("/api/version", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
@@ -27,11 +37,11 @@ export function AppUpdateNotice({ reload = () => window.location.reload(), build
       } catch { /* Offline and malformed responses do not announce an update. */ }
       finally { pending = false; }
     };
-    void check(); const timer = setInterval(() => void check(), 300_000);
+    void check(true); const timer = setInterval(() => void check(), Math.max(minIntervalMs, 60_000));
     const visibility = () => { if (document.visibilityState === "visible") void check(); };
     document.addEventListener("visibilitychange", visibility);
     return () => { alive = false; controller?.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", visibility); };
-  }, [current]);
+  }, [current, minIntervalMs]);
   useEffect(() => {
     if (!open) return;
     const dialog = dialogRef.current;

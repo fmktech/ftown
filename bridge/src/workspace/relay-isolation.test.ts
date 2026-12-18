@@ -152,7 +152,7 @@ test('two parties of one tenant exchange 200 KiB each way through the relay clie
   const open = async (self: Party, peer: Party): Promise<RelayChannel> => {
     const fetch = async (_url: string, init: RequestInit) => {
       const request = JSON.parse(String(init.body));
-      assert.deepEqual(request, { type: 'relay', namespace: self.namespace, peer: self.address, secret: 's'.repeat(43), peers: [peer.address] });
+      assert.deepEqual(request, { type: 'relay', namespace: self.namespace, peer: self.address, secret: 's'.repeat(43), peers: [peer.address], lifetime: 'long' });
       const exp = Date.now() + RELAY_TOKEN_TTL_MS;
       const body = {
         url: wsUrl, token: sign(RELAY_USER), expiresAt: Math.floor(exp / 1000) * 1000,
