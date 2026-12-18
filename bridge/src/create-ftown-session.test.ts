@@ -2052,3 +2052,50 @@ it('accepts 32 ancestry edges and rejects a 33rd before creating a worker', asyn
   await assert.rejects(createFtownSession(h.deps, { parentSessionId: 'node32' }), /32 parent links/);
   assert.equal(h.saved.length, 1);
 });
+
+describe('createFtownSession — project identity', () => {
+  it('canonicalises a requested name or ID to the board project and stores projectId; children inherit both', async () => {
+    const realHome = process.env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'];
+    const home = mkdtempSync(join(tmpdir(), 'ftw-home-'));
+    const work = mkdtempSync(join(tmpdir(), 'ftw-project-id-'));
+    process.env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] = home;
+    try {
+      const legacy = { ...fakeSession('legacy'), projectName: 'Infra' };
+      const harness = fakeDeps([legacy]);
+      harness.deps.listProjects = async () => [{ id: 'proj-app', name: 'App' }];
+      const byName = await createFtownSession(harness.deps, { projectName: '  app ', shellType: 'shell', workingDir: work });
+      assert.strictEqual(byName.projectName, 'App');
+      assert.strictEqual(byName.projectId, 'proj-app');
+      const byId = await createFtownSession(harness.deps, { projectId: 'proj-app', shellType: 'shell', workingDir: work });
+      assert.strictEqual(byId.projectName, 'App');
+      assert.strictEqual(byId.projectId, 'proj-app');
+      const legacyName = await createFtownSession(harness.deps, { projectName: 'INFRA', shellType: 'shell', workingDir: work });
+      assert.strictEqual(legacyName.projectName, 'Infra');
+      assert.strictEqual(legacyName.projectId, undefined);
+      const fresh = await createFtownSession(harness.deps, { projectName: 'Brand New', shellType: 'shell', workingDir: work });
+      assert.strictEqual(fresh.projectName, 'Brand New');
+      assert.strictEqual(fresh.projectId, undefined);
+      const child = await createFtownSession(harness.deps, { projectName: 'Ignored', parentSessionId: byName.id, shellType: 'shell', workingDir: work });
+      assert.strictEqual(child.projectName, 'App');
+      assert.strictEqual(child.projectId, 'proj-app');
+      // A peer may know a board this bridge has not remembered yet.
+      const peerBoard = await createFtownSession(harness.deps, { projectName: 'Remote', projectId: 'proj-remote', shellType: 'shell', workingDir: work });
+      assert.strictEqual(peerBoard.projectId, 'proj-remote');
+      await assert.rejects(createFtownSession(harness.deps, { projectId: 'proj-missing', shellType: 'shell', workingDir: work }), /Unknown project ID/);
+      const unassignedParent = { ...fakeSession('loose'), shellType: 'shell' as const };
+      const loose = fakeDeps([unassignedParent]);
+      const unassigned = await createFtownSession(loose.deps, { parentSessionId: 'loose', shellType: 'shell', workingDir: work });
+      assert.strictEqual(unassigned.projectName, 'Unassigned');
+      assert.strictEqual(unassigned.projectId, undefined);
+    } finally {
+      restoreHome(realHome);
+      rmSync(home, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it('parses a well-formed projectId from the create body and drops a malformed one', () => {
+    assert.strictEqual(parseCreateSessionBody({ projectName: 'App', projectId: 'proj-app' }).projectId, 'proj-app');
+    assert.strictEqual(parseCreateSessionBody({ projectName: 'App', projectId: '../x' }).projectId, undefined);
+  });
+});

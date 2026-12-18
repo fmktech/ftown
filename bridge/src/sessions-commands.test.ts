@@ -673,3 +673,59 @@ test('ftown bridges --resources reports capacity in JSON and text', async () => 
     assert.ok(output.some(line => line.includes('1.5/2.0 GiB available') && line.includes('memory pressure warning')));
   }, () => report);
 });
+
+const directoryReply = (request: Request) => {
+  if (request.url.endsWith('/api/project-board/list_projects')) return { homeBridgeId: 'bridge', projects: [{ id: 'proj-app', name: 'App', bridgeId: 'bridge' }] };
+  if (request.url.endsWith('/api/peers/sessions')) return { sessions: [{ id: 'peer', bridgeId: 'peer', name: 'p', projectName: 'Website Redesign' }] };
+  if (request.url.endsWith('/api/sessions/caller')) return { session: { id: 'caller', bridgeId: 'bridge', name: 'c', status: 'running', projectName: 'App', projectId: 'proj-app' } };
+  if (request.url.endsWith('/api/sessions') && request.method === 'GET') return { sessions: [{ id: 'local', bridgeId: 'bridge', name: 'l', projectName: 'Infra' }] };
+  return { session: { id: 'created', name: 'unit', status: 'running' } };
+};
+const createBody = (requests: Request[]) => {
+  const post = requests.find(r => r.method === 'POST' && (r.url.endsWith('/api/sessions') || (r.body as { path?: string })?.path === '/api/sessions'))!;
+  const body = post.body as { path?: string; body?: unknown };
+  return (body.path === '/api/sessions' ? body.body : body) as Record<string, unknown>;
+};
+
+test('create inside a session inherits the caller project and its ID, also on another bridge', async () => withFakeClock(async () => {
+  for (const peer of [null, 'destination']) {
+    await fixture(async requests => {
+      setPeerTarget(peer);
+      process.env.FTOWN_SESSION_ID = 'caller';
+      try {
+        assert.equal(await runSessions(['create', '--shell', 'shell']), 0);
+        assert.deepEqual(createBody(requests), { shellType: 'shell', projectName: 'App', projectId: 'proj-app' });
+      } finally { setPeerTarget(null); }
+    }, directoryReply);
+  }
+}));
+
+test('create --project resolves an ID or case-insensitive name to the canonical project', async () => withFakeClock(async () => {
+  for (const [selector, expected] of [['proj-app', { projectName: 'App', projectId: 'proj-app' }], ['app', { projectName: 'App', projectId: 'proj-app' }],
+    ['website redesign', { projectName: 'Website Redesign' }], ['INFRA', { projectName: 'Infra' }]] as const) {
+    await fixture(async requests => {
+      assert.equal(await runSessions(['create', '--shell', 'shell', '--project', selector]), 0, selector);
+      assert.deepEqual(createBody(requests), { shellType: 'shell', ...expected });
+    }, directoryReply);
+  }
+}));
+
+test('create --project rejects an unknown name with suggestions unless --new-project', async () => withFakeClock(async () => {
+  await fixture(async (requests, output) => {
+    assert.equal(await runSessions(['create', '--shell', 'shell', '--project', 'Ap']), 1);
+    assert.ok(!requests.some(r => r.method === 'POST' && r.url.endsWith('/api/sessions')));
+    const text = output.join('\n');
+    assert.match(text, /Unknown project: Ap/);
+    assert.match(text, /Did you mean: App/);
+    assert.match(text, /Existing projects: .*App \(proj-app\).*Infra.*Website Redesign/);
+    assert.match(text, /--new-project/);
+  }, directoryReply);
+  await fixture(async requests => {
+    assert.equal(await runSessions(['create', '--shell', 'shell', '--project', 'Brand New', '--new-project']), 0);
+    assert.deepEqual(createBody(requests), { shellType: 'shell', projectName: 'Brand New' });
+  }, directoryReply);
+  await fixture(async requests => {
+    assert.equal(await runSessions(['create', '--shell', 'shell', '--new-project']), 1);
+    assert.equal(requests.length, 0);
+  }, directoryReply);
+}));

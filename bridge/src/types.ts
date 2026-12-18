@@ -64,6 +64,8 @@ export interface Session {
   antigravitySessionId?: string;
   env?: Record<string, string>;
   projectName?: string;
+  /** Stable project-board ID when the project has one; optional for legacy sessions and older peers. */
+  projectId?: string;
   parentBridgeId?: string;
   parentSessionId?: string;
   requireGreenPr?: boolean;
@@ -184,6 +186,8 @@ export interface CreateSessionPayload {
   grokSessionId?: string;
   antigravitySessionId?: string;
   projectName?: string;
+  /** Stable project-board ID when the project has one; optional for legacy sessions and older peers. */
+  projectId?: string;
   parentBridgeId?: string;
   parentSessionId?: string;
   requireGreenPr?: boolean;

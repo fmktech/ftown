@@ -8,7 +8,7 @@ import type { PeerControl } from './peer-control.js';
 
 // Store only the fields needed to draw the project tree.
 const row = z.object({
-  id: z.string(), bridgeId: z.string(), name: z.string(), projectName: z.string().optional(),
+  id: z.string(), bridgeId: z.string(), name: z.string(), projectName: z.string().optional(), projectId: z.string().optional(),
   parentBridgeId: z.string().optional(), parentSessionId: z.string().optional(),
   status: z.enum(['pending', 'running', 'completed', 'error', 'disconnected']),
   card: z.object({

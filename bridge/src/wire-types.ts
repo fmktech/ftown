@@ -57,6 +57,7 @@ export interface Session {
   account?: string;
   allowedAccounts?: string[];
   projectName?: string;
+  projectId?: string;
   parentBridgeId?: string;
   parentSessionId?: string;
   pullRequestUrl?: string;

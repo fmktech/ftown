@@ -1,4 +1,5 @@
 import { resolveSessionParent, type RemoteParentLookup, type SessionHierarchyWrites } from './session-parent.js';
+import { findProject, projectDirectory } from './session-project.js';
 import { assertSessionCanLaunch } from './retired-automation.js';
 import { v4 as uuidv4 } from 'uuid';
 import { existsSync, lstatSync, mkdirSync, statSync } from 'node:fs';
@@ -86,6 +87,8 @@ export interface CreateFtownSessionDeps {
   isWsl2?: Wsl2Probe;
   /** Sink for operator-facing warnings; defaults to console.warn. */
   warn?: (message: string) => void;
+  /** Workspace project boards (local and remembered peer homes) used to attach a stable project ID. */
+  listProjects?: () => Promise<Array<{ id: string; name: string }>>;
 }
 
 function defaultWarn(message: string): void {
@@ -123,6 +126,8 @@ export interface CreateFtownSessionInput {
   antigravitySessionId?: string;
   env?: Record<string, string>;
   projectName?: string;
+  /** Stable project ID (board ID); resolved against the project directory when known. */
+  projectId?: string;
   parentBridgeId?: string;
   parentSessionId?: string;
   initialInput?: string;
@@ -530,6 +535,40 @@ async function relaunchFtownSessionImpl(
   return command;
 }
 
+/**
+ * Ancestry wins (name and ID travel together). Otherwise a requested project is
+ * canonicalised against the workspace directory: a board ID or a case-insensitive
+ * exact name adopts the directory's name and ID, so variants do not split projects.
+ * Unknown names stay allowed here (the dashboard creates projects by name); the CLI
+ * rejects them unless --new-project is passed.
+ */
+export async function resolveCreateProject(
+  deps: Pick<CreateFtownSessionDeps, 'listProjects' | 'store'>,
+  input: Pick<CreateFtownSessionInput, 'projectName' | 'projectId'>,
+  ancestry: ReadonlyArray<Pick<Session, 'projectName' | 'projectId'>>,
+  hasParent: boolean,
+): Promise<{ projectName?: string; projectId?: string }> {
+  const inherited = ancestry.find(ancestor => ancestor.projectName);
+  if (inherited) return { projectName: inherited.projectName, ...(inherited.projectId ? { projectId: inherited.projectId } : {}) };
+  const requestedName = typeof input.projectName === 'string' ? input.projectName.trim() : '';
+  const requestedId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+  if (!requestedName && !requestedId) return hasParent ? { projectName: 'Unassigned' } : {};
+  let boards: Array<{ id: string; name: string }> = [];
+  try { boards = await deps.listProjects?.() ?? []; } catch { /* directory unavailable: keep the request as given */ }
+  let sessionNames: Array<string | undefined> = [];
+  try { sessionNames = (await deps.store.listSessions()).map(session => session.projectName); } catch { /* ignore */ }
+  const directory = projectDirectory(boards, sessionNames);
+  if (requestedId) {
+    const match = directory.find(project => project.id === requestedId);
+    if (match) return { projectName: match.name, projectId: requestedId };
+    // A peer may know a board this bridge has not yet remembered: trust the pair.
+    if (requestedName) return { projectName: requestedName, projectId: requestedId };
+    throw new Error('Unknown project ID: ' + requestedId);
+  }
+  const match = findProject(directory, requestedName);
+  return match ? { projectName: match.name, ...(match.id ? { projectId: match.id } : {}) } : { projectName: requestedName };
+}
+
 async function createFtownSessionImpl(
   deps: CreateFtownSessionDeps,
   input: CreateFtownSessionInput,
@@ -543,8 +582,7 @@ async function createFtownSessionImpl(
   const parentName = parent?.name;
   const localParent = parent?.bridgeId === deps.bridgeId ? parent : undefined;
   const parentWorkingDir = localParent?.workingDir;
-  const projectName = ancestry.find(ancestor => ancestor.projectName)?.projectName
-    || (typeof input.projectName === 'string' && input.projectName.trim()) || (parent ? 'Unassigned' : undefined);
+  const { projectName, projectId } = await resolveCreateProject(deps, input, ancestry, !!parent);
   if (!projectName) throw new Error('Project name is required');
   if (projectName.length > 256) throw new Error('Project name exceeds 256 characters');
   if (input.account !== undefined && typeof input.account !== 'string') throw new AccountSelectionError('unknown_account', 'account must be a registered account id');
@@ -687,6 +725,7 @@ async function createFtownSessionImpl(
     const session: Session = {
       id: sessionId,
       projectName,
+      ...(projectId ? { projectId } : {}),
       parentBridgeId: parent?.bridgeId,
       name: sessionName,
       command,
@@ -924,6 +963,7 @@ export function parseCreateSessionBody(
       typeof body.antigravitySessionId === 'string' ? body.antigravitySessionId : undefined,
     env: env && typeof env === 'object' ? env : undefined,
     projectName: typeof body.projectName === 'string' ? body.projectName : undefined,
+    projectId: typeof body.projectId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(body.projectId) ? body.projectId : undefined,
     parentBridgeId: typeof body.parentBridgeId === 'string' ? body.parentBridgeId : undefined,
     parentSessionId,
     initialInput: typeof body.initialInput === 'string' ? body.initialInput : undefined,

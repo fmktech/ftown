@@ -71,6 +71,7 @@ export interface Session {
   antigravitySessionId?: string;
   command?: string;
   projectName?: string;
+  projectId?: string;
   parentBridgeId?: string;
   parentSessionId?: string;
   requireGreenPr?: boolean;
@@ -227,6 +228,7 @@ export interface CreateSessionPayload {
   initialInput?: string;
   initialInputDelay?: number;
   projectName?: string;
+  projectId?: string;
   parentBridgeId?: string;
   parentSessionId?: string;
   createMissingWorkingDir?: boolean;

@@ -147,7 +147,7 @@ test("nested sessions on A, B and A keep the direct manager and update its plan"
       await command(BRIDGE_HOME, ["sessions", "list", "--bridge", b]);
       await command(otherHome, ["sessions", "list", "--bridge", a]);
     }).toPass({ timeout: 45_000 });
-    const root = (await command<Created>(BRIDGE_HOME, ["sessions", "create", "--shell", "shell", "--project", project])).session;
+    const root = (await command<Created>(BRIDGE_HOME, ["sessions", "create", "--shell", "shell", "--project", project, "--new-project"])).session;
     created.push({ id: root.id, bridgeHome: BRIDGE_HOME });
     const manager = (await command<Created>(BRIDGE_HOME, ["sessions", "create", "--shell", "shell", "--parent", "--bridge", b], root.id)).session;
     created.push({ id: manager.id, bridgeHome: otherHome });

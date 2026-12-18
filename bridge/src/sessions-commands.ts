@@ -5,6 +5,7 @@
  */
 
 import { normalizeShellType } from './harness-registry.js';
+import { findProject, projectDirectory, unknownProjectMessage, type ProjectChoice } from './session-project.js';
 import { Command, CommanderError } from 'commander';
 import { normalizePullRequestUrl } from './pull-request-url.js';
 import { sanitizeAttentionText } from './attention-events.js';
@@ -30,6 +31,39 @@ async function api(method: string, path: string, body?: unknown, headers?: Recor
 }
 
 async function listSessionInfo(): Promise<Session[]> { return listSessions(loadPointer()); }
+
+/** Read the workspace project directory from this computer's bridge (boards plus known session projects). */
+export async function workspaceProjects(): Promise<ProjectChoice[]> {
+  const pointer = loadPointer();
+  const local = <T>(method: 'GET' | 'POST', path: string, body?: unknown) => sessionApiAt<T>(pointer, pointer.bridgeId, method, path, body);
+  const [boards, own, remembered] = await Promise.all([
+    local<{ projects?: Array<{ id: string; name: string }> }>('POST', '/api/project-board/list_projects', {}).then(data => data.projects ?? [], () => []),
+    local<{ sessions?: Session[] }>('GET', '/api/sessions').then(data => data.sessions ?? []),
+    local<{ sessions?: Session[] }>('GET', '/api/peers/sessions').then(data => data.sessions ?? [], () => []),
+  ]);
+  return projectDirectory(boards, [...own, ...remembered].map(session => session.projectName));
+}
+
+/** Validate `--project` against the workspace directory; unknown names need --new-project. */
+export async function resolveProjectOption(selector: string, allowNew: boolean): Promise<{ projectName: string; projectId?: string }> {
+  const directory = await workspaceProjects();
+  const match = findProject(directory, selector);
+  if (match) return { projectName: match.name, ...(match.id ? { projectId: match.id } : {}) };
+  if (allowNew) return { projectName: selector.trim() };
+  throw new Error(unknownProjectMessage(directory, selector));
+}
+
+/** Inside a session, a new unparented session joins the caller's project by default. */
+export async function callerProject(): Promise<{ projectName?: string; projectId?: string }> {
+  const caller = process.env.FTOWN_SESSION_ID?.trim();
+  if (!caller) return {};
+  const pointer = loadPointer();
+  try {
+    const { session } = await sessionApiAt<{ session?: Session }>(pointer, pointer.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(caller));
+    if (!session?.projectName) return {};
+    return { projectName: session.projectName, ...(session.projectId ? { projectId: session.projectId } : {}) };
+  } catch { return {}; }
+}
 
 async function resolveFanout(
   mode: 'parent' | 'children' | 'siblings',
@@ -128,7 +162,7 @@ function formatUsageTable(rows: UsageRow[]): string {
 
 interface SessionsOptions {
   remembered?: boolean; plain?: boolean; json?: boolean; shell?: string; prompt?: string; workdir?: string;
-  project?: string; name?: string; command?: string; model?: string; effort?: string; parentId?: string; parent?: boolean;
+  project?: string; newProject?: boolean; name?: string; command?: string; model?: string; effort?: string; parentId?: string; parent?: boolean;
   createWorkdir?: boolean; worktree?: boolean; branch?: string; base?: string;
   keepWorktree?: boolean; forceWorktree?: boolean; to?: string;
   offset?: string; limit?: string; pattern?: string;
@@ -161,7 +195,8 @@ function sessionProgram(): Command {
     .option('--branch <name>', 'Worktree branch (requires --worktree)')
     .option('--base <ref>', 'Base ref for the worktree branch (requires --worktree)')
     .option('--name <label>', 'Dashboard name').option('--command <cmd>', 'Full command override')
-    .option('--project <name>', 'Project name')
+    .option('--project <name|id>', 'Existing project (ID or case-insensitive name); inside a session the default is the current project')
+    .option('--new-project', 'Allow --project to name a project that does not exist yet')
     .option('--parent', 'Link to the current session').option('--parent-id <uuid>', 'Explicit parent session')
     .option('--plan-item <id>', 'Start this todo item (p<n>) on the parent plan; requires --parent or --parent-id')
     .option('--require-green-pr', 'Require a green linked PR before the child can set its card to done')
@@ -579,7 +614,11 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
         if (command) body.command = command;
         if (model) body.model = model;
         if (options.effort) body.effort = options.effort;
-        if (options.project) body.projectName = options.project;
+        if (options.newProject && !options.project?.trim()) throw new Error('--new-project requires --project <name>');
+        const hasParent = !!(parentId || useParent);
+        if (options.project && hasParent) body.projectName = options.project;
+        else if (options.project) Object.assign(body, await resolveProjectOption(options.project, !!options.newProject));
+        else if (!hasParent) Object.assign(body, await callerProject());
         if ((parentId || useParent) && currentPeerTarget()) {
           const pointer = loadPointer();
           const id = parentId || selfSessionId();
