@@ -437,7 +437,8 @@ Fan-out targets are messaged sequentially, one JSON result line per target.
 | `--shell` | Explicit harness override: `claude`, `cursor`, `codex`, `grok`, `muse`, `antigravity`, `pi`, `omp`, `kimi-code`, `opencode`, `shell`, or Claude Code provider flavors `zai`, `kimi`, `deepseek`, `fireworks`. When omitted inside a session, inherits that session's harness; outside a session, defaults to `claude`. |
 | `--prompt` | Initial task — passed as a CLI launch argument to `claude`/Claude provider flavors/`cursor`/`codex`/`grok`/`muse`/`antigravity`/`pi`/`omp` (typed after boot for other shells) |
 | `--workdir` | Working directory |
-| `--project <name>` | Required for a new root. Children inherit their manager’s project. |
+| `--project <name\|id>` | Existing project, by project ID or case-insensitive exact name; resolved to its canonical name and ID. An unknown name fails with suggestions and the list of existing projects. Children inherit their manager’s project (ignores `--project`). Inside a session, a new root without `--project` joins the caller’s project, including on another bridge. Outside a session it is required for a new root. |
+| `--new-project` | Allow `--project` to name a project that does not exist yet. |
 | `--name` | Dashboard label |
 | `--effort <level>` | Reasoning effort for claude, codex, grok, muse, antigravity and omp (opencode: `--model provider/model#<level>`) |
 | `--command` | Full command override, run exactly as written: skips the `--shell` builder and the flags it adds for unattended runs (a codex launched this way asks for approvals). Not for setting a model or effort. |
@@ -571,7 +572,7 @@ Reparenting existing sessions supports moving a leaf to a root manager. To move 
 ```
 
 Set `parentSessionId` to `null` to detach it from its current parent and move it
-back to the project root. For a parent on another computer, include its bridge ID in `parentBridgeId`. New root sessions require a project name (`--project` on the CLI or `projectName` in the request body).
+back to the project root. For a parent on another computer, include its bridge ID in `parentBridgeId`. New root sessions require a project name (`--project` on the CLI or `projectName` in the request body). The request may also carry `projectId` (a project board ID); the bridge adopts the matching project's name and ID, and matches `projectName` case-insensitively against existing projects. Sessions store `projectId` alongside `projectName` and children inherit both; the dashboard groups sessions by `projectId` when present, so renaming a board keeps its sessions together.
 
 Project visibility is saved on each client. Previous bridge and session hiding preferences no longer filter the sidebar. Use **Hide** on the projects you want to hide on that client. Run `ftown sessions list --remembered` to inspect the local bridge’s last peer snapshots. Browsers retain the last state received directly from each approved computer. A new browser needs to see a computer online once before it can show that computer’s sessions offline.
 

@@ -6,11 +6,11 @@ import type { Session } from './types.js';
 
 export const sessionRequestPrincipal = new AsyncLocalStorage<VerifiedPrincipal>();
 
-type Parent = Pick<Session, 'id' | 'bridgeId' | 'name' | 'projectName' | 'parentSessionId' | 'parentBridgeId' | 'shellType' | 'workingDir' | 'account' | 'allowedAccounts'>;
+type Parent = Pick<Session, 'id' | 'bridgeId' | 'name' | 'projectName' | 'projectId' | 'parentSessionId' | 'parentBridgeId' | 'shellType' | 'workingDir' | 'account' | 'allowedAccounts'>;
 export type RemoteParentLookup = (owner: string, id: string) => Promise<Parent>;
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const remoteParent = z.object({ id: identifier, bridgeId: identifier, name: z.string(),
-  projectName: z.string().max(256).optional(), parentSessionId: identifier.optional(),
+  projectName: z.string().max(256).optional(), projectId: z.string().max(128).optional(), parentSessionId: identifier.optional(),
   parentBridgeId: identifier.optional(), shellType: z.string().optional().transform(normalizeShellType) });
 
 type ParentTarget = { bridgeId: string; id: string };

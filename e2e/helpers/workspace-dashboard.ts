@@ -88,7 +88,7 @@ export async function withWorkspaceBridges(run: (fixture: {
         return proc;
       }
       async function createShell() {
-        await command("sessions", "create", "--name", label + " shell", "--workdir", home, "--project", "Dashboard fixture", "--shell", "shell", "--command", "exec env HISTFILE=/dev/null /bin/bash --norc");
+        await command("sessions", "create", "--name", label + " shell", "--workdir", home, "--project", "Dashboard fixture", "--new-project", "--shell", "shell", "--command", "exec env HISTFILE=/dev/null /bin/bash --norc");
       }
       return { label, home, command, start, createShell, lan };
     }

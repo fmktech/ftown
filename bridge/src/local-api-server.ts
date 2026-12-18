@@ -2379,7 +2379,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         ...(name === undefined ? {} : { name }),
         ...(hasParentField ? { parent: { value: body.parentSessionId, bridgeId: typeof body.parentBridgeId === "string" ? body.parentBridgeId : undefined } } : {}),
         ...(hasPullRequestField ? { pullRequestUrl: body.pullRequestUrl as string | null } : {}),
-        ...(hasProjectField ? { projectName: body.projectName } : {}),
+        ...(hasProjectField ? { projectName: body.projectName, ...(body.projectId !== undefined ? { projectId: body.projectId } : {}) } : {}),
       });
       if (!result.ok) {
         jsonResponse(res, result.code === 'not_found' ? 404 : 400, { error: result.message });

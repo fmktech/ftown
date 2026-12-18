@@ -70,7 +70,7 @@ function acceptSessionRow(value: unknown): Session | null {
 function isSessionRow(value: unknown): value is Session {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
-  const optionalStrings = ["projectName", "parentBridgeId", "prompt", "model", "workingDir", "shellType", "account", "claudeSessionId", "cursorSessionId", "codexSessionId", "piSessionId", "piSessionFile", "opencodeSessionId", "museSessionId", "grokSessionId", "antigravitySessionId", "command", "parentSessionId", "loopId"];
+  const optionalStrings = ["projectName", "projectId", "parentBridgeId", "prompt", "model", "workingDir", "shellType", "account", "claudeSessionId", "cursorSessionId", "codexSessionId", "piSessionId", "piSessionFile", "opencodeSessionId", "museSessionId", "grokSessionId", "antigravitySessionId", "command", "parentSessionId", "loopId"];
   return (row.preview === undefined || isPreviewDescriptor(row.preview))
     && optionalStrings.every(key => row[key] === undefined || typeof row[key] === "string")
     && (row.allowedAccounts === undefined || (Array.isArray(row.allowedAccounts) && row.allowedAccounts.every(id => typeof id === "string")))
@@ -183,7 +183,7 @@ interface UseSessionsResult {
   retrySession: (sessionId: string) => void;
   dismissSessionBlock: (session: Session) => Promise<void>;
   handoffSession: (sessionId: string, options?: { shellType?: string; model?: string; name?: string }) => Promise<Session>;
-  moveSessionToProject: (session: Session, projectName: string, detach?: boolean) => Promise<void>;
+  moveSessionToProject: (session: Session, projectName: string, detach?: boolean, projectId?: string) => Promise<void>;
   renameSession: (sessionId: string, name: string) => void;
   setSessionParent: (sessionId: string, parentSessionId: string | null) => Promise<void>;
   removeSession: (sessionId: string, onlyIfFinished?: boolean, ownerOnline?: boolean) => void;
@@ -441,8 +441,8 @@ export function useSessions(
     function rememberOwner(bridgeId: string, next: Session[], changedId?: string) {
       const key = ownerCacheKey(client, userId, bridgeId);
       if (key) {
-        const summaries = next.filter(row => row.bridgeId === bridgeId && (!changedId || row.id === changedId)).map(({ id, name, bridgeId, status, projectName, parentSessionId, parentBridgeId, createdAt, updatedAt }) =>
-          ({ id, name, bridgeId, status, projectName, parentSessionId, parentBridgeId, createdAt, updatedAt }));
+        const summaries = next.filter(row => row.bridgeId === bridgeId && (!changedId || row.id === changedId)).map(({ id, name, bridgeId, status, projectName, projectId, parentSessionId, parentBridgeId, createdAt, updatedAt }) =>
+          ({ id, name, bridgeId, status, projectName, ...(projectId ? { projectId } : {}), parentSessionId, parentBridgeId, createdAt, updatedAt }));
         try {
           // Only an owner snapshot replaces the complete cache. A publication can
           // arrive in a tab whose other sessions predate a deletion in another tab.
@@ -840,12 +840,12 @@ export function useSessions(
     }));
   }, [sendCommand, updateSessions]);
 
-  const moveSessionToProject = useCallback(async (session: Session, projectName: string, detach = false) => {
+  const moveSessionToProject = useCallback(async (session: Session, projectName: string, detach = false, projectId?: string) => {
     const identity = identityRef.current;
     const response = await sendCommand({
       type: "move_session_to_project",
       requestId: uuidv4(),
-      payload: { sessionId: session.id, bridgeId: session.bridgeId, projectName: projectName || null, ...(detach ? { detach } : {}) },
+      payload: { sessionId: session.id, bridgeId: session.bridgeId, projectName: projectName || null, ...(projectName && projectId ? { projectId } : {}), ...(detach ? { detach } : {}) },
     });
     if (!response.success) throw new Error(response.error ?? "Could not move session");
     if (identityRef.current !== identity) return;

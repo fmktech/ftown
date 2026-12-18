@@ -58,6 +58,8 @@ export interface SessionUpdateInput {
   parent?: { value: unknown; bridgeId?: string };
   pullRequestUrl?: string | null;
   projectName?: unknown;
+  /** Stable project ID for a project move; resolved from the board directory when omitted. */
+  projectId?: unknown;
 }
 
 /** Narrow structural slice of SessionStore so tests can use in-memory fakes. */
@@ -358,6 +360,17 @@ export class SessionController {
         return { ok: false, code: 'invalid', message: 'Invalid project move' };
       }
     }
+    let projectId: string | undefined;
+    if (projectName) {
+      if (input.projectId !== undefined && input.projectId !== null && (typeof input.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.projectId))) {
+        return { ok: false, code: 'invalid', message: 'Invalid projectId' };
+      }
+      if (typeof input.projectId === 'string') projectId = input.projectId;
+      else {
+        try { projectId = (await this.deps.sessionFactory?.listProjects?.())?.find(project => project.name === projectName)?.id; }
+        catch { projectId = undefined; }
+      }
+    }
 
     let pullRequestUrl: string | undefined;
     if (input.pullRequestUrl !== undefined && input.pullRequestUrl !== null) {
@@ -366,6 +379,7 @@ export class SessionController {
     }
     let parentBridgeId: string | undefined;
     let parentProject: string | undefined;
+    let parentProjectId: string | undefined;
     let parentSessionId: string | undefined;
     if (input.parent) {
       const raw = input.parent.value;
@@ -384,6 +398,7 @@ export class SessionController {
           if (ancestry.length !== 1) return { ok: false, code: 'invalid', message: 'Existing sessions can only move under a root session' };
           const parent = ancestry[0];
           parentProject = parent.projectName || 'Unassigned';
+          parentProjectId = parent.projectName ? parent.projectId : undefined;
           parentBridgeId = parent.bridgeId;
           parentSessionId = parent.id;
         } catch (error) {
@@ -411,10 +426,15 @@ export class SessionController {
     // Validate the entire update before touching the loaded object: some store
     // implementations return shared references rather than detached snapshots.
     if (input.name !== undefined) session.name = input.name;
-    if (projectName) session.projectName = projectName;
-    else if (input.projectName === null) delete session.projectName;
+    if (projectName) {
+      session.projectName = projectName;
+      if (projectId) session.projectId = projectId; else delete session.projectId;
+    } else if (input.projectName === null) { delete session.projectName; delete session.projectId; }
     if (input.parent) {
-      if (parentProject) session.projectName = parentProject;
+      if (parentProject) {
+        session.projectName = parentProject;
+        if (parentProjectId) session.projectId = parentProjectId; else delete session.projectId;
+      }
       session.parentSessionId = parentSessionId;
       session.parentBridgeId = parentBridgeId;
     }

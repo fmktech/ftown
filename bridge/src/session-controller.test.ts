@@ -831,3 +831,24 @@ it('concurrent reciprocal moves on paired bridges cannot create a cycle', async 
   assert.equal(results.some(result => result.ok), false);
   assert.ok(writes.every((owner, i) => !owner.isMoving(nodes[i].id)));
 });
+
+it('project moves set projectName and projectId together and reparenting inherits both', async () => {
+  const parent = makeSession({ id: 'root', projectName: 'App', projectId: 'proj-app' });
+  const session = makeSession({ id: 'mover', projectName: 'Old', projectId: 'proj-old' });
+  const h = setup([parent, session], { sessionFactory: {
+    listProjects: async () => [{ id: 'proj-app', name: 'App' }],
+  } as unknown as NonNullable<SessionControllerDeps['sessionFactory']> });
+  let result = await h.controller.update('mover', { projectName: 'App' });
+  assert.ok(result.ok);
+  assert.deepEqual([result.session.projectName, result.session.projectId], ['App', 'proj-app']);
+  result = await h.controller.update('mover', { projectName: 'Renamed', projectId: 'proj-app' });
+  assert.ok(result.ok);
+  assert.deepEqual([result.session.projectName, result.session.projectId], ['Renamed', 'proj-app']);
+  result = await h.controller.update('mover', { projectName: 'Plain' });
+  assert.ok(result.ok);
+  assert.deepEqual([result.session.projectName, result.session.projectId], ['Plain', undefined]);
+  assert.deepEqual(await h.controller.update('mover', { projectName: 'App', projectId: '../bad' }), { ok: false, code: 'invalid', message: 'Invalid projectId' });
+  result = await h.controller.update('mover', { parent: { value: 'root' } });
+  assert.ok(result.ok);
+  assert.deepEqual([result.session.projectName, result.session.projectId], ['App', 'proj-app']);
+});
