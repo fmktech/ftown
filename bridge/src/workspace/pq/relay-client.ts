@@ -98,6 +98,9 @@ export class RelayClient {
   private readonly tokens = new Map<string, { token: string; expiresAt: number }>();
   private readonly renewing = new Map<string, Promise<void>>();
   private stopped = false;
+  /** The newest connection token a channel renewal returned, and the one the socket uses now. */
+  private connection?: { token: string; expiresAt: number };
+  private connectionToken?: string;
 
   constructor(private readonly options: RelayClientOptions) {
     const origin = new URL(options.brokerOrigin);
@@ -108,6 +111,8 @@ export class RelayClient {
     if (!address(options.identity.namespace) || !address(options.identity.peer)) throw new Error('Relay identities must be rendezvous addresses');
     this.endpoint = new URL(RELAY_PATH, origin).href;
   }
+
+  private adopt(token: string): string { this.connectionToken = token; return token; }
 
   private state(state: RelayState, detail?: { code?: number; reason?: string }): void {
     this.options.onState?.(state, detail);
@@ -167,11 +172,21 @@ export class RelayClient {
       throw error;
     }
     this.url = grant.url;
+    this.connectionToken = grant.token;
     const centrifuge = new Centrifuge(grant.url, {
       token: grant.token,
       getToken: async () => {
+        // One broker request renews the connection and its first channel group together.
+        const fresh = this.connection;
+        if (fresh && fresh.token !== this.connectionToken && fresh.expiresAt > Date.now() + 1000) return this.adopt(fresh.token);
+        const first = this.subscriptions.keys().next();
+        if (!first.done) {
+          try { await this.renew(first.value, this.tokens.get(first.value)?.token ?? ''); } catch (error) { if (!(error instanceof RelayAuthorizationError)) throw error; }
+          const renewed = this.connection;
+          if (renewed && renewed.token !== this.connectionToken && renewed.expiresAt > Date.now() + 1000) return this.adopt(renewed.token);
+        }
         for (const peer of this.subscriptions.keys()) {
-          try { return (await this.request([peer])).token; }
+          try { return this.adopt((await this.request([peer])).token); }
           catch (error) { if (!(error instanceof RelayAuthorizationError)) throw error; }
         }
         throw new UnauthorizedError('Relay authorization expired');
@@ -216,6 +231,7 @@ export class RelayClient {
       const start = Math.floor(index / RELAY_MAX_PEERS) * RELAY_MAX_PEERS;
       const group = all.slice(start, start + RELAY_MAX_PEERS).filter(id => !this.renewing.has(id));
       pending = this.request(group).then(grant => {
+        this.connection = { token: grant.token, expiresAt: grant.expiresAt };
         for (const entry of grant.channels) if (this.subscriptions.has(entry.peer))
           this.tokens.set(entry.peer, { token: entry.token, expiresAt: grant.expiresAt });
       }).finally(() => { for (const id of group) this.renewing.delete(id); });

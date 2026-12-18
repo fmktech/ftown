@@ -58,3 +58,36 @@ test('a broker refusal stops the client instead of retrying', async () => {
   await assert.rejects(relay.connect(), /already|refused/);
   assert.equal(calls, 1);
 });
+
+test('one broker request renews the connection and every channel token together', async () => {
+  const [namespace, own] = [id(), id()];
+  const peers = [id(), id(), id()];
+  let calls = 0;
+  const relay = new client.RelayClient({
+    brokerOrigin: 'https://broker.example', peers, identity: { namespace, peer: own, secret: id() },
+    // A socket that never opens: token renewal is driven directly below.
+    websocket: class { binaryType = ''; close() {} send() {} },
+    fetch: async (_input, init) => {
+      const n = ++calls;
+      const { peers: asked } = JSON.parse(String(init.body)) as { peers: string[] };
+      return Response.json({
+        url: 'wss://relay.example/connection/websocket', token: `c.${n}.t`, expiresAt: Date.now() + 60_000,
+        channels: asked.map(peer => ({ peer, channel: client.relayPairChannel(namespace, own, peer), token: `s.${n}.t` })),
+      });
+    },
+  });
+  try {
+    await relay.connect();
+    assert.equal(calls, 1);
+    const internals = relay as unknown as {
+      centrifuge: { _config: { getToken(ctx: object): Promise<string> } };
+      subscriptions: Map<string, { _getToken(ctx: object): Promise<string> }>;
+    };
+    assert.equal(await internals.centrifuge._config.getToken({}), 'c.2.t');
+    for (const subscription of internals.subscriptions.values()) assert.equal(await subscription._getToken({}), 's.2.t');
+    // Channels renewing first also carry the connection's next token.
+    for (const subscription of internals.subscriptions.values()) assert.equal(await subscription._getToken({}), 's.3.t');
+    assert.equal(await internals.centrifuge._config.getToken({}), 'c.3.t');
+    assert.equal(calls, 3);
+  } finally { relay.close(); }
+});

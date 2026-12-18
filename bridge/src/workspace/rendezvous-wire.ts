@@ -6,13 +6,14 @@ const MIN_SIGNAL_CIPHERTEXT_BYTES = 1568 + 12 + 16 + 4627 + 36 + 4;
 export const MAX_SIGNAL_CIPHERTEXT_BYTES = 27_000;
 export const MAX_RENDEZVOUS_REQUEST_BYTES = 37_000;
 export const SIGNAL_BATCH_SIZE = 8;
-export const BROKER_TOKEN_TTL_MS = 5 * 60_000;
+/** Mailbox credentials: every use still re-checks the grant revision, so a long lifetime only saves credential requests. */
+export const BROKER_TOKEN_TTL_MS = 60 * 60_000;
 export const BROKER_MAX_GRANT_TTL_MS = 24 * 60 * 60_000;
 // Admission tolerates a writer clock ahead of the broker. The store caps access
 // at the earlier of the writer's expiry and 24 hours from first admission.
 export const BROKER_GRANT_HORIZON_MS = BROKER_MAX_GRANT_TTL_MS + 5 * 60_000;
 export const RELAY_MAX_PEERS = 32;
-export const RELAY_TOKEN_TTL_MS = BROKER_TOKEN_TTL_MS;
+export const RELAY_TOKEN_TTL_MS = 5 * 60_000;
 export const RELAY_NAMESPACE = 'wsr';
 const MAX_RELAY_URL_LENGTH = 2048;
 const MAX_RELAY_JWT_LENGTH = 4096;

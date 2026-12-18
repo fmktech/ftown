@@ -6,10 +6,12 @@ import { POST } from './route';
 
 const mocks = vi.hoisted(() => ({
   authorizeRelay: vi.fn(),
+  getGrant: vi.fn(),
+  readSignals: vi.fn(),
   consumeRateLimit: vi.fn(async (_scope: string, _key: string, _config: unknown) => ({ allowed: true })),
 }));
 vi.mock('./store', () => ({
-  authorizeRelay: mocks.authorizeRelay, enqueueSignal: vi.fn(), getGrant: vi.fn(), readSignals: vi.fn(), updateGrant: vi.fn(),
+  authorizeRelay: mocks.authorizeRelay, enqueueSignal: vi.fn(), getGrant: mocks.getGrant, readSignals: mocks.readSignals, updateGrant: vi.fn(),
 }));
 vi.mock('@/lib/login-rate-limit', () => ({ consumeRateLimit: mocks.consumeRateLimit }));
 
@@ -140,5 +142,40 @@ describe('relay tokens', () => {
     expect(parseBrokerRequest({ ...base, grant: { ...base.grant, only: peer } })).toBeNull();
     expect(parseBrokerRequest({ ...base, grant: { ...base.grant, only: 'x' } })).toBeNull();
     expect(parseBrokerRequest(base)).toEqual(base);
+  });
+});
+
+describe('mailbox credentials', () => {
+  beforeEach(() => {
+    vi.stubEnv('AUTH_SECRET', 'a'.repeat(48));
+    mocks.consumeRateLimit.mockReset().mockResolvedValue({ allowed: true });
+  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
+
+  test('a credential lasts an hour, capped by its grant, and each poll still re-checks the grant', async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    const [namespace, peer] = [id(), id()];
+    mocks.getGrant.mockResolvedValue({ revision: 3, expiresAt: Date.now() + 86_400_000 });
+    const issued = await post({ type: 'credential', namespace, peer, secret: id() });
+    expect(issued.status).toBe(200);
+    const { token, expiresAt } = await issued.json() as { token: string; expiresAt: number };
+    expect(expiresAt).toBe(Date.now() + 3_600_000);
+    expect(token.length).toBeLessThanOrEqual(170);
+    const poll = (bearer: string) => POST(new Request('https://broker.example/api/workspace/rendezvous', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` },
+      body: JSON.stringify({ type: 'poll', kind: 'offer', received: [] }),
+    }));
+    mocks.readSignals.mockResolvedValueOnce([]).mockResolvedValueOnce(null);
+    vi.setSystemTime(Date.now() + 50 * 60_000);
+    expect((await poll(token)).status).toBe(200);
+    expect(mocks.readSignals.mock.calls[0][0]).toEqual({ namespace, peer, revision: 3 });
+    // A revoked or replaced grant refuses the still-unexpired credential.
+    expect((await poll(token)).status).toBe(401);
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    expect((await poll(token)).status).toBe(401);
+
+    mocks.getGrant.mockResolvedValue({ revision: 3, expiresAt: Date.now() + 60_000 });
+    const short = await (await post({ type: 'credential', namespace, peer, secret: id() })).json() as { expiresAt: number };
+    expect(short.expiresAt).toBe(Date.now() + 60_000);
   });
 });
