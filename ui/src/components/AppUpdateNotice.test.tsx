@@ -9,18 +9,22 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 describe("application build notice", () => {
-  it("checks at most once per interval across loads and app switches", async () => {
+  it("checks once per page load and at most once per interval across app switches", async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "same" }) }));
     vi.stubGlobal("fetch", fetcher);
     render(<AppUpdateNotice buildId="same" />);
     await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
     for (let i = 0; i < 5; i++) fireEvent(document, new Event("visibilitychange"));
-    cleanup(); render(<AppUpdateNotice buildId="same" />);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(fetcher).toHaveBeenCalledOnce();
+    cleanup(); render(<AppUpdateNotice buildId="same" />);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    fireEvent(document, new Event("visibilitychange"));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(fetcher).toHaveBeenCalledTimes(2);
     const now = Date.now(); vi.spyOn(Date, "now").mockReturnValue(now + 61 * 60_000);
     fireEvent(document, new Event("visibilitychange"));
-    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
     vi.restoreAllMocks();
   });
   it("stays quiet on the same build or a failed request", async () => {
