@@ -80,7 +80,7 @@ export interface SessionOverviewProps {
   /** All known sessions; children are derived (parentSessionId === session.id). */
   sessions: ReadonlyArray<Session>;
   /** Live activity per session id, when the caller has the dashboard map. */
-  activityBySession?: ReadonlyMap<string, Pick<SessionActivity, "activity" | "attention" | "toolName">>;
+  activityBySession?: ReadonlyMap<string, Pick<SessionActivity, "activity" | "attention" | "toolName" | "statusText">>;
   /** Open attention items per session id; withParent counts items still waiting with the parent. */
   openAttentionBySession?: ReadonlyMap<string, OpenAttentionCount>;
   /** Board snapshot (get_session_board). Without it the Overview falls back to the session list. */
@@ -144,6 +144,7 @@ export interface OverviewEntry {
   stale: boolean;
   activity?: "thinking" | "tool_use" | "idle" | "unknown";
   toolName?: string;
+  statusText?: string;
   idleSince?: string;
   /** open attention items waiting on the human (not parent-routed). */
   humanQuestions: number;
@@ -203,6 +204,7 @@ function buildEntries(children: ReadonlyArray<Session>, props: SessionOverviewPr
     return {
       activity: live?.activity ?? derivedActivity,
       toolName: live?.toolName,
+      statusText: live?.statusText,
       idleSince: idleSince?.[id] ?? derivedIdle,
       openAttention: open,
       humanQuestions: snapshot ? humanItems(id).length : Math.max(0, open - (counts?.withParent ?? 0)),
@@ -284,6 +286,7 @@ function idleLabel(idleSince: string | undefined, now: number): string {
 
 function activityText(entry: OverviewEntry, now: number): string | null {
   if (entry.status === "completed" || entry.status === "error") return "■ session exited";
+  if (entry.activity === "tool_use" && entry.statusText) return `⚙ ${entry.statusText}`;
   if (entry.activity === "tool_use") return `⚙ using ${entry.toolName ?? "a tool"}`;
   if (entry.activity === "thinking") return "◌ thinking…";
   if (entry.activity === "idle") return `◦ ${idleLabel(entry.idleSince, now)}`;

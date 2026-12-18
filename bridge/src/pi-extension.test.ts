@@ -358,6 +358,128 @@ describe('ftown Pi extension', () => {
     assert.equal(delays.length, 4);
   });
 
+  function progressHarness(harness: string) {
+    const handlers = new Map<string, (event: any, ctx: any) => Promise<unknown>>();
+    const hooks: Array<Record<string, any>> = [];
+    const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+    let clock = 1_000_000;
+    let running: Array<Record<string, unknown>> = [];
+    registerFtownPiExtension({
+      on(event: string, handler: any) { handlers.set(event, handler); },
+      sendUserMessage() {}, registerTool() {}, registerCommand() {},
+    }, {
+      harness,
+      env: { FTOWN_SESSION_ID: 'ftown-session', FTOWN_HOOK_PORT: '4321' },
+      fetch: async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith('/hook') && init?.body) hooks.push(JSON.parse(String(init.body)));
+        return { ok: true, json: async () => ({ messages: [] }) };
+      },
+      readBridgePointer: async () => null,
+      now: () => clock,
+      setTimer: (fn: () => void, ms: number) => { const timer = { fn, ms, cleared: false }; timers.push(timer); return timer; },
+      clearTimer: (timer: any) => { timer.cleared = true; },
+    });
+    const ctx: any = {
+      sessionManager: { getSessionId: () => 'omp-session', getSessionFile: () => '/tmp/s.jsonl', getCwd: () => '/tmp' },
+      getAsyncJobSnapshot: () => ({ running, recent: [] }),
+    };
+    return {
+      handlers, hooks, ctx, timers,
+      progress: () => hooks.filter((hook) => hook.hook_event_name === 'FtownProgress'),
+      tick: (ms: number) => { clock += ms; },
+      setRunning: (jobs: Array<Record<string, unknown>>) => { running = jobs; },
+      async fireTimer() {
+        const timer = timers.find((entry) => !entry.cleared);
+        assert.ok(timer, 'a job poll is scheduled');
+        timer.cleared = true;
+        timer.fn();
+        for (let i = 0; i < 10; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+      },
+    };
+  }
+
+  it('forwards throttled omp task subagent progress as sanitized FtownProgress hooks', async () => {
+    const h = progressHarness('omp');
+    const update = (statuses: string[]) => h.handlers.get('tool_execution_update')!({
+      toolCallId: 'task-1', toolName: 'task', args: { tasks: [] },
+      partialResult: { content: [{ type: 'text', text: 'full subagent output' }], details: {
+        results: [{ output: 'secret output', exitCode: 0 }],
+        progress: statuses.map((status, i) => ({ id: `a${i}`, status, recentOutput: ['secret'], task: 'do it' })),
+      } },
+    }, h.ctx);
+
+    await update(['running', 'running', 'pending']);
+    await update(['running', 'running', 'pending']);
+    h.tick(10_000);
+    await update(['running', 'running', 'pending']);
+    assert.equal(h.progress().length, 1, 'identical updates inside 30 s are throttled');
+    await update(['completed', 'running', 'running']);
+    assert.equal(h.progress().length, 2, 'a state change is sent at once');
+    h.tick(30_000);
+    await update(['completed', 'running', 'running']);
+    assert.equal(h.progress().length, 3, 'heartbeat after 30 s');
+    await update(['completed', 'failed', 'completed']);
+    await h.handlers.get('tool_execution_update')!({ toolCallId: 'x', toolName: 'bash', partialResult: { details: { progress: [{ status: 'running' }] } } }, h.ctx);
+
+    const sent = h.progress();
+    assert.equal(sent.length, 4);
+    assert.deepEqual(sent[0], {
+      ftown_session_id: 'ftown-session', ftown_session_source: 'env', hook_event_name: 'FtownProgress',
+      session_id: 'omp-session', session_file: '/tmp/s.jsonl', cwd: '/tmp',
+      tool_call_id: 'task-1', tool_use_id: 'task-1', tool_name: 'task',
+      progress: { kind: 'subagents', total: 3, running: 3, done: 0, failed: 0 },
+      status_text: 'waiting on 3 subagents (0 done)',
+    });
+    assert.equal(sent[1].status_text, 'waiting on 2 subagents (1 done)');
+    assert.equal(sent[3].status_text, 'subagents finished (2 done, 1 failed)');
+    assert.doesNotMatch(JSON.stringify(sent), /secret|full subagent output|do it/);
+  });
+
+  it('heartbeats omp background jobs after the turn ends and returns to idle when they finish', async () => {
+    const h = progressHarness('omp');
+    await h.handlers.get('before_agent_start')!({ prompt: 'go' }, h.ctx);
+    h.setRunning([{ id: 's-1', type: 'bash', status: 'running', label: 'sleep 9999', command: 'sleep 9999' }]);
+    await h.handlers.get('tool_execution_end')!({ toolCallId: 'b1', toolName: 'bash', isError: false }, h.ctx);
+    await h.handlers.get('agent_end')!({}, h.ctx);
+    const names = h.hooks.map((hook) => hook.hook_event_name);
+    assert.deepEqual(names.slice(-2), ['Stop', 'FtownProgress'], 'progress after Stop re-marks the session working');
+    assert.deepEqual(h.progress().at(-1)!.progress, { kind: 'jobs', running: 1, jobs: 1, subagents: 0 });
+    assert.equal(h.progress().at(-1)!.status_text, 'waiting on 1 background job');
+    assert.doesNotMatch(JSON.stringify(h.hooks), /sleep 9999/);
+
+    const before = h.progress().length;
+    await h.fireTimer();
+    assert.equal(h.progress().length, before, 'unchanged jobs inside 30 s are throttled');
+    h.tick(30_000);
+    await h.fireTimer();
+    assert.equal(h.progress().length, before + 1, 'heartbeat every 30 s');
+    h.setRunning([{ id: 's-1', type: 'bash', status: 'running' }, { id: 't-1', type: 'task', status: 'running' }]);
+    await h.fireTimer();
+    assert.equal(h.progress().at(-1)!.status_text, 'waiting on 1 background job and 1 background subagent');
+    h.setRunning([]);
+    await h.fireTimer();
+    assert.deepEqual(h.progress().at(-1)!.progress, { kind: 'jobs', running: 0, jobs: 0, subagents: 0 });
+    assert.equal(h.timers.filter((timer) => !timer.cleared).length, 0, 'polling stops when no job runs');
+  });
+
+  it('does not report idle mid-turn when background jobs finish, and pi without job snapshots sends nothing', async () => {
+    const h = progressHarness('omp');
+    await h.handlers.get('before_agent_start')!({ prompt: 'go' }, h.ctx);
+    h.setRunning([{ id: 's-1', type: 'bash', status: 'running' }]);
+    await h.handlers.get('tool_execution_end')!({ toolCallId: 'b1', toolName: 'bash', isError: false }, h.ctx);
+    assert.equal(h.progress().length, 1);
+    h.setRunning([]);
+    await h.fireTimer();
+    assert.equal(h.progress().length, 1, 'the active turn owns activity');
+
+    const pi = progressHarness('pi');
+    delete pi.ctx.getAsyncJobSnapshot;
+    await pi.handlers.get('tool_execution_end')!({ toolCallId: 'b1', toolName: 'bash', isError: false }, pi.ctx);
+    await pi.handlers.get('agent_settled')!({}, pi.ctx);
+    assert.equal(pi.progress().length, 0);
+    assert.equal(pi.timers.length, 0);
+  });
+
   for (const [harness, expectedToolName] of [['pi', 'ask'], ['omp', 'ask_user']]) {
     it(`maps ${harness} session, prompt, and tool events onto ftown hook events`, () =>
       verifyHookEvents(harness, expectedToolName));

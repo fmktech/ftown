@@ -170,6 +170,8 @@ function restoredNotice(item: PersistedSessionAttention): ManualInputNotice {
 export interface SessionActivity {
   activity: "thinking" | "tool_use" | "idle";
   toolName?: string;
+  /** Short harness status while waiting on subagents/background jobs (FtownProgress). */
+  statusText?: string;
   usage?: TokenUsage;
   attention?: ManualInputNotice;
 }
@@ -696,7 +698,7 @@ export function useAllSessionEvents(
       attentionDebug("event", sessionId, msg.eventName);
 
       const attention = extractManualInputNotice(msg.eventName, msg.data);
-      const activity = hookEventToActivity(msg.eventName);
+      const activity = hookEventToActivity(msg.eventName, msg.data);
       if ((attention && !attention.attentionId) || msg.eventName === "UserPromptSubmit" || msg.eventName === "beforeSubmitPrompt") {
         observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
       }
@@ -738,7 +740,8 @@ export function useAllSessionEvents(
           ...(activity
             ? {
                 activity,
-                toolName: activity === "tool_use" ? toolName : undefined,
+                toolName: activity === "tool_use" && msg.eventName !== "FtownProgress" ? toolName : undefined,
+                statusText: activity === "tool_use" && msg.eventName === "FtownProgress" ? toolName : undefined,
               }
             : {}),
           ...(attention && !olderExplicit && !yieldFenced && !dropsRouting ? { attention } : {}),

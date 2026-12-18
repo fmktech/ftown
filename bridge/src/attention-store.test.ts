@@ -258,6 +258,20 @@ async function becomeIdle(store: AttentionStore) {
   await store.record('s1', 'UserPromptSubmit', {}); await store.record('s1', 'Stop', {});
 }
 test('idle delay is three minutes', () => { assert.equal(IDLE_NOTIFICATION_DELAY_MS, 180_000); });
+test('FtownProgress heartbeats keep an omp session working and finished background jobs rearm idle', async (t) => {
+  const f = await notifications(t);
+  const jobs = (running: number) => ({ progress: { kind: 'jobs', running, jobs: running, subagents: 0 }, status_text: 'x' });
+  await becomeIdle(f.store); await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1);
+  await f.store.record('s1', 'FtownProgress', jobs(1));
+  assert.equal((await f.ledger()).idleCycle, undefined, 'running background job cancels the idle wake');
+  assert.equal((await f.store.list('s1')).activity.state, 'tool_use');
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS * 2); assert.equal(f.signals.length, 0);
+  await f.store.record('s1', 'FtownProgress', { progress: { kind: 'subagents', total: 2, running: 0, done: 2, failed: 0 } });
+  assert.equal((await f.store.list('s1')).activity.state, 'tool_use', 'a finished task tool waits for PostToolUse');
+  await f.store.record('s1', 'FtownProgress', jobs(0));
+  assert.equal((await f.store.list('s1')).activity.state, 'idle');
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS); assert.equal(f.signals.length, 1, 'idle wake fires once jobs finish');
+});
 test('child idle waits three uninterrupted minutes, repeated Stop does not reset and a new cycle rearms', async (t) => {
   const f = await notifications(t);
   await f.store.record('s1', 'Stop', {}); await f.advance(IDLE_NOTIFICATION_DELAY_MS);

@@ -12,6 +12,7 @@ function status(session: Session, activity?: SessionActivity): string {
   if (session.status === 'disconnected') return 'Offline';
   if (activity?.attention) return 'Waiting for you';
   if (activity?.activity === 'thinking') return 'Thinking';
+  if (activity?.activity === 'tool_use' && activity.statusText) return activity.statusText;
   if (activity?.activity === 'tool_use') return activity.toolName ? `Using ${activity.toolName}` : 'Working';
   return 'Running';
 }
