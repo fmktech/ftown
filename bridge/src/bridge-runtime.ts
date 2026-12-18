@@ -1271,6 +1271,7 @@ program
     partialStartup.push(() => projectDirectory.stop());
     const storageMoves = new ProjectStorageMoves(dataDir, bridgeId, projectBoards, peerControl, projectDirectory.rememberMove);
     localApiServer.setLocalProjects(() => projectBoards.list());
+    sessionFactoryDeps.listProjects = async () => [...projectBoards.list(), ...await projectDirectory.list()];
     const findDiscussionSession = (origin: string, id: string) => discussionSession(bridgeId, sid => store.loadSession(sid), peerControl, origin, id);
     localApiServer.setBoardCommands({ discussionSession: findDiscussionSession, bridgeId, security, projectBoards, storageMoves, rememberedProjects: projectDirectory.list, observeProject,
       ready: () => ready && !updateAdmission.isFrozen, deliverProject });

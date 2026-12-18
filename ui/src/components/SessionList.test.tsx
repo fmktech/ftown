@@ -160,3 +160,36 @@ it("offers upgraded online home bridges in project settings and preserves the de
   expect(move).toHaveBeenCalledTimes(2);
   expect(move).toHaveBeenLastCalledWith(home, "studio");
 });
+
+it("groups sessions by project ID under the board name so renames and name variants do not split a project", () => {
+  const base = { bridgeId: "desk", shellType: "shell", status: "running", createdAt: "", updatedAt: "" } as const;
+  const sessions: Session[] = [
+    { ...base, id: "a", name: "Old name", projectName: "App", projectId: "proj-app" },
+    { ...base, id: "b", name: "Variant", projectName: "app-v2", projectId: "proj-app" },
+    { ...base, id: "c", name: "Legacy", projectName: "Renamed App" },
+    { ...base, id: "d", name: "Elsewhere", projectName: "Other" },
+  ];
+  const boards = { projects: [{ id: "proj-app", name: "Renamed App", bridgeId: "desk" }], homes: [{ id: "desk", label: "Desk" }],
+    open: vi.fn(), create: vi.fn(), change: vi.fn() };
+  render(<SessionList sessions={sessions} boards={boards} selectedSessionId={null} onSelectSession={vi.fn()} />);
+  const project = within(screen.getByRole("region", { name: "Renamed App" }));
+  for (const name of ["Old name", "Variant", "Legacy"]) expect(project.getByText(name, { exact: true })).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "App" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "app-v2" })).toBeNull();
+  expect(within(screen.getByRole("region", { name: "Other" })).getByText("Elsewhere", { exact: true })).toBeTruthy();
+});
+
+it("moving into a board project sends its project ID with the name", () => {
+  const session: Session = { id: "root", name: "Loose", bridgeId: "desk", shellType: "shell", projectName: "Other", status: "completed", createdAt: "", updatedAt: "" };
+  const move = vi.fn().mockResolvedValue(undefined);
+  const boards = { projects: [{ id: "proj-app", name: "App", bridgeId: "desk" }], homes: [{ id: "desk", label: "Desk" }],
+    open: vi.fn(), create: vi.fn(), change: vi.fn() };
+  render(<SessionList sessions={[session]} boards={boards} selectedSessionId={null} onSelectSession={vi.fn()} onStopSession={vi.fn()}
+    onRemoveSession={vi.fn()} onMoveSessionToProject={move} />);
+  fireEvent.keyDown(within(screen.getByRole("region", { name: "Other" })).getByLabelText("Session actions"), { key: "Enter" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Move to project…" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Move session to project" }));
+  fireEvent.change(dialog.getByLabelText("Destination project"), { target: { value: "App" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Move" }));
+  expect(move).toHaveBeenCalledWith(session, "App", false, "proj-app");
+});

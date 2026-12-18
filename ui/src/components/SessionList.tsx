@@ -1,5 +1,6 @@
 "use client";
 
+import { projectLabeler } from "@/lib/session-project";
 import type { HomeProject } from "@/hooks/useProjectDirectory";
 import { SidebarFormDialog } from "./SidebarFormDialog";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
@@ -45,7 +46,7 @@ interface SessionListProps {
   selectedSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
   onReviewPullRequest?: (sessionId: string) => void;
-  onMoveSessionToProject?: (session: Session, project: string, detach?: boolean) => Promise<void>;
+  onMoveSessionToProject?: (session: Session, project: string, detach?: boolean, projectId?: string) => Promise<void>;
   onRenameSession?: (sessionId: string, name: string) => void;
   onStopSession?: (sessionId: string) => void;
   onRemoveSession?: (sessionId: string, onlyIfFinished?: boolean) => void;
@@ -1100,8 +1101,9 @@ export function SessionList({
   }
 
   const projects = new Map<string, SessionTreeNode[]>();
+  const projectOf = projectLabeler(sessions, boards?.projects);
   for (const root of buildSessionTree(sessions)) {
-    const project = root.session.projectName || "";
+    const project = projectOf(root.session);
     const roots = projects.get(project) ?? [];
     roots.push(root);
     projects.set(project, roots);
@@ -1125,11 +1127,15 @@ export function SessionList({
       && !hiddenProjects.has(project) && treeMembers(source.node).every(member => !offlineBridges?.has(member.bridgeId)) && (!allowed || treeMembers(source.node).every(member => allowed.includes(member.bridgeId))));
   }
 
-  async function transferTree(root: SessionTreeNode, destination: string, detach = false) {
+  async function transferTree(root: SessionTreeNode, destination: string, detach = false, destinationId?: string) {
     if (!onMoveSessionToProject) throw new Error("Session moves are unavailable.");
+    // Only board projects have an ID; older bridges ignore it and keep the name.
+    const move = (member: Session, detachMember: boolean) => destinationId
+      ? onMoveSessionToProject(member, destination, detachMember, destinationId)
+      : detachMember ? onMoveSessionToProject(member, destination, true) : onMoveSessionToProject(member, destination);
     for (const member of treeMembers(root)) {
-      if (detach && member === root.session) await onMoveSessionToProject(member, destination, true);
-      else if ((member.projectName || "") !== destination) await onMoveSessionToProject(member, destination);
+      if (detach && member === root.session) await move(member, true);
+      else if ((member.projectName || "") !== destination || (destinationId !== undefined && member.projectId !== destinationId)) await move(member, false);
     }
   }
 
@@ -1138,7 +1144,8 @@ export function SessionList({
     if (!source || !canMoveToProject(session, project)) throw Error("This session cannot move to that project.");
     if (source.project && !boards?.projects.some(board => board.name === source.project)) setSavedProjects(previous => new Set(previous).add(source.project));
     setMoveError(null);
-    await transferTree(source.node, project, Boolean(session.parentSessionId));
+    const board = boards?.projects.filter(entry => entry.name === project);
+    await transferTree(source.node, project, Boolean(session.parentSessionId), board?.length === 1 ? board[0].id : undefined);
   }
 
   const pendingRename = useRef<{ from: string; to: string } | null>(null);
@@ -1150,7 +1157,7 @@ export function SessionList({
     if (hosted.length > 1) throw new Error("Multiple home bridges have a board with this name.");
     if (hosted[0] && !boards?.homes.some(home => home.id === hosted[0].bridgeId)) throw new Error("The project home bridge is offline.");
     pendingRename.current = to ? { from, to } : null;
-    for (const root of projects.get(from) ?? []) await transferTree(root, to ?? "");
+    for (const root of projects.get(from) ?? []) await transferTree(root, to ?? "", false, to ? hosted[0]?.id : undefined);
     if (hosted[0]) await boards!.change(hosted[0], to);
     function replace(previous: Set<string>) {
       return new Set([...previous].flatMap(name => name !== from ? [name] : to ? [to] : []));

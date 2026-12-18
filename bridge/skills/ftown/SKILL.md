@@ -103,9 +103,20 @@ set `FTOWN_BRIDGE`, to run `sessions`, `status`, `board`, `events`,
 ftown bridges --probe
 ftown bridges --resources --json
 ftown sessions list --bridge my-laptop
-ftown sessions create --bridge my-laptop --project "App" --shell codex --workdir /srv/app --prompt "Run the test suite"
+# Inside a session: the worker joins your project automatically (omit --project)
+ftown sessions create --bridge my-laptop --shell codex --workdir /srv/app --prompt "Run the test suite"
+# Or report to you as its parent (project inherited through the parent)
+ftown sessions create --bridge my-laptop --parent --shell codex --workdir /srv/app --prompt "Run the test suite"
 ftown sessions screen <session-id> --bridge my-laptop --limit 100
 ```
+
+Do not retype the project name for workers on another bridge: inside a session,
+`ftown sessions create` without `--project` and without a parent joins the
+calling session's project (name and project ID), on any bridge. `--project
+<name|id>` must match an existing project (`ftown projects list`) by ID or
+case-insensitive exact name; an unknown name fails with "did you mean"
+suggestions and the list of existing projects. Pass `--new-project` only when
+you really mean to start a new project.
 
 Workspace CLI commands wait for a direct data link to the target bridge. Each bridge verifies peers against the signed workspace roster. Run `ftown bridges --probe --json` to check the negotiated connection and protection. If a write loses its confirmation, read the target state before resubmitting.
 

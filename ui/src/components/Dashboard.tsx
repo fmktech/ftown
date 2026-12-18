@@ -1,5 +1,6 @@
 "use client";
 
+import { projectLabeler } from "@/lib/session-project";
 import { BridgeBadge } from "./BridgeBadge";
 import { usePeerRoutes } from "@/hooks/usePeerRoutes";
 import { useBridgeIdentities } from "@/hooks/useBridgeIdentities";
@@ -502,11 +503,12 @@ PY`;
   const [hiddenProjects, setHiddenProjects] = useState(new Set<string>());
   const projectSessions = useMemo(() => {
     const byId = new Map(sessions.map(session => [session.id, session]));
+    const projectOf = projectLabeler(sessions, projectDirectory.projects);
     return sessions.filter(session => {
       const root = sessionLineage(session, byId).chain.at(-1) ?? session;
-      return !hiddenProjects.has(root.projectName || "");
+      return !hiddenProjects.has(projectOf(root));
     });
-  }, [sessions, hiddenProjects]);
+  }, [sessions, hiddenProjects, projectDirectory.projects]);
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
   const selectedOffline = !!selectedOfflineBridge;
