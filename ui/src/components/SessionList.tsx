@@ -759,7 +759,7 @@ export function SessionList({
 
       const tooltip = offline ? `${displayName}\noffline`
         : isThinking ? `${displayName}\nthinking...`
-        : isToolUse ? `${displayName}\nusing ${act?.toolName ?? "tool"}`
+        : isToolUse ? `${displayName}\n${act?.statusText ?? `using ${act?.toolName ?? "tool"}`}`
         : `${displayName}\n${session.status}`;
 
       return (
@@ -1055,7 +1055,7 @@ export function SessionList({
               <span aria-hidden style={{ fontStyle: "normal", marginRight: 4 }}>
                 {isThinking ? "◌" : "⚙"}
               </span>
-              {isThinking ? "thinking..." : `using ${act.toolName ?? "tool"}`}
+              {isThinking ? "thinking..." : (act.statusText ?? `using ${act.toolName ?? "tool"}`)}
             </div>
           );
         })()}

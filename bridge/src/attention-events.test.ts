@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyAttentionHook, sanitizeAttentionText } from './attention-events.js';
+import { classifyAttentionHook, progressHookActivity, sanitizeAttentionText, sanitizeProgressHook } from './attention-events.js';
 
 test('attention requires allowlisted genuine Notification or ask-user hooks', () => {
   assert.deepEqual(classifyAttentionHook('Notification', { notification_type: 'idle_prompt', message: 'permission required' }), {});
@@ -50,4 +50,21 @@ test('AskUserQuestion PreToolUse carries a hook prompt; PostToolUse reports the 
   assert.equal(post.resolve, undefined);
   assert.equal(classifyAttentionHook('PostToolUse', { tool_name: 'Bash', tool_use_id: 'tu9' }).toolComplete, undefined);
   assert.equal(classifyAttentionHook('Notification', { notification_type: 'agent_needs_input', message: 'm', prompt: input }).attention?.prompt, undefined);
+});
+
+test('FtownProgress maps running work to tool_use and is sanitized to counts and a short status', () => {
+  assert.equal(classifyAttentionHook('FtownProgress', { progress: { kind: 'subagents', running: 2 } }).activity, 'tool_use');
+  assert.equal(classifyAttentionHook('FtownProgress', { progress: { kind: 'subagents', running: 0 } }).activity, undefined);
+  assert.equal(classifyAttentionHook('FtownProgress', { progress: { kind: 'jobs', running: 0 } }).activity, 'idle');
+  assert.equal(classifyAttentionHook('FtownProgress', { progress: 'bad' }).activity, undefined);
+  assert.equal(progressHookActivity({}), undefined);
+  const clean = sanitizeProgressHook({
+    session_id: 'omp', tool_call_id: 'c1', tool_name: 'task', output: 'secret subagent output',
+    progress: { kind: 'subagents', total: 3, running: 2, done: 1, failed: -1, label: 'x' },
+    status_text: `waiting on 2 subagents \x1b[31mAPI_KEY=abc ${'y'.repeat(300)}`,
+  });
+  assert.deepEqual(Object.keys(clean).sort(), ['progress', 'session_id', 'status_text', 'tool_call_id', 'tool_name']);
+  assert.deepEqual(clean.progress, { kind: 'subagents', total: 3, running: 2, done: 1 });
+  assert.equal((clean.status_text as string).length, 120);
+  assert.match(clean.status_text as string, /^waiting on 2 subagents API_KEY=\[redacted\]/);
 });

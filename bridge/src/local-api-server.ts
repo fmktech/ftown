@@ -38,7 +38,7 @@ import type { SessionStore } from './session-store.js';
 import type { MailStore } from './mail-store.js';
 import type { PushNotice } from './push-notifier.js';
 import { AttentionStore, AttentionError, type SubagentIdleSignal } from './attention-store.js';
-import { sanitizeAttentionText, type AttentionItem } from './attention-events.js';
+import { progressHookActivity, sanitizeAttentionText, sanitizeProgressHook, type AttentionItem } from './attention-events.js';
 import { parseAttentionPrompt } from './attention-prompt.js';
 import { ATTENTION_ITEM_WAIT_MAX_SECONDS, type AttentionPrompt } from './attention-prompt-protocol.js';
 import type { Session } from './types.js';
@@ -2899,7 +2899,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const { ftown_session_id: _, ftown_session_source: __, attentionId: _attentionId,
         attentionSequence: _attentionSequence, attentionCreatedAt: _attentionCreatedAt, ...restWithInjected } = payload;
       // Never trust a harness-supplied injected flag.
-      const { injected: _incomingInjected, ...rest } = restWithInjected;
+      const { injected: _incomingInjected, ...rawRest } = restWithInjected;
+      // Progress heartbeats carry counts and a short status only.
+      const rest = hookEventName === 'FtownProgress' ? sanitizeProgressHook(rawRest) : rawRest;
       const isPromptSubmit = hookEventName === 'UserPromptSubmit' || hookEventName === 'beforeSubmitPrompt';
       const injected = isPromptSubmit && this.mail.isInjectedPrompt(ftownSessionId, rest);
       let committedAttention: Awaited<ReturnType<AttentionStore['record']>> = undefined;
@@ -2910,6 +2912,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           isPromptSubmit ? { promptOrigin: injected ? 'injected' : 'human' } : undefined);
       }
       if (hookEventName === 'UserPromptSubmit' || hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse') this.mail.markAgentBusy(ftownSessionId, hookEventName);
+      // A tool waiting on subagents is mid-turn; background jobs leave the agent free for mail.
+      else if (hookEventName === 'FtownProgress' && (rest.progress as { kind?: unknown } | undefined)?.kind === 'subagents'
+        && progressHookActivity(rest) === 'tool_use') this.mail.markAgentBusy(ftownSessionId, 'PreToolUse');
       else if (hookEventName === 'Stop') this.mail.markAgentIdle(ftownSessionId);
       else if (hookEventName === 'SessionEnd') { this.mail.markAgentIdle(ftownSessionId); this.mail.markSessionEnded(ftownSessionId); }
       const conversationId = payload.conversation_id;

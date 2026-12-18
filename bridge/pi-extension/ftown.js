@@ -168,6 +168,54 @@ function delayWithAbort(ms, signal) {
 }
 
 /** Register ftown lifecycle forwarding and mail delivery on Pi's extension API. */
+const FAILED_STATUSES = new Set(['failed', 'aborted', 'cancelled', 'canceled', 'error', 'timeout']);
+const DONE_STATUSES = new Set(['completed', 'complete', 'done', 'success', 'succeeded']);
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+/** Counts from an OMP `task` tool partial result; only statuses cross the wire. */
+export function summarizeTaskProgress(partialResult) {
+  const details = partialResult?.details;
+  if (!details || typeof details !== 'object') return null;
+  const items = Array.isArray(details.progress) && details.progress.length > 0
+    ? details.progress
+    : Array.isArray(details.results) ? details.results : null;
+  if (!items || items.length === 0) return null;
+  let done = 0;
+  let failed = 0;
+  for (const item of items) {
+    const status = typeof item?.status === 'string' ? item.status.toLowerCase()
+      : item && typeof item === 'object' && 'exitCode' in item ? (item.exitCode === 0 ? 'completed' : 'failed') : 'running';
+    if (DONE_STATUSES.has(status)) done += 1;
+    else if (FAILED_STATUSES.has(status)) failed += 1;
+  }
+  const total = items.length;
+  const running = total - done - failed;
+  const finished = `${done} done${failed ? `, ${failed} failed` : ''}`;
+  return {
+    progress: { kind: 'subagents', total, running, done, failed },
+    status_text: running > 0 ? `waiting on ${plural(running, 'subagent')} (${finished})` : `subagents finished (${finished})`,
+  };
+}
+
+/** Counts from OMP's async job snapshot; labels and commands never cross the wire. */
+export function summarizeAsyncJobs(snapshot) {
+  const running = Array.isArray(snapshot?.running)
+    ? snapshot.running.filter((job) => job && typeof job === 'object' && (job.status === undefined || job.status === 'running'))
+    : [];
+  const subagents = running.filter((job) => job.type === 'task').length;
+  const jobs = running.length - subagents;
+  const parts = [];
+  if (jobs) parts.push(plural(jobs, 'background job'));
+  if (subagents) parts.push(plural(subagents, 'background subagent'));
+  return {
+    progress: { kind: 'jobs', running: running.length, jobs, subagents },
+    status_text: parts.length ? `waiting on ${parts.join(' and ')}` : 'background jobs finished',
+  };
+}
+
 export function registerFtownPiExtension(pi, options = {}) {
   const harness = options.harness ?? 'pi';
   // OMP is a standalone Bun executable. Its process.execPath launches OMP itself.
@@ -187,6 +235,14 @@ export function registerFtownPiExtension(pi, options = {}) {
   let mailWakeController;
   let mailWakeTask;
   let mailWakeClosed = false;
+  const progressHeartbeatMs = options.progressHeartbeatMs ?? 30_000;
+  const jobPollMs = options.jobPollMs ?? 5_000;
+  const now = options.now ?? Date.now;
+  const setTimer = options.setTimer ?? setTimeout;
+  const clearTimer = options.clearTimer ?? clearTimeout;
+  const taskProgress = new Map();
+  let turnActive = false;
+  let jobWatch = { signature: '', sentAt: 0, active: false, timer: undefined, ctx: undefined };
 
   async function executeOnce(toolName, toolCallId, operation) {
     if (!toolCallId) return operation();
@@ -820,8 +876,47 @@ export function registerFtownPiExtension(pi, options = {}) {
   });
 
   pi.on('before_agent_start', async (event, ctx) => {
+    turnActive = true;
     await postHook('UserPromptSubmit', ctx, { prompt: event.prompt });
   });
+
+  function stopJobWatch() {
+    if (jobWatch.timer !== undefined) clearTimer(jobWatch.timer);
+    jobWatch.timer = undefined;
+  }
+
+  function scheduleJobWatch() {
+    if (jobWatch.timer !== undefined) return;
+    jobWatch.timer = setTimer(() => {
+      jobWatch.timer = undefined;
+      void checkAsyncJobs(jobWatch.ctx).catch(() => {});
+    }, jobPollMs);
+    jobWatch.timer?.unref?.();
+  }
+
+  // OMP background work (async bash jobs, async task subagents) outlives the
+  // turn. Heartbeat it so ftown neither shows the session idle nor fires the
+  // idle wake while that work is still running.
+  async function checkAsyncJobs(ctx) {
+    if (!ctx || typeof ctx.getAsyncJobSnapshot !== 'function') return;
+    jobWatch.ctx = ctx;
+    let snapshot;
+    try { snapshot = ctx.getAsyncJobSnapshot(); } catch { return; }
+    const summary = summarizeAsyncJobs(snapshot);
+    if (summary.progress.running === 0) {
+      stopJobWatch();
+      if (!jobWatch.active) return;
+      jobWatch = { ...jobWatch, active: false, signature: '', sentAt: 0 };
+      // Mid-turn the turn's own hooks own activity; only an idle agent goes idle.
+      if (!turnActive) await postHook('FtownProgress', ctx, summary);
+      return;
+    }
+    scheduleJobWatch();
+    const signature = `${summary.progress.jobs}:${summary.progress.subagents}`;
+    if (jobWatch.active && signature === jobWatch.signature && now() - jobWatch.sentAt < progressHeartbeatMs) return;
+    jobWatch = { ...jobWatch, active: true, signature, sentAt: now() };
+    await postHook('FtownProgress', ctx, summary);
+  }
 
   function toolIdentity(event) {
     // OMP's interactive form tool is called "ask". Use the bridge's ask-user
@@ -837,21 +932,44 @@ export function registerFtownPiExtension(pi, options = {}) {
     });
   });
 
+  // OMP streams `task` subagent progress as tool updates. Forward counts only,
+  // throttled to one heartbeat per tool call unless the counts change.
+  pi.on('tool_execution_update', async (event, ctx) => {
+    if (!event?.toolCallId || event.toolName !== 'task') return;
+    const summary = summarizeTaskProgress(event.partialResult);
+    if (!summary) return;
+    const { total, running, done, failed } = summary.progress;
+    const signature = `${total}:${running}:${done}:${failed}`;
+    const previous = taskProgress.get(event.toolCallId);
+    if (previous && previous.signature === signature && now() - previous.sentAt < progressHeartbeatMs) return;
+    taskProgress.set(event.toolCallId, { signature, sentAt: now() });
+    if (taskProgress.size > 64) taskProgress.delete(taskProgress.keys().next().value);
+    await postHook('FtownProgress', ctx, { ...toolIdentity(event), ...summary });
+  });
+
   pi.on('tool_execution_end', async (event, ctx) => {
     await postHook('PostToolUse', ctx, {
       ...toolIdentity(event),
       is_error: event.isError,
     });
+    taskProgress.delete(event.toolCallId);
+    // An async task/bash call returns at once and leaves a job running.
+    await checkAsyncJobs(ctx);
   });
 
   pi.on(harness === 'omp' ? 'agent_end' : 'agent_settled', async (_event, ctx) => {
+    turnActive = false;
     const usage = collectBranchUsage(ctx, harness);
     await postHook('Stop', ctx, usage ? { usage } : {});
+    // Background work outliving the turn re-marks the session as working now.
+    jobWatch = { ...jobWatch, sentAt: 0 };
+    await checkAsyncJobs(ctx);
     if (!mailWakeTask) await deliverMail();
   });
 
   pi.on('session_shutdown', async (event, ctx) => {
     stopMailWake();
+    stopJobWatch();
     await postHook('SessionEnd', ctx, { reason: event.reason });
   });
 }

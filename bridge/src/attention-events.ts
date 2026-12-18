@@ -120,12 +120,56 @@ function question(data: Record<string, unknown>): string | undefined {
   return text(item.question) ?? text(item.prompt) ?? text(item.message);
 }
 
+/**
+ * FtownProgress is a harness heartbeat for work the agent is waiting on
+ * (subagents, background jobs). Running work keeps the session working and
+ * cancels the idle wake; finished background jobs return it to idle.
+ */
+export function progressHookActivity(data: Record<string, unknown>): 'tool_use' | 'idle' | undefined {
+  const progress = data.progress;
+  if (!progress || typeof progress !== 'object' || Array.isArray(progress)) return;
+  const { kind, running } = progress as Record<string, unknown>;
+  if (typeof running !== 'number' || !Number.isFinite(running)) return;
+  if (running > 0) return 'tool_use';
+  return kind === 'jobs' ? 'idle' : undefined;
+}
+
+const PROGRESS_COUNT_KEYS = ['total', 'running', 'done', 'failed', 'jobs', 'subagents'] as const;
+
+/** Keeps only the progress counts, a short status and tool identity; drops everything else. */
+export function sanitizeProgressHook(data: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of ['session_id', 'session_file', 'cwd', 'conversation_id', 'tool_call_id', 'tool_use_id', 'tool_name'] as const) {
+    if (typeof data[key] === 'string') out[key] = (data[key] as string).slice(0, 500);
+  }
+  const raw = data.progress;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const input = raw as Record<string, unknown>;
+    const progress: Record<string, unknown> = {};
+    if (input.kind === 'subagents' || input.kind === 'jobs') progress.kind = input.kind;
+    for (const key of PROGRESS_COUNT_KEYS) {
+      const value = input[key];
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 10_000) progress[key] = value;
+    }
+    out.progress = progress;
+  }
+  if (typeof data.status_text === 'string') {
+    const status = sanitizeAttentionText(data.status_text, 120);
+    if (status) out.status_text = status;
+  }
+  return out;
+}
+
 export function classifyAttentionHook(eventName: string, data: Record<string, unknown>): AttentionObservation {
   const observation: AttentionObservation = {};
   if (['UserPromptSubmit', 'beforeSubmitPrompt', 'sessionStart'].includes(eventName)) observation.activity = 'thinking';
   if (['PreToolUse', 'preToolUse', 'beforeShellExecution', 'beforeMCPExecution'].includes(eventName)) observation.activity = 'tool_use';
   if (['PostToolUse', 'postToolUse', 'afterShellExecution', 'afterFileEdit', 'afterMCPExecution'].includes(eventName)) observation.activity = 'thinking';
   if (['Stop', 'stop', 'SessionEnd', 'sessionEnd', 'postToolUseFailure'].includes(eventName)) observation.activity = 'idle';
+  if (eventName === 'FtownProgress') {
+    const activity = progressHookActivity(data);
+    if (activity) observation.activity = activity;
+  }
   if (['UserPromptSubmit', 'beforeSubmitPrompt'].includes(eventName)) observation.resolve = 'user_prompt';
   if (['SessionEnd', 'sessionEnd'].includes(eventName)) observation.resolve = 'session_end';
   if (eventName === 'Notification' && ['elicitation_complete', 'elicitation_response'].includes(String(data.notification_type))) {

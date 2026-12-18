@@ -68,7 +68,7 @@ export function useSessionEvents(
         });
       }
 
-      const next = hookEventToActivity(msg.eventName);
+      const next = hookEventToActivity(msg.eventName, msg.data);
       if (next) {
         setActivity(next);
       }

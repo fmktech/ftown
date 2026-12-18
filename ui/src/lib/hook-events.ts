@@ -203,8 +203,15 @@ export function clearsManualInputNotice(
 }
 
 /** Map Claude (PascalCase) and Cursor (camelCase) hook names to dashboard activity. */
-export function hookEventToActivity(eventName: string): HookActivity | null {
+export function hookEventToActivity(eventName: string, data?: Record<string, unknown>): HookActivity | null {
   switch (eventName) {
+    case "FtownProgress": {
+      // Heartbeat for work the agent waits on (omp subagents, background jobs).
+      const progress = data?.progress as { kind?: unknown; running?: unknown } | undefined;
+      if (!progress || typeof progress.running !== "number") return null;
+      if (progress.running > 0) return "tool_use";
+      return progress.kind === "jobs" ? "idle" : null;
+    }
     case "UserPromptSubmit":
     case "beforeSubmitPrompt":
     case "sessionStart":
@@ -237,6 +244,9 @@ export function extractToolLabel(
   eventName: string,
   data: Record<string, unknown>
 ): string | undefined {
+  if (eventName === "FtownProgress" && typeof data.status_text === "string" && data.status_text.trim()) {
+    return data.status_text.trim().slice(0, 120);
+  }
   if (typeof data.tool_name === "string") return data.tool_name;
   if (typeof data.toolName === "string") return data.toolName;
   if (eventName === "beforeShellExecution" && typeof data.command === "string") {

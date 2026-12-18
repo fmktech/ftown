@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { clearsManualInputNotice, extractManualInputNotice, hookEventToActivity, isWithParentNotice, type ManualInputNotice } from "./hook-events";
+import { clearsManualInputNotice, extractManualInputNotice, hookEventToActivity, extractToolLabel, isWithParentNotice, type ManualInputNotice } from "./hook-events";
 
 describe("isWithParentNotice", () => {
   it("greys only parent-routed items the parent has not escalated", () => {
@@ -165,6 +165,16 @@ describe("hookEventToActivity", () => {
     expect(hookEventToActivity("UserPromptSubmit")).toBe("thinking");
     expect(hookEventToActivity("PreToolUse")).toBe("tool_use");
     expect(hookEventToActivity("Stop")).toBe("idle");
+  });
+
+  it("maps FtownProgress heartbeats and labels them with the harness status", () => {
+    expect(hookEventToActivity("FtownProgress", { progress: { kind: "subagents", running: 2 } })).toBe("tool_use");
+    expect(hookEventToActivity("FtownProgress", { progress: { kind: "subagents", running: 0 } })).toBeNull();
+    expect(hookEventToActivity("FtownProgress", { progress: { kind: "jobs", running: 0 } })).toBe("idle");
+    expect(hookEventToActivity("FtownProgress")).toBeNull();
+    expect(extractToolLabel("FtownProgress", { tool_name: "task", status_text: "waiting on 2 subagents (1 done)" }))
+      .toBe("waiting on 2 subagents (1 done)");
+    expect(extractToolLabel("PreToolUse", { tool_name: "task", status_text: "ignored" })).toBe("task");
   });
 });
 
