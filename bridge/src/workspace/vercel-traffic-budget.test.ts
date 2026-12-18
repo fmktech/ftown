@@ -11,7 +11,7 @@ import { localWorkspaceMember } from './device.js';
 import type { WorkspaceMember, WorkspaceSnapshot } from './authority.js';
 import { createSignalRelay } from './bridge-signal-relay.js';
 import type { RelayChannel, RelayClientOptions } from './pq/relay-client.js';
-import { RELAY_TOKEN_TTL_MS } from './pq/relay-client.js';
+import { RELAY_LONG_TOKEN_TTL_MS } from './pq/relay-client.js';
 import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
 import { BROKER_TOKEN_TTL_MS, newSignalId, parseBrokerRequest, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
 import { WorkspaceRendezvous } from './rendezvous.js';
@@ -66,7 +66,7 @@ function fakeBroker(tally: Tally) {
       case 'grant':
         return reply(200, { accepted: true });
       case 'relay':
-        return reply(200, { url: 'wss://relay.example/connection/websocket', token: 'a.b.c', expiresAt: Date.now() + RELAY_TOKEN_TTL_MS, channels: [] });
+        return reply(200, { url: 'wss://relay.example/connection/websocket', token: 'a.b.c', expiresAt: Date.now() + RELAY_LONG_TOKEN_TTL_MS, channels: [] });
     }
   };
   return { fetch: fetcher };
@@ -84,12 +84,12 @@ function fakeRelayNetwork() {
     const joined: { key: string; entry: { self: string; deliver(data: unknown): void } }[] = [];
     const request = () => options.fetch('https://broker.example/api/workspace/rendezvous', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'relay', ...options.identity, peers: options.peers }),
+      body: JSON.stringify({ type: 'relay', ...options.identity, peers: options.peers, lifetime: 'long' }),
     });
     return {
       async connect(): Promise<RelayChannel[]> {
         await request();
-        renewal = setInterval(() => { void request(); }, RELAY_TOKEN_TTL_MS - 10_000);
+        renewal = setInterval(() => { void request(); }, RELAY_LONG_TOKEN_TTL_MS - 10_000);
         return options.peers.map(peer => {
           const listeners: ((data: unknown) => void)[] = [];
           const entry = { self: options.identity.peer, deliver: (data: unknown) => { for (const listener of listeners) listener(data); } };
@@ -192,4 +192,71 @@ for (const scenario of ['wakes', 'asleep'] as const) test(`a four-bridge workspa
   assert.ok(total.requests * 10 < before.requests, `requests ${total.requests} exceed the budget`);
   assert.ok(total.bytes * 10 < before.bytes, `bytes ${total.bytes} exceed the budget`);
   assert.ok(total.requests <= 250, `requests ${total.requests} exceed 250 per hour`);
+});
+
+// Hosted requests a dashboard tab or installed app makes per hour in steady state, mirrored from the UI (each is asserted by
+// that component's own test): one relay connection per bridge session (renewed once per relay token lifetime), the app
+// version check (AppUpdateNotice, at most hourly per browser profile, shared across tabs), and no broker roster refresh while a bridge session is open
+// (PqWorkspace fetches the roster over that session).
+// Five open, visible dashboard tabs or installed apps, each holding one session per bridge.
+const OPEN_DASHBOARDS = 5;
+const APP_VERSION_CHECKS_PER_HOUR = 1;
+
+test('steady state with every bridge linked and five open dashboards stays within 10 hosted requests per hour (ceiling 40)', {
+  skip: !workspaceRendezvousCryptoAvailable(), timeout: 120_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ftown-traffic-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspaceId = newSignalId();
+  const dirs = ['a', 'b', 'c', 'd'].map(name => join(root, name));
+  const members: WorkspaceMember[] = [];
+  for (const dir of dirs) members.push(await localWorkspaceMember(dir, workspaceId));
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+  const tally: Tally = new Map();
+  const broker = fakeBroker(tally);
+  t.mock.method(globalThis, 'fetch', broker.fetch);
+  const roster: WorkspaceSnapshot = {
+    workspaceId, generation: 1, revision: 1, head: newSignalId(), policy: 'strict', writerId: members[0].id,
+    leaseUntil: Date.now() + 6 * HOUR, members, revoked: [], rendezvousNamespace: newSignalId(),
+  };
+  const relays = fakeRelayNetwork();
+  const nodes: WorkspaceRendezvous[] = [];
+  const open: { close(): void }[] = [];
+  t.after(() => { nodes.forEach(node => node.close()); open.forEach(client => client.close()); });
+  for (const [index, dir] of dirs.entries()) {
+    const node = new WorkspaceRendezvous({
+      dataDir: dir, snapshot: () => roster, memberId: members[index].id, signingKey: loadPeerPqIdentity(dir)!.key,
+      localOnly: false, brokerOrigin: 'https://broker.example', presence: true,
+      linked: () => members.filter((_, other) => other !== index).map(member => member.id),
+      accept: async () => ({ sdp: answerSdp }),
+      introduce: async () => { throw new Error('No introducer'); },
+      signalRelay: onFrame => createSignalRelay({ brokerOrigin: 'https://broker.example', onFrame, client: relays }),
+    });
+    nodes.push(node);
+    node.start();
+  }
+  const address = () => newSignalId();
+  const identity = (peer: string) => ({ namespace: roster.rendezvousNamespace!, peer, secret: newSignalId() });
+  // Each bridge serves enrolled browsers over one relay connection (browser-relay.ts); the tab holds one per bridge session.
+  const browsers = Array.from({ length: OPEN_DASHBOARDS }, address);
+  const relayClient = (self: string, peers: string[]) => {
+    const client = relays({ brokerOrigin: 'https://broker.example', fetch: broker.fetch, identity: identity(self), peers });
+    open.push(client);
+    void client.connect();
+  };
+  const bridgeAddresses = members.map(() => address());
+  for (const own of bridgeAddresses) relayClient(own, browsers);
+  for (const browser of browsers) for (const target of bridgeAddresses) relayClient(browser, [target]);
+  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+  // Let start-up settle, then measure one steady-state hour.
+  for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 1000) { t.mock.timers.tick(1000); await flush(); }
+  tally.clear();
+  // Four hours, a whole relay token lifetime, averaged per hour.
+  for (let elapsed = 0; elapsed < 4 * HOUR; elapsed += 1000) { t.mock.timers.tick(1000); await flush(); }
+  const total = totals(tally).requests / 4 + APP_VERSION_CHECKS_PER_HOUR;
+  if (process.env.FTOWN_TRAFFIC_REPORT === '1') {
+    console.log(JSON.stringify({ scenario: 'steady', total, version: APP_VERSION_CHECKS_PER_HOUR, byOperation: Object.fromEntries([...tally].sort()) }, null, 1));
+  }
+  assert.equal(tally.get('poll:offer')?.requests ?? 0, 0, 'linked bridges must not poll the offer mailbox');
+  assert.ok(total <= 10, `steady state makes ${total} hosted requests per hour`);
 });

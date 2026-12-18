@@ -6,6 +6,8 @@ import { decodeBase64Url } from './relay-stream.js';
 export const RELAY_PATH = '/api/workspace/rendezvous';
 export const RELAY_MAX_PEERS = 32;
 export const RELAY_TOKEN_TTL_MS = 5 * 60_000;
+/** Lifetime this client requests (`lifetime: 'long'`); one broker renewal per connection per lifetime. */
+export const RELAY_LONG_TOKEN_TTL_MS = 4 * 60 * 60_000;
 const MAX_RELAY_URL_LENGTH = 2048;
 const MAX_RELAY_JWT_LENGTH = 4096;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -64,7 +66,7 @@ export function parseRelayResponse(
 ): RelayGrant | null {
   if (!exact(value, ['url', 'token', 'expiresAt', 'channels']) || !jwtText(value.token) ||
       typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= now ||
-      value.expiresAt > now + RELAY_TOKEN_TTL_MS + 5 * 60_000 || !Array.isArray(value.channels) ||
+      value.expiresAt > now + RELAY_LONG_TOKEN_TTL_MS + 5 * 60_000 || !Array.isArray(value.channels) ||
       value.channels.length !== request.peers.length) return null;
   const url = relayUrl(value.url);
   if (!url) return null;
@@ -134,7 +136,7 @@ export class RelayClient {
     const response = await this.options.fetch(this.endpoint, {
       method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(10_000)]), headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'relay', namespace, peer, secret, peers }),
+      body: JSON.stringify({ type: 'relay', namespace, peer, secret, peers, lifetime: 'long' }),
     });
     if (response.status === 400 || response.status === 401 || response.status === 403) {
       await response.body?.cancel();

@@ -9,9 +9,23 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 describe("application build notice", () => {
+  it("checks at most once per interval across loads and app switches", async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "same" }) }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<AppUpdateNotice buildId="same" />);
+    await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    for (let i = 0; i < 5; i++) fireEvent(document, new Event("visibilitychange"));
+    cleanup(); render(<AppUpdateNotice buildId="same" />);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(fetcher).toHaveBeenCalledOnce();
+    const now = Date.now(); vi.spyOn(Date, "now").mockReturnValue(now + 61 * 60_000);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    vi.restoreAllMocks();
+  });
   it("stays quiet on the same build or a failed request", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ buildId: "same" }) }).mockRejectedValue(new Error("offline"));
-    vi.stubGlobal("fetch", fetcher); render(<AppUpdateNotice buildId="same" />);
+    vi.stubGlobal("fetch", fetcher); render(<AppUpdateNotice minIntervalMs={0} buildId="same" />);
     await waitFor(() => expect(fetcher).toHaveBeenCalled());
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent(document, new Event("visibilitychange"));
@@ -21,7 +35,7 @@ describe("application build notice", () => {
   it("opens accessibly, focuses Later, suppresses the build, restores focus, and announces a later build", async () => {
     let latest = "new-build"; const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ buildId: latest }) }));
     vi.stubGlobal("fetch", fetcher); const reload = vi.fn();
-    render(<><button>Prior control</button><AppUpdateNotice buildId="old-build" reload={reload} /></>);
+    render(<><button>Prior control</button><AppUpdateNotice minIntervalMs={0} buildId="old-build" reload={reload} /></>);
     const prior = screen.getByRole("button", { name: "Prior control" }); prior.focus();
     const dialog = await screen.findByRole("dialog", { name: "App update available" });
     expect(dialog.getAttribute("aria-describedby")).toBeTruthy();
@@ -36,7 +50,7 @@ describe("application build notice", () => {
   });
   it("Escape suppresses the build and restores focus without reloading", async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "new" }) })); vi.stubGlobal("fetch", fetcher);
-    const reload = vi.fn(); render(<><button>Prior control</button><AppUpdateNotice buildId="old" reload={reload} /></>);
+    const reload = vi.fn(); render(<><button>Prior control</button><AppUpdateNotice minIntervalMs={0} buildId="old" reload={reload} /></>);
     const prior = screen.getByRole("button", { name: "Prior control" }); prior.focus();
     const dialog = await screen.findByRole("dialog", { name: "App update available" }); fireEvent(dialog, new Event("cancel", { cancelable: true }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull()); expect(document.activeElement).toBe(prior); expect(reload).not.toHaveBeenCalled();
@@ -44,7 +58,7 @@ describe("application build notice", () => {
   });
   it("dismisses backdrop clicks but not clicks inside the dialog", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "new" }) })));
-    const reload = vi.fn(); render(<AppUpdateNotice buildId="old" reload={reload} />);
+    const reload = vi.fn(); render(<AppUpdateNotice minIntervalMs={0} buildId="old" reload={reload} />);
     const dialog = await screen.findByRole("dialog", { name: "App update available" });
     vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue({ left: 100, top: 100, right: 400, bottom: 300, width: 300, height: 200, x: 100, y: 100, toJSON: () => ({}) });
     fireEvent.click(dialog, { clientX: 150, clientY: 150 }); expect(screen.getByRole("dialog")).toBeTruthy();
@@ -56,7 +70,7 @@ describe("application build notice", () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "new" }) })));
     const existing = document.createElement("dialog"); existing.setAttribute("open", ""); document.body.append(existing);
     try {
-      render(<AppUpdateNotice buildId="old" />);
+      render(<AppUpdateNotice minIntervalMs={0} buildId="old" />);
       const pending = await screen.findByText("App update available");
       const dialog = pending.closest("dialog")!; expect(dialog.open).toBe(false);
       existing.remove(); await waitFor(() => expect(dialog.open).toBe(true));
@@ -71,7 +85,7 @@ it.each(["dialog", "alertdialog"])("defers while a visible custom %s is open and
   existing.setAttribute("role", role); existing.setAttribute("aria-modal", "true");
   const control = document.createElement("button"); control.textContent = "Existing modal control"; existing.append(control); wrapper.append(existing); document.body.append(wrapper); control.focus();
   try {
-    render(<AppUpdateNotice buildId="old" />);
+    render(<AppUpdateNotice minIntervalMs={0} buildId="old" />);
     const pending = await screen.findByText("App update available"); const dialog = pending.closest("dialog")!;
     expect(dialog.open).toBe(false); expect(document.activeElement).toBe(control);
     wrapper.style.display = "none";
@@ -83,6 +97,6 @@ it("does not block on hidden custom or closed native dialogs", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "new" }) })));
   const hidden = document.createElement("div"); hidden.setAttribute("role", "dialog"); hidden.setAttribute("aria-modal", "true"); hidden.hidden = true;
   const closed = document.createElement("dialog"); closed.setAttribute("role", "alertdialog"); closed.setAttribute("aria-modal", "true"); document.body.append(hidden, closed);
-  try { render(<AppUpdateNotice buildId="old" />); const dialog = await screen.findByRole("dialog", { name: "App update available" }); expect((dialog as HTMLDialogElement).open).toBe(true); }
+  try { render(<AppUpdateNotice minIntervalMs={0} buildId="old" />); const dialog = await screen.findByRole("dialog", { name: "App update available" }); expect((dialog as HTMLDialogElement).open).toBe(true); }
   finally { hidden.remove(); closed.remove(); }
 });
