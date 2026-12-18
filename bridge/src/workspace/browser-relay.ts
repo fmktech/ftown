@@ -10,6 +10,9 @@ import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
 import { RendezvousBroker, RendezvousBrokerError } from './rendezvous-client.js';
 import { rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace } from './rendezvous-wire.js';
 
+const MAX_RETRY_MS = 10 * 60_000;
+const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
+
 type Expected = { mode: 'session'; memberId: string } | { mode: 'pair'; inviteId: string };
 interface Options {
   dataDir: string; memberId: string; brokerOrigin: string; application: BrowserSessionApplication; pairingOnly?: boolean;
@@ -29,7 +32,13 @@ export function startBrowserRelay(options: Options) {
   const publicationRetry = new Map<string, number>();
   const muxes = new Map<string, RelayStreamMux>();
   const probeIndividually = new Set<string>();
-  const denied = new Map<string, { revision: string; retryAt: number }>();
+  const denied = new Map<string, { revision: string; retryAt: number; delay: number }>();
+  // A refused or lost channel is retried with growing delays until the roster revision changes.
+  const deny = (peer: string, at: string, first: number) => {
+    const previous = denied.get(peer);
+    const wait = previous?.revision === at ? Math.min(previous.delay * 2, MAX_RETRY_MS) : first;
+    denied.set(peer, { revision: at, retryAt: Date.now() + jitter(wait), delay: wait });
+  };
   let endpoints = new Map<string, Expected>();
   let client: RelayClient | undefined, namespace: string | undefined;
   let refreshing = false;
@@ -137,15 +146,19 @@ export function startBrowserRelay(options: Options) {
       const peers = unchecked.length ? unchecked.slice(0, RELAY_MAX_PEERS) : missing.slice(0, 1);
       const attemptRevision = revision;
       const source: RelayClient = client ?? new RelayClient({ brokerOrigin, fetch, identity: { namespace: ns, peer: own, secret: key.secret },
-        peers, onChannelLost(lost) { dropMux(lost); denied.set(lost, { revision, retryAt: Date.now() + 30_000 }); },
+        peers, onChannelLost(lost) { dropMux(lost); deny(lost, revision, 30_000); },
         onState(state) {
           if (client !== source) return;
           if (state === 'connecting' && muxes.size) {
             // With relay history disabled a dropped WebSocket invalidates all in-flight TLS streams.
             for (const mux of muxes.values()) mux.disconnect();
           }
+          if (state === 'connected') delay = 1000;
           if (state !== 'connected' && state !== 'connecting') note(`relay connection ${state}`, true);
-          if (state === 'disconnected' || state === 'unauthorized') reset();
+          if (state === 'disconnected' || state === 'unauthorized') {
+            retryAt = Date.now() + jitter(delay); delay = Math.min(MAX_RETRY_MS, 2 * delay);
+            reset();
+          }
         } });
       const existing = !!client;
       client = source;
@@ -157,7 +170,6 @@ export function startBrowserRelay(options: Options) {
         if (client !== source) return;
         const channels = existing ? await source.addPeers(peers) : await source.connect();
         for (const channel of channels) { attach(channel, source); denied.delete(channel.peer); probeIndividually.delete(channel.peer); }
-        delay = 1000;
       };
       void connect().catch(error => {
         if (error instanceof RelayAuthorizationError) {
@@ -167,10 +179,10 @@ export function startBrowserRelay(options: Options) {
           } else {
             const [peer] = peers;
             if (!denied.has(peer)) console.warn(`[Bridge] Browser relay grant pending or refused for ${short(peer)}`);
-            denied.set(peer, { revision: attemptRevision, retryAt: Date.now() + 5000 });
+            deny(peer, attemptRevision, 5000);
           }
         }
-        else { note(`connect failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delay / 1000}s`, true); retryAt = Date.now() + delay; delay = Math.min(30_000, 2 * delay); }
+        else { note(`connect failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delay / 1000}s`, true); retryAt = Date.now() + jitter(delay); delay = Math.min(MAX_RETRY_MS, 2 * delay); }
         if (!existing && client === source) reset();
       }).finally(() => { busy = false; });
     } catch (error) { note(`stopped: ${error instanceof Error ? error.message : String(error)}`, true); endpoints.clear(); reset(); }

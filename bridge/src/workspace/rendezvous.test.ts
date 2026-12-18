@@ -91,6 +91,7 @@ test('remote presence stays quiet while all enrolled bridges have direct links a
     const { type, kind } = JSON.parse(String(init.body));
     operations.push(type);
     if (type === 'credential') return Response.json({ token: 'synthetic', expiresAt: Date.now() + 60_000 });
+    if (type === 'relay') return Response.json({ error: 'unavailable' }, { status: 503 });
     assert.equal(type, 'poll');
     assert.equal(kind, 'offer');
     observedPoll.resolve();
@@ -114,7 +115,8 @@ test('remote presence stays quiet while all enrolled bridges have direct links a
   assert.deepEqual(operations, []);
   linked = false;
   await observedPoll.promise;
-  assert.deepEqual(operations, ['credential', 'poll']);
+  // Without a relay channel to the unlinked peer the bridge watches its broker mailbox.
+  assert.deepEqual(operations, ['relay', 'credential', 'poll']);
 });
 
 test('the broker admits a fresh day-long lease when the writer clock is ahead by up to five minutes', () => {

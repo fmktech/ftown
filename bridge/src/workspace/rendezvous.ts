@@ -2,6 +2,7 @@ import { activeWriter, leaseOrdering, transaction, type WorkspaceMember, type Wo
 import { openRendezvousDescription, sealRendezvousDescription, workspaceRendezvousCryptoAvailable, type RendezvousDescription } from './rendezvous-crypto.js';
 import { RendezvousBroker, RendezvousBrokerError, waitForRendezvous, type BrokerIdentity } from './rendezvous-client.js';
 import { loadWorkspaceRendezvousKey } from './device.js';
+import { createSignalRelay, type SignalRelay } from './bridge-signal-relay.js';
 import {
   exactRecord, newSignalId, parseSignal, rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace,
   signalId, SIGNAL_TTL_MS, type SignalFrame, type SignalReceipt,
@@ -13,6 +14,16 @@ const MAX_PENDING_DIALS = 16;
 const MAX_PARALLEL_INTRODUCERS = 2;
 const INTRODUCTION_TIMEOUT_MS = 5_000;
 const DIAL_TIMEOUT_MS = 16_000;
+/** Mailbox polling while some unlinked bridge can only reach this one through the broker. */
+export const PRESENCE_POLL_MS = 3_000;
+/** Mailbox polling for bridges without a relay channel (older versions) once relay channels cover every peer. */
+export const PRESENCE_IDLE_POLL_MS = 120_000;
+const PRESENCE_MAX_BACKOFF_MS = 5 * 60_000;
+const ANSWER_POLL_MS = 2_000;
+/** How long a dial waits for a relay answer before also posting the offer to the broker mailbox. */
+const RELAY_ANSWER_MS = 4_000;
+/** How long a dial waits for a relay connection that is still being set up. */
+const RELAY_READY_MS = 3_000;
 
 interface LocalIdentity { privateKey: string; publicKey: string; secret?: string; digest?: string }
 type SignalPath = 'introduction' | 'broker';
@@ -32,6 +43,8 @@ interface Options {
   /** Endpoint ids of currently authenticated direct bridge links. */
   linked(): string[];
   introduce(viaEndpointId: string, message: Introduction, signal: AbortSignal): Promise<unknown>;
+  /** Replaces the relay used for bridge-to-bridge signals; null disables it. */
+  signalRelay?: ((onFrame: (frame: SignalFrame, peer: string) => void) => SignalRelay) | null;
 }
 
 interface Context {
@@ -69,12 +82,42 @@ export class WorkspaceRendezvous {
   private syncedState?: string;
   private grantRetryAt = 0;
   private readonly synced = new Map<string, number>();
+  private readonly relay?: SignalRelay;
 
   constructor(private readonly options: Options) {
     if (workspaceRendezvousCryptoAvailable() && !options.localOnly && options.brokerOrigin) {
       try { this.broker = new RendezvousBroker(options.brokerOrigin); }
       catch { /* An unavailable broker cannot prevent local bridge startup. */ }
     }
+    if (this.broker && options.signalRelay !== null) {
+      const onFrame = (frame: SignalFrame) => { void this.relayed(frame); };
+      try { this.relay = options.signalRelay ? options.signalRelay(onFrame) : createSignalRelay({ brokerOrigin: options.brokerOrigin!, onFrame }); }
+      catch { /* The broker mailbox remains available. */ }
+    }
+  }
+
+  /** While some bridge is unlinked, subscribe the relay to every other bridge that holds a broker grant. */
+  private syncRelay(context: Context | null, needed: boolean): void {
+    if (!this.relay || this.stop.signal.aborted) return;
+    if (!context?.brokerIdentity || !needed) { this.relay.update(null, []); return; }
+    const peers = context.roster.members.flatMap(member => member.id !== context.self.id && member.role === 'bridge' &&
+      member.rendezvousEncryptionKey && signalId(member.rendezvousGrantDigest) ? [rendezvousAddress(context.roster.workspaceId, member.id)] : []);
+    this.relay.update(context.brokerIdentity, peers);
+  }
+
+  private async relayed(frame: SignalFrame): Promise<void> {
+    const context = this.context();
+    if (!context?.brokerIdentity || frame.to !== context.address || this.stop.signal.aborted) return;
+    if (frame.type === 'answer') {
+      const pending = this.pending.get(frame.id);
+      const sdp = pending && this.openAnswer(pending.offer, pending.peerId, pending.pairId, frame);
+      if (sdp) pending.resolve(sdp);
+      return;
+    }
+    const answer = await this.answerOffer(context, frame, true);
+    if (!answer || this.stop.signal.aborted) return;
+    try { await this.relay!.publish(frame.from, answer); }
+    catch { await this.broker!.send(context.brokerIdentity, answer, this.stop.signal).catch(() => undefined); }
   }
 
   get publicIceAllowed(): boolean { return !this.options.localOnly && !!this.broker; }
@@ -171,6 +214,7 @@ export class WorkspaceRendezvous {
 
   close(): void {
     this.stop.abort();
+    this.relay?.close();
     for (const pending of this.pending.values()) pending.reject(new Error('Workspace rendezvous stopped'));
     this.pending.clear();
     this.handled.clear();
@@ -223,7 +267,19 @@ export class WorkspaceRendezvous {
       const abort = () => this.pending.get(offer.id)?.reject(new Error('No direct path'));
       signal.addEventListener('abort', abort, { once: true });
       try {
-        const published = this.broker.send(context.brokerIdentity, offer, signal).then(() => {
+        this.syncRelay(context, true);
+        const relay = this.relay;
+        if (relay && await relay.whenReady(offer.to, RELAY_READY_MS)) {
+          // A relayed offer reaches a subscribed peer at once; the broker mailbox stays the fallback for older peers.
+          const quick = await Promise.race([
+            relay.publish(offer.to, offer).then(() => answered, () => null),
+            new Promise<null>(resolve => { const timer = setTimeout(resolve, RELAY_ANSWER_MS, null); timer.unref?.(); }),
+          ]).catch(() => null);
+          if (quick !== null) return { sdp: quick };
+          signal.throwIfAborted();
+        }
+        const brokerIdentity = context.brokerIdentity;
+        const published = this.broker.send(brokerIdentity, offer, signal).then(() => {
           if (!signal.aborted && !this.answerPolling) void this.pollAnswers();
         });
         const [, sdp] = await Promise.all([published, answered]);
@@ -311,7 +367,7 @@ export class WorkspaceRendezvous {
             if (sdp) pending.resolve(sdp);
           }
         } catch { /* Follow the dial deadline through transient broker failures. */ }
-        await waitForRendezvous(1_100, this.stop.signal);
+        await waitForRendezvous(ANSWER_POLL_MS, this.stop.signal);
       }
     } catch { /* The bridge is shutting down. */ }
     finally { this.answerPolling = false; }
@@ -319,21 +375,29 @@ export class WorkspaceRendezvous {
 
   private async listen(): Promise<void> {
     let received: SignalReceipt[] = [];
-    let interval = 3_000;
+    let interval = PRESENCE_POLL_MS;
+    let nextIdlePoll = 0;
     while (!this.stop.signal.aborted) {
       try {
         const context = this.context();
+        if (!context?.brokerIdentity) this.syncRelay(context, false);
         if (context?.brokerIdentity) {
           await this.refreshGrants().catch(() => undefined);
           const linked = new Set(this.options.linked());
-          const needsPresence = context.roster.members.some(member => member.id !== context.self.id && member.role === 'bridge' &&
+          const unlinked = context.roster.members.filter(member => member.id !== context.self.id && member.role === 'bridge' &&
             member.rendezvousEncryptionKey && signalId(member.rendezvousGrantDigest) && !linked.has(member.id));
-          if (needsPresence || received.length) {
+          this.syncRelay(context, unlinked.length > 0);
+          // Peers on the relay ring this bridge directly; only peers without a relay channel need the mailbox watched closely.
+          const relayed = (member: WorkspaceMember) => !!this.relay?.ready(rendezvousAddress(context.roster.workspaceId, member.id));
+          const urgent = unlinked.some(member => !relayed(member));
+          const idle = unlinked.length > 0 && !urgent && Date.now() >= nextIdlePoll;
+          if (urgent || idle || received.length) {
             received = await this.pollOffers(context, context.brokerIdentity, received);
+            nextIdlePoll = Date.now() + PRESENCE_IDLE_POLL_MS * (0.8 + Math.random() * 0.4);
           }
         }
-        interval = 3_000;
-      } catch { interval = Math.min(interval * 2, 30_000); }
+        interval = PRESENCE_POLL_MS;
+      } catch { interval = Math.min(interval * 2, PRESENCE_MAX_BACKOFF_MS); }
       try { await waitForRendezvous(interval, this.stop.signal); } catch { return; }
     }
   }

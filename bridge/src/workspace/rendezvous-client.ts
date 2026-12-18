@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   exactRecord, parseSignal, RENDEZVOUS_PATH, SIGNAL_BATCH_SIZE, type BrokerRequest, type SignalFrame, type SignalKind, type SignalReceipt,
 } from './rendezvous-wire.js';
@@ -99,4 +98,13 @@ export class RendezvousBroker {
 }
 
 export type BrokerIdentity = Omit<Extract<BrokerRequest, { type: 'credential' }>, 'type'>;
-export const waitForRendezvous = (ms: number, signal: AbortSignal) => delay(ms, undefined, { signal, ref: false });
+/** An unreferenced, abortable wait on the global timer, so tests can drive it with a mocked clock. */
+export function waitForRendezvous(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    const abort = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
+    timer.unref?.();
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
