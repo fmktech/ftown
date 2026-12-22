@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { createMailMessage, createNudgeToken } from './mail-store.js';
+import { createMailMessage, createNudgeToken, type MailMessageInput } from './mail-store.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { HOOKED_SHELL_TYPES } from './harness-registry.js';
 import { createNativeMailWaker, type NativeMailWaker } from './native-mail.js';
@@ -140,7 +140,7 @@ export interface MailDeliverySessionStore {
 
 /** The slice of MailStore the mail engine needs. */
 export interface MailDeliveryMailStore {
-  append(msg: MailMessage): Promise<void>;
+  append(msg: MailMessage): Promise<boolean | void>;
   listUndelivered(sessionId: string): Promise<MailMessage[]>;
   listUnnudgedWaking(sessionId: string): Promise<MailMessage[]>;
   listAll(sessionId: string, limit: number): Promise<MailMessage[]>;
@@ -172,6 +172,32 @@ export interface MailDeliveryOptions {
   setTimeout?: (fn: () => void, ms: number) => MailTimerHandle;
   clearTimeout?: (handle: MailTimerHandle) => void;
   nativeWake?: NativeMailWaker;
+}
+
+/** Mail fields a sender may set, after validation. */
+export type MailInput = Omit<MailMessageInput, 'to'> & { discussionProject?: string };
+
+/** The one validation of incoming mail, also applied before mail is queued for another bridge. */
+export function parseMailInput(body: Record<string, unknown>): { ok: true; mail: MailInput } | { ok: false; error: string } {
+  const text = body.body;
+  if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'Missing body' };
+  if (text.length > MAX_MAIL_BODY_LENGTH) return { ok: false, error: `Body too long (max ${MAX_MAIL_BODY_LENGTH} chars)` };
+  if (body.type !== undefined && (typeof body.type !== 'string' || !MAIL_TYPES.includes(body.type as MailMessage['type']))) {
+    return { ok: false, error: `Invalid type (expected one of: ${MAIL_TYPES.join(', ')})` };
+  }
+  const field = (name: string) => {
+    const value = body[name];
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  };
+  const from = field('from') ?? 'external', threadId = field('threadId'), idempotencyKey = field('idempotencyKey');
+  if (idempotencyKey && idempotencyKey.length > 512) return { ok: false, error: 'Idempotency key too long (max 512 chars)' };
+  const discussion = body.discussion === undefined ? undefined : discussionContext.safeParse(body.discussion);
+  if (discussion && (!discussion.success || from !== 'project-discussion' || !z.uuid().safeParse(threadId).success)) {
+    return { ok: false, error: 'Invalid discussion notification' };
+  }
+  return { ok: true, mail: { from, fromName: field('fromName'), type: (body.type as MailMessage['type'] | undefined) ?? 'message',
+    threadId, idempotencyKey, body: text, ...(discussion?.success && { discussion: discussion.data }),
+    ...(typeof body.discussionProject === 'string' && { discussionProject: body.discussionProject }) } };
 }
 
 export type AcceptMailResult = { ok: true; id: string } | { ok: false; error: string };
@@ -527,41 +553,13 @@ export class MailDeliveryService {
       return { ok: false, error: 'Mail store not ready' };
     }
 
-    const text = body.body;
-    if (typeof text !== 'string' || !text.trim()) {
-      return { ok: false, error: 'Missing body' };
-    }
-    if (text.length > MAX_MAIL_BODY_LENGTH) {
-      return { ok: false, error: `Body too long (max ${MAX_MAIL_BODY_LENGTH} chars)` };
-    }
-
-    let type: MailMessage['type'] = 'message';
-    if (body.type !== undefined) {
-      if (typeof body.type !== 'string' || !MAIL_TYPES.includes(body.type as MailMessage['type'])) {
-        return { ok: false, error: `Invalid type (expected one of: ${MAIL_TYPES.join(', ')})` };
-      }
-      type = body.type as MailMessage['type'];
-    }
-
-    const from = typeof body.from === 'string' && body.from.trim() ? body.from.trim() : 'external';
-    const fromName =
-      typeof body.fromName === 'string' && body.fromName.trim() ? body.fromName.trim() : undefined;
-    const threadId =
-      typeof body.threadId === 'string' && body.threadId.trim() ? body.threadId.trim() : undefined;
-    const idempotencyKey =
-      typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim() ? body.idempotencyKey.trim() : undefined;
-    if (idempotencyKey && idempotencyKey.length > 512) {
-      return { ok: false, error: 'Idempotency key too long (max 512 chars)' };
-    }
-
-    const discussion = body.discussion === undefined ? undefined : discussionContext.safeParse(body.discussion);
-    if (discussion && (!discussion.success || from !== 'project-discussion' || !z.uuid().safeParse(threadId).success)) {
-      return { ok: false, error: 'Invalid discussion notification' };
-    }
-    const msg = createMailMessage({ from, fromName, to: session.id, type, threadId, idempotencyKey, body: text,
-      ...(discussion?.success && { discussion: discussion.data }) });
-    await this.mailStore.append(msg);
-    await this.notifyAccepted(session, msg);
+    const parsed = parseMailInput(body);
+    if (!parsed.ok) return parsed;
+    const { discussionProject: _checkedByRoute, ...mail } = parsed.mail;
+    const msg = createMailMessage({ ...mail, to: session.id });
+    if (await this.mailStore.append(msg) !== false) await this.notifyAccepted(session, msg);
+    // A repeated delivery already produced its events; only make sure the unread original still wakes the session.
+    else await this.notifyCommittedMail(session, msg.fromName ?? msg.from);
     return { ok: true, id: msg.id };
   }
 

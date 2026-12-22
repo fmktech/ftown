@@ -54,7 +54,7 @@ export interface SessionFailureDeps {
   loadParent?(child: Session): Promise<Session | null>;
   remoteResultReported?(child: Session): Promise<boolean>;
   listMail?(sessionId: string): Promise<Array<{ from: string; type: string }>>;
-  acceptMail(parent: Session, body: { from: string; fromName?: string; type: 'escalation'; idempotencyKey: string; body: string }): Promise<{ ok: boolean; error?: string }>;
+  acceptMail(parent: Session, body: { from: string; fromName?: string; type: 'escalation'; idempotencyKey: string; body: string }): Promise<{ ok: boolean; queued?: boolean; error?: string }>;
   recordAttention(sessionId: string, input: { title: string; message: string; notificationId: string }): Promise<boolean>;
   now?: () => Date;
   debounceMs?: number;
@@ -392,7 +392,8 @@ export class SessionFailureMonitor {
           idempotencyKey: `session-block:${session.id}:${block.transitionKey}`,
           body,
         });
-        if (accepted.ok) return true;
+        // Mail queued for an unreachable manager arrives later, so the human is told as well.
+        if (accepted.ok && !accepted.queued) return true;
         if (parent.bridgeId === session.bridgeId) return false;
       }
       const message = sanitizeAttentionText(body, ATTENTION_CHARS);

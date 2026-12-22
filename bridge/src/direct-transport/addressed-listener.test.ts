@@ -151,7 +151,8 @@ test('a real connection opens with no signaling: the client knows only the addre
   t.after(() => listener.stop());
 
   // The client side, as a browser does it: an unmodified offer, then an answer it writes itself.
-  const client = new PeerConnection('client', { iceServers: [], disableAutoNegotiation: true });
+  // IPv4 loopback only: on macOS a default dual-stack bind can share a port with another process (see browser-rtc.test.ts).
+  const client = new PeerConnection('client', { iceServers: [], bindAddress: '127.0.0.1', disableAutoNegotiation: true });
   t.after(() => client.close());
   const channel = client.createDataChannel('', { negotiated: true, id: ADDRESSED_CHANNEL_ID });
   const offer = await new Promise<string>(resolve => { client.onLocalDescription(sdp => resolve(sdp)); client.setLocalDescription('offer'); });

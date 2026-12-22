@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MailStore, createMailMessage } from './mail-store.js';
@@ -38,6 +38,28 @@ test('atomically commits observed transitions and survives restart and delivered
   assert.equal((await restarted.commitPullRequestObservation('s', 'link', observation('merged'))).enqueued, false);
   assert.equal((await restarted.listAll('s', 0)).length, 500);
   assert.equal((await restarted.commitPullRequestObservation('s', 'new-link', observation('merged'))).enqueued, true);
+});
+test('a retry after its original was compacted is still a duplicate, for as long as a sender may retry', async t => {
+  const { dir } = await fixture(t);
+  let now = Date.now();
+  const io = { stat: (path: string) => stat(path, { bigint: true }), readFile: (path: string) => readFile(path, 'utf8'), now: () => now };
+  const store = new MailStore(id => join(dir, id), io);
+  const send = (body: string, idempotencyKey?: string) => store.append(createMailMessage({ from: 'peer', to: 's', type: 'fyi', body, idempotencyKey }));
+  const compact = async () => {
+    for (let i = 0; i < 501; i++) await send(`filler ${i}`);
+    await store.markDelivered('s', (await store.listAll('s', 0)).map(item => item.id), 'poll');
+  };
+  assert.equal(await send('original', 'key'), true);
+  assert.equal(await send('original', 'key'), false);
+  await compact();
+  assert.equal((await store.listAll('s', 0)).some(item => item.body === 'original'), false);
+  assert.equal(await send('original', 'key'), false);
+  now += 7 * 24 * 60 * 60_000;
+  await compact();
+  assert.equal(await send('original', 'key'), false);
+  now += 8 * 24 * 60 * 60_000;
+  await compact();
+  assert.doesNotMatch(await readFile(join(dir, 's', 'inbox.jsonl'), 'utf8'), /mail-receipt/);
 });
 test('preserves legacy and concurrent ordinary mail and rejects malformed checkpoint without creating directories', async t => {
   const { dir, store } = await fixture(t);

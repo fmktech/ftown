@@ -16,7 +16,7 @@ import { formatAttentionAnswerText } from './attention-prompt.js';
 import { ATTENTION_ITEM_WAIT_MAX_SECONDS, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
 import { PREVIEW_CHAT_TEXT_BYTES } from './protocol/preview-chat.js';
 import { validateChatInput } from './preview-chat.js';
-import { api as request, currentPeerTarget, loadPointer, listSessions, readInboxForCli, sessionApiAt } from './cli-client.js';
+import { api as request, currentPeerTarget, loadPointer, readInboxForCli, sessionApiAt } from './cli-client.js';
 import {
   MAIL_TYPES,
   AUTOMATION_REMOVED_MESSAGE,
@@ -30,7 +30,6 @@ async function api(method: string, path: string, body?: unknown, headers?: Recor
   return { data: await request(loadPointer(), method, path, body, headers) };
 }
 
-async function listSessionInfo(): Promise<Session[]> { return listSessions(loadPointer()); }
 
 /** Read the workspace project directory from this computer's bridge (boards plus known session projects). */
 export async function workspaceProjects(): Promise<ProjectChoice[]> {
@@ -755,7 +754,7 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
         if (targets.length === 0) throw new Error('No matching target sessions');
 
         const fromName = self
-          ? (await listSessionInfo()).find((s) => s.id === self)?.name
+          ? (await sessionApiAt<{ sessions?: Session[] }>(loadPointer(), undefined, 'GET', '/api/sessions')).sessions?.find((s) => s.id === self)?.name
           : undefined;
 
         for (const { id: target, owner } of targets) {
@@ -773,7 +772,7 @@ async function executeSessionCommand(cmd: SessionCommand, rest: string[], option
               if (mailType) reqBody.type = mailType;
               if (threadId) reqBody.threadId = threadId;
               const data = await sessionApiAt(loadPointer(), owner, 'POST', `/api/sessions/${target}/inbox`, reqBody);
-              console.log(JSON.stringify({ target, ...(data as Record<string, unknown>) }));
+              console.log(JSON.stringify({ target, delivery: 'delivered', ...(data as Record<string, unknown>) }));
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);

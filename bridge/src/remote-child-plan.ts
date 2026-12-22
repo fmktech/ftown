@@ -44,11 +44,6 @@ export async function remotePlanBlocksHandoff(peers: Peers, child: Child) {
   return result.items.some(item => item.state === 'started' && item.sessionId === child.id && (!item.sessionBridgeId || item.sessionBridgeId === child.bridgeId));
 }
 
-export async function remotePlanForChild(peers: Peers, child: Child, action: 'complete' | 'release') {
-  if (!child.parentSessionId || !child.parentBridgeId || child.parentBridgeId === child.bridgeId) return;
-  await send(peers, child.parentBridgeId, { action, parentId: child.parentSessionId, childId: child.id }, 8_000);
-}
-
 /** The caller bridge identity comes from the authenticated peer endpoint. */
 export async function applyRemoteChildPlan(peers: Peers, plans: Plans, local: string, caller: string,
   payload: unknown, revalidate: () => Promise<void>) {

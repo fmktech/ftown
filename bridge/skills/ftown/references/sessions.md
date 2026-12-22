@@ -427,6 +427,32 @@ ftown sessions tell <session-id> --keys "wake up"
 ftown sessions inbox            # --peek / --limit N / --all / --json
 ```
 
+### Mail to a session on another bridge
+
+`ftown harness mail send --parent`, `ftown sessions tell` and mail the bridge sends
+for you (parent questions, blocked-session escalations) use one durable queue on
+the sending bridge. The message is stored there before the first attempt.
+
+| Result | Text (`harness mail send`) | JSON | Exit |
+|--------|------|------|------|
+| Stored in the recipient's inbox | `mail <id> delivered to <session>'s inbox` | `"delivery":"delivered"` | 0 |
+| Kept for later | `mail <id> queued; <bridge> is offline. ...` | `"delivery":"queued"`, `"reason"` | 0 |
+| Refused (no such session, invalid mail, queue full) | the error | `error` | 1 (`tell` prints the error per target and exits 0) |
+
+`reason` is `offline`, `unconfirmed` (sent, but the link dropped before the answer) or
+`waiting` (earlier mail to the same session is still queued, or the bridge cannot
+take it yet). JSON for another bridge also has `bridge` with its `id` and `label`.
+`id` is the ID the message has in the recipient's inbox.
+
+- Do not resend queued mail. The bridge retries when a link to the other bridge
+  opens, periodically with backoff over an open link or the LAN, and after a
+  restart. The recipient gets each message once, in order per session.
+- Queued mail expires after 7 days. If it expires, the session is gone, or the
+  bridge was removed from the workspace, the sending session gets one mail from
+  `mail delivery` with the reason and the undelivered text.
+- At most 500 messages wait for one bridge; more fail with `Mail queue for <bridge> is full`.
+- A question for a parent whose bridge is unreachable also goes to the human at once.
+
 Sender is resolved from `FTOWN_SESSION_ID` (omitted when unset).
 Fan-out targets are messaged sequentially, one JSON result line per target.
 
@@ -543,7 +569,7 @@ The CLI wraps the loopback API. Raw access if needed:
 | POST | `/api/sessions/:id/grep` | Search |
 | POST | `/api/sessions/:id/keys` | Send keys |
 | GET | `/api/sessions/:id/running` | PTY liveness |
-| POST | `/api/sessions/:id/inbox` | Send mail (`{ body, from?, fromName?, type?, threadId? }`) |
+| POST | `/api/sessions/:id/inbox` | Send mail (`{ body, from?, fromName?, type?, threadId?, idempotencyKey? }`); a repeated `idempotencyKey` is stored once |
 | GET | `/api/sessions/:id/inbox` | Read mail (`?wait=&peek=&limit=&all=`) |
 | POST | `/api/sessions/:id/message` | Inject a message line as keystrokes (`{ text, from? }`) |
 | PUT | `/api/sessions/:id/preview` | Replace or add preview files, local CLI only (`{ paths: string[], mode: 'replace' \| 'add' }`) |

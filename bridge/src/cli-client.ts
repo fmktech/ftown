@@ -248,6 +248,24 @@ export async function sessionApiAt<T>(pointer: BridgePointer, owner: string | un
   });
 }
 
+/** What the bridge reports for accepted mail. `delivery` and `bridge` are absent for a session on this bridge, and from older bridges. */
+export interface MailReceipt {
+  id: string;
+  delivery?: 'delivered' | 'queued';
+  /** Why queued mail is not delivered yet. */
+  reason?: 'offline' | 'unconfirmed' | 'waiting';
+  bridge?: { id: string; label: string };
+}
+
+export function describeMailReceipt(receipt: MailReceipt, target: string): string {
+  if (receipt.delivery !== 'queued') return `mail ${receipt.id} delivered to ${target}'s inbox`;
+  const bridge = receipt.bridge?.label ?? 'the other bridge';
+  const why = receipt.reason === 'offline' ? `${bridge} is offline`
+    : receipt.reason === 'waiting' ? `earlier mail to this session is still waiting, or ${bridge} cannot take it yet`
+      : `${bridge} has not confirmed it`;
+  return `mail ${receipt.id} queued; ${why}. This bridge delivers it once, automatically. Do not send it again.`;
+}
+
 export async function sendMail(pointer: BridgePointer, id: string, body: Record<string, unknown>): Promise<{ id: string }> {
   return api(pointer, 'POST', `/api/sessions/${id}/inbox`, body);
 }

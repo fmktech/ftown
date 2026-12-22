@@ -22,7 +22,7 @@ import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder
 import { generateEndpoint, open, seal } from './security/crypto.js';
 import { createCommandHandler } from './command-rpc.js';
 import { AttentionStore } from './attention-store.js';
-import type { Command, CommandResponse } from './types.js';
+import type { Command, CommandResponse, Session } from './types.js';
 import type { SessionController } from './session-controller.js';
 import { PEER_BROWSER_PACKET, peerRouteChannel } from './protocol/peer-routing.js';
 import { accountIdOf, ledgerChallenge, ledgerLastIssuedAt, ledgerRevocations, nextTransition, verifyLedger } from './security/ledger/ledger.js';
@@ -35,6 +35,12 @@ import { BridgeSecurityService } from './security/bridge/security.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { PeerControl, PeerTargetError, type PeerTransport } from './peer-control.js';
+import { PeerOutbox } from './peer-outbox.js';
+import { MailStore } from './mail-store.js';
+import { parseMailInput } from './mail-delivery.js';
+import { SessionStore } from './session-store.js';
+import type { ProcessRunner } from './process-runner.js';
+import type { CentrifugoClient } from './centrifugo-client.js';
 import { PeerLinks, peerLinkChannel, type LinkDataChannel, type LinkPeerConnection } from './peer-link.js';
 
 const rpId = 'ftown.example';
@@ -227,6 +233,19 @@ test('background workspace snapshot and presence refreshes use private discovery
   assert.equal(hostedOffers, 0);
   assert.equal(await control.connectDirect('Desk'), false);
   assert.equal(hostedOffers, 1);
+
+  // Queued mail may signal for its first attempt, like any request a person makes. Its retries never do.
+  let now = Date.now();
+  const outbox = new PeerOutbox(join(dir, 'outbox'), { peers: control, rosterCurrent: () => true, notify: async () => true, now: () => now });
+  const mail = parseMailInput({ body: 'hello' });
+  assert.ok(mail.ok);
+  assert.equal((await outbox.sendMail('Desk', 'session', mail.mail)).state, 'queued');
+  assert.ok(hostedOffers > 1);
+  const signaled = hostedOffers, dialed = localDials;
+  for (let tick = 0; tick < 120; tick++) { now += 30_000; await outbox.flush(); }
+  await outbox.close();
+  assert.ok(localDials > dialed, 'retries keep looking for the peer on the LAN');
+  assert.equal(hostedOffers, signaled);
   assert.equal(transport.sent, 0);
 });
 
@@ -392,6 +411,70 @@ test('offline ticket assignments arrive once after restart and later stages foll
   boards.mutate({ ...base, action: 'update_ticket', ticketId, assignee: { kind: 'bridge', bridgeId: studio.bridgeId } });
   await deliverTicketNotifications(boards, localInbox, studio.bridgeId, peers, projectId);
   assert.deepEqual(localInbox.list(0, 10).notifications.map(n => [n.reason, n.bridgeId]), [['assignment', studio.bridgeId]]);
+});
+
+test('CLI mail to a paired bridge is queued while it is offline, survives a restart and a lost answer, and arrives once', async t => {
+  const w = await world();
+  const remote = new LocalApiServer(), local = new LocalApiServer();
+  const { peers, desk, studio, studioLinks, transport, connections } = await linked(t, w, w.both, remote);
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-peer-mail-'));
+  const session = (id: string, bridgeId: string): Session => ({ id, name: id, command: 'fake', shellType: 'pi', status: 'running', bridgeId, createdAt: '', updatedAt: '' });
+  const inboxes = [];
+  for (const [api, security, id] of [[local, studio, 'worker'], [remote, desk, 'parent']] as const) {
+    const store = new SessionStore(join(dir, id));
+    await store.saveSession(session(id, security.bridgeId));
+    const inbox = new MailStore(name => store.sessionDir(name));
+    api.setDependencies(store, { isRunning: () => true } as unknown as ProcessRunner, {} as CentrifugoClient, 'user');
+    api.setMailStore(inbox);
+    api.setSecurity(security, { protocolVersion: 1, ownerId: w.root.accountId, bridgeId: security.bridgeId, endpoint: security.endpoint,
+      relayUserId: w.root.accountId }, async () => null);
+    inboxes.push(inbox);
+  }
+  const received = async () => (await inboxes[1].listAll('parent', 0)).map(message => [message.id, message.from, message.body]);
+  const open = (control: PeerControl) => {
+    const outbox = new PeerOutbox(join(dir, 'outbox.sqlite'), { peers: control, rosterCurrent: () => true,
+      notify: async (id, notice) => (await local.acceptSessionMail(session(id, studio.bridgeId), { ...notice, from: 'ftown' })).ok });
+    local.setPeerOutbox(outbox);
+    return outbox;
+  };
+  local.setPeerControl(peers);
+  const cli = await generateEndpoint(w.root.accountId, 'local-cli');
+  await studio.policy.provisionLocalEndpoint(cli.endpoint);
+  const principal = await studio.policy.principal(cli.endpoint.id);
+  const send = async (id: string, body: string) => await local.dispatchSecure({ principal, application: { route: { kind: 'http', method: 'POST', path: '/api/peers/http' },
+    data: { body: { bridge: 'Desk', method: 'POST', path: `/api/sessions/${id}/inbox`, body: { body, from: 'worker' } } } } } as unknown as VerifiedApplication) as
+    { status: number; body: { id: string; delivery?: string; reason?: string; error?: string } };
+
+  let outbox = open(new PeerControl(studio, transport));
+  t.after(async () => { await outbox.close(); remote.stop(); local.stop(); await rm(dir, { recursive: true, force: true }); });
+  const queued = await send('parent', 'while offline');
+  assert.deepEqual([queued.status, queued.body.delivery, queued.body.reason], [202, 'queued', 'offline']);
+  // A question from the bridge itself takes the same path, and its caller learns that the manager has not seen it.
+  assert.deepEqual(await local.mailManager(session('parent', desk.bridgeId), { body: 'Budget?', from: 'worker', type: 'escalation', idempotencyKey: 'parent-question:1' }), { ok: true, queued: true });
+  await outbox.close();
+
+  outbox = open(peers);
+  studioLinks.onOpen(peer => outbox.linkOpened(peer));
+  assert.equal(await peers.connectDirect('Desk'), true);
+  await outbox.flush();
+  assert.deepEqual((await received()).map(row => row.slice(1)), [['worker', 'while offline'], ['worker', 'Budget?']]);
+  assert.equal((await received())[0][0], queued.body.id);
+  const direct = await send('parent', 'online');
+  assert.deepEqual([direct.status, direct.body.delivery], [201, 'delivered']);
+  assert.equal((await received()).at(-1)![0], direct.body.id);
+
+  // The peer stores the mail, then the link drops before its answer.
+  const owner = connections.at(-1)!.channel!;
+  owner.sendMessage = () => { owner.close(); return false; };
+  const unconfirmed = await send('parent', 'once');
+  assert.deepEqual([unconfirmed.status, unconfirmed.body.reason], [202, 'unconfirmed']);
+  assert.equal(await peers.connectDirect('Desk'), true);
+  await outbox.flush();
+  assert.deepEqual((await received()).slice(3).map(row => [row[0], row[2]]), [[unconfirmed.body.id, 'once']]);
+
+  assert.deepEqual(await send('missing', 'hello'), { status: 404, body: { error: 'Session not found' } });
+  assert.equal((await send('parent', ' ')).status, 400);
+  assert.deepEqual(await inboxes[0].listAll('worker', 0), []);
 });
 
 test('sessions on a paired bridge operate the project home board and read its ticket inbox', async t => {
@@ -710,7 +793,8 @@ for (const path of ['WebRTC', 'LAN cold restart'] as const) test(`two paired bri
       log: message => t.diagnostic(message),
       factory: name => {
         assert.equal(lan, false, 'LAN cold restart must not initialize ICE or STUN');
-        const pc = new PeerConnection(name, { iceServers: [] });
+        // IPv4 loopback only: on macOS a default dual-stack bind can share a port with another process (see browser-rtc.test.ts).
+        const pc = new PeerConnection(name, { iceServers: [], bindAddress: '127.0.0.1' });
         return {
           setRemoteDescription: (sdp, type) => pc.setRemoteDescription(sdp, type as 'offer' | 'answer'),
           localDescription: () => pc.localDescription(),

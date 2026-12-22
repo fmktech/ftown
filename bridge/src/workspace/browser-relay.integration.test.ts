@@ -112,7 +112,8 @@ test('writer approval, replica sessions and independent live revocation over a r
     openSocket: (_session, _id, peer) => ({ receive: data => peer.send(data), close() {} }),
   };
   const run = (dir: string, memberId: string) => {
-    const rtc = createBrowserRtcAnswerer({ localOnly: true, onCarrier: (carrier, info) => service.sessions.accept(carrier, { mode: 'session', memberId: info.memberId }) });
+    // IPv4 loopback only: on macOS a default dual-stack bind can share a port with another process (see browser-rtc.test.ts).
+    const rtc = createBrowserRtcAnswerer({ localOnly: true, bindAddress: '127.0.0.1', onCarrier: (carrier, info) => service.sessions.accept(carrier, { mode: 'session', memberId: info.memberId }) });
     const service = startBrowserRelay({ dataDir: dir, memberId, application: { ...application,
       acceptOffer: (context, id, sdp) => rtc.acceptOffer(context, id, sdp) }, brokerOrigin, refreshMemberGrants: () => publisher.refreshGrants() });
     const timer = setInterval(service.tick, 50);
@@ -211,7 +212,7 @@ test('writer approval, replica sessions and independent live revocation over a r
   assert.equal((await one.rpc('envelope', {})).status, 200);
   t.diagnostic('Both devices unlocked the replica while writer services were offline');
   async function offer(): Promise<ByteCarrier> {
-    const pc = new PeerConnection('browser-relay-integration', { iceServers: [] });
+    const pc = new PeerConnection('browser-relay-integration', { iceServers: [], bindAddress: '127.0.0.1' });
     cleanup.push(() => pc.close());
     const gathered = new Promise<string>(resolve => pc.onGatheringStateChange(state => {
       if (state === 'complete') resolve(pc.localDescription()!.sdp);

@@ -42,7 +42,7 @@ import { progressHookActivity, sanitizeAttentionText, sanitizeProgressHook, type
 import { parseAttentionPrompt } from './attention-prompt.js';
 import { ATTENTION_ITEM_WAIT_MAX_SECONDS, type AttentionPrompt } from './attention-prompt-protocol.js';
 import type { Session } from './types.js';
-import { MailDeliveryService, sanitizeMessageText, parseNativeWakeRegistration, NativeWakeRegistrationError, type AcceptMailResult } from './mail-delivery.js';
+import { MailDeliveryService, parseMailInput, sanitizeMessageText, parseNativeWakeRegistration, NativeWakeRegistrationError, type AcceptMailResult } from './mail-delivery.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
 import type { TerminalManager } from './terminal-manager.js';
@@ -94,6 +94,7 @@ import { createWorktreeRoutes } from './coordination/routes-worktrees.js';
 import { createCoordination, type Coordination } from './coordination/wiring.js';
 import { GitWorktrees } from './worktrees.js';
 import { PeerTargetError, type PeerControl } from './peer-control.js';
+import type { PeerOutbox } from './peer-outbox.js';
 import { MAX_LINK_SDP_CHARS, type PeerLinks } from './peer-link.js';
 
 export interface HookPayload {
@@ -272,6 +273,10 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     this.localProjects = list;
   }
 
+  private peerOutbox?: Pick<PeerOutbox, 'sendMail'>;
+  /** Durable delivery of session mail to other bridges. */
+  setPeerOutbox(outbox: Pick<PeerOutbox, 'sendMail'>): void { this.peerOutbox = outbox; }
+
   private peerControl: PeerControl | null = null;
   /** Cross-bridge control: forwards the local CLI's requests to other bridges of this account. */
   private hostResources?: () => Promise<HostResources>;
@@ -400,6 +405,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           return { status: 400, body: { error: 'Expected { bridge, method, path, body?, timeoutMs? }' } };
         }
         if (request.path.split('?')[0] === CHILD_PLAN_PATH) return { status: 403, body: { error: 'Bridge plan updates are internal' } };
+        const inbox = request.method === 'POST' && /^\/api\/sessions\/([A-Za-z0-9_-]{1,200})\/inbox$/.exec(request.path);
+        if (inbox && this.peerOutbox) return await this.sendPeerMail(this.peerOutbox, request.bridge, inbox[1], request.body);
         return await this.peerControl.http(request.bridge, request.method, request.path, request.body, timeoutMs as number | undefined);
       }
     } catch (error) {
@@ -408,6 +415,16 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       return { status: 502, body: { error: 'Cross-bridge request failed', code: 'peer_failed', outcomeUnknown: method !== 'GET' } };
     }
     return { status: 404, body: { error: 'Not found' } };
+  }
+
+  /** 201: the peer stored the mail. 202: this bridge keeps it and retries. Otherwise the peer's own refusal. */
+  private async sendPeerMail(outbox: Pick<PeerOutbox, 'sendMail'>, target: string, sessionId: string, body: ApplicationJson | undefined): Promise<ApplicationJson> {
+    const parsed = parseMailInput(body && typeof body === 'object' && !Array.isArray(body) ? body : {});
+    if (!parsed.ok) return { status: 400, body: { error: parsed.error } };
+    const result = await outbox.sendMail(target, sessionId, parsed.mail);
+    if (result.state === 'failed') return { status: result.status, body: { error: result.error } };
+    return { status: result.state === 'delivered' ? 201 : 202, body: { id: result.id, delivery: result.state,
+      ...(result.state === 'queued' ? { reason: result.reason } : {}), bridge: result.bridge } };
   }
 
   /** POST /api/peers/link: another bridge of this account offers a direct link. Only a ledger-listed peer bridge may ask. */
@@ -901,12 +918,15 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     } catch { return null; }
   }
 
-  async mailManager(parent: Session, body: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+  /** `queued`: the manager's bridge is unreachable, so this bridge delivers the mail later. The manager cannot act on it yet. */
+  async mailManager(parent: Session, body: Record<string, unknown>): Promise<{ ok: boolean; queued?: boolean; error?: string }> {
     if (!this.securityInfo || parent.bridgeId === this.securityInfo.bridgeId) return this.acceptSessionMail(parent, body);
-    if (!this.peerControl) return { ok: false, error: 'Manager bridge unavailable' };
+    if (!this.peerOutbox) return { ok: false, error: 'Manager bridge unavailable' };
+    const parsed = parseMailInput(body);
+    if (!parsed.ok) return parsed;
     try {
-      const result = await this.peerControl.http(parent.bridgeId, 'POST', '/api/sessions/' + encodeURIComponent(parent.id) + '/inbox', body);
-      return result.status === 201 ? { ok: true } : { ok: false, error: 'Manager inbox unavailable' };
+      const result = await this.peerOutbox.sendMail(parent.bridgeId, parent.id, parsed.mail);
+      return result.state === 'failed' ? { ok: false, error: 'Manager inbox unavailable' } : { ok: true, queued: result.state === 'queued' };
     } catch { return { ok: false, error: 'Manager bridge unavailable' }; }
   }
 
@@ -1015,6 +1035,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         console.error('[Bridge] Failed to mail parent question:', accepted.error);
         failed = true;
       }
+      // The child is waiting now: the human gets the question, and the parent still receives the mail when its bridge returns.
+      if (accepted.queued) failed = true;
     } catch (err) {
       console.error(
         '[Bridge] Failed to mail parent question:',

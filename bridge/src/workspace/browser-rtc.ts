@@ -21,6 +21,8 @@ const DEFAULT_LIMITS: BrowserRtcLimits = { perMember: 2, total: 16, gatherMs: 5_
 export interface BrowserRtcOptions {
   /** No ICE servers at all: host candidates only. */
   localOnly?: boolean;
+  /** Local address for the ICE sockets; every interface when unset. */
+  bindAddress?: string;
   onCarrier(carrier: ByteCarrier, info: { memberId: string }): void;
   limits?: Partial<BrowserRtcLimits>;
 }
@@ -200,7 +202,7 @@ export function createBrowserRtcAnswerer(options: BrowserRtcOptions): BrowserRtc
       try {
         if (closed || !session || typeof session.memberId !== 'string' || !session.memberId || !validBrowserSdp(sdp)) return null;
         if (count() >= limits.total || count(session.memberId) >= limits.perMember) return null;
-        entry = { memberId: session.memberId, pc: new PeerConnection(BROWSER_SESSION_CHANNEL, { iceServers: hostOnly ? [] : iceServers }), closed: false };
+        entry = { memberId: session.memberId, pc: new PeerConnection(BROWSER_SESSION_CHANNEL, { iceServers: hostOnly ? [] : iceServers, bindAddress: options.bindAddress }), closed: false };
         entries.add(entry);
         const current = entry;
         entry.pc.onDataChannel(dc => bind(current, dc));
