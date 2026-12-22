@@ -86,6 +86,7 @@ import {
   markArchivedWorktreeRetained,
 } from './coordination/attention-routing.js';
 import { handleBriefRoutes } from './coordination/routes-brief.js';
+import { idleWorkRef } from './coordination/child-updates.js';
 import { TEAM_EVENT_PATH, teamEvent } from './coordination/peer-team.js';
 import { boardManagerId } from './coordination/board.js';
 import { createPlanRoutes } from './coordination/routes-plan.js';
@@ -2701,7 +2702,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const current = await store.loadSession(child.id);
       if (!isCurrent() || current?.status !== 'running' || current.parentSessionId !== parentId
         || current.parentBridgeId !== child.parentBridgeId || !runner.isRunning(current.id)) return;
-      await this.getCoordination()?.emit(current, 'idle', (sanitizeAttentionText(current.name, 200) || 'Session') + ' idle for 3m');
+      await this.getCoordination()?.emit(current, 'idle', (sanitizeAttentionText(current.name, 200) || 'Session') + ' idle for 3m',
+        idleWorkRef(signal.workStartedAt, Date.now()));
       return;
     }
     const parent = await store.loadSession(parentId);
@@ -2714,7 +2716,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       || !runner.isRunning(currentChild.id) || !runner.isRunning(currentParent.id)) return;
     const name = sanitizeAttentionText(currentChild.name, 200) || 'Session';
     if (!isCurrent()) return;
-    await this.getCoordination()?.emit(currentChild, 'idle', `${name} idle for 3m`);
+    await this.getCoordination()?.emit(currentChild, 'idle', `${name} idle for 3m`, idleWorkRef(signal.workStartedAt, Date.now()));
   }
 
   private async handleInboxPost(

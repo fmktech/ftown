@@ -1274,7 +1274,7 @@ it('child idle emits an idle tree event, sends no mail, and rejects ineligible t
   server.setDependencies(store, runner, {} as CentrifugoClient, 'user'); server.setMailStore(mail);
   server.setCoordination(coord);
   server.setSecurity({} as BridgeSecurityService, { bridgeId: 'bridge' } as Parameters<BaseLocalApiServer['setSecurity']>[1], async () => null);
-  const signal = { sessionId: 'child', cycleId: 'cycle-1', startedAt: '2026-10-30T12:00:00Z' };
+  const signal = { sessionId: 'child', cycleId: 'cycle-1', startedAt: '2026-10-30T12:00:00Z', workStartedAt: '2026-10-30T11:00:00.000Z' };
   const attempt = async () => { reads = 0; await server.notifyIdleParent(signal, () => current); };
   const expectNone = async () => {
     assert.equal((await mail.listAll('parent', 0)).length, 0);
@@ -1302,6 +1302,7 @@ it('child idle emits an idle tree event, sends no mail, and rejects ineligible t
   assert.equal(page.events.length, 1);
   assert.equal(page.events[0].kind, 'idle');
   assert.equal(page.events[0].summary, 'Worker idle for 3m');
+  assert.match(page.events[0].ref ?? '', /^2026-10-30T11:00:00\.000Z\/\d{4}-/);
 });
 
 describe('LocalApiServer coordination routes and attention tree events (via dispatchSecure)', () => {

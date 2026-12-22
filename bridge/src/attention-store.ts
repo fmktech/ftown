@@ -97,7 +97,11 @@ export const SUBAGENT_IDLE_DELAY_MS = 180_000;
 /** Compatibility for existing consumers of the previous exported constant. */
 export const IDLE_NOTIFICATION_DELAY_MS = SUBAGENT_IDLE_DELAY_MS;
 const LEGACY_IDLE_DELAY_MS = 600_000;
-export interface SubagentIdleSignal { sessionId: string; cycleId: string; startedAt: string }
+export interface SubagentIdleSignal {
+  sessionId: string; cycleId: string; startedAt: string;
+  /** When the work before this idle period began; absent when this bridge process did not see it begin. */
+  workStartedAt?: string;
+}
 export interface AttentionNotificationOptions {
   now?: () => number;
   monotonicNow?: () => number;
@@ -118,6 +122,8 @@ export class AttentionStore implements AttentionRoutingStoreApi {
   /** Confirmed long-polls on each open question, with synchronous cancellation detection. */
   private pollers = new Map<string, Set<{ signal?: AbortSignal }>>();
   private idleTimers = new Map<string, IdleTimer>();
+  /** Start of each session's current work period. In memory only: unknown after a restart until the next prompt. */
+  private workStartedAt = new Map<string, string>();
   private notificationsStopped = false;
   private notificationOptions: Required<Omit<AttentionNotificationOptions, 'onIdleCanceled' | 'onSubagentIdle'>> & Pick<AttentionNotificationOptions, 'onIdleCanceled' | 'onSubagentIdle'>;
   constructor(private resolveDir: (sessionId: string) => string, private resolvedRetention = 500,
@@ -176,7 +182,9 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       await this.save(id, ledger);
       if (!current()) return;
       try {
-        await this.notificationOptions.onSubagentIdle?.({ sessionId: id, cycleId: cycle.id, startedAt: cycle.startedAt }, current);
+        const workStartedAt = this.workStartedAt.get(id);
+        await this.notificationOptions.onSubagentIdle?.({ sessionId: id, cycleId: cycle.id, startedAt: cycle.startedAt,
+          ...(workStartedAt ? { workStartedAt } : {}) }, current);
       } catch { /* At-most-once attempt: an exception can occur after durable enqueue. */ }
       finally { if (this.idleTimers.get(id)?.cycleId === cycleId) this.clearIdleTimer(id); }
     });
@@ -202,6 +210,7 @@ export class AttentionStore implements AttentionRoutingStoreApi {
     this.idleCanceled(id);
     await this.withLock(id, async () => {
       this.idleCanceled(id);
+      this.workStartedAt.delete(id);
       const ledger = await this.load(id);
       if (ledger.idleCycle) { delete ledger.idleCycle; await this.save(id, ledger); }
     });
@@ -290,6 +299,9 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       const timestamp = new Date(this.notificationOptions.now()).toISOString();
       const notifications: PushNotice[] = [];
       let idleDeadline: number | undefined;
+      // A prompt always opens a new work period, also when it lands mid-turn.
+      if (['UserPromptSubmit', 'beforeSubmitPrompt'].includes(eventName) || ((observation.activity === 'thinking' || observation.activity === 'tool_use')
+        && ledger.activity.state !== 'thinking' && ledger.activity.state !== 'tool_use')) this.workStartedAt.set(id, timestamp);
       if (cancelIdle) { this.idleCanceled(id); delete ledger.idleCycle; }
       else if (observation.activity === 'idle' && ['thinking', 'tool_use'].includes(ledger.activity.state)) {
         idleDeadline = this.notificationOptions.monotonicNow() + SUBAGENT_IDLE_DELAY_MS;
