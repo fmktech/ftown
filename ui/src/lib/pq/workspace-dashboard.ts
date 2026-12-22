@@ -8,6 +8,8 @@ import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-tra
 import type { StoredDevice } from './device-store';
 import { openDeviceSession, refreshDeviceRoster, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
+import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
+import { loadPageWasm } from './wasm';
 import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 type Owner = {
@@ -69,6 +71,37 @@ export class WorkspaceDashboard {
     const owner = writer && this.owners.get(writer.bridgeId);
     if (!owner?.online || !owner.tunnel) throw new Error('Connect to the workspace writer to manage invitations.');
     return owner.tunnel.enrollment(packet, AbortSignal.any([signal, owner.controller.signal, AbortSignal.timeout(15_000)]));
+  }
+
+  /** Owners with an authenticated session, the writer first. */
+  private openOwners() {
+    return [...this.owners.values()].filter(owner => owner.online && owner.tunnel?.open)
+      .sort((a, b) => Number(b.member.id === this.roster.writerId) - Number(a.member.id === this.roster.writerId));
+  }
+
+  hasOpenSession() { return this.openOwners().length > 0; }
+
+  /**
+   * Refresh the roster over an already open bridge session instead of dialling the relay broker. Returns null when no
+   * session is open or none answered, so the caller can fall back to the broker path.
+   */
+  async rosterFromOpenSession(signal: AbortSignal): Promise<WorkspaceSnapshot | null> {
+    const wasm = await loadPageWasm();
+    for (const owner of this.openOwners()) {
+      signal.throwIfAborted();
+      try {
+        const bundle = await Promise.race([owner.tunnel!.fetchRoster(), new Promise<never>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        })]);
+        const { snapshot } = await acceptRosterUpdate(this.device.workspaceId, bundle, wasm);
+        if (this.closed) return null;
+        this.updateRoster(snapshot);
+        return snapshot;
+      } catch (error) {
+        if (error instanceof RosterQuarantinedError || signal.aborted) throw error;
+      }
+    }
+    return null;
   }
 
   refreshRoster() {

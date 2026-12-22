@@ -56,3 +56,22 @@ it('tears down only on an authoritative revocation', async () => {
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
   expect((await screen.findByRole('alert')).textContent).toContain('no longer active');
 });
+
+it('spaces roster refreshes so app switches and the periodic check stay rare', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'));
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Laptop' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 20; i++) {
+      await act(async () => { fireEvent(document, new Event('visibilitychange')); fireEvent(window, new Event('pageshow')); await vi.advanceTimersByTimeAsync(20_000); });
+    }
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60_000); });
+    // Without an open bridge session: at most one broker refresh per 20 minutes.
+    expect(vi.mocked(refreshDeviceRoster).mock.calls.length).toBeLessThanOrEqual(4);
+  } finally { vi.useRealTimers(); }
+});

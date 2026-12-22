@@ -17,6 +17,11 @@ import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from 
 const button = 'btn-accent min-h-11 px-4';
 const REFRESH_TIMEOUT_MS = 45_000;
 const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+// While a bridge session is open the roster is fetched over it, with no hosted request.
+export const ROSTER_SESSION_REFRESH_MS = 5 * 60_000;
+// Without one, each refresh dials the relay broker (one hosted request per bridge tried), so it is spaced widely; a
+// return to the page, a restore or connectivity coming back refreshes once that spacing has passed.
+export const ROSTER_BROKER_REFRESH_MS = 20 * 60_000;
 export const pairStorageKey = () => 'ftown.workspace.pair.v1.' + appContext();
 
 export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void; savedGateway: boolean }) {
@@ -84,17 +89,25 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   useEffect(() => {
     if (invite || device?.state !== 'enrolled') return;
     const controller = new AbortController();
-    let refreshing = false, lastRefresh = -Infinity, failures = 0;
+    let refreshing = false, lastRefresh = -Infinity, lastSessionRefresh = -Infinity, failures = 0;
     let retryTimer: number | undefined;
     const refresh = async (retry = false) => {
-      // Phones fire visibilitychange and pageshow on every app switch; each refresh dials the relay broker.
-      if (refreshing || document.hidden || navigator.onLine === false || (!retry && Date.now() - lastRefresh < 30_000)) return;
+      // Phones fire visibilitychange and pageshow on every app switch; a broker refresh is a hosted request per bridge.
+      if (refreshing || document.hidden || navigator.onLine === false) return;
+      const open = active.current?.hasOpenSession() ? active.current : null;
+      if (!retry && (open ? Date.now() - lastSessionRefresh < ROSTER_SESSION_REFRESH_MS : Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS)) return;
       clearTimeout(retryTimer); retryTimer = undefined;
       refreshing = true;
-      lastRefresh = Date.now();
       // A refresh suspended with the page must not hold `refreshing` forever.
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
       try {
+        if (open) {
+          lastSessionRefresh = Date.now();
+          const next = await open.rosterFromOpenSession(signal);
+          if (next && !signal.aborted) { acceptRoster(next); failures = 0; setWarning(''); return; }
+          if (!retry && Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS) return;
+        }
+        lastRefresh = Date.now();
         await refreshDeviceRoster(device, signal, (next, respondingBridgeId) => {
           if (signal.aborted) return;
           acceptRoster(next);
@@ -127,7 +140,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     };
     const onEvent = () => void refresh();
     void refresh();
-    const timer = window.setInterval(onEvent, 60_000);
+    const timer = window.setInterval(onEvent, ROSTER_SESSION_REFRESH_MS);
     window.addEventListener('online', onEvent);
     window.addEventListener('pageshow', onEvent);
     document.addEventListener('visibilitychange', onEvent);

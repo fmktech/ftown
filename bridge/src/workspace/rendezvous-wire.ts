@@ -13,7 +13,14 @@ export const BROKER_MAX_GRANT_TTL_MS = 24 * 60 * 60_000;
 // at the earlier of the writer's expiry and 24 hours from first admission.
 export const BROKER_GRANT_HORIZON_MS = BROKER_MAX_GRANT_TTL_MS + 5 * 60_000;
 export const RELAY_MAX_PEERS = 32;
+/** Relay tokens for clients that do not ask for the long lifetime. */
 export const RELAY_TOKEN_TTL_MS = 5 * 60_000;
+/**
+ * Relay tokens for clients that send `lifetime: 'long'`. Each renewal is a hosted request per relay connection, so the
+ * lifetime bounds the steady-state request rate. The broker re-checks the grant on every renewal and never issues a token
+ * past the grant's expiry.
+ */
+export const RELAY_LONG_TOKEN_TTL_MS = 4 * 60 * 60_000;
 export const RELAY_NAMESPACE = 'wsr';
 const MAX_RELAY_URL_LENGTH = 2048;
 const MAX_RELAY_JWT_LENGTH = 4096;
@@ -33,7 +40,7 @@ export interface BrokerGrant { digest: string; expiresAt: number; only?: string 
 export type BrokerRequest =
   | { type: 'grant'; authority: string; peer: string; revision: number; grant: BrokerGrant | null }
   | { type: 'credential'; namespace: string; peer: string; secret: string }
-  | { type: 'relay'; namespace: string; peer: string; secret: string; peers: string[] }
+  | { type: 'relay'; namespace: string; peer: string; secret: string; peers: string[]; lifetime?: 'long' }
   | { type: 'signal'; frame: SignalFrame }
   | { type: 'poll'; kind: SignalKind; received: SignalReceipt[] };
 
@@ -103,11 +110,14 @@ export function parseBrokerRequest(value: unknown, now = Date.now()): BrokerRequ
       return { type, authority: value.authority, peer: value.peer, revision: value.revision, grant: parsed };
     }
     case 'relay': {
-      if (!exactRecord(value, ['type', 'namespace', 'peer', 'secret', 'peers']) || !signalId(value.namespace) || !signalId(value.peer) ||
+      const long = exactRecord(value, ['type', 'namespace', 'peer', 'secret', 'peers', 'lifetime']) && value.lifetime === 'long';
+      if ((!long && !exactRecord(value, ['type', 'namespace', 'peer', 'secret', 'peers'])) || !signalId(value.namespace) || !signalId(value.peer) ||
           !signalId(value.secret) || !Array.isArray(value.peers) || value.peers.length < 1 || value.peers.length > RELAY_MAX_PEERS) return null;
       const peers = value.peers;
       if (!peers.every(peer => signalId(peer) && peer !== value.peer) || new Set(peers).size !== peers.length) return null;
-      return { type, namespace: value.namespace, peer: value.peer, secret: value.secret, peers: [...peers] as string[] };
+      const parsed: Extract<BrokerRequest, { type: 'relay' }> = { type, namespace: value.namespace, peer: value.peer, secret: value.secret, peers: [...peers] as string[] };
+      if (long) parsed.lifetime = 'long';
+      return parsed;
     }
     case 'credential':
       if (!exactRecord(value, ['type', 'namespace', 'peer', 'secret']) || !signalId(value.namespace) || !signalId(value.peer) || !signalId(value.secret)) return null;
@@ -164,7 +174,7 @@ export function parseRelayResponse(
 ): RelayResponse | null {
   if (!exactRecord(value, ['url', 'token', 'expiresAt', 'channels']) || !relayJwt(value.token) ||
       typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= now ||
-      value.expiresAt > now + RELAY_TOKEN_TTL_MS + 5 * 60_000 || !Array.isArray(value.channels) ||
+      value.expiresAt > now + RELAY_LONG_TOKEN_TTL_MS + 5 * 60_000 || !Array.isArray(value.channels) ||
       value.channels.length !== request.peers.length) return null;
   const url = relayUrl(value.url);
   if (!url) return null;
