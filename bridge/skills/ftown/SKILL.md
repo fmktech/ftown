@@ -118,7 +118,7 @@ case-insensitive exact name; an unknown name fails with "did you mean"
 suggestions and the list of existing projects. Pass `--new-project` only when
 you really mean to start a new project.
 
-Workspace CLI commands wait for a direct data link to the target bridge. Each bridge verifies peers against the signed workspace roster. Run `ftown bridges --probe --json` to check the negotiated connection and protection. If a write loses its confirmation, read the target state before resubmitting.
+Workspace CLI commands wait for a direct data link to the target bridge. Each bridge verifies peers against the signed workspace roster. Run `ftown bridges --probe --json` to check the negotiated connection and protection. If a write loses its confirmation, read the target state before resubmitting. Session mail is the exception: your bridge queues it for an unreachable bridge and retries it without duplicates.
 
 For a bridge-owned workspace, use `ftown workspace status` on the local bridge and `ftown bridges --probe --json` to inspect peers. The negotiated `network` is `lan` or `webrtc` on an open bridge link. `ftown start --local-only` disables public dial signaling and STUN. The owner runs `ftown init` once, creates an invitation with `ftown invite`, and independently compares the joining device's confirmation code before approving it. For a browser on the enrollment bridge, `ftown dashboard` opens a local native dashboard with a one-time owner confirmation on first use. Standard workspaces can issue a hosted passkey link with `ftown invite --role browser`. For browser profiles and installed workspace apps, an owner can authorize the trusted dashboard origin with `ftown workspace browser-devices authorize --origin https://ftown.ia.br --recovery-kit <file>`. Issue one `ftown invite --role browser` per installation. Compare its code and installation details with `ftown workspace pending`, then approve the exact request. On iPhone, paste the link inside the Home Screen app to enroll that app. The hosted dashboard opens through a reachable bridge automatically. One passkey unlock covers the enrolled installation across updated bridges in that workspace for up to 30 days. Switching bridges or reloading the dashboard keeps the original expiry. During mixed-version upgrades the same confirmation can also unlock bridges that support shorter portable unlocks. A synced member can serve its approved devices while its signed lease remains valid. Revoke a single device by its endpoint ID. For another native client, use `--role client` and run the printed enrollment command in its terminal. After offline-root recovery, the operator can re-enroll a revoked bridge with its sessions and projects in place using `ftown workspace reenroll stage` and `ftown workspace reenroll commit`. Keep invitation secrets, passphrases, QR files and recovery kits out of session mail, discussions, logs and previews.
 
@@ -222,7 +222,10 @@ available. Mail is for directed instructions (`--type task`), results
 non-urgent notes; `fyi` never wakes the recipient. Progress and status go on
 your card (below), never as mail. Each new batch of mail nudges the recipient
 at most once; un-read mail stays in the inbox — read it with
-`ftown harness mail read`. Keep project conversations in their channel with `ftown discuss post`
+`ftown harness mail read`. Mail to a session on another bridge prints either
+`delivered to <session>'s inbox` or `queued; <bridge> is offline`. Both exit 0.
+Never resend queued mail: your bridge delivers it once when the other bridge
+returns, and mails you if it cannot. Keep project conversations in their channel with `ftown discuss post`
 and `ftown discuss reply`. Inspect peers with `ftown board`
 and `ftown sessions list`.
 

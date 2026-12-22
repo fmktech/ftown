@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Readable, Writable } from 'node:stream';
 import { attentionClock, runSessions } from './sessions-commands.js';
+import { runHarness } from './harness-commands.js';
 import { secureFixture } from './security/bridge/fixtures.test.js';
 
 interface Request { url: string; method: string; body?: unknown }
@@ -656,6 +657,40 @@ test('remote nested create refuses a destination that would flatten the relation
   } finally { setPeerTarget(null); }
 }, request => request.url.endsWith('/api/sessions/worker')
   ? { session: { id: 'worker', bridgeId: 'bridge', parentSessionId: 'manager' } } : {}));
+
+test('tell and harness mail say whether mail to another bridge was delivered or queued, and both succeed', async () => {
+  const receipts: Record<string, unknown> = {
+    delivered: { id: 'mail-1', delivery: 'delivered', bridge: { id: 'remote', label: 'Studio' } },
+    queued: { id: 'mail-1', delivery: 'queued', reason: 'offline', bridge: { id: 'remote', label: 'Studio' } },
+    legacy: { id: 'mail-1' },
+  };
+  for (const [state, receipt] of Object.entries(receipts)) {
+    await fixture(async (requests, output) => {
+      process.env.FTOWN_SESSION_ID = 'worker';
+      assert.equal(await runHarness(['mail', 'send', '--parent', 'done']), 0);
+      assert.match(output.at(-1)!, state === 'queued' ? /^mail mail-1 queued; Studio is offline/ : /^mail mail-1 delivered to manager's inbox$/);
+      assert.equal(await runHarness(['--json', 'mail', 'send', '--parent', 'done', '--type', 'result']), 0);
+      const sent = JSON.parse(output.at(-1)!) as Record<string, unknown>;
+      assert.deepEqual([sent.id, sent.to, sent.from, sent.type, sent.delivery], ['mail-1', 'manager', 'worker', 'result', state === 'queued' ? 'queued' : 'delivered']);
+      assert.equal(await runSessions(['tell', '--parent', 'done']), 0);
+      const told = JSON.parse(output.at(-1)!) as Record<string, unknown>;
+      assert.deepEqual([told.target, told.id, told.delivery], ['manager', 'mail-1', state === 'queued' ? 'queued' : 'delivered']);
+      const forwarded = requests.filter(r => r.url.endsWith('/api/peers/http')).map(r => r.body as { bridge: string; path: string; body: { fromName?: string } });
+      assert.deepEqual(forwarded.map(f => [f.bridge, f.path, f.body.fromName]), Array(3).fill(['remote', '/api/sessions/manager/inbox', 'Worker']));
+    }, request => request.method === 'POST' ? receipt
+      : { sessions: [{ id: 'worker', name: 'Worker', bridgeId: 'bridge', parentSessionId: 'manager', parentBridgeId: 'remote' }] });
+  }
+});
+
+test('tell --bridge names its sender without asking the unreachable bridge', async () => fixture(async (requests, output) => {
+  setPeerTarget('remote');
+  process.env.FTOWN_SESSION_ID = 'worker';
+  try {
+    assert.equal(await runSessions(['tell', 'manager', 'hello']), 0);
+    assert.deepEqual(requests.map(r => new URL(r.url).pathname), ['/api/sessions', '/api/peers/http']);
+    assert.equal(JSON.parse(output.at(-1)!).delivery, 'queued');
+  } finally { setPeerTarget(null); }
+}, request => request.method === 'POST' ? { id: 'mail-1', delivery: 'queued', reason: 'offline' } : { sessions: [{ id: 'worker', name: 'Worker' }] }));
 
 test('remembered list reads the local bridge cache', async () => fixture(async requests => {
   assert.equal(await runSessions(['list', '--remembered']), 0);

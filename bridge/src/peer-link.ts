@@ -271,6 +271,7 @@ class PeerLink {
       }
       this.owner.log(`[Peers] Direct link open with ${this.peer.label || this.peer.bridgeId}`);
       for (const waiter of this.openWaiters.splice(0)) waiter(true);
+      this.owner.notifyOpen(this.peer);
     };
     if (dc.isOpen()) open(); else dc.onOpen(open);
   }
@@ -416,6 +417,13 @@ export class PeerLinks {
       for (const link of [...this.links]) if (link.peer.endpoint.id === endpointId && !link.drainingRoster) link.close('enrollment revoked');
     }) ?? (() => {});
   }
+
+  private openListener?: (peerBridgeId: string) => void;
+
+  /** Called whenever a data link to a peer becomes usable, whichever side opened it. */
+  onOpen(listener: (peerBridgeId: string) => void): void { this.openListener = listener; }
+
+  notifyOpen(peer: LedgerBridge): void { this.openListener?.(peer.bridgeId); }
 
   setLan(lan: { dial(peer: LedgerBridge): Promise<boolean>; close(): void }): void {
     this.lan = lan;

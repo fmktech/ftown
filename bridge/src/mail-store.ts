@@ -21,10 +21,15 @@ export interface MailMessageInput {
   body: string;
 }
 
+/** The stored id of a message with this key. A sender can name it before the message reaches the inbox. */
+export function mailIdForKey(idempotencyKey: string): string {
+  return `idem-${createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 24)}`;
+}
+
 export function createMailMessage(input: MailMessageInput): MailMessage {
   return {
     id: input.idempotencyKey
-      ? `idem-${createHash('sha256').update(input.idempotencyKey).digest('hex').slice(0, 24)}`
+      ? mailIdForKey(input.idempotencyKey)
       : `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
     ts: new Date().toISOString(),
     ...input,
@@ -37,16 +42,22 @@ export function createNudgeToken(nowMs: number = Date.now()): string {
 
 type PrCheckpoint = { _ftown: 'pr-event-checkpoint'; version: 1; linkId: string; headOid?: string; state: 'in_progress' | 'failed' | 'passed' | 'merged'; ordinal: number };
 type ReplyReceipt = { _ftown: 'reply-receipt'; id: string; digest: string };
+/** Remembers a compacted message that had an idempotency key, so a late retry from another bridge is still recognized. */
+type MailReceipt = { _ftown: 'mail-receipt'; id: string; ts: string };
+/** Twice the time a sending bridge keeps retrying. */
+const MAIL_RECEIPT_TTL_MS = 14 * 24 * 60 * 60_000;
+const MAX_MAIL_RECEIPTS = 5_000;
 const browserReplyMessageId = /^browser-reply-[0-9a-f]{64}$/;
 
-type Inbox = { messages: MailMessage[]; checkpoint?: PrCheckpoint; receipts?: readonly ReplyReceipt[] };
+type Inbox = { messages: MailMessage[]; checkpoint?: PrCheckpoint; receipts?: readonly ReplyReceipt[]; mailReceipts?: readonly MailReceipt[] };
 
 function replyDigest(message: MailMessage): string {
   return createHash('sha256').update(JSON.stringify([message.threadId ?? null, message.body])).digest('hex');
 }
 
 /** Deep-frozen parse result shared between readers; mutators copy before changing it. */
-type CachedInbox = { readonly messages: readonly MailMessage[]; readonly checkpoint?: Readonly<PrCheckpoint>; readonly receipts?: readonly ReplyReceipt[] };
+type CachedInbox = { readonly messages: readonly MailMessage[]; readonly checkpoint?: Readonly<PrCheckpoint>; readonly receipts?: readonly ReplyReceipt[];
+  readonly mailReceipts?: readonly MailReceipt[] };
 
 /** Filesystem seam so tests can count the calls a read performs. */
 export interface MailStoreIo {
@@ -114,6 +125,7 @@ export class MailStore {
     const messages: MailMessage[] = [];
     let state: PrCheckpoint | undefined;
     const receipts: ReplyReceipt[] = [];
+    const mailReceipts: MailReceipt[] = [];
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue;
       let value: unknown;
@@ -134,9 +146,11 @@ export class MailStore {
           throw new Error('Invalid reply receipt');
         }
         receipts.push(item as ReplyReceipt);
+      } else if (item._ftown === 'mail-receipt') {
+        if (typeof item.id === 'string' && typeof item.ts === 'string') mailReceipts.push(item as MailReceipt);
       } else if (typeof item.id === 'string' && typeof item.body === 'string') messages.push(item as unknown as MailMessage);
     }
-    return { messages, checkpoint: state, receipts };
+    return { messages, checkpoint: state, receipts, mailReceipts };
   }
 
   /**
@@ -174,7 +188,7 @@ export class MailStore {
   private async replaceInbox(sessionId: string, inbox: Inbox): Promise<void> {
     const filePath = this.inboxPath(sessionId);
     const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    const records = [...(inbox.checkpoint ? [inbox.checkpoint] : []), ...(inbox.receipts ?? []), ...inbox.messages];
+    const records = [...(inbox.checkpoint ? [inbox.checkpoint] : []), ...(inbox.receipts ?? []), ...(inbox.mailReceipts ?? []), ...inbox.messages];
     const lines = records.map(record => JSON.stringify(record));
     try {
       await writeFile(tmp, lines.join('\n') + '\n', { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
@@ -207,13 +221,19 @@ export class MailStore {
     });
   }
 
-  async append(msg: MailMessage): Promise<void> {
-    await this.withLock(msg.to, async () => {
+  /** False when the inbox already received a message with this idempotency key. */
+  async append(msg: MailMessage): Promise<boolean> {
+    return this.withLock(msg.to, async () => {
       const dir = this.resolveDir(msg.to);
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const inbox = await this.readInbox(msg.to);
-      if (msg.idempotencyKey && inbox.messages.some((existing) => existing.idempotencyKey === msg.idempotencyKey)) return;
+      if (msg.idempotencyKey) {
+        const id = mailIdForKey(msg.idempotencyKey);
+        if (inbox.messages.some((existing) => existing.idempotencyKey === msg.idempotencyKey)
+          || inbox.mailReceipts?.some((receipt) => receipt.id === id)) return false;
+      }
       await this.appendMessage(msg);
+      return true;
     });
   }
 
@@ -247,13 +267,16 @@ export class MailStore {
   private async compact(sessionId: string, inbox: CachedInbox, messages: MailMessage[]): Promise<void> {
     let toDrop = messages.length - MAX_STORED_MESSAGES;
     const receipts = [...(inbox.receipts ?? [])];
+    const oldest = this.io.now() - MAIL_RECEIPT_TTL_MS;
+    const mailReceipts = (inbox.mailReceipts ?? []).filter(receipt => Date.parse(receipt.ts) >= oldest);
     const kept = messages.filter(message => {
       if (toDrop <= 0 || !message.deliveredAt) return true;
       toDrop--;
       if (browserReplyMessageId.test(message.id)) receipts.push({ _ftown: 'reply-receipt', id: message.id, digest: replyDigest(message) });
+      else if (message.idempotencyKey && Date.parse(message.ts) >= oldest) mailReceipts.push({ _ftown: 'mail-receipt', id: mailIdForKey(message.idempotencyKey), ts: message.ts });
       return false;
     });
-    await this.replaceInbox(sessionId, { ...inbox, receipts, messages: kept });
+    await this.replaceInbox(sessionId, { ...inbox, receipts, mailReceipts: mailReceipts.slice(-MAX_MAIL_RECEIPTS), messages: kept });
   }
 
   async listUndelivered(sessionId: string): Promise<MailMessage[]> {

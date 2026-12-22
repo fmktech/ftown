@@ -60,7 +60,7 @@ async function stopProcess(started) {
   assert.equal(result[0], 0, started.output);
 }
 
-test('two real workspace bridges cold-reconnect and keep application traffic on the private link', { timeout: 90_000 }, async t => {
+test('two real workspace bridges cold-reconnect and keep application traffic on the private link', { timeout: 150_000 }, async t => {
   const interfaces = networkInterfaces();
   assert.deepEqual(Object.keys(interfaces), ['lo'], 'Run this fixture through npm run test:workspace-local');
   for (const host of fixtureHosts) {
@@ -267,6 +267,23 @@ test('two real workspace bridges cold-reconnect and keep application traffic on 
   assert.equal(completed.state, 'installed', JSON.stringify(completed));
   const digest = buffer => createHash('sha256').update(buffer).digest('hex');
   assert.equal(digest(await readFile(join(destination, 'fixture.bin'))), digest(bytes));
+
+  // Mail for a parent whose bridge is offline waits on this bridge, across a restart, and arrives once.
+  await stopProcess(writer.started);
+  const mailParent = async text => JSON.parse((await execute(process.execPath, [cli, 'harness', '--json', 'mail', 'send', '--parent', '--type', 'fyi', text], {
+    cwd: peer.home, env: { ...peer.env, FTOWN_SESSION_ID: child }, timeout: 25_000, signal: t.signal,
+  })).stdout);
+  const waiting = [await mailParent('offline 1'), await mailParent('offline 2')];
+  assert.deepEqual(waiting.map(mail => [mail.delivery, mail.reason, mail.to]), Array(2).fill(['queued', 'offline', parent]));
+  await stopProcess(peer.started);
+  await start(peer);
+  await start(writer);
+  const offlineMail = async () => (await ok(local(writer, 'GET', `/api/sessions/${parent}/inbox?peek=1&all=1&limit=50`))).messages
+    .filter(mail => mail.type === 'fyi').map(mail => [mail.id, mail.from, mail.body]);
+  await until('queued mail delivered', async () => (await offlineMail()).length >= 2, t.signal, 40_000);
+  const online = await mailParent('online');
+  assert.equal(online.delivery, 'delivered');
+  assert.deepEqual(await offlineMail(), [[waiting[0].id, child, 'offline 1'], [waiting[1].id, child, 'offline 2'], [online.id, child, 'online']]);
 
   await Promise.all([stopProcess(writer.started), stopProcess(peer.started), stopProcess(other.started)]);
   assert.deepEqual(hostedCalls, []);

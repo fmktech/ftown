@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Command, CommanderError } from 'commander';
-import { api, loadPointer, bridgePointerPath, listSessions, resolveSessionId, fetchInbox, fetchInboxPage, readInboxForCli, sessionApiAt } from './cli-client.js';
+import { api, loadPointer, bridgePointerPath, listSessions, resolveSessionId, fetchInbox, fetchInboxPage, readInboxForCli, sessionApiAt, describeMailReceipt, type MailReceipt } from './cli-client.js';
 import { quoteShellArgument } from './session-shell.js';
 import { runAskHookCli, runningUnderGrokHook } from './ask-question-hook.js';
 import { runHookCli } from './hook-cli.js';
@@ -416,11 +416,11 @@ async function cmdMailSend(
   if (opts.type) body.type = opts.type;
   if (opts.thread) body.threadId = opts.thread;
 
-  const { id } = await sessionApiAt<{ id: string }>(pointer, owner, 'POST', `/api/sessions/${encodeURIComponent(targetId)}/inbox`, body);
+  const receipt = await sessionApiAt<MailReceipt>(pointer, owner, 'POST', `/api/sessions/${encodeURIComponent(targetId)}/inbox`, body);
   emit(
     opts.json,
-    { id, to: targetId, from, type: opts.type ?? 'message' },
-    `mail ${id} sent to ${targetId}`,
+    { to: targetId, from, type: opts.type ?? 'message', delivery: 'delivered', ...receipt },
+    describeMailReceipt(receipt, targetId),
   );
 }
 

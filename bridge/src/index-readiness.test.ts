@@ -93,6 +93,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const bridgeId = 'isolated-bridge';
     const security = { revalidate: async () => {}, endpoint: { id: 'inert' } };
     const updates = {}; const updateEffects = {};
+    const retryPeerDeliveries = () => {};
     const sessionController = {};
     const peerControl = {};
     const hostResources = async () => ({});

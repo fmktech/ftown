@@ -109,6 +109,18 @@ test('a running usage limit mails the parent once and keeps the session running'
   assert.equal(h.mail[0].idempotencyKey, `session-block:child:${child.block?.transitionKey}`);
 });
 
+test('a block whose mail is only queued for an unreachable manager also reaches the human', async () => {
+  const h = harness();
+  h.sessions.set('parent', session({ id: 'parent', bridgeId: 'elsewhere' }));
+  h.sessions.set('child', session({ id: 'child', parentSessionId: 'parent', parentBridgeId: 'elsewhere' }));
+  let mailed = 0;
+  h.deps.acceptMail = async () => { mailed++; return { ok: true, queued: true }; };
+  h.monitor.observe('child', 'Usage limit reached\nresets at 9:00 PM\n');
+  await h.monitor.flush('child');
+  assert.equal(mailed, 1);
+  assert.deepEqual(h.attention.map(item => [item.sessionId, item.title]), [['child', 'Session blocked']]);
+});
+
 test('a restart after durable mail append retries with the same transition key and does not duplicate escalation', async () => {
   const h = harness();
   h.sessions.set('parent', session({ id: 'parent' }));

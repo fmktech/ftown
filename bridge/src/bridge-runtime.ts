@@ -65,7 +65,7 @@ import { PullRequestStatusService } from './pull-request-status.js';
 import { createPrReviewService } from './pull-request-review.js';
 import { PullRequestEventWatcher } from './pull-request-events.js';
 import { createSessionBoardPublisher, liveSessionBoardRoots, type SessionBoardSource } from './session-board-snapshot.js';
-import { PeerTeamOutbox } from './coordination/peer-team.js';
+import { PeerOutbox } from './peer-outbox.js';
 import { createCoordination } from './coordination/wiring.js';
 import { removeFtownSession } from './remove-ftown-session.js';
 import { SessionResurrection, shouldResurrectStoredSession } from './session-resurrection.js';
@@ -832,12 +832,12 @@ program
     const mailStore = new MailStore((sessionId) => store.sessionDir(sessionId));
     localApiServer.setMailStore(mailStore);
     const pullRequestStatuses = new PullRequestStatusService();
-    let teamOutbox: PeerTeamOutbox;
+    let peerOutbox: PeerOutbox;
     let remoteChildren: NonNullable<import('./coordination/contract.js').BoardDeps['remoteChildren']> = async () => [];
     const coordination = createCoordination({
       store,
-      remotePlanLifecycle: async (child, action) => teamOutbox.plan(child, action),
-      remoteEvent: (child, event) => teamOutbox.event(child, event),
+      remotePlanLifecycle: async (child, action) => peerOutbox.plan(child, action),
+      remoteEvent: (child, event) => peerOutbox.event(child, event),
       remoteParentRunning: (child) => localApiServer.managerCanAnswer(child),
       remoteChildren: id => remoteChildren(id),
       remoteResultSender: (id, manager) => localApiServer.remoteResultSender(id, manager),
@@ -949,8 +949,28 @@ program
     workspaceRendezvous = workspaceRuntime ? attachWorkspaceRendezvous(workspaceRuntime, security, peerLinks, peerControl, localApiServer, {
       localOnly: networkLocalOnly, brokerOrigin: browserOrigin, presence: process.env.FTOWN_WORKSPACE_PRESENCE !== '0',
     }) : undefined;
-    teamOutbox = new PeerTeamOutbox(join(dataDir, 'team-outbox-' + security.endpoint.id + '.sqlite'), peerControl);
-    partialStartup.push(() => teamOutbox.close());
+    const authoritativeRoster = () => {
+      if (!workspaceRuntime) return true;
+      const roster = workspaceRuntime.snapshot;
+      return roster.leaseUntil > Date.now() || roster.revoked.includes(security.endpoint.id);
+    };
+    // The file keeps the name it had when it held only child updates, so those still pending are delivered.
+    peerOutbox = new PeerOutbox(join(dataDir, 'team-outbox-' + security.endpoint.id + '.sqlite'), {
+      peers: peerControl,
+      rosterCurrent: () => {
+        if (!workspaceRuntime && !['active', 'revoked'].includes(security.ledgerStatus().own)) return false;
+        try { return authoritativeRoster(); } catch { return false; }
+      },
+      notify: async (sessionId, notice) => {
+        const session = /^[A-Za-z0-9_-]{1,200}$/.test(sessionId) ? await store.loadSession(sessionId) : null;
+        if (!session || session.bridgeId !== bridgeId) return true;
+        return (await localApiServer.acceptSessionMail(session, { ...notice, from: 'ftown', fromName: 'mail delivery', type: 'message' })).ok;
+      },
+    });
+    localApiServer.setPeerOutbox(peerOutbox);
+    peerLinks.onOpen(peer => { if (ready && !updateAdmission.isFrozen) peerOutbox.linkOpened(peer); });
+    const retryPeerDeliveries = () => { void peerOutbox.flush().catch(err => console.warn('[Bridge] Failed to retry deliveries to other bridges:', err)); };
+    partialStartup.push(() => peerOutbox.close());
     const hierarchyWrites = new SessionHierarchyWrites();
     const sessionFactoryDeps: CreateFtownSessionDeps = {
       hierarchyWrites,
@@ -987,7 +1007,7 @@ program
       getTerminalSize: (sid) => terminalManager.getSize(sid),
       planStore: coordination.plan,
       remotePlanStore: owner => remoteChildPlanStore(peerControl, owner),
-      releaseRemotePlan: child => teamOutbox.plan(child, 'release'),
+      releaseRemotePlan: child => peerOutbox.plan(child, 'release'),
       isWsl2,
     };
     localApiServer.setSessionFactory(sessionFactoryDeps);
@@ -1253,11 +1273,6 @@ program
     };
     localApiServer.setHandoff(runHandoff);
     const projectBoards = new ProjectBoardStore(dataDir, bridgeId);
-    const authoritativeRoster = () => {
-      if (!workspaceRuntime) return true;
-      const roster = workspaceRuntime.snapshot;
-      return roster.leaseUntil > Date.now() || roster.revoked.includes(security.endpoint.id);
-    };
     const peerCache = await startPeerSessionCache(peerControl, join(dataDir, "peer-sessions-" + security.endpoint.id + ".json"), rows => {
       for (const id of new Set(rows.filter(row => row.parentBridgeId === bridgeId).map(row => row.parentSessionId))) {
         if (id) scheduleBoard(id);
@@ -1345,7 +1360,7 @@ program
     }
     const ticketTimer = setInterval(() => {
       if (!ready || updateAdmission.isFrozen) return;
-      void teamOutbox.flush().catch(err => console.warn('[Bridge] Failed to refresh team notifications:', err));
+      retryPeerDeliveries();
       maintenance ??= Promise.all([refreshProjects(), coordination.escalateOrphanedParentItems()]).then(() => {}).catch(() => console.error('[Bridge] Could not refresh project boards'))
         .finally(() => { maintenance = undefined; });
     }, 30_000);
@@ -1434,6 +1449,7 @@ program
         if (!updateRestart) {
           ready = true;
           console.log('[Bridge] Ready and listening for commands');
+          retryPeerDeliveries();
           if (bridgePointerPublished) {
             if (workspaceConfigured) {
               if (workspaceRuntime?.snapshot.writerId === security.endpoint.id) {
@@ -1466,6 +1482,7 @@ program
             if (shutdownRun) return;
             ready = true;
             console.log('[Bridge] Update restart ready and listening for commands');
+            retryPeerDeliveries();
           }
         } catch (err) {
           console.error('[Bridge] Startup readiness failed:', err);
@@ -1513,7 +1530,7 @@ program
           centrifugo.disconnect();
 
           const drained = await Promise.allSettled([
-            nativeControl?.close(), teamOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
+            nativeControl?.close(), peerOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
             maintenance, ...deliveries.values(),
             // An already-started resurrection can still attach a PTY. Detach once it finishes.
             // Bounded: a stuck startup step must never block shutdown.
