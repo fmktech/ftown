@@ -793,7 +793,8 @@ for (const path of ['WebRTC', 'LAN cold restart'] as const) test(`two paired bri
       log: message => t.diagnostic(message),
       factory: name => {
         assert.equal(lan, false, 'LAN cold restart must not initialize ICE or STUN');
-        const pc = new PeerConnection(name, { iceServers: [] });
+        // IPv4 loopback only: on macOS a default dual-stack bind can share a port with another process (see browser-rtc.test.ts).
+        const pc = new PeerConnection(name, { iceServers: [], bindAddress: '127.0.0.1' });
         return {
           setRemoteDescription: (sdp, type) => pc.setRemoteDescription(sdp, type as 'offer' | 'answer'),
           localDescription: () => pc.localDescription(),

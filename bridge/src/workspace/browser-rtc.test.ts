@@ -19,9 +19,13 @@ async function eventually(condition: () => boolean, ms = 10_000): Promise<void> 
   assert.ok(condition(), 'condition not reached');
 }
 
+// By default libjuice binds a dual-stack [::] socket. macOS lets that share a port with another process's IPv4 UDP
+// socket, which then receives this connection's IPv4 packets, so ICE never completes. An IPv4 loopback bind cannot collide.
+const LOOPBACK = '127.0.0.1';
+
 /** A loopback "device" with no ICE servers. */
 async function device(t: TestContext, channels: { label: string; config?: object }[] = [{ label: BROWSER_SESSION_CHANNEL }]) {
-  const pc = new PeerConnection('test-device', { iceServers: [] });
+  const pc = new PeerConnection('test-device', { iceServers: [], bindAddress: LOOPBACK });
   t.after(() => { try { pc.close(); } catch { /* closed */ } });
   const dcs: DataChannel[] = [];
   channelsUntilCleanup.push(dcs);
@@ -39,7 +43,7 @@ async function device(t: TestContext, channels: { label: string; config?: object
 
 function answerer(t: TestContext, limits = {}) {
   const carriers: { carrier: ByteCarrier; memberId: string }[] = [];
-  const rtc = createBrowserRtcAnswerer({ localOnly: true, limits, onCarrier: (carrier, info) => carriers.push({ carrier, memberId: info.memberId }) });
+  const rtc = createBrowserRtcAnswerer({ localOnly: true, bindAddress: LOOPBACK, limits, onCarrier: (carrier, info) => carriers.push({ carrier, memberId: info.memberId }) });
   t.after(() => rtc.close());
   return { rtc, carriers };
 }
