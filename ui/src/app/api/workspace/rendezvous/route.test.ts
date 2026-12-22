@@ -77,6 +77,18 @@ describe('relay tokens', () => {
     });
   });
 
+  test('a client asking for the long lifetime gets four hours, still capped by its grant', async () => {
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 6 * 3_600_000 });
+    let body = await (await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()], lifetime: 'long' })).json() as { expiresAt: number };
+    expect(body.expiresAt).toBeLessThanOrEqual(Date.now() + 4 * 3_600_000);
+    expect(body.expiresAt).toBeGreaterThan(Date.now() + 4 * 3_600_000 - 10_000);
+    const grantExpiry = Date.now() + 600_000;
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: grantExpiry });
+    body = await (await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()], lifetime: 'long' })).json() as { expiresAt: number };
+    expect(body.expiresAt).toBe(Math.floor(grantExpiry / 1000) * 1000);
+    expect((await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()], lifetime: 'day' })).status).toBe(400);
+  });
+
   test('token lifetime is capped at five minutes', async () => {
     mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 3_600_000 });
     const response = await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] });

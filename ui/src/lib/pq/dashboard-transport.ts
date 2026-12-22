@@ -120,6 +120,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   }, { once: true });
   schedule(0);
   return {
+    /** True while an authenticated session (direct or relayed) is open. */
+    get open() { try { current(); return true; } catch { return false; } },
+    /** The bridge's current signed roster bundle, over the open session: no hosted request. */
+    fetchRoster() { return current().fetchRoster(); },
     async request(path: string, packet: unknown, requestSignal?: AbortSignal) {
       if (path !== '/api/security/events' && path !== '/api/security/envelope') throw new Error('Unknown workspace route');
       const result = await current().rpc(path.endsWith('/events') ? 'events' : 'envelope', packet, requestSignal);

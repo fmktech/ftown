@@ -7,7 +7,7 @@ import { signWorkspaceRelayTokens } from '@/lib/relay-jwt';
 import { getRequiredSecret } from '@/lib/secrets';
 import {
   BROKER_TOKEN_TTL_MS, decodeSignalBytes, MAX_RENDEZVOUS_REQUEST_BYTES, parseBrokerRequest, relayPairChannel, relayUrl,
-  rendezvousNamespace, RELAY_TOKEN_TTL_MS, signalId, type BrokerRequest,
+  rendezvousNamespace, RELAY_LONG_TOKEN_TTL_MS, RELAY_TOKEN_TTL_MS, signalId, type BrokerRequest,
 } from '../../../../../../bridge/src/workspace/rendezvous-wire';
 import { authorizeRelay, enqueueSignal, getGrant, readSignals, updateGrant, type GrantIdentity } from './store';
 
@@ -48,7 +48,7 @@ async function relay(message: Extract<BrokerRequest, { type: 'relay' }>): Promis
   const grant = await authorizeRelay(message);
   if (!grant) return error(401, 'unauthorized');
   const channels = message.peers.map(peer => relayPairChannel(message.namespace, message.peer, peer));
-  const minted = signWorkspaceRelayTokens({ channels, expiresAt: Math.min(Date.now() + RELAY_TOKEN_TTL_MS, grant.expiresAt) });
+  const minted = signWorkspaceRelayTokens({ channels, expiresAt: Math.min(Date.now() + (message.lifetime === 'long' ? RELAY_LONG_TOKEN_TTL_MS : RELAY_TOKEN_TTL_MS), grant.expiresAt) });
   return reply(200, {
     url, token: minted.token, expiresAt: minted.expiresAt,
     channels: message.peers.map((peer, index) => ({ peer, channel: channels[index], token: minted.channels[index] })),
