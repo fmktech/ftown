@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, realpathSync, chmodSync, renameSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { cleanup as ndcCleanup } from 'node-datachannel';
-import { configureUpdateOptions } from './update-options.js';
+import { configureUpdateOptions, updatesEnabled } from './update-options.js';
 
 import { CentrifugoClient } from './centrifugo-client.js';
 import { WatchRegistry } from './direct-transport/watch-registry.js';
@@ -1130,13 +1130,13 @@ program
       catch { return false; }
     })();
     let stopping = false;
-    const workspaceUpdates = !workspaceConfigured || program.getOptionValueSource('allowUpdates') === 'cli';
+    const allowUpdates = updatesEnabled(program, workspaceConfigured, process.env.FTOWN_BACKGROUND_BRIDGE === '1');
     const updates = new BridgeUpdateCoordinator({
       bridgeId, currentVersion: BRIDGE_VERSION, stagingRoot, resuming: !!updateRestart,
       restart: { mode: workspaceConfigured ? 'workspace' : opts.local ? 'local' : 'cloud',
         background: process.env.FTOWN_BACKGROUND_BRIDGE === '1', home: updateHome, dataDir: join(updateHome, '.ftown', 'data'), cwd: process.cwd(),
         apiUrl: opts.apiUrl, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id },
-      support: () => !opts.allowUpdates || !workspaceUpdates || networkLocalOnly || stopping ? 'not_enabled' : process.platform === 'win32' || !!opts.solo ||
+      support: () => !allowUpdates || networkLocalOnly || stopping ? 'not_enabled' : process.platform === 'win32' || !!opts.solo ||
         !canonicalLaunch || realpathSync(dataDir) !== realpathSync(defaultDataDir) ? 'unsupported_launch' : null,
       busy: async () => {
         if (!resurrectionComplete || watchReattachInFlight.size) return true;

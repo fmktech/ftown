@@ -480,11 +480,11 @@ Initialize the first bridge or join an existing workspace, then run `ftown start
 
 ## Upgrade notes
 
-Enable automatic upgrades for an enrolled workspace bridge with
-`ftown start --allow-updates`. This opts the installed CLI into the stable npm
-release channel. Supported bridges check every 30 minutes. Run with
-`--no-allow-updates` to disable assisted upgrades. For a service manager, let
-the manager own upgrades and use `--foreground --no-allow-updates`.
+A bridge started with `ftown start` upgrades itself from the stable npm release
+channel. Supported bridges check every 30 minutes. Run with
+`--no-allow-updates` to disable automatic and dashboard upgrades. A workspace
+bridge run with `--foreground` upgrades only with `--allow-updates`, so a service
+manager keeps control of its own process.
 You can also start an update from Computers. Running tmux sessions stay active while
 the bridge restarts and reattaches. Updates wait for direct sessions to finish. Windows, Solo, development builds, custom
 instances and service-managed bridges use their normal manager or manual setup

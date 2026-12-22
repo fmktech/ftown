@@ -13,8 +13,8 @@ ftown start
 
 `ftown start` backgrounds the bridge and writes to `~/.ftown/logs/bridge.log`.
 Use `ftown stop` for graceful shutdown or `ftown start --foreground` to keep
-the bridge attached to its terminal. Start an installed bridge with
-`--allow-updates` to opt into periodic upgrades from the stable npm release channel.
+the bridge attached to its terminal. A background bridge upgrades itself from the
+stable npm release channel. Pass `--no-allow-updates` to turn that off.
 
 The strict policy is the default. Keep the recovery kit and its passphrase available separately. In another terminal on that bridge, run `ftown invite`. Run the displayed `ftown join` command on the new bridge and paste the invitation secret when prompted. Compare the confirmation code on both computers. Approve that exact request on the enrollment bridge, then start the new bridge. Invitations expire after ten minutes and admit one identity. `ftown workspace pending` lists pending approvals and `ftown workspace cancel <invite-id>` cancels one.
 
