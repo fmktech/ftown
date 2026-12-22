@@ -1,5 +1,6 @@
+import { BrokerCooldownError } from './pq/broker-gate.js';
 import { RelayClient, RelayAuthorizationError, RELAY_MAX_PEERS, type RelayChannel, type RelayClientOptions } from './pq/relay-client.js';
-import { exactRecord, parseSignal, type SignalFrame } from './rendezvous-wire.js';
+import { exactRecord, parseSignal, sharedDelay, type SignalFrame } from './rendezvous-wire.js';
 
 /**
  * Bridge-to-bridge rendezvous signals over the workspace relay, so an idle bridge can be dialled without polling the
@@ -29,7 +30,6 @@ export interface SignalRelayOptions {
 }
 
 const WIRE_TYPE = 'rendezvous-signal';
-const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
 
 export function createSignalRelay(options: SignalRelayOptions): SignalRelay {
   const retryMs = options.retryMs ?? 30_000;
@@ -43,7 +43,7 @@ export function createSignalRelay(options: SignalRelayOptions): SignalRelay {
   const notify = () => { for (const waiter of [...waiters]) waiter(); };
 
   const fail = () => {
-    retryAt = Date.now() + jitter(delay);
+    retryAt = Date.now() + sharedDelay(delay);
     delay = Math.min(delay * 2, maxRetryMs);
   };
   const drop = () => {
@@ -112,6 +112,8 @@ export function createSignalRelay(options: SignalRelayOptions): SignalRelay {
       }).catch((error: unknown) => {
         if (client !== source) return;
         drop();
+        // Nothing was sent, so this is not another failure of this connection.
+        if (error instanceof BrokerCooldownError) { retryAt = error.retryAt + Math.random() * 5_000; return; }
         // A pending grant refuses the whole batch; wait longer than for a transient outage.
         if (error instanceof RelayAuthorizationError) delay = Math.max(delay, retryMs * 2);
         fail();

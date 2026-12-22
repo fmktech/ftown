@@ -3,16 +3,19 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { localWorkspaceMember } from './device.js';
 import { append, createSigningKey, digest, transaction, installWriter, readWorkspace, type WorkspaceSnapshot } from './authority.js';
 import { sealRendezvousDescription, workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
 import { BROKER_MAX_GRANT_TTL_MS, newSignalId, parseBrokerRequest, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
+import { resetBrokerGates } from './pq/broker-gate.js';
 import { WorkspaceRendezvous, type Introduction } from './rendezvous.js';
 
 const offerSdp = 'v=0\r\na=candidate:1 1 UDP 1 192.0.2.13 12345 typ host\r\n';
 const answerSdp = 'v=0\r\na=candidate:2 1 UDP 1 192.0.2.14 12345 typ host\r\n';
+
+beforeEach(resetBrokerGates);
 
 test('a local-only bridge introduces two trusted peers on one direct hop with opaque, replay-safe offers', {
   skip: !workspaceRendezvousCryptoAvailable(),
@@ -301,6 +304,8 @@ test('overlapping broker exchanges receive replies published before the second s
   assert.deepEqual(await second, { sdp: answerSdp });
   secondDialCompleted = true;
   await assert.rejects(dial(randomUUID()), { status: 503 });
+  await assert.rejects(dial(randomUUID()), { name: 'BrokerCooldownError' });
+  resetBrokerGates();
   const stopped = assert.rejects(dial(randomUUID()), /No direct path|stopped|aborted/);
   await publishingOnClose.promise;
   exchange.close();

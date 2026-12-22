@@ -1,6 +1,7 @@
 // Relay connection for workspace pair channels. Runs in browsers and Node: no Node-only imports. rendezvous-wire.ts
 // imports node:crypto, so the relay naming and response checks it defines are mirrored here and kept equal by tests.
 import { Centrifuge, UnauthorizedError, type Subscription } from 'centrifuge';
+import { brokerFetch } from './broker-gate.js';
 import { decodeBase64Url } from './relay-stream.js';
 
 export const RELAY_PATH = '/api/workspace/rendezvous';
@@ -133,11 +134,11 @@ export class RelayClient {
     if (!peers.length || peers.length > RELAY_MAX_PEERS || new Set(peers).size !== peers.length ||
         !peers.every(peer => address(peer) && peer !== this.options.identity.peer)) throw new Error('Invalid relay peers');
     const { namespace, peer, secret } = this.options.identity;
-    const response = await this.options.fetch(this.endpoint, {
+    const response = await brokerFetch(this.endpoint, {
       method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(10_000)]), headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'relay', namespace, peer, secret, peers, lifetime: 'long' }),
-    });
+    }, this.options.fetch);
     if (response.status === 400 || response.status === 401 || response.status === 403) {
       await response.body?.cancel();
       throw new RelayAuthorizationError(response.status);
