@@ -279,13 +279,29 @@ test('child idle waits three uninterrupted minutes, repeated Stop does not reset
   await becomeIdle(f.store); const original = (await f.ledger()).idleCycle;
   await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1); assert.equal(f.signals.length, 0);
   await f.store.record('s1', 'Stop', {}); assert.deepEqual((await f.ledger()).idleCycle, original);
-  await f.advance(1); assert.deepEqual(f.signals, [{ sessionId: 's1', cycleId: original.id, startedAt: original.startedAt }]);
+  await f.advance(1); assert.deepEqual(f.signals, [{ sessionId: 's1', cycleId: original.id, startedAt: original.startedAt, workStartedAt: original.startedAt }]);
   assert.equal((await f.ledger()).idleCycle.notifiedAt, new Date(f.time.options.now()).toISOString());
   await f.store.record('s1', 'Stop', {}); await f.advance(600_000);
   assert.equal(f.signals.length, 1); assert.equal(f.emitted.length, 0, 'no human idle notice');
   await becomeIdle(f.store); const next = (await f.ledger()).idleCycle; assert.notEqual(next.id, original.id);
   await f.advance(IDLE_NOTIFICATION_DELAY_MS - 1); assert.equal(f.signals.length, 1);
   await f.advance(1); assert.equal(f.signals[1].cycleId, next.id);
+});
+test('the idle signal says when the preceding work began, and omits it when the start was not seen', async (t) => {
+  const f = await notifications(t); const at = () => new Date(f.time.options.now()).toISOString();
+  const started = at(); await f.store.record('s1', 'UserPromptSubmit', {}); f.time.advance(60_000);
+  await f.store.record('s1', 'PreToolUse', {}); await f.store.record('s1', 'Stop', {});
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS); assert.equal(f.signals.at(-1)?.workStartedAt, started);
+  const resumed = at(); await f.store.record('s1', 'PreToolUse', {}); f.time.advance(60_000); await f.store.record('s1', 'Stop', {});
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS); assert.equal(f.signals.at(-1)?.workStartedAt, resumed);
+  await f.store.record('s1', 'UserPromptSubmit', {}); f.time.advance(60_000);
+  const midTurn = at(); await f.store.record('s1', 'UserPromptSubmit', {}); f.time.advance(60_000); await f.store.record('s1', 'Stop', {});
+  await f.advance(IDLE_NOTIFICATION_DELAY_MS); assert.equal(f.signals.at(-1)?.workStartedAt, midTurn);
+  await f.store.record('s1', 'UserPromptSubmit', {}); f.store.stopNotifications();
+  const restarted = new AttentionStore(f.resolve, 500, undefined, f.options); t.after(() => { restarted.stopNotifications(); });
+  await restarted.record('s1', 'PostToolUse', {}); await restarted.record('s1', 'Stop', {});
+  f.time.advance(IDLE_NOTIFICATION_DELAY_MS); await restarted.list('s1');
+  assert.equal(f.signals.length, 4); assert.equal(f.signals.at(-1)?.workStartedAt, undefined);
 });
 test('question pushes remain immediate and deduplicated while idle produces no push', async (t) => {
   const f = await notifications(t); await becomeIdle(f.store);

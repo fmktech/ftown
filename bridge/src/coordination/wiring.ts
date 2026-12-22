@@ -343,16 +343,23 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
       parentAlive: deps.parentAlive,
       send: mailParent,
       async loadCursor(id) {
+        let content: string;
+        try { content = await readFile(cursorFile(id), 'utf8'); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error; // A transient read failure must not reset the position.
+        }
+        const seq = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0;
         try {
-          const value = (JSON.parse(await readFile(cursorFile(id), 'utf8')) as { cursor?: unknown }).cursor;
-          return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+          const { cursor, quiet } = JSON.parse(content) as { cursor?: unknown; quiet?: unknown };
+          return seq(cursor) ? { cursor, ...(seq(quiet) ? { quiet } : {}) } : null;
         } catch { return null; }
       },
-      async saveCursor(id, seq) {
+      async saveCursor(id, position) {
         const file = cursorFile(id);
         await mkdir(deps.store.sessionDir(id), { recursive: true, mode: 0o700 });
-        const tmp = `${file}.${process.pid}.${seq}.tmp`;
-        await writeFile(tmp, JSON.stringify({ cursor: seq }), { mode: 0o600 });
+        const tmp = `${file}.${process.pid}.${position.cursor}.tmp`;
+        await writeFile(tmp, JSON.stringify(position), { mode: 0o600 });
         await rename(tmp, file);
       },
       now: deps.now,

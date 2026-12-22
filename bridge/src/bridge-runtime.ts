@@ -1460,6 +1460,7 @@ program
           await attentionStore.restoreIdleNotifications(knownSessions
             .filter(session => session.status === 'running' && session.shellType !== 'shell')
             .map(session => session.id));
+          coordination.childUpdates?.resume(knownSessions.filter(session => session.status === 'running').map(session => session.id));
           if (updateRestart && !shutdownRun) {
             if (!bridgePointerPublished) throw new Error('Update restart pointer unavailable');
             await finishUpdateRestartAdmission(updateAdmission, () => reportUpdateReady({ version: BRIDGE_VERSION, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id }));
