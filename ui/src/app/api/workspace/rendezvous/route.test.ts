@@ -77,16 +77,44 @@ describe('relay tokens', () => {
     });
   });
 
-  test('a client asking for the long lifetime gets four hours, still capped by its grant', async () => {
-    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 6 * 3_600_000 });
-    let body = await (await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()], lifetime: 'long' })).json() as { expiresAt: number };
-    expect(body.expiresAt).toBeLessThanOrEqual(Date.now() + 4 * 3_600_000);
-    expect(body.expiresAt).toBeGreaterThan(Date.now() + 4 * 3_600_000 - 10_000);
+  test('long lifetimes expire together, at most four hours away, still capped by the grant', async () => {
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 24 * 3_600_000 });
+    const long = async () => (await (await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()], lifetime: 'long' })).json() as { expiresAt: number });
+    let body = await long();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const period = 3.5 * 3_600_000;
+      const boundary = Math.ceil(Date.now() / period) * period;
+      const at = async (ms: number) => { vi.setSystemTime(boundary + ms); return (await long()).expiresAt - boundary; };
+      expect(await at(1)).toBe(period);
+      expect(await at(period - 30 * 60_000)).toBe(period);
+      // Renewed just before the shared expiry: the next one, still within four hours.
+      expect(await at(period - 30 * 60_000 + 1)).toBe(2 * period);
+      expect(await at(period - 10_000)).toBe(2 * period);
+    } finally { vi.useRealTimers(); }
     const grantExpiry = Date.now() + 600_000;
     mocks.authorizeRelay.mockResolvedValue({ expiresAt: grantExpiry });
     body = await (await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()], lifetime: 'long' })).json() as { expiresAt: number };
     expect(body.expiresAt).toBe(Math.floor(grantExpiry / 1000) * 1000);
     expect((await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()], lifetime: 'day' })).status).toBe(400);
+  });
+
+  test('a caller over its limit is refused without the database until its window ends', async () => {
+    const caller = { type: 'relay', namespace, peer: id(), secret: id(), peers: [id()] };
+    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 3_600_000 });
+    mocks.consumeRateLimit.mockImplementation(async (scope: string) =>
+      scope === 'workspace-rendezvous-relay' ? { allowed: false, retryAfterMs: 20_000 } : { allowed: true });
+    const queries = () => mocks.consumeRateLimit.mock.calls.filter(([scope]) => scope === 'workspace-rendezvous-relay').length;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      expect((await post(caller)).status).toBe(429);
+      expect((await post(caller)).status).toBe(429);
+      expect(queries()).toBe(1);
+      mocks.consumeRateLimit.mockResolvedValue({ allowed: true });
+      vi.setSystemTime(Date.now() + 20_001);
+      expect((await post(caller)).status).toBe(200);
+      expect(queries()).toBe(2);
+    } finally { vi.useRealTimers(); }
   });
 
   test('token lifetime is capped at five minutes', async () => {

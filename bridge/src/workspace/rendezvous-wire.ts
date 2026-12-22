@@ -21,6 +21,22 @@ export const RELAY_TOKEN_TTL_MS = 5 * 60_000;
  * past the grant's expiry.
  */
 export const RELAY_LONG_TOKEN_TTL_MS = 4 * 60 * 60_000;
+/** Long tokens expire together, at multiples of this period, so all renewals share one wake of the hosted database. */
+const RELAY_EXPIRY_PERIOD_MS = 3.5 * 60 * 60_000;
+const RELAY_MIN_LONG_TTL_MS = RELAY_LONG_TOKEN_TTL_MS - RELAY_EXPIRY_PERIOD_MS;
+/** The next shared expiry at least 30 minutes and at most `RELAY_LONG_TOKEN_TTL_MS` away. */
+export function relayLongExpiry(now: number): number {
+  return Math.ceil((now + RELAY_MIN_LONG_TTL_MS) / RELAY_EXPIRY_PERIOD_MS) * RELAY_EXPIRY_PERIOD_MS;
+}
+const SHARED_RETRY_PERIOD_MS = 30 * 60_000;
+/**
+ * A retry delay near `ms`. Short ones are jittered. Long ones end at a shared half-hour mark, so every bridge's rare
+ * retries fall together and the hosted database can sleep in between.
+ */
+export function sharedDelay(ms: number, now = Date.now()): number {
+  if (ms < SHARED_RETRY_PERIOD_MS / 2) return Math.round(ms * (0.8 + Math.random() * 0.4));
+  return Math.ceil((now + ms / 2) / SHARED_RETRY_PERIOD_MS) * SHARED_RETRY_PERIOD_MS - now + Math.round(Math.random() * 10_000);
+}
 export const RELAY_NAMESPACE = 'wsr';
 const MAX_RELAY_URL_LENGTH = 2048;
 const MAX_RELAY_JWT_LENGTH = 4096;

@@ -5,29 +5,43 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { beforeEach, type TestContext } from 'node:test';
 import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { localWorkspaceMember } from './device.js';
 import type { WorkspaceMember, WorkspaceSnapshot } from './authority.js';
 import { createSignalRelay } from './bridge-signal-relay.js';
 import type { RelayChannel, RelayClientOptions } from './pq/relay-client.js';
-import { RELAY_LONG_TOKEN_TTL_MS } from './pq/relay-client.js';
+import { BrokerCooldownError, resetBrokerGates } from './pq/broker-gate.js';
+import { RendezvousBroker } from './rendezvous-client.js';
 import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
-import { BROKER_TOKEN_TTL_MS, newSignalId, parseBrokerRequest, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
+import { BROKER_TOKEN_TTL_MS, newSignalId, parseBrokerRequest, relayLongExpiry, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
 import { WorkspaceRendezvous } from './rendezvous.js';
+
+beforeEach(resetBrokerGates);
 
 const HOUR = 60 * 60_000;
 const offerSdp = 'v=0\r\na=candidate:1 1 UDP 1 192.0.2.13 12345 typ host\r\n';
 const answerSdp = 'v=0\r\na=candidate:2 1 UDP 1 192.0.2.14 12345 typ host\r\n';
 
-type Tally = Map<string, { requests: number; bytes: number }>;
+type Tally = Map<string, { requests: number; bytes: number; at: number[] }>;
+
+/** Neon keeps its compute running for five minutes after the last query. */
+const DATABASE_IDLE_MS = 5 * 60_000;
+function databaseAwakeMs(tally: Tally): number {
+  let awake = 0, until = 0;
+  for (const at of [...tally.values()].flatMap(row => row.at).sort((a, b) => a - b)) {
+    awake += at + DATABASE_IDLE_MS - Math.max(at, until);
+    until = at + DATABASE_IDLE_MS;
+  }
+  return awake;
+}
 
 /** In-memory broker with the hosted route's semantics for credential, poll, signal, grant and relay requests. */
 function fakeBroker(tally: Tally) {
   const mailbox: SignalFrame[] = [];
   const count = (key: string, bytes: number) => {
-    const row = tally.get(key) ?? { requests: 0, bytes: 0 };
-    row.requests++; row.bytes += bytes;
+    const row = tally.get(key) ?? { requests: 0, bytes: 0, at: [] };
+    row.at.push(Date.now()); row.requests++; row.bytes += bytes;
     tally.set(key, row);
   };
   const tokens = new Map<string, string>();
@@ -66,21 +80,22 @@ function fakeBroker(tally: Tally) {
       case 'grant':
         return reply(200, { accepted: true });
       case 'relay':
-        return reply(200, { url: 'wss://relay.example/connection/websocket', token: 'a.b.c', expiresAt: Date.now() + RELAY_LONG_TOKEN_TTL_MS, channels: [] });
+        return reply(200, { url: 'wss://relay.example/connection/websocket', token: 'a.b.c', expiresAt: relayLongExpiry(Date.now()), channels: [] });
     }
   };
   return { fetch: fetcher };
 }
 
 /**
- * Stands in for Centrifugo and RelayClient: one broker request to connect and one per token lifetime to renew the connection
+ * Stands in for Centrifugo and RelayClient: one broker request to connect and one shortly before each token expiry to renew the connection
  * with its channels together, the cadence relay-client.test.ts asserts for the real client.
  */
 function fakeRelayNetwork() {
   const subscribers = new Map<string, Set<{ self: string; deliver(data: unknown): void }>>();
   const key = (a: string, b: string) => [a, b].sort().join('|');
   return (options: RelayClientOptions) => {
-    let renewal: ReturnType<typeof setInterval> | undefined;
+    let renewal: ReturnType<typeof setTimeout> | undefined;
+    const renew = () => { renewal = setTimeout(() => { void request(); renew(); }, relayLongExpiry(Date.now()) - 10_000 - Date.now()); };
     const joined: { key: string; entry: { self: string; deliver(data: unknown): void } }[] = [];
     const request = () => options.fetch('https://broker.example/api/workspace/rendezvous', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -89,7 +104,7 @@ function fakeRelayNetwork() {
     return {
       async connect(): Promise<RelayChannel[]> {
         await request();
-        renewal = setInterval(() => { void request(); }, RELAY_LONG_TOKEN_TTL_MS - 10_000);
+        renew();
         return options.peers.map(peer => {
           const listeners: ((data: unknown) => void)[] = [];
           const entry = { self: options.identity.peer, deliver: (data: unknown) => { for (const listener of listeners) listener(data); } };
@@ -107,7 +122,7 @@ function fakeRelayNetwork() {
         });
       },
       close() {
-        clearInterval(renewal);
+        clearTimeout(renewal);
         for (const { key: channelKey, entry } of joined) subscribers.get(channelKey)?.delete(entry);
       },
     };
@@ -185,7 +200,7 @@ for (const scenario of ['wakes', 'asleep'] as const) test(`a four-bridge workspa
   const before = BEFORE[scenario];
   const total = totals(tally);
   if (process.env.FTOWN_TRAFFIC_REPORT === '1') {
-    console.log(JSON.stringify({ scenario, total, byOperation: Object.fromEntries([...tally].sort()) }, null, 1));
+    console.log(JSON.stringify({ scenario, total, byOperation: Object.fromEntries([...tally].sort().map(([key, { requests, bytes }]) => [key, { requests, bytes }])) }, null, 1));
   }
   assert.equal(dialed, true, 'the waking bridge could not reach an online bridge');
   // Budget: more than ten times below the measured baseline, for both request count and bytes.
@@ -217,7 +232,7 @@ test('steady state with every bridge linked and five open dashboards stays withi
   t.mock.method(globalThis, 'fetch', broker.fetch);
   const roster: WorkspaceSnapshot = {
     workspaceId, generation: 1, revision: 1, head: newSignalId(), policy: 'strict', writerId: members[0].id,
-    leaseUntil: Date.now() + 6 * HOUR, members, revoked: [], rendezvousNamespace: newSignalId(),
+    leaseUntil: Date.now() + 9 * HOUR, members, revoked: [], rendezvousNamespace: newSignalId(),
   };
   const relays = fakeRelayNetwork();
   const nodes: WorkspaceRendezvous[] = [];
@@ -251,12 +266,66 @@ test('steady state with every bridge linked and five open dashboards stays withi
   // Let start-up settle, then measure one steady-state hour.
   for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 1000) { t.mock.timers.tick(1000); await flush(); }
   tally.clear();
-  // Four hours, a whole relay token lifetime, averaged per hour.
-  for (let elapsed = 0; elapsed < 4 * HOUR; elapsed += 1000) { t.mock.timers.tick(1000); await flush(); }
-  const total = totals(tally).requests / 4 + APP_VERSION_CHECKS_PER_HOUR;
+  // Two whole relay token periods, averaged per hour.
+  for (let elapsed = 0; elapsed < 7 * HOUR; elapsed += 1000) { t.mock.timers.tick(1000); await flush(); }
+  const total = totals(tally).requests / 7 + APP_VERSION_CHECKS_PER_HOUR;
   if (process.env.FTOWN_TRAFFIC_REPORT === '1') {
-    console.log(JSON.stringify({ scenario: 'steady', total, version: APP_VERSION_CHECKS_PER_HOUR, byOperation: Object.fromEntries([...tally].sort()) }, null, 1));
+    console.log(JSON.stringify({ scenario: 'steady', total, version: APP_VERSION_CHECKS_PER_HOUR, byOperation: Object.fromEntries([...tally].sort().map(([key, { requests, bytes }]) => [key, { requests, bytes }])) }, null, 1));
   }
   assert.equal(tally.get('poll:offer')?.requests ?? 0, 0, 'linked bridges must not poll the offer mailbox');
+  // Every renewal shares two wakes of the database.
+  assert.ok(databaseAwakeMs(tally) <= 12 * 60_000, `the database is awake ${databaseAwakeMs(tally) / 60_000} minutes in seven hours`);
   assert.ok(total <= 10, `steady state makes ${total} hosted requests per hour`);
+});
+
+/** Two linked bridges online for several hours while the other two are away. */
+async function twoAway(t: TestContext, hours: number, options: { relay: boolean; fetch?: typeof fetch }) {
+  const root = await mkdtemp(join(tmpdir(), 'ftown-traffic-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspaceId = newSignalId();
+  const dirs = ['a', 'b', 'c', 'd'].map(name => join(root, name));
+  const members: WorkspaceMember[] = [];
+  for (const dir of dirs) members.push(await localWorkspaceMember(dir, workspaceId));
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+  const tally: Tally = new Map();
+  t.mock.method(globalThis, 'fetch', options.fetch ?? fakeBroker(tally).fetch);
+  const roster: WorkspaceSnapshot = {
+    workspaceId, generation: 1, revision: 1, head: newSignalId(), policy: 'strict', writerId: members[3].id,
+    leaseUntil: Date.now() + (hours + 1) * HOUR, members, revoked: [], rendezvousNamespace: newSignalId(),
+  };
+  const relays = fakeRelayNetwork();
+  const nodes = [0, 1].map(index => new WorkspaceRendezvous({
+    dataDir: dirs[index], snapshot: () => roster, memberId: members[index].id, signingKey: loadPeerPqIdentity(dirs[index])!.key,
+    localOnly: false, brokerOrigin: 'https://broker.example', presence: true, linked: () => [members[1 - index].id],
+    accept: async () => ({ sdp: answerSdp }),
+    introduce: async () => { throw new Error('No introducer'); },
+    signalRelay: options.relay ? onFrame => createSignalRelay({ brokerOrigin: 'https://broker.example', onFrame, client: relays }) : null,
+  }));
+  t.after(() => nodes.forEach(node => node.close()));
+  nodes.forEach(node => node.start());
+  for (let elapsed = 0; elapsed < hours * HOUR; elapsed += 1000) {
+    t.mock.timers.tick(1000);
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  }
+  return tally;
+}
+
+for (const relay of [true, false]) test(`bridges that are away let the hosted database sleep (${relay ? 'relay channel open' : 'mailbox only'})`, {
+  skip: !workspaceRendezvousCryptoAvailable(), timeout: 120_000,
+}, async t => {
+  const tally = await twoAway(t, 7, { relay });
+  const requests = totals(tally).requests, awake = databaseAwakeMs(tally) / 60_000;
+  if (process.env.FTOWN_TRAFFIC_REPORT === '1') console.log(JSON.stringify({ scenario: 'away', relay, requests, awakeMinutes: awake }));
+  assert.ok(requests <= (relay ? 10 : 120), `${requests} requests in seven hours`);
+  assert.ok(awake <= (relay ? 20 : 120), `the database is awake ${awake} minutes in seven hours`);
+});
+
+test('a broker outage does not turn into a request storm', {
+  skip: !workspaceRendezvousCryptoAvailable(), timeout: 120_000,
+}, async t => {
+  let calls = 0;
+  await twoAway(t, 1, { relay: false, fetch: async () => { calls++; return Response.json({ error: 'unavailable' }, { status: 503 }); } });
+  assert.ok(calls >= 10 && calls <= 30, `${calls} requests during an hour-long outage`);
+  await assert.rejects(new RendezvousBroker('https://broker.example').grant(
+    { type: 'grant', authority: newSignalId(), peer: newSignalId(), revision: 1, grant: null }, new AbortController().signal), BrokerCooldownError);
 });

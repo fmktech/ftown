@@ -4,13 +4,16 @@ import { createBrowserSessionAuthority } from './browser-authority.js';
 import { BrowserSessionServer, type BrowserSessionApplication } from './browser-session.js';
 import { loadWorkspaceRendezvousKey } from './device.js';
 import { browserInviteGrants } from './enrollment.js';
+import { BrokerCooldownError } from './pq/broker-gate.js';
 import { RelayClient, RelayAuthorizationError, RELAY_MAX_PEERS, type RelayChannel } from './pq/relay-client.js';
 import { inviteRelayId } from './pq/relay-identity.js';
 import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
 import { RendezvousBroker, RendezvousBrokerError } from './rendezvous-client.js';
-import { rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace } from './rendezvous-wire.js';
+import { rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace, sharedDelay } from './rendezvous-wire.js';
 
 const MAX_RETRY_MS = 10 * 60_000;
+/** A refusal only changes with the roster, and a new roster revision ends the wait at once. */
+const MAX_REFUSED_RETRY_MS = 30 * 60_000;
 const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
 
 type Expected = { mode: 'session'; memberId: string } | { mode: 'pair'; inviteId: string };
@@ -36,8 +39,8 @@ export function startBrowserRelay(options: Options) {
   // A refused or lost channel is retried with growing delays until the roster revision changes.
   const deny = (peer: string, at: string, first: number) => {
     const previous = denied.get(peer);
-    const wait = previous?.revision === at ? Math.min(previous.delay * 2, MAX_RETRY_MS) : first;
-    denied.set(peer, { revision: at, retryAt: Date.now() + jitter(wait), delay: wait });
+    const wait = previous?.revision === at ? Math.min(previous.delay * 2, MAX_REFUSED_RETRY_MS) : first;
+    denied.set(peer, { revision: at, retryAt: Date.now() + sharedDelay(wait), delay: wait });
   };
   let endpoints = new Map<string, Expected>();
   let client: RelayClient | undefined, namespace: string | undefined;
@@ -181,6 +184,10 @@ export function startBrowserRelay(options: Options) {
             if (!denied.has(peer)) console.warn(`[Bridge] Browser relay grant pending or refused for ${short(peer)}`);
             deny(peer, attemptRevision, 5000);
           }
+        }
+        else if (error instanceof BrokerCooldownError) {
+          note('waiting for the relay broker to recover', true);
+          retryAt = error.retryAt + Math.random() * 5_000;
         }
         else { note(`connect failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delay / 1000}s`, true); retryAt = Date.now() + jitter(delay); delay = Math.min(MAX_RETRY_MS, 2 * delay); }
         if (!existing && client === source) reset();

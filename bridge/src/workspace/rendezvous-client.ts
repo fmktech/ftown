@@ -1,3 +1,4 @@
+import { brokerFetch } from './pq/broker-gate.js';
 import {
   exactRecord, parseSignal, RENDEZVOUS_PATH, SIGNAL_BATCH_SIZE, type BrokerRequest, type SignalFrame, type SignalKind, type SignalReceipt,
 } from './rendezvous-wire.js';
@@ -18,11 +19,11 @@ export class RendezvousBroker {
   }
 
   private async post(request: BrokerRequest, signal: AbortSignal, token?: string): Promise<unknown> {
-    const response = await this.fetcher(this.url, {
+    const response = await brokerFetch(this.url, {
       method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(request), signal: AbortSignal.any([signal, AbortSignal.timeout(6_000)]),
-    });
+    }, this.fetcher);
     if (!response.ok) {
       await response.body?.cancel();
       throw new RendezvousBrokerError(response.status);

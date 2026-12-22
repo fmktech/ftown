@@ -1,11 +1,12 @@
 import { activeWriter, leaseOrdering, transaction, type WorkspaceMember, type WorkspaceSnapshot } from './authority.js';
 import { openRendezvousDescription, sealRendezvousDescription, workspaceRendezvousCryptoAvailable, type RendezvousDescription } from './rendezvous-crypto.js';
+import { BrokerCooldownError } from './pq/broker-gate.js';
 import { RendezvousBroker, RendezvousBrokerError, waitForRendezvous, type BrokerIdentity } from './rendezvous-client.js';
 import { loadWorkspaceRendezvousKey } from './device.js';
 import { createSignalRelay, type SignalRelay } from './bridge-signal-relay.js';
 import {
   exactRecord, newSignalId, parseSignal, rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace,
-  signalId, SIGNAL_TTL_MS, type SignalFrame, type SignalReceipt,
+  sharedDelay, signalId, SIGNAL_TTL_MS, type SignalFrame, type SignalReceipt,
 } from './rendezvous-wire.js';
 
 const MAX_INBOUND = 8;
@@ -16,9 +17,10 @@ const INTRODUCTION_TIMEOUT_MS = 5_000;
 const DIAL_TIMEOUT_MS = 16_000;
 /** Mailbox polling while some unlinked bridge can only reach this one through the broker. */
 export const PRESENCE_POLL_MS = 3_000;
-/** Mailbox polling for bridges without a relay channel (older versions) once relay channels cover every peer. */
-export const PRESENCE_IDLE_POLL_MS = 120_000;
-const PRESENCE_MAX_BACKOFF_MS = 5 * 60_000;
+/** How long the mailbox is polled at that rate for the same unreachable peers before the interval starts to double. */
+const PRESENCE_URGENT_MS = 60_000;
+const PRESENCE_MAX_POLL_MS = 30 * 60_000;
+const GRANT_RETRY_MS = 5_000;
 const ANSWER_POLL_MS = 2_000;
 /** How long a dial waits for a relay answer before also posting the offer to the broker mailbox. */
 const RELAY_ANSWER_MS = 4_000;
@@ -81,6 +83,8 @@ export class WorkspaceRendezvous {
   private refreshRequested = false;
   private syncedState?: string;
   private grantRetryAt = 0;
+  private grantRetryMs = GRANT_RETRY_MS;
+  private grantRetryState = '';
   private readonly synced = new Map<string, number>();
   private readonly relay?: SignalRelay;
 
@@ -171,6 +175,7 @@ export class WorkspaceRendezvous {
     const revision = leaseOrdering(roster);
     const state = `${namespace}:${roster.head}:${revision}`;
     if (this.syncedState === state) return;
+    if (this.grantRetryState !== state) { this.grantRetryState = state; this.grantRetryMs = GRANT_RETRY_MS; }
     if (Date.now() < this.grantRetryAt) throw new RendezvousBrokerError(503);
     const writer = transaction(this.options.dataDir, activeWriter);
     const authority = rendezvousAuthority(writer, context.roster.workspaceId);
@@ -189,7 +194,7 @@ export class WorkspaceRendezvous {
         await this.broker!.grant({ type: 'grant', authority, peer, revision, grant: update.grant }, this.stop.signal);
       } catch (error) {
         if (!(error instanceof RendezvousBrokerError) || error.status !== 409) {
-          this.grantRetryAt = Date.now() + (error instanceof RendezvousBrokerError && error.status === 429 ? 60_000 : 5_000);
+          this.grantRetryAt = Date.now() + (error instanceof RendezvousBrokerError && error.status === 429 ? 60_000 : GRANT_RETRY_MS);
           throw error;
         }
         // A stale/conflicting acknowledgement does not confirm this operation. Drain other peers first.
@@ -199,7 +204,9 @@ export class WorkspaceRendezvous {
       this.synced.set(key, update.grant ? revision : 0);
     }
     if (conflict) {
-      this.grantRetryAt = Date.now() + 5_000;
+      // The broker keeps refusing until the roster changes, which resets this delay.
+      this.grantRetryAt = Date.now() + (this.grantRetryMs === GRANT_RETRY_MS ? GRANT_RETRY_MS : sharedDelay(this.grantRetryMs));
+      this.grantRetryMs = Math.min(this.grantRetryMs * 2, PRESENCE_MAX_POLL_MS);
       throw conflict;
     }
     this.syncedState = state;
@@ -375,8 +382,8 @@ export class WorkspaceRendezvous {
 
   private async listen(): Promise<void> {
     let received: SignalReceipt[] = [];
-    let interval = PRESENCE_POLL_MS;
-    let nextIdlePoll = 0;
+    let watched = '', watchedSince = 0, interval = PRESENCE_POLL_MS, nextPoll = 0;
+    const slower = () => { interval = Math.min(interval * 2, PRESENCE_MAX_POLL_MS); nextPoll = Date.now() + sharedDelay(interval); };
     while (!this.stop.signal.aborted) {
       try {
         const context = this.context();
@@ -387,18 +394,24 @@ export class WorkspaceRendezvous {
           const unlinked = context.roster.members.filter(member => member.id !== context.self.id && member.role === 'bridge' &&
             member.rendezvousEncryptionKey && signalId(member.rendezvousGrantDigest) && !linked.has(member.id));
           this.syncRelay(context, unlinked.length > 0);
-          // Peers on the relay ring this bridge directly; only peers without a relay channel need the mailbox watched closely.
-          const relayed = (member: WorkspaceMember) => !!this.relay?.ready(rendezvousAddress(context.roster.workspaceId, member.id));
-          const urgent = unlinked.some(member => !relayed(member));
-          const idle = unlinked.length > 0 && !urgent && Date.now() >= nextIdlePoll;
-          if (urgent || idle || received.length) {
+          // Peers on the relay ring this bridge directly; only peers without a relay channel need the mailbox. Most of those
+          // are asleep or away, so the watch slows down until a peer, the roster or a waiting offer changes.
+          const unreachable = unlinked.filter(member => !this.relay?.ready(rendezvousAddress(context.roster.workspaceId, member.id)))
+            .map(member => member.id).sort();
+          const state = unreachable.length ? [leaseOrdering(context.roster), ...unreachable].join() : '';
+          if (state !== watched) { watched = state; watchedSince = Date.now(); interval = PRESENCE_POLL_MS; nextPoll = 0; }
+          if (received.length || (watched && Date.now() >= nextPoll)) {
             received = await this.pollOffers(context, context.brokerIdentity, received);
-            nextIdlePoll = Date.now() + PRESENCE_IDLE_POLL_MS * (0.8 + Math.random() * 0.4);
+            if (received.length) { watchedSince = Date.now(); interval = PRESENCE_POLL_MS; nextPoll = 0; }
+            else if (Date.now() - watchedSince >= PRESENCE_URGENT_MS) slower();
           }
         }
-        interval = PRESENCE_POLL_MS;
-      } catch { interval = Math.min(interval * 2, PRESENCE_MAX_BACKOFF_MS); }
-      try { await waitForRendezvous(interval, this.stop.signal); } catch { return; }
+      } catch (error) {
+        received = [];
+        if (error instanceof BrokerCooldownError) nextPoll = error.retryAt;
+        else slower();
+      }
+      try { await waitForRendezvous(PRESENCE_POLL_MS, this.stop.signal); } catch { return; }
     }
   }
 

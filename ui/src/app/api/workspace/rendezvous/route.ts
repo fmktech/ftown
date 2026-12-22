@@ -2,12 +2,12 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { BoundedJsonError, readBoundedJson } from '@/lib/bounded-json';
 import { rateLimitKeyIp } from '@/lib/client-ip';
-import { consumeRateLimit } from '@/lib/login-rate-limit';
+import { consumeRateLimit, type RateLimitConfig } from '@/lib/login-rate-limit';
 import { signWorkspaceRelayTokens } from '@/lib/relay-jwt';
 import { getRequiredSecret } from '@/lib/secrets';
 import {
   BROKER_TOKEN_TTL_MS, decodeSignalBytes, MAX_RENDEZVOUS_REQUEST_BYTES, parseBrokerRequest, relayPairChannel, relayUrl,
-  rendezvousNamespace, RELAY_LONG_TOKEN_TTL_MS, RELAY_TOKEN_TTL_MS, signalId, type BrokerRequest,
+  relayLongExpiry, rendezvousNamespace, RELAY_TOKEN_TTL_MS, signalId, type BrokerRequest,
 } from '../../../../../../bridge/src/workspace/rendezvous-wire';
 import { authorizeRelay, enqueueSignal, getGrant, readSignals, updateGrant, type GrantIdentity } from './store';
 
@@ -15,6 +15,21 @@ export const runtime = 'nodejs';
 const headers = { 'Cache-Control': 'no-store' };
 const reply = (status: number, body: object) => NextResponse.json(body, { status, headers });
 const error = (status: number, code: string) => reply(status, { error: code });
+
+// A caller over its limit stays refused until its window ends. Remembering that here keeps the excess off the database.
+const refused = new Map<string, number>();
+async function admit(scope: string, key: string, config: RateLimitConfig): Promise<{ allowed: boolean }> {
+  const id = `${scope}\0${key}`;
+  const now = Date.now();
+  if ((refused.get(id) ?? 0) > now) return { allowed: false };
+  const result = await consumeRateLimit(scope, key, config);
+  refused.delete(id);
+  if (!result.allowed && result.retryAfterMs) {
+    if (refused.size >= 1000) refused.delete(refused.keys().next().value!);
+    refused.set(id, now + Math.min(result.retryAfterMs, config.lockoutMs));
+  }
+  return result;
+}
 
 function mac(fields: string): Buffer {
   return createHmac('sha256', getRequiredSecret('AUTH_SECRET')).update('ftown/workspace/rendezvous/token/v1\0').update(fields).digest();
@@ -48,7 +63,7 @@ async function relay(message: Extract<BrokerRequest, { type: 'relay' }>): Promis
   const grant = await authorizeRelay(message);
   if (!grant) return error(401, 'unauthorized');
   const channels = message.peers.map(peer => relayPairChannel(message.namespace, message.peer, peer));
-  const minted = signWorkspaceRelayTokens({ channels, expiresAt: Math.min(Date.now() + (message.lifetime === 'long' ? RELAY_LONG_TOKEN_TTL_MS : RELAY_TOKEN_TTL_MS), grant.expiresAt) });
+  const minted = signWorkspaceRelayTokens({ channels, expiresAt: Math.min(message.lifetime === 'long' ? relayLongExpiry(Date.now()) : Date.now() + RELAY_TOKEN_TTL_MS, grant.expiresAt) });
   return reply(200, {
     url, token: minted.token, expiresAt: minted.expiresAt,
     channels: message.peers.map((peer, index) => ({ peer, channel: channels[index], token: minted.channels[index] })),
@@ -64,15 +79,15 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (!message) return error(400, 'invalid_request');
 
     if (message.type === 'grant' || message.type === 'credential' || message.type === 'relay') {
-      const ip = await consumeRateLimit('workspace-rendezvous-ip', rateLimitKeyIp(request).slice(0, 128), { maxAttempts: 180, lockoutMs: 60_000 });
+      const ip = await admit('workspace-rendezvous-ip', rateLimitKeyIp(request).slice(0, 128), { maxAttempts: 180, lockoutMs: 60_000 });
       if (!ip.allowed) return error(429, 'rate_limited');
       if (message.type === 'grant') {
-        const admin = await consumeRateLimit('workspace-rendezvous-admin', rendezvousNamespace(message.authority), { maxAttempts: 90, lockoutMs: 60_000 });
+        const admin = await admit('workspace-rendezvous-admin', rendezvousNamespace(message.authority), { maxAttempts: 90, lockoutMs: 60_000 });
         if (!admin.allowed) return error(429, 'rate_limited');
         return await updateGrant(message) ? reply(200, { accepted: true }) : error(409, 'stale_grant');
       }
       if (message.type === 'relay') {
-        const caller = await consumeRateLimit('workspace-rendezvous-relay', `${message.namespace}:${message.peer}`, { maxAttempts: 30, lockoutMs: 60_000 });
+        const caller = await admit('workspace-rendezvous-relay', `${message.namespace}:${message.peer}`, { maxAttempts: 60, lockoutMs: 60_000 });
         if (!caller.allowed) return error(429, 'rate_limited');
         return await relay(message);
       }
@@ -84,13 +99,13 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const grant = readToken(request);
     if (!grant) return error(401, 'unauthorized');
-    const limit = await consumeRateLimit(`workspace-rendezvous-${message.type}`, `${grant.namespace}:${grant.peer}`, {
+    const limit = await admit(`workspace-rendezvous-${message.type}`, `${grant.namespace}:${grant.peer}`, {
       maxAttempts: message.type === 'poll' ? 150 : 32, lockoutMs: 60_000,
     });
     if (!limit.allowed) return error(429, 'rate_limited');
     if (message.type === 'signal') {
       if (message.frame.from !== grant.peer) return error(401, 'unauthorized');
-      const workspace = await consumeRateLimit('workspace-rendezvous-publish', grant.namespace, { maxAttempts: 120, lockoutMs: 60_000 });
+      const workspace = await admit('workspace-rendezvous-publish', grant.namespace, { maxAttempts: 120, lockoutMs: 60_000 });
       if (!workspace.allowed) return error(429, 'rate_limited');
       const result = await enqueueSignal(grant, message.frame);
       if (result === 'accepted') return reply(200, { accepted: true });
