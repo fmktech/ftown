@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { LinkDataChannel } from './peer-link.js';
 
-export const PEER_FORWARD_PATH = '/api/peers/forward';
+export { PEER_FORWARD_PATH } from './protocol/peer-routing.js';
 /** Unacknowledged DATA payload bytes allowed per direction. */
 export const PEER_FORWARD_WINDOW = 2 * 1024 * 1024;
 /** Unacknowledged DATA frames allowed per direction, beside the byte window. */

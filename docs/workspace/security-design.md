@@ -16,6 +16,18 @@ The TLS profile uses SecP384r1MLKEM1024, ML-DSA-87 and TLS_AES_256_GCM_SHA384. A
 
 The initial session uses the relay. The peers exchange WebRTC signaling inside it, then establish fresh TLS and prove the same device identity on the data channel. The dashboard can return to the encrypted relay when the direct connection is lost. The terminal requests a new screen when it reattaches. A write with uncertain delivery is left for the user to check.
 
+### Forwarded bridge links
+
+When two bridges have no direct link, one may open a tunnel through a third bridge of the same workspace that holds a pinned, non-forwarded link to each end. The tunnel is one hop. The two ends run the same pinned ML-DSA TLS session (hybrid key exchange) over it, verified against the fingerprints each already pins for the other. The carrying bridge is not a trust anchor: it receives no keys or plaintext and cannot substitute its own identity. It observes endpoints, timing and volume.
+
+Controls:
+
+- A forwarded link is never a direct link, never carries another tunnel and never introduces peers. Background discovery may use it but never opens one.
+- A direct refusal (TLS, pin or policy) suppresses forwarding to that peer.
+- The carrying bridge enforces limits: 8 tunnels, 2 per peer pair, 4 per source, 2 MiB or 1024 frames unacknowledged per direction, credit-based flow control end to end, and idle tunnels closed after 15 minutes. Setup and send operations are time-bounded.
+- Forwarded links are not kept alive when idle. Forwarding uses no hosted broker and, under `--local-only`, no STUN and no public address.
+- `FTOWN_PEER_FORWARD=0` stops a bridge from carrying tunnels for others. It can still use a tunnel through another bridge.
+
 ## Changes in authority
 
 The enrollment writer publishes relay grants scoped to current members and invitations. It retires spent invitation grants and grants for revoked devices. Bridges enforce their signed roster even during the lifetime of a relay credential. Removing a device closes its live sessions when a bridge learns of the removal. Revoking a credential closes unlock windows opened with that credential. A partitioned bridge can use its last valid lease until expiry. Enrolling new installations and changing the roster require an available writer.

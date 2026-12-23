@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { extractBridgeOption, PEER_GROUPS, peerReachability } from './peers-cli.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { extractBridgeOption, PEER_GROUPS, peerReachability, runBridges } from './peers-cli.js';
+import { secureFixture } from './security/bridge/fixtures.test.js';
 import { classifyHttp } from './security/bridge/permissions.js';
 import { LocalApiServer } from './local-api-server.js';
 import type { PeerControl } from './peer-control.js';
@@ -77,4 +81,48 @@ test('recent no-path diagnosis changes only the offline probe label', () => {
   assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now - 600_000 } }, now), '  offline');
   assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now + 1 } }, now), '  offline');
   assert.equal(peerReachability({ online: true, lastDial: { outcome: 'no-path', at: now } }, now), '  online');
+});
+
+async function listBridges(t: TestContext, peers: unknown[], args: string[]): Promise<{ lines: string[]; status: number }> {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-bridges-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const previous = process.env.FTOWN_DATA_DIR;
+  // Same layout as cli-client.test.ts: the pointer lives beside the data dir's resolved home.
+  process.env.FTOWN_DATA_DIR = join(root, '.ftown', 'data');
+  t.after(() => { if (previous === undefined) delete process.env.FTOWN_DATA_DIR; else process.env.FTOWN_DATA_DIR = previous; });
+  const secure = await secureFixture(join(root, 'secure'), (async () =>
+    new Response(JSON.stringify({ bridgeId: 'bridge-1', peers }))) as typeof fetch);
+  t.after(() => secure.security.close());
+  mkdirSync(join(root, '.ftown'));
+  writeFileSync(join(root, '.ftown', 'bridge.json'), JSON.stringify(secure.pointer));
+  t.mock.method(globalThis, 'fetch', secure.fetch);
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); });
+  const status = await runBridges(args);
+  return { lines, status };
+}
+
+const relay = { bridgeId: 'relay-1', label: 'Relay', approvedAt: '2026-11-10T12:00:00.000Z', network: 'lan', protection: 'pinned-pq-tls' };
+const far = { bridgeId: 'far-1', label: 'Far', approvedAt: '2026-11-10T12:00:00.000Z', network: 'forwarded', via: 'relay-1' };
+
+test('a forwarded peer names the listed bridge it is routed through', async t => {
+  const { lines, status } = await listBridges(t, [relay, far], []);
+  assert.equal(status, 0);
+  assert.ok(lines.includes('far-1  Far  via Relay (end-to-end pinned ML-DSA, hybrid key exchange)'), lines.join('\n'));
+});
+
+test('a forwarded peer whose via is not listed shows the bridge id', async t => {
+  const { lines } = await listBridges(t, [relay, { ...far, via: 'ghost-9' }], []);
+  assert.ok(lines.includes('far-1  Far  via ghost-9 (end-to-end pinned ML-DSA, hybrid key exchange)'), lines.join('\n'));
+});
+
+test('a forwarded peer without a via shows another bridge', async t => {
+  const { lines } = await listBridges(t, [{ ...far, via: null }], []);
+  assert.ok(lines.includes('far-1  Far  via another bridge (end-to-end pinned ML-DSA, hybrid key exchange)'), lines.join('\n'));
+});
+
+test('--json passes the forwarded network and via bridge id through unchanged', async t => {
+  const { lines, status } = await listBridges(t, [relay, far], ['--json']);
+  assert.equal(status, 0);
+  assert.deepEqual(JSON.parse(lines.join('\n')), { bridgeId: 'bridge-1', peers: [relay, far] });
 });

@@ -41,7 +41,8 @@ interface Receive extends Job {
   batchBytes: number;
   invalidBatch?: boolean;
 }
-interface Send extends Job { bridge: string; monitor?: boolean }
+/** `channel`: the link the copy began on. Its requests and frames stay there, so a better link opening mid-copy cannot break it. */
+interface Send extends Job { bridge: string; monitor?: boolean; channel?: string }
 interface History {
   status: Status;
   endpoint?: string;
@@ -246,7 +247,7 @@ export class FolderTransfers {
   }
 
   private async request(job: Send, body: Input): Promise<Input> {
-    const response = await this.peers.directHttp(job.bridge, TRANSFER_WIRE, { ...body, id: job.status.id });
+    const response = await this.peers.directHttp(job.bridge, TRANSFER_WIRE, { ...body, id: job.status.id }, job.channel);
     const data = record(response.body);
     if (response.status !== 200) throw new TransferError(typeof data.error === 'string' && WIRE_ERRORS.has(data.error)
       ? data.error : 'Recipient rejected the transfer request.');
@@ -261,6 +262,8 @@ export class FolderTransfers {
     try {
       linked = await this.peers.connectDirect(job.bridge, 'user');
       if (!linked) throw new TransferError(this.peers.connectionError?.(job.bridge) ?? 'No direct bridge link available. Folder bytes require a direct connection.');
+      job.channel = this.peers.linkChannel(job.bridge) ?? undefined;
+      if (!job.channel) throw new TransferError(this.peers.connectionError?.(job.bridge) ?? 'No direct bridge link available. Folder bytes require a direct connection.');
       signal.throwIfAborted();
       await this.request(job, { action: 'begin-binary' });
       begun = true;
@@ -283,7 +286,7 @@ export class FolderTransfers {
           const frame = Buffer.allocUnsafe(TRANSFER_ID_BYTES + length);
           tag.copy(frame);
           chunk.copy(frame, TRANSFER_ID_BYTES, offset, offset + length);
-          await this.peers.sendBinary(job.bridge, frame, signal);
+          await this.peers.sendBinary(job.bridge, frame, signal, job.channel);
           offset += length;
           queued += length;
           if (queued - job.status.bytes === TRANSFER_CREDIT_BYTES) await flush();

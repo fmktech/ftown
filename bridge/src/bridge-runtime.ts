@@ -41,6 +41,8 @@ import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHie
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
 import { PeerLinks } from './peer-link.js';
+import { PeerForwarder } from './peer-forward.js';
+import { peerForwardLinks } from './peer-forward-links.js';
 import { startPeerLan } from './peer-lan.js';
 import { parsePeerLanAddressOverrides } from './peer-lan-address.js';
 import { WorkspacePeerSync } from './workspace/peer-sync.js';
@@ -946,6 +948,16 @@ program
       });
     }
     const peerControl = new PeerControl(security, centrifugo, peerLinks);
+    // Tunnels through another bridge of the account, end-to-end pinned; FTOWN_PEER_FORWARD=0 only stops carrying them for others.
+    const peerForwarder = new PeerForwarder({
+      selfEndpointId: security.endpoint.id,
+      links: peerForwardLinks(peerLinks, peerControl, security.endpoint.id, () => security.peerBridges()),
+      enabled: process.env.FTOWN_PEER_FORWARD !== '0',
+      adopt: (peer, tunnelId, raw, server, via) => peerLinks.adoptForwarded(peer, tunnelId, raw, server, via),
+    });
+    peerLinks.setForwarder(peerForwarder);
+    peerControl.setForwarding(peerForwarder);
+    localApiServer.setPeerForwarder(peerForwarder);
     workspaceRendezvous = workspaceRuntime ? attachWorkspaceRendezvous(workspaceRuntime, security, peerLinks, peerControl, localApiServer, {
       localOnly: networkLocalOnly, brokerOrigin: browserOrigin, presence: process.env.FTOWN_WORKSPACE_PRESENCE !== '0',
     }) : undefined;

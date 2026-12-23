@@ -25,7 +25,8 @@ import { Readable } from 'node:stream';
 import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, DashboardEventPosition, InboundTransportContext, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService, applicationJson, type LedgerStatus } from './security/bridge/security.js';
 import { parseSecureEnvelope } from './security/crypto.js';
-import { PEER_BROWSER_PACKET, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
+import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
+import type { PeerForwarder } from './peer-forward.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import type { SecureExecutionObserver } from './security/bridge/execution-observer.js';
 import { observeHttpDelivery, scopedUpdateObserver } from './update-effects.js';
@@ -284,6 +285,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private peerLinks: PeerLinks | null = null;
   private rendezvous?: WorkspaceRendezvous;
   private transfers: FolderTransfers | null = null;
+  private peerForwarder?: Pick<PeerForwarder, 'handle'>;
 
   setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>): void {
     this.hostResources = hostResources;
@@ -297,6 +299,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   async closeTransfers(): Promise<void> { await this.transfers?.close(); }
 
   setWorkspaceRendezvous(rendezvous: WorkspaceRendezvous): void { this.rendezvous = rendezvous; }
+
+  /** Answers tunnel setup from other bridges; the security service admits it only on a pinned bridge link of its own. */
+  setPeerForwarder(forwarder: Pick<PeerForwarder, 'handle'>): void { this.peerForwarder = forwarder; }
 
   private instructionTimer?: NodeJS.Timeout;
 
@@ -374,6 +379,15 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const wire = (message.application.data as { body?: ApplicationJson } | null)?.body;
       const answer = await this.rendezvous.receiveIntroduction(message.principal.endpoint.id, wire);
       return answer ? { status: 200, body: applicationJson(answer) } : { status: 409, body: { error: 'signal_unavailable' } };
+    }
+    if (url.pathname === PEER_FORWARD_PATH) {
+      if (method !== 'POST' || url.search || !this.peerForwarder || !this.security || message.principal.endpoint.kind !== 'bridge')
+        return { status: 403, body: { error: 'permission_denied' } };
+      await this.security.revalidate(message.principal);
+      const body = (message.application.data as { body?: ApplicationJson } | null)?.body;
+      // The tunnel leg is bound to the link this request arrived on: its inbound channel.
+      const answer = await this.peerForwarder.handle(message.principal.endpoint.id, message.envelope.channel, body);
+      return answer.status === 200 ? { status: 200, body: { ok: true } } : { status: answer.status, body: { error: 'forward_refused' } };
     }
     if (message.principal.endpoint.kind !== 'local-cli') return { status: 403, body: { error: 'permission_denied', code: 'permission_denied' } };
     if (!this.peerControl || !this.security) return { status: 503, body: { error: 'Cross-bridge control is starting', code: 'peers_starting' } };
