@@ -8,7 +8,7 @@ import { CHUNK_BYTES, extractSnapshot, installSnapshot, readSnapshot, sha256 } f
 import { TRANSFER_CREDIT_BYTES, TRANSFER_FRAME_BYTES, TRANSFER_ID_BYTES } from './folder-transfer-protocol.js';
 import { FolderTransfers } from './folder-transfer.js';
 import { inode, TransferJournal } from './folder-transfer-journal.js';
-import type { PeerControl } from './peer-control.js';
+import { PeerTargetError, type PeerControl } from './peer-control.js';
 
 const sourceEndpoint = 'paired-sender';
 const channel = 'test-channel';
@@ -289,4 +289,200 @@ test('startup removes a recorded empty install reservation and preserves the spo
   await recovered.local({ action: 'retry', id });
   await waitFor(recovered, id, 'installed', t.signal);
   assert.equal(await readFile(join(destination, 'fixture'), 'utf8'), 'synthetic data');
+});
+
+test('sender uses user discovery and reports the connection diagnosis', { timeout: 5_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-diagnosis-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const observed = Promise.withResolvers<string | undefined>();
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async (_target: string, discovery?: string) => { observed.resolve(discovery); return false; },
+    connectionError: () => 'peer answered, but no direct path opened. Use a shared LAN or VPN.',
+    directHttp: async () => assert.fail('No data exchange without a direct link'),
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(() => transfers.close());
+  const source = join(dir, 'source');
+  await mkdir(source);
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  assert.equal(await observed.promise, 'user');
+  let status = await transfers.local({ action: 'status', id }) as Status;
+  while (status.state === 'connecting') {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    status = await transfers.local({ action: 'status', id }) as Status;
+  }
+  assert.equal(status.state, 'failed');
+  assert.match(status.error!, /answered, but no direct path opened\. Use a shared LAN or VPN\./);
+});
+
+test('remote transfer monitoring uses user discovery and preserves status and cancel safety', { timeout: 5_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-monitor-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const modes: (string | undefined)[] = [];
+  const finished = Promise.withResolvers<void>();
+  let connected = true;
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async (_target: string, mode?: string) => { modes.push(mode); return connected; },
+    connectionError: () => 'peer answered, but no direct path opened. Use a shared LAN or VPN.',
+    linkChannel: () => 'direct:bridge-link:peer:00000000-0000-4000-8000-000000000000',
+    sendBinary: async () => {},
+    directHttp: async (_target: string, _path: string, body: { action: string }) => {
+      if (body.action === 'verify') { finished.resolve(); throw new Error('lost'); }
+      return { status: 200, body: {} };
+    },
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(() => transfers.close());
+  const source = join(dir, 'source');
+  await mkdir(source);
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  await finished.promise;
+  connected = false;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const fallback = await transfers.local({ action: 'status', id }) as Status;
+  assert.equal(fallback.state, 'failed');
+  assert.match(fallback.error!, /Check transfer status on the recipient/);
+  await assert.rejects(transfers.local({ action: 'cancel', id }), /answered, but no direct path opened\. Use a shared LAN or VPN\. Cancel or discard on the recipient/);
+  await assert.rejects(transfers.local({ action: 'discard', id }), /answered, but no direct path opened\. Use a shared LAN or VPN\. Cancel or discard on the recipient/);
+  assert.deepEqual(modes, ['user', 'user', 'user', 'user']);
+});
+
+async function settle(transfers: FolderTransfers, id: string): Promise<Status> {
+  for (;;) {
+    const status = await transfers.local({ action: 'status', id }) as Status;
+    if (['installed', 'failed', 'cancelled', 'retained'].includes(status.state)) return status;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+
+test('a folder copy keeps every request and frame on the link it began on', { timeout: 5_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-channel-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'source');
+  await mkdir(source);
+  await writeFile(join(source, 'a.txt'), 'alpha');
+  await writeFile(join(source, 'b.txt'), 'beta');
+  await writeFile(join(source, 'c.txt'), 'gamma');
+  // A better link opens as soon as the first frame has gone out; the copy must not follow it.
+  let current = 'A';
+  const sent: (string | undefined)[] = [];
+  const http: { action: string; channel: string | undefined }[] = [];
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async () => true,
+    linkChannel: () => current,
+    sendBinary: async (_target: string, _frame: Buffer, _signal: AbortSignal, channel?: string) => {
+      sent.push(channel);
+      current = 'B';
+    },
+    directHttp: async (_target: string, _path: string, body: { action: string }, channel?: string) => {
+      http.push({ action: body.action, channel });
+      return body.action === 'verify' ? { status: 200, body: { state: 'installed' } } : { status: 200, body: {} };
+    },
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(() => transfers.close());
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  const status = await settle(transfers, id);
+  assert.equal(status.state, 'installed', status.error);
+  assert.ok(sent.length >= 1, 'at least one binary frame is sent');
+  assert.ok(http.some(call => call.action === 'verify'), 'the copy reaches verify');
+  assert.deepEqual([...new Set(sent)], ['A']);
+  assert.deepEqual([...new Set(http.map(call => call.channel))], ['A']);
+});
+
+test('a folder copy fails before any data exchange when its link has no channel', { timeout: 5_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-nochannel-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, 'source');
+  await mkdir(source);
+  await writeFile(join(source, 'a.txt'), 'alpha');
+  let exchanges = 0;
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async () => true,
+    linkChannel: () => null,
+    connectionError: () => 'peer answered, but no direct path opened. Use a shared LAN or VPN.',
+    sendBinary: async () => { exchanges++; },
+    directHttp: async () => { exchanges++; return { status: 200, body: {} }; },
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(() => transfers.close());
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  const status = await settle(transfers, id);
+  assert.equal(status.state, 'failed');
+  assert.equal(status.error, 'peer answered, but no direct path opened. Use a shared LAN or VPN.');
+  assert.equal(exchanges, 0);
+});
+
+/** A sender whose links the test opens and closes. Like PeerControl, a request for a closed link is refused. */
+async function relinked(t: TestContext, answer: (action: string, move: (link: string | null) => void) => Record<string, unknown>) {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-relink-'));
+  let open: string | null = 'first';
+  const http: { action: string; link: string }[] = [];
+  const reach = (channel: string | undefined) => {
+    if (open === null || (channel !== undefined && channel !== open)) throw new PeerTargetError(503, 'Direct bridge link unavailable');
+    return open;
+  };
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async () => open !== null,
+    connectionError: () => 'peer did not answer.',
+    linkChannel: () => open,
+    sendBinary: async (_target: string, _frame: Buffer, _signal: AbortSignal, channel?: string) => { reach(channel); },
+    directHttp: async (_target: string, _path: string, { action }: { action: string }, channel?: string) => {
+      http.push({ action, link: reach(channel) });
+      return { status: 200, body: answer(action, link => { open = link; }) };
+    },
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(async () => { await transfers.close(); await rm(dir, { recursive: true, force: true }); });
+  const source = join(dir, 'source');
+  await mkdir(source);
+  await writeFile(join(source, 'a.txt'), 'alpha');
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  return { transfers, id, http };
+}
+
+const sent = async (transfers: FolderTransfers, id: string) => {
+  while ((transfers as unknown as { outgoing: Map<string, unknown> }).outgoing.has(id)) await new Promise<void>(resolve => setImmediate(resolve));
+};
+
+for (const [action, wired, state] of [['status', 'status', 'installed'], ['cancel', 'cancel', 'cancelled'], ['discard', 'cancel', 'cancelled']]) {
+  test(`${action} reaches the recipient over a new link when the copy's own was lost after verify`, { timeout: 5_000 }, async t => {
+    const { transfers, id, http } = await relinked(t, (asked, move) => {
+      if (asked === 'verify') { move('second'); throw new Error('lost'); }
+      return asked === wired ? { state } : {};
+    });
+    await sent(transfers, id);
+    assert.equal((await transfers.local({ action, id }) as Status).state, state);
+    assert.deepEqual(http.at(-1), { action: wired, link: 'second' });
+  });
+}
+
+test('a sender waiting for the installation follows it to a new link', { timeout: 5_000 }, async t => {
+  const { transfers, id, http } = await relinked(t, (action, move) => {
+    if (action === 'verify') { move('second'); return { state: 'installing' }; }
+    return action === 'status' ? { state: 'installed' } : {};
+  });
+  await sent(transfers, id);
+  // Unlike status, the list asks the recipient nothing.
+  assert.equal((await transfers.local({ action: 'list' }) as Status[])[0].state, 'installed');
+  assert.deepEqual(http.slice(-2), [{ action: 'verify', link: 'first' }, { action: 'status', link: 'second' }]);
+});
+
+test('an interrupted copy is cancelled over a new link but never continued there', { timeout: 5_000 }, async t => {
+  const { transfers, id, http } = await relinked(t, (action, move) => {
+    if (action === 'begin-binary') move('second');
+    return action === 'cancel' ? { state: 'cancelled' } : {};
+  });
+  assert.equal((await settle(transfers, id)).state, 'failed');
+  assert.deepEqual(http, [{ action: 'begin-binary', link: 'first' }, { action: 'cancel', link: 'second' }]);
 });

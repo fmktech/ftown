@@ -208,3 +208,11 @@ test('session removal allows the worktree query once with keep or force', () => 
     '/api/sessions/session?worktree=', '/api/sessions/session?other=1', '/api/sessions/session?worktree=keep&other=1',
   ]) assert.throws(() => classifyHttp('DELETE', path), { code: 'permission_denied' }, path);
 });
+
+test('peer forward tunnel setup is a read-class POST with no query and no other method', () => {
+  assert.deepEqual(classifyHttp('POST', '/api/peers/forward'), { permission: 'read', mutating: false, operation: 'peer_forward', sessionId: null });
+  for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+    assert.throws(() => classifyHttp(method, '/api/peers/forward'), { code: 'permission_denied' });
+  }
+  assert.throws(() => classifyHttp('POST', '/api/peers/forward?x=1'), { code: 'permission_denied' });
+});

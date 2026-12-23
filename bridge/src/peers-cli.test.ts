@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { extractBridgeOption, PEER_GROUPS } from './peers-cli.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { extractBridgeOption, PEER_GROUPS, peerReachability, runBridges } from './peers-cli.js';
+import { secureFixture } from './security/bridge/fixtures.test.js';
 import { classifyHttp } from './security/bridge/permissions.js';
 import { LocalApiServer } from './local-api-server.js';
 import type { PeerControl } from './peer-control.js';
@@ -54,4 +58,69 @@ test('the peer list answers the CLI as an HTTP response the CLI can read', async
   assert.deepEqual(await ask('/api/peers'), { status: 200, body: { bridgeId: 'bridge-1', peers } });
   assert.deepEqual(await ask('/api/peers?probe=1'), { status: 200, body: { bridgeId: 'bridge-1', peers } });
   assert.deepEqual(probes, [false, true]);
+});
+
+test('forwarded CLI requests use user discovery', async () => {
+  const server = new LocalApiServer();
+  let discovery: string | undefined;
+  server.setSecurity({ bridgeId: 'self', revalidate: async () => {} } as unknown as BridgeSecurityService,
+    { bridgeId: 'self' } as Parameters<LocalApiServer['setSecurity']>[1], async () => null);
+  server.setPeerControl({ http: async (_target: string, _method: string, _path: string, _body: unknown, _timeout: number, mode: string) => {
+    discovery = mode; return { status: 200, body: {} };
+  } } as unknown as PeerControl);
+  await server.dispatchSecure({ principal: { endpoint: { kind: 'local-cli' }, permission: 'admin' },
+    application: { type: 'application', route: { kind: 'http', requestId: 'req', method: 'POST', path: '/api/peers/http' },
+      data: { body: { bridge: 'desk', method: 'GET', path: '/api/sessions' } }, mcp: null } } as unknown as VerifiedApplication);
+  assert.equal(discovery, 'user');
+});
+
+
+test('recent no-path diagnosis changes only the offline probe label', () => {
+  const now = 1_000_000;
+  assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now - 1 } }, now), '  reachable, no direct path');
+  assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now - 600_000 } }, now), '  offline');
+  assert.equal(peerReachability({ online: false, lastDial: { outcome: 'no-path', at: now + 1 } }, now), '  offline');
+  assert.equal(peerReachability({ online: true, lastDial: { outcome: 'no-path', at: now } }, now), '  online');
+});
+
+async function listBridges(t: TestContext, peers: unknown[], args: string[]): Promise<{ lines: string[]; status: number }> {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-bridges-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const previous = process.env.FTOWN_DATA_DIR;
+  process.env.FTOWN_DATA_DIR = root;
+  t.after(() => { if (previous === undefined) delete process.env.FTOWN_DATA_DIR; else process.env.FTOWN_DATA_DIR = previous; });
+  const secure = await secureFixture(join(root, 'secure'), (async () =>
+    new Response(JSON.stringify({ bridgeId: 'bridge-1', peers }))) as typeof fetch);
+  t.after(() => secure.security.close());
+  writeFileSync(join(root, 'bridge.json'), JSON.stringify(secure.pointer));
+  t.mock.method(globalThis, 'fetch', secure.fetch);
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); });
+  const status = await runBridges(args);
+  return { lines, status };
+}
+
+const relay = { bridgeId: 'relay-1', label: 'Relay', approvedAt: '2026-11-10T12:00:00.000Z', network: 'lan', protection: 'pinned-pq-tls' };
+const far = { bridgeId: 'far-1', label: 'Far', approvedAt: '2026-11-10T12:00:00.000Z', network: 'forwarded', via: 'relay-1' };
+
+test('a forwarded peer names the listed bridge it is routed through', async t => {
+  const { lines, status } = await listBridges(t, [relay, far], []);
+  assert.equal(status, 0);
+  assert.ok(lines.includes('far-1  Far  via Relay (end-to-end pinned ML-DSA, hybrid key exchange)'), lines.join('\n'));
+});
+
+test('a forwarded peer whose via is not listed shows the bridge id', async t => {
+  const { lines } = await listBridges(t, [relay, { ...far, via: 'ghost-9' }], []);
+  assert.ok(lines.includes('far-1  Far  via ghost-9 (end-to-end pinned ML-DSA, hybrid key exchange)'), lines.join('\n'));
+});
+
+test('a forwarded peer without a via shows another bridge', async t => {
+  const { lines } = await listBridges(t, [{ ...far, via: null }], []);
+  assert.ok(lines.includes('far-1  Far  via another bridge (end-to-end pinned ML-DSA, hybrid key exchange)'), lines.join('\n'));
+});
+
+test('--json passes the forwarded network and via bridge id through unchanged', async t => {
+  const { lines, status } = await listBridges(t, [relay, far], ['--json']);
+  assert.equal(status, 0);
+  assert.deepEqual(JSON.parse(lines.join('\n')), { bridgeId: 'bridge-1', peers: [relay, far] });
 });

@@ -16,6 +16,22 @@ The TLS profile uses SecP384r1MLKEM1024, ML-DSA-87 and TLS_AES_256_GCM_SHA384. A
 
 The initial session uses the relay. The peers exchange WebRTC signaling inside it, then establish fresh TLS and prove the same device identity on the data channel. The dashboard can return to the encrypted relay when the direct connection is lost. The terminal requests a new screen when it reattaches. A write with uncertain delivery is left for the user to check.
 
+### Forwarded bridge links
+
+Two bridges without a link of their own can open a tunnel through a third bridge of the same workspace. That bridge must hold a pinned link of its own to each end, so a tunnel is always one hop. The ends run the pinned ML-DSA TLS session of a LAN link over it and check the fingerprint each already pins for the other. Without that pin there is no tunnel.
+
+The carrying bridge is not a trust anchor. It gets no keys or plaintext, and a session it answers itself fails the pin. It does see which bridges talk, when and how much, and it can delay or drop the traffic.
+
+Controls:
+
+- Tunnel setup is accepted only from a bridge authenticated on a pinned link of its own, never over the relay or a forwarded link. Introductions follow the same rule.
+- A direct connection refused by TLS, pin or policy puts the peer's identity in doubt. No forwarded link to that peer is then opened for 10 minutes, unless a later direct attempt ends with another outcome. Finding no way to signal an attempt is not an outcome and does not lift the refusal. A forwarded link that is already open has passed its own pin check and stays open.
+- Each tunnel is bound to the exact links it was set up on, and closes when one of them closes or a member is removed.
+- A carrying bridge holds at most 8 tunnels, 2 per pair and 4 per source. Each direction may have 2 MiB or 1024 frames unacknowledged. Setup and sends have time limits, and a tunnel without data for 15 minutes closes.
+- A timer opens a forwarded link only while work waits for that peer: queued mail, ticket and discussion notices, an unfinished project move, or a question for a manager there. Retries of queued mail make no hosted signaling request. Periodic refreshes never open one and use an open one until they succeed once, with growing delays after a failure, so an unused one closes when idle. Failed forwarding backs off from 1 to 10 minutes per peer, except for user requests.
+- Forwarding makes no broker or STUN request, and with `--local-only` it advertises no public address.
+- `FTOWN_PEER_FORWARD=0` stops a bridge from carrying tunnels. It can still be an end of one.
+
 ## Changes in authority
 
 The enrollment writer publishes relay grants scoped to current members and invitations. It retires spent invitation grants and grants for revoked devices. Bridges enforce their signed roster even during the lifetime of a relay credential. Removing a device closes its live sessions when a bridge learns of the removal. Revoking a credential closes unlock windows opened with that credential. A partitioned bridge can use its last valid lease until expiry. Enrolling new installations and changing the roster require an available writer.

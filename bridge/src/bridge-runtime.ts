@@ -7,6 +7,8 @@ import { acquireReadyWorkspaceBridgeInstance, acquireSoloKeyRotation } from './w
 import { startWorkspaceBrowserGateway } from './workspace/browser-gateway.js';
 import { WorkspaceRuntime } from './workspace/runtime.js';
 import { workspaceExists } from './workspace/authority.js';
+import { maintenanceTasks } from './maintenance.js';
+import { projectDeliveries } from './project-deliveries.js';
 import { deliverDiscussionMail, discussionSession } from './project-discussion-delivery.js';
 import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
 
@@ -41,6 +43,7 @@ import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHie
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
 import { PeerLinks } from './peer-link.js';
+import { attachPeerForwarding } from './peer-forward-links.js';
 import { startPeerLan } from './peer-lan.js';
 import { parsePeerLanAddressOverrides } from './peer-lan-address.js';
 import { WorkspacePeerSync } from './workspace/peer-sync.js';
@@ -838,7 +841,7 @@ program
       store,
       remotePlanLifecycle: async (child, action) => peerOutbox.plan(child, action),
       remoteEvent: (child, event) => peerOutbox.event(child, event),
-      remoteParentRunning: (child) => localApiServer.managerCanAnswer(child),
+      remoteParentRunning: (child) => localApiServer.managerStillAnswers(child),
       remoteChildren: id => remoteChildren(id),
       remoteResultSender: (id, manager) => localApiServer.remoteResultSender(id, manager),
       attention: attentionStore,
@@ -946,6 +949,7 @@ program
       });
     }
     const peerControl = new PeerControl(security, centrifugo, peerLinks);
+    attachPeerForwarding(security, peerLinks, peerControl, localApiServer, process.env);
     workspaceRendezvous = workspaceRuntime ? attachWorkspaceRendezvous(workspaceRuntime, security, peerLinks, peerControl, localApiServer, {
       localOnly: networkLocalOnly, brokerOrigin: browserOrigin, presence: process.env.FTOWN_WORKSPACE_PRESENCE !== '0',
     }) : undefined;
@@ -1292,20 +1296,13 @@ program
       ready: () => ready && !updateAdmission.isFrozen, deliverProject });
     const ticketInbox = new TicketNotificationInbox(join(dataDir, 'ticket-inboxes', security.endpoint.id + '.sqlite'), bridgeId);
     localApiServer.setTicketInbox(ticketInbox);
-    const deliveries = new Map<string, Promise<void>>();
-    function deliverProject(id: string) {
-      if (!ready) return Promise.resolve(); // Unsent outbox records are retried on the next start.
-      const current = deliveries.get(id);
-      if (current) return current;
-      const next = Promise.all([
-        deliverTicketNotifications(projectBoards, ticketInbox, bridgeId, peerControl, id),
-        deliverDiscussionMail(projectBoards, id, bridgeId, peerControl, sid => store.loadSession(sid),
-          (session, body) => localApiServer.acceptSessionMail(session, body)),
-      ]).then(() => {})
-        .catch(() => console.error('[Bridge] Could not drain project notification outbox:', id))
-        .finally(() => { deliveries.delete(id); });
-      deliveries.set(id, next);
-      return next;
+    const deliveries = projectDeliveries((id, periodic) => Promise.all([
+      deliverTicketNotifications(projectBoards, ticketInbox, bridgeId, peerControl, id, periodic),
+      deliverDiscussionMail(projectBoards, id, bridgeId, peerControl, sid => store.loadSession(sid),
+        (session, body) => localApiServer.acceptSessionMail(session, body), periodic),
+    ]).then(() => {}).catch(() => console.error('[Bridge] Could not drain project notification outbox:', id)));
+    function deliverProject(id: string, periodic = false) {
+      return ready ? deliveries.deliver(id, periodic) : Promise.resolve(); // Unsent outbox records are retried on the next start.
     }
 
     const readBoardWorkers = async () => {
@@ -1347,7 +1344,6 @@ program
       observations.set(projectId, next);
       return next;
     }
-    let maintenance: Promise<void> | undefined;
     async function refreshProjects() {
       const projects = projectBoards.list();
       if (!projects.length) return;
@@ -1355,14 +1351,17 @@ program
         storageMoves.recover(id);
         try { await observeProject(id); }
         catch { console.error('[Bridge] Could not refresh project workers:', id); }
-        void deliverProject(id);
+        void deliverProject(id, true);
       }));
     }
+    const maintenance = maintenanceTasks({
+      'refresh project boards': refreshProjects,
+      'check waiting questions': () => coordination.escalateOrphanedParentItems(),
+    });
     const ticketTimer = setInterval(() => {
       if (!ready || updateAdmission.isFrozen) return;
       retryPeerDeliveries();
-      maintenance ??= Promise.all([refreshProjects(), coordination.escalateOrphanedParentItems()]).then(() => {}).catch(() => console.error('[Bridge] Could not refresh project boards'))
-        .finally(() => { maintenance = undefined; });
+      maintenance.tick();
     }, 30_000);
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
@@ -1464,14 +1463,17 @@ program
           }
         }
         try {
-          await resurrection.resurrectSessions();
+          const restored = resurrection.resurrectSessions();
+          localApiServer.restoringSessions(restored);
+          await restored;
           if (shutdownRun) return;
           resurrectionComplete = true;
           // Start-up sweep: parents already dead (or removed) before this
           // bridge started never hit resurrection's dead path, so escalate
           // their children's still-parent-routed items now. Idempotent with
-          // the per-session escalation resurrection just ran.
-          await coordination.escalateOrphanedParentItems();
+          // the per-session escalation resurrection just ran. Managers on other
+          // bridges are left to the 30 s check: a slow one must not delay readiness.
+          await coordination.escalateOrphanedParentItems({ remote: false });
           const knownSessions = await store.listSessions();
           await attentionStore.restoreIdleNotifications(knownSessions
             .filter(session => session.status === 'running' && session.shellType !== 'shell')
@@ -1532,7 +1534,7 @@ program
 
           const drained = await Promise.allSettled([
             nativeControl?.close(), peerOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
-            maintenance, ...deliveries.values(),
+            ...maintenance.running(), ...deliveries.running(),
             // An already-started resurrection can still attach a PTY. Detach once it finishes.
             // Bounded: a stuck startup step must never block shutdown.
             boundedStartupWait(startupWork, STARTUP_SHUTDOWN_WAIT_MS).then(() => terminalOutput.stop()),

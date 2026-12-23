@@ -73,7 +73,7 @@ function oneLine(text: string, max: number): string {
  *
  * An entry is committed here before its first attempt and removed once the peer answers. Entries for one destination session go in
  * order; sessions do not wait for each other. The receiver recognizes a repeated entry by its key, so an unconfirmed attempt is
- * safe to repeat. Only a first attempt may use hosted signaling: retries use an open link or the LAN.
+ * safe to repeat. Only a first attempt may use hosted signaling: retries use an open link, the LAN or a tunnel through another bridge.
  */
 export class PeerOutbox {
   private readonly db: DatabaseSync;
@@ -285,7 +285,7 @@ export class PeerOutbox {
     if (!peer && !this.deps.rosterCurrent()) return outOfReach();
     if (!peer || (row.endpoint && row.endpoint !== peer.endpoint)) return this.fail([row], UNPAIRED);
     if (row.expires_at <= this.now()) return this.fail([row], EXPIRED);
-    const discovery = this.fresh.delete(row.lane) ? 'on-demand' : 'background';
+    const discovery = this.fresh.delete(row.lane) ? 'on-demand' : 'queued';
     const entry = JSON.parse(row.body) as MailEntry | TeamEntry;
     const [path, body] = 'mail' in entry ? [`/api/sessions/${encodeURIComponent(entry.sessionId)}/inbox`, entry.mail]
       : 'event' in entry ? [TEAM_EVENT_PATH, entry.event]

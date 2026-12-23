@@ -133,7 +133,7 @@ test('retries back off and never ask for hosted signaling', async t => {
   assert.ok(w.attempts.length > 0 && w.attempts.length <= 40, `${w.attempts.length} attempts in an hour`);
   await w.restart();
   await w.outbox.flush();
-  assert.deepEqual([...new Set(w.attempts.map(a => a.discovery))], ['background']);
+  assert.deepEqual([...new Set(w.attempts.map(a => a.discovery))], ['queued']);
 });
 
 test('a link lost after the peer applied the mail leaves exactly one message, even after the inbox was compacted', async t => {
@@ -224,7 +224,7 @@ test('queued mail for a session that is gone is reported once per sender, even w
   await w.restart();
   await w.outbox.flush();
   assert.equal(w.notices.length, 2);
-  assert.equal(w.attempts.filter(a => a.discovery === 'background').length, 1, 'one refusal settles the whole destination');
+  assert.equal(w.attempts.filter(a => a.discovery === 'queued').length, 1, 'one refusal settles the whole destination');
 });
 
 test('a forbidden sender stops; a peer that only needs a new handshake is retried', async t => {

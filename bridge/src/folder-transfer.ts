@@ -41,7 +41,8 @@ interface Receive extends Job {
   batchBytes: number;
   invalidBatch?: boolean;
 }
-interface Send extends Job { bridge: string; monitor?: boolean }
+/** `channel`: the link the copy began on. Its requests and frames stay there, so a better link opening mid-copy cannot break it. */
+interface Send extends Job { bridge: string; monitor?: boolean; channel?: string }
 interface History {
   status: Status;
   endpoint?: string;
@@ -245,8 +246,9 @@ export class FolderTransfers {
     return this.view(job);
   }
 
-  private async request(job: Send, body: Input): Promise<Input> {
-    const response = await this.peers.directHttp(job.bridge, TRANSFER_WIRE, { ...body, id: job.status.id });
+  /** The copy itself stays on the link it began on (`channel`). The recipient answers status and cancel on any link of this bridge. */
+  private async request(job: Send, body: Input, channel?: string): Promise<Input> {
+    const response = await this.peers.directHttp(job.bridge, TRANSFER_WIRE, { ...body, id: job.status.id }, channel);
     const data = record(response.body);
     if (response.status !== 200) throw new TransferError(typeof data.error === 'string' && WIRE_ERRORS.has(data.error)
       ? data.error : 'Recipient rejected the transfer request.');
@@ -259,10 +261,12 @@ export class FolderTransfers {
     let begun = false;
     let finishing = false;
     try {
-      linked = await this.peers.connectDirect(job.bridge);
-      if (!linked) throw new TransferError('No direct bridge link available. Folder bytes require a direct connection.');
+      linked = await this.peers.connectDirect(job.bridge, 'user');
+      if (!linked) throw new TransferError(this.peers.connectionError?.(job.bridge) ?? 'No direct bridge link available. Folder bytes require a direct connection.');
+      job.channel = this.peers.linkChannel(job.bridge) ?? undefined;
+      if (!job.channel) throw new TransferError(this.peers.connectionError?.(job.bridge) ?? 'No direct bridge link available. Folder bytes require a direct connection.');
       signal.throwIfAborted();
-      await this.request(job, { action: 'begin-binary' });
+      await this.request(job, { action: 'begin-binary' }, job.channel);
       begun = true;
       job.status.state = 'copying';
       const hash = sha256();
@@ -270,7 +274,7 @@ export class FolderTransfers {
       let queued = 0;
       const flush = async () => {
         if (queued === job.status.bytes) return;
-        await this.request(job, { action: 'flush', bytes: queued });
+        await this.request(job, { action: 'flush', bytes: queued }, job.channel);
         job.status.bytes = queued;
       };
       for await (const chunk of readSnapshot(source, signal)) {
@@ -283,7 +287,7 @@ export class FolderTransfers {
           const frame = Buffer.allocUnsafe(TRANSFER_ID_BYTES + length);
           tag.copy(frame);
           chunk.copy(frame, TRANSFER_ID_BYTES, offset, offset + length);
-          await this.peers.sendBinary(job.bridge, frame, signal);
+          await this.peers.sendBinary(job.bridge, frame, signal, job.channel);
           offset += length;
           queued += length;
           if (queued - job.status.bytes === TRANSFER_CREDIT_BYTES) await flush();
@@ -293,7 +297,7 @@ export class FolderTransfers {
       signal.throwIfAborted();
       job.status.state = 'verifying';
       finishing = true;
-      let reply = await this.request(job, { action: 'verify', bytes: job.status.bytes, digest: hash.digest('hex') });
+      let reply = await this.request(job, { action: 'verify', bytes: job.status.bytes, digest: hash.digest('hex') }, job.channel);
       let interval = 50;
       while (reply.state === 'verifying' || reply.state === 'installing') {
         job.status.state = reply.state;
@@ -363,7 +367,7 @@ export class FolderTransfers {
     if (!job && history?.monitor && ['status', 'cancel', 'discard'].includes(String(action))) {
       const remote = history.monitor;
       try {
-        if (!await this.peers.connectDirect(remote.bridge)) throw new Error();
+        if (!await this.peers.connectDirect(remote.bridge, 'user')) throw new Error();
         const reply = await this.request(remote, { action: action === 'status' ? 'status' : 'cancel' });
         if (reply.state === 'verifying' || reply.state === 'installing') return { ...status, state: reply.state, error: undefined };
         delete remote.status.error;
@@ -372,7 +376,7 @@ export class FolderTransfers {
         if (terminal(remote.status.state)) history.monitor = undefined;
         return history.status;
       } catch {
-        if (action !== 'status') throw new TransferError('Recipient unreachable. Cancel or discard on the recipient.');
+        if (action !== 'status') throw new TransferError(`${this.peers.connectionError?.(remote.bridge) ?? 'Recipient unreachable.'} Cancel or discard on the recipient.`);
       }
     }
     if (action === 'status' && job) return this.current(job);

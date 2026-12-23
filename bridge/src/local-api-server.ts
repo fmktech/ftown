@@ -25,7 +25,8 @@ import { Readable } from 'node:stream';
 import type { ApplicationJson, BridgeSecurityInfo, EnrollmentPacket, DashboardEventPosition, InboundTransportContext, LocalEventPage, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService, applicationJson, type LedgerStatus } from './security/bridge/security.js';
 import { parseSecureEnvelope } from './security/crypto.js';
-import { PEER_BROWSER_PACKET, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
+import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
+import type { PeerForwarder } from './peer-forward.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import type { SecureExecutionObserver } from './security/bridge/execution-observer.js';
 import { observeHttpDelivery, scopedUpdateObserver } from './update-effects.js';
@@ -84,6 +85,7 @@ import {
   queueAttentionAnswer,
   formatParentQuestionMail,
   markArchivedWorktreeRetained,
+  type ManagerAnswer,
 } from './coordination/attention-routing.js';
 import { handleBriefRoutes } from './coordination/routes-brief.js';
 import { idleWorkRef } from './coordination/child-updates.js';
@@ -239,6 +241,11 @@ function getQueryInt(url: URL, name: string, defaultValue: number): number {
   return Number.isNaN(parsed) ? defaultValue : Math.max(0, parsed);
 }
 
+/** LAN and the delay before forwarding take up to 4 s each, setting up a tunnel up to 5 s more. */
+const MANAGER_CONNECT_MS = 15_000;
+/** Longest time after a restart in which a manager check is told that sessions are still being restored. */
+const RESTORE_MAX_MS = 120_000;
+
 export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private server: Server | null = null;
   private browserAccess: BrowserAccess | null = null;
@@ -284,6 +291,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private peerLinks: PeerLinks | null = null;
   private rendezvous?: WorkspaceRendezvous;
   private transfers: FolderTransfers | null = null;
+  private peerForwarder?: Pick<PeerForwarder, 'handle'>;
 
   setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>): void {
     this.hostResources = hostResources;
@@ -298,6 +306,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   setWorkspaceRendezvous(rendezvous: WorkspaceRendezvous): void { this.rendezvous = rendezvous; }
 
+  /** Answers tunnel setup from other bridges; the security service admits it only on a pinned bridge link of its own. */
+  setPeerForwarder(forwarder: Pick<PeerForwarder, 'handle'>): void { this.peerForwarder = forwarder; }
+
   private instructionTimer?: NodeJS.Timeout;
 
   startInstructionSync(ownBridgeId: string): void {
@@ -309,19 +320,23 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       try {
         const peers = await this.peerControl.list();
         // One initiator per pair avoids simultaneous offers. Either side can supply the winning file.
-        await Promise.allSettled(peers.filter(peer => ownBridgeId < peer.bridgeId).map(peer => this.syncInstructions(peer.bridgeId)));
+        await Promise.allSettled(peers.filter(peer => ownBridgeId < peer.bridgeId).map(peer => this.syncInstructions(peer.bridgeId, true)));
       } finally { running = false; }
     };
     this.instructionTimer = setInterval(() => { void tick().catch(() => undefined); }, 30_000);
     this.instructionTimer.unref();
   }
 
-  private async syncInstructions(target: string) {
+  private async syncInstructions(target: string, periodic = false) {
     const peers = this.peerControl;
-    if (!peers || !await peers.connectDirect(target)) throw new Error('Direct bridge link unavailable');
+    if (!peers || !await peers.connectDirect(target, periodic ? 'timer' : 'user')) throw new Error('Direct bridge link unavailable');
+    const done = periodic ? peers.periodicTurn(target, 'instructions') : () => {};
+    if (!done) throw new Error('Not due over this forwarded link');
     const result = await peers.directHttp(target, INSTRUCTIONS_SYNC, readRevision('global'));
     if (result.status !== 200) return result;
-    return { status: 200, body: mergeGlobal(result.body) };
+    const body = mergeGlobal(result.body);
+    done();
+    return { status: 200, body };
   }
 
   private async dispatchInstructions(message: VerifiedApplication, path: string): Promise<ApplicationJson> {
@@ -340,7 +355,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         if (body.scope !== 'global') throw new Error('Only global instructions are shared');
         return await this.syncInstructions(body.bridge);
       }
-      if (!await this.peerControl?.connectDirect(body.bridge)) return { status: 503, body: { error: 'Direct bridge link unavailable' } };
+      if (!await this.peerControl?.connectDirect(body.bridge, 'user')) return { status: 503, body: { error: 'Direct bridge link unavailable' } };
       return await this.peerControl!.directHttp(body.bridge, INSTRUCTIONS_WIRE, { scope: body.scope });
     } catch (error) { return { status: 400, body: { error: error instanceof Error ? error.message : 'Instruction request failed' } }; }
   }
@@ -375,6 +390,15 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const answer = await this.rendezvous.receiveIntroduction(message.principal.endpoint.id, wire);
       return answer ? { status: 200, body: applicationJson(answer) } : { status: 409, body: { error: 'signal_unavailable' } };
     }
+    if (url.pathname === PEER_FORWARD_PATH) {
+      if (method !== 'POST' || url.search || !this.peerForwarder || !this.security || message.principal.endpoint.kind !== 'bridge')
+        return { status: 403, body: { error: 'permission_denied' } };
+      await this.security.revalidate(message.principal);
+      const body = (message.application.data as { body?: ApplicationJson } | null)?.body;
+      // The tunnel leg is bound to the link this request arrived on: its inbound channel.
+      const answer = await this.peerForwarder.handle(message.principal.endpoint.id, message.envelope.channel, body);
+      return answer.status === 200 ? { status: 200, body: { ok: true } } : { status: answer.status, body: { error: 'forward_refused' } };
+    }
     if (message.principal.endpoint.kind !== 'local-cli') return { status: 403, body: { error: 'permission_denied', code: 'permission_denied' } };
     if (!this.peerControl || !this.security) return { status: 503, body: { error: 'Cross-bridge control is starting', code: 'peers_starting' } };
     await this.security.revalidate(message.principal);
@@ -407,7 +431,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         if (request.path.split('?')[0] === CHILD_PLAN_PATH) return { status: 403, body: { error: 'Bridge plan updates are internal' } };
         const inbox = request.method === 'POST' && /^\/api\/sessions\/([A-Za-z0-9_-]{1,200})\/inbox$/.exec(request.path);
         if (inbox && this.peerOutbox) return await this.sendPeerMail(this.peerOutbox, request.bridge, inbox[1], request.body);
-        return await this.peerControl.http(request.bridge, request.method, request.path, request.body, timeoutMs as number | undefined);
+        return await this.peerControl.http(request.bridge, request.method, request.path, request.body, timeoutMs as number | undefined, 'user');
       }
     } catch (error) {
       if (error instanceof PeerTargetError) return { status: error.status, body: { error: error.message } };
@@ -902,6 +926,12 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   /** Look up the current manager at the owner explicitly named by the child. */
   async loadManager(child: Session): Promise<Session | null> {
+    const parent = await this.askForManager(child);
+    return parent === 'unreachable' ? null : parent;
+  }
+
+  /** `unreachable`: the manager's bridge did not say whether it has that manager. */
+  private async askForManager(child: Session): Promise<Session | null | 'unreachable'> {
     if (!child.parentSessionId || !this.store) return null;
     const owner = child.parentBridgeId ?? child.bridgeId;
     if (owner === child.bridgeId) {
@@ -914,8 +944,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const reply = await this.peerControl.http(owner, 'GET', '/api/sessions/' + encodeURIComponent(child.parentSessionId), undefined, 6_000);
       if (actor) await this.security!.revalidate(actor);
       const parent = (reply.body as { session?: Session } | null)?.session;
-      return reply.status === 200 && parent?.id === child.parentSessionId && parent.bridgeId === owner && typeof parent.name === 'string' ? parent : null;
-    } catch { return null; }
+      if (reply.status !== 200) return reply.status === 404 ? null : 'unreachable';
+      return parent?.id === child.parentSessionId && parent.bridgeId === owner && typeof parent.name === 'string' ? parent : null;
+    } catch { return 'unreachable'; }
   }
 
   /** `queued`: the manager's bridge is unreachable, so this bridge delivers the mail later. The manager cannot act on it yet. */
@@ -930,8 +961,43 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     } catch { return { ok: false, error: 'Manager bridge unavailable' }; }
   }
 
+  private restoring?: symbol;
+
+  /**
+   * After a restart, a manager that is not running yet may still be restored, so another bridge's check gets "not known yet" instead of
+   * "not running". This ends when `restored` settles either way, and after RESTORE_MAX_MS even if it never does.
+   */
+  restoringSessions(restored: Promise<unknown>): void {
+    const mine = this.restoring = Symbol();
+    const end = () => { clearTimeout(timer); if (this.restoring === mine) this.restoring = undefined; };
+    const timer = setTimeout(end, RESTORE_MAX_MS);
+    timer.unref();
+    restored.then(end, end);
+  }
+
   async managerCanAnswer(child: Session): Promise<boolean> {
     return (await this.resolveAttentionRouting(child)).route === 'parent';
+  }
+
+  /**
+   * managerCanAnswer for the periodic sweep, which asks only while a question waits. Somebody is waiting then, so unlike other timers
+   * it may open a forwarded link, and it gets the time that takes: a busy manager must not look unavailable because a tunnel closed.
+   */
+  async managerStillAnswers(child: Session): Promise<ManagerAnswer> {
+    const peers = this.peerControl, owner = child.parentBridgeId;
+    if (peers && owner && owner !== child.bridgeId) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // Read before the attempt, which starts a new backoff when it fails.
+        const held = peers.forwardingHeld(owner);
+        const connected = await Promise.race([peers.connectDirect(owner),
+          new Promise<false>(resolve => { timer = setTimeout(resolve, MANAGER_CONNECT_MS, false); })]);
+        if (!connected) return held ? 'held' : 'unreachable';
+      } catch { return 'unreachable'; } // The manager's bridge was removed, or the roster cannot be read now.
+      finally { clearTimeout(timer); }
+    }
+    const { route, unreachable } = await this.resolveAttentionRouting(child);
+    return unreachable ? 'unreachable' : route === 'parent';
   }
 
   async remoteResultReported(child: Session): Promise<boolean> {
@@ -944,21 +1010,24 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private async resolveAttentionRouting(
     child: Session,
     to?: 'human',
-  ): Promise<{ route: AttentionRoute; parent: Session | null }> {
+  ): Promise<{ route: AttentionRoute; parent: Session | null; unreachable?: boolean }> {
     if (to === 'human') return {route: 'human', parent: null};
-    const parent = await this.loadManager(child);
+    const manager = await this.askForManager(child);
+    let unreachable = manager === 'unreachable';
+    const parent = manager === 'unreachable' ? null : manager;
     let parentRunning = !!parent && parent.status === 'running';
     if (parentRunning && parent) {
       if (parent.bridgeId === child.bridgeId) {
         if (typeof this.runner?.isRunning === 'function') parentRunning = this.runner.isRunning(parent.id);
       } else {
         try {
-          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running', undefined, 6_000);
+          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running?for=manager-check', undefined, 6_000);
           parentRunning = reply.status === 200 && (reply.body as { running?: boolean } | null)?.running === true;
-        } catch { parentRunning = false; }
+          unreachable = reply.status !== 200 && reply.status !== 404;
+        } catch { parentRunning = false; unreachable = true; }
       }
     }
-    return { route: decideRoute(child, parent, parentRunning, to), parent };
+    return { route: decideRoute(child, parent, parentRunning, to), parent, unreachable };
   }
 
   /** Hold pushes for this session until the created item id is known. */
@@ -1007,6 +1076,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         routedTo: parent.id,
       });
       if (!routed) return { item, skipNotice: false };
+      this.getCoordination()?.managerReached(session);
       const fallback = await this.sendParentQuestionMail(session, parent, routed);
       // The create push is the parent's to swallow. A mail failure publishes its own.
       return { item: fallback ?? routed, skipNotice: true, suppressPushId: item.id };
@@ -2689,6 +2759,10 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       }
 
       const running = this.runner ? this.runner.isRunning(sessionId) : false;
+      if (!running && this.restoring && url.searchParams.get('for') === 'manager-check' && (session.status === 'running' || session.status === 'pending')) {
+        jsonResponse(res, 503, { error: 'Sessions are still being restored' });
+        return;
+      }
       jsonResponse(res, 200, { sessionId, running });
       return;
     }
