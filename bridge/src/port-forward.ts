@@ -97,6 +97,12 @@ interface Stream {
   /** The open request was answered with 200: both directions may flow. */
   open: boolean;
   closed: boolean;
+  /**
+   * Cut short, but still handing on what came before: `here` the own socket died, and what was read from it goes to the link
+   * before RESET; `there` RESET arrived, and what was received goes to the socket before it is reset.
+   */
+  aborted?: 'here' | 'there';
+  cancelFlush?: () => void;
   /** Open request and RESET sends that have not settled. */
   pending: number;
   release?: () => void;
@@ -113,6 +119,8 @@ interface Stream {
   incoming: Fifo<Buffer>;
   /** write() returned false; nothing more is written until 'drain'. */
   blocked: boolean;
+  /** Payloads given to write() whose callback has not come. */
+  writing: number;
   finReceived: boolean;
   /** Both halves of the socket ended normally and it closed. */
   socketClosed: boolean;
@@ -203,13 +211,14 @@ export class PortForwarder {
 
   constructor(private readonly o: PortForwarderOptions) {
     this.timing = {
-      openMs: 15000, connectMs: 5000, sendMs: 20000, creditIdleMs: 0, retryMs: 30000, keepAliveMs: 30000, setTimer: timer, ...o.timings,
+      openMs: 15000, connectMs: 5000, sendMs: 20000, creditIdleMs: 0, flushMs: 2000, retryMs: 30000, keepAliveMs: 30000,
+      setTimer: timer, ...o.timings,
     };
     this.limit = { ...defaultLimits, ...o.limits };
     for (const k of ['forwards', 'streamsPerLink', 'streams'] as const) {
       if (!Number.isInteger(this.limit[k]) || this.limit[k] < 0 || this.limit[k] > defaultLimits[k]) throw Error('Invalid limit');
     }
-    for (const k of ['openMs', 'connectMs', 'sendMs', 'creditIdleMs', 'retryMs', 'keepAliveMs'] as const) {
+    for (const k of ['openMs', 'connectMs', 'sendMs', 'creditIdleMs', 'flushMs', 'retryMs', 'keepAliveMs'] as const) {
       if (!Number.isFinite(this.timing[k]) || this.timing[k] < 0) throw Error('Invalid timing');
     }
   }
@@ -555,8 +564,8 @@ export class PortForwarder {
   private stream(id: string, port: number, forward?: Forward, serves = false): Stream {
     const s: Stream = {
       id, port, forward, serves, open: false, closed: false, pending: 0, out: new Window(), queue: new Fifo(), sending: false, ended: false,
-      finSent: false, in: new Window(), incoming: new Fifo(), blocked: false, finReceived: false, socketClosed: false, owed: 0,
-      owedFrames: 0, credit: 0,
+      finSent: false, in: new Window(), incoming: new Fifo(), blocked: false, writing: 0, finReceived: false, socketClosed: false,
+      owed: 0, owedFrames: 0, credit: 0,
     };
     this.slots.add(s);
     return s;
@@ -609,7 +618,7 @@ export class PortForwarder {
       this.bind(s, link);
       const status = await this.open(s);
       if (status === 200 && f.state === 'listening') f.detail = undefined;
-      if (s.closed) return;
+      if (s.closed || s.aborted) return;
       if (status === 200) this.start(s);
       else this.drop(s, !status, this.refusal(f, status));
     } catch (error) {
@@ -642,8 +651,8 @@ export class PortForwarder {
     s.pending++;
     const status = await this.call(this.timing.openMs, new AbortController(), async signal => {
       const reply = await this.o.links.request(endpointId, channel, body, signal);
-      // The other end opened a connection for a stream that is gone here: tell it.
-      if (reply.status === 200 && s.closed) this.sendReset(s);
+      // The other end opened a connection for a stream that is over here: tell it.
+      if (reply.status === 200 && (s.closed || s.aborted)) this.sendReset(s);
       return reply.status;
     });
     s.pending--;
@@ -686,7 +695,7 @@ export class PortForwarder {
     }
     s.open = true;
     // The answer goes first; nothing may be sent before it.
-    setImmediate(() => { if (!s.closed) this.start(s); });
+    setImmediate(() => { if (!s.closed && !s.aborted) this.start(s); });
     return 200;
   }
 
@@ -729,9 +738,12 @@ export class PortForwarder {
     socket.pause();
     socket.setNoDelay(true);
     socket.setKeepAlive(true, this.timing.keepAliveMs);
-    socket.on('data', (chunk: Buffer) => {
-      if (s.closed) return;
+    const take = (chunk: Buffer) => {
       for (let i = 0; i < chunk.length; i += PORT_FORWARD_MAX_PAYLOAD) s.queue.push(chunk.subarray(i, i + PORT_FORWARD_MAX_PAYLOAD));
+    };
+    socket.on('data', (chunk: Buffer) => {
+      if (s.closed || s.aborted) return;
+      take(chunk);
       void this.pump(s);
       // Whatever could not be handed to send() at once waits; pump() resumes the socket when it is gone.
       if (s.queue.length) socket.pause();
@@ -745,32 +757,65 @@ export class PortForwarder {
       this.flush(s);
     });
     socket.on('close', hadError => {
-      if (hadError || !s.ended || !s.finReceived || !socket.writableFinished) return this.drop(s, true);
-      s.socketClosed = true;
-      this.finish(s);
+      if (s.closed) return;
+      if (!hadError && !s.aborted && s.ended && s.finReceived && socket.writableFinished) {
+        s.socketClosed = true;
+        return this.finish(s);
+      }
+      if (!s.open || s.aborted) return this.drop(s, true);
+      // A paused socket that dies emits no more 'data', but still returns what Node had read from it.
+      for (let chunk = socket.read() as Buffer | null; chunk; chunk = socket.read() as Buffer | null) take(chunk);
+      s.incoming.clear();
+      this.abort(s, 'here');
+      void this.pump(s);
     });
   }
 
   private start(s: Stream): void {
     s.open = true;
     this.flush(s);
-    s.socket?.resume();
+    this.resume(s);
     void this.pump(s);
+  }
+
+  /** Never on a failed socket: Node would discard what it had read, which 'close' still has to pass on. */
+  private resume(s: Stream): void {
+    if (s.socket && !s.socket.destroyed && !s.socket.errored) s.socket.resume();
+  }
+
+  /** Starts the one flush an aborted stream gets. When its time is up the stream ends with whatever is left. */
+  private abort(s: Stream, end: 'here' | 'there'): void {
+    s.aborted = end;
+    this.cancelCredits(s);
+    s.cancelFlush = this.timing.setTimer(() => this.drop(s, true), this.timing.flushMs);
+  }
+
+  private cancelCredits(s: Stream): void {
+    s.cancelCredit?.();
+    s.cancelCredit = undefined;
+    s.credit = 0;
   }
 
   /** Acts on one frame for this stream; false if the other end broke the protocol. */
   private accept(s: Stream, frame: Buffer): boolean {
+    if (s.aborted === 'there') return true;
     if (frame.length < HEADER || frame.length > PORT_FORWARD_MAX_FRAME) return false;
     const kind = frame[16], payload = frame.subarray(HEADER);
     if (kind === RESET && !payload.length) {
-      this.drop(s, false);
+      if (s.aborted || !s.socket || s.socket.destroyed || (s.serves && !s.open)) this.drop(s, false);
+      else {
+        s.socket.pause();
+        s.queue.clear();
+        this.abort(s, 'there');
+        this.flush(s);
+      }
       return true;
     }
     if (s.serves && !s.open) return false;
     if (kind === DATA && payload.length && !s.finReceived && s.in.fits(payload.length)) {
       s.in.add(payload.length);
       if (s.forward) s.forward.bytesReceived += payload.length;
-      s.incoming.push(Buffer.from(payload));
+      if (!s.aborted) s.incoming.push(Buffer.from(payload));
       this.flush(s);
       return true;
     }
@@ -781,28 +826,32 @@ export class PortForwarder {
     if (kind === FIN && !payload.length && !s.finReceived) {
       s.finReceived = true;
       // The other end sends no more DATA, so it needs no more CREDIT.
-      s.cancelCredit?.();
-      s.cancelCredit = undefined;
-      s.credit = 0;
+      this.cancelCredits(s);
       this.flush(s);
       return true;
     }
     return false;
   }
 
-  /** Writes received DATA to the socket for as long as it takes more, then ends it after FIN. */
+  /** Writes received DATA to the socket for as long as it takes more, then ends it after FIN, or resets it after RESET. */
   private flush(s: Stream): void {
     const socket = s.socket;
-    if (!socket || !s.open || s.closed) return;
+    if (!socket || s.closed || s.aborted === 'here' || (!s.open && !s.aborted)) return;
     while (s.incoming.length && !s.blocked) {
       const payload = s.incoming.shift()!;
-      s.blocked = !socket.write(payload, error => { if (!error) this.accepted(s, payload.length); });
+      s.writing++;
+      s.blocked = !socket.write(payload, error => {
+        s.writing--;
+        if (!error) this.accepted(s, payload.length);
+      });
     }
     if (s.finReceived && !s.incoming.length && !socket.writableEnded) socket.end();
+    if (s.aborted && !s.incoming.length && !s.writing) this.drop(s, false);
   }
 
   /** The socket took a payload: its CREDIT is due at a batch limit, or shortly. */
   private accepted(s: Stream, size: number): void {
+    if (s.aborted) return this.flush(s);
     if (s.closed || s.finReceived) return;
     s.owed += size;
     s.owedFrames++;
@@ -828,7 +877,10 @@ export class PortForwarder {
         break;
       }
       const frame = this.next(s);
-      if (!frame) break;
+      if (!frame) {
+        if (s.aborted === 'here' && !s.queue.length) this.drop(s, true);
+        break;
+      }
       const controller = new AbortController();
       s.abortSend = () => controller.abort();
       const sent = await this.send(s, frame, controller);
@@ -857,10 +909,10 @@ export class PortForwarder {
       s.queue.shift();
       s.out.add(data.length);
       if (s.forward) s.forward.bytesSent += data.length;
-      if (!s.queue.length) s.socket?.resume();
+      if (!s.queue.length) this.resume(s);
       return encode(s.id, DATA, data);
     }
-    return s.ended && !s.finSent ? encode(s.id, FIN) : undefined;
+    return s.ended && !s.finSent && !s.aborted ? encode(s.id, FIN) : undefined;
   }
 
   private async send(s: Stream, frame: Buffer, controller: AbortController): Promise<boolean> {
@@ -916,13 +968,14 @@ export class PortForwarder {
     if (this.streams.get(s.id) === s) this.streams.delete(s.id);
     s.cancelDial?.();
     s.cancelCredit?.();
+    s.cancelFlush?.();
     s.abortSend?.();
     s.queue.clear();
     s.incoming.clear();
     if (s.socket) resetSocket(s.socket);
     s.release?.();
-    // Until its 200 the serving end sends nothing: the answer itself tells the other end.
-    if (reset && (s.open || !s.serves)) this.sendReset(s);
+    // Until its 200 the serving end sends nothing: the answer itself tells the other end. A RESET is never answered with one.
+    if (reset && s.aborted !== 'there' && (s.open || !s.serves)) this.sendReset(s);
     if (why && s.forward) this.fail(s.forward, why);
     else if (why && s.serves && s.link) this.logServed(s.link.endpointId, s.port, why);
     this.vacate(s);

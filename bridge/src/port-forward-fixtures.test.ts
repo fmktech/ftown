@@ -32,6 +32,8 @@ const MAX_MOVES = 2_000_000;
 let moves = 0, movedAt = 0;
 /** Waits for another process in progress; the test is not stalled meanwhile. */
 let outside = 0;
+/** Named waits in progress: while there is one, it reports a stall and not the test around it. */
+let named = 0;
 /** What the running test's streams look like, for the message of a failed wait. */
 let describe = () => '';
 /** Something moved: a socket event, a frame, a request, an answer, a clock step, or the test itself began a wait. */
@@ -43,27 +45,28 @@ export const turn = () => new Promise<void>(resolve => { setImmediate(resolve); 
 export const turns = async (n: number) => { for (let i = 0; i < n; i++) await turn(); };
 
 /** Settles like the promise, or fails with the name and state of the wait once the fixture stands still. */
-async function within<T>(promise: Promise<T>, what: string | (() => string), quietTurns = QUIET_TURNS): Promise<T> {
+async function within<T>(promise: Promise<T>, what: string | (() => string), whole = false): Promise<T> {
   let over = false, timer: NodeJS.Timeout | undefined;
   moved();
+  if (!whole) named++;
   const watch = async (): Promise<never> => {
     const fail = (why: string): never => { throw new Stalled(`Never happened: ${typeof what === 'string' ? what : what()}; ${why}; ${describe()}`); };
     while (!over) {
       if (moves > MAX_MOVES) fail(`still busy after ${moves} moves`);
       const seen = moves, left = movedAt + QUIET_MS - performance.now();
-      if (left > 0 || outside) {
+      if (left > 0 || outside || (whole && named)) {
         await new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(left, 100)); });
         continue;
       }
       let taken = 0;
-      while (!over && moves === seen && taken < quietTurns) { await turn(); taken++; }
+      while (!over && moves === seen && taken < QUIET_TURNS) { await turn(); taken++; }
       // One round through the thread pool, which may be starved on its own while a file is written.
       if (!over && moves === seen) { await stat(tmpdir()); await turns(2); }
       if (!over && moves === seen) fail(`nothing moved for ${Math.round(performance.now() - movedAt)} ms and ${taken} turns`);
     }
     return new Promise<never>(() => {});
   };
-  try { return await Promise.race([promise, watch()]); } finally { over = true; clearTimeout(timer); }
+  try { return await Promise.race([promise, watch()]); } finally { over = true; clearTimeout(timer); if (!whole) named--; }
 }
 /** Re-checks on every loop turn. */
 export async function waitFor(condition: () => boolean, what: string | (() => string)): Promise<void> {
@@ -374,6 +377,55 @@ export class Conn {
   }
 }
 
+/** The engine's own socket at the other side of a connection of the test. */
+export async function engineSocket(conn: Conn): Promise<Socket> {
+  const { localPort, remotePort } = conn.socket;
+  let found: Socket | undefined;
+  await waitFor(() => {
+    for (const h of (process as unknown as { _getActiveHandles(): unknown[] })._getActiveHandles()) {
+      if (h instanceof Socket && h !== conn.socket && !h.connecting && h.localPort === remotePort && h.remotePort === localPort) found = h;
+    }
+    return found !== undefined;
+  }, "the engine's socket of this connection");
+  return found!;
+}
+
+/**
+ * Stands in for the send buffer of the system on one socket: takes `free` writes, then none until open(). A client that does not read
+ * looks like this to the engine, but how much the system would still take is not left to chance.
+ */
+export class FullBuffer {
+  private readonly waiting: (() => void)[] = [];
+  private confirm: (() => void) | undefined;
+  private free: number;
+  private written = 0;
+  /** The write that completes this many bytes is only reported by confirmLast(), so that a test can look before the engine acts on it. */
+  holdAt = Infinity;
+  constructor(readonly socket: Socket, free = 0) {
+    this.free = free;
+    type Write = (chunk: Buffer, encoding: BufferEncoding, done: (error?: Error | null) => void) => void;
+    const raw = socket as unknown as { _write: Write; _writev?: unknown };
+    const write = raw._write.bind(socket);
+    // One buffer at a time, so that a write that is taken is exactly one write() of the engine.
+    raw._writev = null;
+    raw._write = (chunk, encoding, done) => {
+      const run = () => {
+        if (socket.destroyed) return;
+        write(chunk, encoding, error => {
+          this.written += chunk.length;
+          if (!error && this.written === this.holdAt) this.confirm = () => done();
+          else done(error);
+        });
+      };
+      if (this.free > 0) { this.free--; run(); } else this.waiting.push(run);
+    };
+  }
+  open(): void { this.free = Infinity; for (const run of this.waiting.splice(0)) run(); }
+  /** Whether everything was written and only the report of the last write is missing. */
+  get held(): boolean { return this.confirm !== undefined; }
+  confirmLast(): void { const done = this.confirm; this.confirm = undefined; done?.(); }
+}
+
 export class TestServer {
   readonly conns: Conn[] = [];
   private taken = 0;
@@ -590,6 +642,16 @@ export class Fixture {
    * Such a run proves nothing, and scenario() repeats it.
    */
   gaveUp = false;
+  /** One connection B serves for a bridge that the test plays. Frames B sends are in net.sent. */
+  async served(server: TestServer): Promise<{ conn: Conn; id: string }> {
+    this.lossy = true;
+    this.net.nodes.set('a', { handle: async () => ({ status: 403 }), receive: () => true, linkClosed: () => {} });
+    const id = newId();
+    assert.deepEqual(await this.b.handle('a', 'link-1', { type: 'open', streamId: id, port: server.port }), { status: 200 });
+    const conn = await server.next();
+    await turns(3);
+    return { conn, id };
+  }
   /** A loopback port on which connecting neither succeeds nor fails: another process listens, never accepts, and its queue is full. */
   async hangingPort(host = '127.0.0.1'): Promise<number> {
     const child = spawn(process.execPath, ['-e', `const s = require('net').createServer();
@@ -679,8 +741,7 @@ export function scenario(name: string, run: (f: Fixture) => Promise<void>, optio
       const f = new Fixture(dir, options);
       moves = 0; describe = () => f.net.describe();
       try {
-        // More turns than a wait inside the test, which knows better what is missing.
-        await within(run(f), 'the end of the test', QUIET_TURNS * 2);
+        await within(run(f), 'the end of the test', true);
         await turns(3);
         if (!f.gaveUp) { await f.finish(); return; }
       } catch (error) {

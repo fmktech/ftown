@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { DAY, credit, digest, freePort, hasIPv6, newId, reach, scenario, sendBulk, turns, waitFor, type End, type Fixture } from './port-forward-fixtures.test.js';
+import type { AddressInfo, Socket } from 'node:net';
+import { DAY, FullBuffer, credit, digest, engineSocket, freePort, hasIPv6, newId, reach, scenario, sendBulk, turns, waitFor, type Conn, type End, type Fixture } from './port-forward-fixtures.test.js';
 import {
   PORT_FORWARD_CREDIT as CREDIT, PORT_FORWARD_CREDIT_BATCH, PORT_FORWARD_CREDIT_FRAMES, PORT_FORWARD_DATA as DATA, PORT_FORWARD_FIN as FIN,
   PORT_FORWARD_MAX_FRAME, PORT_FORWARD_MAX_PAYLOAD, PORT_FORWARD_MAX_UNCREDITED_FRAMES, PORT_FORWARD_RESET as RESET, PORT_FORWARD_WINDOW,
@@ -720,4 +720,468 @@ scenario('close() resets connections on both ends, aborts what is pending and re
   assert.notEqual((await f.a.add(NAME, server.port, await freePort())).status, 200);
   assert.deepEqual(await f.b.handle('a', 'link-1', { type: 'open', streamId: newId(), port: server.port }), { status: 403 });
   assert.equal(f.net.inject('a', id, RESET), false); assert.equal(f.net.inject('b', id, RESET), false);
+});
+
+// --- RESET does not overtake data ----------------------------------------------------------------------------------------------------------
+
+const FLUSH_MS = 2000;
+/** Bytes that differ everywhere, so that a lost, doubled or moved piece shows. */
+const numbered = (bytes: number, from = 0) => {
+  const out = Buffer.alloc(bytes);
+  for (let i = 0; i < bytes; i++) out[i] = (from + i) * 31 % 251;
+  return out;
+};
+const sentData = (f: Fixture, from: End, id: string) => Buffer.concat(f.net.frames(from, id, DATA).map(s => s.payload));
+const kinds = (f: Fixture, from: End, id: string) => f.net.frames(from, id).map(s => s.kind);
+/** Writes and waits until the engine's socket has taken all of it out of the system: from there on it is the engine's to deliver. */
+async function handOver(conn: Conn, engine: { bytesRead: number }, data: Buffer): Promise<void> {
+  const total = engine.bytesRead + data.length;
+  conn.socket.write(data);
+  await waitFor(() => engine.bytesRead === total, `the engine's socket to read ${data.length} bytes`);
+}
+/** A connection between a socket of the test and one end of the engine; the other bridge is played by the test. */
+async function oneEnd(f: Fixture, end: End): Promise<{ conn: Conn; id: string; forwardId?: string }> {
+  if (end === 'b') return f.served(await f.server());
+  f.script();
+  const forward = await f.forward(await freePort());
+  const { client, id } = await f.lone(forward);
+  return { conn: client, id, forwardId: forward.id };
+}
+/**
+ * The sender's flush, waiting for CREDIT: the window is exactly full, 1000 bytes are queued and 2000 more in the socket's readable
+ * buffer (it was paused, but below its high-water mark, so it still notices the reset), then the socket is reset.
+ */
+async function deadWithFullWindow(f: Fixture, end: End, before?: (one: { conn: Conn; id: string }) => Promise<void>) {
+  const one = await oneEnd(f, end), engine = await engineSocket(one.conn);
+  for (let sent = 0; sent < PORT_FORWARD_WINDOW; sent += 32_768) {
+    await handOver(one.conn, engine, numbered(32_768, sent));
+    await waitFor(() => f.net.bytes(end, one.id) === sent + 32_768 && f.net.pending === 0, 'the next part of the window');
+  }
+  await handOver(one.conn, engine, numbered(1000, PORT_FORWARD_WINDOW));
+  await handOver(one.conn, engine, numbered(2000, PORT_FORWARD_WINDOW + 1000));
+  await before?.(one);
+  one.conn.socket.resetAndDestroy();
+  await waitFor(() => engine.closed, 'the engine to notice the reset');
+  await turns(20);
+  assert.deepEqual(kinds(f, end, one.id).filter(kind => kind !== DATA), [], 'nothing but DATA leaves while DATA waits');
+  assert.equal(f.net.holds[end], 1, 'the stream lives on for its flush');
+  return { ...one, engine };
+}
+/**
+ * From now on every write of this socket fails the way net reports EPIPE and ECONNRESET. Node then destroys it and emits 'error', but
+ * 'close' only once the system has closed the handle, and that waits for close().
+ */
+function failWrites(f: Fixture, socket: Socket): { failed: boolean; closed: boolean; close: () => void } {
+  const raw = socket as unknown as {
+    _write: (chunk: Buffer, encoding: string, done: (error: Error) => void) => void; _writev: unknown; _handle: { close(done: () => void): void };
+  };
+  const handle = raw._handle, closeHandle = handle.close.bind(handle);
+  let held: (() => void) | undefined, released = false;
+  const state = { failed: false, closed: false, close: () => { released = true; held?.(); held = undefined; } };
+  raw._writev = null;
+  raw._write = (_chunk, _encoding, done) => done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  handle.close = done => { if (released) closeHandle(done); else held = () => closeHandle(done); };
+  socket.on('error', () => { state.failed = true; });
+  socket.prependListener('close', () => { state.closed = true; });
+  f.cleanup(state.close);
+  return state;
+}
+/** One send of 10 bytes in flight, 1000 bytes queued behind it, and 2000 in the readable buffer of the engine's paused socket. */
+async function pausedWithRest(f: Fixture, end: End) {
+  const one = await oneEnd(f, end), engine = await engineSocket(one.conn), gate = f.gate(), content = numbered(3010);
+  let sends = 0;
+  f.net.sendHook = send => send.kind === DATA && ++sends === 1 ? gate.passed : undefined;
+  await handOver(one.conn, engine, content.subarray(0, 10));
+  await waitFor(() => sends === 1, 'a send in flight');
+  await handOver(one.conn, engine, content.subarray(10, 1010));
+  await handOver(one.conn, engine, content.subarray(1010));
+  assert.equal(engine.readableLength, 2000, 'the rest waits in the readable buffer');
+  const finish = async () => {
+    await waitFor(() => f.net.holds[end] === 0 && f.net.pending === 0 && f.clock.tasks.size === 0, 'the end of the stream');
+    assert.equal(engine.bytesRead, content.length);
+    const sent = sentData(f, end, one.id);
+    assert.ok(sent.equals(content), `all ${engine.bytesRead} bytes that were read are sent, in order (${sent.length} were)`);
+    assert.deepEqual(kinds(f, end, one.id).filter(kind => kind !== DATA), [RESET], 'one RESET and no FIN');
+    assert.equal(kinds(f, end, one.id).at(-1), RESET);
+  };
+  return { ...one, engine, gate, finish };
+}
+/** The receiver's flush: of five payloads one was written, the system takes no more, and RESET came. */
+async function resetWhileWriting(f: Fixture, end: End) {
+  const one = await oneEnd(f, end), engine = await engineSocket(one.conn), buffer = new FullBuffer(engine, 1);
+  const content = numbered(5 * 30_000);
+  for (let i = 0; i < 5; i++) f.net.inject(end, one.id, DATA, content.subarray(i * 30_000, (i + 1) * 30_000));
+  assert.ok(engine.writableNeedDrain, 'the socket takes no more');
+  assert.ok((await one.conn.read(30_000)).equals(content.subarray(0, 30_000)));
+  await waitFor(() => f.net.pending === 0 && f.clock.tasks.size === 0, 'the CREDIT for the first payload');
+  const before = f.net.frames(end, one.id).length;
+  assert.equal(f.net.inject(end, one.id, RESET), true);
+  await turns(20);
+  assert.equal(f.net.holds[end], 1, 'the stream lives on for its flush');
+  assert.equal(engine.destroyed, false, 'the socket is kept for the rest of the data');
+  return { ...one, engine, buffer, content, before };
+}
+
+scenario('data the server sent before it reset reaches the client first, then the connection is cut', async f => {
+  const server = await f.server();
+  const { client, remote, id } = await f.pair(await f.forward(server.port), server);
+  const engine = await engineSocket(remote), dataGate = f.gate(), resetGate = f.gate(), content = numbered(31_010);
+  f.net.sendHook = send => send.from !== 'b' ? undefined : send.kind === DATA ? dataGate.passed : send.kind === RESET ? resetGate.passed : undefined;
+  await handOver(remote, engine, content.subarray(0, 10));
+  await waitFor(() => f.net.frames('b', id).length === 1, 'a send in flight');
+  // The first of these is queued behind it and pauses the socket; the second stays in the socket's readable buffer.
+  await handOver(remote, engine, content.subarray(10, 1010));
+  await handOver(remote, engine, content.subarray(1010));
+  remote.socket.resetAndDestroy();
+  await waitFor(() => engine.closed, 'B to notice the reset');
+  await turns(20);
+  assert.deepEqual(kinds(f, 'b', id), [DATA], 'RESET waits for the send in flight and the DATA behind it');
+  dataGate.open();
+  await waitFor(() => kinds(f, 'b', id).includes(RESET), 'the RESET');
+  assert.ok(sentData(f, 'b', id).equals(content), 'everything B had read was sent, in order');
+  assert.ok(f.net.frames('b', id, DATA).every(s => s.settled), 'RESET waits for the last DATA');
+  assert.ok((await client.read(content.length)).equals(content));
+  assert.equal(client.closed, false);
+  resetGate.open();
+  await client.whenReset();
+  assert.equal(client.ended, false, 'an aborted answer must not look complete');
+  await waitFor(() => f.net.holds.a === 0 && f.net.holds.b === 0, 'both ends to finish');
+  assert.deepEqual(kinds(f, 'b', id).filter(kind => kind !== DATA && kind !== CREDIT), [RESET], 'one RESET and no FIN');
+  assert.equal(kinds(f, 'b', id).at(-1), RESET);
+  assert.equal(f.net.frames('a', id, RESET).length, 0, 'no RESET comes back');
+  assert.equal(f.clock.tasks.size, 0);
+});
+
+scenario('a server that answers and dies during a stalled upload still has its whole answer delivered', async f => {
+  const server = await f.server(undefined, { paused: true });
+  const { client, remote, id } = await f.pair(await f.forward(server.port), server);
+  const engine = await engineSocket(remote);
+  client.socket.write(Buffer.alloc(32 * MiB, 'upload'));
+  await waitFor(() => isFull(f, 'a', id) && f.net.pending === 0, 'the upload to stall');
+  const answer = Buffer.concat([Buffer.from('HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 50000\r\n\r\n'), numbered(50_000)]);
+  const dataGate = f.gate(), resetGate = f.gate();
+  // A RESET after the whole answer waits until the client has read it, so that the cut hits a quiet connection.
+  f.net.sendHook = send => send.from !== 'b' ? undefined : send.kind === DATA ? dataGate.passed
+    : send.kind === RESET && f.net.bytes('b', id) === answer.length ? resetGate.passed : undefined;
+  await handOver(remote, engine, answer.subarray(0, 20_000));
+  await handOver(remote, engine, answer.subarray(20_000));
+  // As a server's close() does while request data is unread.
+  remote.socket.resetAndDestroy();
+  await waitFor(() => engine.closed, 'B to notice that the server died');
+  await turns(20);
+  dataGate.open();
+  assert.ok((await client.read(answer.length)).equals(answer));
+  resetGate.open();
+  await client.whenClosed();
+  assert.equal(client.ended, false);
+  await waitFor(() => f.net.holds.a === 0 && f.net.holds.b === 0 && f.clock.tasks.size === 0, 'both ends to finish');
+});
+
+for (const end of ['a', 'b'] as const) {
+  const at = end === 'a' ? 'the listening' : 'the serving';
+  const slots = { limits: { [end]: { streams: 1 } } };
+
+  scenario(`RESET of ${at} end waits for CREDIT when the window is full, and follows the DATA`, async f => {
+    const { id } = await deadWithFullWindow(f, end);
+    f.clock.advance(FLUSH_MS - 1);
+    f.net.inject(end, id, CREDIT, credit(PORT_FORWARD_WINDOW));
+    await waitFor(() => kinds(f, end, id).includes(RESET), 'the RESET');
+    assert.ok(sentData(f, end, id).equals(numbered(PORT_FORWARD_WINDOW + 3000)), 'everything that was read, in order');
+    assert.equal(kinds(f, end, id).at(-1), RESET);
+    await waitFor(() => f.net.holds[end] === 0 && f.clock.tasks.size === 0, 'the end of the stream');
+    assert.deepEqual(kinds(f, end, id).filter(kind => kind !== DATA), [RESET]);
+  });
+
+  scenario(`a send that settles between a failed write and 'close' costs ${at} end nothing that it had read`, async f => {
+    const { id, engine, gate, finish } = await pausedWithRest(f, end), writes = failWrites(f, engine);
+    f.net.inject(end, id, DATA, Buffer.from('into the void'));
+    await waitFor(() => writes.failed, 'Node to give the socket up');
+    gate.open();
+    await waitFor(() => f.net.bytes(end, id) === 1010 && f.net.pending === 0, 'the queued DATA');
+    await turns(20);
+    assert.equal(writes.closed, false, 'all of this comes before close');
+    assert.deepEqual(kinds(f, end, id), [DATA, DATA], 'RESET waits for what is still in the readable buffer');
+    writes.close();
+    await finish();
+  });
+
+  scenario(`without CREDIT ${at} end sends RESET after flushMs, not before, and frees its slot`, async f => {
+    const { id, forwardId } = await deadWithFullWindow(f, end);
+    const refused = async () => {
+      if (end === 'b') return (await f.b.handle('a', 'link-1', { type: 'open', streamId: newId(), port: 4 })).status === 429;
+      const opens = f.net.requests.length, client = await f.client(f.info(forwardId!).localPort);
+      await client.whenReset();
+      return f.net.requests.length === opens;
+    };
+    f.clock.advance(FLUSH_MS - 1); await turns(20);
+    assert.equal(f.net.frames(end, id, RESET).length, 0);
+    assert.equal(f.net.holds[end], 1);
+    if (forwardId) assert.equal(f.info(forwardId).connections, 1, 'a stream counts until its flush is over');
+    assert.equal(await refused(), true, 'the slot is still taken');
+    f.clock.advance(1);
+    assert.equal(f.net.frames(end, id, RESET).length, 1, 'RESET at once');
+    assert.equal(f.net.holds[end], 0);
+    if (forwardId) assert.equal(f.info(forwardId).connections, 0);
+    await waitFor(() => f.net.pending === 0 && f.clock.tasks.size === 0, 'the RESET to be sent');
+    await turns(5);
+    assert.equal(f.net.bytes(end, id), PORT_FORWARD_WINDOW, 'the queued DATA is dropped');
+    if (end === 'b') assert.equal((await f.b.handle('a', 'link-1', { type: 'open', streamId: newId(), port: 4 })).status, 502);
+    else await f.lone(f.info(forwardId!));
+  }, slots);
+
+  scenario(`flushMs also ends a flush of ${at} end that waits for a send, and is not extended by progress`, async f => {
+    const { conn, id } = await oneEnd(f, end), engine = await engineSocket(conn), gates = [f.gate(), f.gate()];
+    let sends = 0;
+    f.net.sendHook = send => send.kind === DATA ? gates[sends++]?.passed : undefined;
+    await handOver(conn, engine, numbered(10));
+    await waitFor(() => sends === 1, 'a send in flight');
+    await handOver(conn, engine, numbered(1000));
+    conn.socket.resetAndDestroy();
+    await waitFor(() => engine.closed, 'the engine to notice the reset');
+    await turns(20);
+    assert.deepEqual(kinds(f, end, id), [DATA], 'RESET waits for the send in flight and the DATA behind it');
+    f.clock.advance(FLUSH_MS - 1);
+    gates[0].open();
+    await waitFor(() => sends === 2, 'the next DATA');
+    assert.equal(f.net.frames(end, id, RESET).length, 0);
+    f.clock.advance(1);
+    assert.equal(f.net.frames(end, id, DATA)[1].signal.aborted, true);
+    await waitFor(() => f.net.frames(end, id, RESET).length === 1 && f.net.holds[end] === 0 && f.clock.tasks.size === 0, 'the RESET');
+  });
+
+  scenario(`while ${at} end flushes to the link, received DATA and FIN are dropped without CREDIT`, async f => {
+    const { id } = await deadWithFullWindow(f, end);
+    injectBytes(f, end, id, PORT_FORWARD_CREDIT_BATCH + 1);
+    assert.equal(f.net.inject(end, id, FIN), true);
+    await turns(20);
+    assert.deepEqual(kinds(f, end, id).filter(kind => kind !== DATA), []);
+    assert.equal(f.net.holds[end], 1);
+    f.net.inject(end, id, CREDIT, credit(PORT_FORWARD_WINDOW));
+    await waitFor(() => kinds(f, end, id).at(-1) === RESET, 'the flush to go on');
+    assert.ok(sentData(f, end, id).equals(numbered(PORT_FORWARD_WINDOW + 3000)), 'everything that was read, in order');
+    assert.equal(f.net.frames(end, id, CREDIT).length, 0);
+  });
+
+  scenario(`CREDIT that ${at} end still owes is not sent once its socket died`, async f => {
+    const { id } = await deadWithFullWindow(f, end, async one => {
+      f.net.inject(end, one.id, DATA, Buffer.from('owed'));
+      assert.equal(await one.conn.text(4), 'owed');
+      await waitFor(() => f.clock.has(1000), 'the credit timer');
+    });
+    f.clock.advance(FLUSH_MS - 1); await turns(20);
+    f.net.inject(end, id, CREDIT, credit(PORT_FORWARD_WINDOW));
+    await waitFor(() => kinds(f, end, id).at(-1) === RESET, 'the RESET');
+    assert.equal(f.net.frames(end, id, CREDIT).length, 0);
+  }, { timings: { creditIdleMs: 1000 } });
+
+  for (const [what, inject, resets] of [
+    ['a frame of an unknown kind', (f, id) => f.net.inject(end, id, 9), 1],
+    ['DATA beyond the window', (f, id) => { injectBytes(f, end, id, PORT_FORWARD_WINDOW); return f.net.inject(end, id, DATA, Buffer.alloc(1)); }, 1],
+    ['DATA after FIN', (f, id) => f.net.inject(end, id, FIN) && f.net.inject(end, id, DATA, Buffer.alloc(1)), 1],
+    ['RESET', (f, id) => f.net.inject(end, id, RESET), 0],
+  ] as [string, (f: Fixture, id: string) => boolean, number][]) {
+    scenario(`${what} ends the flush of ${at} end to the link at once`, async f => {
+      const { id } = await deadWithFullWindow(f, end);
+      assert.equal(inject(f, id), true);
+      assert.equal(f.net.holds[end], 0);
+      await waitFor(() => f.net.pending === 0 && f.clock.tasks.size === 0, 'no timer left');
+      assert.deepEqual(kinds(f, end, id).filter(kind => kind !== DATA), Array(resets).fill(RESET));
+      assert.equal(f.net.bytes(end, id), PORT_FORWARD_WINDOW);
+    });
+  }
+
+  scenario(`after RESET ${at} end writes what it had received, reads and sends nothing more, then cuts`, async f => {
+    const { conn, id, forwardId, engine, buffer, content, before } = await resetWhileWriting(f, end);
+    conn.socket.write('too late');
+    for (const [kind, payload] of [[DATA, Buffer.from('after')], [CREDIT, credit(1)], [FIN, Buffer.alloc(0)], [RESET, Buffer.alloc(0)],
+      // Not even a frame that breaks the protocol counts any more.
+      [9, Buffer.alloc(0)], [DATA, Buffer.alloc(0)], [CREDIT, Buffer.alloc(3)], [RESET, Buffer.alloc(1)]] as const) {
+      assert.equal(f.net.inject(end, id, kind, payload), true);
+    }
+    await turns(20);
+    assert.equal(f.net.holds[end], 1, 'later frames change nothing');
+    if (forwardId) assert.equal(f.info(forwardId).connections, 1, 'a stream counts until its flush is over');
+    // The last write is only reported once the test has seen its data arrive: the cut then hits a quiet connection.
+    buffer.holdAt = content.length; buffer.open();
+    assert.ok((await conn.read(120_000)).equals(content.subarray(30_000)));
+    await waitFor(() => buffer.held, 'the last write');
+    assert.equal(conn.closed, false); assert.equal(f.net.holds[end], 1);
+    buffer.confirmLast();
+    await conn.whenReset();
+    assert.equal(conn.ended, false); assert.equal(conn.total, content.length);
+    await waitFor(() => f.net.holds[end] === 0 && f.clock.tasks.size === 0, 'the end of the stream');
+    assert.equal(engine.destroyed, true);
+    if (forwardId) assert.equal(f.info(forwardId).connections, 0);
+    assert.equal(f.net.frames(end, id).length, before, 'nothing was sent after the RESET');
+  });
+
+  scenario(`a socket that takes nothing more ends the flush of ${at} end after flushMs, not before`, async f => {
+    const { conn, id, engine, before } = await resetWhileWriting(f, end);
+    f.clock.advance(FLUSH_MS - 1); await turns(20);
+    assert.equal(engine.destroyed, false); assert.equal(f.net.holds[end], 1);
+    f.clock.advance(1);
+    assert.equal(engine.destroyed, true); assert.equal(f.net.holds[end], 0); assert.equal(f.clock.tasks.size, 0);
+    await conn.whenReset();
+    assert.equal(conn.total, 30_000);
+    assert.equal(f.net.frames(end, id).length, before);
+  });
+}
+
+scenario('RESET drops what the receiver still had to send', async f => {
+  const { conn, id } = await oneEnd(f, 'a'), engine = await engineSocket(conn), buffer = new FullBuffer(engine), gate = f.gate();
+  f.net.sendHook = send => send.kind === DATA ? gate.passed : undefined;
+  await handOver(conn, engine, numbered(10));
+  await waitFor(() => f.net.frames('a', id).length === 1, 'a send in flight');
+  await handOver(conn, engine, numbered(1000));
+  f.net.inject('a', id, DATA, Buffer.from('answer')); f.net.inject('a', id, RESET);
+  gate.open();
+  await waitFor(() => f.net.pending === 0, 'the send in flight to end');
+  await turns(20);
+  assert.equal(f.net.holds.a, 1, 'the stream lives on for its flush');
+  buffer.holdAt = 6; buffer.open();
+  assert.equal(await conn.text(6), 'answer');
+  await waitFor(() => buffer.held, 'the last write');
+  buffer.confirmLast();
+  await conn.whenReset();
+  assert.deepEqual(kinds(f, 'a', id), [DATA], 'the queued DATA and the CREDIT are dropped');
+});
+
+scenario('DATA and RESET that beat the answer: the client gets the DATA, then the cut, and the late 200 starts nothing', async f => {
+  const answer = f.gate<number>(200);
+  f.script(() => answer.passed);
+  const forward = await f.forward(await freePort());
+  const client = await f.client(forward.localPort);
+  await waitFor(() => f.net.requests.length === 1, 'the open');
+  const id = f.net.requests[0].body.streamId, engine = await engineSocket(client), buffer = new FullBuffer(engine);
+  await handOver(client, engine, Buffer.from('early words'));
+  const content = numbered(90_000);
+  for (let i = 0; i < 3; i++) f.net.inject('a', id, DATA, content.subarray(i * 30_000, (i + 1) * 30_000));
+  f.net.inject('a', id, RESET);
+  buffer.holdAt = content.length; buffer.open();
+  assert.ok((await client.read(content.length)).equals(content));
+  assert.equal(client.closed, false);
+  await waitFor(() => buffer.held, 'the last write');
+  buffer.confirmLast();
+  await client.whenReset();
+  assert.equal(client.ended, false);
+  await waitFor(() => f.net.holds.a === 0, 'the end of the stream');
+  assert.deepEqual(kinds(f, 'a', id), [], 'nothing leaves A before the answer');
+  answer.open(200);
+  await waitFor(() => f.net.frames('a', id).length > 0 && f.net.pending === 0, 'the RESET for the late 200');
+  await turns(20);
+  assert.deepEqual(kinds(f, 'a', id), [RESET]);
+  assert.equal(f.info(forward.id).connections, 0);
+});
+
+scenario('an answer that arrives during the flush of early DATA starts nothing', async f => {
+  const answer = f.gate<number>(200);
+  f.script(() => answer.passed);
+  const forward = await f.forward(await freePort());
+  const client = await f.client(forward.localPort);
+  await waitFor(() => f.net.requests.length === 1, 'the open');
+  const id = f.net.requests[0].body.streamId, engine = await engineSocket(client), buffer = new FullBuffer(engine);
+  await handOver(client, engine, Buffer.from('early words'));
+  f.net.inject('a', id, DATA, Buffer.from('answer')); f.net.inject('a', id, RESET);
+  await turns(5);
+  assert.equal(engine.destroyed, false, 'the socket is kept for the data');
+  answer.open(200);
+  await waitFor(() => f.net.pending === 0, 'the answer');
+  await turns(20);
+  assert.equal(f.net.holds.a, 1, 'the flush goes on');
+  assert.deepEqual(kinds(f, 'a', id).filter(kind => kind !== RESET), [], 'no DATA and no CREDIT');
+  buffer.holdAt = 6; buffer.open();
+  assert.equal(await client.text(6), 'answer');
+  await waitFor(() => buffer.held, 'the last write');
+  buffer.confirmLast();
+  await client.whenReset();
+  await waitFor(() => f.net.holds.a === 0 && f.clock.tasks.size === 0, 'the end of the stream');
+});
+
+type Cause = 'stop' | 'close' | 'removal' | 'link lost' | 'link found closed' | 'socket dies';
+for (const flush of ['to the link', 'to the socket'] as const) {
+  for (const [end, causes] of [['a', ['stop', 'close', 'removal', 'link lost', 'link found closed', 'socket dies']], ['b', ['close', 'link lost', 'link found closed', 'socket dies']]] as [End, Cause[]][]) {
+    for (const cause of causes) {
+      if (cause === 'socket dies' && flush === 'to the link') continue;
+      scenario(`${cause} ends a flush ${flush} at ${end === 'a' ? 'the listening' : 'the serving'} end at once`, async f => {
+        const one = await (flush === 'to the link' ? deadWithFullWindow(f, end) : resetWhileWriting(f, end));
+        const before = f.net.frames(end, one.id).length, node = f[end];
+        let ended: Promise<unknown> = Promise.resolve();
+        if (cause === 'stop') ended = f.a.stop(one.forwardId!);
+        else if (cause === 'close') ended = node.close();
+        else if (cause === 'removal') { f.net.names.set('bridge-b', null); f.a.rosterChanged(); }
+        else if (cause === 'link lost') f.net.dropLink('link-1');
+        else if (cause === 'link found closed') { f.net.dropLink('link-1', false); node.rosterChanged(); }
+        else one.engine.destroy(new Error('the socket failed'));
+        await ended;
+        // The clock stands still, so no timer can have done it.
+        await waitFor(() => f.net.holds[end] === 0 && one.engine.destroyed && f.net.pending === 0 && f.clock.tasks.size === 0, 'the end of the stream');
+        await turns(5);
+        const after = kinds(f, end, one.id).slice(before);
+        // Only the end that was still sending owes the other one a RESET, and only a link that is open can carry it.
+        const owed = flush === 'to the link' && !cause.startsWith('link');
+        assert.deepEqual(after, owed ? [RESET] : []);
+        if (cause === 'link lost' || cause === 'link found closed') f.net.openLink('link-1');
+      });
+    }
+  }
+}
+
+for (const how of ['fails', 'gets stuck'] as const) {
+  scenario(`a send that ${how} ends a flush to the link at once`, async f => {
+    const { conn, id } = await oneEnd(f, 'a'), engine = await engineSocket(conn);
+    let fail!: (error: Error) => void;
+    const sending = new Promise<void>((_, reject) => { fail = reject; });
+    sending.catch(() => {});
+    f.net.sendHook = send => send.kind === DATA ? sending : undefined;
+    await handOver(conn, engine, numbered(10));
+    await waitFor(() => f.net.frames('a', id).length === 1, 'a send in flight');
+    await handOver(conn, engine, numbered(1000));
+    // sendMs has begun before the flush, so it can end within flushMs.
+    f.clock.advance(19_000);
+    conn.socket.resetAndDestroy();
+    await waitFor(() => engine.closed, 'A to notice the reset');
+    await turns(20);
+    assert.deepEqual(kinds(f, 'a', id), [DATA], 'RESET waits for the send in flight and the DATA behind it');
+    if (how === 'fails') fail(new Error('channel full')); else f.clock.advance(1000);
+    await waitFor(() => f.net.holds.a === 0 && f.net.pending === 0 && f.clock.tasks.size === 0, 'the end of the stream');
+    assert.deepEqual(kinds(f, 'a', id), [DATA, RESET], 'the queued DATA is dropped');
+    fail(new Error('over'));
+  });
+
+  scenario(`a send that ${how} ends a flush to the socket at once`, async f => {
+    const { conn, id } = await oneEnd(f, 'a'), engine = await engineSocket(conn);
+    new FullBuffer(engine);
+    let fail!: (error: Error) => void;
+    const sending = new Promise<void>((_, reject) => { fail = reject; });
+    sending.catch(() => {});
+    f.net.sendHook = send => send.kind === DATA ? sending : undefined;
+    await handOver(conn, engine, numbered(10));
+    await waitFor(() => f.net.frames('a', id).length === 1, 'a send in flight');
+    f.clock.advance(19_000);
+    f.net.inject('a', id, DATA, Buffer.from('answer')); f.net.inject('a', id, RESET);
+    await turns(5);
+    assert.equal(engine.destroyed, false, 'the socket is kept for the data');
+    if (how === 'fails') fail(new Error('channel full')); else f.clock.advance(1000);
+    await waitFor(() => engine.destroyed && f.net.holds.a === 0 && f.net.pending === 0 && f.clock.tasks.size === 0, 'the end of the stream');
+    assert.deepEqual(kinds(f, 'a', id), [DATA]);
+    fail(new Error('over'));
+  });
+}
+
+scenario('after a write() that returned false nothing is written before drain', async f => {
+  const { conn, id } = await oneEnd(f, 'a'), engine = await engineSocket(conn), buffer = new FullBuffer(engine);
+  const events: (boolean | 'drain')[] = [], write = engine.write.bind(engine) as (...args: unknown[]) => boolean;
+  engine.write = ((...args: unknown[]) => { const more = write(...args); events.push(more); return more; }) as typeof engine.write;
+  // Before the engine's own listener, which writes again.
+  engine.prependListener('drain', () => { events.push('drain'); });
+  const content = numbered(900_000);
+  for (let at = 0; at < content.length; at += 30_000) f.net.inject('a', id, DATA, content.subarray(at, at + 30_000));
+  await turns(20);
+  assert.equal(events.at(-1), false, 'the last write was refused');
+  assert.equal(events.filter(event => event === false).length, 1, `${events.length} writes into a socket that takes no more`);
+  buffer.open();
+  assert.ok((await conn.read(content.length)).equals(content));
+  assert.ok(events.filter(event => event === 'drain').length > 1);
+  events.forEach((event, i) => { if (event === false && i + 1 < events.length) assert.equal(events[i + 1], 'drain', `write ${i} was refused`); });
+  assert.equal(events.filter(event => event !== 'drain').length, content.length / 30_000);
 });

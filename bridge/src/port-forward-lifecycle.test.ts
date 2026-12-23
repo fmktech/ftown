@@ -305,6 +305,12 @@ scenario('limits can only be lowered and timings must be valid', async f => {
   await make({ limits: { forwards: 32, streamsPerLink: 128, streams: 256 }, timings: { creditIdleMs: 0 } })().close();
 });
 
+scenario('flushMs is checked like the other timings', async f => {
+  for (const flushMs of [-1, Infinity, NaN]) {
+    assert.throws(() => new PortForwarder({ links: f.net.links('a'), file: f.file('a'), enabled: true, ownPorts: () => [], log: () => {}, timings: { flushMs } }), /^Error: Invalid timing$/);
+  }
+});
+
 // --- Stopping -----------------------------------------------------------------------------------------------------------------------------
 
 scenario('stop closes the connections on both ends and frees the port', async f => {

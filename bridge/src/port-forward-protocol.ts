@@ -58,6 +58,8 @@ export interface PortForwardTimings {
   sendMs: number;
   /** Delay before CREDIT below both batch limits is returned. */
   creditIdleMs: number;
+  /** Either end of an aborted stream: the longest it may take to hand on the data that came before the abort. */
+  flushMs: number;
   /** Between attempts to listen on a saved forward's local port. */
   retryMs: number;
   /** TCP keepalive delay on both sockets. */
