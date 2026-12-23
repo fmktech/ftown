@@ -8,7 +8,7 @@ import { CHUNK_BYTES, extractSnapshot, installSnapshot, readSnapshot, sha256 } f
 import { TRANSFER_CREDIT_BYTES, TRANSFER_FRAME_BYTES, TRANSFER_ID_BYTES } from './folder-transfer-protocol.js';
 import { FolderTransfers } from './folder-transfer.js';
 import { inode, TransferJournal } from './folder-transfer-journal.js';
-import type { PeerControl } from './peer-control.js';
+import { PeerTargetError, type PeerControl } from './peer-control.js';
 
 const sourceEndpoint = 'paired-sender';
 const channel = 'test-channel';
@@ -419,4 +419,70 @@ test('a folder copy fails before any data exchange when its link has no channel'
   assert.equal(status.state, 'failed');
   assert.equal(status.error, 'peer answered, but no direct path opened. Use a shared LAN or VPN.');
   assert.equal(exchanges, 0);
+});
+
+/** A sender whose links the test opens and closes. Like PeerControl, a request for a closed link is refused. */
+async function relinked(t: TestContext, answer: (action: string, move: (link: string | null) => void) => Record<string, unknown>) {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-relink-'));
+  let open: string | null = 'first';
+  const http: { action: string; link: string }[] = [];
+  const reach = (channel: string | undefined) => {
+    if (open === null || (channel !== undefined && channel !== open)) throw new PeerTargetError(503, 'Direct bridge link unavailable');
+    return open;
+  };
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async () => open !== null,
+    connectionError: () => 'peer did not answer.',
+    linkChannel: () => open,
+    sendBinary: async (_target: string, _frame: Buffer, _signal: AbortSignal, channel?: string) => { reach(channel); },
+    directHttp: async (_target: string, _path: string, { action }: { action: string }, channel?: string) => {
+      http.push({ action, link: reach(channel) });
+      return { status: 200, body: answer(action, link => { open = link; }) };
+    },
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(async () => { await transfers.close(); await rm(dir, { recursive: true, force: true }); });
+  const source = join(dir, 'source');
+  await mkdir(source);
+  await writeFile(join(source, 'a.txt'), 'alpha');
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  return { transfers, id, http };
+}
+
+const sent = async (transfers: FolderTransfers, id: string) => {
+  while ((transfers as unknown as { outgoing: Map<string, unknown> }).outgoing.has(id)) await new Promise<void>(resolve => setImmediate(resolve));
+};
+
+for (const [action, wired, state] of [['status', 'status', 'installed'], ['cancel', 'cancel', 'cancelled'], ['discard', 'cancel', 'cancelled']]) {
+  test(`${action} reaches the recipient over a new link when the copy's own was lost after verify`, { timeout: 5_000 }, async t => {
+    const { transfers, id, http } = await relinked(t, (asked, move) => {
+      if (asked === 'verify') { move('second'); throw new Error('lost'); }
+      return asked === wired ? { state } : {};
+    });
+    await sent(transfers, id);
+    assert.equal((await transfers.local({ action, id }) as Status).state, state);
+    assert.deepEqual(http.at(-1), { action: wired, link: 'second' });
+  });
+}
+
+test('a sender waiting for the installation follows it to a new link', { timeout: 5_000 }, async t => {
+  const { transfers, id, http } = await relinked(t, (action, move) => {
+    if (action === 'verify') { move('second'); return { state: 'installing' }; }
+    return action === 'status' ? { state: 'installed' } : {};
+  });
+  await sent(transfers, id);
+  // Unlike status, the list asks the recipient nothing.
+  assert.equal((await transfers.local({ action: 'list' }) as Status[])[0].state, 'installed');
+  assert.deepEqual(http.slice(-2), [{ action: 'verify', link: 'first' }, { action: 'status', link: 'second' }]);
+});
+
+test('an interrupted copy is cancelled over a new link but never continued there', { timeout: 5_000 }, async t => {
+  const { transfers, id, http } = await relinked(t, (action, move) => {
+    if (action === 'begin-binary') move('second');
+    return action === 'cancel' ? { state: 'cancelled' } : {};
+  });
+  assert.equal((await settle(transfers, id)).state, 'failed');
+  assert.deepEqual(http, [{ action: 'begin-binary', link: 'first' }, { action: 'cancel', link: 'second' }]);
 });
