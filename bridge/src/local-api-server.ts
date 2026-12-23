@@ -407,7 +407,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         if (request.path.split('?')[0] === CHILD_PLAN_PATH) return { status: 403, body: { error: 'Bridge plan updates are internal' } };
         const inbox = request.method === 'POST' && /^\/api\/sessions\/([A-Za-z0-9_-]{1,200})\/inbox$/.exec(request.path);
         if (inbox && this.peerOutbox) return await this.sendPeerMail(this.peerOutbox, request.bridge, inbox[1], request.body);
-        return await this.peerControl.http(request.bridge, request.method, request.path, request.body, timeoutMs as number | undefined);
+        return await this.peerControl.http(request.bridge, request.method, request.path, request.body, timeoutMs as number | undefined, 'user');
       }
     } catch (error) {
       if (error instanceof PeerTargetError) return { status: error.status, body: { error: error.message } };

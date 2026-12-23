@@ -174,7 +174,7 @@ test('admin (security) operations are refused to peer bridges', async t => {
 test('a bridge revoked in the ledger can no longer drive its former peers', async t => {
   const w = await world();
   const { peers } = await linked(t, w, w.deskRevokedStudio);
-  await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), /No data connection/);
+  await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), /Desk did not answer/);
   // And the revoked bridge sees no peers of its own once it holds that ledger.
   const revoked = await bridge(t, w, w.studio, w.deskRevokedStudio);
   assert.deepEqual(revoked.peerBridges(), []);
@@ -732,12 +732,13 @@ test('a failed link attempt backs off instead of retrying on every request', asy
   t.after(() => links.closeAll());
   const peers = new PeerControl(studio, relay(w, desk, serve), links);
   for (let i = 0; i < 3; i++) {
-    await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), /No data connection/);
+    await assert.rejects(peers.http('Desk', 'GET', '/api/sessions'), /Desk refused the secure connection/);
     assert.equal(await peers.linked('Desk'), false);
   }
   assert.equal(offers, 1);
   // The one negotiation records the failure reason.
-  assert.deepEqual(logged, ['[Peers] Direct link to Desk not opened: Link refused (403)']);
+  assert.deepEqual(logged, ['[Peers] Direct link not opened with Desk: refused']);
+  assert.equal(links.lastDial(w.desk.entry.bridgeId)?.outcome, 'refused');
 });
 
 after(() => cleanup());
@@ -1021,4 +1022,127 @@ test('a browser resolves attention through an authenticated peer with the relay 
   assert.equal((await decrypt(browser, desk, resolved.data.packet, innerChannel, 'application')).data.response.success, true);
   assert.equal((await attention.list(sessionId)).openCount, 0);
   assert.equal(transport.sent, relayCount);
+});
+
+test('user discovery reaches introduced and broker dial options and exposes diagnosis only on probe', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const security = { bridgeId: 'self', peerBridges: () => [peer] } as any;
+  const attempts: any[] = [];
+  let dial: { outcome: 'no-signal' | 'no-path' | 'refused'; at: number } = { outcome: 'no-path', at: Date.now() };
+  const control = new PeerControl(security, { peerChannel: () => null, peerExchange: async () => { throw new Error(); } }, {
+    channel: () => null, exchange: async () => { throw new Error(); },
+    ensure: async (_peer, _signal, options) => { attempts.push(options); return false; },
+    lastDial: () => dial,
+  });
+  let introduction = true;
+  control.setWorkspaceRendezvous({ publicIceAllowed: true, available: (_id, path) => path === 'broker' || introduction, exchange: async () => ({ sdp: 'answer' }) });
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.equal(attempts[0].discovery, 'user');
+  assert.equal(attempts[0].publicIce, true);
+  assert.equal(typeof attempts[0].remoteFallback, 'function');
+  introduction = false;
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.deepEqual(attempts[1], { publicIce: true, discovery: 'user' });
+  await assert.rejects(control.http('desk', 'POST', '/api/sessions', {}, 1000, 'user'),
+    (error: unknown) => error instanceof Error && error.message === 'Desk answered, but no direct path opened. Use a shared LAN or VPN; request not sent.');
+  assert.equal(control.connectionError('desk'), 'Desk answered, but no direct path opened. Use a shared LAN or VPN.');
+  dial = { outcome: 'no-signal', at: Date.now() };
+  assert.equal(control.connectionError('desk'), 'Desk did not answer.');
+  dial = { outcome: 'refused', at: Date.now() };
+  assert.equal(control.connectionError('desk'), 'Desk refused the secure connection.');
+  dial = { outcome: 'no-path', at: Date.now() - 600_000 };
+  assert.equal(control.connectionError('desk'), 'No data connection to Desk.');
+  dial = { outcome: 'no-path', at: 123 };
+  assert.equal((await control.list())[0].lastDial, undefined);
+  assert.deepEqual((await control.list(true))[0].lastDial, { outcome: 'no-path', at: 123 });
+});
+
+test('a local-only rendezvous keeps public ICE off for introduced and broker dials', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const attempts: any[] = [];
+  const control = new PeerControl({ bridgeId: 'self', peerBridges: () => [peer] } as any,
+    { peerChannel: () => null, peerExchange: async () => { throw new Error(); } }, {
+      channel: () => null, exchange: async () => { throw new Error(); },
+      ensure: async (_peer, _signal, options) => { attempts.push(options); return false; },
+    });
+  let introduction = true;
+  control.setWorkspaceRendezvous({ publicIceAllowed: false, available: (_id, path) => path === 'broker' || introduction, exchange: async () => ({ sdp: 'answer' }) });
+  await control.connectDirect('desk');
+  introduction = false;
+  await control.connectDirect('desk');
+  assert.deepEqual(attempts.map(options => [options.publicIce, typeof options.remoteFallback]), [[false, 'function'], [false, 'undefined']]);
+});
+
+for (const answerSrflx of [true, false]) {
+  test(`a caller learns no-path when the answer ${answerSrflx ? 'has' : 'lacks'} a reflexive candidate and our offer has none`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+    const sdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+    const applied = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const paths: string[] = []; let answers = 0;
+    // ICE never opens: each dial runs to the default 20 second limit.
+    const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], log() {},
+      execute: async () => { throw new Error('unexpected'); },
+      factory: () => ({
+        createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+        gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {}, close() {},
+        onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp }),
+        setRemoteDescription() { applied[answers++].resolve(); },
+      }) });
+    t.after(() => links.closeAll());
+    const control = new PeerControl({ bridgeId: 'self', peerBridges: () => [peer] } as any,
+      { peerChannel: () => null, peerExchange: async () => { throw new Error('unexpected'); } }, links);
+    control.setWorkspaceRendezvous({ publicIceAllowed: true, available: () => true, exchange: async (_id, _offer, path) => {
+      paths.push(path);
+      return { sdp: sdp + (answerSrflx ? 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx raddr 0.0.0.0 rport 0\r\n' : '') };
+    } });
+    // The caller's budget ends inside the second dial, when there is one.
+    let settled = false;
+    const failed = assert.rejects(control.http('desk', 'GET', '/api/sessions', undefined, 30_000, 'user'),
+      (error: unknown) => error instanceof Error && error.message === 'Desk answered, but no direct path opened. Use a shared LAN or VPN; request not sent.')
+      .finally(() => { settled = true; });
+    await applied[0].promise;
+    t.mock.timers.tick(20_000);
+    await Promise.race([failed, applied[1].promise]);
+    const single = settled;
+    t.mock.timers.tick(10_000);
+    await failed;
+    assert.equal(single, answerSrflx, 'only an answer without a reflexive candidate starts a second dial');
+    assert.deepEqual(paths, answerSrflx ? ['introduction'] : ['introduction', 'broker']);
+  });
+}
+
+test('a rendezvous with neither introduction nor broker records no-signal', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const security = { bridgeId: 'self', peerBridges: () => [peer] } as any;
+  let noted = false;
+  let dial: { outcome: 'no-signal' | 'no-path'; at: number } = { outcome: 'no-path', at: Date.now() };
+  const control = new PeerControl(security, { peerChannel: () => 'relay', peerExchange: async () => { throw new Error('relay'); } }, {
+    channel: () => null, exchange: async () => { throw new Error('closed'); },
+    ensure: async () => { throw new Error('should not dial'); },
+    ensureLan: async () => false,
+    noteNoSignal: () => { noted = true; dial = { outcome: 'no-signal', at: Date.now() }; },
+    lastDial: () => dial,
+  });
+  control.setWorkspaceRendezvous({ publicIceAllowed: false, available: () => false, exchange: async () => { throw new Error('should not exchange'); } });
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.equal(noted, true);
+  assert.equal(control.connectionError('desk'), 'Desk did not answer.');
+});
+
+test('no rendezvous and no relay records no-signal', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const security = { bridgeId: 'self', peerBridges: () => [peer] } as any;
+  let noted = false;
+  let dial: { outcome: 'no-signal' | 'no-path'; at: number } = { outcome: 'no-path', at: Date.now() };
+  const control = new PeerControl(security, { peerChannel: () => null, peerExchange: async () => { throw new Error('relay'); } }, {
+    channel: () => null, exchange: async () => { throw new Error('closed'); },
+    ensure: async () => { throw new Error('should not dial'); },
+    ensureLan: async () => false,
+    noteNoSignal: () => { noted = true; dial = { outcome: 'no-signal', at: Date.now() }; },
+    lastDial: () => dial,
+  });
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.equal(noted, true);
+  assert.equal(control.connectionError('desk'), 'Desk did not answer.');
 });

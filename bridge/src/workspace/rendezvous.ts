@@ -124,7 +124,7 @@ export class WorkspaceRendezvous {
     catch { await this.broker!.send(context.brokerIdentity, answer, this.stop.signal).catch(() => undefined); }
   }
 
-  get publicIceAllowed(): boolean { return !this.options.localOnly && !!this.broker; }
+  get publicIceAllowed(): boolean { return !this.options.localOnly; }
 
   private context(): Context | null {
     if (!workspaceRendezvousCryptoAvailable()) return null;
@@ -316,7 +316,7 @@ export class WorkspaceRendezvous {
     const context = this.context();
     if (!context || !offer || offer.type !== 'offer' || !this.member(context, source)) return null;
     if (wire.type === 'deliver') return offer.to === context.address && offer.from !== rendezvousAddress(context.roster.workspaceId, source)
-      ? this.answerOffer(context, offer, false) : null;
+      ? this.answerOffer(context, offer, this.publicIceAllowed) : null;
     if (offer.from !== rendezvousAddress(context.roster.workspaceId, source) || offer.to === context.address) return null;
     const destination = this.addressedMember(context, offer.to);
     if (!destination || !this.options.linked().includes(destination.id)) return null;
