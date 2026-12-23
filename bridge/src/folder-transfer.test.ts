@@ -290,3 +290,62 @@ test('startup removes a recorded empty install reservation and preserves the spo
   await waitFor(recovered, id, 'installed', t.signal);
   assert.equal(await readFile(join(destination, 'fixture'), 'utf8'), 'synthetic data');
 });
+
+test('sender uses user discovery and reports the connection diagnosis', { timeout: 5_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-diagnosis-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const observed = Promise.withResolvers<string | undefined>();
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async (_target: string, discovery?: string) => { observed.resolve(discovery); return false; },
+    connectionError: () => 'peer answered, but no direct path opened. Use a shared LAN or VPN.',
+    directHttp: async () => assert.fail('No data exchange without a direct link'),
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(() => transfers.close());
+  const source = join(dir, 'source');
+  await mkdir(source);
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  assert.equal(await observed.promise, 'user');
+  let status = await transfers.local({ action: 'status', id }) as Status;
+  while (status.state === 'connecting') {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    status = await transfers.local({ action: 'status', id }) as Status;
+  }
+  assert.equal(status.state, 'failed');
+  assert.match(status.error!, /answered, but no direct path opened\. Use a shared LAN or VPN\./);
+});
+
+test('remote transfer monitoring uses user discovery and preserves status and cancel safety', { timeout: 5_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-monitor-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const modes: (string | undefined)[] = [];
+  const finished = Promise.withResolvers<void>();
+  let connected = true;
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
+    connectDirect: async (_target: string, mode?: string) => { modes.push(mode); return connected; },
+    connectionError: () => 'peer answered, but no direct path opened. Use a shared LAN or VPN.',
+    sendBinary: async () => {},
+    directHttp: async (_target: string, _path: string, body: { action: string }) => {
+      if (body.action === 'verify') { finished.resolve(); throw new Error('lost'); }
+      return { status: 200, body: {} };
+    },
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers);
+  t.after(() => transfers.close());
+  const source = join(dir, 'source');
+  await mkdir(source);
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  await finished.promise;
+  connected = false;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const fallback = await transfers.local({ action: 'status', id }) as Status;
+  assert.equal(fallback.state, 'failed');
+  assert.match(fallback.error!, /Check transfer status on the recipient/);
+  await assert.rejects(transfers.local({ action: 'cancel', id }), /answered, but no direct path opened\. Use a shared LAN or VPN\. Cancel or discard on the recipient/);
+  await assert.rejects(transfers.local({ action: 'discard', id }), /answered, but no direct path opened\. Use a shared LAN or VPN\. Cancel or discard on the recipient/);
+  assert.deepEqual(modes, ['user', 'user', 'user', 'user']);
+});

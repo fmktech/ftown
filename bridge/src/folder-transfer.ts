@@ -259,8 +259,8 @@ export class FolderTransfers {
     let begun = false;
     let finishing = false;
     try {
-      linked = await this.peers.connectDirect(job.bridge);
-      if (!linked) throw new TransferError('No direct bridge link available. Folder bytes require a direct connection.');
+      linked = await this.peers.connectDirect(job.bridge, 'user');
+      if (!linked) throw new TransferError(this.peers.connectionError?.(job.bridge) ?? 'No direct bridge link available. Folder bytes require a direct connection.');
       signal.throwIfAborted();
       await this.request(job, { action: 'begin-binary' });
       begun = true;
@@ -363,7 +363,7 @@ export class FolderTransfers {
     if (!job && history?.monitor && ['status', 'cancel', 'discard'].includes(String(action))) {
       const remote = history.monitor;
       try {
-        if (!await this.peers.connectDirect(remote.bridge)) throw new Error();
+        if (!await this.peers.connectDirect(remote.bridge, 'user')) throw new Error();
         const reply = await this.request(remote, { action: action === 'status' ? 'status' : 'cancel' });
         if (reply.state === 'verifying' || reply.state === 'installing') return { ...status, state: reply.state, error: undefined };
         delete remote.status.error;
@@ -372,7 +372,7 @@ export class FolderTransfers {
         if (terminal(remote.status.state)) history.monitor = undefined;
         return history.status;
       } catch {
-        if (action !== 'status') throw new TransferError('Recipient unreachable. Cancel or discard on the recipient.');
+        if (action !== 'status') throw new TransferError(`${this.peers.connectionError?.(remote.bridge) ?? 'Recipient unreachable.'} Cancel or discard on the recipient.`);
       }
     }
     if (action === 'status' && job) return this.current(job);

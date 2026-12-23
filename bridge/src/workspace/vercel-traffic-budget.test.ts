@@ -12,7 +12,7 @@ import type { WorkspaceMember, WorkspaceSnapshot } from './authority.js';
 import { createSignalRelay } from './bridge-signal-relay.js';
 import type { RelayChannel, RelayClientOptions } from './pq/relay-client.js';
 import { BrokerCooldownError, resetBrokerGates } from './pq/broker-gate.js';
-import { RendezvousBroker } from './rendezvous-client.js';
+import { RendezvousBroker, RendezvousBrokerError } from './rendezvous-client.js';
 import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
 import { BROKER_TOKEN_TTL_MS, newSignalId, parseBrokerRequest, relayLongExpiry, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
 import { WorkspaceRendezvous } from './rendezvous.js';
@@ -326,6 +326,13 @@ test('a broker outage does not turn into a request storm', {
   let calls = 0;
   await twoAway(t, 1, { relay: false, fetch: async () => { calls++; return Response.json({ error: 'unavailable' }, { status: 503 }); } });
   assert.ok(calls >= 10 && calls <= 30, `${calls} requests during an hour-long outage`);
-  await assert.rejects(new RendezvousBroker('https://broker.example').grant(
-    { type: 'grant', authority: newSignalId(), peer: newSignalId(), revision: 1, grant: null }, new AbortController().signal), BrokerCooldownError);
+  // The measurement can finish after the previous randomized cooldown expires. Establish a
+  // fresh failure before checking that another client shares the resulting cooldown.
+  resetBrokerGates();
+  const request = { type: 'grant' as const, authority: newSignalId(), peer: newSignalId(), revision: 1, grant: null };
+  const beforeFailure = calls;
+  await assert.rejects(new RendezvousBroker('https://broker.example').grant(request, new AbortController().signal), RendezvousBrokerError);
+  assert.equal(calls, beforeFailure + 1);
+  await assert.rejects(new RendezvousBroker('https://broker.example').grant(request, new AbortController().signal), BrokerCooldownError);
+  assert.equal(calls, beforeFailure + 1);
 });
