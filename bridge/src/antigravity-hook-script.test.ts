@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { hookHarness, installProxyStub } from './hook-stubs.test.js';
 
 const SCRIPT = fileURLToPath(new URL('../hooks/ftown-antigravity-hook.sh', import.meta.url));
 const HOOK_CLI = fileURLToPath(new URL('../src/hook-cli.ts', import.meta.url));
@@ -114,39 +115,12 @@ interface RunOptions {
   closeStdout?: boolean;
 }
 
-/**
- * Stand-in for the installed `ftown-harness` CLI. It dispatches the real Node
- * hook entry point via tsx. The wrapper's PATH is limited to this directory,
- * proving the hook needs no jq or curl to translate and deliver an event.
- */
-function makeHarnessBin(): { bin: string; harness: string } {
-  const bin = tempDir('ftown-antigravity-harness-bin-');
-  const entry = join(bin, 'hook-entry.mjs');
-  writeFileSync(
-    entry,
-    `import { runHookCli } from ${JSON.stringify(HOOK_CLI)};\nprocess.exit(await runHookCli(process.argv.slice(3)));\n`,
-  );
-  const harness = join(bin, 'ftown-harness');
-  writeFileSync(
-    harness,
-    [
-      '#!/bin/bash',
-      '# Answer the wrapper capability probe without paying tsx startup twice.',
-      'if [ "${1:-}" = hook ] && [ "${2:-}" = "--help" ]; then echo "hook help"; exit 0; fi',
-      `exec ${process.execPath} --import ${JSON.stringify(TSX_LOADER)} ${JSON.stringify(entry)} "$@"`,
-      '',
-    ].join('\n'),
-    { mode: 0o755 },
-  );
-  chmodSync(harness, 0o755);
-  return { bin, harness };
-}
-
 /** Spawns the wrapper with bash, writes the payload and explicitly ends stdin. */
 function runHook(stdin: string, env: Record<string, string | undefined>, options: RunOptions = {}): Promise<ScriptResult> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const { bin, harness } = makeHarnessBin();
+    const harness = hookHarness(HOOK_CLI, TSX_LOADER);
+    const bin = dirname(harness);
     // Prepend the fake harness dir: any PATH the test sets stays after it, so a
     // jq/curl-absent PATH remains absent while the harness is still discoverable.
     const path = env.PATH ? `${bin}:${env.PATH}` : bin;
@@ -196,13 +170,7 @@ function hookEnv(
   const response = join(home, 'proxy-response.json');
   const request = join(home, 'proxy-request.json');
   writeFileSync(response, JSON.stringify({ status: 200, body: inbox }));
-  if (withCli) {
-    writeFileSync(
-      join(bin, 'ftown'),
-      '#!/bin/sh\n[ "$1" = security ] && [ "$2" = proxy ] || exit 1\n/bin/cat > "$FTOWN_TEST_PROXY_REQUEST"\n/bin/cat "$FTOWN_TEST_PROXY_RESPONSE"\n',
-      { mode: 0o700 },
-    );
-  }
+  if (withCli) installProxyStub(bin);
   return {
     HOME: home,
     FTOWN_SESSION_ID: 'ftown-sid-1',

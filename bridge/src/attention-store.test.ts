@@ -48,6 +48,17 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }, retentio
   return { dir, resolve: (id: string) => join(dir, id), store: new AttentionStore((id) => join(dir, id), retention) };
 }
 
+/** Resolves once the item's waits have all finished their first read and registered, however long the reads take. */
+async function waitersReady(store: AttentionStore, eventId: string, ...waits: Promise<unknown>[]): Promise<void> {
+  const { pollers } = store as unknown as { pollers: Map<string, Set<unknown>> };
+  let settled = false;
+  for (const wait of waits) void wait.catch(() => undefined).then(() => { settled = true; });
+  while ((pollers.get(eventId)?.size ?? 0) < waits.length) {
+    assert.equal(settled, false, 'a wait ended before it registered');
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+
 test('durability, source/fingerprint dedup, recurrence and immutable creation cursor', async (t) => {
   const f = await fixture(t);
   const start = await f.store.list('s1');
@@ -559,18 +570,18 @@ test('waitForItem: immediate cases, deadline, unknown id, and wakes on every res
       ? (await f.store.record('s1', 'Notification', notice(`P${i}`)))!
       : (await f.store.record('s1', 'Notification', needsInput(`Q${i}`), { prompt: mailPrompt() }))!;
     const poll = f.store.waitForItem('s1', fresh.id, 5000);
-    await delay(10);
+    await waitersReady(f.store, fresh.id, poll);
     await act(fresh.id);
     assert.equal((await poll).resolution, resolution);
   }
   const elicit = (await f.store.record('s1', 'Notification', { notification_type: 'elicitation_dialog', message: 'E' }))!;
   const poll = f.store.waitForItem('s1', elicit.id, 5000);
-  await delay(10);
+  await waitersReady(f.store, elicit.id, poll);
   await f.store.record('s1', 'Notification', { notification_type: 'elicitation_complete' });
   assert.equal((await poll).resolution, 'elicitation_complete');
   const ask = (await f.store.record('s1', 'PreToolUse', { tool_name: 'AskUserQuestion', tool_use_id: 'w1', tool_input: askInput }))!;
   const poll2 = f.store.waitForItem('s1', ask.id, 5000);
-  await delay(10);
+  await waitersReady(f.store, ask.id, poll2);
   await f.store.record('s1', 'PostToolUse', { tool_name: 'AskUserQuestion', tool_use_id: 'w1' });
   assert.equal((await poll2).resolution, 'tool_complete');
 });
@@ -615,7 +626,7 @@ test('waitForItem leaves no waiter or liveness behind after deadline, abort, 404
   assert.equal(internals.pollers.has('ghost'), false);
   const ac = new AbortController();
   const aborted = f.store.waitForItem('s1', item.id, 5000, ac.signal);
-  await delay(10); ac.abort();
+  await waitersReady(f.store, item.id, aborted); ac.abort();
   await assert.rejects(aborted, /cancelled/);
   assert.equal(internals.itemWaiters.size, 0);
   assert.equal(f.store.hasLiveWaiter(item.id), false);
@@ -631,7 +642,7 @@ test('both CLI and hook answers fall back to mail after a poll returns', async t
   assert.equal((await f.store.answer('s1', mail.id, [{ selected: [0] }])).waiterLive, false);
   const mail2 = (await f.store.record('s1', 'Notification', needsInput('M2'), { prompt: mailPrompt() }))!;
   const poll = f.store.waitForItem('s1', mail2.id, 5000);
-  await delay(20);
+  await waitersReady(f.store, mail2.id, poll);
   assert.equal((await f.store.answer('s1', mail2.id, [{ selected: [0] }])).waiterLive, true);
   await poll;
   const hook = (await f.store.record('s1', 'PreToolUse', { tool_name: 'AskUserQuestion', tool_use_id: 'lv', tool_input: askInput }))!;
@@ -735,7 +746,7 @@ test('waitForItem abort rejects as cancelled and clears liveness when no waits r
   const one = new AbortController(); const two = new AbortController();
   const a = f.store.waitForItem('s1', item.id, 5000, one.signal);
   const b = f.store.waitForItem('s1', item.id, 5000, two.signal);
-  await delay(10);
+  await waitersReady(f.store, item.id, a, b);
   one.abort();
   await assert.rejects(a, (e) => e instanceof AttentionError && e.code === 'cancelled' && e.status === 499);
   assert.equal(f.store.hasLiveWaiter(item.id), true);

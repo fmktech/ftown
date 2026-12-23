@@ -599,7 +599,8 @@ export class PeerForwarder {
     t.raw?.finish();
     for (const l of t.legs) if (l !== except && this.o.links.isPhysical(l.id, l.channel)) this.sendClose(t.id, l, !t.active);
     this.release(t);
-    console.log(`[Peers] Forward ${t.a} ${t.b} closed: ${why}`);
+    // The caller of dial() reports a setup that failed, at its own pace.
+    if (t.opened || t.carried || t.a !== this.o.selfEndpointId) console.log(`[Peers] Forward ${t.a} ${t.b} closed: ${why}`);
   }
 
   /** C closes a carried tunnel after idleMs without DATA in either direction; CREDIT does not extend it. */

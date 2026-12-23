@@ -24,9 +24,15 @@ export function parsePeerSessions(body: unknown, owner: string) {
   if (rows.some(session => session.bridgeId !== owner)) throw new Error('Invalid session owner');
   return rows;
 }
-export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http'>, path: string, changed?: (sessions: z.infer<typeof row>[]) => void,
+export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http' | 'periodicTurn'>, path: string, changed?: (sessions: z.infer<typeof row>[]) => void,
   authoritativeRoster?: () => boolean) {
-  return startPeerCache(peers, path, 'sessions', row, id => peers.http(id, 'GET', '/api/sessions?boardAttention=1', undefined, undefined, 'background'), parsePeerSessions,
+  return startPeerCache(peers, path, 'sessions', row, async id => {
+    const done = peers.periodicTurn(id, 'sessions');
+    if (!done) throw new Error('Not due over this forwarded link');
+    const reply = await peers.http(id, 'GET', '/api/sessions?boardAttention=1', undefined, undefined, 'background');
+    if (reply.status === 200) done();
+    return reply;
+  }, parsePeerSessions,
     changed && ((before, after) => {
       const previous = new Map(before.map(row => [row.id, row]));
       const current = new Map(after.map(row => [row.id, row]));
@@ -41,11 +47,15 @@ export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http'>,
     }), authoritativeRoster);
 }
 
-export async function startPeerProjectDirectory(peers: Pick<PeerControl, 'list' | 'directHttp' | 'connectDirect'>, path: string,
+export async function startPeerProjectDirectory(peers: Pick<PeerControl, 'list' | 'directHttp' | 'connectDirect' | 'periodicTurn'>, path: string,
   authoritativeRoster?: () => boolean) {
   const cache = await startPeerCache(peers, path, 'projects', projectDirectoryEntry, async id => {
     if (!await peers.connectDirect(id, 'background')) throw new Error('Peer is offline');
-    return peers.directHttp(id, PROJECT_DIRECTORY, {});
+    const done = peers.periodicTurn(id, 'projects');
+    if (!done) throw new Error('Not due over this forwarded link');
+    const reply = await peers.directHttp(id, PROJECT_DIRECTORY, {});
+    if (reply.status === 200) done();
+    return reply;
   }, (body, owner) => {
     const { projects } = z.object({ projects: z.array(projectDirectoryEntry) }).parse(body);
     if (projects.some(project => project.bridgeId !== owner)) throw new Error('Invalid project owner');

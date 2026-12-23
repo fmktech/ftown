@@ -21,16 +21,18 @@ import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './inst
 import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder-transfer-protocol.js';
 import { generateEndpoint, open, seal } from './security/crypto.js';
 import { createCommandHandler } from './command-rpc.js';
+import { escalateOrphanedParentItems } from './coordination/attention-routing.js';
 import { AttentionStore } from './attention-store.js';
 import type { Command, CommandResponse, Session } from './types.js';
 import type { SessionController } from './session-controller.js';
-import { PEER_BROWSER_PACKET, peerRouteChannel } from './protocol/peer-routing.js';
+import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
 import { generateAuthKey } from './security/ledger/proof.js';
 import type { ApplicationJson, EndpointIdentity, SecureEnvelope, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityService } from './security/bridge/security.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
-import { PeerControl, PeerTargetError, type PeerTransport } from './peer-control.js';
+import { PeerControl, PeerTargetError, type PeerDirect, type PeerTransport } from './peer-control.js';
+import type { Introduction } from './workspace/rendezvous.js';
 import { PeerOutbox } from './peer-outbox.js';
 import { MailStore } from './mail-store.js';
 import { parseMailInput } from './mail-delivery.js';
@@ -38,7 +40,7 @@ import { SessionStore } from './session-store.js';
 import type { ProcessRunner } from './process-runner.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
 import { append, bridge, NOW, T0, world, type Chain, type World } from './peer-fixtures.test.js';
-import { PeerLinks, peerLinkChannel, type LinkDataChannel, type LinkPeerConnection } from './peer-link.js';
+import { PeerLinkError, PeerLinks, peerLinkChannel, type LinkDataChannel, type LinkPeerConnection, type PeerDialResult } from './peer-link.js';
 
 const CHANNEL = (w: World) => `commands:rpc#${w.root.accountId}`;
 
@@ -514,13 +516,16 @@ test('a local instruction request reads the paired bridge file over the direct l
       endpoint: security.endpoint, relayUserId: w.root.accountId }, async () => null);
   }
   local.setPeerControl(peers);
+  const connects = t.mock.method(peers, 'connectDirect').mock;
   const cli = await generateEndpoint(w.root.accountId, 'local-cli');
   await studio.policy.provisionLocalEndpoint(cli.endpoint);
   const principal = await studio.policy.principal(cli.endpoint.id);
   const version = Math.round((await stat(join(home, '.ftown', 'global.md'))).mtimeMs);
-  const ask = () => local.dispatchSecure({ principal, application: { route: { kind: 'http', method: 'POST', path: INSTRUCTIONS_LOCAL },
-    data: { body: { scope: 'global', bridge: 'Desk' } } } } as VerifiedApplication);
+  const ask = (action?: 'sync') => local.dispatchSecure({ principal, application: { route: { kind: 'http', method: 'POST', path: INSTRUCTIONS_LOCAL },
+    data: { body: { scope: 'global', bridge: 'Desk', ...(action && { action }) } } } } as VerifiedApplication);
   assert.deepEqual(await ask(), { status: 200, body: { text: 'Peer guidance', version } });
+  assert.deepEqual(await ask('sync'), { status: 200, body: { text: 'Peer guidance', version } });
+  assert.deepEqual(connects.calls.map(call => call.arguments), [['Desk', 'user'], ['Desk', 'user']], 'somebody waits for these');
   const signaled = transport.sent;
   assert.deepEqual(await ask(), { status: 200, body: { text: 'Peer guidance', version } });
   const machineFile = join(home, '.ftown', 'bridge.md');
@@ -996,6 +1001,61 @@ test('user discovery reaches introduced and broker dial options and exposes diag
   assert.deepEqual((await control.list(true))[0].lastDial, { outcome: 'no-path', at: 123 });
 });
 
+test('a local-only rendezvous keeps public ICE off for introduced and broker dials', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const attempts: any[] = [];
+  const control = new PeerControl({ bridgeId: 'self', peerBridges: () => [peer] } as any,
+    { peerChannel: () => null, peerExchange: async () => { throw new Error(); } }, {
+      channel: () => null, exchange: async () => { throw new Error(); },
+      ensure: async (_peer, _signal, options) => { attempts.push(options); return false; },
+    });
+  let introduction = true;
+  control.setWorkspaceRendezvous({ publicIceAllowed: false, available: (_id, path) => path === 'broker' || introduction, exchange: async () => ({ sdp: 'answer' }) });
+  await control.connectDirect('desk');
+  introduction = false;
+  await control.connectDirect('desk');
+  assert.deepEqual(attempts.map(options => [options.publicIce, typeof options.remoteFallback]), [[false, 'function'], [false, 'undefined']]);
+});
+
+for (const answerSrflx of [true, false]) {
+  test(`a caller learns no-path when the answer ${answerSrflx ? 'has' : 'lacks'} a reflexive candidate and our offer has none`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+    const sdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+    const applied = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const paths: string[] = []; let answers = 0;
+    // ICE never opens: each dial runs to the default 20 second limit.
+    const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], log() {},
+      execute: async () => { throw new Error('unexpected'); },
+      factory: () => ({
+        createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+        gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {}, close() {},
+        onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp }),
+        setRemoteDescription() { applied[answers++].resolve(); },
+      }) });
+    t.after(() => links.closeAll());
+    const control = new PeerControl({ bridgeId: 'self', peerBridges: () => [peer] } as any,
+      { peerChannel: () => null, peerExchange: async () => { throw new Error('unexpected'); } }, links);
+    control.setWorkspaceRendezvous({ publicIceAllowed: true, available: () => true, exchange: async (_id, _offer, path) => {
+      paths.push(path);
+      return { sdp: sdp + (answerSrflx ? 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx raddr 0.0.0.0 rport 0\r\n' : '') };
+    } });
+    // The caller's budget ends inside the second dial, when there is one.
+    let settled = false;
+    const failed = assert.rejects(control.http('desk', 'GET', '/api/sessions', undefined, 30_000, 'user'),
+      (error: unknown) => error instanceof Error && error.message === 'Desk answered, but no direct path opened. Use a shared LAN or VPN; request not sent.')
+      .finally(() => { settled = true; });
+    await applied[0].promise;
+    t.mock.timers.tick(20_000);
+    await Promise.race([failed, applied[1].promise]);
+    const single = settled;
+    t.mock.timers.tick(10_000);
+    await failed;
+    assert.equal(single, answerSrflx, 'only an answer without a reflexive candidate starts a second dial');
+    assert.deepEqual(paths, answerSrflx ? ['introduction'] : ['introduction', 'broker']);
+  });
+}
+
 test('a rendezvous with neither introduction nor broker records no-signal', async () => {
   const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
   const security = { bridgeId: 'self', peerBridges: () => [peer] } as any;
@@ -1029,4 +1089,741 @@ test('no rendezvous and no relay records no-signal', async () => {
   assert.equal(await control.connectDirect('desk', 'user'), false);
   assert.equal(noted, true);
   assert.equal(control.connectionError('desk'), 'Desk did not answer.');
+});
+
+const MINUTE = 60_000;
+/** Everything in these tests is already resolved or on a mocked timer, so one turn of the event loop runs all of it. */
+const turn = () => new Promise<void>(resolve => { setImmediate(resolve); });
+const advance = async (t: TestContext, ms: number) => { t.mock.timers.tick(ms); await turn(); };
+
+/** A PeerControl over scripted links to 'desk'; 'helper' is the one bridge able to forward. LAN, direct and forwarding fail unless a test says otherwise. */
+function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper'] } = {}) {
+  if (Date.now() !== NOW) t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW });
+  const fail = async (): Promise<boolean> => false;
+  const s = {
+    lan: fail, direct: fail, forward: fail as (signal: AbortSignal) => Promise<boolean>,
+    /** Channels of the open links to 'desk'. */
+    physical: null as string | null, forwarded: null as string | null,
+    last: undefined as PeerDialResult | undefined,
+    pins: { helper: 'pinned-pq-tls' } as Record<string, 'pinned-pq-tls' | 'hybrid-tls'>,
+    paths: ['introduction', 'broker'], relay: null as string | null, network: 'home',
+    answered: Promise.resolve(), reply: (_path: string): unknown => ({ sdp: 'answer' }), status: (_path: string) => 200,
+    /** What was started, in order. */
+    calls: [] as string[],
+    tunnels: [] as { to: string; via: readonly string[]; signal: AbortSignal }[],
+    exchanges: [] as Record<string, unknown>[],
+    frames: [] as unknown[][],
+  };
+  const ended = (outcome: PeerDialResult['outcome'], ago = 0) => { s.last = { outcome, at: Date.now() - ago }; return false; };
+  const channel = (id: string, physical?: boolean) => id !== 'desk' ? null : s.physical ?? (physical ? null : s.forwarded);
+  const direct: PeerDirect = {
+    channel, lastDial: () => s.last,
+    noteNoSignal: () => { ended('no-signal'); },
+    network: id => channel(id) === null ? null : s.physical ? 'webrtc' : 'forwarded',
+    via: () => 'helper',
+    networkFingerprint: () => s.network,
+    // A forwarded link is always pinned, so this says nothing about a link of its own.
+    protection: () => 'pinned-pq-tls',
+    physicalProtection: id => s.pins[id] ?? null,
+    ensureLan: () => { s.calls.push('lan'); return s.lan(); },
+    ensure: (_peer, _signal, options) => { s.calls.push(`direct ${options?.discovery}`); return s.direct(); },
+    sendBinary: async (...args) => { s.frames.push(args); },
+    exchange: async (_id, packet, _timeoutMs, closeOnTimeout) => {
+      const { purpose, channel: sealedFor, body } = packet as any;
+      s.exchanges.push({ purpose, channel: sealedFor, closeOnTimeout,
+        ...(purpose === 'application' ? { method: body.route.method, path: body.route.path, body: body.data.body } : {}) });
+      if (purpose === 'hello') return { type: 'welcome', challenge: body.challenge, receiverEpoch: 'epoch' } as any;
+      await s.answered;
+      return { type: 'application', route: { kind: 'response', requestId: body.route.requestId }, data: { status: s.status(body.route.path), body: s.reply(body.route.path) }, mcp: null } as any;
+    },
+  };
+  const security = {
+    bridgeId: 'self',
+    peerBridges: () => roster.map(id => ({ bridgeId: id, label: id[0].toUpperCase() + id.slice(1), endpoint: { id: `${id}-key` }, approvedAt: T0 })),
+    sealToPeer: async (_peer: unknown, purpose: string, body: unknown, sealedFor: string) => ({ purpose, body, channel: sealedFor }),
+    openFromPeer: async (_peer: unknown, packet: unknown) => packet,
+  } as any;
+  const control = new PeerControl(security, { peerChannel: () => s.relay, peerExchange: async () => { throw new Error('relay'); } }, direct);
+  if (rendezvous) control.setWorkspaceRendezvous({ publicIceAllowed: true, available: (_id, path) => s.paths.includes(path),
+    exchange: async () => { s.calls.push('signal'); return { sdp: 'answer' }; } });
+  control.setForwarding({ dial: (to, via, signal) => { s.tunnels.push({ to, via, signal }); return s.forward(signal); } });
+  /** Settles like PeerForwarder.dial: false once aborted. */
+  const untilAborted = (signal: AbortSignal) => new Promise<boolean>(resolve => { signal.addEventListener('abort', () => resolve(false), { once: true }); });
+  return { s, control, ended, untilAborted };
+}
+const never = () => new Promise<boolean>(() => undefined);
+const NO_PATH = 'Desk answered, but no direct path opened. Use a shared LAN or VPN.';
+const NO_FORWARD = ' No other bridge could forward either.';
+
+/** A lost wake-up must fail a test, not hang the run. */
+const limited = (name: string, run: (t: TestContext) => Promise<void>) => test(name, { timeout: 60_000 }, run);
+
+limited('forwarding starts 4 s after a slow direct attempt began, not after LAN began', async t => {
+  const { s, control } = scripted(t);
+  const lan = Promise.withResolvers<boolean>();
+  s.lan = () => lan.promise;
+  s.direct = never;
+  void control.connectDirect('desk', 'user');
+  await advance(t, 10_000);
+  assert.deepEqual(s.calls, ['lan']);
+  lan.resolve(false);
+  await turn();
+  assert.deepEqual(s.calls, ['lan', 'direct user']);
+  await advance(t, 3_999);
+  assert.equal(s.tunnels.length, 0);
+  await advance(t, 1);
+  assert.equal(s.tunnels.length, 1);
+});
+
+limited('an open LAN link needs neither direct nor forwarding', async t => {
+  const { s, control } = scripted(t);
+  s.lan = async () => { s.physical = 'lan'; return true; };
+  assert.equal(await control.connectDirect('desk', 'user'), true);
+  await advance(t, 10_000);
+  assert.deepEqual(s.calls, ['lan']);
+  assert.equal(s.tunnels.length, 0);
+});
+
+limited('forwarding starts at once when direct fails, is held back or has no signaling path', async t => {
+  for (const [rendezvous, paths, called] of [[true, ['introduction'], ['lan', 'direct on-demand']], [true, [], ['lan']], [false, [], ['lan']]] as const) {
+    const { s, control } = scripted(t, { rendezvous });
+    s.paths = [...paths];
+    assert.equal(await control.connectDirect('desk'), false);
+    assert.deepEqual(s.calls, called);
+    assert.equal(s.tunnels.length, 1);
+  }
+});
+
+limited('a refusal within the last 10 minutes is never forwarded around, even when the backoff holds the new dial', async t => {
+  for (const [ago, tunnels] of [[0, 0], [MINUTE, 0], [10 * MINUTE - 1, 0], [10 * MINUTE, 1], [11 * MINUTE, 1]]) {
+    const { s, control, ended } = scripted(t);
+    if (ago) ended('refused', ago);
+    else s.direct = async () => ended('refused');
+    assert.equal(await control.connectDirect('desk', 'user'), false);
+    assert.equal(s.tunnels.length, tunnels, `refused ${ago} ms ago`);
+  }
+});
+
+limited('after a recent refusal a running dial decides: no-path forwards, refused does not', async t => {
+  for (const [outcome, tunnels] of [['no-path', 1], ['refused', 0]] as const) {
+    const { s, control, ended } = scripted(t);
+    const dial = Promise.withResolvers<boolean>();
+    s.direct = () => dial.promise;
+    ended('refused', MINUTE);
+    const connected = control.connectDirect('desk', 'user');
+    await turn();
+    await advance(t, 4_000);
+    assert.equal(s.tunnels.length, 0);
+    dial.resolve(ended(outcome));
+    assert.equal(await connected, false);
+    assert.equal(s.tunnels.length, tunnels, outcome);
+    t.mock.timers.reset();
+  }
+});
+
+limited('a refusal that arrives while a tunnel is being set up aborts it and is no forwarding failure', async t => {
+  const { s, control, ended, untilAborted } = scripted(t);
+  const dial = Promise.withResolvers<boolean>();
+  s.direct = () => dial.promise;
+  s.forward = untilAborted;
+  const connected = control.connectDirect('desk', 'user');
+  await turn();
+  await advance(t, 4_000);
+  assert.equal(s.tunnels[0].signal.aborted, false);
+  dial.resolve(ended('refused'));
+  assert.equal(await connected, false);
+  assert.equal(s.tunnels[0].signal.aborted, true);
+  ended('no-path');
+  assert.equal(control.connectionError('desk'), NO_PATH);
+});
+
+limited('the first open link wins: a tunnel does not wait for direct, and a direct link aborts the tunnel setup', async t => {
+  const tunnel = scripted(t);
+  tunnel.s.direct = never;
+  tunnel.s.forward = async () => { tunnel.s.forwarded = 'tunnel'; return true; };
+  const viaTunnel = tunnel.control.connectDirect('desk', 'user');
+  await turn();
+  await advance(t, 4_000);
+  assert.equal(await viaTunnel, true);
+  assert.equal(tunnel.s.tunnels[0].signal.aborted, false);
+  t.mock.timers.reset();
+
+  const own = scripted(t);
+  const dial = Promise.withResolvers<boolean>();
+  own.s.direct = () => dial.promise;
+  own.s.forward = never;
+  const viaOwn = own.control.connectDirect('desk', 'user');
+  await turn();
+  await advance(t, 4_000);
+  assert.equal(own.s.tunnels[0].signal.aborted, false);
+  own.s.physical = 'own';
+  dial.resolve(true);
+  assert.equal(await viaOwn, true);
+  assert.equal(own.s.tunnels[0].signal.aborted, true);
+});
+
+limited('forwarding that throws counts as failed and leaves the direct attempt running', async t => {
+  const { s, control } = scripted(t);
+  const dial = Promise.withResolvers<boolean>();
+  s.direct = () => dial.promise;
+  s.forward = async () => { throw new Error('forward'); };
+  const connected = control.connectDirect('desk', 'user');
+  await turn();
+  await advance(t, 4_000);
+  assert.equal(control.connectionError('desk'), `No data connection to Desk.${NO_FORWARD}`);
+  s.physical = 'own';
+  dial.resolve(true);
+  assert.equal(await connected, true);
+  s.physical = null;
+  s.direct = async () => false;
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+});
+
+limited('background discovery never forwards', async t => {
+  for (const [rendezvous, called] of [[true, ['lan']], [false, ['lan', 'direct background']]] as const) {
+    const { s, control } = scripted(t, { rendezvous });
+    s.relay = 'relay';
+    assert.equal(await control.connectDirect('desk', 'background'), false);
+    await advance(t, 0);
+    assert.deepEqual(s.calls, called);
+    s.direct = never;
+    void control.connectDirect('desk', 'background');
+    await turn();
+    await advance(t, 10_000);
+    assert.equal(s.tunnels.length, 0);
+    t.mock.timers.reset();
+  }
+});
+
+limited('a user request forwards beside a running background attempt, and later requests join it', async t => {
+  const { s, control } = scripted(t, { rendezvous: false });
+  s.relay = 'relay';
+  const dials: ((ok: boolean) => void)[] = [];
+  s.direct = () => new Promise(resolve => { dials.push(resolve); });
+  const tunnel = Promise.withResolvers<boolean>();
+  s.forward = () => tunnel.promise;
+  const background = Promise.all([control.connectDirect('desk', 'background'), control.connectDirect('desk', 'background')]);
+  await turn();
+  const user = control.connectDirect('desk', 'user');
+  const joined = [control.connectDirect('desk', 'user'), control.connectDirect('desk'), control.connectDirect('desk', 'background')];
+  await turn();
+  assert.deepEqual(s.calls, ['lan', 'direct background', 'lan', 'direct user']);
+  await advance(t, 4_000);
+  assert.equal(s.tunnels.length, 1);
+  // The end of the background attempt does not make the user's attempt forgotten.
+  dials[0](false);
+  assert.deepEqual(await background, [false, false]);
+  joined.push(control.connectDirect('desk', 'user'));
+  s.forwarded = 'tunnel';
+  tunnel.resolve(true);
+  assert.deepEqual(await Promise.all([user, ...joined]), [true, true, true, true, true]);
+  assert.equal(dials.length, 2);
+  assert.equal(s.tunnels.length, 1);
+});
+
+limited('only bridges with a pinned link of their own are asked to forward, in roster order and never the target', async t => {
+  const { s, control } = scripted(t, { roster: ['zulu', 'desk', 'hybrid', 'forwarded', 'alpha'] });
+  s.pins = { alpha: 'pinned-pq-tls', desk: 'pinned-pq-tls', hybrid: 'hybrid-tls', zulu: 'pinned-pq-tls' };
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.deepEqual(s.tunnels.map(({ to, via }) => ({ to, via })), [{ to: 'desk-key', via: ['zulu-key', 'alpha-key'] }]);
+  s.pins = { desk: 'pinned-pq-tls', hybrid: 'hybrid-tls' };
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.equal(s.tunnels.length, 1);
+});
+
+limited('a failed forwarding is added to the direct outcome for 10 minutes, but never to a refusal', async t => {
+  for (const roster of [['desk', 'helper'], ['desk']]) {
+    for (const [outcome, sentence] of [['no-signal', 'Desk did not answer.'], ['no-path', NO_PATH], [undefined, 'No data connection to Desk.']] as const) {
+      const { s, control, ended } = scripted(t, { roster });
+      s.direct = async () => outcome ? ended(outcome) : false;
+      assert.equal(await control.connectDirect('desk', 'user'), false);
+      assert.equal(control.connectionError('desk'), sentence + NO_FORWARD);
+    }
+  }
+  const { control, ended } = scripted(t);
+  ended('no-path');
+  await assert.rejects(control.http('desk', 'GET', '/api/sessions'), (error: unknown) => error instanceof PeerTargetError
+    && error.message === `${NO_PATH} No other bridge could forward either; request not sent.`);
+  ended('refused');
+  assert.equal(control.connectionError('desk'), 'Desk refused the secure connection.');
+  await advance(t, 10 * MINUTE - 1);
+  ended('no-path');
+  assert.equal(control.connectionError('desk'), NO_PATH + NO_FORWARD);
+  await advance(t, 1);
+  assert.equal(control.connectionError('desk'), NO_PATH);
+});
+
+limited('forwarding is not blamed when it was not tried, or after any later link', async t => {
+  const { s, control, ended } = scripted(t, { rendezvous: false });
+  s.relay = 'relay';
+  s.direct = async () => ended('no-path');
+  await control.connectDirect('desk', 'background');
+  assert.equal(control.connectionError('desk'), NO_PATH);
+  const open = async () => { s.physical = 'own'; return true; };
+  const scripts: Partial<typeof s>[] = [
+    { lan: open }, { direct: open },
+    { forward: async () => { s.forwarded = 'tunnel'; return true; } },
+    // The peer's own link arrived while the tunnel failed.
+    { forward: async () => { s.physical = 'own'; return false; } },
+  ];
+  const failing = { lan: s.lan, direct: s.direct, forward: s.forward };
+  for (const script of scripts) {
+    Object.assign(s, failing, { physical: null, forwarded: null });
+    assert.equal(await control.connectDirect('desk', 'user'), false);
+    assert.equal(control.connectionError('desk'), NO_PATH + NO_FORWARD);
+    Object.assign(s, script);
+    assert.equal(await control.connectDirect('desk', 'user'), true);
+    // An open channel answers before the attempt that opened it has ended.
+    await turn();
+    Object.assign(s, { physical: null, forwarded: null });
+    assert.equal(control.connectionError('desk'), NO_PATH);
+  }
+});
+
+limited('an open forwarded link serves at once while LAN and backoff-governed direct attempts continue', async t => {
+  for (const use of ['connectDirect', 'http'] as const) {
+    const { s, control } = scripted(t);
+    const lan = Promise.withResolvers<boolean>();
+    s.lan = () => lan.promise;
+    s.direct = never;
+    s.forwarded = 'tunnel';
+    if (use === 'http') {
+      assert.equal((await control.http('desk', 'GET', '/api/sessions', undefined, 1_000, 'user')).status, 200);
+      assert.deepEqual(s.exchanges.map(({ purpose, channel }) => [purpose, channel]), [['hello', 'tunnel'], ['application', 'tunnel']]);
+    } else assert.equal(await control.connectDirect('desk', 'user'), true);
+    assert.deepEqual(s.calls, ['lan']);
+    lan.resolve(false);
+    await turn();
+    assert.deepEqual(s.calls, ['lan', 'direct on-demand'], use);
+    await advance(t, 10_000);
+    assert.equal(s.tunnels.length, 0);
+    t.mock.timers.reset();
+  }
+});
+
+limited('background use of a forwarded link only tries LAN, and a link of its own starts nothing', async t => {
+  const { s, control } = scripted(t);
+  s.forwarded = 'tunnel';
+  assert.equal(await control.connectDirect('desk', 'background'), true);
+  assert.equal((await control.http('desk', 'GET', '/api/sessions', undefined, 1_000, 'background')).status, 200);
+  await turn();
+  await advance(t, 10_000);
+  assert.deepEqual(s.calls, ['lan', 'lan']);
+  s.physical = 'own';
+  for (const discovery of ['user', 'on-demand', 'background'] as const) {
+    assert.equal(await control.connectDirect('desk', discovery), true);
+    assert.equal((await control.http('desk', 'GET', '/api/sessions', undefined, 1_000, discovery)).status, 200);
+  }
+  await turn();
+  await advance(t, 10_000);
+  assert.deepEqual(s.calls, ['lan', 'lan']);
+  assert.equal(s.tunnels.length, 0);
+});
+
+limited('a forward setup request travels only on the channel it names and never closes that link', async t => {
+  const { s, control } = scripted(t);
+  const body = { type: 'open', tunnelId: randomUUID(), to: 'other-key' } as const;
+  const send = (signal = new AbortController().signal) => control.forwardRequest('desk', 'leg', body, signal);
+  const unsent = (error: unknown) => error instanceof PeerLinkError && error.reason === 'unsent';
+  await assert.rejects(send(), unsent);
+  s.forwarded = 'tunnel';
+  await assert.rejects(send(), unsent);
+  s.physical = 'better';
+  await assert.rejects(send(AbortSignal.abort(new Error('early'))), /early/);
+  assert.deepEqual(s.exchanges, []);
+  assert.deepEqual(await send(), { status: 200 });
+  assert.deepEqual(s.exchanges, [{ purpose: 'hello', channel: 'leg', closeOnTimeout: false },
+    { purpose: 'application', channel: 'leg', closeOnTimeout: false, method: 'POST', path: PEER_FORWARD_PATH, body }]);
+  s.answered = new Promise(() => undefined);
+  const abort = new AbortController();
+  const pending = send(abort.signal);
+  await turn();
+  assert.equal(s.exchanges.length, 3);
+  abort.abort(new Error('midway'));
+  await assert.rejects(pending, /midway/);
+});
+
+limited('introductions travel only on a pinned link of its own, never through a forwarded one', async t => {
+  const { s, control } = scripted(t);
+  const message = { offer: { expiresAt: NOW + MINUTE } } as Introduction;
+  const introduce = () => control.directRendezvous('desk-key', message, new AbortController().signal);
+  s.forwarded = 'tunnel';
+  s.pins = { desk: 'pinned-pq-tls' };
+  assert.equal(await introduce(), null);
+  // The tunnel's pin does not vouch for the link beside it.
+  s.physical = 'own';
+  s.pins = { desk: 'hybrid-tls' };
+  assert.equal(await introduce(), null);
+  assert.deepEqual(s.exchanges, []);
+  s.pins = { desk: 'pinned-pq-tls' };
+  assert.deepEqual(await introduce(), { sdp: 'answer' });
+  assert.deepEqual(s.exchanges.map(({ channel, path }) => [channel, path]), [['own', undefined], ['own', PEER_RENDEZVOUS_PATH]]);
+});
+
+limited('the list names the forwarding bridge only for a forwarded link', async t => {
+  const { s, control } = scripted(t);
+  s.forwarded = 'tunnel';
+  const [desk, helper] = await control.list();
+  assert.deepEqual([desk.network, desk.via, desk.direct], ['forwarded', 'helper', true]);
+  assert.equal('via' in helper, false);
+  s.physical = 'own';
+  const [own] = await control.list();
+  assert.equal(own.network, 'webrtc');
+  assert.equal('via' in own, false);
+});
+
+limited('a request or frame pinned to a channel stays on it when a better link is open', async t => {
+  const { s, control } = scripted(t);
+  s.forwarded = 'tunnel';
+  s.physical = 'better';
+  const { signal } = new AbortController();
+  const frame = Buffer.from('frame');
+  assert.equal((await control.directHttp('desk', TRANSFER_WIRE, {}, 'tunnel')).status, 200);
+  assert.equal((await control.directHttp('desk', TRANSFER_WIRE, {})).status, 200);
+  assert.deepEqual(s.exchanges.map(({ purpose, channel }) => [purpose, channel]), [['hello', 'tunnel'], ['application', 'tunnel'], ['application', 'better']]);
+  await control.sendBinary('desk', frame, signal, 'tunnel');
+  await control.sendBinary('desk', frame, signal);
+  assert.deepEqual(s.frames, [['desk', frame, signal, 'tunnel'], ['desk', frame, signal]]);
+});
+
+limited('a request replaces a running attempt that cannot forward, and the dials underneath are left to coalesce', async t => {
+  for (const discovery of ['on-demand', 'user'] as const) {
+    const { s, control } = scripted(t);
+    const dials: ((ok: boolean) => void)[] = [];
+    s.direct = () => new Promise(resolve => { dials.push(resolve); });
+    const tunnel = Promise.withResolvers<boolean>();
+    s.forward = () => tunnel.promise;
+    // This attempt only looks for a better link than the forwarded one it began beside, which then closes.
+    s.forwarded = 'first';
+    assert.equal(await control.connectDirect('desk'), true);
+    await turn();
+    s.forwarded = null;
+    const demand = [control.connectDirect('desk', discovery), control.connectDirect('desk', 'user'), control.connectDirect('desk')];
+    await turn();
+    assert.deepEqual(s.calls, ['lan', 'direct on-demand', 'lan', `direct ${discovery}`]);
+    await advance(t, 4_000);
+    assert.equal(s.tunnels.length, 1);
+    // The end of the replaced attempt neither forgets its successor nor speaks for it.
+    dials[0](false);
+    await turn();
+    demand.push(control.connectDirect('desk', 'user'));
+    await turn();
+    assert.equal(dials.length, 2);
+    s.forwarded = 'second';
+    tunnel.resolve(true);
+    assert.deepEqual(await Promise.all(demand), [true, true, true, true]);
+    assert.equal(s.tunnels.length, 1);
+    s.forwarded = null;
+    assert.equal(control.connectionError('desk'), 'No data connection to Desk.');
+    t.mock.timers.reset();
+  }
+});
+
+limited('a user request forwards again when the forwarding of a running attempt has already failed', async t => {
+  const { s, control } = scripted(t);
+  s.direct = never;
+  void control.connectDirect('desk');
+  await turn();
+  void control.connectDirect('desk', 'user');
+  await advance(t, 4_000);
+  assert.equal(s.tunnels.length, 1, 'joined while the attempt could still forward');
+  s.forward = async () => { s.forwarded = 'tunnel'; return true; };
+  const user = control.connectDirect('desk', 'user');
+  await turn();
+  await advance(t, 4_000);
+  assert.equal(await user, true);
+  assert.equal(s.tunnels.length, 2);
+});
+
+limited('a timer dials directly like a request but never forwards', async t => {
+  const { s, control } = scripted(t);
+  assert.equal(await control.connectDirect('desk', 'timer'), false);
+  await assert.rejects(control.http('desk', 'GET', '/api/sessions', undefined, 1_000, 'timer'), { status: 503 });
+  assert.deepEqual([...new Set(s.calls)], ['lan', 'direct on-demand']);
+  s.direct = never;
+  void control.connectDirect('desk', 'timer');
+  await turn();
+  await advance(t, 10_000);
+  assert.equal(s.tunnels.length, 0);
+});
+
+limited('queued work goes over LAN or a tunnel, under the backoff and never through hosted signaling', async t => {
+  t.mock.method(console, 'log', () => {});
+  const { s, control, ended } = scripted(t);
+  assert.equal(await control.connectDirect('desk', 'queued'), false);
+  assert.deepEqual([s.calls, s.tunnels.length], [['lan'], 1], 'at once: there is no direct attempt to wait for');
+  await assert.rejects(control.http('desk', 'POST', '/api/x', {}, 1_000, 'queued'), { status: 503 });
+  assert.equal(s.tunnels.length, 1, 'held back');
+  assert.equal(s.last, undefined, 'it says nothing about direct dialing');
+  await advance(t, MINUTE);
+  ended('refused');
+  assert.equal(await control.connectDirect('desk', 'queued'), false);
+  assert.equal(s.tunnels.length, 1, 'never around a refusal');
+  s.last = undefined;
+  s.forward = async () => { s.forwarded = 'tunnel'; return true; };
+  assert.equal(await control.connectDirect('desk', 'queued'), true);
+  assert.equal(await control.connectDirect('desk', 'queued'), true);
+  await turn();
+  assert.equal(s.tunnels.length, 2);
+  assert.deepEqual([...new Set(s.calls)], ['lan']);
+
+  t.mock.timers.reset();
+  const relayed = scripted(t, { rendezvous: false });
+  relayed.s.relay = 'relay';
+  assert.equal(await relayed.control.connectDirect('desk', 'queued'), false);
+  assert.deepEqual([relayed.s.calls, relayed.s.tunnels.length], [['lan', 'direct background'], 1], 'without a workspace rendezvous it dials like a background refresh');
+});
+
+limited('a request dials for itself beside queued work', async t => {
+  const { s, control } = scripted(t);
+  const tunnel = Promise.withResolvers<boolean>();
+  s.forward = () => tunnel.promise;
+  const waiting = control.connectDirect('desk', 'queued');
+  await turn();
+  const request = control.connectDirect('desk');
+  await turn();
+  assert.deepEqual(s.calls, ['lan', 'lan', 'direct on-demand']);
+  tunnel.resolve(false);
+  assert.deepEqual(await Promise.all([waiting, request]), [false, false]);
+});
+
+limited('a periodic task that succeeded over a forwarded link is done there; a failed one is retried after a growing delay', async t => {
+  const { s, control } = scripted(t);
+  const take = (task: string, queued?: boolean) => control.periodicTurn('desk', task, queued);
+  assert.ok(take('a') && take('a'), 'no link: nothing to keep open');
+  s.forwarded = 'first';
+  for (const minutes of [1, 2, 4, 8, 15, 15]) {
+    assert.ok(take('a'));
+    await advance(t, minutes * MINUTE - 1);
+    assert.equal(take('a'), null, `not again within ${minutes} min`);
+    await advance(t, 1);
+  }
+  take('a')!();
+  take('b')!();
+  await advance(t, 60 * MINUTE);
+  assert.deepEqual([take('a'), take('b')], [null, null]);
+  s.physical = 'own';
+  assert.ok(take('a') && take('a'));
+  Object.assign(s, { physical: null, forwarded: 'second' });
+  assert.ok(take('a'), 'another link starts over');
+  await advance(t, MINUTE);
+  assert.ok(take('a'));
+
+  // Queued work that got through may be followed by more, at once.
+  take('queue', true)!();
+  assert.ok(take('queue', true));
+  assert.equal(take('queue', true), null);
+});
+
+limited('failed forwarding backs off for requests from 1 to 10 minutes, once logged per step; user requests skip it', async t => {
+  const log = t.mock.method(console, 'log', () => {}).mock;
+  const { s, control } = scripted(t);
+  for (const minutes of [1, 2, 4, 8, 10, 10]) {
+    const [asked, logged] = [s.tunnels.length, log.callCount()];
+    assert.equal(await control.connectDirect('desk'), false);
+    assert.equal(s.tunnels.length, asked + 1);
+    assert.equal(log.callCount(), logged + 1);
+    await advance(t, minutes * MINUTE - 1);
+    assert.equal(await control.connectDirect('desk'), false);
+    assert.equal(s.tunnels.length, asked + 1, `still held after ${minutes} min less 1 ms`);
+    await advance(t, 1);
+  }
+  // Neither end of a user request moves the step.
+  assert.equal(await control.connectDirect('desk'), false);
+  const [asked, logged] = [s.tunnels.length, log.callCount()];
+  for (const _ of [1, 2]) assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.equal(s.tunnels.length, asked + 2);
+  await advance(t, 10 * MINUTE);
+  assert.equal(await control.connectDirect('desk'), false);
+  assert.equal(s.tunnels.length, asked + 3);
+  assert.equal(log.callCount(), logged + 1);
+  assert.equal(log.calls.at(-1)?.arguments[0], '[Peers] No other bridge could forward to Desk');
+});
+
+limited('the forwarding backoff ends when any link to the peer opens or the network changes', async t => {
+  t.mock.method(console, 'log', () => {});
+  const { s, control } = scripted(t);
+  const tried = async () => { const before = s.tunnels.length; await control.connectDirect('desk'); return s.tunnels.length > before; };
+  assert.deepEqual([await tried(), await tried()], [true, false]);
+  control.linkOpened('helper');
+  assert.equal(await tried(), false, 'a link to another peer says nothing');
+  control.linkOpened('desk');
+  assert.equal(control.connectionError('desk'), 'No data connection to Desk.');
+  assert.deepEqual([await tried(), await tried()], [true, false]);
+  await advance(t, MINUTE - 1);
+  assert.equal(await tried(), false, 'the step starts again at 1 minute');
+  await advance(t, 1);
+  assert.deepEqual([await tried(), await tried()], [true, false]);
+  t.mock.timers.setTime(NOW - 60 * MINUTE);
+  assert.deepEqual([await tried(), await tried()], [true, false], 'a clock set back does not prolong it');
+  s.network = 'office';
+  assert.deepEqual([await tried(), await tried()], [true, false]);
+  await advance(t, MINUTE);
+  assert.equal(await tried(), true, 'and after a network change');
+});
+
+limited('without a bridge to ask, or when a refusal ends the setup, forwarding is not held back', async t => {
+  const { s, control, ended, untilAborted } = scripted(t);
+  s.pins = {};
+  assert.equal(await control.connectDirect('desk'), false);
+  s.pins = { helper: 'pinned-pq-tls' };
+  s.forward = untilAborted;
+  const dial = Promise.withResolvers<boolean>();
+  s.direct = () => dial.promise;
+  const refused = control.connectDirect('desk');
+  await turn();
+  await advance(t, 4_000);
+  assert.equal(s.tunnels.length, 1);
+  dial.resolve(ended('refused'));
+  assert.equal(await refused, false);
+  await advance(t, 10 * MINUTE);
+  Object.assign(s, { direct: async () => false, forward: async () => false });
+  assert.equal(await control.connectDirect('desk'), false);
+  assert.equal(s.tunnels.length, 2);
+});
+
+limited('a link the peer opened meanwhile makes forwarding needless', async t => {
+  for (const kind of ['physical', 'forwarded'] as const) {
+    const { s, control } = scripted(t);
+    s.direct = never;
+    const user = control.connectDirect('desk', 'user');
+    await turn();
+    await advance(t, 2_000);
+    s[kind] = 'inbound';
+    await advance(t, 2_000);
+    assert.equal(await user, true);
+    assert.equal(s.tunnels.length, 0);
+    t.mock.timers.reset();
+  }
+});
+
+limited('the instruction timer dials directly, opens no tunnel and syncs once over a forwarded link', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'ftown-sync-timer-')), oldHome = process.env.HOME;
+  process.env.HOME = home;
+  await mkdir(join(home, '.ftown'));
+  await writeFile(join(home, '.ftown', 'global.md'), 'Guidance');
+  t.after(async () => {
+    if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+    await rm(home, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: NOW });
+  const { s, control } = scripted(t, { roster: ['desk'] });
+  s.pins = { desk: 'pinned-pq-tls' };
+  const api = new LocalApiServer();
+  api.setPeerControl(control);
+  api.startInstructionSync('ahead');
+  const synced = () => s.exchanges.filter(call => call.path === INSTRUCTIONS_SYNC).map(call => call.channel);
+  const tick = async () => { t.mock.timers.tick(30_000); for (let i = 0; i < 5; i++) await turn(); };
+  await tick();
+  assert.deepEqual([s.calls, s.tunnels, synced()], [['lan', 'direct on-demand'], [], []]);
+  s.forwarded = 'first';
+  await tick(); await tick();
+  assert.deepEqual(synced(), ['first'], 'a failed sync waits');
+  s.reply = () => ({ text: 'Guidance', version: NOW });
+  for (let i = 0; i < 10; i++) await tick();
+  assert.deepEqual(synced(), ['first', 'first'], 'and one that worked is not repeated');
+  s.forwarded = 'second';
+  await tick(); await tick();
+  assert.deepEqual(synced(), ['first', 'first', 'second']);
+  s.physical = 'own';
+  await tick(); await tick();
+  assert.deepEqual(synced(), ['first', 'first', 'second', 'own', 'own']);
+});
+
+limited('the sweep opens a tunnel to the manager of a waiting question, gives it time, and opens none without a question', async t => {
+  t.mock.method(console, 'log', () => {});
+  const { s, control } = scripted(t);
+  const api = new LocalApiServer();
+  api.setPeerControl(control);
+  api.setSecurity({ bridgeId: 'self' } as BridgeSecurityService, { protocolVersion: 1, ownerId: 'o', bridgeId: 'self', endpoint: {} as never, relayUserId: 'o' }, async () => null);
+  (api as unknown as { store: unknown }).store = {};
+  let running = true, waiting = false;
+  s.reply = path => path.endsWith('/running?for=manager-check') ? { running } : { session: { id: 'boss', bridgeId: 'desk', name: 'Boss', status: 'running', shellType: 'claude' } };
+  const item = { id: 'q', route: 'parent', routedTo: 'boss' } as never;
+  const failures = new Map();
+  const sweep = async () => (await escalateOrphanedParentItems({
+    failures,
+    listSessions: async () => [{ id: 'kid', bridgeId: 'self', parentSessionId: 'boss', parentBridgeId: 'desk' } as never],
+    remoteParentRunning: child => api.managerStillAnswers(child),
+    attention: { listRouted: async () => waiting ? [item] : [], setRoute: async () => ({ route: 'human' }) as never },
+  })).length;
+  // LAN takes its 4 s and direct never ends, so the tunnel opens after 8 s.
+  s.direct = never;
+  s.forward = async () => { s.forwarded = 'tunnel'; return true; };
+  const slow = async () => {
+    const lan = Promise.withResolvers<boolean>();
+    s.lan = () => lan.promise;
+    const escalated = sweep();
+    await turn(); await advance(t, 4_000);
+    lan.resolve(false);
+    await turn(); await advance(t, 4_000);
+    return escalated;
+  };
+  assert.equal(await slow(), 0);
+  assert.deepEqual([s.calls, s.tunnels.length], [[], 0], 'no question: no dial');
+  waiting = true;
+  assert.equal(await slow(), 0, 'a busy manager keeps its question');
+  assert.equal(s.tunnels.length, 1);
+  running = false;
+  assert.equal(await sweep(), 1, 'a stopped manager is noticed over the open tunnel');
+
+  // Out of reach: each sweep gives up in bounded time, and only the second in a row gives the question to the human.
+  s.forwarded = null;
+  await advance(t, 0);
+  s.lan = never;
+  for (const escalated of [0, 1]) {
+    const out = sweep();
+    await turn(); await advance(t, 15_000);
+    assert.equal(await out, escalated);
+  }
+});
+
+limited('the sweep tells a manager its bridge reports gone from one it could not ask, and respects the forwarding backoff', async t => {
+  t.mock.method(console, 'log', () => {});
+  const { s, control } = scripted(t);
+  const api = new LocalApiServer();
+  api.setPeerControl(control);
+  (api as unknown as { store: unknown }).store = {};
+  const child = { id: 'kid', bridgeId: 'self', parentSessionId: 'boss', parentBridgeId: 'desk' } as never;
+  const ask = () => api.managerStillAnswers(child);
+  assert.deepEqual([await ask(), await ask()], ['unreachable', 'held']);
+  assert.equal(s.tunnels.length, 1);
+  await advance(t, MINUTE);
+  assert.deepEqual([await ask(), await ask(), s.tunnels.length], ['unreachable', 'held', 2]);
+  s.forwarded = 'tunnel';
+  const boss = { session: { id: 'boss', bridgeId: 'desk', name: 'Boss', status: 'running', shellType: 'claude' } };
+  const answer = (session: [number, unknown], running: [number, unknown] = [200, { running: true }]) => {
+    s.reply = path => (path.endsWith('/running?for=manager-check') ? running : session)[1];
+    s.status = path => (path.endsWith('/running?for=manager-check') ? running : session)[0];
+  };
+  for (const [session, running, expected] of [
+    [[200, boss], [200, { running: true }], true],
+    [[200, boss], [200, { running: false }], false],
+    [[200, boss], [404, {}], false],
+    [[200, boss], [503, {}], 'unreachable'],
+    [[404, {}], [200, { running: true }], false],
+    [[200, { session: { ...boss.session, status: 'completed' } }], [200, { running: true }], false],
+    [[503, {}], [200, { running: true }], 'unreachable'],
+  ] as [[number, unknown], [number, unknown], boolean | string][]) {
+    answer(session, running);
+    assert.equal(await ask(), expected, JSON.stringify([session, running]));
+  }
+});
+
+limited('requests and timers dial for themselves beside a background attempt even when they cannot forward', async t => {
+  t.mock.method(console, 'log', () => {});
+  for (const discovery of ['on-demand', 'timer'] as const) {
+    const { s, control } = scripted(t, { rendezvous: false });
+    s.relay = 'relay';
+    await control.connectDirect('desk');
+    s.calls.length = 0;
+    s.direct = never;
+    void control.connectDirect('desk', 'background');
+    await turn();
+    void control.connectDirect('desk', discovery);
+    void control.connectDirect('desk', discovery);
+    await turn();
+    assert.deepEqual(s.calls, ['lan', 'direct background', 'lan', 'direct on-demand']);
+    t.mock.timers.reset();
+  }
 });

@@ -181,6 +181,7 @@ function createHarness(options?: {
   createPlan?: CoordinationDeps['createPlan'];
   onBoardChanged?: CoordinationDeps['onBoardChanged'];
   listArchived?: boolean;
+  remoteParentRunning?: CoordinationDeps['remoteParentRunning'];
 }) {
   const sessions = new Map<string, Session>();
   const archived: Session[] = [];
@@ -246,6 +247,7 @@ function createHarness(options?: {
     },
     now: () => nowMs,
     onBoardChanged: options?.onBoardChanged,
+    remoteParentRunning: options?.remoteParentRunning,
     onAttentionEscalated: (sessionId, item) => {
       escalatedCallbacks.push({ sessionId, item });
     },
@@ -656,6 +658,18 @@ describe('coordination wiring', () => {
     assert.equal(h.escalatedCallbacks.length, 2);
     assert.equal(h.routedMap.get('child-live')!.length, 1);
     assert.equal(h.routedMap.get('child-live')![0].route, 'parent');
+  });
+
+  it('remembers between sweeps which managers it could not reach', async () => {
+    const h = createHarness({ remoteParentRunning: async () => 'unreachable' });
+    h.sessions.set('kid', makeSession('kid', { parentSessionId: 'boss', parentBridgeId: 'other' }));
+    h.routedMap.set('kid', [{ id: 'q', sequence: 1, type: 'agent_needs_input', title: 'Q', message: 'Help', createdAt: '2026-11-13T10:00:00.000Z',
+      lastSeenAt: '2026-11-13T10:00:00.000Z', occurrences: 1, route: 'parent', routedTo: 'boss' }]);
+    assert.deepEqual(await h.coord.escalateOrphanedParentItems({ remote: false }), []);
+    assert.deepEqual(await h.coord.escalateOrphanedParentItems(), []);
+    h.coord.managerReached(h.sessions.get('kid')!);
+    assert.deepEqual(await h.coord.escalateOrphanedParentItems(), [], 'a manager reached in between starts over');
+    assert.deepEqual((await h.coord.escalateOrphanedParentItems()).map(entry => entry.item.id), ['q']);
   });
 
   it('escalates from a running snapshot and from a deleted parent without a second notice', async () => {

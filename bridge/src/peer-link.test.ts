@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, X509Certificate } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { selfSignedCertificate } from './direct-transport/dtls-identity.js';
 import { ICE_DISCONNECT_GRACE_MS } from './direct-transport/contract.js';
-import { test } from 'node:test';
-import { FrameAssembler, frameMessage, PeerLinks, PeerLinkRefusedError, type LinkDataChannel, type LinkPeerConnection, type PeerLinksOptions } from './peer-link.js';
+import { test, type TestContext } from 'node:test';
+import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError, PeerLinkRefusedError, type LinkDataChannel, type LinkPeerConnection, type PeerLinkNetwork, type PeerDialResult, type PeerLinksOptions } from './peer-link.js';
+import { createPeerPqIdentity, type PeerPqIdentity } from './peer-pq-identity.js';
+import { wrapPeerTlsChannel } from './peer-tls-channel.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
+import type { InboundTransportContext, SecureEnvelope } from './security/protocol.js';
 
 test('a message survives framing whatever its size', () => {
   for (const size of [0, 1, 31_999, 32_000, 32_001, 250_000]) {
@@ -303,7 +309,8 @@ test('fallback eligibility, diagnostic categories, redaction and local-only ICE'
   for (const [answer, expected, retries, offer] of [
     [new Error('secret candidate 192.0.2.1'), 'no-signal', 1, description],
     [description, 'no-path', 1, description], // a silent fallback does not erase the answered ICE failure
-    [description + srflx, 'no-path', 1, description],
+    [description, 'no-path', 1, description + srflx], // only a missing reflexive candidate in the answer earns a repeat
+    [description + srflx, 'no-path', 0, description], // our own missing one would send the same offer again
     [description + srflx, 'no-path', 0, description + srflx],
     ['invalid\rdescription', 'refused', 0, description],
   ] as const) {
@@ -321,6 +328,32 @@ test('fallback eligibility, diagnostic categories, redaction and local-only ICE'
   let fallback = 0;
   await refused.links.ensure(peer, async () => ({ sdp: description }), { remoteFallback: async () => { fallback++; return { sdp: description }; } });
   assert.equal(fallback, 0); assert.equal(refused.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+});
+
+test('an introduced dial records its outcome before the broker repeat starts', async t => {
+  const f = failingDialFixture(description); t.after(() => f.links.closeAll());
+  let during: string | undefined;
+  assert.equal(await f.links.ensure(peer, async () => ({ sdp: description }), { remoteFallback: async () => {
+    during = f.links.lastDial(peer.bridgeId)?.outcome;
+    throw new Error('offline');
+  } }), false);
+  assert.equal(during, 'no-path');
+  assert.equal(f.links.lastDial(peer.bridgeId)?.outcome, 'no-path');
+});
+
+test('a failed user dial leaves the automated backoff as it was', async t => {
+  let now = 0, calls = 0;
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], now: () => now, log() {},
+    execute: async () => { throw new Error('unexpected'); }, factory: () => { calls++; throw new Error('factory'); } });
+  t.after(() => links.closeAll());
+  const dial = (discovery: 'on-demand' | 'user') => links.ensure(peer, async () => ({ sdp: description }), { discovery });
+  await dial('on-demand'); assert.equal(calls, 1);
+  now = 30_000; await dial('user'); assert.equal(calls, 2);
+  now = 59_999; await dial('on-demand'); assert.equal(calls, 2);
+  now = 60_000; await dial('on-demand'); assert.equal(calls, 3);
+  // The second automated failure doubles the first delay once, whatever the user dial did.
+  now = 179_999; await dial('on-demand'); assert.equal(calls, 3);
+  now = 180_000; await dial('on-demand'); assert.equal(calls, 4);
 });
 
 test('a user request joins an automated dial without spending its forced retry', async t => {
@@ -520,18 +553,18 @@ test('a raw channel that dies before the secure link opens is refused without a 
 });
 
 const localGatheredSdp = [
-  'v=0', 's=-', 't=0 0',
+  'v=0', 's=-', 'c=IN IP4 203.0.113.9', 't=0 0',
   'a=candidate:1 1 UDP 2130706431 192.168.1.5 9 typ host',
   'a=candidate:2 1 UDP 1694498815 2001:db8::9 9 typ host',
-  'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', '',
+  'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP6 2001:db8::1', '',
 ].join('\r\n');
 const localPrivateSdp = [
-  'v=0', 's=-', 't=0 0',
+  'v=0', 's=-', 'c=IN IP4 0.0.0.0', 't=0 0',
   'a=candidate:1 1 UDP 2130706431 192.168.1.5 9 typ host',
-  'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', '',
+  'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', '',
 ].join('\r\n');
 
-test('local-only offer and answer omit our own public host candidates', async t => {
+test('local-only offer and answer omit our own public candidates and connection addresses; public ones keep them', async t => {
   const connection = (type: 'offer' | 'answer'): LinkPeerConnection => ({
     createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
     gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {},
@@ -540,17 +573,16 @@ test('local-only offer and answer omit our own public host candidates', async t 
     setRemoteDescription() {}, close() {},
   });
   const options = { bridgeId: 'self', endpointId: 'me', peers: () => [peer], execute: async () => { throw new Error('unexpected'); }, log() {} };
-  let offered = '';
-  const dialer = new PeerLinks({ ...options, factory: () => connection('offer') });
-  t.after(() => dialer.closeAll());
-  await dialer.ensure(peer, async offer => { offered = offer.sdp; throw new Error('stop'); }, { publicIce: false });
-  assert.equal(offered, localPrivateSdp);
-  const answerer = new PeerLinks({ ...options, factory: () => connection('answer') });
-  t.after(() => answerer.closeAll());
-  assert.equal((await answerer.accept(peer, 'local', description, false)).sdp, localPrivateSdp);
-  const publicSide = new PeerLinks({ ...options, factory: () => connection('answer') });
-  t.after(() => publicSide.closeAll());
-  assert.match((await publicSide.accept(peer, 'public', description, true)).sdp, /2001:db8::9/);
+  for (const [publicIce, expected] of [[false, localPrivateSdp], [true, localGatheredSdp]] as const) {
+    let offered = '';
+    const dialer = new PeerLinks({ ...options, factory: () => connection('offer') });
+    t.after(() => dialer.closeAll());
+    await dialer.ensure(peer, async offer => { offered = offer.sdp; throw new Error('stop'); }, { publicIce });
+    assert.equal(offered, expected);
+    const answerer = new PeerLinks({ ...options, factory: () => connection('answer') });
+    t.after(() => answerer.closeAll());
+    assert.equal((await answerer.accept(peer, 'pair', description, publicIce)).sdp, expected);
+  }
 });
 
 test('a TLS wrapper that throws before the raw channel opens is refused without a broker retry', async t => {
@@ -573,4 +605,458 @@ test('an explicit signalling refusal is reported without broker fallback', async
   assert.equal(await f.run(), false);
   assert.equal(f.fallback(), 0);
   assert.equal(f.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+});
+
+interface Member { entry: LedgerBridge; id: string; tls: PeerPqIdentity }
+let built: Promise<Member[]> | undefined;
+/** self, other and carrier: real ML-DSA identities, because a forwarded link always runs the pinned TLS, and endpoint ids that envelopes accept. */
+function members(): Promise<Member[]> {
+  return built ??= (async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ftown-peer-link-'));
+    try {
+      return await Promise.all(['self', 'other', 'carrier'].map(async (bridgeId, index) => {
+        const id = Buffer.alloc(32, index + 1).toString('base64url');
+        return { id, entry: { ...peer, bridgeId, label: bridgeId, endpoint: { ...peer.endpoint, id } }, tls: await createPeerPqIdentity(join(dir, bridgeId)) };
+      }));
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  })();
+}
+
+/** One end of an in-memory binary channel. `order` lists the writers of both ends; nothing is delivered before `gate`. */
+class RawChannel implements LinkDataChannel {
+  peer!: RawChannel;
+  gate = Promise.resolve();
+  readonly wrote = Promise.withResolvers<void>();
+  readonly gone = Promise.withResolvers<void>();
+  private live = true;
+  private receive: (message: Buffer) => void = () => {};
+  private ended = () => {};
+  constructor(private readonly name: string, private readonly order: string[]) {}
+  sendMessage(): boolean { this.order.push(this.name); return true; }
+  sendMessageBinary(message: Buffer) {
+    const copy = Buffer.from(message);
+    this.order.push(this.name); this.wrote.resolve();
+    this.gate = this.gate.then(() => { if (this.peer.live) this.peer.receive(copy); });
+    return true;
+  }
+  isOpen() { return this.live; }
+  close() { if (!this.live) return; this.live = false; this.gone.resolve(); this.ended(); this.peer.close(); }
+  onOpen() {}
+  onError() {}
+  onClosed(cb: () => void) { this.ended = cb; }
+  onMessage(cb: (message: Buffer) => void) { this.receive = cb; }
+}
+function rawPair() {
+  const order: string[] = [];
+  const client = new RawChannel('client', order), server = new RawChannel('server', order);
+  client.peer = server; server.peer = client;
+  return { client, server, order };
+}
+
+/** The secured socket of a LAN link, open from the start. */
+class LanChannel implements LinkDataChannel {
+  live = true;
+  sent: (string | Buffer)[] = [];
+  onSent = () => {};
+  receive: (message: string | Buffer) => void = () => {};
+  private ended = () => {};
+  sendMessage(message: string) { this.sent.push(message); this.onSent(); return true; }
+  sendMessageBinary(message: Buffer) { this.sent.push(message); return true; }
+  isOpen() { return this.live; }
+  close() { if (!this.live) return; this.live = false; this.ended(); }
+  onOpen() {}
+  onError() {}
+  onClosed(cb: () => void) { this.ended = cb; }
+  onMessage(cb: (message: string | Buffer) => void) { this.receive = cb; }
+}
+
+const inbound = (pairId: string) => peerLinkChannel('self', pairId);
+const outbound = (pairId: string) => peerLinkChannel('other', pairId);
+
+/** PeerLinks of `me` pinning each of `others`. `calls` records, in order, what reaches the forwarder, the binary handler and the open listener. */
+function pinnedBridge(t: TestContext, me: Member, others: Member[], options: Partial<PeerLinksOptions> = {}) {
+  const calls: unknown[][] = [];
+  const waiting = new Map<string, () => void>();
+  const record = (name: string, ...args: unknown[]) => { calls.push([name, ...args]); waiting.get(name)?.(); };
+  const pins = new Map(others.map(other => [other.id, other.tls.fingerprint256]));
+  const trust: NonNullable<NonNullable<PeerLinksOptions['hybridTls']>['independentTrust']> = {
+    fingerprint: id => pins.get(id), requireAll: true, cert: me.tls.cert, key: me.tls.key, fingerprint256: me.tls.fingerprint256 };
+  const hybridTls: NonNullable<PeerLinksOptions['hybridTls']> = {
+    available: true, requireHybrid: true, cert: '', key: '', fingerprint, has: () => true, remember() {}, independentTrust: trust };
+  const b = { me, calls, pins, trust, hybridTls, peers: others.map(other => other.entry), consumes: false,
+    revoke: (_id: string) => {}, dataChannel: (_dc: LinkDataChannel) => {},
+    next: (name: string) => new Promise<void>(resolve => { waiting.set(name, resolve); }), links: null as unknown as PeerLinks };
+  b.links = new PeerLinks({
+    bridgeId: me.entry.bridgeId, endpointId: me.id, peers: () => b.peers, hybridTls, interfaces: () => ({}), log() {},
+    execute: async () => { throw new Error('Unexpected request'); }, onRevoked: listener => { b.revoke = listener; return () => {}; },
+    factory: () => ({ createDataChannel() { throw new Error('Unexpected dial'); }, gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {},
+      onDataChannel(cb) { b.dataChannel = cb; }, onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); },
+      localDescription: () => ({ type: 'answer', sdp: description }), setRemoteDescription() {}, close() {} }),
+    ...options });
+  b.links.onOpen(id => record('open', id));
+  b.links.setBinaryHandler((...args) => record('binary', ...args));
+  b.links.setForwarder({
+    receive: (...args) => { record('receive', ...args); return b.consumes; }, outerClosed: (...args) => record('outerClosed', ...args),
+    rosterChanged: () => record('rosterChanged'), tlsOpened: id => record('tlsOpened', id), close: () => record('close') });
+  t.after(() => b.links.closeAll());
+  return b;
+}
+type PinnedBridge = ReturnType<typeof pinnedBridge>;
+
+function openLan(b: PinnedBridge, to: Member, pairId = 'lan'): LanChannel {
+  const dc = new LanChannel();
+  assert.equal(b.links.adoptLan(to.entry, pairId, dc, to.tls.fingerprint256), true);
+  return dc;
+}
+/** `to`'s TLS end over `raw`; its promise resolves once that end may send. */
+function farEnd(b: PinnedBridge, to: Member, raw: RawChannel, server: boolean) {
+  const end = wrapPeerTlsChannel(raw, { server, cert: to.tls.cert, key: to.tls.key, peerFingerprint: b.me.tls.fingerprint256, requireMlDsa: true });
+  return { end, ready: new Promise<void>(resolve => end.onOpen(resolve)) };
+}
+/** Opens a forwarded link as the dialing side and returns the peer's end of its TLS. */
+async function openForwarded(b: PinnedBridge, to: Member, via: Member, pairId = 'forwarded'): Promise<LinkDataChannel> {
+  const { client, server } = rawPair();
+  const { end, ready } = farEnd(b, to, server, true);
+  // Either signal: tests that check one of them then fail on their assertion instead of waiting here.
+  const open = Promise.race([b.next('tlsOpened'), b.next('open')]);
+  assert.equal(b.links.adoptForwarded(to.id, pairId, client, false, via.id), true);
+  await Promise.all([open, ready]);
+  return end;
+}
+/** Answers a WebRTC offer, which works whatever other links are open, and returns the dialer's end of its TLS. */
+async function openWebrtc(b: PinnedBridge, to: Member, pairId = 'webrtc'): Promise<LinkDataChannel> {
+  const { client, server } = rawPair();
+  await b.links.accept(to.entry, pairId, description.replace('m=', `a=x-ftown-peer-tls:1 ${to.tls.fingerprint256}\r\nm=`));
+  const { end, ready } = farEnd(b, to, client, false);
+  const open = b.next('open');
+  b.dataChannel(server);
+  await Promise.all([open, ready]);
+  return end;
+}
+const envelope = (from: Member, to: Member, channel: string): SecureEnvelope => ({
+  type: 'ftown_encrypted', version: 1, senderId: from.id, recipientId: to.id, ownerId: Buffer.alloc(32).toString('base64url'),
+  bridgeId: to.entry.bridgeId, channel, purpose: 'application', messageId: randomUUID(), createdAt: 1, expiresAt: 2, receiverEpoch: null,
+  enc: Buffer.alloc(65, 4).toString('base64url'), ciphertext: Buffer.alloc(16).toString('base64url'),
+});
+const unsent = (error: unknown) => error instanceof PeerLinkError && error.reason === 'unsent';
+
+test('a tunnel is adopted only for a pinned, permitted peer through another listed bridge, with a free pair id and link slot', async t => {
+  const [self, other, carrier] = await members();
+  const cases: [string, (b: PinnedBridge) => { via?: Member } | void, boolean?][] = [
+    ['everything in order', () => {}, true],
+    ['31 other links', b => { for (let i = 0; i < 31; i++) openLan(b, other, `lan-${i}`); }, true],
+    ['32 other links', b => { for (let i = 0; i < 32; i++) openLan(b, other, `lan-${i}`); }],
+    ['no pin', b => { b.pins.delete(other.id); }],
+    ['a malformed pin', b => { b.pins.set(other.id, other.tls.fingerprint256.toLowerCase()); }],
+    ['a revoked peer', b => { b.trust.accepts = bridgeId => bridgeId !== 'other'; }],
+    ['a retired fingerprint', b => { b.trust.acceptsFingerprint = (id, value) => id !== other.id || value !== other.tls.fingerprint256; }],
+    ['no hybrid TLS', b => { b.hybridTls.available = false; }],
+    ['no independent trust', b => { b.hybridTls.independentTrust = undefined; }],
+    ['an unlisted peer', b => { b.peers = [carrier.entry]; }],
+    ['an unlisted carrier', b => { b.peers = [other.entry]; }],
+    ['the peer as its own carrier', () => ({ via: other })],
+    ['a pair id in use', b => { openLan(b, other, 'forwarded'); }],
+    ['a stopped bridge', b => { b.links.closeAll(); }],
+  ];
+  for (const [name, arrange, adopted = false] of cases) {
+    const b = pinnedBridge(t, self, [other, carrier]);
+    const via = arrange(b)?.via ?? carrier;
+    const before = b.links['links'].size;
+    assert.equal(b.links.adoptForwarded(other.id, 'forwarded', rawPair().client, false, via.id), adopted, name);
+    assert.equal(b.links['links'].size, before + (adopted ? 1 : 0), name);
+  }
+});
+
+test('two bridges open a forwarded link end to end, and the server end stays silent until the client speaks', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const a = pinnedBridge(t, self, [other, carrier]), b = pinnedBridge(t, other, [self, carrier]);
+  const { client, server, order } = rawPair();
+  const held = Promise.withResolvers<void>(); client.gate = held.promise;
+  const opened = Promise.all([a.next('open'), b.next('open')]);
+  const id = randomUUID();
+  // The server end starts first, so anything it wrote unprompted would come before the client's first bytes.
+  assert.equal(b.links.adoptForwarded(self.id, id, server, true, carrier.id), true);
+  assert.equal(a.links.adoptForwarded(other.id, id, client, false, carrier.id), true);
+  await client.wrote.promise;
+  assert.equal(order.includes('server'), false);
+  assert.deepEqual([a.links.network('other'), b.links.network('self')], [null, null]);
+  held.resolve(); await opened;
+  assert.ok(order.includes('server'));
+  for (const [side, to] of [[a, 'other'], [b, 'self']] as const) {
+    assert.equal(side.links.network(to), 'forwarded');
+    assert.equal(side.links.via(to), 'carrier');
+    assert.equal(side.links.protection(to), 'pinned-pq-tls');
+    assert.equal(side.links.physicalProtection(to), null);
+    assert.equal(side.links.channel(to), peerLinkChannel(to, id));
+    assert.equal(side.links.channel(to, true), null);
+    assert.deepEqual(side.calls, [['tlsOpened', id], ['open', to]]);
+  }
+});
+
+test('a tunnel to a bridge with another identity than the pinned one never opens on either end', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  for (const wrong of ['client', 'server']) {
+    const a = pinnedBridge(t, self, [other, carrier]), b = pinnedBridge(t, other, [self, carrier]);
+    if (wrong === 'client') a.pins.set(other.id, carrier.tls.fingerprint256); else b.pins.set(self.id, carrier.tls.fingerprint256);
+    const { client, server } = rawPair();
+    assert.equal(b.links.adoptForwarded(self.id, 'pair', server, true, carrier.id), true);
+    assert.equal(a.links.adoptForwarded(other.id, 'pair', client, false, carrier.id), true);
+    await Promise.all([client.gone.promise, server.gone.promise]);
+    assert.deepEqual([a.calls, b.calls, a.links['links'].size, b.links['links'].size], [[], [], 0, 0], wrong);
+  }
+});
+
+test('LAN is preferred to WebRTC and WebRTC to forwarded, whatever the opening order, and a lost link falls back', { timeout: 30_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const rank: PeerLinkNetwork[] = ['lan', 'webrtc', 'forwarded'];
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const b = pinnedBridge(t, self, [other, carrier]);
+    const up = new Map<PeerLinkNetwork, LinkDataChannel>();
+    const check = () => {
+      const best = rank.find(network => up.has(network)) ?? null;
+      const physical = best === 'forwarded' ? null : best;
+      assert.deepEqual([b.links.network('other'), b.links.via('other'), b.links.channel('other'), b.links.channel('other', true), b.links.physicalProtection('other')],
+        [best, best === 'forwarded' ? 'carrier' : null, best && outbound(best), physical && outbound(physical), physical && 'pinned-pq-tls'], order.join());
+    };
+    for (const network of order.map(index => rank[index])) {
+      up.set(network, network === 'lan' ? openLan(b, other) : network === 'webrtc' ? await openWebrtc(b, other) : await openForwarded(b, other, carrier));
+      check();
+    }
+    for (const network of rank) { up.get(network)!.close(); up.delete(network); check(); }
+  }
+});
+
+test('a forwarded link reports open but leaves direct dialing, its backoff, user floor and last outcome alone; a LAN link resets them', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  let now = 0, dials = 0, lanDials = 0;
+  const b = pinnedBridge(t, self, [other, carrier], { now: () => now, factory: () => { dials++; throw new Error('factory'); } });
+  b.links.setLan({ dial: async () => { lanDials++; return false; }, close() {} });
+  const dial = (discovery?: 'user') => b.links.ensure(other.entry, async () => ({ sdp: description }), { discovery });
+  await dial(); await dial('user');
+  const last = b.links.lastDial('other');
+  assert.equal(last?.outcome, 'no-signal'); assert.equal(dials, 2);
+
+  await openForwarded(b, other, carrier);
+  assert.deepEqual(b.calls.filter(([name]) => name === 'open'), [['open', 'other']]);
+  assert.equal(b.links.lastDial('other'), last);
+  assert.equal(await dial(), false); assert.equal(await dial('user'), false);
+  assert.equal(dials, 2);
+  now = 60_000;
+  assert.equal(await dial(), false); assert.equal(dials, 3);
+  assert.equal(await dial(), false); assert.equal(dials, 3); // the failure backed off again
+  assert.equal(await dial('user'), false); assert.equal(dials, 4);
+  assert.equal(await b.links.ensureLan(other.entry), false); assert.equal(lanDials, 1);
+
+  const lan = openLan(b, other);
+  assert.equal(b.calls.filter(([name]) => name === 'open').length, 2);
+  assert.equal(b.links.lastDial('other'), undefined);
+  assert.equal(await dial(), true); assert.equal(await b.links.ensureLan(other.entry), true);
+  assert.deepEqual([dials, lanDials], [4, 1]);
+  lan.close();
+  await dial(); await dial('user');
+  assert.equal(dials, 6);
+});
+
+test('binary frames of a physical link are offered to the forwarder first, those of a forwarded link never', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, carrier]);
+  const frame = Buffer.from('frame');
+  const lan = openLan(b, other);
+  b.calls.length = 0; b.consumes = true;
+  lan.receive(frame);
+  assert.deepEqual(b.calls, [['receive', other.id, inbound('lan'), frame]]);
+  b.calls.length = 0; b.consumes = false;
+  lan.receive(frame);
+  assert.deepEqual(b.calls, [['receive', other.id, inbound('lan'), frame], ['binary', other.id, inbound('lan'), frame]]);
+  const end = await openForwarded(b, other, carrier);
+  b.calls.length = 0;
+  const handled = b.next('binary');
+  end.sendMessageBinary!(frame); await handled;
+  assert.deepEqual(b.calls, [['binary', other.id, inbound('forwarded'), frame]]);
+});
+
+test('the forwarder learns of closed physical links, roster changes and shutdown, but not of closed forwarded links', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, carrier]);
+  const seen = () => b.calls.splice(0);
+  const end = await openForwarded(b, other, carrier);
+  const lan = openLan(b, other);
+  seen();
+  end.close();
+  assert.deepEqual(b.links.status(), [{ bridgeId: 'other', pairId: 'lan' }]);
+  assert.deepEqual(seen(), []);
+  lan.close();
+  assert.deepEqual(seen(), [['outerClosed', other.id, inbound('lan')]]);
+  openLan(b, other); openLan(b, carrier, 'carrier-lan'); seen();
+  b.revoke(other.id);
+  assert.deepEqual(seen(), [['outerClosed', other.id, inbound('lan')], ['rosterChanged']]);
+  b.links.revalidate();
+  assert.deepEqual(seen(), [['rosterChanged']]);
+  b.links.closeAll();
+  assert.deepEqual(seen(), [['close'], ['outerClosed', carrier.id, inbound('carrier-lan')]]);
+});
+
+test('a request or frame goes on exactly the link it names, and new ones move to a LAN link that opens later', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, carrier]);
+  const signal = new AbortController().signal;
+  const end = await openForwarded(b, other, carrier);
+  const lan = openLan(b, other);
+  const arrived = new Promise(resolve => end.onMessage(resolve));
+  await b.links.sendBinary('other', Buffer.from('named'), signal, outbound('forwarded'));
+  assert.deepEqual(await arrived, Buffer.from('named'));
+  assert.deepEqual(lan.sent, []);
+  await b.links.sendBinary('other', Buffer.from('best'), signal);
+  assert.deepEqual(lan.sent.splice(0), [Buffer.from('best')]);
+
+  const request = envelope(self, other, b.links.channel('other')!);
+  const answered = b.links.exchange('other', request, 1_000);
+  assert.equal(new FrameAssembler().push(String(lan.sent.splice(0)[0])), JSON.stringify(request));
+  const answer = { ...envelope(other, self, inbound('lan')), messageId: request.messageId };
+  for (const part of frameMessage(JSON.stringify(answer))) lan.receive(part);
+  assert.deepEqual(await answered, answer);
+
+  end.close();
+  await assert.rejects(b.links.sendBinary('other', Buffer.from('late'), signal, outbound('forwarded')), unsent);
+  assert.deepEqual(lan.sent, []);
+});
+
+test('tunnels are carried only on an open, pinned link of its own, named exactly', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, carrier]);
+  const signal = new AbortController().signal, frame = Buffer.from('tunnel');
+  const refused = async (links: PeerLinks, endpointId: string, channel: string) => {
+    assert.equal(links.isForwardChannel(endpointId, channel), false, channel);
+    assert.equal(links.forwardRequestChannel(endpointId, channel), null, channel);
+    await assert.rejects(links.sendForward(endpointId, channel, frame, signal), unsent, channel);
+  };
+  await openForwarded(b, other, carrier);
+  assert.equal(b.links.forwardChannel(other.id), null);
+  await refused(b.links, other.id, inbound('forwarded'));
+
+  const lans = ['first', 'second'].map(pairId => openLan(b, other, pairId));
+  assert.equal(b.links.forwardChannel(other.id), inbound('first'));
+  for (const pairId of ['first', 'second']) {
+    assert.equal(b.links.isForwardChannel(other.id, inbound(pairId)), true);
+    assert.deepEqual(b.links.forwardRequestChannel(other.id, inbound(pairId)), { bridgeId: 'other', channel: outbound(pairId) });
+  }
+  await b.links.sendForward(other.id, inbound('second'), frame, signal);
+  assert.deepEqual(lans.map(lan => lan.sent), [[], [frame]]);
+  await refused(b.links, other.id, inbound('forwarded'));
+  await refused(b.links, other.id, outbound('second'));
+  await refused(b.links, carrier.id, inbound('second'));
+
+  // Withdrawn trust or membership counts at once, before the link itself is closed.
+  b.trust.accepts = () => false;
+  assert.equal(b.links.forwardChannel(other.id), null); await refused(b.links, other.id, inbound('second'));
+  b.trust.accepts = undefined; b.peers = [carrier.entry];
+  assert.equal(b.links.forwardChannel(other.id), null); await refused(b.links, other.id, inbound('second'));
+
+  const classical = fixture(false, false);
+  t.after(() => classical.links.closeAll());
+  let pairId = '';
+  assert.equal(await classical.links.ensure(peer, async offer => { pairId = offer.pairId; return { sdp: description }; }), true);
+  assert.equal(classical.links.forwardChannel(peer.endpoint.id), null);
+  await refused(classical.links, peer.endpoint.id, inbound(pairId));
+});
+
+test('a request that arrives on a forwarded link is marked so and answered there; on a LAN link the mark is absent', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const routes: InboundTransportContext[] = [];
+  const answer = envelope(self, other, outbound('answer'));
+  const b = pinnedBridge(t, self, [other, carrier], { execute: async (_packet, route) => { routes.push(route); return answer; } });
+  const parts = (pairId: string) => frameMessage(JSON.stringify(envelope(other, self, inbound(pairId))));
+  const route = (pairId: string) => ({ transport: 'bridge-link', channel: inbound(pairId), bridgeId: 'self', pairId, authenticatedEndpointId: other.id });
+
+  const end = await openForwarded(b, other, carrier);
+  const answered = new Promise(resolve => end.onMessage(resolve));
+  for (const part of parts('forwarded')) end.sendMessage(part);
+  assert.equal(new FrameAssembler().push(String(await answered)), JSON.stringify(answer));
+  assert.deepEqual(routes.splice(0), [{ ...route('forwarded'), forwarded: true }]);
+
+  const lan = openLan(b, other);
+  const sent = new Promise<void>(resolve => { lan.onSent = resolve; });
+  for (const part of parts('lan')) lan.receive(part);
+  await sent;
+  assert.deepEqual(routes, [route('lan')]);
+});
+
+test('an idle forwarded link closes and never retires the LAN link kept for the workspace', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  let attached = 0;
+  const b = pinnedBridge(t, self, [other, carrier], { timings: { idleMs: 1_000 },
+    roster: { attach: () => { attached++; return { draining: () => false, receive() {}, close() {} }; }, close() {} } });
+  // The LAN link is checked first, while the forwarded one is still open and has the pair id that would win a tie.
+  openLan(b, other, 'b-lan');
+  await openForwarded(b, other, carrier, 'a-forwarded');
+  assert.equal(attached, 2);
+  t.mock.timers.tick(999);
+  assert.equal(b.links.status().length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(b.links.status(), [{ bridgeId: 'other', pairId: 'b-lan' }]);
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(b.links.status(), [{ bridgeId: 'other', pairId: 'b-lan' }]);
+});
+
+test('having no signaling path does not erase a refusal for 10 minutes, but the outcome of a later dial does', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const [self, other] = await members();
+  const b = pinnedBridge(t, self, [other]);
+  const outcome = () => b.links.lastDial('other')?.outcome;
+  const dial = (error: Error) => b.links.ensure(other.entry, async () => { throw error; }, { discovery: 'user' });
+  b.links.noteNoSignal('other');
+  assert.equal(outcome(), 'no-signal');
+  const failures = (b.links as unknown as { failures: Map<string, PeerDialResult> }).failures;
+  failures.set('other', { outcome: 'no-path', at: Date.now() });
+  b.links.noteNoSignal('other');
+  assert.equal(outcome(), 'no-signal', 'only a refusal is kept');
+
+  failures.set('other', { outcome: 'refused', at: Date.now() });
+  t.mock.timers.tick(599_999);
+  b.links.noteNoSignal('other');
+  assert.deepEqual(b.links.lastDial('other'), { outcome: 'refused', at: 1_000_000 });
+  t.mock.timers.tick(1);
+  b.links.noteNoSignal('other');
+  assert.equal(outcome(), 'no-signal');
+
+  failures.set('other', { outcome: 'refused', at: Date.now() });
+  assert.equal(await dial(new Error('offline')), false);
+  assert.equal(outcome(), 'no-signal');
+});
+
+test('every listener hears of an opened link', async t => {
+  const [self, other] = await members();
+  const b = pinnedBridge(t, self, [other]);
+  const heard: string[] = [];
+  b.links.onOpen(id => heard.push(id));
+  openLan(b, other);
+  assert.deepEqual(heard, ['other']);
+  assert.deepEqual(b.calls.filter(([name]) => name === 'open'), [['open', 'other']]);
+});
+
+test('the network fingerprint follows the addresses of this computer', async t => {
+  const [self, other] = await members();
+  let address = '192.0.2.1';
+  const b = pinnedBridge(t, self, [other], { interfaces: () => ({ en0: [{ address, internal: false } as never] }) });
+  const home = b.links.networkFingerprint();
+  assert.equal(b.links.networkFingerprint(), home);
+  address = '198.51.100.1';
+  assert.notEqual(b.links.networkFingerprint(), home);
+});
+
+test('a refusal outlasts the first of two dials and ends with the attempt', async t => {
+  const f = failingDialFixture(description); t.after(() => f.links.closeAll());
+  const failures = (f.links as unknown as { failures: Map<string, PeerDialResult> }).failures;
+  for (const answer of [async () => ({ sdp: description }), async () => { throw new Error('offline'); }]) {
+    failures.set(peer.bridgeId, { outcome: 'refused', at: Date.now() });
+    let during: string | undefined;
+    assert.equal(await f.links.ensure(peer, answer, { discovery: 'on-demand', remoteFallback: async () => {
+      during = f.links.lastDial(peer.bridgeId)?.outcome;
+      throw new Error('offline');
+    } }), false);
+    assert.equal(during, 'refused');
+    assert.notEqual(f.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+    (f.links as unknown as { backoff: Map<string, unknown> }).backoff.clear();
+  }
 });

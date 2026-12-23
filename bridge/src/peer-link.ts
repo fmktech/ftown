@@ -93,7 +93,7 @@ function readDescription(sdp: string): { sdp: string; fingerprint?: string } {
 const HOST_CANDIDATE = /^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ host(?:\s|$)/i;
 const SRFLX_CANDIDATE = /(?:^|\s)typ\s+srflx(?:\s|$)/im;
 
-/** Local-only links keep private host candidates. Public, link-local, reflexive, and relay addresses stay out of the applied description. */
+/** Local-only links keep host candidates that privateHost() accepts, IPv4 link-local included. Public, IPv6 link-local, reflexive, and relay addresses stay out of both descriptions. */
 function retainPrivateHosts(sdp: string): string {
   const newline = sdp.includes('\r\n') ? '\r\n' : '\n';
   return sdp.split(/\r?\n/).filter(line => {
@@ -172,6 +172,8 @@ export class PeerLinkError extends Error {
 
 export type PeerDialOutcome = 'no-signal' | 'no-path' | 'refused';
 export type PeerDialResult = { outcome: PeerDialOutcome; at: number };
+/** The outcome of a direct dial explains later failures for this long. */
+export const DIAL_OUTCOME_MS = 600_000;
 
 function networkFingerprint(interfaces: typeof networkInterfaces): string {
   const addresses = new Set<string>();
@@ -529,15 +531,15 @@ export class PeerLinks {
     }) ?? (() => {});
   }
 
-  private openListener?: (peerBridgeId: string) => void;
+  private readonly openListeners: ((peerBridgeId: string) => void)[] = [];
 
   /** Called whenever a data link to a peer becomes usable, whichever side opened it. */
-  onOpen(listener: (peerBridgeId: string) => void): void { this.openListener = listener; }
+  onOpen(listener: (peerBridgeId: string) => void): void { this.openListeners.push(listener); }
 
   /** A forwarded link leaves the direct backoff, the user floor and the last direct outcome as they were. */
   notifyOpen(peer: LedgerBridge, physical = true): void {
     if (physical) { this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); this.userAttempts.delete(peer.bridgeId); }
-    this.openListener?.(peer.bridgeId);
+    for (const listener of this.openListeners) listener(peer.bridgeId);
   }
 
   /** Tunnels this bridge ends or carries; set once at startup. */
@@ -567,8 +569,17 @@ export class PeerLinks {
     return !link.isClosed;
   }
 
-  noteNoSignal(peerBridgeId: string): void {
-    this.failures.set(peerBridgeId, { outcome: 'no-signal', at: Date.now() });
+  /** Changes when this computer joins another network; automated dials then start over. */
+  networkFingerprint(): string { return networkFingerprint(this.interfaces); }
+
+  noteNoSignal(peerBridgeId: string): void { this.noteUnlessRefused(peerBridgeId, 'no-signal'); }
+
+  /** For what is not the end of a dial: it says nothing against a recent refusal. Only the outcome of a later dial does. */
+  private noteUnlessRefused(peerBridgeId: string, outcome: PeerDialOutcome): void {
+    const last = this.failures.get(peerBridgeId);
+    const age = last ? Date.now() - last.at : -1;
+    if (last?.outcome === 'refused' && age >= 0 && age < DIAL_OUTCOME_MS) return;
+    this.failures.set(peerBridgeId, { outcome, at: Date.now() });
   }
 
   lastDial(peerBridgeId: string): PeerDialResult | undefined { return this.failures.get(peerBridgeId); }
@@ -772,6 +783,8 @@ export class PeerLinks {
       if (result.ok || this.open(peer.bridgeId, true)) return true;
       if (result.fallback && options.remoteFallback && !this.stopped && this.isPeer(peer)) {
         const introduced = result;
+        // A caller may stop waiting during the second dial. It should learn what the first one found.
+        this.noteUnlessRefused(peer.bridgeId, introduced.outcome);
         result = await this.dial(peer, options.remoteFallback, options.publicIce !== false);
         if (!result.ok && result.outcome === 'no-signal' && introduced.outcome === 'no-path') result = introduced;
       }
@@ -799,7 +812,6 @@ export class PeerLinks {
     const pairId = randomUUID();
     let link: PeerLink | undefined;
     let stage: 'identity' | 'setup' | 'signal' | 'description' | 'negotiate' | 'ice' = 'identity';
-    let offerSrflx = false;
     let answerSrflx = false;
     try {
       const identity = this.identity(peer);
@@ -811,7 +823,6 @@ export class PeerLinks {
       const dc = pc.createDataChannel(PEER_LINK_LABEL);
       const offer = await gathered;
       if (link.isClosed || !offer || offer.type !== 'offer') return fail('no-signal');
-      offerSrflx = hasSrflx(offer.sdp);
       const localSdp = publicIce ? offer.sdp : localOnlyDescription(offer.sdp);
       const advertised = advertise(localSdp, identity?.localFingerprint);
       stage = 'signal';
@@ -829,7 +840,7 @@ export class PeerLinks {
       link.bind(dc, false, tls);
       if (!await link.whenOpen()) {
         if (link.refused || link.rawOpened || link.setupFailed) return fail('refused');
-        return fail('no-path', !(offerSrflx && answerSrflx));
+        return fail('no-path', !answerSrflx);
       }
       return { ok: true, outcome: 'no-path', fallback: false };
     } catch (error) {

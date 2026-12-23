@@ -27,6 +27,7 @@ interface Options {
   host?: string;
   statePort?: number;
   discovery?: boolean;
+  startDiscovery?: typeof startWorkspaceLanDiscovery;
 }
 
 export async function startPeerLan(options: Options) {
@@ -79,7 +80,7 @@ export async function startPeerLan(options: Options) {
   const discoveryIdentity = options.discovery === false ? undefined : options.discoveryIdentity;
   const pairSecrets = discoveryIdentity && options.strictDiscovery
     ? openLanDiscoverySecrets(dirname(cachePath), options.scope, links.endpointId, trust.fingerprint256) : undefined;
-  const discovery = discoveryIdentity && startWorkspaceLanDiscovery({
+  const discovery = discoveryIdentity && (options.startDiscovery ?? startWorkspaceLanDiscovery)({
     workspaceId: options.scope, identity: discoveryIdentity, peers: () => peers().filter(peer => !!pin(peer)), port,
     ...(pairSecrets ? { pairSecret(peer) {
       const fingerprint = pin(peer);

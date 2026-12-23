@@ -11,6 +11,8 @@ import {
   decideRoute,
   queueAttentionAnswer,
   escalateOrphanedParentItems,
+  type ManagerAnswer,
+  type ManagerFailures,
   escalateParentChildren,
   formatParentQuestionMail,
   markArchivedWorktreeRetained,
@@ -308,6 +310,82 @@ describe('attention-routing', () => {
     const second = await escalateOrphanedParentItems(deps);
     assert.deepEqual(second, []);
     assert.equal(notices.length, 3);
+  });
+
+  /** One waiting question per child; every child has its own manager on another bridge, which answers `ask`. */
+  const remoteSweep = (children: string[], ask: (child: string) => Promise<ManagerAnswer>) => {
+    const waiting = new Set(children), escalated: string[] = [], failures: ManagerFailures = new Map(), clock = { now: 0 };
+    const local = makeSession('local', { parentSessionId: 'gone' });
+    const sessions = children.map(id => makeSession(id, { parentSessionId: `boss-${id}`, parentBridgeId: 'other' }));
+    const deps = {
+      failures,
+      now: () => clock.now,
+      listSessions: async () => [...sessions, local],
+      remoteParentRunning: (child: Session) => ask(child.id),
+      attention: {
+        listRouted: async (id: string) => waiting.has(id) ? [makeItem({ id: `q-${id}`, route: 'parent' })] : [],
+        setRoute: async (id: string) => { waiting.delete(id); escalated.push(id); return makeItem({ id: `q-${id}`, route: 'human' }); },
+      },
+    };
+    return { waiting, escalated, failures, clock, sweep: async (options?: { remote: boolean }) => { await escalateOrphanedParentItems(deps, options); return escalated.splice(0); } };
+  };
+
+  it('gives a question to the human only when two sweeps in a row could not reach its manager, or at once when it is gone', { timeout: 60_000 }, async () => {
+    const answers: Record<string, ManagerAnswer | Error> = { a: 'unreachable', b: false, c: true, d: new Error('lost') };
+    const { waiting, sweep } = remoteSweep(['a', 'b', 'c', 'd'], async id => { const answer = answers[id]; if (answer instanceof Error) throw answer; return answer; });
+    assert.deepEqual(await sweep(), ['b']);
+    answers.a = true;
+    assert.deepEqual(await sweep(), ['d']);
+    answers.a = 'unreachable';
+    assert.deepEqual(await sweep(), [], 'a manager reached in between starts over');
+    waiting.delete('a');
+    assert.deepEqual(await sweep(), []);
+    waiting.add('a');
+    assert.deepEqual(await sweep(), [], 'so does a sweep without its question');
+    assert.deepEqual(await sweep({ remote: false }), []);
+    assert.deepEqual(await sweep(), ['a']);
+  });
+
+  it('counts only checks that asked, but gives a question to the human 3 minutes after the first failure regardless', { timeout: 60_000 }, async () => {
+    const answers: Record<string, ManagerAnswer> = { a: 'unreachable', b: 'held' };
+    const { waiting, clock, sweep } = remoteSweep(['a', 'b'], async id => answers[id]);
+    clock.now = 1_000;
+    assert.deepEqual(await sweep(), []);
+    answers.a = 'held';
+    for (clock.now += 30_000; clock.now < 121_000; clock.now += 30_000) assert.deepEqual(await sweep(), [], `held at ${clock.now}`);
+    answers.a = 'unreachable';
+    assert.deepEqual(await sweep(), ['a'], 'a held check neither counts nor starts over');
+    clock.now = 180_999;
+    assert.deepEqual(await sweep(), []);
+    clock.now = 181_000;
+    assert.deepEqual(await sweep(), ['b']);
+
+    waiting.add('b');
+    answers.b = true;
+    await sweep();
+    answers.b = 'held';
+    assert.deepEqual(await sweep(), [], 'the time starts over once the manager was reached');
+  });
+
+  it('asks managers side by side, at most four at a time, after local questions; a start-up sweep asks none', { timeout: 60_000 }, async () => {
+    const asked: string[] = [], replies = new Map<string, (running: boolean) => void>();
+    const { waiting, escalated, sweep } = remoteSweep(['a', 'b', 'c', 'd', 'e', 'f'], id => new Promise(resolve => { asked.push(id); replies.set(id, resolve); }));
+    const settle = () => new Promise<void>(resolve => { setImmediate(resolve); });
+    waiting.add('local');
+    assert.deepEqual(await sweep({ remote: false }), ['local']);
+    assert.deepEqual(asked, []);
+    waiting.add('local');
+    const swept = sweep();
+    await settle();
+    assert.deepEqual([escalated, asked], [['local'], ['a', 'b', 'c', 'd']]);
+    replies.get('d')!(false);
+    await settle();
+    assert.deepEqual([escalated, asked.length], [['local', 'd'], 5], 'a slow manager holds up no other');
+    replies.get('b')!(true);
+    await settle();
+    assert.equal(asked.length, 6);
+    for (const id of ['a', 'c', 'e', 'f']) replies.get(id)!(true);
+    assert.deepEqual(await swept, ['local', 'd']);
   });
 
   it('markArchivedWorktreeRetained updates the archived tombstone worktree.retained field', async () => {

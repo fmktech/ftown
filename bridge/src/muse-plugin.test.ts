@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyAttentionHook } from './attention-events.js';
+import { hookHarness, installProxyStub } from './hook-stubs.test.js';
 
 const execFileAsync = promisify(execFile);
 
 const BUNDLE_DIR = fileURLToPath(new URL('../muse-plugin', import.meta.url));
 const HOOK_CLI = fileURLToPath(new URL('../src/hook-cli.ts', import.meta.url));
+const TSX_LOADER = fileURLToPath(import.meta.resolve('tsx'));
 const SESSION_START_SCRIPT = join(BUNDLE_DIR, 'hooks', 'ftown-session-start.sh');
 const USER_PROMPT_SCRIPT = join(BUNDLE_DIR, 'hooks', 'ftown-user-prompt-submit.sh');
 const PRE_TOOL_SCRIPT = join(BUNDLE_DIR, 'hooks', 'ftown-pre-tool-use.sh');
@@ -110,36 +112,6 @@ afterEach(async () => {
   while (cleanups.length > 0) cleanups.pop()?.();
 });
 
-/**
- * Stand-in for the installed `ftown-harness` CLI. The Muse helper is now a thin
- * exec wrapper, so it dispatches the real Node hook entry point via tsx. The
- * hook's PATH can then be reduced to just `sh` (no jq, no curl) and delivery
- * still works. Absolute paths are generated at test time.
- */
-function makeHarnessBin(): { bin: string; harness: string } {
-  const bin = mkdtempSync(join(tmpdir(), 'muse-harness-bin-'));
-  cleanups.push(() => rmSync(bin, { recursive: true, force: true }));
-  const entry = join(bin, 'hook-entry.mjs');
-  writeFileSync(
-    entry,
-    `import { runHookCli } from ${JSON.stringify(HOOK_CLI)};\nprocess.exit(await runHookCli(process.argv.slice(3)));\n`,
-  );
-  const harness = join(bin, 'ftown-harness');
-  writeFileSync(
-    harness,
-    [
-      '#!/bin/bash',
-      '# Answer the wrapper capability probe without paying tsx startup twice.',
-      'if [ "${1:-}" = hook ] && [ "${2:-}" = "--help" ]; then echo "hook help"; exit 0; fi',
-      `exec ${process.execPath} --import tsx ${JSON.stringify(entry)} "$@"`,
-      '',
-    ].join('\n'),
-    { mode: 0o755 },
-  );
-  chmodSync(harness, 0o755);
-  return { bin, harness };
-}
-
 interface ScriptResult {
   exitCode: number;
   stdout: string;
@@ -184,8 +156,8 @@ function scriptEnv(stub: StubBridge, extra: Record<string, string | undefined> =
   const response = join(home, 'proxy-response.json'); const request = join(home, 'proxy-request.json');
   writeFileSync(response, JSON.stringify({ status: 200, body: stub.inboxPayload }));
   // Mock only the local CLI dependency. Production shell sends its request exclusively over stdin.
-  writeFileSync(join(bin, 'ftown'), '#!/bin/sh\n[ "$1" = security ] && [ "$2" = proxy ] || exit 1\ncat > "$FTOWN_TEST_PROXY_REQUEST"\ncat "$FTOWN_TEST_PROXY_RESPONSE"\n', { mode: 0o700 });
-  return { HOME: home, MUSE_PLUGIN_ROOT: BUNDLE_DIR, FTOWN_HARNESS: makeHarnessBin().harness,
+  installProxyStub(bin);
+  return { HOME: home, MUSE_PLUGIN_ROOT: BUNDLE_DIR, FTOWN_HARNESS: hookHarness(HOOK_CLI, TSX_LOADER),
     FTOWN_SESSION_ID: 'ftown-sid-1', FTOWN_HOOK_PORT: String(stub.port),
     FTOWN_HOOK_TOKEN: 'test-token', FTOWN_TEST_PROXY_REQUEST: request, FTOWN_TEST_PROXY_RESPONSE: response, ...extra };
 }
@@ -457,7 +429,8 @@ describe('muse hook scripts', () => {
 
   it('logs one visible line and exits 0 when ftown-harness is missing', async () => {
     const stub = await startStubBridge();
-    const { bin } = makeHarnessBin();
+    const bin = mkdtempSync(join(tmpdir(), 'muse-harness-bin-'));
+    cleanups.push(() => rmSync(bin, { recursive: true, force: true }));
     const result = await runScript(SESSION_START_SCRIPT, SESSION_START_STDIN, scriptEnv(stub, {
       FTOWN_HARNESS: join(bin, 'missing-ftown-harness'),
     }));
@@ -471,7 +444,8 @@ describe('muse hook scripts', () => {
 
   it('logs one visible line and exits 0 when ftown-harness is too old to have a hook command', async () => {
     const stub = await startStubBridge();
-    const { bin } = makeHarnessBin();
+    const bin = mkdtempSync(join(tmpdir(), 'muse-harness-bin-'));
+    cleanups.push(() => rmSync(bin, { recursive: true, force: true }));
     const old = join(bin, 'old-ftown-harness');
     writeFileSync(
       old,

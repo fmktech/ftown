@@ -19,8 +19,9 @@ export async function discussionSession(localId: string, load: Sessions, peers: 
     ? { name: session.name, projectName: session.projectName } : null;
 }
 
+/** A `periodic` retry that failed over a forwarded link waits. */
 export async function deliverDiscussionMail(projects: ProjectBoardStore, projectId: string, localId: string, peers: PeerControl,
-  load: Sessions, accept: Accept): Promise<void> {
+  load: Sessions, accept: Accept, periodic = false): Promise<void> {
   let allowed: Set<string> | undefined;
   let after = 0;
   const deferred = new Set<string>();
@@ -39,6 +40,8 @@ export async function deliverDiscussionMail(projects: ProjectBoardStore, project
     await Promise.all([...batches].map(async ([target, batch]) => {
       if (deferred.has(target) || (target !== localId && !allowed?.has(target))) return;
       try {
+        const delivered = periodic && target !== localId ? peers.periodicTurn(target, 'discussions ' + projectId, true) : () => {};
+        if (!delivered) { deferred.add(target); return; }
         for (const notice of batch) {
           const discussion = target === localId ? { projectId } : { projectId, homeBridgeId: localId };
           const body = { body: notice.body + discussionReplyHint(notice.threadId, projectId, discussion.homeBridgeId), discussion,
@@ -54,6 +57,7 @@ export async function deliverDiscussionMail(projects: ProjectBoardStore, project
           }
           projects.acknowledgeDiscussionMail(projectId, notice.id);
         }
+        delivered();
       } catch { deferred.add(target); }
     }));
   }
