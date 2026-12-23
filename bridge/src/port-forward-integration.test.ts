@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { MARKER, cut, openLan, options, trio, type Bridge } from './peer-trio-fixtures.test.js';
+import { freePort, hasIPv6, listen } from './port-forward-fixtures.test.js';
 import { PORT_FORWARD_MAX_REQUESTS } from './port-forward-links.js';
 import {
   PORT_FORWARD_LOCAL, PORT_FORWARD_RESET, PORT_FORWARD_WIRE, type PortForwardAdded, type PortForwardList, type PortForwardOpen,
@@ -48,19 +49,14 @@ async function serve(t: TestContext, respond: RequestListener = (req, res) => {
   return { port: (server.address() as AddressInfo).port, upgraded, connections: () => connections };
 }
 
-/** Rejects while anything listens on the port. */
-async function listenOnce(port: number, host: string): Promise<number> {
-  const server = createTcpServer();
-  server.listen({ port, host, ipv6Only: true });
-  await once(server, 'listening');
-  const taken = (server.address() as AddressInfo).port;
-  server.close();
-  await once(server, 'close');
-  return taken;
-}
-const freePort = () => listenOnce(0, '127.0.0.1');
+/** Rejects while anything listens on the port, which comes from freePort(), so no other program takes it. */
 async function assertFree(port: number): Promise<void> {
-  for (const host of ['127.0.0.1', '::1']) await listenOnce(port, host);
+  for (const host of hasIPv6 ? ['127.0.0.1', '::1'] : ['127.0.0.1']) {
+    const server = createTcpServer();
+    await listen(server, port, host, host === '::1');
+    server.close();
+    await once(server, 'close');
+  }
 }
 
 /** One request on a connection of its own. */
@@ -140,6 +136,15 @@ function giveUpOnDemand(a: Bridge): () => void {
     return () => { waits.delete(callback); };
   };
   return () => { for (const over of [...waits]) over(); };
+}
+
+/** Nothing the other end sends on the current LAN link arrives any more, not even what is on its way. */
+function deafen(end: Bridge, other: Bridge): void {
+  const { links } = end.links as unknown as { links: Set<{ inboundChannel: string; dc: { onMessage(listener: () => void): void } }> };
+  // Links are named by the channel their owner receives on, which is the one the other end's requests are sealed for.
+  const link = [...links].find(candidate => candidate.inboundChannel === other.links.channel(end.id, true));
+  assert.ok(link);
+  link.dc.onMessage(() => {});
 }
 
 /** A connection that is expected to fail. */
@@ -343,10 +348,8 @@ test('a link whose other end went silent is closed, and the next connection dial
   const { port } = await serve(t);
   const { forward: { localPort } } = await forward(a, port);
   const silent = a.links.channel(b.id, true);
-  const execute = b.links.execute.bind(b.links), exchange = a.links.exchange.bind(a.links);
-  t.mock.method(b.links, 'execute', (...args: Parameters<typeof execute>) =>
-    args[1].channel === silent ? new Promise<never>(() => {}) : execute(...args));
-  const giveUp = giveUpOnDemand(a);
+  deafen(a, b);
+  const giveUp = giveUpOnDemand(a), exchange = a.links.exchange.bind(a.links);
   // Both waits are 15 s: A gives up as soon as the request is sent, and the link counts as silent right after.
   const hurried = t.mock.method(a.links, 'exchange', (...[bridgeId, packet, timeoutMs, closeOnTimeout, silentMs]: Parameters<typeof exchange>) => {
     const answer = exchange(bridgeId, packet, timeoutMs, closeOnTimeout, silentMs && 1);
