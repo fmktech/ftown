@@ -15,6 +15,9 @@ function fixture(t: TestContext) {
   const services = new Map<string, ProjectStorageMoves>();
   const link = {
     online: true,
+    turn: true,
+    direct: true,
+    dials: [] as string[],
     before: (_action: string) => {},
     after: (_action: string) => {},
   };
@@ -23,7 +26,8 @@ function fixture(t: TestContext) {
     const store = new ProjectBoardStore(data, id);
     const moves = new ProjectStorageMoves(data, id, store, {
       resolve: (bridgeId) => ({ bridgeId }),
-      connectDirect: async () => link.online,
+      connectDirect: async (_target, discovery = 'on-demand') => { link.dials.push(discovery); return link.online && (discovery !== 'timer' || link.direct); },
+      periodicTurn: () => link.turn,
       directHttp: async (target, path, body) => {
         assert.equal(path, PROJECT_MOVE);
         const { action } = body as { action: string };
@@ -175,5 +179,29 @@ test('long-running move requests return progress and a poll joins the same trans
   assert.deepEqual(await a.moves.waitForMove(projectId, 'B', false), { moving: true });
   assert.deepEqual(await a.moves.waitForMove(projectId, 'B', true), { project: b.store.list()[0] });
   assert.equal(copies, 1);
+  assert.equal(b.store.projectName(projectId), 'Planner');
+});
+
+test('a recovery opens no tunnel and respects its turn; a request made meanwhile then may', async (t) => {
+  const { projectId, a, b, link } = fixture(t);
+  link.after = (action) => { if (action === 'commit') throw new Error('link lost'); };
+  await assert.rejects(a.moves.move(projectId, 'B'), /link lost/);
+  link.after = () => {};
+  link.dials.length = 0;
+  const recovering = () => (a.moves as unknown as { sending: Map<string, { promise: Promise<unknown> }> }).sending.get(projectId)?.promise;
+
+  link.turn = false;
+  a.moves.recover(projectId);
+  await Promise.resolve();
+  await assert.rejects(recovering()!, /must be online/);
+  assert.deepEqual(link.dials.splice(0), ['timer']);
+
+  link.turn = true;
+  link.direct = false;
+  a.moves.recover(projectId);
+  await Promise.resolve();
+  await Promise.all([a.moves.move(projectId, 'B'), a.moves.move(projectId, 'B')]);
+  assert.deepEqual(link.dials, ['timer', 'user']);
+  assert.deepEqual(a.store.list(), []);
   assert.equal(b.store.projectName(projectId), 'Planner');
 });

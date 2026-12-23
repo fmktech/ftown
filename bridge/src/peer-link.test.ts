@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { selfSignedCertificate } from './direct-transport/dtls-identity.js';
 import { ICE_DISCONNECT_GRACE_MS } from './direct-transport/contract.js';
 import { test, type TestContext } from 'node:test';
-import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError, PeerLinkRefusedError, type LinkDataChannel, type LinkPeerConnection, type PeerLinkNetwork, type PeerLinksOptions } from './peer-link.js';
+import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError, PeerLinkRefusedError, type LinkDataChannel, type LinkPeerConnection, type PeerLinkNetwork, type PeerDialResult, type PeerLinksOptions } from './peer-link.js';
 import { createPeerPqIdentity, type PeerPqIdentity } from './peer-pq-identity.js';
 import { wrapPeerTlsChannel } from './peer-tls-channel.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
@@ -970,4 +970,50 @@ test('an idle forwarded link closes and never retires the LAN link kept for the 
   assert.deepEqual(b.links.status(), [{ bridgeId: 'other', pairId: 'b-lan' }]);
   t.mock.timers.tick(1_000);
   assert.deepEqual(b.links.status(), [{ bridgeId: 'other', pairId: 'b-lan' }]);
+});
+
+test('having no signaling path does not erase a refusal for 10 minutes, but the outcome of a later dial does', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const [self, other] = await members();
+  const b = pinnedBridge(t, self, [other]);
+  const outcome = () => b.links.lastDial('other')?.outcome;
+  const dial = (error: Error) => b.links.ensure(other.entry, async () => { throw error; }, { discovery: 'user' });
+  b.links.noteNoSignal('other');
+  assert.equal(outcome(), 'no-signal');
+  const failures = (b.links as unknown as { failures: Map<string, PeerDialResult> }).failures;
+  failures.set('other', { outcome: 'no-path', at: Date.now() });
+  b.links.noteNoSignal('other');
+  assert.equal(outcome(), 'no-signal', 'only a refusal is kept');
+
+  failures.set('other', { outcome: 'refused', at: Date.now() });
+  t.mock.timers.tick(599_999);
+  b.links.noteNoSignal('other');
+  assert.deepEqual(b.links.lastDial('other'), { outcome: 'refused', at: 1_000_000 });
+  t.mock.timers.tick(1);
+  b.links.noteNoSignal('other');
+  assert.equal(outcome(), 'no-signal');
+
+  failures.set('other', { outcome: 'refused', at: Date.now() });
+  assert.equal(await dial(new Error('offline')), false);
+  assert.equal(outcome(), 'no-signal');
+});
+
+test('every listener hears of an opened link', async t => {
+  const [self, other] = await members();
+  const b = pinnedBridge(t, self, [other]);
+  const heard: string[] = [];
+  b.links.onOpen(id => heard.push(id));
+  openLan(b, other);
+  assert.deepEqual(heard, ['other']);
+  assert.deepEqual(b.calls.filter(([name]) => name === 'open'), [['open', 'other']]);
+});
+
+test('the network fingerprint follows the addresses of this computer', async t => {
+  const [self, other] = await members();
+  let address = '192.0.2.1';
+  const b = pinnedBridge(t, self, [other], { interfaces: () => ({ en0: [{ address, internal: false } as never] }) });
+  const home = b.links.networkFingerprint();
+  assert.equal(b.links.networkFingerprint(), home);
+  address = '198.51.100.1';
+  assert.notEqual(b.links.networkFingerprint(), home);
 });

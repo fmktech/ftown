@@ -172,6 +172,8 @@ export class PeerLinkError extends Error {
 
 export type PeerDialOutcome = 'no-signal' | 'no-path' | 'refused';
 export type PeerDialResult = { outcome: PeerDialOutcome; at: number };
+/** The outcome of a direct dial explains later failures for this long. */
+export const DIAL_OUTCOME_MS = 600_000;
 
 function networkFingerprint(interfaces: typeof networkInterfaces): string {
   const addresses = new Set<string>();
@@ -529,15 +531,15 @@ export class PeerLinks {
     }) ?? (() => {});
   }
 
-  private openListener?: (peerBridgeId: string) => void;
+  private readonly openListeners: ((peerBridgeId: string) => void)[] = [];
 
   /** Called whenever a data link to a peer becomes usable, whichever side opened it. */
-  onOpen(listener: (peerBridgeId: string) => void): void { this.openListener = listener; }
+  onOpen(listener: (peerBridgeId: string) => void): void { this.openListeners.push(listener); }
 
   /** A forwarded link leaves the direct backoff, the user floor and the last direct outcome as they were. */
   notifyOpen(peer: LedgerBridge, physical = true): void {
     if (physical) { this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); this.userAttempts.delete(peer.bridgeId); }
-    this.openListener?.(peer.bridgeId);
+    for (const listener of this.openListeners) listener(peer.bridgeId);
   }
 
   /** Tunnels this bridge ends or carries; set once at startup. */
@@ -567,7 +569,14 @@ export class PeerLinks {
     return !link.isClosed;
   }
 
+  /** Changes when this computer joins another network; automated dials then start over. */
+  networkFingerprint(): string { return networkFingerprint(this.interfaces); }
+
+  /** Nothing was dialed, so this says nothing against a recent refusal; only the outcome of a later dial does. */
   noteNoSignal(peerBridgeId: string): void {
+    const last = this.failures.get(peerBridgeId);
+    const age = last ? Date.now() - last.at : -1;
+    if (last?.outcome === 'refused' && age >= 0 && age < DIAL_OUTCOME_MS) return;
     this.failures.set(peerBridgeId, { outcome: 'no-signal', at: Date.now() });
   }
 

@@ -59,7 +59,7 @@ type Manifest = { projectId: string; operation: string; revision: number };
 type Home = { revision: number; phase: string; operation: string | null; target: string | null; batches: number };
 class DestinationRefused extends Error {}
 
-type Peer = Pick<PeerControl, 'connectDirect' | 'directHttp'> & { resolve(selector: string): { bridgeId: string } };
+type Peer = Pick<PeerControl, 'connectDirect' | 'periodicTurn' | 'directHttp'> & { resolve(selector: string): { bridgeId: string } };
 
 function database<T>(path: string, fn: (db: DatabaseSync) => T, readOnly = false): T {
   const db = new DatabaseSync(path, { readOnly });
@@ -116,7 +116,7 @@ function receipt(db: DatabaseSync, origin: string, destination: string, m: Manif
 
 export class ProjectStorageMoves {
   private readonly projects: string;
-  private readonly sending = new Map<string, { target: string; promise: Promise<HomeProject> }>();
+  private readonly sending = new Map<string, { target: string; promise: Promise<HomeProject>; periodic: boolean }>();
 
   constructor(
     dataDir: string,
@@ -137,7 +137,7 @@ export class ProjectStorageMoves {
 
   // A source remains fenced across a restart until the destination acknowledges activation.
   // In particular, a lost commit response must never make the old home writable.
-  move(id: string, targetSelector: string): Promise<HomeProject> {
+  move(id: string, targetSelector: string, periodic = false): Promise<HomeProject> {
     if (targetSelector === this.local) {
       const project = this.store.list().find((entry) => entry.id === id);
       if (!project || this.sending.has(id)) throw new Error('Project is unavailable on this bridge');
@@ -153,10 +153,12 @@ export class ProjectStorageMoves {
     const current = this.sending.get(id);
     if (current) {
       if (current.target !== target) throw new Error('A move to another bridge is in progress');
+      // A recovery opens no link through another bridge. When it fails, the request tries for itself.
+      if (current.periodic && !periodic) return current.promise.catch(() => this.move(id, target));
       return current.promise;
     }
-    const promise = this.transfer(id, target).finally(() => this.sending.delete(id));
-    this.sending.set(id, { target, promise });
+    const promise = this.transfer(id, target, periodic).finally(() => this.sending.delete(id));
+    this.sending.set(id, { target, promise, periodic });
     return promise;
   }
 
@@ -186,7 +188,7 @@ export class ProjectStorageMoves {
     }
   }
 
-  private async transfer(projectId: string, target: string): Promise<HomeProject> {
+  private async transfer(projectId: string, target: string, periodic: boolean): Promise<HomeProject> {
     const file = this.file(projectId);
     if (!existsSync(file)) throw new Error('Project not found on this bridge');
     // Upgrade existing project files through the normal schema owner.
@@ -198,7 +200,7 @@ export class ProjectStorageMoves {
     if (!listed && initial.phase !== 'moved') throw new Error('Project has been deleted');
     const name = database(file, (db) => String(db.prepare('SELECT name FROM project').get()!.name), true);
     if (initial.phase === 'moved') return { id: projectId, name, bridgeId: target, homeRevision: initial.revision };
-    if (!(await this.peers.connectDirect(target)))
+    if (!(await this.peers.connectDirect(target, periodic ? 'timer' : 'user')) || (periodic && !this.peers.periodicTurn(target, 'move ' + projectId)))
       throw new Error('The destination bridge must be online with a direct connection');
 
     const m = database(file, (db) =>
@@ -335,7 +337,7 @@ export class ProjectStorageMoves {
       );
     } else if (state?.phase === 'committing' && state.target) {
       void Promise.resolve()
-        .then(() => this.move(projectId, state.target!))
+        .then(() => this.move(projectId, state.target!, true))
         .catch(() => {});
     }
   }

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
-import { startPeerSessionCache } from './peer-session-cache.js';
+import { startPeerProjectDirectory, startPeerSessionCache } from './peer-session-cache.js';
 
 it('remembers the last peer status across restart and clears it on an empty owner snapshot', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ftown-projects-'));
@@ -13,7 +13,7 @@ it('remembers the last peer status across restart and clears it on an empty owne
     status: 'running', createdAt: 'yesterday', updatedAt: 'today' };
   let online = true, rosterCurrent = true;
   let rows = [row];
-  const peers = { list: async () => rosterCurrent ? [peer] : [], http: async () => {
+  const peers = { periodicTurn: () => true, list: async () => rosterCurrent ? [peer] : [], http: async () => {
     if (!online) throw new Error('offline');
     return { status: 200, body: { sessions: rows } };
   } };
@@ -45,7 +45,7 @@ it('discards a foreign snapshot and revoked peers, and coalesces overlapping rea
   let approved = [peer];
   let owner = 'b';
   let calls = 0;
-  const cache = await startPeerSessionCache({ list: async () => approved, http: async () => {
+  const cache = await startPeerSessionCache({ periodicTurn: () => true, list: async () => approved, http: async () => {
     calls++;
     return { status: 200, body: { sessions: [{ id: 'child', name: 'Child', bridgeId: owner, status: 'completed', createdAt: '1', updatedAt: '2' }] } };
   } }, join(dir, 'cache.json'));
@@ -67,4 +67,27 @@ it('discards a foreign snapshot and revoked peers, and coalesces overlapping rea
     await cache.stop();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('refreshes only when it has its turn on the link and otherwise keeps the last snapshot', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-peer-turns-'));
+  const tasks: string[] = [], read: string[] = [];
+  let turn = true;
+  const session = { id: 'child', bridgeId: 'b', name: 'child', status: 'running', createdAt: '1', updatedAt: '2' };
+  const peers = {
+    list: async () => [{ bridgeId: 'b', endpointId: 'key-b', label: 'B', approvedAt: 'today' }],
+    connectDirect: async () => true,
+    periodicTurn: (_target: string, task: string) => { tasks.push(task); return turn; },
+    http: async () => { read.push('sessions'); return { status: 200, body: { sessions: [session] } }; },
+    directHttp: async () => { read.push('projects'); return { status: 200, body: { projects: [] } }; },
+  };
+  const sessions = await startPeerSessionCache(peers, join(dir, 'sessions.json'));
+  const projects = await startPeerProjectDirectory(peers, join(dir, 'projects.json'));
+  t.after(async () => { await Promise.all([sessions.stop(), projects.stop()]); await rm(dir, { recursive: true, force: true }); });
+  await Promise.all([sessions.refresh(), projects.refresh()]);
+  assert.deepEqual([tasks.splice(0).sort(), read.splice(0).sort()], [['projects', 'sessions'], ['projects', 'sessions']]);
+  turn = false;
+  await Promise.all([sessions.refresh(), projects.refresh()]);
+  assert.deepEqual([tasks.sort(), read], [['projects', 'sessions'], []]);
+  assert.deepEqual(await sessions.list(), [session]);
 });

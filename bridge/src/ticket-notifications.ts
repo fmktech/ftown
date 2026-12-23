@@ -46,9 +46,9 @@ export class TicketNotificationInbox {
   }
 }
 
-/** An outbox row is removed only after its recipient durably acknowledges that exact event. */
+/** An outbox row is removed only after its recipient durably acknowledges that exact event. A `periodic` retry opens no forwarded link. */
 export async function deliverTicketNotifications(projects: ProjectBoardStore, inbox: TicketNotificationInbox, homeBridgeId: string,
-  peers: PeerControl, projectId: string) {
+  peers: PeerControl, projectId: string, periodic = false) {
   const unreachable = new Set<string>();
   const allowed = new Set((await peers.list()).map(peer => peer.bridgeId));
   let after = 0;
@@ -65,7 +65,8 @@ export async function deliverTicketNotifications(projects: ProjectBoardStore, in
     await Promise.all(Array.from(batches, async ([target, batch]) => {
       if (unreachable.has(target)) return;
       try {
-        if (target !== homeBridgeId && (!allowed.has(target) || !await peers.connectDirect(target))) {
+        if (target !== homeBridgeId && (!allowed.has(target) || !await peers.connectDirect(target, periodic ? 'timer' : 'on-demand')
+          || (periodic && !peers.periodicTurn(target, 'tickets ' + projectId)))) {
           unreachable.add(target);
           return;
         }

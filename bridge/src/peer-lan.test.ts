@@ -32,13 +32,14 @@ async function fixture(t: TestContext, ...names: string[]) {
   for (const local of roster) for (const remote of roster) {
     if (local !== remote) trustPeer(local.dataDir, local.member.endpoint.id, remote.member.bridgeId, remote.member.endpoint.id, remote.tls.fingerprint256);
   }
-  async function start(local: typeof roster[number], peers: () => LedgerBridge[], port = 0, bootstrap: () => PeerLanAddress | undefined = () => undefined) {
+  async function start(local: typeof roster[number], peers: () => LedgerBridge[], port = 0, bootstrap: () => PeerLanAddress | undefined = () => undefined,
+    find?: () => Promise<PeerLanAddress[]>) {
     const links = new PeerLinks({ bridgeId: local.member.bridgeId, endpointId: local.member.endpoint.id, peers,
       hybridTls: loadPeerTlsPolicy(local.dataDir, local.member.endpoint.id, 'pinned'), execute: async () => { throw Error('No application request expected'); },
       log: () => {} });
     instances.push(links);
     const lan = await startPeerLan({ dataDir: local.dataDir, scope: 'test-workspace', links, host, port, peers,
-      discovery: false, bootstrap });
+      discovery: !!find, bootstrap, ...(find && { discoveryIdentity: {} as never, startDiscovery: () => ({ find, close() {} }) }) });
     return { lan, links };
   }
   return { roster, start };
@@ -118,4 +119,20 @@ test('with a LAN link open neither side dials again, nor is a second one accepte
   assert.equal(await again.lan.dial(desk.member), false);
   assert.equal(again.links.channel(desk.member.bridgeId), null);
   assert.deepEqual(target.links.status(), pair);
+});
+
+test('while a forwarded link is open, a LAN dial still tries every discovered address and reports only a link of its own', { timeout: 20_000 }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const { roster: [studio, desk], start } = await fixture(t, 'studio', 'desk');
+  const found: PeerLanAddress[] = [];
+  const target = await start(desk, () => [studio.member]);
+  const source = await start(studio, () => [desk.member], 0, undefined, async () => found);
+  const own = source.links.channel.bind(source.links);
+  t.mock.method(source.links, 'channel', (peer: string, physical?: boolean) => own(peer, physical) ?? (physical ? null : 'forwarded'));
+  assert.equal(await source.lan.dial(desk.member), false, 'nothing was found');
+  // The first address belongs to the wrong bridge (this one); the new contact ends the backoff.
+  found.push({ host, port: source.lan.port }, { host, port: target.lan.port });
+  source.lan.introduce(desk.member, { host, port: source.lan.port });
+  assert.equal(await source.lan.dial(desk.member), true);
+  assert.equal(source.links.network(desk.member.bridgeId), 'lan');
 });

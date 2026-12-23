@@ -94,7 +94,7 @@ import { createPlanRoutes } from './coordination/routes-plan.js';
 import { createWorktreeRoutes } from './coordination/routes-worktrees.js';
 import { createCoordination, type Coordination } from './coordination/wiring.js';
 import { GitWorktrees } from './worktrees.js';
-import { PeerTargetError, type PeerControl } from './peer-control.js';
+import { PeerTargetError, type PeerControl, type PeerDiscovery } from './peer-control.js';
 import type { PeerOutbox } from './peer-outbox.js';
 import { MAX_LINK_SDP_CHARS, type PeerLinks } from './peer-link.js';
 
@@ -314,16 +314,17 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       try {
         const peers = await this.peerControl.list();
         // One initiator per pair avoids simultaneous offers. Either side can supply the winning file.
-        await Promise.allSettled(peers.filter(peer => ownBridgeId < peer.bridgeId).map(peer => this.syncInstructions(peer.bridgeId)));
+        await Promise.allSettled(peers.filter(peer => ownBridgeId < peer.bridgeId).map(peer => this.syncInstructions(peer.bridgeId, true)));
       } finally { running = false; }
     };
     this.instructionTimer = setInterval(() => { void tick().catch(() => undefined); }, 30_000);
     this.instructionTimer.unref();
   }
 
-  private async syncInstructions(target: string) {
+  private async syncInstructions(target: string, periodic = false) {
     const peers = this.peerControl;
-    if (!peers || !await peers.connectDirect(target)) throw new Error('Direct bridge link unavailable');
+    if (!peers || !await peers.connectDirect(target, periodic ? 'timer' : 'user')) throw new Error('Direct bridge link unavailable');
+    if (periodic && !peers.periodicTurn(target, 'instructions')) throw new Error('Already synced over this forwarded link');
     const result = await peers.directHttp(target, INSTRUCTIONS_SYNC, readRevision('global'));
     if (result.status !== 200) return result;
     return { status: 200, body: mergeGlobal(result.body) };
@@ -345,7 +346,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         if (body.scope !== 'global') throw new Error('Only global instructions are shared');
         return await this.syncInstructions(body.bridge);
       }
-      if (!await this.peerControl?.connectDirect(body.bridge)) return { status: 503, body: { error: 'Direct bridge link unavailable' } };
+      if (!await this.peerControl?.connectDirect(body.bridge, 'user')) return { status: 503, body: { error: 'Direct bridge link unavailable' } };
       return await this.peerControl!.directHttp(body.bridge, INSTRUCTIONS_WIRE, { scope: body.scope });
     } catch (error) { return { status: 400, body: { error: error instanceof Error ? error.message : 'Instruction request failed' } }; }
   }
@@ -915,7 +916,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   }
 
   /** Look up the current manager at the owner explicitly named by the child. */
-  async loadManager(child: Session): Promise<Session | null> {
+  async loadManager(child: Session, discovery: PeerDiscovery = 'on-demand'): Promise<Session | null> {
     if (!child.parentSessionId || !this.store) return null;
     const owner = child.parentBridgeId ?? child.bridgeId;
     if (owner === child.bridgeId) {
@@ -925,7 +926,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     const actor = sessionRequestPrincipal.getStore();
     if (!this.peerControl || (actor && !this.security?.permitsPeerLookup(actor))) return null;
     try {
-      const reply = await this.peerControl.http(owner, 'GET', '/api/sessions/' + encodeURIComponent(child.parentSessionId), undefined, 6_000);
+      const reply = await this.peerControl.http(owner, 'GET', '/api/sessions/' + encodeURIComponent(child.parentSessionId), undefined, 6_000, discovery);
       if (actor) await this.security!.revalidate(actor);
       const parent = (reply.body as { session?: Session } | null)?.session;
       return reply.status === 200 && parent?.id === child.parentSessionId && parent.bridgeId === owner && typeof parent.name === 'string' ? parent : null;
@@ -948,6 +949,25 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     return (await this.resolveAttentionRouting(child)).route === 'parent';
   }
 
+  /** What each remote manager last answered the sweep, by owner and manager. */
+  private readonly managerAnswers = new Map<string, Promise<boolean>>();
+
+  /**
+   * managerCanAnswer for the periodic sweep, which never opens a forwarded link. Over an open one it asks once, and that answer stands
+   * while the link does: asking again would keep the link from idling out.
+   */
+  async managerStillAnswers(child: Session): Promise<boolean> {
+    const peers = this.peerControl, owner = child.parentBridgeId;
+    if (!peers || !owner || owner === child.bridgeId) return this.managerCanAnswer(child);
+    const key = JSON.stringify([owner, child.parentSessionId]);
+    try {
+      if (peers.periodicTurn(owner, 'manager ' + child.parentSessionId)) {
+        this.managerAnswers.set(key, this.resolveAttentionRouting(child, undefined, 'timer').then(({ route }) => route === 'parent', () => false));
+      }
+      return await this.managerAnswers.get(key) ?? false;
+    } catch { return false; } // The manager's bridge was removed.
+  }
+
   async remoteResultReported(child: Session): Promise<boolean> {
     if (!child.parentBridgeId || !child.parentSessionId || !this.peerControl) return false;
     const result = await this.peerControl.http(child.parentBridgeId, 'GET',
@@ -958,16 +978,17 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private async resolveAttentionRouting(
     child: Session,
     to?: 'human',
+    discovery: PeerDiscovery = 'on-demand',
   ): Promise<{ route: AttentionRoute; parent: Session | null }> {
     if (to === 'human') return {route: 'human', parent: null};
-    const parent = await this.loadManager(child);
+    const parent = await this.loadManager(child, discovery);
     let parentRunning = !!parent && parent.status === 'running';
     if (parentRunning && parent) {
       if (parent.bridgeId === child.bridgeId) {
         if (typeof this.runner?.isRunning === 'function') parentRunning = this.runner.isRunning(parent.id);
       } else {
         try {
-          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running', undefined, 6_000);
+          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running', undefined, 6_000, discovery);
           parentRunning = reply.status === 200 && (reply.body as { running?: boolean } | null)?.running === true;
         } catch { parentRunning = false; }
       }

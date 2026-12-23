@@ -103,9 +103,10 @@ A user-requested connection retries promptly. Opening a link clears the 10-secon
 
 When two bridges cannot reach each other (for example, one is on a phone hotspot), a third bridge of the workspace that both have a pinned link to can carry their traffic. The two ends run the same pinned ML-DSA TLS as on a LAN link, through that bridge. The carrying bridge sees which bridges talk, when and how much, but not the content.
 
-- Forwarding starts 4 seconds after the direct attempt, or at once if that attempt fails or is waiting for its backoff. Only a request or a delivery opens a forwarded link; background refreshes can use one that is already open.
+- Forwarding starts 4 seconds after the direct attempt, or at once if that attempt fails or is waiting for its backoff. Only a request or a delivery opens a forwarded link. Timers never do: over one that is already open, each periodic task (such as the instruction sync, the session list or a retried notification) runs once, so an unused link still closes after 10 minutes. Until a forwarded peer has a direct link, its list of sessions may therefore be out of date.
+- After forwarding fails, requests and deliveries wait 1 minute before they try it again, doubling to 1 hour. Any link to that peer or a network change ends the wait. A user-requested connection does not wait.
 - LAN and direct attempts continue meanwhile. A direct link that opens later takes new requests; a folder transfer stays on the link it began on.
-- If the peer refused the secure connection, forwarding to it is off for 10 minutes.
+- If the peer refused the secure connection, no forwarded link to it is opened for 10 minutes, unless a later direct attempt ends differently. Having no way to attempt one does not count. A forwarded link that is already open stays open.
 - Forwarding uses neither the broker nor STUN, so it also works with `--local-only`.
 - `ftown bridges --probe` shows `via <label>`; its JSON has `network: "forwarded"` and the carrying bridge's id in `via`.
 - `FTOWN_PEER_FORWARD=0` stops this bridge from carrying traffic for others. It can still use another bridge.

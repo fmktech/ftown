@@ -9,8 +9,8 @@ import { TRANSFER_FRAME_BYTES, TRANSFER_LOCAL, type TRANSFER_WIRE } from './fold
 import { LocalApiServer } from './local-api-server.js';
 import { PeerControl, PeerTargetError } from './peer-control.js';
 import { append, bridge, computer, world, type Computer } from './peer-fixtures.test.js';
-import { PEER_FORWARD_PATH, PeerForwarder } from './peer-forward.js';
-import { peerForwardLinks } from './peer-forward-links.js';
+import { PEER_FORWARD_PATH } from './peer-forward.js';
+import { attachPeerForwarding } from './peer-forward-links.js';
 import { startPeerLan } from './peer-lan.js';
 import { PeerLinks } from './peer-link.js';
 import { createPeerPqIdentity } from './peer-pq-identity.js';
@@ -23,7 +23,7 @@ import { generateEndpoint } from './security/crypto.js';
 import type { VerifiedApplication } from './security/protocol.js';
 
 /**
- * Three complete bridges of one signed account on real loopback sockets, wired as bridge-runtime.ts does. A and B each know only
+ * Three complete bridges of one signed account on real loopback sockets, with forwarding attached as bridge-runtime.ts does. A and B each know only
  * where C listens, and there is no relay to signal through, so C is their only way to each other.
  */
 
@@ -77,15 +77,7 @@ async function trio(t: TestContext, carries = true) {
     const lan = await startPeerLan({ links, dataDir, scope: w.root.accountId, peers: () => security.peerBridges(), host, port: 0, discovery: false,
       bootstrap: peer => carrierPort && peer.bridgeId === hub.id ? { host, port: carrierPort } : undefined });
     const control = new PeerControl(security, { peerChannel: () => null, peerExchange: () => assert.fail('There is no relay') }, links);
-    const forwarder = new PeerForwarder({
-      selfEndpointId: security.endpoint.id,
-      links: peerForwardLinks(links, control, security.endpoint.id, () => security.peerBridges()),
-      enabled: who !== hub || carries,
-      adopt: (peer, tunnelId, raw, server, via) => links.adoptForwarded(peer, tunnelId, raw, server, via),
-    });
-    links.setForwarder(forwarder);
-    control.setForwarding(forwarder);
-    api.setPeerForwarder(forwarder);
+    const forwarder = attachPeerForwarding(security, links, control, api, who === hub && !carries ? { FTOWN_PEER_FORWARD: '0' } : {});
     api.setPeerControl(control, links, join(dataDir, 'folder-transfers'));
     started.push({ api, links });
     const board = new ProjectBoardStore(join(dataDir, 'boards'), who.id);
@@ -141,12 +133,32 @@ async function digest(root: string): Promise<string> {
   return hash.digest('hex');
 }
 
-/** Starts a copy as both owners' CLIs do; `finished` is the sender's result once its own work has ended. */
-async function copy(from: Bridge, to: Bridge, source: string, path: string): Promise<{ finished: Promise<TransferStatus> }> {
+/** Starts a copy as both owners' CLIs do; `ended` settles once the sender's own work has ended. */
+async function begin(from: Bridge, to: Bridge, source: string, path: string): Promise<{ id: string; ended: Promise<void> }> {
   const { id } = await to.transfer({ action: 'receive', bridge: from.id, path });
   await from.transfer({ action: 'send', bridge: to.id, path: source, id });
   const { outgoing } = (from.api as unknown as { transfers: { outgoing: Map<string, { operation?: Promise<void> }> } }).transfers;
-  return { finished: (async () => { await outgoing.get(id)?.operation; return from.transfer({ action: 'status', id }); })() };
+  return { id, ended: outgoing.get(id)?.operation ?? Promise.resolve() };
+}
+
+/** `finished` is the sender's result once its own work has ended. */
+async function copy(from: Bridge, to: Bridge, source: string, path: string): Promise<{ finished: Promise<TransferStatus> }> {
+  const { id, ended } = await begin(from, to, source, path);
+  return { finished: ended.then(() => from.transfer({ action: 'status', id })) };
+}
+
+async function openLan(a: Bridge, b: Bridge): Promise<void> {
+  a.lan.introduce(b.member, { host, port: b.lan.port });
+  // The reconnect loop repeats a dial that a busy machine let expire.
+  void a.lan.dial(b.member);
+  await Promise.all([[a, b], [b, a]].map(([end, other]) => end.until(() => end.links.channel(other.id, true) !== null)));
+}
+
+/** Closes every link between two bridges, as a lost network would. */
+async function cut(a: Bridge, b: Bridge): Promise<void> {
+  const { links } = a.links as unknown as { links: Set<{ peer: { bridgeId: string }; close(reason: string): void }> };
+  for (const link of [...links]) if (link.peer.bridgeId === b.id) link.close('cut');
+  await Promise.all([[a, b], [b, a]].map(([end, other]) => end.until(() => end.links.channel(other.id) === null)));
 }
 
 /** Runs `action` once, before A hands over transfer frame `count`. */
@@ -227,10 +239,7 @@ test('a LAN link opening during a forwarded copy leaves the copy where it began 
   const handed = atFrame(t, a, count, async () => {
     assert.equal(a.links.network(b.id), 'forwarded');
     before = carried();
-    a.lan.introduce(b.member, { host, port: b.lan.port });
-    // The reconnect loop repeats a dial that a busy machine let expire.
-    void a.lan.dial(b.member);
-    await Promise.all([[a, b], [b, a]].map(([end, other]) => end.until(() => end.links.channel(other.id, true) !== null)));
+    await openLan(a, b);
     assert.deepEqual([a.links.network(b.id), b.links.network(a.id)], ['lan', 'lan']);
   });
   const { finished } = await copy(a, b, source, destination);
@@ -282,4 +291,67 @@ test('a bridge with forwarding turned off carries nothing, and the request fails
   assert.equal(accepted.callCount(), 0);
   assert.deepEqual(handledByC(), []);
   assert.deepEqual([a.tunnels(), b.tunnels(), c.tunnels()], [0, 0, 0]);
+});
+
+for (const network of ['lan', 'forwarded'] as const) for (const action of ['status', 'cancel', 'discard'] as const) {
+  test(`${action} still reaches the recipient when the ${network} link of the copy is lost after verify`, options, async t => {
+    const { a, b, source, destination, inbox } = await trio(t);
+    await folder(source);
+    if (network === 'lan') await openLan(a, b);
+    const send = a.control.directHttp.bind(a.control);
+    let began: string | null = null;
+    t.mock.method(a.control, 'directHttp', async (...args: Parameters<typeof send>) => {
+      if ((args[2] as { action?: string }).action !== 'verify') return send(...args);
+      began = a.links.channel(b.id);
+      assert.equal(a.links.network(b.id), network);
+      // Something at the destination keeps the verified copy from being installed, so it is there to cancel.
+      if (action !== 'status') await mkdir(destination);
+      await send(...args);
+      await cut(a, b);
+      throw new Error('The answer was lost with the link');
+    });
+    const { id, ended } = await begin(a, b, source, destination);
+    await ended;
+    const settled = action === 'status' ? 'installed' : 'retained';
+    while ((await b.transfer({ action: 'status', id })).state !== settled) await new Promise<void>(resolve => { setImmediate(resolve); });
+
+    const answer = await a.transfer({ action, id });
+    assert.equal(answer.state, action === 'status' ? 'installed' : 'cancelled', answer.error);
+    assert.notEqual(a.links.channel(b.id), null);
+    assert.notEqual(a.links.channel(b.id), began);
+    if (action === 'status') assert.equal(await digest(destination), await digest(source));
+    else {
+      assert.equal((await b.transfer({ action: 'status', id })).state, 'cancelled');
+      assert.deepEqual([await readdir(inbox), await readdir(destination)], [['copy'], []], 'no staged data is left');
+    }
+  });
+}
+
+test('the instruction timer opens no tunnel and syncs once over one that is open', options, async t => {
+  const { a, b, c, inbox } = await trio(t);
+  const oldHome = process.env.HOME;
+  process.env.HOME = inbox;
+  await mkdir(join(inbox, '.ftown'));
+  await writeFile(join(inbox, '.ftown', 'global.md'), 'Guidance');
+  t.after(() => { if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome; });
+  const sync = () => (a.api as unknown as { syncInstructions(target: string, periodic: boolean): Promise<{ status: number }> }).syncInstructions(b.id, true);
+  await assert.rejects(sync(), /Direct bridge link unavailable/);
+  assert.deepEqual([a.tunnels(), b.tunnels(), c.tunnels()], [0, 0, 0]);
+  assert.equal(await a.control.connectDirect(b.id), true);
+  assert.equal((await sync()).status, 200);
+  await assert.rejects(sync(), /Already synced/);
+});
+
+test('failed forwarding is held back until a link to the peer opens', options, async t => {
+  const { a, b, c } = await trio(t, false);
+  const asked = t.mock.method(c.forwarder, 'handle').mock, log = t.mock.method(console, 'log', () => {}).mock;
+  assert.deepEqual([await a.control.connectDirect(b.id), await a.control.connectDirect(b.id)], [false, false]);
+  assert.equal(asked.callCount(), 1);
+  assert.deepEqual(log.calls.map(call => call.arguments), [['[Peers] No other bridge could forward to Desk']]);
+  await openLan(b, a);
+  await cut(a, b);
+  // LAN could answer at once again.
+  t.mock.method(a.links, 'ensureLan', async () => false);
+  assert.equal(await a.control.connectDirect(b.id), false);
+  assert.equal(asked.callCount(), 2);
 });

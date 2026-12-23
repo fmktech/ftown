@@ -19,11 +19,12 @@ export async function discussionSession(localId: string, load: Sessions, peers: 
     ? { name: session.name, projectName: session.projectName } : null;
 }
 
+/** A `periodic` retry opens no forwarded link. */
 export async function deliverDiscussionMail(projects: ProjectBoardStore, projectId: string, localId: string, peers: PeerControl,
-  load: Sessions, accept: Accept): Promise<void> {
+  load: Sessions, accept: Accept, periodic = false): Promise<void> {
   let allowed: Set<string> | undefined;
   let after = 0;
-  const deferred = new Set<string>();
+  const deferred = new Set<string>(), begun = new Set<string>();
   for (;;) {
     const page = projects.pendingDiscussionMail(projectId, after, 50);
     if (!page.length) return;
@@ -39,6 +40,8 @@ export async function deliverDiscussionMail(projects: ProjectBoardStore, project
     await Promise.all([...batches].map(async ([target, batch]) => {
       if (deferred.has(target) || (target !== localId && !allowed?.has(target))) return;
       try {
+        if (periodic && target !== localId && !begun.has(target) && !peers.periodicTurn(target, 'discussions ' + projectId)) { deferred.add(target); return; }
+        begun.add(target);
         for (const notice of batch) {
           const discussion = target === localId ? { projectId } : { projectId, homeBridgeId: localId };
           const body = { body: notice.body + discussionReplyHint(notice.threadId, projectId, discussion.homeBridgeId), discussion,
@@ -48,7 +51,7 @@ export async function deliverDiscussionMail(projects: ProjectBoardStore, project
             const recipient = await load(notice.sessionId);
             if (recipient?.projectName === projectName && !(await accept(recipient, body)).ok) { deferred.add(target); return; }
           } else {
-            const reply = await peers.http(target, 'POST', '/api/sessions/' + encodeURIComponent(notice.sessionId) + '/inbox', body);
+            const reply = await peers.http(target, 'POST', '/api/sessions/' + encodeURIComponent(notice.sessionId) + '/inbox', body, undefined, periodic ? 'timer' : 'on-demand');
             // Removed sessions and recipients moved out of the project no longer need this notice.
             if (![201, 404, 409].includes(reply.status)) { deferred.add(target); return; }
           }
