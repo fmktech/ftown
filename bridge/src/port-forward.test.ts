@@ -1181,7 +1181,8 @@ scenario('after a write() that returned false nothing is written before drain', 
   assert.equal(events.filter(event => event === false).length, 1, `${events.length} writes into a socket that takes no more`);
   buffer.open();
   assert.ok((await conn.read(content.length)).equals(content));
-  assert.ok(events.filter(event => event === 'drain').length > 1);
+  // How many follow depends on the system: Linux takes the rest without refusing another write.
+  assert.ok(events.includes('drain'));
   events.forEach((event, i) => { if (event === false && i + 1 < events.length) assert.equal(events[i + 1], 'drain', `write ${i} was refused`); });
   assert.equal(events.filter(event => event !== 'drain').length, content.length / 30_000);
 });
