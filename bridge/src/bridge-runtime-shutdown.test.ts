@@ -48,3 +48,19 @@ for (const name of ['maintenance', 'deliveries']) {
     assert.deepEqual(steps, ['work ends', 'closed']);
   });
 }
+
+test('shutdown stops the port forwards before the links and waits for them before it closes the security service', { timeout: 60_000 }, async () => {
+  const steps: string[] = [], work = Promise.withResolvers<void>();
+  const done = shutdownWith({
+    shutdownRun: undefined, solo: null, boundedStartupWait: async () => {}, console: { log() {}, error() {} }, clearTimeout() {}, clearInterval() {},
+    maintenance: { running: () => [] }, deliveries: { running: () => [] },
+    portForwarder: { close: () => { steps.push('forwards stop'); return work.promise.then(() => { steps.push('forwards stopped'); }); } },
+    peerLinks: { closeAll: () => { steps.push('links closed'); } },
+    security: { close: async () => { steps.push('closed'); } },
+  });
+  await new Promise<void>(next => { setImmediate(next); });
+  steps.push('work ends');
+  work.resolve();
+  await done;
+  assert.deepEqual(steps, ['forwards stop', 'links closed', 'work ends', 'forwards stopped', 'closed']);
+});
