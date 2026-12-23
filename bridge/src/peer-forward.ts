@@ -137,7 +137,8 @@ export class PeerForwarder {
 
   constructor(private readonly o: Options) {
     this.timing = {
-      setupMs: 5000, sendMs: 20000, tlsOpenMs: 10000, idleMs: 15 * 60 * 1000, creditIdleMs: 0, setTimer: timer, ...o.timings,
+      // Tunnel frames wait their turn on a shared link, which itself fails a send after 15 s without progress.
+      setupMs: 5000, sendMs: 120_000, tlsOpenMs: 10000, idleMs: 15 * 60 * 1000, creditIdleMs: 0, setTimer: timer, ...o.timings,
     };
     this.limit = { ...defaultLimits, ...o.limits };
     for (const k of ['carried', 'perPair', 'perSource', 'ends'] as const) {

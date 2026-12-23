@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { isIP } from 'node:net';
-import { setTimeout as delay } from 'node:timers/promises';
 import { PeerConnection } from 'node-datachannel';
 import { ICE_DISCONNECT_GRACE_MS, STUN_SERVERS } from './direct-transport/contract.js';
 import type { InboundTransportContext, SecureEnvelope } from './security/protocol.js';
@@ -41,6 +40,11 @@ const MAX_PENDING = 256;
 const MAX_LINKS = 32;
 /** The only one-byte binary frame on a link: it counts as traffic and is handed to nobody. */
 const KEEPALIVE = Buffer.of(0);
+/** Binary frames wait while more than this is buffered on the channel. */
+const SEND_BUFFER_LIMIT = 2 * 1024 * 1024;
+const SEND_POLL_MS = 2;
+/** Waiting frames fail once the buffer has not shrunk for this long. */
+const SEND_STALL_MS = 15_000;
 export const MAX_LINK_SDP_CHARS = 20_000;
 
 const HYBRID_ATTRIBUTE = 'a=x-ftown-peer-tls';
@@ -245,7 +249,13 @@ export interface PeerLinksOptions {
   log?: (message: string) => void;
 }
 
-interface Pending { resolve: (packet: SecureEnvelope) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface Pending {
+  resolve: (packet: SecureEnvelope) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  silentTimer?: ReturnType<typeof setTimeout>;
+}
+interface WaitingFrame { frame: Buffer; resolve: () => void; reject: (error: unknown) => void }
 
 class PeerLink {
   readonly pairId: string;
@@ -266,6 +276,13 @@ class PeerLink {
   private readonly pending = new Map<string, Pending>();
   private inFlight = 0;
   private holds = 0;
+  private received = 0;
+  /** Binary frames waiting for room in the send buffer, in arrival order. */
+  private readonly waiting = new Set<WaitingFrame>();
+  private sendTimer?: ReturnType<typeof setTimeout>;
+  private sendLevel = 0;
+  private sendShrinks = 0;
+  private sendProgressAt = 0;
   private lastUsed = Date.now();
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
@@ -351,6 +368,7 @@ class PeerLink {
 
   private bindChannel(dc: LinkDataChannel, encrypted: boolean): void {
     dc.onMessage(message => {
+      this.received += 1;
       if (!this.isOpen && !this.drainingRoster) return;
       if (typeof message === 'string' && message.startsWith(ROSTER_PREFIX)) {
         if (!this.roster || (!this.drainingRoster && !this.owner.isPeer(this.peer))) { this.close(); return; }
@@ -399,23 +417,43 @@ class PeerLink {
     return new Promise(resolve => { this.openWaiters.push(resolve); });
   }
 
-  exchange(packet: SecureEnvelope, timeoutMs: number, closeOnTimeout = true): Promise<SecureEnvelope> {
+  exchange(packet: SecureEnvelope, timeoutMs: number, closeOnTimeout = true, silentMs?: number): Promise<SecureEnvelope> {
     if (!this.isOpen || this.pending.has(packet.messageId) || this.pending.size >= MAX_PENDING) return Promise.reject(new PeerLinkError('unsent'));
     const message = JSON.stringify(packet);
     if (message.length > MAX_MESSAGE_CHARS) return Promise.reject(new PeerLinkError('unsent'));
     return new Promise<SecureEnvelope>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.pending.delete(packet.messageId)) {
+        if (this.takePending(packet.messageId)) {
           reject(new PeerLinkError('lost'));
           if (closeOnTimeout) this.close('request timeout');
         }
       }, timeoutMs);
-      this.pending.set(packet.messageId, { resolve, reject, timer });
+      const pending: Pending = { resolve, reject, timer };
+      this.pending.set(packet.messageId, pending);
+      if (silentMs !== undefined) this.watchSilence(pending, silentMs);
       if (!this.write(message)) {
         // The channel may have closed after accepting the final frame.
-        clearTimeout(timer); this.pending.delete(packet.messageId); reject(new PeerLinkError('lost')); this.close('send failed');
+        this.takePending(packet.messageId); reject(new PeerLinkError('lost')); this.close('send failed');
       }
     });
+  }
+
+  /** Closes the link when nothing arrives for `silentMs`, unless its send buffer drained meanwhile: the request may still wait in it. */
+  private watchSilence(pending: Pending, silentMs: number): void {
+    const received = this.received, shrinks = this.sendShrinks, level = this.dc?.bufferedAmount?.() ?? 0;
+    pending.silentTimer = setTimeout(() => {
+      if (this.received !== received) return;
+      if (this.sendShrinks === shrinks && (this.dc?.bufferedAmount?.() ?? 0) >= level) this.close('no answer');
+      else this.watchSilence(pending, silentMs);
+    }, silentMs);
+  }
+
+  private takePending(messageId: string): Pending | undefined {
+    const pending = this.pending.get(messageId);
+    if (!pending) return undefined;
+    clearTimeout(pending.timer); clearTimeout(pending.silentTimer);
+    this.pending.delete(messageId);
+    return pending;
   }
 
   close(reason = 'link validation failed'): void {
@@ -426,7 +464,8 @@ class PeerLink {
     this.roster?.close();
     clearTimeout(this.openTimer); if (this.idleTimer) clearTimeout(this.idleTimer);
     for (const waiter of this.openWaiters.splice(0)) waiter(false);
-    for (const [id, pending] of this.pending) { clearTimeout(pending.timer); this.pending.delete(id); pending.reject(new PeerLinkError('lost')); }
+    for (const id of this.pending.keys()) this.takePending(id)?.reject(new PeerLinkError('lost'));
+    this.failWaiting();
     try { this.dc?.close(); } catch { /* gone */ }
     try { this.pc?.close(); } catch { /* gone */ }
     if (this.opened) this.owner.log(`[Peers] ${this.physical ? 'Direct' : 'Forwarded'} link closed with ${this.name} (${this.network === 'webrtc' ? 'WebRTC' : this.network === 'lan' ? 'LAN' : 'forwarded'}, ${reason})`);
@@ -483,18 +522,61 @@ class PeerLink {
     return true;
   }
 
+  /** Hands the frame over at once when nothing waits and the buffer has room; otherwise it waits behind the frames that came before. */
   async sendBinary(frame: Buffer, signal: AbortSignal): Promise<void> {
     const dc = this.dc;
     if (!dc?.sendMessageBinary) throw new PeerLinkError('unsent');
-    const deadline = performance.now() + 15_000;
-    while ((dc.bufferedAmount?.() ?? 0) > 2 * 1024 * 1024) {
-      if (!this.isOpen || performance.now() >= deadline) throw new PeerLinkError('lost');
-      await delay(2, undefined, { signal });
-    }
     signal.throwIfAborted();
+    if (this.closed) throw new PeerLinkError('lost');
+    if (this.waiting.size === 0) {
+      const level = dc.bufferedAmount?.() ?? 0;
+      if (level <= SEND_BUFFER_LIMIT) { this.handOver(frame); return; }
+      this.sendLevel = level;
+      this.sendProgressAt = this.owner.now();
+    }
+    let abort = () => {};
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const entry: WaitingFrame = { frame, resolve, reject };
+        abort = () => { this.waiting.delete(entry); reject(signal.reason); };
+        signal.addEventListener('abort', abort, { once: true });
+        this.waiting.add(entry);
+        this.sendTimer ??= setTimeout(() => this.sendWaiting(), SEND_POLL_MS);
+      });
+    } finally { signal.removeEventListener('abort', abort); }
+  }
+
+  /** The trust check is too expensive to poll: it runs once per frame, here. */
+  private handOver(frame: Buffer): void {
     if (!this.isOpen || !this.owner.isPeer(this.peer)) throw new PeerLinkError('lost');
-    if (!dc.sendMessageBinary(frame) && !dc.isOpen()) throw new PeerLinkError('lost');
+    const dc = this.dc!;
+    if (!dc.sendMessageBinary!(frame) && !dc.isOpen()) throw new PeerLinkError('lost');
     this.lastUsed = Date.now();
+  }
+
+  /** The only poller of a full link. A frame leaves only after the buffer shrank, so that alone is progress. */
+  private sendWaiting(): void {
+    this.sendTimer = undefined;
+    const dc = this.dc!;
+    for (const entry of this.waiting) {
+      if (!dc.isOpen()) { this.failWaiting(); return; }
+      const level = dc.bufferedAmount?.() ?? 0;
+      if (level < this.sendLevel) { this.sendShrinks += 1; this.sendProgressAt = this.owner.now(); }
+      this.sendLevel = level;
+      if (level > SEND_BUFFER_LIMIT) break;
+      this.waiting.delete(entry);
+      try { this.handOver(entry.frame); entry.resolve(); } catch (error) { entry.reject(error); }
+    }
+    if (this.waiting.size === 0) return;
+    if (this.owner.now() - this.sendProgressAt >= SEND_STALL_MS) this.failWaiting();
+    else this.sendTimer ??= setTimeout(() => this.sendWaiting(), SEND_POLL_MS);
+  }
+
+  private failWaiting(): void {
+    clearTimeout(this.sendTimer);
+    this.sendTimer = undefined;
+    for (const entry of this.waiting) entry.reject(new PeerLinkError('lost'));
+    this.waiting.clear();
   }
 
   private receive(frame: string): void {
@@ -509,8 +591,8 @@ class PeerLink {
     // The link was set up with exactly one ledger-listed bridge: nothing else may speak on it, in either direction.
     if (packet.senderId !== this.peer.endpoint.id || packet.recipientId !== this.owner.endpointId
       || !this.owner.isPeer(this.peer)) { this.close(); return; }
-    const waiting = this.pending.get(packet.messageId);
-    if (waiting) { clearTimeout(waiting.timer); this.pending.delete(packet.messageId); waiting.resolve(packet); return; }
+    const waiting = this.takePending(packet.messageId);
+    if (waiting) { waiting.resolve(packet); return; }
     // Only a handshake or a request starts work here; a late or unknown answer is dropped.
     if (packet.purpose !== 'hello' && packet.purpose !== 'application') return;
     if (this.inFlight >= MAX_INBOUND_IN_FLIGHT) return;
@@ -540,7 +622,7 @@ export class PeerLinks {
   private readonly connecting = new Map<string, Promise<boolean>>();
   /** Failed outbound attempts: when the next one is allowed, and the delay after that. */
   private readonly backoff = new Map<string, { until: number; delay: number; fingerprint: string }>();
-  private readonly now: () => number;
+  readonly now: () => number;
   private readonly interfaces: typeof networkInterfaces;
   private readonly userAttempts = new Map<string, number>();
   /** When an automated caller last used a network-change bypass, so flaps cannot reset backoff. */
@@ -755,11 +837,12 @@ export class PeerLinks {
     return link ? { bridgeId: link.peer.bridgeId, channel: peerLinkChannel(link.peer.bridgeId, link.pairId) } : null;
   }
 
-  /** Sends one binary frame on exactly that link. */
+  /** Sends one binary frame on exactly that link, which checks once, when the frame leaves, that the peer is still trusted. */
   async sendOnLink(endpointId: string, channel: string, frame: Buffer, signal: AbortSignal): Promise<void> {
-    const link = this.exactLink(endpointId, channel);
-    if (!link) throw new PeerLinkError('unsent');
-    await link.sendBinary(frame, signal);
+    for (const link of this.links) {
+      if (link.peer.endpoint.id === endpointId && link.inboundChannel === channel) return link.sendBinary(frame, signal);
+    }
+    throw new PeerLinkError('unsent');
   }
 
   /** Keeps the open link that receives on `channel` from idling out; returns the release. */
@@ -820,12 +903,16 @@ export class PeerLinks {
     return link ? peerLinkChannel(peerBridgeId, link.pairId) : null;
   }
 
-  /** Sends one sealed packet to the peer over the open link named by `packet.channel` and resolves with its sealed answer. */
-  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean): Promise<SecureEnvelope> {
+  /**
+   * Sends one sealed packet to the peer over the open link named by `packet.channel` and resolves with its sealed answer. With `silentMs`,
+   * the link closes when the request is unanswered after that long, nothing at all arrived on the link since it was sent and the send buffer
+   * did not drain; while it drains, the check repeats.
+   */
+  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number): Promise<SecureEnvelope> {
     for (const link of this.links) {
       if (link.peer.bridgeId === peerBridgeId && link.isOpen && peerLinkChannel(peerBridgeId, link.pairId) === packet.channel) {
         if (packet.recipientId !== link.peer.endpoint.id || !this.isPeer(link.peer)) break;
-        return link.exchange(packet, timeoutMs, closeOnTimeout);
+        return link.exchange(packet, timeoutMs, closeOnTimeout, silentMs);
       }
     }
     return Promise.reject(new PeerLinkError('unsent'));
