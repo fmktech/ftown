@@ -14,7 +14,10 @@ export const PEER_FORWARD_CREDIT_FRAMES = 256;
 
 const HEADER = 17;
 const DATA = 0, CREDIT = 1, CLOSE = 2;
-/** Unsettled CLOSE sends per outer link; further ones are dropped, as the other end's timers clean up. */
+/**
+ * Unsettled CLOSE sends per outer link for tunnels that never became active; further ones are dropped, as the other
+ * end's timers clean up. An established tunnel always sends its CLOSE.
+ */
 const MAX_CLOSING_PER_LINK = 16;
 /** Local bytes a sender may hold, waiting for credit or in flight, before the tunnel is closed. */
 const LOCAL_QUEUE_LIMIT = 8 * 1024 * 1024;
@@ -32,7 +35,8 @@ export interface OuterLinks {
   /** That exact link is open, pinned and not forwarded. */
   isPhysical(endpointId: string, channel: string): boolean;
   send(endpointId: string, channel: string, frame: Buffer, signal: AbortSignal): Promise<void>;
-  request(endpointId: string, body: ForwardRequest, signal: AbortSignal): Promise<{ status: number }>;
+  /** Sends a setup request on exactly that physical link; rejects if that link is gone. Never on the relay or a forwarded link. */
+  request(endpointId: string, channel: string, body: ForwardRequest, signal: AbortSignal): Promise<{ status: number }>;
   /** Current roster members with role bridge that are not revoked. */
   isBridge(endpointId: string): boolean;
 }
@@ -143,7 +147,8 @@ interface Tunnel {
   abort: AbortController;
   slot?: Slot;
   setupSettled: boolean;
-  settleSetup?: () => void;
+  /** Settles the setup and aborts its request; only for the setup timeout and close(). */
+  abortSetup?: () => void;
   cancelTls?: () => void;
   cancelIdle?: () => void;
   last: number;
@@ -315,7 +320,7 @@ export class PeerForwarder {
     if (this.stopped) return;
     this.stopped = true;
     for (const t of [...this.ts.values()]) this.destroy(t, 'shutdown');
-    for (const t of [...this.setups.values()]) t.settleSetup?.();
+    for (const t of [...this.setups.values()]) t.abortSetup?.();
     this.slots.clear();
   }
 
@@ -422,10 +427,14 @@ export class PeerForwarder {
   }
 
   /**
-   * Sends one setup request. Resolves with its status, SETUP_TIMEOUT, or 0 when it failed or the tunnel closed.
-   * The setup stays unsettled, holding C's slot and the id, until the request settles or times out.
+   * Sends one setup request on the link its leg is bound to. Resolves with its status, SETUP_TIMEOUT, or 0 when it
+   * failed or the tunnel closed. The setup stays unsettled, holding C's slot and the id, until the request settles or
+   * times out. The request has its own signal: CLOSE during setup must not end it early, or C would free the slot
+   * while the target still works on it.
    */
   private request(t: Tunnel, to: string, body: ForwardRequest): Promise<number> {
+    const leg = t.legs.find(l => l.id === to)!;
+    const controller = new AbortController();
     return new Promise<number>(resolve => {
       let answered = false;
       const answer = (status: number) => {
@@ -437,6 +446,7 @@ export class PeerForwarder {
         settle();
         this.destroy(t, 'setup timeout');
         answer(SETUP_TIMEOUT);
+        controller.abort();
       }, this.timing.setupMs);
       const settle = () => {
         if (t.setupSettled) return;
@@ -445,21 +455,17 @@ export class PeerForwarder {
         if (this.setups.get(t.id) === t) this.setups.delete(t.id);
         this.release(t);
       };
-      t.settleSetup = settle;
+      t.abortSetup = () => {
+        settle();
+        controller.abort();
+      };
       this.setups.set(t.id, t);
-      void t.done.then(() => {
-        answer(0);
-        // An end has no slot to hold; C keeps its slot until the target answers or the timeout.
-        if (!t.carried) settle();
-      });
-      void Promise.resolve().then(() => this.o.links.request(to, body, t.abort.signal)).then(result => {
+      void t.done.then(() => answer(0));
+      void Promise.resolve().then(() => this.o.links.request(to, leg.channel, body, controller.signal)).then(result => {
         settle();
         const status = result && typeof result.status === 'number' ? result.status : 0;
-        if (status === 200 && t.closed) {
-          // The other side created state for a tunnel that is gone here: tell it.
-          const leg = t.legs.find(l => l.id === to);
-          if (leg && this.o.links.isPhysical(leg.id, leg.channel)) this.sendClose(t.id, leg);
-        }
+        // The other side created state for a tunnel that is gone here: tell it.
+        if (status === 200 && t.closed && this.o.links.isPhysical(leg.id, leg.channel)) this.sendClose(t.id, leg, true);
         answer(status);
       }, () => {
         settle();
@@ -548,10 +554,10 @@ export class PeerForwarder {
     }
   }
 
-  private sendClose(id: string, leg: Leg): void {
+  private sendClose(id: string, leg: Leg, capped: boolean): void {
     const key = `${leg.id}\n${leg.channel}`;
     const pending = this.closing.get(key) ?? 0;
-    if (pending >= MAX_CLOSING_PER_LINK) return;
+    if (capped && pending >= MAX_CLOSING_PER_LINK) return;
     this.closing.set(key, pending + 1);
     const controller = new AbortController();
     let settled = false;
@@ -591,7 +597,7 @@ export class PeerForwarder {
       l.credit = 0;
     }
     t.raw?.finish();
-    for (const l of t.legs) if (l !== except && this.o.links.isPhysical(l.id, l.channel)) this.sendClose(t.id, l);
+    for (const l of t.legs) if (l !== except && this.o.links.isPhysical(l.id, l.channel)) this.sendClose(t.id, l, !t.active);
     this.release(t);
     console.log(`[Peers] Forward ${t.a} ${t.b} closed: ${why}`);
   }

@@ -39,7 +39,9 @@ class Network {
   open = new Set<string>();
   members = new Set(['a', 'b', 'c', 'd', 'e', 'f']);
   sent: { from: string; to: string; channel: string; frame: Buffer }[] = [];
-  requests: { from: string; to: string; body: ForwardRequest }[] = [];
+  requests: { from: string; to: string; channel: string; body: ForwardRequest }[] = [];
+  /** Runs after physical() chose a channel, before the caller uses it. */
+  onPhysical?: (self: string, peer: string) => void;
   /** Receivers whose deliveries are dropped, so frames injected in a test cannot reach their real accounting. */
   muted = new Set<string>();
   /** DATA payload bytes C has received per tunnel and source but not yet finished sending on: what C retains. */
@@ -65,15 +67,20 @@ class Network {
   }
   links(self: string): OuterLinks {
     return {
-      physical: peer => this.channels.get(`${self}:${peer}`) ?? null,
+      physical: peer => {
+        const channel = this.channels.get(`${self}:${peer}`) ?? null;
+        this.onPhysical?.(self, peer);
+        return channel;
+      },
       isPhysical: (peer, channel) => this.open.has(`${self}:${peer}:${channel}`),
       isBridge: peer => this.members.has(peer),
-      request: async (peer, body, signal) => {
-        this.requests.push({ from: self, to: peer, body });
+      // A request travels on exactly the given link and fails if that link is gone.
+      request: async (peer, channel, body, signal) => {
+        this.requests.push({ from: self, to: peer, channel, body });
+        if (!this.open.has(`${self}:${peer}:${channel}`)) throw new Error('link gone');
         const overridden = this.requestHook?.(self, peer, body, signal);
         if (overridden) return overridden;
-        const channel = this.channels.get(`${self}:${peer}`);
-        return channel && this.nodes.has(peer) ? this.nodes.get(peer)!.handle(self, channel, body) : { status: 404 };
+        return this.nodes.has(peer) ? this.nodes.get(peer)!.handle(self, channel, body) : { status: 404 };
       },
       send: async (peer, channel, data, signal) => {
         const copy = Buffer.from(data); this.sent.push({ from: self, to: peer, channel, frame: copy });
@@ -758,10 +765,13 @@ test('a preferred second link keeps existing tunnels, and an open on the non-pre
   f.net.disconnect('a', 'c', old); f.a.rosterChanged(); assert.equal(a.isOpen(), false);
 });
 
-test('open and CLOSE churn against a stalled B keeps slots until setup settles and bounds CLOSE sends', async t => {
+for (const honoursAbort of [false, true]) test(`open and CLOSE churn against a stalled B keeps slots until setup settles and bounds CLOSE sends (${honoursAbort ? 'request rejects on abort' : 'request ignores abort'})`, async t => {
   const f = fixture({ timings: { sendMs: 3_600_000 } }); t.after(f.close);
   for (const peer of ['d', 'e', 'f']) f.net.connect('c', peer);
-  f.net.requestHook = (_from, _to, body) => body.type === 'accept' ? new Promise<{ status: number }>(() => {}) : undefined;
+  // A stalled B never answers; an adapter that honours the signal rejects as soon as it is aborted.
+  f.net.requestHook = (_from, _to, body, signal) => body.type !== 'accept' ? undefined : new Promise<{ status: number }>((_resolve, reject) => {
+    if (honoursAbort) signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  });
   f.net.sendHook = (from, to) => from === 'c' && to === 'b' ? new Promise<void>(() => {}) : undefined;
   const churn = async (source: string, to: string) => {
     const id = randomUUID(), channel = f.net.channels.get(`c:${source}`)!;
@@ -784,6 +794,8 @@ test('open and CLOSE churn against a stalled B keeps slots until setup settles a
     f.clock.advance(5000); await tick();
   }
   assert.equal(f.net.sent.filter(x => x.from === 'c' && x.to === 'b' && x.frame[16] === 2).length, 16);
+  // Every accept reached B only while a slot was free: 8 before the first timeout, then 8 per round.
+  assert.equal(f.net.requests.filter(x => x.body.type === 'accept').length, 8 + 3 * 8);
 });
 
 test('a late 200 after an aborted dial makes A send CLOSE, and an immediate redial works', async t => {
@@ -875,4 +887,75 @@ test('pump checks the tunnel is still alive before sending', async t => {
   a.sendMessageBinary!(Buffer.from('x')); await tick();
   assert.equal(f.net.sent.some(x => x.from === 'a' && x.frame[16] === 0), false);
   assert.equal(a.isOpen(), false);
+});
+
+test('setup requests travel on the chosen link even if the preferred link changes, and fail if it is gone', async t => {
+  for (const gone of [false, true]) {
+    const f = fixture(); let once = true;
+    const old = f.net.channels.get('a:c')!;
+    f.net.onPhysical = (self, peer) => {
+      if (self !== 'a' || peer !== 'c' || !once) return;
+      once = false;
+      if (gone) f.net.disconnect('a', 'c');
+      f.net.connect('a', 'c', 'a-c-second');
+    };
+    const dial = f.a.dial('b', ['c'], new AbortController().signal); await tick();
+    const open = f.net.requests.find(x => x.body.type === 'open')!;
+    assert.equal(open.channel, old);
+    if (gone) {
+      assert.equal(await dial, false);
+      assert.equal(f.net.requests.some(x => x.body.type === 'accept'), false);
+    } else {
+      assert.equal(f.net.requests.find(x => x.body.type === 'accept')!.channel, f.net.channels.get('c:b'));
+      f.b.tlsOpened(open.body.tunnelId); f.a.tlsOpened(open.body.tunnelId);
+      assert.equal(await dial, true);
+      const got = Promise.withResolvers<string>(); f.raw.get('b')!.onMessage(v => got.resolve(Buffer.from(v as Buffer).toString()));
+      f.raw.get('a')!.sendMessageBinary!(Buffer.from('old link'));
+      assert.equal(await got.promise, 'old link');
+      assert.ok(f.net.sent.filter(x => x.from === 'a').every(x => x.channel === old));
+    }
+    f.close();
+  }
+});
+
+test('the CLOSE cap applies only to tunnels that never became active', async t => {
+  const f = fixture({ timings: { sendMs: 3_600_000 } }); t.after(f.close);
+  for (const peer of ['d', 'e', 'f']) f.net.connect('c', peer);
+  let stall = true;
+  f.net.requestHook = (_from, _to, body) => stall && body.type === 'accept' ? new Promise<{ status: number }>(() => {}) : undefined;
+  f.net.sendHook = (from, to, bytes) => from === 'c' && to === 'b' && bytes[16] === 2 ? new Promise<void>(() => {}) : undefined;
+  for (let round = 0; round < 2; round++) {
+    for (const source of ['a', 'a', 'd', 'd', 'e', 'e', 'f', 'f']) {
+      const id = randomUUID(), channel = f.net.channels.get(`c:${source}`)!;
+      const pending = f.c.handle(source, channel, { type: 'open', tunnelId: id, to: 'b' }); await tick();
+      f.c.receive(source, channel, frame(id, 2)); await pending;
+    }
+    f.clock.advance(5000); await tick();
+  }
+  const closes = () => f.net.sent.filter(x => x.from === 'c' && x.to === 'b' && x.frame[16] === 2).length;
+  assert.equal(closes(), 16);
+  stall = false;
+  const dial = f.a.dial('b', ['c'], new AbortController().signal); await tick();
+  const id = f.net.requests.filter(x => x.from === 'a').at(-1)!.body.tunnelId;
+  f.b.tlsOpened(id); f.a.tlsOpened(id); assert.equal(await dial, true);
+  f.raw.get('a')!.close(); await tick();
+  assert.equal(closes(), 17);
+});
+
+test('the sender itself stops at 1024 uncredited frames and finishes once credit flows', async t => {
+  const f = fixture(); t.after(f.close); const { a, b } = await established(f);
+  const gate = Promise.withResolvers<void>();
+  f.net.sendHook = (from, to, bytes) => from === 'b' && to === 'c' && bytes[16] === 1 ? gate.promise : undefined;
+  let received = 0; b.onMessage(() => { received++; });
+  for (let i = 0; i < 1500; i++) a.sendMessageBinary!(Buffer.from([i & 0xff]));
+  const sent = () => f.net.sent.filter(x => x.from === 'a' && x.frame[16] === 0).length;
+  // Drain until nothing more leaves A, then let it run as long again to show it stays stopped.
+  let idle = 0;
+  for (let last = -1; idle < 200; idle = sent() === last ? idle + 1 : 0) { last = sent(); await tick(); f.clock.advance(0); }
+  assert.equal(sent(), PEER_FORWARD_MAX_UNCREDITED_FRAMES);
+  assert.equal(a.isOpen(), true); assert.equal(a.bufferedAmount!(), 1500);
+  gate.resolve();
+  for (let i = 0; i < 1000 && received < 1500; i++) { await tick(); f.clock.advance(0); }
+  assert.equal(received, 1500); assert.equal(sent(), 1500);
+  f.clock.advance(0); await tick(); assert.equal(a.bufferedAmount!(), 0);
 });
