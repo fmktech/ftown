@@ -4,6 +4,7 @@ import { TICKET_NOTIFICATION_WIRE } from './ticket-notification-protocol.js';
 import { PROJECT_DIRECTORY, PROJECT_MOVE } from './project-directory-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder-transfer-protocol.js';
+import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE, type PortForwardOpen } from './port-forward-protocol.js';
 import { randomUUID } from 'node:crypto';
 import { gzipHandshakeToken } from './security/application-compression.js';
 import { z } from 'zod';
@@ -130,6 +131,17 @@ const TURN_RETRY_MS = 60_000;
 const TURN_RETRY_MAX_MS = 15 * 60_000;
 const linkAnswerSchema = z.object({ sdp: z.string().min(1).max(MAX_LINK_SDP_CHARS) }).strict();
 
+/** The result of `work`, unless the signal aborts first: then its reason, at once. */
+async function orAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let cancel: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try { return await Promise.race([work, aborted]); }
+  finally { if (cancel) signal.removeEventListener('abort', cancel); }
+}
+
 /** A link attempt in progress. `forwards`: it may still try a tunnel through another bridge. */
 interface LinkAttempt { result: Promise<boolean>; background: boolean; forwards: boolean }
 
@@ -250,6 +262,7 @@ export class PeerControl {
     if (path.split('?')[0] === TRANSFER_LOCAL || path.split('?')[0] === TRANSFER_WIRE) {
       throw new PeerTargetError(400, 'Folder transfers use the dedicated direct transfer API');
     }
+    if (path.split('?')[0] === PORT_FORWARD_LOCAL) throw new PeerTargetError(400, 'Port forwards are managed on this computer only');
     // No chaining: a peer's own peers are reached directly from here.
     if (path === '/api/peers' || path.startsWith('/api/peers/') || path.startsWith('/api/peers?')) throw new PeerTargetError(400, 'Cross-bridge requests cannot be chained');
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new PeerTargetError(400, 'Invalid timeout');
@@ -351,15 +364,8 @@ export class PeerControl {
     if (!peer || !route || this.direct?.physicalProtection?.(peer.bridgeId) !== 'pinned-pq-tls') return null;
     const timeout = Math.min(5_000, message.offer.expiresAt - Date.now());
     if (timeout <= 0) return null;
-    let cancel: (() => void) | undefined;
-    const aborted = new Promise<never>((_, reject) => {
-      cancel = () => reject(signal.reason);
-      signal.addEventListener('abort', cancel, { once: true });
-    });
-    try {
-      const answer = await Promise.race([this.request(peer, route, 'POST', PEER_RENDEZVOUS_PATH, message, timeout), aborted]);
-      return answer.status === 200 ? answer.body : null;
-    } finally { if (cancel) signal.removeEventListener('abort', cancel); }
+    const answer = await orAborted(this.request(peer, route, 'POST', PEER_RENDEZVOUS_PATH, message, timeout), signal);
+    return answer.status === 200 ? answer.body : null;
   }
 
   /**
@@ -372,15 +378,23 @@ export class PeerControl {
     const direct = this.direct;
     if (!peer || !direct || direct.channel(peer.bridgeId, true) === null) throw new PeerLinkError('unsent');
     const route: PeerPath = { direct: true, channel, send: (packet, timeoutMs) => direct.exchange(peer.bridgeId, packet, timeoutMs, false) };
-    let cancel: (() => void) | undefined;
-    const aborted = new Promise<never>((_, reject) => {
-      cancel = () => reject(signal.reason);
-      signal.addEventListener('abort', cancel, { once: true });
-    });
-    try {
-      const answer = await Promise.race([this.request(peer, route, 'POST', PEER_FORWARD_PATH, body, FORWARD_REQUEST_TIMEOUT_MS), aborted]);
-      return { status: answer.status };
-    } finally { if (cancel) signal.removeEventListener('abort', cancel); }
+    const answer = await orAborted(this.request(peer, route, 'POST', PEER_FORWARD_PATH, body, FORWARD_REQUEST_TIMEOUT_MS), signal);
+    return { status: answer.status };
+  }
+
+  /** One port-open request on exactly the link whose requests are sealed for `channel`, physical or forwarded. A timeout leaves the link open. */
+  async portRequest(peerBridgeId: string, channel: string, body: PortForwardOpen, signal: AbortSignal): Promise<{ status: number }> {
+    signal.throwIfAborted();
+    const peer = this.security.peerBridges().find(candidate => candidate.bridgeId === peerBridgeId);
+    const direct = this.direct;
+    if (!peer || !direct) throw new PeerLinkError('unsent');
+    const route: PeerPath = { direct: true, channel, send: async (packet, timeoutMs) => {
+      // An open request sent after its stream ended would leave a connection behind. The handshake may serve other requests too.
+      if (packet.purpose === 'application') signal.throwIfAborted();
+      return direct.exchange(peer.bridgeId, packet, timeoutMs, false);
+    } };
+    const answer = await orAborted(this.request(peer, route, 'POST', PORT_FORWARD_WIRE, body, TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS), signal);
+    return { status: answer.status };
   }
 
   private async request(peer: LedgerBridge, route: PeerPath, method: PeerHttpMethod, path: string, body: unknown,
@@ -601,7 +615,8 @@ export class PeerControl {
     const data: { [key: string]: ApplicationJson } = { timeoutMs };
     if (body !== undefined) data.body = applicationJson(body);
     const application = { type: 'application', route: { kind: 'http', requestId, method, path }, data, mcp: null };
-    const packet = await this.security.sealToPeer(peer, 'application', application, channel, requestId, epoch, path === TRANSFER_WIRE ? TRANSFER_REQUEST_TTL_MS : undefined);
+    const packet = await this.security.sealToPeer(peer, 'application', application, channel, requestId, epoch,
+      path === TRANSFER_WIRE || path === PORT_FORWARD_WIRE ? TRANSFER_REQUEST_TTL_MS : undefined);
     const answer = await route.send(packet, timeoutMs + ANSWER_SLACK_MS);
     const response = responseSchema(requestId).parse(await this.security.openFromPeer(peer, answer, 'application', channel));
     const result = response.data;
