@@ -303,7 +303,8 @@ test('fallback eligibility, diagnostic categories, redaction and local-only ICE'
   for (const [answer, expected, retries, offer] of [
     [new Error('secret candidate 192.0.2.1'), 'no-signal', 1, description],
     [description, 'no-path', 1, description], // a silent fallback does not erase the answered ICE failure
-    [description + srflx, 'no-path', 1, description],
+    [description, 'no-path', 1, description + srflx], // only a missing reflexive candidate in the answer earns a repeat
+    [description + srflx, 'no-path', 0, description], // our own missing one would send the same offer again
     [description + srflx, 'no-path', 0, description + srflx],
     ['invalid\rdescription', 'refused', 0, description],
   ] as const) {
@@ -321,6 +322,32 @@ test('fallback eligibility, diagnostic categories, redaction and local-only ICE'
   let fallback = 0;
   await refused.links.ensure(peer, async () => ({ sdp: description }), { remoteFallback: async () => { fallback++; return { sdp: description }; } });
   assert.equal(fallback, 0); assert.equal(refused.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+});
+
+test('an introduced dial records its outcome before the broker repeat starts', async t => {
+  const f = failingDialFixture(description); t.after(() => f.links.closeAll());
+  let during: string | undefined;
+  assert.equal(await f.links.ensure(peer, async () => ({ sdp: description }), { remoteFallback: async () => {
+    during = f.links.lastDial(peer.bridgeId)?.outcome;
+    throw new Error('offline');
+  } }), false);
+  assert.equal(during, 'no-path');
+  assert.equal(f.links.lastDial(peer.bridgeId)?.outcome, 'no-path');
+});
+
+test('a failed user dial leaves the automated backoff as it was', async t => {
+  let now = 0, calls = 0;
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], now: () => now, log() {},
+    execute: async () => { throw new Error('unexpected'); }, factory: () => { calls++; throw new Error('factory'); } });
+  t.after(() => links.closeAll());
+  const dial = (discovery: 'on-demand' | 'user') => links.ensure(peer, async () => ({ sdp: description }), { discovery });
+  await dial('on-demand'); assert.equal(calls, 1);
+  now = 30_000; await dial('user'); assert.equal(calls, 2);
+  now = 59_999; await dial('on-demand'); assert.equal(calls, 2);
+  now = 60_000; await dial('on-demand'); assert.equal(calls, 3);
+  // The second automated failure doubles the first delay once, whatever the user dial did.
+  now = 179_999; await dial('on-demand'); assert.equal(calls, 3);
+  now = 180_000; await dial('on-demand'); assert.equal(calls, 4);
 });
 
 test('a user request joins an automated dial without spending its forced retry', async t => {
