@@ -1566,6 +1566,12 @@ limited('queued work goes over LAN or a tunnel, under the backoff and never thro
   await turn();
   assert.equal(s.tunnels.length, 2);
   assert.deepEqual([...new Set(s.calls)], ['lan']);
+
+  t.mock.timers.reset();
+  const relayed = scripted(t, { rendezvous: false });
+  relayed.s.relay = 'relay';
+  assert.equal(await relayed.control.connectDirect('desk', 'queued'), false);
+  assert.deepEqual([relayed.s.calls, relayed.s.tunnels.length], [['lan', 'direct background'], 1], 'without a workspace rendezvous it dials like a background refresh');
 });
 
 limited('a request dials for itself beside queued work', async t => {
@@ -1714,7 +1720,7 @@ limited('the instruction timer dials directly, opens no tunnel and syncs once ov
   await tick(); await tick();
   assert.deepEqual(synced(), ['first'], 'a failed sync waits');
   s.reply = () => ({ text: 'Guidance', version: NOW });
-  await tick(); await tick(); await tick();
+  for (let i = 0; i < 10; i++) await tick();
   assert.deepEqual(synced(), ['first', 'first'], 'and one that worked is not repeated');
   s.forwarded = 'second';
   await tick(); await tick();
