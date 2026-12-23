@@ -12,6 +12,7 @@ import { wrapPeerTlsChannel } from './peer-tls-channel.js';
 import { privateHost } from './peer-lan-address.js';
 import { FrameAssembler, MAX_MESSAGE_CHARS, frameMessage } from './direct-transport/framing.js';
 import type { PeerForwarder } from './peer-forward.js';
+import type { PortForwarder } from './port-forward.js';
 
 export { FrameAssembler, frameMessage };
 
@@ -38,6 +39,8 @@ export const peerLinkChannel = (receivingBridgeId: string, pairId: string): stri
 const MAX_INBOUND_IN_FLIGHT = 32;
 const MAX_PENDING = 256;
 const MAX_LINKS = 32;
+/** The only one-byte binary frame on a link: it counts as traffic and is handed to nobody. */
+const KEEPALIVE = Buffer.of(0);
 export const MAX_LINK_SDP_CHARS = 20_000;
 
 const HYBRID_ATTRIBUTE = 'a=x-ftown-peer-tls';
@@ -46,6 +49,14 @@ const SHA256_FINGERPRINT = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 type LinkProtection = 'pinned-pq-tls' | 'hybrid-tls' | 'classical';
 /** How a link reaches its peer. 'forwarded' runs end-to-end pinned TLS through another bridge, which cannot read it. */
 export type PeerLinkNetwork = 'lan' | 'webrtc' | 'forwarded';
+/** One exact open link, named by the channel this bridge receives on. */
+export interface PeerLinkName {
+  endpointId: string;
+  channel: string;
+  network: PeerLinkNetwork;
+  /** Carrier's label (or id) for a forwarded link. */
+  via?: string;
+}
 const NETWORK_RANK: Record<PeerLinkNetwork, number> = { lan: 0, webrtc: 1, forwarded: 2 };
 
 export class PeerLinkRefusedError extends Error {
@@ -254,6 +265,7 @@ class PeerLink {
   private readonly assembler = new FrameAssembler();
   private readonly pending = new Map<string, Pending>();
   private inFlight = 0;
+  private holds = 0;
   private lastUsed = Date.now();
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
@@ -347,6 +359,7 @@ class PeerLink {
       else if (typeof message === 'string') this.receive(message);
       else if (this.owner.isPeer(this.peer) && !this.closed) {
         this.lastUsed = Date.now();
+        if (message.byteLength === KEEPALIVE.length) return;
         this.owner.receiveBinary(this.peer.endpoint.id, this.inboundChannel,
           Buffer.isBuffer(message) ? message : Buffer.from(message), this.physical);
       }
@@ -420,8 +433,29 @@ class PeerLink {
     this.owner.closed(this);
   }
 
+  /** Keeps the link from idling out until released; the idle period starts again at the release. */
+  hold(): () => void {
+    this.holds += 1;
+    // The pending idle check can be a full idle period away, which is too late for a keepalive.
+    if (this.holds === 1 && !this.physical) this.armIdle(this.owner.timings.idleMs / 2);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.holds -= 1;
+      this.lastUsed = Date.now();
+    };
+  }
+
   private armIdle(delay: number): void {
+    clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
+      if (this.holds > 0) {
+        this.armIdle(this.physical ? this.owner.timings.idleMs : this.owner.timings.idleMs / 2);
+        // The bridge that carries a forwarded link closes it, and its own links, when nothing passes.
+        if (!this.physical) this.sendBinary(KEEPALIVE, new AbortController().signal).catch(() => { /* The link reports its own end. */ });
+        return;
+      }
       const quiet = Date.now() - this.lastUsed;
       if (quiet >= this.owner.timings.idleMs && this.pending.size === 0 && this.inFlight === 0) {
         // Discovery immediately redials missing workspace peers. Keep one authenticated
@@ -514,6 +548,7 @@ export class PeerLinks {
   private readonly failures = new Map<string, PeerDialResult>();
   private lan?: { dial(peer: LedgerBridge): Promise<boolean>; close(): void };
   private forwarder?: Pick<PeerForwarder, 'receive' | 'outerClosed' | 'rosterChanged' | 'tlsOpened' | 'close'>;
+  private portForwarder?: Pick<PortForwarder, 'receive' | 'linkClosed' | 'rosterChanged'>;
   private readonly stopRevocation: () => void;
   private stopped = false;
 
@@ -528,6 +563,7 @@ export class PeerLinks {
     this.stopRevocation = options.onRevoked?.(endpointId => {
       for (const link of [...this.links]) if (link.peer.endpoint.id === endpointId && !link.drainingRoster) link.close('enrollment revoked');
       this.forwarder?.rosterChanged();
+      this.portForwarder?.rosterChanged();
     }) ?? (() => {});
   }
 
@@ -545,6 +581,11 @@ export class PeerLinks {
   /** Tunnels this bridge ends or carries; set once at startup. */
   setForwarder(forwarder: Pick<PeerForwarder, 'receive' | 'outerClosed' | 'rosterChanged' | 'tlsOpened' | 'close'>): void {
     this.forwarder = forwarder;
+  }
+
+  /** TCP streams this bridge opens or serves; set once at startup. */
+  setPortForwarder(forwarder: Pick<PortForwarder, 'receive' | 'linkClosed' | 'rosterChanged'>): void {
+    this.portForwarder = forwarder;
   }
 
   /** @internal The secure channel of a forwarded link opened. */
@@ -682,13 +723,49 @@ export class PeerLinks {
     return best;
   }
 
-  /** The exact open, pinned link of its own to `endpointId` whose inbound channel is `channel`. */
-  private physicalLink(endpointId: string, channel: string): PeerLink | undefined {
+  /** The exact open link to `endpointId`, of its own or forwarded, whose inbound channel is `channel`. */
+  private exactLink(endpointId: string, channel: string): PeerLink | undefined {
     for (const link of this.links) {
-      if (link.peer.endpoint.id === endpointId && link.physical && link.inboundChannel === channel && link.isOpen
-        && link.protection === 'pinned-pq-tls' && this.isPeer(link.peer)) return link;
+      if (link.peer.endpoint.id === endpointId && link.inboundChannel === channel && link.isOpen && this.isPeer(link.peer)) return link;
     }
     return undefined;
+  }
+
+  /** The same, only when it is a pinned link of its own: nothing else carries a tunnel. */
+  private physicalLink(endpointId: string, channel: string): PeerLink | undefined {
+    const link = this.exactLink(endpointId, channel);
+    return link?.physical && link.protection === 'pinned-pq-tls' ? link : undefined;
+  }
+
+  /** The best open link: LAN, then WebRTC, then forwarded. */
+  preferredLink(peerBridgeId: string): PeerLinkName | null {
+    const link = this.open(peerBridgeId);
+    return link ? { endpointId: link.peer.endpoint.id, channel: link.inboundChannel, network: link.network,
+      ...(link.via ? { via: link.via.label || link.via.bridgeId } : {}) } : null;
+  }
+
+  /** Whether that exact link is open, of its own or forwarded. */
+  isLinkOpen(endpointId: string, channel: string): boolean {
+    return this.exactLink(endpointId, channel) !== undefined;
+  }
+
+  /** The channel requests on that exact link are sealed for; null if it is gone. */
+  linkRequestChannel(endpointId: string, channel: string): { bridgeId: string; channel: string } | null {
+    const link = this.exactLink(endpointId, channel);
+    return link ? { bridgeId: link.peer.bridgeId, channel: peerLinkChannel(link.peer.bridgeId, link.pairId) } : null;
+  }
+
+  /** Sends one binary frame on exactly that link. */
+  async sendOnLink(endpointId: string, channel: string, frame: Buffer, signal: AbortSignal): Promise<void> {
+    const link = this.exactLink(endpointId, channel);
+    if (!link) throw new PeerLinkError('unsent');
+    await link.sendBinary(frame, signal);
+  }
+
+  /** Keeps the open link that receives on `channel` from idling out; returns the release. */
+  holdLink(channel: string): () => void {
+    for (const link of this.links) if (link.inboundChannel === channel && link.isOpen) return link.hold();
+    return () => {};
   }
 
   /** Forwarding: the inbound channel of the preferred open, pinned link of its own to `endpointId`. */
@@ -705,8 +782,7 @@ export class PeerLinks {
 
   /** Forwarding: the channel requests on that exact link are sealed for; null if it is gone. */
   forwardRequestChannel(endpointId: string, channel: string): { bridgeId: string; channel: string } | null {
-    const link = this.physicalLink(endpointId, channel);
-    return link ? { bridgeId: link.peer.bridgeId, channel: peerLinkChannel(link.peer.bridgeId, link.pairId) } : null;
+    return this.physicalLink(endpointId, channel) ? this.linkRequestChannel(endpointId, channel) : null;
   }
 
   /** Forwarding: sends one tunnel frame on exactly that link. */
@@ -722,9 +798,10 @@ export class PeerLinks {
     this.binaryHandler = handler;
   }
 
-  /** A forwarded link never carries a tunnel: only frames from a link of its own are offered to the forwarder first. */
+  /** A forwarded link never carries a tunnel: only frames from a link of its own are offered to the forwarder first. Port streams use any link. */
   receiveBinary(endpoint: string, channel: string, frame: Buffer, physical = true): void {
     if (physical && this.forwarder?.receive(endpoint, channel, frame)) return;
+    if (this.portForwarder?.receive(endpoint, channel, frame)) return;
     this.binaryHandler?.(endpoint, channel, frame);
   }
 
@@ -921,6 +998,7 @@ export class PeerLinks {
     this.links.delete(link);
     // Tunnels carried on a link of its own close with it, and CLOSE goes on their other leg.
     if (link.physical) this.forwarder?.outerClosed(link.peer.endpoint.id, link.inboundChannel);
+    this.portForwarder?.linkClosed(link.peer.endpoint.id, link.inboundChannel);
   }
 
   revalidate(): void {
@@ -928,6 +1006,7 @@ export class PeerLinks {
       if (!link.drainingRoster && (!this.isPeer(link.peer) || (link.protection && !link.permitted))) link.close('peer policy changed');
     }
     this.forwarder?.rosterChanged();
+    this.portForwarder?.rosterChanged();
   }
 
   /** Open links, for diagnostics. */

@@ -999,6 +999,230 @@ test('an idle forwarded link closes and never retires the LAN link kept for the 
   assert.deepEqual(b.links.status(), [{ bridgeId: 'other', pairId: 'b-lan' }]);
 });
 
+/** Adds a port forwarder that records into `b.calls` too. */
+function attachPorts(b: PinnedBridge) {
+  const ports = { consumes: false };
+  b.links.setPortForwarder({ receive: (...args) => { b.calls.push(['port', ...args]); return ports.consumes; },
+    linkClosed: (...args) => { b.calls.push(['linkClosed', ...args]); }, rosterChanged: () => { b.calls.push(['port roster']); } });
+  return ports;
+}
+
+test('a port stream names one exact open link, of its own or forwarded, for its requests and frames', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, { ...carrier, entry: { ...carrier.entry, label: 'Carrier' } }]);
+  const signal = new AbortController().signal, frame = Buffer.from('stream');
+  const refused = async (endpointId: string, channel: string) => {
+    assert.equal(b.links.isLinkOpen(endpointId, channel), false, channel);
+    assert.equal(b.links.linkRequestChannel(endpointId, channel), null, channel);
+    await assert.rejects(b.links.sendOnLink(endpointId, channel, frame, signal), unsent, channel);
+  };
+  assert.equal(b.links.preferredLink('other'), null);
+  await refused(other.id, inbound('forwarded'));
+
+  const end = await openForwarded(b, other, carrier);
+  const forwarded = { endpointId: other.id, channel: inbound('forwarded'), network: 'forwarded' };
+  assert.deepEqual(b.links.preferredLink('other'), { ...forwarded, via: 'Carrier' });
+
+  const lan = openLan(b, other);
+  assert.deepEqual(b.links.preferredLink('other'), { endpointId: other.id, channel: inbound('lan'), network: 'lan' });
+  for (const pairId of ['forwarded', 'lan']) {
+    assert.equal(b.links.isLinkOpen(other.id, inbound(pairId)), true, pairId);
+    assert.deepEqual(b.links.linkRequestChannel(other.id, inbound(pairId)), { bridgeId: 'other', channel: outbound(pairId) });
+    await refused(carrier.id, inbound(pairId));
+    await refused(other.id, outbound(pairId));
+  }
+  const arrived = new Promise(resolve => end.onMessage(resolve));
+  await b.links.sendOnLink(other.id, inbound('forwarded'), frame, signal);
+  assert.deepEqual(await arrived, frame);
+  assert.deepEqual(lan.sent, []);
+  await b.links.sendOnLink(other.id, inbound('lan'), frame, signal);
+  assert.deepEqual(lan.sent, [frame]);
+
+  // Withdrawn trust or membership counts at once, before the link itself is closed.
+  b.trust.accepts = () => false;
+  assert.equal(b.links.preferredLink('other'), null);
+  for (const pairId of ['forwarded', 'lan']) await refused(other.id, inbound(pairId));
+  b.trust.accepts = undefined; b.peers = [carrier.entry];
+  assert.equal(b.links.preferredLink('other'), null);
+  for (const pairId of ['forwarded', 'lan']) await refused(other.id, inbound(pairId));
+  b.peers = [other.entry, carrier.entry];
+  lan.close();
+  await refused(other.id, inbound('lan'));
+  assert.deepEqual(b.links.preferredLink('other'), { ...forwarded, via: 'Carrier' });
+});
+
+test('a forwarded link through a bridge without a label is named by its id, and port streams may use an unpinned link', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, { ...carrier, entry: { ...carrier.entry, label: '' } }]);
+  await openForwarded(b, other, carrier);
+  assert.equal(b.links.preferredLink('other')?.via, 'carrier');
+
+  const classical = fixture(false, false);
+  t.after(() => classical.links.closeAll());
+  let pairId = '';
+  assert.equal(await classical.links.ensure(peer, async offer => { pairId = offer.pairId; return { sdp: description }; }), true);
+  const link = classical.links.preferredLink(peer.bridgeId);
+  assert.equal(link?.network, 'webrtc');
+  assert.equal(classical.links.isLinkOpen(peer.endpoint.id, link!.channel), true);
+  assert.deepEqual(classical.links.linkRequestChannel(peer.endpoint.id, link!.channel), { bridgeId: peer.bridgeId, channel: peerLinkChannel(peer.bridgeId, pairId) });
+});
+
+test('a binary frame goes to the tunnel forwarder on a link of its own, then to the port forwarder, then to the binary handler', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, carrier]);
+  const ports = attachPorts(b);
+  const frame = Buffer.from('frame'), names = () => b.calls.splice(0).map(call => call[0]);
+  const lan = openLan(b, other);
+  b.calls.length = 0;
+  lan.receive(frame);
+  assert.deepEqual(b.calls.splice(0), ['receive', 'port', 'binary'].map(name => [name, other.id, inbound('lan'), frame]));
+  ports.consumes = true; lan.receive(frame);
+  assert.deepEqual(names(), ['receive', 'port']);
+  b.consumes = true; lan.receive(frame);
+  assert.deepEqual(names(), ['receive']);
+
+  const end = await openForwarded(b, other, carrier);
+  b.calls.length = 0; ports.consumes = false;
+  const handled = b.next('binary');
+  end.sendMessageBinary!(frame); await handled;
+  assert.deepEqual(b.calls.splice(0), ['port', 'binary'].map(name => [name, other.id, inbound('forwarded'), frame]));
+});
+
+test('the port forwarder learns of every closed link, and of roster changes once their links are closed', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const b = pinnedBridge(t, self, [other, carrier]);
+  attachPorts(b);
+  const seen = () => b.calls.splice(0);
+  const closedLan = [['outerClosed', other.id, inbound('lan')], ['linkClosed', other.id, inbound('lan')]];
+  const closedForwarded = ['linkClosed', other.id, inbound('forwarded')];
+  const lan = openLan(b, other);
+  const end = await openForwarded(b, other, carrier);
+  seen();
+  end.close();
+  assert.deepEqual(seen(), [closedForwarded]);
+  lan.close();
+  assert.deepEqual(seen(), closedLan);
+
+  openLan(b, other); await openForwarded(b, other, carrier); seen();
+  b.revoke(other.id);
+  assert.deepEqual(seen(), [...closedLan, closedForwarded, ['rosterChanged'], ['port roster']]);
+  openLan(b, other); await openForwarded(b, other, carrier); seen();
+  b.peers = [carrier.entry];
+  b.links.revalidate();
+  assert.deepEqual(seen(), [...closedLan, closedForwarded, ['rosterChanged'], ['port roster']]);
+});
+
+/** Mocked clock that moves in small steps, because a timer armed during a tick counts from the end of that tick. */
+function clock(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  return (ms: number) => { for (let left = ms; left > 0; left -= 500) t.mock.timers.tick(Math.min(500, left)); };
+}
+
+for (const kind of ['lan', 'forwarded'] as const) {
+  test(`a held ${kind} link outlives its idle period and closes one period after the last release`, { timeout: 15_000 }, async t => {
+    const [self, other, carrier] = await members();
+    const advance = clock(t);
+    const b = pinnedBridge(t, self, [other, carrier], { timings: { idleMs: 60_000 } });
+    if (kind === 'lan') openLan(b, other); else await openForwarded(b, other, carrier);
+    const channel = inbound(kind), open = () => b.links.isLinkOpen(other.id, channel);
+    const first = b.links.holdLink(channel), second = b.links.holdLink(channel);
+    advance(300_000);
+    assert.equal(open(), true);
+    first(); first();
+    advance(310_000);
+    assert.equal(open(), true);
+    second();
+    advance(20_000);
+    second(); first();
+    advance(39_999);
+    assert.equal(open(), true);
+    advance(1);
+    assert.equal(open(), false);
+  });
+}
+
+test('a hold names the channel this bridge receives on; any other changes nothing', async t => {
+  const [self, other] = await members();
+  const advance = clock(t);
+  const b = pinnedBridge(t, self, [other], { timings: { idleMs: 60_000 } });
+  openLan(b, other);
+  for (const channel of [outbound('lan'), inbound('unknown')]) b.links.holdLink(channel);
+  advance(60_000);
+  assert.equal(b.links.isLinkOpen(other.id, inbound('lan')), false);
+});
+
+test('a held link of its own is checked once per idle period and sends nothing', async t => {
+  const [self, other] = await members();
+  const advance = clock(t);
+  const b = pinnedBridge(t, self, [other], { timings: { idleMs: 60_000 } });
+  const lan = openLan(b, other);
+  b.links.holdLink(inbound('lan'));
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  advance(600_000);
+  assert.equal(timers.mock.callCount(), 10);
+  assert.deepEqual(lan.sent, []);
+});
+
+test('a held forwarded link sends a one-byte frame every half idle period from the first hold until the last release', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const advance = clock(t);
+  const b = pinnedBridge(t, self, [other, carrier], { timings: { idleMs: 60_000 } });
+  const end = await openForwarded(b, other, carrier);
+  const signal = new AbortController().signal, channel = inbound('forwarded'), mark = Buffer.from('mark');
+  let received = 0, arrived = () => {};
+  end.onMessage(message => { if (Buffer.from(message as Buffer).equals(mark)) arrived(); else { assert.equal((message as Buffer).length, 1); received++; } });
+  /** Keepalives that arrived since the last call: the channel is ordered, so all sent before the mark are counted. */
+  const keepalives = async () => {
+    const marked = new Promise<void>(resolve => { arrived = resolve; });
+    await b.links.sendOnLink(other.id, channel, mark, signal); await marked;
+    return received - (received = 0);
+  };
+  advance(50_000);
+  const first = b.links.holdLink(channel);
+  advance(29_999);
+  assert.equal(await keepalives(), 0);
+  advance(1);
+  assert.equal(await keepalives(), 1);
+  advance(10_000);
+  const second = b.links.holdLink(channel);
+  advance(20_000);
+  assert.equal(await keepalives(), 1);
+  first();
+  advance(90_000);
+  assert.equal(await keepalives(), 3);
+
+  // While trust is withdrawn nothing can be sent. The failure ends neither the link nor the later keepalives.
+  b.trust.accepts = () => false;
+  advance(30_000);
+  b.trust.accepts = undefined;
+  assert.equal(await keepalives(), 0);
+  advance(30_000);
+  assert.equal(await keepalives(), 1);
+
+  second();
+  advance(59_999);
+  assert.equal(await keepalives(), 0);
+});
+
+test('a one-byte binary frame counts as traffic and is handed to nobody', { timeout: 15_000 }, async t => {
+  const [self, other, carrier] = await members();
+  const advance = clock(t);
+  const b = pinnedBridge(t, self, [other, carrier], { timings: { idleMs: 60_000 } });
+  attachPorts(b);
+  const lan = openLan(b, other);
+  advance(50_000);
+  const end = await openForwarded(b, other, carrier);
+  b.calls.length = 0;
+  lan.receive(Buffer.of(0));
+  const handled = b.next('binary');
+  end.sendMessageBinary!(Buffer.of(0)); end.sendMessageBinary!(Buffer.of(0, 0)); await handled;
+  assert.deepEqual(b.calls, ['port', 'binary'].map(name => [name, other.id, inbound('forwarded'), Buffer.of(0, 0)]));
+  advance(59_999);
+  assert.equal(b.links.isLinkOpen(other.id, inbound('lan')), true);
+  advance(1);
+  assert.equal(b.links.isLinkOpen(other.id, inbound('lan')), false);
+});
+
 test('having no signaling path does not erase a refusal for 10 minutes, but the outcome of a later dial does', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
   const [self, other] = await members();
