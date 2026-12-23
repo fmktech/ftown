@@ -33,19 +33,18 @@ function shutdownWith(known: Record<string, unknown>): Promise<void> {
   return new Function('scope', `with (scope) { ${js}; return shutdown(); }`)(scope) as Promise<void>;
 }
 
-test('shutdown waits for running maintenance and deliveries before it closes the security service', { timeout: 60_000 }, async () => {
-  const steps: string[] = [];
-  const work = { maintenance: Promise.withResolvers<void>(), delivery: Promise.withResolvers<void>() };
-  const done = shutdownWith({
-    shutdownRun: undefined, solo: null, boundedStartupWait: async () => {}, console: { log() {}, error() {} }, clearTimeout() {}, clearInterval() {},
-    maintenance: { running: () => [work.maintenance.promise] }, deliveries: { running: () => [work.delivery.promise] },
-    security: { close: async () => { steps.push('closed'); } },
-  });
-  for (const [name, { resolve }] of Object.entries(work)) {
+for (const name of ['maintenance', 'deliveries']) {
+  test(`shutdown waits for running ${name} before it closes the security service`, { timeout: 60_000 }, async () => {
+    const steps: string[] = [], work = Promise.withResolvers<void>();
+    const done = shutdownWith({
+      shutdownRun: undefined, solo: null, boundedStartupWait: async () => {}, console: { log() {}, error() {} }, clearTimeout() {}, clearInterval() {},
+      maintenance: { running: () => [] }, deliveries: { running: () => [] }, [name]: { running: () => [work.promise] },
+      security: { close: async () => { steps.push('closed'); } },
+    });
     await new Promise<void>(next => { setImmediate(next); });
-    steps.push(name);
-    resolve();
-  }
-  await done;
-  assert.deepEqual(steps, ['maintenance', 'delivery', 'closed']);
-});
+    steps.push('work ends');
+    work.resolve();
+    await done;
+    assert.deepEqual(steps, ['work ends', 'closed']);
+  });
+}
