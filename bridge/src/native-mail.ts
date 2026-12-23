@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { shellEnvironment } from './update-options.js';
 import type { Session } from './types.js';
 
 export type NativeMailWakeResult = { status: 'accepted' | 'unsupported' | 'rejected' | 'unknown' };
@@ -64,7 +65,7 @@ async function runCommand(file: string, args: string[], options: CommandOptions)
 }
 
 function targetEnvironment(base: NodeJS.ProcessEnv, session: Session): NodeJS.ProcessEnv {
-  const env = { ...base };
+  const env = shellEnvironment(base);
   // A bridge may itself be running inside Codex/Muse. Its client/transport
   // selectors must not redirect the wake away from the receiving session.
   for (const key of Object.keys(env)) {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { Command } from 'commander';
-import { configureUpdateOptions, updatesEnabled } from './update-options.js';
+import { configureUpdateOptions, updateLaunch } from './update-options.js';
 
 test('updates default enabled and the last explicit option wins', () => {
   for (const [args, expected] of [
@@ -18,7 +18,12 @@ test('a background workspace bridge updates by default; an attached one only whe
   const enabled = (args: string[], workspace: boolean, background: boolean) => {
     const program = configureUpdateOptions(new Command());
     program.parse(args, { from: 'user' });
-    return updatesEnabled(program, workspace, background);
+    const launch = updateLaunch(program, workspace, background ? { FTOWN_BACKGROUND_BRIDGE: '1' } : {});
+    assert.equal(launch.background, background);
+    assert.equal(launch.support({ declined: true, supported: () => true }), 'not_enabled');
+    const reason = launch.support({ declined: false, supported: () => true });
+    assert.equal(launch.support({ declined: false, supported: () => false }), reason ?? 'unsupported_launch');
+    return reason === null;
   };
   assert.equal(enabled([], true, true), true);
   assert.equal(enabled([], true, false), false);

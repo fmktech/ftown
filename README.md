@@ -505,6 +505,14 @@ instances and service-managed bridges use their normal manager or manual setup
 instructions. If the latest release requires a newer Node version, upgrade Node
 on that computer before updating the bridge.
 
+`--allow-updates` and `--no-allow-updates` apply when a bridge starts. To change
+this for a running bridge, run `ftown stop` first.
+
+An update from 0.30.115 or later keeps the bridge's `FTOWN_` settings, its proxy
+variables, `SSH_AUTH_SOCK` and `NODE_EXTRA_CA_CERTS`. Other shell variables, such as provider API keys, are not
+carried over: store Z.ai, Fireworks, Kimi and DeepSeek tokens with `ftown env set`,
+and for anything else restart the bridge from a shell that has the variable.
+
 If setup or restart fails, FTown does not promise an automatic rollback. Run
 `npx ftown@<exact-version> setup --repair` with the target version shown in the
 update status, then start the bridge with its usual nonsecret options. The private
