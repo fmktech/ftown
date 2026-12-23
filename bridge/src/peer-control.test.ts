@@ -1001,6 +1001,61 @@ test('user discovery reaches introduced and broker dial options and exposes diag
   assert.deepEqual((await control.list(true))[0].lastDial, { outcome: 'no-path', at: 123 });
 });
 
+test('a local-only rendezvous keeps public ICE off for introduced and broker dials', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const attempts: any[] = [];
+  const control = new PeerControl({ bridgeId: 'self', peerBridges: () => [peer] } as any,
+    { peerChannel: () => null, peerExchange: async () => { throw new Error(); } }, {
+      channel: () => null, exchange: async () => { throw new Error(); },
+      ensure: async (_peer, _signal, options) => { attempts.push(options); return false; },
+    });
+  let introduction = true;
+  control.setWorkspaceRendezvous({ publicIceAllowed: false, available: (_id, path) => path === 'broker' || introduction, exchange: async () => ({ sdp: 'answer' }) });
+  await control.connectDirect('desk');
+  introduction = false;
+  await control.connectDirect('desk');
+  assert.deepEqual(attempts.map(options => [options.publicIce, typeof options.remoteFallback]), [[false, 'function'], [false, 'undefined']]);
+});
+
+for (const answerSrflx of [true, false]) {
+  test(`a caller learns no-path when the answer ${answerSrflx ? 'has' : 'lacks'} a reflexive candidate and our offer has none`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+    const sdp = 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+    const applied = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const paths: string[] = []; let answers = 0;
+    // ICE never opens: each dial runs to the default 20 second limit.
+    const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], log() {},
+      execute: async () => { throw new Error('unexpected'); },
+      factory: () => ({
+        createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+        gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {}, close() {},
+        onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp }),
+        setRemoteDescription() { applied[answers++].resolve(); },
+      }) });
+    t.after(() => links.closeAll());
+    const control = new PeerControl({ bridgeId: 'self', peerBridges: () => [peer] } as any,
+      { peerChannel: () => null, peerExchange: async () => { throw new Error('unexpected'); } }, links);
+    control.setWorkspaceRendezvous({ publicIceAllowed: true, available: () => true, exchange: async (_id, _offer, path) => {
+      paths.push(path);
+      return { sdp: sdp + (answerSrflx ? 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx raddr 0.0.0.0 rport 0\r\n' : '') };
+    } });
+    // The caller's budget ends inside the second dial, when there is one.
+    let settled = false;
+    const failed = assert.rejects(control.http('desk', 'GET', '/api/sessions', undefined, 30_000, 'user'),
+      (error: unknown) => error instanceof Error && error.message === 'Desk answered, but no direct path opened. Use a shared LAN or VPN; request not sent.')
+      .finally(() => { settled = true; });
+    await applied[0].promise;
+    t.mock.timers.tick(20_000);
+    await Promise.race([failed, applied[1].promise]);
+    const single = settled;
+    t.mock.timers.tick(10_000);
+    await failed;
+    assert.equal(single, answerSrflx, 'only an answer without a reflexive candidate starts a second dial');
+    assert.deepEqual(paths, answerSrflx ? ['introduction'] : ['introduction', 'broker']);
+  });
+}
+
 test('a rendezvous with neither introduction nor broker records no-signal', async () => {
   const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
   const security = { bridgeId: 'self', peerBridges: () => [peer] } as any;

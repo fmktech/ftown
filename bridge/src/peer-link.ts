@@ -93,7 +93,7 @@ function readDescription(sdp: string): { sdp: string; fingerprint?: string } {
 const HOST_CANDIDATE = /^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ host(?:\s|$)/i;
 const SRFLX_CANDIDATE = /(?:^|\s)typ\s+srflx(?:\s|$)/im;
 
-/** Local-only links keep private host candidates. Public, link-local, reflexive, and relay addresses stay out of the applied description. */
+/** Local-only links keep host candidates that privateHost() accepts, IPv4 link-local included. Public, IPv6 link-local, reflexive, and relay addresses stay out of both descriptions. */
 function retainPrivateHosts(sdp: string): string {
   const newline = sdp.includes('\r\n') ? '\r\n' : '\n';
   return sdp.split(/\r?\n/).filter(line => {
@@ -781,6 +781,8 @@ export class PeerLinks {
       if (result.ok || this.open(peer.bridgeId, true)) return true;
       if (result.fallback && options.remoteFallback && !this.stopped && this.isPeer(peer)) {
         const introduced = result;
+        // A caller may stop waiting during the second dial. It should learn what the first one found.
+        this.failures.set(peer.bridgeId, { outcome: introduced.outcome, at: Date.now() });
         result = await this.dial(peer, options.remoteFallback, options.publicIce !== false);
         if (!result.ok && result.outcome === 'no-signal' && introduced.outcome === 'no-path') result = introduced;
       }
@@ -808,7 +810,6 @@ export class PeerLinks {
     const pairId = randomUUID();
     let link: PeerLink | undefined;
     let stage: 'identity' | 'setup' | 'signal' | 'description' | 'negotiate' | 'ice' = 'identity';
-    let offerSrflx = false;
     let answerSrflx = false;
     try {
       const identity = this.identity(peer);
@@ -820,7 +821,6 @@ export class PeerLinks {
       const dc = pc.createDataChannel(PEER_LINK_LABEL);
       const offer = await gathered;
       if (link.isClosed || !offer || offer.type !== 'offer') return fail('no-signal');
-      offerSrflx = hasSrflx(offer.sdp);
       const localSdp = publicIce ? offer.sdp : localOnlyDescription(offer.sdp);
       const advertised = advertise(localSdp, identity?.localFingerprint);
       stage = 'signal';
@@ -838,7 +838,7 @@ export class PeerLinks {
       link.bind(dc, false, tls);
       if (!await link.whenOpen()) {
         if (link.refused || link.rawOpened || link.setupFailed) return fail('refused');
-        return fail('no-path', !(offerSrflx && answerSrflx));
+        return fail('no-path', !answerSrflx);
       }
       return { ok: true, outcome: 'no-path', fallback: false };
     } catch (error) {
