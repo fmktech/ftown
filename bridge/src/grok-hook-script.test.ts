@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { installProxyStub, sharedExecutable } from './hook-stubs.test.js';
 
 const HOOK_SCRIPT = fileURLToPath(new URL('../hooks/ftown-grok-hook.sh', import.meta.url));
 
@@ -153,13 +154,8 @@ function scriptEnv(stub: StubBridge, extra: Record<string, string | undefined> =
   const response = join(home, 'proxy-response.json');
   const request = join(home, 'proxy-request.json');
   writeFileSync(response, JSON.stringify({ status: 200, body: stub.inboxPayload }));
-  const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-  writeFileSync(join(bin, 'ftown-harness'), `#!/bin/sh\nexec ${quote(process.execPath)} --import tsx ${quote(HARNESS_CLI)} "$@"\n`, { mode: 0o700 });
-  writeFileSync(
-    join(bin, 'ftown'),
-    '#!/bin/sh\n[ "$1" = security ] && [ "$2" = proxy ] || exit 1\n/bin/cat > "$FTOWN_TEST_PROXY_REQUEST"\n/bin/cat "$FTOWN_TEST_PROXY_RESPONSE"\n',
-    { mode: 0o700 },
-  );
+  symlinkSync(sharedExecutable('ftown-harness', `#!/bin/sh\nexec '${process.execPath}' --import tsx '${HARNESS_CLI}' "$@"\n`, ['--help']), join(bin, 'ftown-harness'));
+  installProxyStub(bin);
   return {
     HOME: home,
     FTOWN_SESSION_ID: 'ftown-sid-1',
