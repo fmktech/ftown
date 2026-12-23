@@ -18,15 +18,18 @@ The initial session uses the relay. The peers exchange WebRTC signaling inside i
 
 ### Forwarded bridge links
 
-When two bridges have no direct link, one may open a tunnel through a third bridge of the same workspace that holds a pinned, non-forwarded link to each end. The tunnel is one hop. The two ends run the same pinned ML-DSA TLS session (hybrid key exchange) over it, verified against the fingerprints each already pins for the other. The carrying bridge is not a trust anchor: it receives no keys or plaintext and cannot substitute its own identity. It observes endpoints, timing and volume.
+Two bridges without a link of their own can open a tunnel through a third bridge of the same workspace. That bridge must hold a pinned link of its own to each end, so a tunnel is always one hop. The ends run the pinned ML-DSA TLS session of a LAN link over it and check the fingerprint each already pins for the other. Without that pin there is no tunnel.
+
+The carrying bridge is not a trust anchor. It gets no keys or plaintext, and a session it answers itself fails the pin. It does see which bridges talk, when and how much, and it can delay or drop the traffic.
 
 Controls:
 
-- A forwarded link is never a direct link, never carries another tunnel and never introduces peers. Background discovery may use it but never opens one.
-- A direct refusal (TLS, pin or policy) suppresses forwarding to that peer.
-- The carrying bridge enforces limits: 8 tunnels, 2 per peer pair, 4 per source, 2 MiB or 1024 frames unacknowledged per direction, credit-based flow control end to end, and idle tunnels closed after 15 minutes. Setup and send operations are time-bounded.
-- Forwarded links are not kept alive when idle. Forwarding uses no hosted broker and, under `--local-only`, no STUN and no public address.
-- `FTOWN_PEER_FORWARD=0` stops a bridge from carrying tunnels for others. It can still use a tunnel through another bridge.
+- Tunnel setup is accepted only from a bridge authenticated on a pinned link of its own, never over the relay or a forwarded link. Introductions follow the same rule.
+- A direct connection refused by TLS, pin or policy puts the peer's identity in doubt and suppresses forwarding to it for 10 minutes.
+- Each tunnel is bound to the exact links it was set up on, and closes when one of them closes or a member is removed.
+- A carrying bridge holds at most 8 tunnels, 2 per pair and 4 per source. Each direction may have 2 MiB or 1024 frames unacknowledged. Setup and sends have time limits, and a tunnel without data for 15 minutes closes.
+- Forwarding makes no broker or STUN request, and with `--local-only` it advertises no public address.
+- `FTOWN_PEER_FORWARD=0` stops a bridge from carrying tunnels. It can still be an end of one.
 
 ## Changes in authority
 

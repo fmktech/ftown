@@ -138,7 +138,7 @@ export async function startPeerLan(options: Options) {
               if (message.v !== 1 || message.id !== peer.endpoint.id || message.to !== links.endpointId || !lanAddress(address)
                 || typeof message.pair !== 'string' || !UUID.test(message.pair) || (target && message.pair !== pairId)) return finish(false);
               if (!target) {
-                if (links.channel(peer.bridgeId) || (outbound.has(peer.endpoint.id) && links.endpointId < peer.endpoint.id)) return finish(false);
+                if (links.channel(peer.bridgeId, true) || (outbound.has(peer.endpoint.id) && links.endpointId < peer.endpoint.id)) return finish(false);
                 pairId = message.pair;
                 if (!dc.sendMessage(hello(peer, verified)) && !dc.isOpen()) return finish(false);
               }
@@ -176,18 +176,18 @@ export async function startPeerLan(options: Options) {
       ...(Array.isArray(bootstrap) ? bootstrap.slice(0, 2) : [bootstrap])];
     // A fresh introduction can recover after both a cached address and an enrollment address went stale.
     for (const candidate of candidates) {
-      if (await attempt(candidate) || links.channel(peer.bridgeId)) return true;
+      if (await attempt(candidate) || links.channel(peer.bridgeId, true)) return true;
     }
     if (stopped || !discovery || performance.now() >= deadline) return false;
     for (const candidate of await discovery.find(peer)) {
-      if (await attempt(candidate) || links.channel(peer.bridgeId)) return true;
+      if (await attempt(candidate) || links.channel(peer.bridgeId, true)) return true;
     }
-    return !!links.channel(peer.bridgeId);
+    return !!links.channel(peer.bridgeId, true);
   }
 
   function dial(peer: LedgerBridge): Promise<boolean> {
     if (stopped || !pin(peer)) return Promise.resolve(false);
-    try { if (links.channel(peer.bridgeId)) return Promise.resolve(true); }
+    try { if (links.channel(peer.bridgeId, true)) return Promise.resolve(true); }
     catch { return Promise.resolve(false); }
     const id = peer.endpoint.id, existing = dialing.get(id);
     if (existing) return existing;
@@ -217,7 +217,7 @@ export async function startPeerLan(options: Options) {
       for (let scanned = 0; scanned < roster.length && dialing.size < MAX_DIALS; scanned++) {
         const peer = roster[cursor % roster.length];
         cursor = (cursor + 1) % roster.length;
-        if (!links.channel(peer.bridgeId)) void dial(peer);
+        if (!links.channel(peer.bridgeId, true)) void dial(peer);
       }
     } catch { /* Retry when the local trust view is readable again. */ }
   }

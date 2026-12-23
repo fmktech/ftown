@@ -120,7 +120,7 @@ export class PeerControl {
   /** Concurrent handshakes share a challenge only for the same peer, channel and timeout. */
   private readonly handshakes = new Map<string, Promise<string>>();
   /** Link attempts in progress, by peer bridgeId. */
-  private readonly linking = new Map<string, Promise<boolean>>();
+  private readonly linking = new Map<string, { attempt: Promise<boolean>; background: boolean }>();
   /** When forwarding last failed to open a link, by peer bridgeId. */
   private readonly forwardFailures = new Map<string, number>();
   private forwarding?: PeerForwarding;
@@ -209,7 +209,7 @@ export class PeerControl {
     const directAttempt = async (budget: number) => {
       let route = this.directPath(peer);
       // A forwarded link serves now; LAN and backoff-governed direct attempts continue.
-      if (route && !this.directPath(peer, undefined, true)) this.link(peer, discovery);
+      if (route && !this.directPath(peer, undefined, true)) void this.connectDirect(peer.bridgeId, discovery).catch(() => false);
       if (!route) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -258,12 +258,17 @@ export class PeerControl {
     return this.direct?.channel(this.resolve(target).bridgeId) ?? null;
   }
 
+  /** Why the last direct dial failed, while that is recent enough to act on. */
+  private recentOutcome(peer: LedgerBridge): PeerDialResult['outcome'] | undefined {
+    const dial = this.direct?.lastDial?.(peer.bridgeId);
+    const age = dial ? Date.now() - dial.at : -1;
+    return dial && age >= 0 && age < OUTCOME_MS ? dial.outcome : undefined;
+  }
+
   connectionError(target: string): string {
     const peer = this.resolve(target);
     const name = peer.label || peer.bridgeId;
-    const dial = this.direct?.lastDial?.(peer.bridgeId);
-    const age = dial ? Date.now() - dial.at : -1;
-    const outcome = dial && age >= 0 && age < OUTCOME_MS ? dial.outcome : undefined;
+    const outcome = this.recentOutcome(peer);
     const failedAt = this.forwardFailures.get(peer.bridgeId);
     const forwarding = failedAt !== undefined && Date.now() - failedAt < OUTCOME_MS ? ' No other bridge could forward either.' : '';
     if (outcome === 'no-signal') return `${name} did not answer.${forwarding}`;
@@ -393,41 +398,54 @@ export class PeerControl {
   /**
    * Coalesce local and remote signaling attempts. The local path needs no relay subscription. LAN goes first, then direct; user and
    * on-demand dials also try a tunnel through another bridge, FORWARD_DELAY_MS after direct began or at once when direct fails or is
-   * held back. The first open link wins. A direct refusal means the peer's identity is in doubt: then nothing is forwarded.
+   * held back. The first open link wins. A recent direct refusal means the peer's identity is in doubt: then nothing is forwarded.
    */
   private link(peer: LedgerBridge, discovery: 'on-demand' | 'background' | 'user'): void {
     const direct = this.direct;
-    if (!direct || this.linking.has(peer.bridgeId)) return;
+    const running = this.linking.get(peer.bridgeId);
+    // A background attempt never forwards, so real demand starts its own; the dials underneath still coalesce.
+    if (!direct || (running && (!running.background || discovery === 'background'))) return;
+    // Nobody waits while a forwarded link serves, so a user request then follows the backoff too.
+    const mode = discovery === 'user' && direct.channel(peer.bridgeId) !== null ? 'on-demand' : discovery;
     const attempt = (async () => {
       if (await direct.ensureLan?.(peer)) return true;
-      const physical = this.dialDirect(peer, discovery);
-      if (discovery === 'background' || !this.forwarding || direct.channel(peer.bridgeId) !== null) return physical;
+      const physical = this.dialDirect(peer, mode);
+      if (mode === 'background' || !this.forwarding || direct.channel(peer.bridgeId) !== null) return physical;
       return this.raceForwarding(peer, physical);
-    })().catch(() => false).finally(() => { this.linking.delete(peer.bridgeId); });
-    this.linking.set(peer.bridgeId, attempt);
+    })().catch(() => false).then(ok => {
+      if (ok) this.forwardFailures.delete(peer.bridgeId);
+      if (this.linking.get(peer.bridgeId) === entry) this.linking.delete(peer.bridgeId);
+      return ok;
+    });
+    const entry = { attempt, background: mode === 'background' };
+    this.linking.set(peer.bridgeId, entry);
   }
 
   private async raceForwarding(peer: LedgerBridge, physical: Promise<boolean>): Promise<boolean> {
     const abort = new AbortController();
+    const refused = () => this.recentOutcome(peer) === 'refused';
     const direct = physical.then(ok => {
-      if (!ok && this.direct?.lastDial?.(peer.bridgeId)?.outcome === 'refused') abort.abort();
+      // A link of its own makes a tunnel still being set up pointless; a refusal makes it unsafe.
+      if (ok || refused()) abort.abort();
       return ok;
-    }, () => false);
+    });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const delayed = new Promise<void>(resolve => {
+      timer = setTimeout(resolve, FORWARD_DELAY_MS);
+      timer.unref?.();
+    });
+    const forwarded = (async () => {
+      await Promise.race([direct, delayed]);
+      // An earlier refusal still counts while this dial runs; only the dial's own outcome replaces it.
+      if (refused()) await direct;
+      return !abort.signal.aborted && this.forward(peer, abort.signal);
+    })();
     try {
-      const early = await Promise.race([direct.then(ok => ({ ok })), new Promise<null>(resolve => {
-        timer = setTimeout(() => resolve(null), FORWARD_DELAY_MS);
-        timer.unref?.();
-      })]);
-      if (early?.ok) return true;
-      if (abort.signal.aborted) return false;
-      const forwarded = this.forward(peer, abort.signal);
-      if (early) return await forwarded;
-      return await new Promise<boolean>(resolve => {
+      return await new Promise<boolean>((resolve, reject) => {
         let pending = 2;
         const done = (ok: boolean) => { if (ok) resolve(true); else if (--pending === 0) resolve(false); };
-        void direct.then(done);
-        void forwarded.then(done);
+        direct.then(done, reject);
+        forwarded.then(done, reject);
       });
     } finally { clearTimeout(timer); }
   }
@@ -439,10 +457,7 @@ export class PeerControl {
       .map(other => other.endpoint.id);
     let ok = false;
     try { ok = via.length > 0 && !signal.aborted && await this.forwarding!.dial(peer.endpoint.id, via, signal); } catch { ok = false; }
-    if (ok || this.direct?.channel(peer.bridgeId)) {
-      this.forwardFailures.delete(peer.bridgeId);
-      return true;
-    }
+    if (ok || this.direct?.channel(peer.bridgeId)) return true;
     if (!signal.aborted) this.forwardFailures.set(peer.bridgeId, Date.now());
     return false;
   }
@@ -474,7 +489,7 @@ export class PeerControl {
   /** Resolves once no link attempt to the target is in progress, with whether a direct link is open. */
   async linked(target: string): Promise<boolean> {
     const peer = this.resolve(target);
-    await this.linking.get(peer.bridgeId);
+    await this.linking.get(peer.bridgeId)?.attempt;
     return (this.direct?.channel(peer.bridgeId) ?? null) !== null;
   }
 
