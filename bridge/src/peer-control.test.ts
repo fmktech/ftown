@@ -737,7 +737,8 @@ test('a failed link attempt backs off instead of retrying on every request', asy
   }
   assert.equal(offers, 1);
   // The one negotiation records the failure reason.
-  assert.deepEqual(logged, ['[Peers] Direct link to Desk not opened: Link refused (403)']);
+  assert.deepEqual(logged, ['[Peers] Direct link not opened: refused']);
+  assert.equal(links.lastDial(w.desk.entry.bridgeId)?.outcome, 'refused');
 });
 
 after(() => cleanup());
@@ -1021,4 +1022,28 @@ test('a browser resolves attention through an authenticated peer with the relay 
   assert.equal((await decrypt(browser, desk, resolved.data.packet, innerChannel, 'application')).data.response.success, true);
   assert.equal((await attention.list(sessionId)).openCount, 0);
   assert.equal(transport.sent, relayCount);
+});
+
+test('user discovery reaches introduced and broker dial options and exposes diagnosis only on probe', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const security = { bridgeId: 'self', peerBridges: () => [peer] } as any;
+  const attempts: any[] = [];
+  const control = new PeerControl(security, { peerChannel: () => null, peerExchange: async () => { throw new Error(); } }, {
+    channel: () => null, exchange: async () => { throw new Error(); },
+    ensure: async (_peer, _signal, options) => { attempts.push(options); return false; },
+    lastDial: () => ({ outcome: 'no-path', at: 123 }),
+  });
+  let introduction = true;
+  control.setWorkspaceRendezvous({ publicIceAllowed: true, available: (_id, path) => path === 'broker' || introduction, exchange: async () => ({ sdp: 'answer' }) });
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.equal(attempts[0].discovery, 'user');
+  assert.equal(attempts[0].publicIce, true);
+  assert.equal(typeof attempts[0].remoteFallback, 'function');
+  introduction = false;
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.deepEqual(attempts[1], { publicIce: true, discovery: 'user' });
+  await assert.rejects(control.http('desk', 'POST', '/api/sessions', {}, 1000, 'user'), /no-path.*LAN\/VPN.*request not sent/);
+  assert.equal((await control.list())[0].lastDial, undefined);
+  assert.deepEqual((await control.list(true))[0].lastDial, { outcome: 'no-path', at: 123 });
+  assert.match(control.connectionError('desk'), /no-path.*LAN\/VPN/i);
 });

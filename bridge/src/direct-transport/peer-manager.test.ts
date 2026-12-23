@@ -162,13 +162,16 @@ class FakePeerConnection implements DirectPeerConnection {
 function makeManager(
   onAttach: (sessionId: string, deliver: (screen: string) => void) => string | void = () => 'DEFAULT-SCREEN',
   configurePc?: (pc: FakePeerConnection, index: number) => void,
+  localOnly = false,
 ) {
   const peers: FakePeerConnection[] = [];
+  const configs: Array<{ iceServers: string[] }> = [];
   const sendSignalCalls: SignalMessage[] = [];
   const inputCalls: Array<[string, string]> = [];
   const resizeCalls: Array<[string, number, number]> = [];
 
   const peerConnectionFactory: PeerConnectionFactory = (_peerName, _config) => {
+    configs.push(_config);
     const pc = new FakePeerConnection();
     pc.dataChannel.pairId = _peerName.slice('ftown-'.length);
     pc.dataChannel.flushOutbound = () => manager.drain();
@@ -179,6 +182,7 @@ function makeManager(
 
   const manager = new DirectPeerManager({
     bridgeId: OUR_BRIDGE_ID,
+    localOnly,
     security: secure.security,
     sendSignal: (msg) => sendSignalCalls.push(msg),
     onInput: (sessionId, data) => inputCalls.push([sessionId, data]),
@@ -187,7 +191,7 @@ function makeManager(
     peerConnectionFactory,
   });
 
-  return { manager, peers, sendSignalCalls, inputCalls, resizeCalls };
+  return { manager, peers, configs, sendSignalCalls, inputCalls, resizeCalls };
 }
 
 function offerMsg(overrides: Partial<SignalMessage> = {}): SignalMessage {
@@ -222,6 +226,14 @@ async function attachPeer(
 }
 
 describe('DirectPeerManager.handleSignal', async () => {
+  it('configures both public STUN servers together, but none in local-only mode', () => {
+    for (const localOnly of [false, true]) {
+      const { manager, configs } = makeManager(undefined, undefined, localOnly);
+      manager.handleSignal(offerMsg());
+      assert.deepStrictEqual(configs[0].iceServers, localOnly ? [] : ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478']);
+      manager.handleSignal({ ...offerMsg(), type: 'webrtc_close', payload: '' });
+    }
+  });
   it('webrtc_offer creates a peer connection, sets the remote description, and answers via sendSignal with matching pairId/clientId', async () => {
     const { manager, peers, sendSignalCalls } = makeManager();
     manager.handleSignal(offerMsg());

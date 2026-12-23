@@ -1,3 +1,4 @@
+import type { PeerDialResult } from './peer-link.js';
 import type { HostResources } from './host-resources.js';
 import { apiResponse, loadPointer } from './cli-client.js';
 
@@ -29,7 +30,14 @@ export function extractBridgeOption(args: readonly string[]): { args: string[]; 
   return { args: rest, target };
 }
 
-interface PeerRow { bridgeId: string; label: string; approvedAt: string; online?: boolean; direct?: boolean; network?: 'lan' | 'webrtc' | null; protection?: 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null; resources?: HostResources | null }
+interface PeerRow { bridgeId: string; label: string; approvedAt: string; online?: boolean; lastDial?: PeerDialResult; direct?: boolean; network?: 'lan' | 'webrtc' | null; protection?: 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null; resources?: HostResources | null }
+
+export function peerReachability(peer: { online?: boolean; lastDial?: PeerDialResult }, now = Date.now()): string {
+  if (peer.online === undefined) return '';
+  if (peer.online) return '  online';
+  const age = peer.lastDial ? now - peer.lastDial.at : -1;
+  return peer.lastDial?.outcome === 'no-path' && age >= 0 && age < 600_000 ? '  reachable, no direct path' : '  offline';
+}
 
 export function bridgesUsage(): string {
   return `Usage: ftown bridges [--probe] [--resources] [--json]
@@ -74,7 +82,7 @@ export async function runBridges(args: string[]): Promise<number> {
   console.log(`this bridge: ${body?.bridgeId ?? 'unknown'}${capacity(body?.resources)}`);
   if (peers.length === 0) { console.log('no other bridges in this account'); return 0; }
   for (const peer of peers) {
-    const state = peer.online === undefined ? '' : peer.online ? '  online' : '  offline';
+    const state = peerReachability(peer);
     let link = peer.direct ? '  direct' : '';
     if (peer.protection === 'pinned-pq-tls') link = peer.network === 'lan' ? '  LAN (pinned ML-DSA, hybrid key exchange)' : '  direct (pinned ML-DSA, hybrid key exchange)';
     if (peer.protection === 'hybrid-tls') link = '  direct (hybrid key exchange)';

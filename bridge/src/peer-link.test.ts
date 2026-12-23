@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { selfSignedCertificate } from './direct-transport/dtls-identity.js';
 import { ICE_DISCONNECT_GRACE_MS } from './direct-transport/contract.js';
 import { test } from 'node:test';
-import { FrameAssembler, frameMessage, PeerLinks, type LinkDataChannel, type LinkPeerConnection, type PeerLinksOptions } from './peer-link.js';
+import { FrameAssembler, frameMessage, PeerLinks, PeerLinkRefusedError, type LinkDataChannel, type LinkPeerConnection, type PeerLinksOptions } from './peer-link.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 
 test('a message survives framing whatever its size', () => {
@@ -224,4 +226,201 @@ test('an independent revocation or bridge identity mismatch immediately disallow
   assert.equal(await f.links.ensure(peer, async () => { signaled = true; return { sdp: description }; }), false);
   assert.equal(signaled, false);
   await assert.rejects(f.links.accept(peer, 'withdrawn', description), /revoked or conflicts/);
+});
+
+
+test('user retries bypass backoff but coalesce and respect a monotonic floor', async t => {
+  let now = 0; let calls = 0;
+  const f = fixture(false, false);
+  t.after(() => f.links.closeAll());
+  // Inject the monotonic clock through the public options on a fresh instance.
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer],
+    execute: async () => { throw new Error('unexpected'); }, now: () => now,
+    factory: () => { calls++; throw new Error('factory'); }, log() {} });
+  t.after(() => links.closeAll());
+  assert.equal(await links.ensure(peer, async () => ({ sdp: description })), false);
+  assert.equal(await links.ensure(peer, async () => ({ sdp: description }), { discovery: 'user' }), false);
+  assert.equal(await links.ensure(peer, async () => ({ sdp: description }), { discovery: 'user' }), false);
+  assert.equal(calls, 2);
+  now = 10_000;
+  assert.equal(await links.ensure(peer, async () => ({ sdp: description }), { discovery: 'user' }), false);
+  assert.equal(calls, 3);
+  assert.equal(await links.ensure(peer, async () => ({ sdp: description })), false);
+  assert.equal(calls, 3);
+});
+
+
+test('network changes reset automated backoff while IPv6 privacy suffixes and interface names do not', async t => {
+  let now = 0, calls = 0;
+  let address = '2001:db8:0:1::1'; let name = 'one';
+  const interfaces: NonNullable<PeerLinksOptions['interfaces']> = () => ({ [name]: [{ address, family: 'IPv6', internal: false, netmask: 'ffff:ffff:ffff:ffff::', mac: '', cidr: null, scopeid: 0 }] });
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], now: () => now, interfaces,
+    execute: async () => { throw new Error('unexpected'); }, factory: () => { calls++; throw new Error('factory'); }, log() {} });
+  t.after(() => links.closeAll());
+  const dial = () => links.ensure(peer, async () => ({ sdp: description }));
+  await dial(); address = '2001:0db8:0000:0001::abcd'; name = 'two'; await dial();
+  assert.equal(calls, 1);
+  address = '2001:db8:0:2::1'; await dial(); assert.equal(calls, 2);
+  now = 60_000; await dial(); assert.equal(calls, 3); // new network starts at the initial delay
+});
+
+function failingDialFixture(answer: string | Error, publicIce = true) {
+  const configs: string[][] = [], logs: string[] = [];
+  let fallback = 0;
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], iceServers: ['stun:a', 'stun:b'],
+    execute: async () => { throw new Error('unexpected'); }, log: message => logs.push(message),
+    factory: (_name, config) => {
+      configs.push(config.iceServers);
+      let state: (state: string) => void = () => {};
+      const dc: LinkDataChannel = { isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true };
+      return { createDataChannel: () => dc, gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange(cb) { state = cb; }, onDataChannel() {},
+        onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp: description }),
+        setRemoteDescription() { queueMicrotask(() => state('failed')); }, close() {} };
+    } });
+  const run = () => links.ensure(peer, async () => { if (answer instanceof Error) throw answer; return { sdp: answer }; },
+    { publicIce, remoteFallback: async () => { fallback++; throw new Error('private fallback detail'); } });
+  return { links, run, configs, logs, fallback: () => fallback };
+}
+
+test('fallback eligibility, diagnostic categories, redaction and local-only ICE', async t => {
+  for (const [answer, expected, retries] of [
+    [new Error('secret candidate 192.0.2.1'), 'no-signal', 1],
+    [description, 'no-path', 1], // a silent fallback does not erase the answered ICE failure
+    [description + 'a=candidate:1 1 UDP 1 192.0.2.1 42 typ srflx\r\n', 'no-path', 0],
+    ['invalid\rdescription', 'refused', 0],
+  ] as const) {
+    const f = failingDialFixture(answer, false); t.after(() => f.links.closeAll());
+    assert.equal(await f.run(), false); assert.equal(f.fallback(), retries);
+    assert.equal(f.links.lastDial(peer.bridgeId)?.outcome, expected);
+    assert.ok(f.configs.every(config => config.length === 0));
+    assert.ok(f.logs.every(line => !line.includes('192.0.2.1') && !line.includes('secret') && !line.includes('private')));
+  }
+  const publicCase = failingDialFixture(new Error('signal'), true); t.after(() => publicCase.links.closeAll());
+  await publicCase.run(); assert.deepEqual(publicCase.configs, [['stun:a', 'stun:b'], ['stun:a', 'stun:b']]);
+  const trust = { fingerprint: () => undefined, requireAll: true, cert: '', key: '', fingerprint256: fingerprint };
+  const refused = fixture(true, false, false, trust); t.after(() => refused.links.closeAll());
+  let fallback = 0;
+  await refused.links.ensure(peer, async () => ({ sdp: description }), { remoteFallback: async () => { fallback++; return { sdp: description }; } });
+  assert.equal(fallback, 0); assert.equal(refused.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+});
+
+test('one candidate and an unreachable STUN server finish gathering at the quiet bound', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let candidate: (candidate: string, mid: string) => void = () => {}; let configs: string[] = [];
+  const offered = Promise.withResolvers<void>();
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], iceServers: ['stun:a', 'stun:b'],
+    timings: { gatherMs: 3000, gatherQuietMs: 300 }, execute: async () => { throw new Error('unexpected'); }, log() {},
+    factory: (_name, config) => { configs = config.iceServers; return {
+      createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+      gatheringState: () => 'in-progress', onLocalCandidate(cb) { candidate = cb; }, onStateChange() {}, onDataChannel() {}, onGatheringStateChange() {},
+      localDescription: () => ({ type: 'offer', sdp: description }), setRemoteDescription() {}, close() {} }; } });
+  t.after(() => links.closeAll());
+  const run = links.ensure(peer, async () => { offered.resolve(); throw new Error('offline'); });
+  candidate('candidate', '0'); t.mock.timers.tick(299);
+  let sent = false; void offered.promise.then(() => { sent = true; }); await Promise.resolve(); assert.equal(sent, false);
+  t.mock.timers.tick(1); await offered.promise; assert.deepEqual(configs, ['stun:a', 'stun:b']); assert.equal(await run, false);
+});
+
+
+test('a user request joins an automated dial without spending its forced retry', async t => {
+  const f = fixture(false, false); t.after(() => f.links.closeAll());
+  const started = Promise.withResolvers<void>(); const answer = Promise.withResolvers<{ sdp: string }>();
+  let fallbackCalls = 0;
+  const automatic = f.links.ensure(peer, async () => { started.resolve(); return answer.promise; });
+  await started.promise;
+  const user = f.links.ensure(peer, async () => { fallbackCalls++; return { sdp: description }; }, { discovery: 'user' });
+  answer.reject(new Error('offline'));
+  assert.equal(await automatic, false); assert.equal(await user, false); assert.equal(fallbackCalls, 0);
+  assert.equal(await f.links.ensure(peer, async () => { fallbackCalls++; throw new Error('offline'); }, { discovery: 'user' }), false);
+  assert.equal(fallbackCalls, 1);
+});
+
+
+test('an old-network failure cannot back off a peer on a newer network', async t => {
+  let address = '192.0.2.1'; let calls = 0;
+  const other = { ...peer, bridgeId: 'third', endpoint: { ...peer.endpoint, id: 'third-endpoint' } };
+  const interfaces: NonNullable<PeerLinksOptions['interfaces']> = () => ({ eth: [{ address, family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '', cidr: null }] });
+  const started = Promise.withResolvers<void>(); const pending = Promise.withResolvers<{ sdp: string }>();
+  const f = fixture(false, false); t.after(() => f.links.closeAll());
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer, other], interfaces,
+    execute: async () => { throw new Error('unexpected'); }, log() {}, factory: () => {
+      calls++;
+      return { createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+        gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {},
+        onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp: description }), setRemoteDescription() {}, close() {} };
+    } });
+  t.after(() => links.closeAll());
+  const first = links.ensure(peer, async () => { started.resolve(); return pending.promise; }); await started.promise;
+  address = '192.0.2.2'; await links.ensure(other, async () => { throw new Error('offline'); });
+  pending.reject(new Error('offline')); await first;
+  await links.ensure(peer, async () => { throw new Error('offline'); });
+  assert.equal(calls, 3);
+});
+
+
+test('local setup failure and invalid answer do not claim an ICE path failure', async t => {
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], execute: async () => { throw new Error('unexpected'); },
+    factory: () => { throw new Error('local factory'); }, log() {} });
+  t.after(() => links.closeAll()); let fallback = 0;
+  await links.ensure(peer, async () => ({ sdp: description }), { remoteFallback: async () => { fallback++; return { sdp: description }; } });
+  assert.equal(links.lastDial(peer.bridgeId)?.outcome, 'no-signal'); assert.equal(fallback, 0);
+  const f = failingDialFixture('invalid\rdescription'); t.after(() => f.links.closeAll());
+  await f.run(); assert.equal(f.links.lastDial(peer.bridgeId)?.outcome, 'refused'); assert.equal(f.fallback(), 0);
+});
+
+
+test('an inbound LAN success wins over an overlapping outbound failure', async t => {
+  const started = Promise.withResolvers<void>(); const pending = Promise.withResolvers<{ sdp: string }>();
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], execute: async () => { throw new Error('unexpected'); }, log() {},
+    hybridTls: { available: true, requireHybrid: true, cert: '', key: '', fingerprint, has: () => true, remember() {},
+      independentTrust: { cert: '', key: '', fingerprint256: fingerprint, requireAll: true, fingerprint: () => fingerprint } },
+    factory: () => ({ createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+      gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {},
+      onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp: description }), setRemoteDescription() {}, close() {} }) });
+  t.after(() => links.closeAll());
+  const outbound = links.ensure(peer, async () => { started.resolve(); return pending.promise; }); await started.promise;
+  const dc: LinkDataChannel = { isOpen: () => true, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true };
+  assert.equal(links.adoptLan(peer, 'inbound', dc, fingerprint), true);
+  pending.reject(new Error('offline')); assert.equal(await outbound, true); assert.equal(links.lastDial(peer.bridgeId), undefined);
+  assert.equal(links.network(peer.bridgeId), 'lan');
+});
+
+test('accept respects public and local-only ICE configuration', async t => {
+  const configs: string[][] = [];
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], iceServers: ['stun:a', 'stun:b'],
+    execute: async () => { throw new Error('unexpected'); }, log() {}, factory: (_name, config) => {
+      configs.push(config.iceServers); return { createDataChannel() { throw new Error('unexpected'); }, gatheringState: () => 'complete',
+        onLocalCandidate() {}, onStateChange() {}, onDataChannel() {}, onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); },
+        localDescription: () => ({ type: 'answer', sdp: description }), setRemoteDescription() {}, close() {} };
+    } });
+  t.after(() => links.closeAll());
+  await links.accept(peer, 'public', description, true); await links.accept(peer, 'local', description, false);
+  assert.deepEqual(configs, [['stun:a', 'stun:b'], []]);
+});
+
+
+test('an asynchronous encrypted transport failure does not retry broker or claim ICE failure', async t => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const key = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const cert = selfSignedCertificate(key, 'test', new Date(Date.now() - 60_000), new Date(Date.now() + 86_400_000));
+  const tlsFingerprint = new X509Certificate(cert).fingerprint256;
+  let rawError: (reason: string) => void = () => {}; let fallback = 0;
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], execute: async () => { throw new Error('unexpected'); }, log() {},
+    hybridTls: { available: true, requireHybrid: false, cert, key, fingerprint: tlsFingerprint, has: () => false, remember() {} },
+    factory: () => ({ createDataChannel: () => ({ isOpen: () => true, onOpen() {}, onClosed() {}, onError(cb) { rawError = cb; }, onMessage() {}, close() {}, sendMessage: () => true, sendMessageBinary: () => true }),
+      gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {},
+      onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp: description }),
+      setRemoteDescription() { queueMicrotask(() => rawError('arbitrary private transport detail')); }, close() {} }) });
+  t.after(() => links.closeAll());
+  const answer = description.replace('m=', `a=x-ftown-peer-tls:1 ${tlsFingerprint}\r\nm=`);
+  assert.equal(await links.ensure(peer, async () => ({ sdp: answer }), { remoteFallback: async () => { fallback++; throw new Error('offline'); } }), false);
+  assert.equal(fallback, 0); assert.equal(links.lastDial(peer.bridgeId)?.outcome, 'no-signal');
+});
+
+
+test('an explicit signalling refusal is reported without broker fallback', async t => {
+  const f = failingDialFixture(new PeerLinkRefusedError()); t.after(() => f.links.closeAll());
+  assert.equal(await f.run(), false);
+  assert.equal(f.fallback(), 0);
+  assert.equal(f.links.lastDial(peer.bridgeId)?.outcome, 'refused');
 });

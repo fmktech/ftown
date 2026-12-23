@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { networkInterfaces } from 'node:os';
+import { isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PeerConnection } from 'node-datachannel';
 import { ICE_DISCONNECT_GRACE_MS, STUN_SERVERS } from './direct-transport/contract.js';
@@ -41,10 +43,15 @@ const SHA256_FINGERPRINT = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 
 type LinkProtection = 'pinned-pq-tls' | 'hybrid-tls' | 'classical';
 
+export class PeerLinkRefusedError extends Error {
+  constructor() { super('Peer link refused'); this.name = 'PeerLinkRefusedError'; }
+}
+
 export type PeerLinkSignal = (offer: { pairId: string; sdp: string }) => Promise<{ sdp: string }>;
 
 export interface PeerLinkDialOptions {
   publicIce?: boolean;
+  discovery?: 'on-demand' | 'background' | 'user';
   remoteFallback?: PeerLinkSignal;
 }
 
@@ -135,6 +142,28 @@ export class PeerLinkError extends Error {
   constructor(readonly reason: 'unsent' | 'lost') { super(`Peer link ${reason}`); this.name = 'PeerLinkError'; }
 }
 
+export type PeerDialOutcome = 'no-signal' | 'no-path' | 'refused';
+export type PeerDialResult = { outcome: PeerDialOutcome; at: number };
+
+function networkFingerprint(interfaces: typeof networkInterfaces): string {
+  const addresses = new Set<string>();
+  for (const entries of Object.values(interfaces())) for (const entry of entries ?? []) {
+    if (entry.internal) continue;
+    const address = entry.address.split('%')[0].toLowerCase();
+    if (isIP(address) === 4) addresses.add(`4:${address}`);
+    else if (isIP(address) === 6) {
+      // URL canonicalization handles compressed and IPv4-mapped forms consistently.
+      const canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+      const [left, right] = canonical.split('::');
+      const a = left ? left.split(':') : [];
+      const b = right ? right.split(':') : [];
+      const words = right === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+      addresses.add(`6:${words.slice(0, 4).map(word => parseInt(word, 16).toString(16)).join(':')}`);
+    }
+  }
+  return [...addresses].sort().join(',');
+}
+
 export interface PeerLinksOptions {
   bridgeId: string;
   /** This bridge's endpoint id (the recipient of everything arriving on a link). */
@@ -168,6 +197,8 @@ export interface PeerLinksOptions {
   };
   roster?: RosterSync;
   iceServers?: readonly string[];
+  now?: () => number;
+  interfaces?: typeof networkInterfaces;
   factory?: LinkConnectionFactory;
   timings?: Partial<PeerLinkTimings>;
   log?: (message: string) => void;
@@ -183,6 +214,8 @@ class PeerLink {
   protection?: LinkProtection;
   private remoteFingerprint?: string;
   private opened = false;
+  refused = false;
+  setupFailed = false;
   private closed = false;
   private resolveClosed!: () => void;
   readonly whenClosed = new Promise<void>(resolve => { this.resolveClosed = resolve; });
@@ -226,11 +259,11 @@ class PeerLink {
     if (this.dc || this.closed) { try { raw.close(); } catch { /* gone */ } return; }
     this.protection = tls ? (tls.requireMlDsa ? 'pinned-pq-tls' : 'hybrid-tls') : 'classical';
     this.remoteFingerprint = tls?.peerFingerprint;
-    if (!this.permitted) { this.close(); return; }
+    if (!this.permitted) { this.refused = true; this.close(); return; }
     try {
       this.dc = tls ? wrapPeerTlsChannel(raw, { server, cert: tls.cert, key: tls.key,
         peerFingerprint: tls.peerFingerprint, requireMlDsa: tls.requireMlDsa }) : raw;
-    } catch { this.close(); return; }
+    } catch { this.setupFailed = true; this.close(); return; }
     this.bindChannel(this.dc, !!tls);
   }
 
@@ -256,13 +289,19 @@ class PeerLink {
       }
     });
     dc.onClosed(() => this.close('channel closed'));
-    dc.onError(() => this.close('channel error'));
+    dc.onError(reason => {
+      if (encrypted && !this.opened) {
+        if (reason === 'Peer TLS certificate verification failed') this.refused = true;
+        else this.setupFailed = true;
+      }
+      this.close('channel error');
+    });
     const open = () => {
       if (this.closed || this.opened) return;
-      if (!this.owner.isPeer(this.peer) || !this.permitted) { this.close(); return; }
+      if (!this.owner.isPeer(this.peer) || !this.permitted) { this.refused = true; this.close(); return; }
       if (encrypted) {
         try { this.owner.confirmHybrid(this.peer); }
-        catch { this.close(); return; }
+        catch { this.refused = true; this.close(); return; }
       }
       this.opened = true; clearTimeout(this.openTimer); this.lastUsed = Date.now(); this.armIdle(this.owner.timings.idleMs);
       if (this.protection === 'pinned-pq-tls' && this.owner.roster) {
@@ -401,13 +440,18 @@ export class PeerLinks {
   /** Outbound attempts in progress, by peer bridgeId. */
   private readonly connecting = new Map<string, Promise<boolean>>();
   /** Failed outbound attempts: when the next one is allowed, and the delay after that. */
-  private readonly backoff = new Map<string, { until: number; delay: number }>();
+  private readonly backoff = new Map<string, { until: number; delay: number; fingerprint: string }>();
+  private readonly now: () => number;
+  private readonly interfaces: typeof networkInterfaces;
+  private readonly userAttempts = new Map<string, number>();
+  private readonly failures = new Map<string, PeerDialResult>();
   private lan?: { dial(peer: LedgerBridge): Promise<boolean>; close(): void };
   private readonly stopRevocation: () => void;
   private stopped = false;
 
   constructor(options: PeerLinksOptions) {
     this.bridgeId = options.bridgeId; this.endpointId = options.endpointId; this.peers = options.peers; this.execute = options.execute;
+    this.now = options.now ?? (() => performance.now()); this.interfaces = options.interfaces ?? networkInterfaces;
     this.hybridTls = options.hybridTls;
     this.roster = options.roster;
     this.iceServers = options.iceServers ?? STUN_SERVERS;
@@ -423,7 +467,9 @@ export class PeerLinks {
   /** Called whenever a data link to a peer becomes usable, whichever side opened it. */
   onOpen(listener: (peerBridgeId: string) => void): void { this.openListener = listener; }
 
-  notifyOpen(peer: LedgerBridge): void { this.openListener?.(peer.bridgeId); }
+  notifyOpen(peer: LedgerBridge): void { this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); this.openListener?.(peer.bridgeId); }
+
+  lastDial(peerBridgeId: string): PeerDialResult | undefined { return this.failures.get(peerBridgeId); }
 
   setLan(lan: { dial(peer: LedgerBridge): Promise<boolean>; close(): void }): void {
     this.lan = lan;
@@ -551,53 +597,81 @@ export class PeerLinks {
     if (this.open(peer.bridgeId)) return Promise.resolve(true);
     const running = this.connecting.get(peer.bridgeId);
     if (running) return running;
-    const wait = this.backoff.get(peer.bridgeId);
-    if (wait && wait.until > Date.now()) return Promise.resolve(false);
+    const fingerprint = networkFingerprint(this.interfaces);
+    const now = this.now();
+    const user = options.discovery === 'user';
+    const lastUser = this.userAttempts.get(peer.bridgeId);
+    if (user && lastUser !== undefined && now - lastUser < 10_000) return Promise.resolve(false);
+    const previous = this.backoff.get(peer.bridgeId);
+    const wait = previous?.fingerprint === fingerprint ? previous : undefined;
+    if (!user && wait && wait.until > now) return Promise.resolve(false);
+    if (user) this.userAttempts.set(peer.bridgeId, now);
     const attempt = (async () => {
-      if (await this.dial(peer, signal, options.publicIce !== false)) return true;
-      if (this.open(peer.bridgeId)) return true;
-      return !!options.remoteFallback && !this.stopped && this.isPeer(peer) && this.dial(peer, options.remoteFallback, true);
-    })().then(ok => {
-      if (ok) this.backoff.delete(peer.bridgeId);
-      else {
-        const delay = Math.min(wait ? wait.delay * 2 : this.timings.backoffMs, this.timings.backoffMaxMs);
-        this.backoff.set(peer.bridgeId, { until: Date.now() + delay, delay });
+      let result = await this.dial(peer, signal, options.publicIce !== false);
+      if (result.ok || this.open(peer.bridgeId)) return true;
+      if (result.fallback && options.remoteFallback && !this.stopped && this.isPeer(peer)) {
+        const introduced = result;
+        result = await this.dial(peer, options.remoteFallback, options.publicIce !== false);
+        if (!result.ok && result.outcome === 'no-signal' && introduced.outcome === 'no-path') result = introduced;
       }
-      return ok;
+      if (result.ok || this.open(peer.bridgeId)) return true;
+      if (!this.stopped && this.isPeer(peer)) {
+        this.failures.set(peer.bridgeId, { outcome: result.outcome, at: Date.now() });
+        this.log(`[Peers] Direct link not opened: ${result.outcome}`);
+      }
+      return false;
+    })().then(ok => {
+      if (ok || this.open(peer.bridgeId)) { this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); return true; }
+      if (!user && !this.stopped && this.isPeer(peer)) {
+        const delay = Math.min(wait ? wait.delay * 2 : this.timings.backoffMs, this.timings.backoffMaxMs);
+        this.backoff.set(peer.bridgeId, { until: this.now() + delay, delay, fingerprint });
+      }
+      return false;
     }).finally(() => { this.connecting.delete(peer.bridgeId); });
     this.connecting.set(peer.bridgeId, attempt);
     return attempt;
   }
 
-  private async dial(peer: LedgerBridge, signal: PeerLinkSignal, publicIce: boolean): Promise<boolean> {
-    if (this.links.size >= MAX_LINKS) return false;
+  private async dial(peer: LedgerBridge, signal: PeerLinkSignal, publicIce: boolean): Promise<{ ok: boolean; outcome: PeerDialOutcome; fallback: boolean }> {
+    const fail = (outcome: PeerDialOutcome, fallback = false) => ({ ok: false, outcome, fallback });
+    if (this.links.size >= MAX_LINKS) return fail('no-signal');
     const pairId = randomUUID();
     let link: PeerLink | undefined;
+    let stage: 'identity' | 'setup' | 'signal' | 'description' | 'negotiate' | 'ice' = 'identity';
+    let srflx = false;
     try {
       const identity = this.identity(peer);
+      stage = 'setup';
       const pc = this.factory(`ftown-link-${pairId}`, { iceServers: publicIce ? [...this.iceServers] : [] });
       link = new PeerLink(this, pc, peer, pairId);
       this.links.add(link);
       const gathered = this.gathered(link);
-      // The native socket can open before signaling completes. Bind application I/O only after validating the answer.
       const dc = pc.createDataChannel(PEER_LINK_LABEL);
       const offer = await gathered;
-      if (link.isClosed) return false;
-      if (!offer || offer.type !== 'offer') throw new Error('No offer');
-      const answer = await Promise.race([signal({ pairId, sdp: advertise(offer.sdp, identity?.localFingerprint) }), link.whenClosed]);
-      if (link.isClosed) return false;
-      if (!answer || typeof answer.sdp !== 'string' || !answer.sdp || answer.sdp.length > MAX_LINK_SDP_CHARS) throw new Error('Invalid answer');
+      if (link.isClosed || !offer || offer.type !== 'offer') return fail('no-signal');
+      const advertised = advertise(offer.sdp, identity?.localFingerprint);
+      stage = 'signal';
+      const answer = await Promise.race([signal({ pairId, sdp: advertised }), link.whenClosed]);
+      if (link.isClosed || !answer) return fail('no-signal', true);
+      stage = 'description';
+      if (typeof answer.sdp !== 'string' || !answer.sdp || answer.sdp.length > MAX_LINK_SDP_CHARS) return fail('refused');
       const remote = readDescription(answer.sdp);
+      srflx = /(?:^|\s)typ\s+srflx(?:\s|$)/im.test(remote.sdp);
+      stage = 'negotiate';
       const tls = this.negotiate(peer, identity, remote.fingerprint);
+      stage = 'description';
       pc.setRemoteDescription(remote.sdp, 'answer');
+      stage = 'ice';
       link.bind(dc, false, tls);
-      if (!await link.whenOpen()) throw new Error('the connection did not open');
-      return true;
+      if (!await link.whenOpen()) return fail(link.refused ? 'refused' : link.setupFailed ? 'no-signal' : 'no-path', !link.refused && !link.setupFailed && !srflx);
+      return { ok: true, outcome: 'no-path', fallback: false };
     } catch (error) {
-      // Preserve the negotiation failure for diagnostics when callers have no data connection.
-      this.log(`[Peers] Direct link to ${peer.label || peer.bridgeId} not opened: ${error instanceof Error ? error.message : String(error)}`);
-      link?.close();
-      return false;
+      if (stage === 'signal' && error instanceof PeerLinkRefusedError) return fail('refused');
+      if (stage === 'identity' || stage === 'negotiate' || stage === 'description') return fail('refused');
+      if (stage === 'signal') return fail('no-signal', true);
+      return fail('no-signal');
+    } finally {
+      if (link && !link.isOpen) link.close();
     }
   }
 

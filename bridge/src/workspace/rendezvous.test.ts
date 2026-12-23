@@ -37,7 +37,8 @@ test('a local-only bridge introduces two trusted peers on one direct hop with op
     dataDir: roots[index], snapshot: () => roster, memberId: member.id, signingKey: loadPeerPqIdentity(roots[index])!.key,
     localOnly: true, brokerOrigin: 'https://broker.example', presence: true,
     linked: () => links[index].map(peer => members[peer].id),
-    accept: async (source, offer) => {
+    accept: async (source, offer, publicIce) => {
+      assert.equal(publicIce, false);
       assert.equal(index, 2);
       assert.equal(source, members[0].id);
       assert.equal(offer.sdp, offerSdp);
@@ -52,6 +53,56 @@ test('a local-only bridge introduces two trusted peers on one direct hop with op
   t.after(() => nodes.forEach(node => node.close()));
   for (const node of nodes) {
     assert.equal(node.publicIceAllowed, false);
+    node.start();
+  }
+  const offer = { pairId: randomUUID(), sdp: offerSdp };
+  assert.deepEqual(await nodes[0].exchange(members[2].id, offer, 'introduction'), { sdp: answerSdp });
+  assert.deepEqual(seen.map(message => message.type), ['introduce', 'deliver']);
+  assert.ok(!JSON.stringify(seen).includes('192.0.2.13'));
+  assert.equal(await nodes[1].receiveIntroduction(members[0].id, seen[0]), null);
+  assert.equal(accepts, 1);
+  roster = { ...roster, members: members.slice(1), revoked: [members[0].id] };
+  assert.equal(await nodes[2].receiveIntroduction(members[1].id, seen[1]), null);
+  await assert.rejects(nodes[0].exchange(members[2].id, offer, 'introduction'), /unavailable/);
+  assert.equal(publicFetch.mock.callCount(), 0);
+});
+
+test('a brokerless non-local bridge introduces peers with public ICE', {
+  skip: !workspaceRendezvousCryptoAvailable(),
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ftown-workspace-rendezvous-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const publicFetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected public request'); });
+  const roots = ['a', 'b', 'c'].map(name => join(root, name));
+  const workspaceId = newSignalId();
+  const members = await Promise.all(roots.map(dataDir => localWorkspaceMember(dataDir, workspaceId)));
+  let roster: WorkspaceSnapshot = {
+    workspaceId, generation: 1, revision: 0, head: newSignalId(), policy: 'strict', writerId: members[0].id,
+    leaseUntil: Date.now() + 60_000, members, revoked: [],
+  };
+  const links = [[1], [0, 2], [1]];
+  const seen: Introduction[] = [];
+  let accepts = 0;
+  const nodes = members.map((member, index) => new WorkspaceRendezvous({
+    dataDir: roots[index], snapshot: () => roster, memberId: member.id, signingKey: loadPeerPqIdentity(roots[index])!.key,
+    localOnly: false, brokerOrigin: undefined, presence: true,
+    linked: () => links[index].map(peer => members[peer].id),
+    accept: async (source, offer, publicIce) => {
+      assert.equal(publicIce, true);
+      assert.equal(index, 2);
+      assert.equal(source, members[0].id);
+      assert.equal(offer.sdp, offerSdp);
+      accepts++;
+      return { sdp: answerSdp };
+    },
+    introduce: async (destination, message) => {
+      seen.push(message);
+      return nodes[members.findIndex(peer => peer.id === destination)].receiveIntroduction(member.id, message);
+    },
+  }));
+  t.after(() => nodes.forEach(node => node.close()));
+  for (const node of nodes) {
+    assert.equal(node.publicIceAllowed, true);
     node.start();
   }
   const offer = { pairId: randomUUID(), sdp: offerSdp };
@@ -310,4 +361,11 @@ test('overlapping broker exchanges receive replies published before the second s
   await publishingOnClose.promise;
   exchange.close();
   await stopped;
+});
+
+test('public ICE policy is independent of broker availability', () => {
+  const options = { localOnly: false } as ConstructorParameters<typeof WorkspaceRendezvous>[0];
+  const node = new WorkspaceRendezvous(options);
+  assert.equal(node.publicIceAllowed, true);
+  node.close();
 });
