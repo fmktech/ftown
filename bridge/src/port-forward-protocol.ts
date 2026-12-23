@@ -60,7 +60,7 @@ export interface PortForwardTimings {
   openMs: number;
   /** Serving end: the whole TCP connect, over both loopback addresses. */
   connectMs: number;
-  /** One send() on a link. A backstop: the link itself fails a send that makes no progress, but one that waits its turn may take long. */
+  /** One send() on a link. A backstop: the link itself closes when it shows no life, but a send that waits its turn may take long. */
   sendMs: number;
   /** Delay before CREDIT below both batch limits is returned. */
   creditIdleMs: number;

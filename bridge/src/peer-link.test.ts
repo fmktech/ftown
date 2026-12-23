@@ -1240,7 +1240,10 @@ async function slowLink(t: TestContext) {
   const [self, other] = await members();
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const checks = { roster: 0, trust: 0 };
-  const b: PinnedBridge = pinnedBridge(t, self, [other], { now: () => Date.now(), peers: () => { checks.roster++; return b.peers; } });
+  const lines: string[] = [];
+  let sendRoster: (frame: string) => boolean = () => false;
+  const b: PinnedBridge = pinnedBridge(t, self, [other], { now: () => Date.now(), peers: () => { checks.roster++; return b.peers; }, log: line => { lines.push(line); },
+    roster: { attach: (_peer, send) => { sendRoster = send; return { draining: () => false, receive() {}, close() {} }; }, close() {} } });
   b.trust.accepts = () => { checks.trust++; return true; };
   const dc = new SlowChannel();
   assert.equal(b.links.adoptLan(other.entry, 'lan', dc, other.tls.fingerprint256), true);
@@ -1252,8 +1255,12 @@ async function slowLink(t: TestContext) {
     (error: unknown) => { outcomes.push(`${name} ${error instanceof PeerLinkError ? error.reason : String(error)}`); });
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const tick = async (ms: number) => { t.mock.timers.tick(ms); await settle(); };
+  const advance = async (ms: number) => { for (let left = ms; left > 0; left -= 100) await tick(Math.min(left, 100)); };
   const seen = async () => { await settle(); return outcomes.splice(0); };
-  return { b, dc, checks, send, track, tick, seen, settle, sent: () => dc.sent.splice(0).map(String) };
+  /** A request that stays unanswered; it rejects when the link closes. */
+  const request = () => { void b.links.exchange('other', envelope(self, other, outbound('lan')), 300_000, false, 15_000).then(() => {}, () => {}); };
+  return { b, dc, checks, send, track, tick, advance, seen, settle, request, roster: () => sendRoster('frame'), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
+    reason: () => /, ([^,]+)\)$/.exec(lines.at(-1) ?? '')?.[1], sent: () => dc.sent.splice(0).map(String) };
 }
 
 test('128 senders on a full link cost one poll of the buffer and one trust check per frame, and their frames leave in order', async t => {
@@ -1303,37 +1310,88 @@ test('on a slowly draining link every stream gets its turn, however long a round
   await Promise.all(streams);
 });
 
-test('senders fail together when the buffer has not shrunk for 15 s since it last did or a frame last left', async t => {
-  const { b, dc, track, tick, seen, sent } = await slowLink(t);
-  const advance = async (ms: number) => { for (let left = ms; left > 0; left -= 100) await tick(Math.min(left, 100)); };
-  void track('a');
-  await advance(10_000);
-  void track('b');
-  dc.buffered -= 1;
-  dc.buffered += 10;
-  await advance(4_900);
-  dc.buffered -= 1;
-  await advance(14_900);
-  assert.deepEqual(await seen(), []);
-  dc.buffered = FULL;
-  await advance(100);
-  assert.deepEqual([sent(), await seen()], [['a'], ['a sent']]);
-  void track('c');
-  // Growth is no progress.
-  await advance(5_000); dc.buffered += 1_000;
-  await advance(9_900);
-  assert.deepEqual(await seen(), []);
-  await advance(100);
-  assert.deepEqual(await seen(), ['b lost', 'c lost']);
-  assert.equal(b.links.status().length, 1);
+test('a buffer that stands still for 45 s and then empties at once drops nobody', async t => {
+  const { dc, track, advance, seen, sent, open } = await slowLink(t);
+  void track('a'); void track('b');
+  for (let round = 0; round < 3; round++) {
+    await advance(45_000);
+    assert.deepEqual(await seen(), []);
+    dc.buffered = 0;
+    await advance(100);
+    assert.deepEqual([sent(), await seen()], [['a', 'b'], ['a sent', 'b sent']]);
+    dc.buffered = FULL + 1;
+    void track('a'); void track('b');
+  }
+  assert.equal(open(), true);
+});
 
-  // A sender that comes later gets its own 15 s.
-  void track('d');
-  await advance(14_900);
-  assert.deepEqual(await seen(), []);
-  dc.buffered = 0;
+test('a link whose full buffer shows no life for 60 s closes, which fails every waiting sender', async t => {
+  const { dc, send, track, advance, seen, open, reason } = await slowLink(t);
+  void track('a');
+  await advance(50_000);
+  void track('b');
+  // Growth is no life.
+  dc.buffered += 1_000;
+  await advance(9_900);
+  assert.deepEqual([open(), await seen()], [true, []]);
   await advance(100);
-  assert.deepEqual([sent(), await seen()], [['d'], ['d sent']]);
+  assert.deepEqual([open(), reason(), await seen()], [false, 'send stalled', ['a lost', 'b lost']]);
+  await assert.rejects(send(Buffer.from('late')), unsent);
+});
+
+test('a full link stays open while anything arrives, or while its buffer shrinks at all', async t => {
+  const { dc, track, advance, seen, open } = await slowLink(t);
+  dc.buffered = FULL + 100;
+  void track('a');
+  for (const life of [() => dc.receive(Buffer.of(0)), () => dc.receive(Buffer.from('frame')), () => dc.receive(ROSTER_PREFIX), () => { dc.buffered -= 1; }]) {
+    await advance(59_000);
+    life();
+  }
+  await advance(59_900);
+  assert.deepEqual([open(), await seen()], [true, []]);
+  await advance(200);
+  assert.equal(open(), false);
+});
+
+test('time without traffic does not count when frames start to wait, whatever is sent first', async t => {
+  for (const first of ['binary', 'text', 'roster'] as const) {
+    t.mock.timers.reset();
+    const { dc, track, tick, advance, request, roster, open } = await slowLink(t);
+    dc.buffered = 0;
+    for (let minutes = 0; minutes < 60; minutes++) await tick(60_000);
+    dc.onSent = () => { dc.buffered += 500; };
+    if (first === 'text') request(); else if (first === 'roster') roster();
+    void track('burst');
+    dc.buffered += FULL;
+    void track('waits');
+    // The request must not decide here.
+    await advance(14_000);
+    assert.equal(open(), true, first);
+    dc.receive(Buffer.of(0));
+    await advance(59_900);
+    assert.equal(open(), true, first);
+    await advance(200);
+    assert.equal(open(), false, first);
+  }
+});
+
+test('what left the buffer between two writes counts as life, although it holds more than before the first', async t => {
+  for (const first of ['binary', 'text'] as const) {
+    t.mock.timers.reset();
+    const { dc, track, advance, roster, open } = await slowLink(t);
+    dc.buffered = 0;
+    dc.onSent = () => { dc.buffered += 100_000; };
+    if (first === 'text') roster(); else void track('x'.repeat(100_000));
+    await advance(50_000);
+    dc.buffered -= 10_000;
+    void track('y');
+    dc.buffered += FULL;
+    void track('waits');
+    await advance(59_900);
+    assert.equal(open(), true, first);
+    await advance(100);
+    assert.equal(open(), false, first);
+  }
 });
 
 test('waiting senders fail at once when the link closes, at the next poll when its channel ended, and none is sent once trust is withdrawn', async t => {
@@ -1434,48 +1492,50 @@ test('a link on which nothing arrives after a request is closed after silentMs; 
   assert.equal(open(), true);
 });
 
-test('a request without any sign of life keeps the link only while its send buffer drains', async t => {
-  const [self, other] = await members();
-  for (const senders of [0, 3]) {
+test('an unanswered request closes a silent link at the first check when its buffer is empty, and only after 60 s without life when it is not', async t => {
+  for (const [buffered, closesAt] of [[0, 15_000], [1_000, 60_000], [FULL + 1, 60_000]]) {
     t.mock.timers.reset();
-    const { b, dc, track, tick, seen } = await slowLink(t);
-    const open = () => b.links.isLinkOpen(other.id, inbound('lan'));
-    const advance = async (ms: number) => { for (let left = ms; left > 0; left -= 100) await tick(Math.min(left, 100)); };
-    dc.buffered = FULL + 1_000;
-    for (let i = 0; i < senders; i++) void track(`frame ${i}`);
-    const answered = assert.rejects(b.links.exchange('other', envelope(self, other, outbound('lan')), 300_000, false, 15_000), lost);
-    for (let period = 0; period < 4; period++) {
-      for (const half of [7_500, 7_500]) {
-        dc.buffered -= 10;
-        // With waiting frames the queue saw it shrink, even if the buffer holds more again when the period ends.
-        if (senders) { await tick(2); dc.buffered += 1_000; await advance(half - 2); } else await advance(half);
-      }
-      assert.equal(open(), true, `${senders} senders, period ${period}`);
-    }
-    assert.deepEqual(await seen(), []);
-    await advance(14_900);
-    assert.equal(open(), true, `${senders} senders, not yet a period`);
-    await advance(100);
-    assert.equal(open(), false, `${senders} senders, one period after draining stopped`);
-    await answered;
+    const { dc, tick, advance, request, open, reason } = await slowLink(t);
+    dc.buffered = 0;
+    dc.onSent = () => { dc.buffered = buffered; };
+    request();
+    await advance(closesAt - 1);
+    assert.equal(open(), true, `${buffered} buffered`);
+    await tick(1);
+    assert.deepEqual([open(), reason()], [false, 'no answer'], `${buffered} buffered`);
   }
 });
 
-test('a request without any sign of life closes a link whose buffer is empty or stands still at the first check', async t => {
-  const [self, other] = await members();
-  for (const buffered of [0, 1_000, FULL + 1]) {
+test('a silent link with an unanswered request stays open when a batch leaves its buffer after 45 s', async t => {
+  const { dc, tick, advance, request, open } = await slowLink(t);
+  dc.buffered = 0;
+  dc.onSent = () => { dc.buffered = FULL; };
+  request();
+  await advance(44_900);
+  dc.buffered = 1_000;
+  await advance(60_000);
+  assert.equal(open(), true);
+  await tick(100);
+  assert.equal(open(), false);
+});
+
+test('a request that waited behind a batch has a full period for its answer after the batch left', async t => {
+  for (const answered of [false, true]) {
     t.mock.timers.reset();
-    const { b, dc, tick } = await slowLink(t);
-    dc.buffered = buffered;
-    // The request itself passes through the buffer, which says nothing about the other end.
-    dc.onSent = () => { dc.buffered += 500; };
-    const answered = assert.rejects(b.links.exchange('other', envelope(self, other, outbound('lan')), 300_000, false, 15_000), lost);
-    await tick(1); dc.buffered = buffered;
-    await tick(14_998);
-    assert.equal(b.links.isLinkOpen(other.id, inbound('lan')), true);
+    const { dc, tick, advance, request, open, reason } = await slowLink(t);
+    dc.buffered = FULL;
+    request();
+    await advance(44_000);
+    dc.buffered = 0;
+    await advance(1_000);
+    assert.equal(open(), true);
+    await advance(5_000);
+    if (answered) dc.receive(Buffer.of(0));
+    await advance(9_999);
+    assert.equal(open(), true);
     await tick(1);
-    assert.equal(b.links.isLinkOpen(other.id, inbound('lan')), false, `${buffered} buffered`);
-    await answered;
+    assert.equal(open(), answered);
+    if (answered) { await advance(60_000); assert.equal(open(), true); } else assert.equal(reason(), 'no answer');
   }
 });
 

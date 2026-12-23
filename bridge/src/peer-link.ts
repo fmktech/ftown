@@ -43,8 +43,8 @@ const KEEPALIVE = Buffer.of(0);
 /** Binary frames wait while more than this is buffered on the channel. */
 const SEND_BUFFER_LIMIT = 2 * 1024 * 1024;
 const SEND_POLL_MS = 2;
-/** Waiting frames fail once the buffer has not shrunk for this long. */
-const SEND_STALL_MS = 15_000;
+/** A link with data to send closes after this long without life. Node reports a TCP batch as sent only when all of it is, which can take most of a minute. */
+const LINK_STALL_MS = 60_000;
 export const MAX_LINK_SDP_CHARS = 20_000;
 
 const HYBRID_ATTRIBUTE = 'a=x-ftown-peer-tls';
@@ -281,8 +281,8 @@ class PeerLink {
   private readonly waiting = new Set<WaitingFrame>();
   private sendTimer?: ReturnType<typeof setTimeout>;
   private sendLevel = 0;
-  private sendShrinks = 0;
-  private sendProgressAt = 0;
+  /** When something last arrived, or the send buffer was last seen empty or lower than before. */
+  private lifeAt = 0;
   private lastUsed = Date.now();
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
@@ -369,6 +369,7 @@ class PeerLink {
   private bindChannel(dc: LinkDataChannel, encrypted: boolean): void {
     dc.onMessage(message => {
       this.received += 1;
+      this.lifeAt = this.owner.now();
       if (!this.isOpen && !this.drainingRoster) return;
       if (typeof message === 'string' && message.startsWith(ROSTER_PREFIX)) {
         if (!this.roster || (!this.drainingRoster && !this.owner.isPeer(this.peer))) { this.close(); return; }
@@ -397,10 +398,10 @@ class PeerLink {
         try { this.owner.confirmHybrid(this.peer); }
         catch { this.refused = true; this.close(); return; }
       }
-      this.opened = true; clearTimeout(this.openTimer); this.lastUsed = Date.now(); this.armIdle(this.owner.timings.idleMs);
+      this.opened = true; clearTimeout(this.openTimer); this.lastUsed = Date.now(); this.lifeAt = this.owner.now(); this.armIdle(this.owner.timings.idleMs);
       if (this.protection === 'pinned-pq-tls' && this.owner.roster) {
         this.roster = this.owner.roster.attach({ id: this.peer.endpoint.id, fingerprint: this.remoteFingerprint!, local: this.owner.endpointId },
-          frame => (this.drainingRoster || (this.isOpen && this.owner.isPeer(this.peer))) && (dc.sendMessage(frame) || dc.isOpen()), () => this.close('roster synchronization ended'));
+          frame => (this.drainingRoster || (this.isOpen && this.owner.isPeer(this.peer))) && (this.sendText(dc, frame) || dc.isOpen()), () => this.close('roster synchronization ended'));
       }
       this.owner.log(`[Peers] ${this.physical ? 'Direct' : 'Forwarded'} link open with ${this.name}`);
       if (!this.physical) this.owner.forwardOpened(this.pairId);
@@ -438,12 +439,13 @@ class PeerLink {
     });
   }
 
-  /** Closes the link when nothing arrives for `silentMs`, unless its send buffer drained meanwhile: the request may still wait in it. */
+  /** Closes the link when nothing arrives for `silentMs`. While its send buffer holds data the request may still wait there, so then only a stall
+   *  counts; a buffer that emptied since the last check may have released the request just now, so its period starts again. */
   private watchSilence(pending: Pending, silentMs: number): void {
-    const received = this.received, shrinks = this.sendShrinks, level = this.dc?.bufferedAmount?.() ?? 0;
+    const received = this.received, wasEmpty = this.observeSendBuffer() === 0;
     pending.silentTimer = setTimeout(() => {
       if (this.received !== received) return;
-      if (this.sendShrinks === shrinks && (this.dc?.bufferedAmount?.() ?? 0) >= level) this.close('no answer');
+      if ((this.observeSendBuffer() === 0 && wasEmpty) || this.stalled) this.close('no answer');
       else this.watchSilence(pending, silentMs);
     }, silentMs);
   }
@@ -515,12 +517,29 @@ class PeerLink {
       for (const frame of frameMessage(message)) {
         // The native channel returns false when it queues a valid send. Ordered
         // frames are delivered once the SCTP send buffer drains.
-        if (!dc.sendMessage(frame) && !(dc.isOpen() && dc.bufferedAmount)) return false;
+        if (!this.sendText(dc, frame) && !(dc.isOpen() && dc.bufferedAmount)) return false;
       }
     }
     catch { return false; }
     return true;
   }
+
+  /** Every write looks at the send buffer before and after, so that whatever leaves it between two writes is noticed. */
+  private sendText(dc: LinkDataChannel, frame: string): boolean {
+    this.observeSendBuffer();
+    const sent = dc.sendMessage(frame);
+    this.observeSendBuffer();
+    return sent;
+  }
+
+  private observeSendBuffer(): number {
+    const level = this.dc?.bufferedAmount?.() ?? 0;
+    if (level === 0 || level < this.sendLevel) this.lifeAt = this.owner.now();
+    this.sendLevel = level;
+    return level;
+  }
+
+  private get stalled(): boolean { return this.owner.now() - this.lifeAt >= LINK_STALL_MS; }
 
   /** Hands the frame over at once when nothing waits and the buffer has room; otherwise it waits behind the frames that came before. */
   async sendBinary(frame: Buffer, signal: AbortSignal): Promise<void> {
@@ -528,12 +547,7 @@ class PeerLink {
     if (!dc?.sendMessageBinary) throw new PeerLinkError('unsent');
     signal.throwIfAborted();
     if (this.closed) throw new PeerLinkError('lost');
-    if (this.waiting.size === 0) {
-      const level = dc.bufferedAmount?.() ?? 0;
-      if (level <= SEND_BUFFER_LIMIT) { this.handOver(frame); return; }
-      this.sendLevel = level;
-      this.sendProgressAt = this.owner.now();
-    }
+    if (this.waiting.size === 0 && this.observeSendBuffer() <= SEND_BUFFER_LIMIT) { this.handOver(frame); return; }
     let abort = () => {};
     try {
       await new Promise<void>((resolve, reject) => {
@@ -551,24 +565,22 @@ class PeerLink {
     if (!this.isOpen || !this.owner.isPeer(this.peer)) throw new PeerLinkError('lost');
     const dc = this.dc!;
     if (!dc.sendMessageBinary!(frame) && !dc.isOpen()) throw new PeerLinkError('lost');
+    this.observeSendBuffer();
     this.lastUsed = Date.now();
   }
 
-  /** The only poller of a full link. A frame leaves only after the buffer shrank, so that alone is progress. */
+  /** The only poller of a full link. A stall ends the link and not only its frames: the other end must learn that its streams are over. */
   private sendWaiting(): void {
     this.sendTimer = undefined;
     const dc = this.dc!;
     for (const entry of this.waiting) {
       if (!dc.isOpen()) { this.failWaiting(); return; }
-      const level = dc.bufferedAmount?.() ?? 0;
-      if (level < this.sendLevel) { this.sendShrinks += 1; this.sendProgressAt = this.owner.now(); }
-      this.sendLevel = level;
-      if (level > SEND_BUFFER_LIMIT) break;
+      if (this.observeSendBuffer() > SEND_BUFFER_LIMIT) break;
       this.waiting.delete(entry);
       try { this.handOver(entry.frame); entry.resolve(); } catch (error) { entry.reject(error); }
     }
     if (this.waiting.size === 0) return;
-    if (this.owner.now() - this.sendProgressAt >= SEND_STALL_MS) this.failWaiting();
+    if (this.stalled) this.close('send stalled');
     else this.sendTimer ??= setTimeout(() => this.sendWaiting(), SEND_POLL_MS);
   }
 
@@ -905,8 +917,8 @@ export class PeerLinks {
 
   /**
    * Sends one sealed packet to the peer over the open link named by `packet.channel` and resolves with its sealed answer. With `silentMs`,
-   * the link closes when the request is unanswered after that long, nothing at all arrived on the link since it was sent and the send buffer
-   * did not drain; while it drains, the check repeats.
+   * the link closes when the request is unanswered after that long and nothing at all arrived on the link since it was sent. While data waits
+   * in the send buffer, or left it since the last check, the check repeats; with data waiting the link closes only after a stall.
    */
   exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number): Promise<SecureEnvelope> {
     for (const link of this.links) {

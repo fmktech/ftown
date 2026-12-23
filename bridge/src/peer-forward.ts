@@ -137,7 +137,7 @@ export class PeerForwarder {
 
   constructor(private readonly o: Options) {
     this.timing = {
-      // Tunnel frames wait their turn on a shared link, which itself fails a send after 15 s without progress.
+      // Tunnel frames wait their turn on a shared link, which itself closes after 60 s without life.
       setupMs: 5000, sendMs: 120_000, tlsOpenMs: 10000, idleMs: 15 * 60 * 1000, creditIdleMs: 0, setTimer: timer, ...o.timings,
     };
     this.limit = { ...defaultLimits, ...o.limits };
