@@ -1074,3 +1074,20 @@ test('a rendezvous with neither introduction nor broker records no-signal', asyn
   assert.equal(noted, true);
   assert.equal(control.connectionError('desk'), 'Desk did not answer.');
 });
+
+test('no rendezvous and no relay records no-signal', async () => {
+  const peer = { bridgeId: 'desk', label: 'Desk', endpoint: { id: 'endpoint' }, approvedAt: Date.now() } as any;
+  const security = { bridgeId: 'self', peerBridges: () => [peer] } as any;
+  let noted = false;
+  let dial: { outcome: 'no-signal' | 'no-path'; at: number } = { outcome: 'no-path', at: Date.now() };
+  const control = new PeerControl(security, { peerChannel: () => null, peerExchange: async () => { throw new Error('relay'); } }, {
+    channel: () => null, exchange: async () => { throw new Error('closed'); },
+    ensure: async () => { throw new Error('should not dial'); },
+    ensureLan: async () => false,
+    noteNoSignal: () => { noted = true; dial = { outcome: 'no-signal', at: Date.now() }; },
+    lastDial: () => dial,
+  });
+  assert.equal(await control.connectDirect('desk', 'user'), false);
+  assert.equal(noted, true);
+  assert.equal(control.connectionError('desk'), 'Desk did not answer.');
+});

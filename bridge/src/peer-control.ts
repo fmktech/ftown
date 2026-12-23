@@ -338,7 +338,7 @@ export class PeerControl {
         if (!remote) { direct.noteNoSignal?.(peer.bridgeId); return false; }
         return direct.ensure(peer, remote, { publicIce: rendezvous.publicIceAllowed ?? false, discovery });
       }
-      if (!this.transport.peerChannel()) return false;
+      if (!this.transport.peerChannel()) { direct.noteNoSignal?.(peer.bridgeId); return false; }
       return direct.ensure(peer, async offer => {
         const answer = await this.request(peer, this.relay(peer), 'POST', '/api/peers/link', offer, LINK_SIGNAL_TIMEOUT_MS);
         if (answer.status === 401 || answer.status === 403) throw new PeerLinkRefusedError();

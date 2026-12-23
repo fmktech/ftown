@@ -658,7 +658,9 @@ export class PeerLinks {
     const bypassReady = bypassAt === undefined || now - bypassAt >= 60_000;
     // A changed network may dial immediately. Automated callers get that once a minute and keep the accumulated delay.
     const networkBypass = !user && previous !== undefined && previous.fingerprint !== fingerprint && previous.until > now && bypassReady;
-    if ((!user || insideFloor) && previous && !networkBypass && previous.until > now) return Promise.resolve(false);
+    // A user dial inside the floor does not go out and does not move the window. Opening a link still clears it.
+    if (insideFloor) return Promise.resolve(false);
+    if (!user && previous && !networkBypass && previous.until > now) return Promise.resolve(false);
     if (networkBypass) this.networkBypassAt.set(peer.bridgeId, now);
     if (user) this.userAttempts.set(peer.bridgeId, now);
     const attempt = (async () => {
@@ -706,7 +708,8 @@ export class PeerLinks {
       const offer = await gathered;
       if (link.isClosed || !offer || offer.type !== 'offer') return fail('no-signal');
       offerSrflx = hasSrflx(offer.sdp);
-      const advertised = advertise(offer.sdp, identity?.localFingerprint);
+      const localSdp = publicIce ? offer.sdp : retainPrivateHosts(offer.sdp);
+      const advertised = advertise(localSdp, identity?.localFingerprint);
       stage = 'signal';
       const answer = await Promise.race([signal({ pairId, sdp: advertised }), link.whenClosed]);
       if (link.isClosed || !answer) return fail('no-signal', true);
@@ -721,7 +724,7 @@ export class PeerLinks {
       stage = 'ice';
       link.bind(dc, false, tls);
       if (!await link.whenOpen()) {
-        if (link.refused || link.rawOpened) return fail('refused');
+        if (link.refused || link.rawOpened || link.setupFailed) return fail('refused');
         return fail('no-path', !(offerSrflx && answerSrflx));
       }
       return { ok: true, outcome: 'no-path', fallback: false };
@@ -757,7 +760,8 @@ export class PeerLinks {
       pc.setRemoteDescription(publicIce ? remote.sdp : retainPrivateHosts(remote.sdp), 'offer');
       const answer = await gathered;
       if (link.isClosed || !answer || answer.type !== 'answer' || answer.sdp.length > MAX_LINK_SDP_CHARS) throw new Error('No answer');
-      return { sdp: advertise(answer.sdp, tls?.localFingerprint) };
+      const answerSdp = publicIce ? answer.sdp : retainPrivateHosts(answer.sdp);
+      return { sdp: advertise(answerSdp, tls?.localFingerprint) };
     } catch (error) {
       link.close();
       throw error;

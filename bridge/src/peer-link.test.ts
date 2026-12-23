@@ -419,6 +419,22 @@ test('an asynchronous encrypted transport failure does not retry broker or claim
 });
 
 
+test('repeated user dials inside the floor make one attempt and keep its outcome', async t => {
+  let now = 0; let calls = 0;
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], now: () => now, log() {},
+    execute: async () => { throw new Error('unexpected'); }, factory: () => { calls++; throw new Error('factory'); } });
+  t.after(() => links.closeAll());
+  for (let i = 0; i < 8; i++) {
+    now = i * 1_000;
+    assert.equal(await links.ensure(peer, async () => ({ sdp: description }), { discovery: 'user' }), false);
+  }
+  assert.equal(calls, 1);
+  assert.equal(links.lastDial(peer.bridgeId)?.outcome, 'no-signal');
+  now = 10_000;
+  assert.equal(await links.ensure(peer, async () => ({ sdp: description }), { discovery: 'user' }), false);
+  assert.equal(calls, 2);
+});
+
 test('a user dial goes out after an open link drops inside the floor', async t => {
   let now = 0; let calls = 0; let state: (next: string) => void = () => {};
   const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], now: () => now, log() {},
@@ -501,6 +517,55 @@ test('a raw channel that dies before the secure link opens is refused without a 
   const answer = description.replace('m=', `a=x-ftown-peer-tls:1 ${tlsFingerprint}\r\nm=`);
   assert.equal(await links.ensure(peer, async () => ({ sdp: answer }), { remoteFallback: async () => { fallback++; throw new Error('offline'); } }), false);
   assert.equal(fallback, 0); assert.equal(links.lastDial(peer.bridgeId)?.outcome, 'refused');
+});
+
+const localGatheredSdp = [
+  'v=0', 's=-', 't=0 0',
+  'a=candidate:1 1 UDP 2130706431 192.168.1.5 9 typ host',
+  'a=candidate:2 1 UDP 1694498815 2001:db8::9 9 typ host',
+  'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', '',
+].join('\r\n');
+const localPrivateSdp = [
+  'v=0', 's=-', 't=0 0',
+  'a=candidate:1 1 UDP 2130706431 192.168.1.5 9 typ host',
+  'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', '',
+].join('\r\n');
+
+test('local-only offer and answer omit our own public host candidates', async t => {
+  const connection = (type: 'offer' | 'answer'): LinkPeerConnection => ({
+    createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+    gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {},
+    onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); },
+    localDescription: () => ({ type, sdp: localGatheredSdp }),
+    setRemoteDescription() {}, close() {},
+  });
+  const options = { bridgeId: 'self', endpointId: 'me', peers: () => [peer], execute: async () => { throw new Error('unexpected'); }, log() {} };
+  let offered = '';
+  const dialer = new PeerLinks({ ...options, factory: () => connection('offer') });
+  t.after(() => dialer.closeAll());
+  await dialer.ensure(peer, async offer => { offered = offer.sdp; throw new Error('stop'); }, { publicIce: false });
+  assert.equal(offered, localPrivateSdp);
+  const answerer = new PeerLinks({ ...options, factory: () => connection('answer') });
+  t.after(() => answerer.closeAll());
+  assert.equal((await answerer.accept(peer, 'local', description, false)).sdp, localPrivateSdp);
+  const publicSide = new PeerLinks({ ...options, factory: () => connection('answer') });
+  t.after(() => publicSide.closeAll());
+  assert.match((await publicSide.accept(peer, 'public', description, true)).sdp, /2001:db8::9/);
+});
+
+test('a TLS wrapper that throws before the raw channel opens is refused without a broker retry', async t => {
+  let fallback = 0;
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], execute: async () => { throw new Error('unexpected'); }, log() {},
+    hybridTls: { available: true, requireHybrid: false, cert: '', key: '', fingerprint, has: () => false, remember() {} },
+    factory: () => ({ createDataChannel: () => ({ isOpen: () => false, onOpen() {}, onClosed() {}, onError() {}, onMessage() {}, close() {}, sendMessage: () => true }),
+      gatheringState: () => 'complete', onLocalCandidate() {}, onStateChange() {}, onDataChannel() {},
+      onGatheringStateChange(cb) { queueMicrotask(() => cb('complete')); }, localDescription: () => ({ type: 'offer', sdp: description }),
+      setRemoteDescription() {}, close() {} }) });
+  t.after(() => links.closeAll());
+  const answer = description.replace('m=', `a=x-ftown-peer-tls:1 ${fingerprint}\r\nm=`);
+  assert.equal(await links.ensure(peer, async () => ({ sdp: answer }), { remoteFallback: async () => { fallback++; throw new Error('offline'); } }), false);
+  assert.equal(fallback, 0);
+  assert.equal(links.lastDial(peer.bridgeId)?.outcome, 'refused');
 });
 
 test('an explicit signalling refusal is reported without broker fallback', async t => {
