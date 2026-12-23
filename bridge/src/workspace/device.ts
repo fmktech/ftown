@@ -102,16 +102,23 @@ function privateFile(path: string, maxBytes = 64_000): string {
 type KeyMaterial = { privateKey: string; publicKey: string };
 const kemPath = (dir: string) => join(dir, 'security', 'workspace-rendezvous-key.json');
 type RendezvousKeyMaterial = KeyMaterial & { secret?: string; digest?: string };
+/** Digest of the last key file per path whose key pair was checked; the check is costly and the file rarely changes. */
+const checkedKeyFiles = new Map<string, string>();
 export function loadWorkspaceRendezvousKey(dir: string): RendezvousKeyMaterial | null {
   const path = kemPath(dir);
   if (!existsSync(path)) return null;
-  const material = JSON.parse(privateFile(path)) as RendezvousKeyMaterial;
-  const key = createPublicKey(material.privateKey);
-  if (
-    String(key.asymmetricKeyType) !== 'ml-kem-1024' ||
-    key.export({ format: 'der', type: 'spki' }).toString('base64url') !== material.publicKey
-  )
-    throw new Error('Invalid stored rendezvous key');
+  const stored = privateFile(path);
+  const material = JSON.parse(stored) as RendezvousKeyMaterial;
+  const storedDigest = digest(stored);
+  if (checkedKeyFiles.get(path) !== storedDigest) {
+    const key = createPublicKey(material.privateKey);
+    if (
+      String(key.asymmetricKeyType) !== 'ml-kem-1024' ||
+      key.export({ format: 'der', type: 'spki' }).toString('base64url') !== material.publicKey
+    )
+      throw new Error('Invalid stored rendezvous key');
+    checkedKeyFiles.set(path, storedDigest);
+  }
   // Older installations persisted a KEM key without a broker credential. The
   // companion file lets concurrent processes upgrade it without replacing the key.
   const credentialPath = path + '.grant';

@@ -8,14 +8,16 @@ import { join } from 'node:path';
 import test, { beforeEach, type TestContext } from 'node:test';
 import { loadPeerPqIdentity } from '../peer-pq-identity.js';
 import { localWorkspaceMember } from './device.js';
-import type { WorkspaceMember, WorkspaceSnapshot } from './authority.js';
+import {
+  activeWriter, createSigningKey, digest, installWriter, transaction, type WorkspaceMember, type WorkspaceSnapshot,
+} from './authority.js';
 import { createSignalRelay } from './bridge-signal-relay.js';
 import type { RelayChannel, RelayClientOptions } from './pq/relay-client.js';
 import { BrokerCooldownError, resetBrokerGates } from './pq/broker-gate.js';
 import { RendezvousBroker, RendezvousBrokerError } from './rendezvous-client.js';
 import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
-import { BROKER_TOKEN_TTL_MS, newSignalId, parseBrokerRequest, relayLongExpiry, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
-import { WorkspaceRendezvous } from './rendezvous.js';
+import { BROKER_TOKEN_TTL_MS, newSignalId, parseBrokerRequest, relayLongExpiry, rendezvousAddress, rendezvousAuthority, rendezvousNamespace, type SignalFrame } from './rendezvous-wire.js';
+import { PRESENCE_POLL_MS, WorkspaceRendezvous } from './rendezvous.js';
 
 beforeEach(resetBrokerGates);
 
@@ -222,17 +224,22 @@ test('steady state with every bridge linked and five open dashboards stays withi
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'ftown-traffic-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const workspaceId = newSignalId();
   const dirs = ['a', 'b', 'c', 'd'].map(name => join(root, name));
+  // The writer holds a real writer key. Without one its grant refresh can never finish, and every simulated three-second
+  // check reopens its ledger database.
+  const signing = createSigningKey();
+  const workspaceId = digest(Buffer.from(signing.publicKey, 'base64url'));
   const members: WorkspaceMember[] = [];
   for (const dir of dirs) members.push(await localWorkspaceMember(dir, workspaceId));
+  installWriter(dirs[0], signing, members[0], 'strict');
+  const authority = rendezvousAuthority(transaction(dirs[0], activeWriter), workspaceId);
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
   const tally: Tally = new Map();
   const broker = fakeBroker(tally);
   t.mock.method(globalThis, 'fetch', broker.fetch);
   const roster: WorkspaceSnapshot = {
     workspaceId, generation: 1, revision: 1, head: newSignalId(), policy: 'strict', writerId: members[0].id,
-    leaseUntil: Date.now() + 9 * HOUR, members, revoked: [], rendezvousNamespace: newSignalId(),
+    leaseUntil: Date.now() + 9 * HOUR, members, revoked: [], rendezvousNamespace: rendezvousNamespace(authority),
   };
   const relays = fakeRelayNetwork();
   const nodes: WorkspaceRendezvous[] = [];
@@ -263,11 +270,16 @@ test('steady state with every bridge linked and five open dashboards stays withi
   for (const own of bridgeAddresses) relayClient(own, browsers);
   for (const browser of browsers) for (const target of bridgeAddresses) relayClient(browser, [target]);
   const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
-  // Let start-up settle, then measure one steady-state hour.
-  for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 1000) { t.mock.timers.tick(1000); await flush(); }
+  // Every bridge wakes once per PRESENCE_POLL_MS, so smaller steps only add idle turns of the event loop.
+  const advance = async (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += PRESENCE_POLL_MS) { t.mock.timers.tick(PRESENCE_POLL_MS); await flush(); }
+  };
+  // Let start-up settle, then measure the steady state.
+  await advance(10 * 60_000);
+  assert.equal(tally.get('grant')?.requests, members.length, 'the writer publishes each grant once');
   tally.clear();
   // Two whole relay token periods, averaged per hour.
-  for (let elapsed = 0; elapsed < 7 * HOUR; elapsed += 1000) { t.mock.timers.tick(1000); await flush(); }
+  await advance(7 * HOUR);
   const total = totals(tally).requests / 7 + APP_VERSION_CHECKS_PER_HOUR;
   if (process.env.FTOWN_TRAFFIC_REPORT === '1') {
     console.log(JSON.stringify({ scenario: 'steady', total, version: APP_VERSION_CHECKS_PER_HOUR, byOperation: Object.fromEntries([...tally].sort().map(([key, { requests, bytes }]) => [key, { requests, bytes }])) }, null, 1));
