@@ -816,6 +816,23 @@ scenario('A logs each reason once per forward and never what was sent', async f 
   for (const line of f.lines.a) assert.doesNotMatch(line, /[\u0000-\u001f\u007f]/);
 });
 
+scenario('B logs a refused bridge by name, or by endpoint id when the name is unknown', async f => {
+  const refuse = async (port: number) => { assert.equal((await f.b.handle('a', 'link-1', open(port))).status, 403); };
+  f.net.names.set('a', NAMES.a);
+  await refuse(1000);
+  f.net.names.set('a', 'renamed');
+  await refuse(1000);
+  f.net.names.set('a', null);
+  await refuse(1001);
+  f.net.names.set('a', undefined);
+  await refuse(1002);
+  f.net.broken.b.add('bridgeName');
+  await refuse(1003);
+  f.net.broken.b.clear();
+  const why = 'The bridge uses this port itself.';
+  assert.deepEqual(f.lines.b, [`[Forward] ${NAMES.a} port 1000: ${why}`, `[Forward] a port 1001: ${why}`, `[Forward] a port 1002: ${why}`, `[Forward] a port 1003: ${why}`]);
+}, { ownPorts: () => [1000, 1001, 1002, 1003] });
+
 scenario('B logs each reason once per bridge and port, and at most 256 lines', async f => {
   for (let i = 0; i < 5; i++) assert.equal((await f.b.handle('a', 'link-1', open(1000))).status, 403);
   assert.equal(f.lines.b.length, 1);

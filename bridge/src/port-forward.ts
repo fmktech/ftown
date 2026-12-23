@@ -9,56 +9,13 @@ import {
   type PortForwardAdded, type PortForwardInfo, type PortForwardLimits, type PortForwardLink, type PortForwardOpen,
   type PortForwardProbe, type PortForwardReply, type PortForwardState, type PortForwardTimings, type PortForwarderOptions,
 } from './port-forward-protocol.js';
+import { encodeFrame, Fifo, frameId, Window } from './stream-window.js';
 
 const IPV4 = '127.0.0.1', IPV6 = '::1';
 /** How long another program may take to accept a check connection before its port counts as in use. */
 const CHECK_MS = 1000;
 /** Log lines per forward, and per lifetime for connections other bridges open. */
 const MAX_LOG_LINES = 256;
-
-/** FIFO whose head operations are O(1) amortised: no Array.shift(). */
-class Fifo<T> {
-  private items: (T | undefined)[] = [];
-  private head = 0;
-  get length(): number { return this.items.length - this.head; }
-  push(value: T): void { this.items.push(value); }
-  peek(): T | undefined { return this.items[this.head]; }
-  shift(): T | undefined {
-    if (this.head >= this.items.length) return undefined;
-    const value = this.items[this.head];
-    this.items[this.head++] = undefined;
-    if (this.head === this.items.length) this.clear();
-    else if (this.head >= 1024 && this.head * 2 >= this.items.length) {
-      this.items = this.items.slice(this.head);
-      this.head = 0;
-    }
-    return value;
-  }
-  clear(): void { this.items = []; this.head = 0; }
-}
-
-/** Bytes and frames of one direction not yet covered by cumulative CREDIT. */
-class Window {
-  private readonly ends = new Fifo<number>();
-  private total = 0;
-  private covered = 0;
-  get bytes(): number { return this.total - this.covered; }
-  get frames(): number { return this.ends.length; }
-  fits(size: number): boolean {
-    return this.bytes + size <= PORT_FORWARD_WINDOW && this.frames < PORT_FORWARD_MAX_UNCREDITED_FRAMES;
-  }
-  add(size: number): void {
-    this.total += size;
-    this.ends.push(this.total);
-  }
-  /** Retires every frame the cumulative CREDIT now covers; false if n exceeds the uncredited bytes. */
-  credit(n: number): boolean {
-    if (n <= 0 || n > this.bytes) return false;
-    this.covered += n;
-    for (let end = this.ends.peek(); end !== undefined && end <= this.covered; end = this.ends.peek()) this.ends.shift();
-    return true;
-  }
-}
 
 interface Forward {
   id: string;
@@ -147,15 +104,6 @@ const defaultLimits: PortForwardLimits = { forwards: 32, streamsPerLink: 128, st
 const ignore = () => {};
 const lost = (name: string) => `The connection to ${name} was lost.`;
 const gone = (name: string) => `${name} is no longer one of your bridges.`;
-
-function encode(id: string, kind: number, payload: Buffer = Buffer.alloc(0)): Buffer {
-  return Buffer.concat([Buffer.from(id.replaceAll('-', ''), 'hex'), Buffer.from([kind]), payload]);
-}
-
-function idOf(b: Buffer): string {
-  const s = b.subarray(0, 16).toString('hex');
-  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
-}
 
 /** The value as a record if it has all required keys and no others but the optional ones. */
 function record(value: unknown, required: string[], optional: string[] = []): Record<string, unknown> | undefined {
@@ -284,7 +232,7 @@ export class PortForwarder {
 
   receive(sourceEndpointId: string, channel: string, frame: Buffer): boolean {
     if (this.stopped || !Buffer.isBuffer(frame) || frame.length < 16) return false;
-    const s = this.streams.get(idOf(frame));
+    const s = this.streams.get(frameId(frame));
     if (!s) return false;
     if (s.link?.endpointId !== sourceEndpointId || s.link.channel !== channel) return true;
     if (!this.accept(s, frame)) this.drop(s, true, 'Invalid data arrived from the other bridge.');
@@ -346,8 +294,8 @@ export class PortForwarder {
   }
 
   /** Undefined when the adapter fails: that must neither remove a forward nor stop a stream from closing. */
-  private bridgeName(bridgeId: string): string | null | undefined {
-    try { return this.o.links.bridgeName(bridgeId); } catch { return undefined; }
+  private bridgeName(id: string): string | null | undefined {
+    try { return this.o.links.bridgeName(id); } catch { return undefined; }
   }
 
   private info(f: Forward): PortForwardInfo {
@@ -563,8 +511,8 @@ export class PortForwarder {
 
   private stream(id: string, port: number, forward?: Forward, serves = false): Stream {
     const s: Stream = {
-      id, port, forward, serves, open: false, closed: false, pending: 0, out: new Window(), queue: new Fifo(), sending: false, ended: false,
-      finSent: false, in: new Window(), incoming: new Fifo(), blocked: false, writing: 0, finReceived: false, socketClosed: false,
+      id, port, forward, serves, open: false, closed: false, pending: 0, out: new Window(PORT_FORWARD_WINDOW, PORT_FORWARD_MAX_UNCREDITED_FRAMES), queue: new Fifo(), sending: false, ended: false,
+      finSent: false, in: new Window(PORT_FORWARD_WINDOW, PORT_FORWARD_MAX_UNCREDITED_FRAMES), incoming: new Fifo(), blocked: false, writing: 0, finReceived: false, socketClosed: false,
       owed: 0, owedFrames: 0, credit: 0,
     };
     this.slots.add(s);
@@ -901,7 +849,7 @@ export class PortForwarder {
       payload.writeUInt32BE(s.credit);
       s.in.credit(s.credit);
       s.credit = 0;
-      return encode(s.id, CREDIT, payload);
+      return encodeFrame(s.id, CREDIT, payload);
     }
     const data = s.queue.peek();
     if (data) {
@@ -910,9 +858,9 @@ export class PortForwarder {
       s.out.add(data.length);
       if (s.forward) s.forward.bytesSent += data.length;
       if (!s.queue.length) this.resume(s);
-      return encode(s.id, DATA, data);
+      return encodeFrame(s.id, DATA, data);
     }
-    return s.ended && !s.finSent && !s.aborted ? encode(s.id, FIN) : undefined;
+    return s.ended && !s.finSent && !s.aborted ? encodeFrame(s.id, FIN) : undefined;
   }
 
   private async send(s: Stream, frame: Buffer, controller: AbortController): Promise<boolean> {
@@ -946,7 +894,7 @@ export class PortForwarder {
   private sendReset(s: Stream): void {
     if (!this.alive(s)) return;
     s.pending++;
-    void this.send(s, encode(s.id, RESET), new AbortController()).then(() => {
+    void this.send(s, encodeFrame(s.id, RESET), new AbortController()).then(() => {
       s.pending--;
       this.vacate(s);
     });
@@ -1004,7 +952,7 @@ export class PortForwarder {
     const key = `${endpointId}\n${port}\n${why}`;
     if (this.served.has(key) || this.served.size >= MAX_LOG_LINES) return;
     this.served.add(key);
-    this.log(`${endpointId} port ${port}: ${why}`);
+    this.log(`${this.bridgeName(endpointId) ?? endpointId} port ${port}: ${why}`);
   }
 
   private log(text: string): void {

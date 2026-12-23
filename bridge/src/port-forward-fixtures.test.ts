@@ -132,7 +132,7 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 export class Network {
   readonly nodes = new Map<End, Peer>();
-  readonly names = new Map<string, string | null>([['bridge-a', NAMES.a], ['bridge-b', NAMES.b]]);
+  readonly names = new Map<string, string | null | undefined>([['bridge-a', NAMES.a], ['bridge-b', NAMES.b]]);
   /** Open links, the preferred one last. */
   readonly open: string[] = ['link-1'];
   readonly connects: { from: End; bridge: string; kind: string }[] = [];
@@ -300,7 +300,7 @@ export class Network {
           held = false; this.holds[self]--; moved();
         };
       },
-      bridgeName: id => { check('bridgeName'); return this.names.get(id) ?? null; },
+      bridgeName: id => { check('bridgeName'); return this.names.has(id) ? this.names.get(id) : null; },
     };
   }
   private check(send: WireSend, endpoint: string, length: number): void {
