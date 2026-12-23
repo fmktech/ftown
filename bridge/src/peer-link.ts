@@ -572,12 +572,14 @@ export class PeerLinks {
   /** Changes when this computer joins another network; automated dials then start over. */
   networkFingerprint(): string { return networkFingerprint(this.interfaces); }
 
-  /** Nothing was dialed, so this says nothing against a recent refusal; only the outcome of a later dial does. */
-  noteNoSignal(peerBridgeId: string): void {
+  noteNoSignal(peerBridgeId: string): void { this.noteUnlessRefused(peerBridgeId, 'no-signal'); }
+
+  /** For what is not the end of a dial: it says nothing against a recent refusal. Only the outcome of a later dial does. */
+  private noteUnlessRefused(peerBridgeId: string, outcome: PeerDialOutcome): void {
     const last = this.failures.get(peerBridgeId);
     const age = last ? Date.now() - last.at : -1;
     if (last?.outcome === 'refused' && age >= 0 && age < DIAL_OUTCOME_MS) return;
-    this.failures.set(peerBridgeId, { outcome: 'no-signal', at: Date.now() });
+    this.failures.set(peerBridgeId, { outcome, at: Date.now() });
   }
 
   lastDial(peerBridgeId: string): PeerDialResult | undefined { return this.failures.get(peerBridgeId); }
@@ -782,7 +784,7 @@ export class PeerLinks {
       if (result.fallback && options.remoteFallback && !this.stopped && this.isPeer(peer)) {
         const introduced = result;
         // A caller may stop waiting during the second dial. It should learn what the first one found.
-        this.failures.set(peer.bridgeId, { outcome: introduced.outcome, at: Date.now() });
+        this.noteUnlessRefused(peer.bridgeId, introduced.outcome);
         result = await this.dial(peer, options.remoteFallback, options.publicIce !== false);
         if (!result.ok && result.outcome === 'no-signal' && introduced.outcome === 'no-path') result = introduced;
       }

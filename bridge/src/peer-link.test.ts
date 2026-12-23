@@ -1044,3 +1044,19 @@ test('the network fingerprint follows the addresses of this computer', async t =
   address = '198.51.100.1';
   assert.notEqual(b.links.networkFingerprint(), home);
 });
+
+test('a refusal outlasts the first of two dials and ends with the attempt', async t => {
+  const f = failingDialFixture(description); t.after(() => f.links.closeAll());
+  const failures = (f.links as unknown as { failures: Map<string, PeerDialResult> }).failures;
+  for (const answer of [async () => ({ sdp: description }), async () => { throw new Error('offline'); }]) {
+    failures.set(peer.bridgeId, { outcome: 'refused', at: Date.now() });
+    let during: string | undefined;
+    assert.equal(await f.links.ensure(peer, answer, { discovery: 'on-demand', remoteFallback: async () => {
+      during = f.links.lastDial(peer.bridgeId)?.outcome;
+      throw new Error('offline');
+    } }), false);
+    assert.equal(during, 'refused');
+    assert.notEqual(f.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+    (f.links as unknown as { backoff: Map<string, unknown> }).backoff.clear();
+  }
+});
