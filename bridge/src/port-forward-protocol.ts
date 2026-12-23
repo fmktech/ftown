@@ -45,8 +45,8 @@ export interface PortForwardLinks {
   isOpen(endpointId: string, channel: string): boolean;
   /** Keeps the link from idling out while a stream is open; returns the release. */
   hold(channel: string): () => void;
-  /** Display name of a bridge; null only when a current roster no longer lists it, never while the roster is unknown. */
-  bridgeName(bridgeId: string): string | null;
+  /** Display name of a bridge; null only when a current roster no longer lists it, undefined while the roster is unknown. */
+  bridgeName(bridgeId: string): string | null | undefined;
 }
 
 export interface PortForwardTimings {
