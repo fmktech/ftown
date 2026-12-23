@@ -8,6 +8,7 @@ import { generateEndpoint, seal } from '../crypto.js';
 import type { LedgerBridge } from '../ledger/protocol.js';
 import type { ApprovedEndpoint, EndpointIdentity, InboundTransportContext, SecureApplication, SecureTransport } from '../protocol.js';
 import { PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH, peerRouteChannel } from '../../protocol/peer-routing.js';
+import { bridge, NOW, world } from '../../peer-fixtures.test.js';
 import { BridgeSecurityService } from './security.js';
 
 const bridgeId = 'desk';
@@ -18,8 +19,7 @@ function post(path: string, requestId = randomUUID()): SecureApplication {
   return { type: 'application', mcp: null, route: { kind: 'http', method: 'POST', requestId, path }, data: {} };
 }
 
-function envelope(sender: EndpointIdentity, receiver: BridgeSecurityService, route: InboundTransportContext, application?: SecureApplication) {
-  const now = Date.now();
+function envelope(sender: EndpointIdentity, receiver: BridgeSecurityService, route: InboundTransportContext, application?: SecureApplication, now = Date.now()) {
   return seal(sender, receiver.endpoint, { type: 'ftown_encrypted', version: 1, senderId: sender.endpoint.id, recipientId: receiver.endpoint.id,
     ownerId: sender.endpoint.ownerId, bridgeId: receiver.bridgeId, channel: route.channel, purpose: application ? 'application' : 'hello',
     messageId: application?.route.kind === 'http' ? application.route.requestId : randomUUID(),
@@ -72,15 +72,17 @@ test('POST peer forward is refused on every transport that is not an authenticat
   const peer = await f.addPeer();
   // A peer-hop frame only carries browser traffic, so the sender there is a paired browser.
   const browser = await f.addBrowser();
+  // Each sender is authenticated where the transport allows it, so only the transport itself can be the reason.
+  const authenticated = { authenticatedEndpointId: peer.endpoint.id };
   const refused: Array<[SecureTransport, Partial<InboundTransportContext>, EndpointIdentity]> = [
-    ['cloud', {}, peer],
-    ['local-http', {}, peer],
-    ['local-events', {}, peer],
-    ['webrtc', {}, peer],
-    ['loopback-ws', {}, peer],
+    ['cloud', authenticated, peer],
+    ['local-http', authenticated, peer],
+    ['local-events', authenticated, peer],
+    ['webrtc', authenticated, peer],
+    ['loopback-ws', authenticated, peer],
     ['peer-hop', { authenticatedEndpointId: browser.endpoint.id }, browser],
     ['bridge-link', {}, peer],
-    ['bridge-link', { authenticatedEndpointId: peer.endpoint.id, forwarded: true }, peer],
+    ['bridge-link', { ...authenticated, forwarded: true }, peer],
   ];
   for (const [transport, extra, sender] of refused) {
     const transportRoute = route(transport, extra);
@@ -98,6 +100,20 @@ test('POST peer forward is admitted only on an authenticated bridge link without
   const admitted = await f.security.acceptApplication(packet, authenticated);
   assert.equal(admitted.principal.endpoint.id, peer.endpoint.id);
   assert.equal(admitted.application.route.kind === 'http' && admitted.application.route.path, PEER_FORWARD_PATH);
+});
+
+test('a signed account, whose bridges may link without a pin, still refuses peer forward on an unpinned link', async t => {
+  const w = await world();
+  const desk = await bridge(t, w, w.desk, w.both);
+  const channel = `direct:bridge-link:${desk.bridgeId}:${pairId}`;
+  const unpinned: InboundTransportContext = { transport: 'bridge-link', channel, bridgeId: desk.bridgeId, pairId };
+  const send = async (over: InboundTransportContext, path: string) =>
+    desk.acceptApplication(await envelope(w.studio.identity, desk, over, post(path), NOW), over);
+  await desk.handleHandshake(await envelope(w.studio.identity, desk, unpinned, undefined, NOW), unpinned);
+  assert.equal((await send(unpinned, '/api/peers/link')).principal.endpoint.id, w.studio.identity.endpoint.id);
+  await assert.rejects(send(unpinned, PEER_FORWARD_PATH), code('wrong_context'));
+  const pinned = { ...unpinned, authenticatedEndpointId: w.studio.identity.endpoint.id };
+  assert.equal((await send(pinned, PEER_FORWARD_PATH)).principal.endpoint.id, w.studio.identity.endpoint.id);
 });
 
 test('peer rendezvous is refused over a forwarded bridge link and admitted over a direct one', async t => {

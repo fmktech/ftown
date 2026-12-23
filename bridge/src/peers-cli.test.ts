@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -87,14 +87,12 @@ async function listBridges(t: TestContext, peers: unknown[], args: string[]): Pr
   const root = mkdtempSync(join(tmpdir(), 'ftown-bridges-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const previous = process.env.FTOWN_DATA_DIR;
-  // Same layout as cli-client.test.ts: the pointer lives beside the data dir's resolved home.
-  process.env.FTOWN_DATA_DIR = join(root, '.ftown', 'data');
+  process.env.FTOWN_DATA_DIR = root;
   t.after(() => { if (previous === undefined) delete process.env.FTOWN_DATA_DIR; else process.env.FTOWN_DATA_DIR = previous; });
   const secure = await secureFixture(join(root, 'secure'), (async () =>
     new Response(JSON.stringify({ bridgeId: 'bridge-1', peers }))) as typeof fetch);
   t.after(() => secure.security.close());
-  mkdirSync(join(root, '.ftown'));
-  writeFileSync(join(root, '.ftown', 'bridge.json'), JSON.stringify(secure.pointer));
+  writeFileSync(join(root, 'bridge.json'), JSON.stringify(secure.pointer));
   t.mock.method(globalThis, 'fetch', secure.fetch);
   const lines: string[] = [];
   t.mock.method(console, 'log', (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); });
