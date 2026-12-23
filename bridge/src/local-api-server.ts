@@ -94,7 +94,7 @@ import { createPlanRoutes } from './coordination/routes-plan.js';
 import { createWorktreeRoutes } from './coordination/routes-worktrees.js';
 import { createCoordination, type Coordination } from './coordination/wiring.js';
 import { GitWorktrees } from './worktrees.js';
-import { PeerTargetError, type PeerControl, type PeerDiscovery } from './peer-control.js';
+import { PeerTargetError, type PeerControl } from './peer-control.js';
 import type { PeerOutbox } from './peer-outbox.js';
 import { MAX_LINK_SDP_CHARS, type PeerLinks } from './peer-link.js';
 
@@ -239,6 +239,9 @@ function getQueryInt(url: URL, name: string, defaultValue: number): number {
   const parsed = parseInt(val, 10);
   return Number.isNaN(parsed) ? defaultValue : Math.max(0, parsed);
 }
+
+/** LAN and the delay before forwarding take up to 4 s each, setting up a tunnel up to 5 s more. */
+const MANAGER_CONNECT_MS = 15_000;
 
 export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private server: Server | null = null;
@@ -916,7 +919,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   }
 
   /** Look up the current manager at the owner explicitly named by the child. */
-  async loadManager(child: Session, discovery: PeerDiscovery = 'on-demand'): Promise<Session | null> {
+  async loadManager(child: Session): Promise<Session | null> {
     if (!child.parentSessionId || !this.store) return null;
     const owner = child.parentBridgeId ?? child.bridgeId;
     if (owner === child.bridgeId) {
@@ -926,7 +929,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     const actor = sessionRequestPrincipal.getStore();
     if (!this.peerControl || (actor && !this.security?.permitsPeerLookup(actor))) return null;
     try {
-      const reply = await this.peerControl.http(owner, 'GET', '/api/sessions/' + encodeURIComponent(child.parentSessionId), undefined, 6_000, discovery);
+      const reply = await this.peerControl.http(owner, 'GET', '/api/sessions/' + encodeURIComponent(child.parentSessionId), undefined, 6_000);
       if (actor) await this.security!.revalidate(actor);
       const parent = (reply.body as { session?: Session } | null)?.session;
       return reply.status === 200 && parent?.id === child.parentSessionId && parent.bridgeId === owner && typeof parent.name === 'string' ? parent : null;
@@ -949,23 +952,22 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     return (await this.resolveAttentionRouting(child)).route === 'parent';
   }
 
-  /** What each remote manager last answered the sweep, by owner and manager. */
-  private readonly managerAnswers = new Map<string, Promise<boolean>>();
-
   /**
-   * managerCanAnswer for the periodic sweep, which never opens a forwarded link. Over an open one it asks once, and that answer stands
-   * while the link does: asking again would keep the link from idling out.
+   * managerCanAnswer for the periodic sweep, which asks only while a question waits. Somebody is waiting then, so unlike other timers
+   * it may open a forwarded link, and it gets the time that takes: a busy manager must not look unavailable because a tunnel closed.
    */
   async managerStillAnswers(child: Session): Promise<boolean> {
     const peers = this.peerControl, owner = child.parentBridgeId;
-    if (!peers || !owner || owner === child.bridgeId) return this.managerCanAnswer(child);
-    const key = JSON.stringify([owner, child.parentSessionId]);
-    try {
-      if (peers.periodicTurn(owner, 'manager ' + child.parentSessionId)) {
-        this.managerAnswers.set(key, this.resolveAttentionRouting(child, undefined, 'timer').then(({ route }) => route === 'parent', () => false));
-      }
-      return await this.managerAnswers.get(key) ?? false;
-    } catch { return false; } // The manager's bridge was removed.
+    if (peers && owner && owner !== child.bridgeId) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const connected = await Promise.race([peers.connectDirect(owner),
+          new Promise<false>(resolve => { timer = setTimeout(resolve, MANAGER_CONNECT_MS, false); })]);
+        if (!connected) return false;
+      } catch { return false; } // The manager's bridge was removed.
+      finally { clearTimeout(timer); }
+    }
+    return this.managerCanAnswer(child);
   }
 
   async remoteResultReported(child: Session): Promise<boolean> {
@@ -978,17 +980,16 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private async resolveAttentionRouting(
     child: Session,
     to?: 'human',
-    discovery: PeerDiscovery = 'on-demand',
   ): Promise<{ route: AttentionRoute; parent: Session | null }> {
     if (to === 'human') return {route: 'human', parent: null};
-    const parent = await this.loadManager(child, discovery);
+    const parent = await this.loadManager(child);
     let parentRunning = !!parent && parent.status === 'running';
     if (parentRunning && parent) {
       if (parent.bridgeId === child.bridgeId) {
         if (typeof this.runner?.isRunning === 'function') parentRunning = this.runner.isRunning(parent.id);
       } else {
         try {
-          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running', undefined, 6_000, discovery);
+          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running', undefined, 6_000);
           parentRunning = reply.status === 200 && (reply.body as { running?: boolean } | null)?.running === true;
         } catch { parentRunning = false; }
       }

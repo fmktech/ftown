@@ -28,7 +28,7 @@ Controls:
 - A direct connection refused by TLS, pin or policy puts the peer's identity in doubt. No forwarded link to that peer is then opened for 10 minutes, unless a later direct attempt ends with another outcome. Finding no way to signal an attempt is not an outcome and does not lift the refusal. A forwarded link that is already open has passed its own pin check and stays open.
 - Each tunnel is bound to the exact links it was set up on, and closes when one of them closes or a member is removed.
 - A carrying bridge holds at most 8 tunnels, 2 per pair and 4 per source. Each direction may have 2 MiB or 1024 frames unacknowledged. Setup and sends have time limits, and a tunnel without data for 15 minutes closes.
-- Timers never open a forwarded link and use an open one at most once per task, so an unused one closes when idle. Failed forwarding backs off from 1 minute to 1 hour per peer, except for user requests.
+- Timers do not open a forwarded link and use an open one at most once per task, so an unused one closes when idle. The exception is the check that a manager on another bridge is still running, which is made only while a question waits for that manager. Failed forwarding backs off from 1 to 10 minutes per peer, except for user requests.
 - Forwarding makes no broker or STUN request, and with `--local-only` it advertises no public address.
 - `FTOWN_PEER_FORWARD=0` stops a bridge from carrying tunnels. It can still be an end of one.
 

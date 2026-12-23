@@ -120,7 +120,7 @@ const FORWARD_DELAY_MS = 4_000;
 const FORWARD_REQUEST_TIMEOUT_MS = 6_000;
 /** Failed forwarding is not repeated for requests this long, doubling up to the maximum. */
 const FORWARD_BACKOFF_MS = 60_000;
-const FORWARD_BACKOFF_MAX_MS = 3_600_000;
+const FORWARD_BACKOFF_MAX_MS = 600_000;
 const linkAnswerSchema = z.object({ sdp: z.string().min(1).max(MAX_LINK_SDP_CHARS) }).strict();
 
 /** A link attempt in progress. `forwards`: it may still try a tunnel through another bridge. */

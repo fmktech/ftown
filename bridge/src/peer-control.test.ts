@@ -21,6 +21,7 @@ import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './inst
 import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder-transfer-protocol.js';
 import { generateEndpoint, open, seal } from './security/crypto.js';
 import { createCommandHandler } from './command-rpc.js';
+import { escalateOrphanedParentItems } from './coordination/attention-routing.js';
 import { AttentionStore } from './attention-store.js';
 import type { Command, CommandResponse, Session } from './types.js';
 import type { SessionController } from './session-controller.js';
@@ -1051,7 +1052,7 @@ function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper
     last: undefined as PeerDialResult | undefined,
     pins: { helper: 'pinned-pq-tls' } as Record<string, 'pinned-pq-tls' | 'hybrid-tls'>,
     paths: ['introduction', 'broker'], relay: null as string | null, network: 'home',
-    answered: Promise.resolve(),
+    answered: Promise.resolve(), reply: (_path: string): unknown => ({ sdp: 'answer' }),
     /** What was started, in order. */
     calls: [] as string[],
     tunnels: [] as { to: string; via: readonly string[]; signal: AbortSignal }[],
@@ -1078,7 +1079,7 @@ function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper
         ...(purpose === 'application' ? { method: body.route.method, path: body.route.path, body: body.data.body } : {}) });
       if (purpose === 'hello') return { type: 'welcome', challenge: body.challenge, receiverEpoch: 'epoch' } as any;
       await s.answered;
-      return { type: 'application', route: { kind: 'response', requestId: body.route.requestId }, data: { status: 200, body: { sdp: 'answer' } }, mcp: null } as any;
+      return { type: 'application', route: { kind: 'response', requestId: body.route.requestId }, data: { status: 200, body: s.reply(body.route.path) }, mcp: null } as any;
     },
   };
   const security = {
@@ -1500,10 +1501,10 @@ test('a periodic task may use a forwarded link once, and a link of its own witho
   assert.deepEqual([turns('a'), turns('b')], [[true, false], [true, false]]);
 });
 
-test('failed forwarding backs off for requests from 1 minute to 1 hour, once logged per step; user requests skip it', async t => {
+test('failed forwarding backs off for requests from 1 to 10 minutes, once logged per step; user requests skip it', async t => {
   const log = t.mock.method(console, 'log', () => {}).mock;
   const { s, control } = scripted(t);
-  for (const minutes of [1, 2, 4, 8, 16, 32, 60, 60]) {
+  for (const minutes of [1, 2, 4, 8, 10, 10]) {
     const [asked, logged] = [s.tunnels.length, log.callCount()];
     assert.equal(await control.connectDirect('desk'), false);
     assert.equal(s.tunnels.length, asked + 1);
@@ -1518,7 +1519,7 @@ test('failed forwarding backs off for requests from 1 minute to 1 hour, once log
   const [asked, logged] = [s.tunnels.length, log.callCount()];
   for (const _ of [1, 2]) assert.equal(await control.connectDirect('desk', 'user'), false);
   assert.equal(s.tunnels.length, asked + 2);
-  await advance(t, 60 * MINUTE);
+  await advance(t, 10 * MINUTE);
   assert.equal(await control.connectDirect('desk'), false);
   assert.equal(s.tunnels.length, asked + 3);
   assert.equal(log.callCount(), logged + 1);
@@ -1612,30 +1613,58 @@ test('the instruction timer dials directly, opens no tunnel and syncs once over 
   assert.deepEqual(synced(), ['first', 'second', 'own', 'own']);
 });
 
-test('a manager asked about over a forwarded link is asked once, and that answer stands while the link does', async t => {
+test('the sweep opens a tunnel to the manager of a waiting question, gives it time, and opens none without a question', async t => {
+  t.mock.method(console, 'log', () => {});
   const { s, control } = scripted(t);
   const api = new LocalApiServer();
   api.setPeerControl(control);
   api.setSecurity({ bridgeId: 'self' } as BridgeSecurityService, { protocolVersion: 1, ownerId: 'o', bridgeId: 'self', endpoint: {} as never, relayUserId: 'o' }, async () => null);
   (api as unknown as { store: unknown }).store = {};
-  let status = 'running';
-  const asked: string[] = [];
-  t.mock.method(control, 'http', async (_target: string, _method: string, path: string, _body: unknown, _ms: number, discovery: string) => {
-    asked.push(`${discovery} ${path}`);
-    if (!s.forwarded) throw new PeerTargetError(503, 'none');
-    return { status: 200, body: path.endsWith('/running') ? { running: status === 'running' } : { session: { id: 'boss', bridgeId: 'desk', name: 'Boss', status, shellType: 'claude' } } };
-  });
-  const child = { id: 'kid', bridgeId: 'self', parentSessionId: 'boss', parentBridgeId: 'desk' } as never;
-  assert.equal(await api.managerStillAnswers(child), false, 'unreachable');
-  s.forwarded = 'first';
-  asked.length = 0;
-  assert.deepEqual([await api.managerStillAnswers(child), await api.managerStillAnswers(child)], [true, true]);
-  assert.deepEqual(asked, ['timer /api/sessions/boss', 'timer /api/sessions/boss/running']);
-  status = 'completed';
-  s.forwarded = 'second';
-  assert.deepEqual([await api.managerStillAnswers(child), await api.managerStillAnswers(child)], [false, false]);
+  let running = true, waiting = false;
+  s.reply = path => path.endsWith('/running') ? { running } : { session: { id: 'boss', bridgeId: 'desk', name: 'Boss', status: 'running', shellType: 'claude' } };
+  const item = { id: 'q', route: 'parent', routedTo: 'boss' } as never;
+  const sweep = async () => (await escalateOrphanedParentItems({
+    listSessions: async () => [{ id: 'kid', bridgeId: 'self', parentSessionId: 'boss', parentBridgeId: 'desk' } as never],
+    remoteParentRunning: child => api.managerStillAnswers(child),
+    attention: { listRouted: async () => waiting ? [item] : [], setRoute: async () => ({ route: 'human' }) as never },
+  })).length;
+  // LAN takes its 4 s and direct never ends, so the tunnel opens after 8 s.
+  s.direct = never;
+  s.forward = async () => { s.forwarded = 'tunnel'; return true; };
+  const slow = async () => {
+    const lan = Promise.withResolvers<boolean>();
+    s.lan = () => lan.promise;
+    const escalated = sweep();
+    await turn(); await advance(t, 4_000);
+    lan.resolve(false);
+    await turn(); await advance(t, 4_000);
+    return escalated;
+  };
+  assert.equal(await slow(), 0);
+  assert.deepEqual([s.calls, s.tunnels.length], [[], 0], 'no question: no dial');
+  waiting = true;
+  assert.equal(await slow(), 0, 'a busy manager keeps its question');
+  assert.equal(s.tunnels.length, 1);
+  running = false;
+  assert.equal(await sweep(), 1, 'a stopped manager is noticed over the open tunnel');
+
+  // Out of reach: the sweep gives up in bounded time, and the next one respects the backoff.
   s.forwarded = null;
-  assert.equal(await api.managerStillAnswers(child), false);
+  await advance(t, 0);
+  Object.assign(s, { lan: never });
+  const unreachable = sweep();
+  await turn(); await advance(t, 15_000);
+  assert.equal(await unreachable, 1);
+});
+
+test('the sweep respects the forwarding backoff', async t => {
+  t.mock.method(console, 'log', () => {});
+  const { s, control } = scripted(t);
+  const api = new LocalApiServer();
+  api.setPeerControl(control);
+  const child = { id: 'kid', bridgeId: 'self', parentSessionId: 'boss', parentBridgeId: 'desk' } as never;
+  assert.deepEqual([await api.managerStillAnswers(child), await api.managerStillAnswers(child)], [false, false]);
+  assert.equal(s.tunnels.length, 1);
 });
 
 test('requests and timers dial for themselves beside a background attempt even when they cannot forward', async t => {
