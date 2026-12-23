@@ -68,7 +68,8 @@ interface Stream {
   out: Window;
   queue: Fifo<Buffer>;
   sending: boolean;
-  abortSend?: () => void;
+  /** Gives up the open request, if it was not sent yet, or the send() in progress. */
+  abortCall?: () => void;
   ended: boolean;
   finSent: boolean;
   // Link to socket.
@@ -159,7 +160,7 @@ export class PortForwarder {
 
   constructor(private readonly o: PortForwarderOptions) {
     this.timing = {
-      openMs: 15000, connectMs: 5000, sendMs: 20000, creditIdleMs: 0, flushMs: 2000, retryMs: 30000, keepAliveMs: 30000,
+      openMs: 15000, connectMs: 5000, sendMs: 120000, creditIdleMs: 0, flushMs: 2000, retryMs: 30000, keepAliveMs: 30000,
       setTimer: timer, ...o.timings,
     };
     this.limit = { ...defaultLimits, ...o.limits };
@@ -258,7 +259,12 @@ export class PortForwarder {
       changed = true;
     }
     if (changed) this.save().catch(() => this.log('Could not save the forwards.'));
-    for (const s of [...this.streams.values()]) if (!this.alive(s)) this.dropLost(s);
+    const open = new Map<string, boolean>();
+    for (const s of [...this.streams.values()]) {
+      const key = `${s.link!.endpointId}\n${s.link!.channel}`;
+      if (!open.has(key)) open.set(key, this.alive(s));
+      if (!open.get(key)) this.dropLost(s);
+    }
   }
 
   close(): Promise<void> {
@@ -341,7 +347,7 @@ export class PortForwarder {
       this.drop(s, !status || status === 200);
     }
     if (!status && !this.isOpen(link)) throw Error('Link closed');
-    if (status === 403) throw new Refusal(502, `${f.bridge} does not allow forwarding port ${f.remotePort}.`);
+    if (status === 403 || status === 400) throw new Refusal(502, this.refusal(f, status));
     return status === 200 ? 'listening' : status === 502 ? 'nothing' : 'unconfirmed';
   }
 
@@ -580,6 +586,8 @@ export class PortForwarder {
     if (status === 504) return `Port ${port} on ${name} did not answer.`;
     if (status === 403) return `${name} does not allow forwarding port ${port}.`;
     if (status === 429) return `${name} has too many open connections.`;
+    if (status === 400) return `${name} did not accept the request. Check that both computers have the right time and the same ftown version.`;
+    if (status === 503) return `${name} is not ready yet. Try again in a moment.`;
     return lost(name);
   }
 
@@ -596,15 +604,22 @@ export class PortForwarder {
   private async open(s: Stream): Promise<number> {
     const { endpointId, channel } = s.link!;
     const body: PortForwardOpen = { type: 'open', streamId: s.id, port: s.port };
+    const controller = new AbortController();
+    s.abortCall = () => controller.abort();
     s.pending++;
-    const status = await this.call(this.timing.openMs, new AbortController(), async signal => {
-      const reply = await this.o.links.request(endpointId, channel, body, signal);
-      // The other end opened a connection for a stream that is over here: tell it.
-      if (reply.status === 200 && (s.closed || s.aborted)) this.sendReset(s);
-      return reply.status;
+    const status = await this.call(this.timing.openMs, controller, async signal => {
+      try {
+        const reply = await this.o.links.request(endpointId, channel, body, signal);
+        // The other end opened a connection for a stream that is over here: tell it.
+        if (reply.status === 200 && (s.closed || s.aborted)) this.sendReset(s);
+        return reply.status;
+      } finally {
+        // Only now: a request that was sent outlives its abort.
+        s.pending--;
+        this.vacate(s);
+      }
     });
-    s.pending--;
-    this.vacate(s);
+    s.abortCall = undefined;
     return status ?? 0;
   }
 
@@ -819,20 +834,18 @@ export class PortForwarder {
   private async pump(s: Stream): Promise<void> {
     if (s.sending || !s.open) return;
     s.sending = true;
-    while (!s.closed) {
-      if (!this.alive(s)) {
-        this.dropLost(s);
-        break;
-      }
+    for (let first = true; !s.closed; first = false) {
       const frame = this.next(s);
       if (!frame) {
-        if (s.aborted === 'here' && !s.queue.length) this.drop(s, true);
+        // A send on a lost link fails; with nothing to send, only asking tells.
+        if (first && !this.alive(s)) this.dropLost(s);
+        else if (s.aborted === 'here' && !s.queue.length) this.drop(s, true);
         break;
       }
       const controller = new AbortController();
-      s.abortSend = () => controller.abort();
+      s.abortCall = () => controller.abort();
       const sent = await this.send(s, frame, controller);
-      s.abortSend = undefined;
+      s.abortCall = undefined;
       if (!sent) this.drop(s, true, s.forward ? lost(this.name(s.forward)) : 'The connection was lost.');
       else if (frame[16] === FIN) {
         s.finSent = true;
@@ -917,7 +930,7 @@ export class PortForwarder {
     s.cancelDial?.();
     s.cancelCredit?.();
     s.cancelFlush?.();
-    s.abortSend?.();
+    s.abortCall?.();
     s.queue.clear();
     s.incoming.clear();
     if (s.socket) resetSocket(s.socket);

@@ -39,7 +39,10 @@ export interface PortForwardLink {
 export interface PortForwardLinks {
   /** The preferred open link, at once when there is one; otherwise dials. `error` is a plain sentence for the user. */
   connect(bridge: string, kind: 'user' | 'on-demand'): Promise<PortForwardLink | { error: string }>;
-  /** Sends the sealed request on exactly that link; rejects if it is gone. */
+  /**
+   * Sends the sealed request on exactly that link; rejects if it is gone. An abort gives up a request that was not sent yet; one that
+   * was sent still settles with its answer, because the other end may have opened a connection.
+   */
   request(endpointId: string, channel: string, body: unknown, signal: AbortSignal): Promise<{ status: number }>;
   send(endpointId: string, channel: string, frame: Buffer, signal: AbortSignal): Promise<void>;
   isOpen(endpointId: string, channel: string): boolean;
@@ -57,7 +60,7 @@ export interface PortForwardTimings {
   openMs: number;
   /** Serving end: the whole TCP connect, over both loopback addresses. */
   connectMs: number;
-  /** One send() on a link. */
+  /** One send() on a link. A backstop: the link itself fails a send that makes no progress, but one that waits its turn may take long. */
   sendMs: number;
   /** Delay before CREDIT below both batch limits is returned. */
   creditIdleMs: number;

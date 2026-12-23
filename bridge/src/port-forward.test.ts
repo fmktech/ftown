@@ -592,7 +592,53 @@ scenario('a link that is gone without notice is noticed at the next send', async
   client.socket.write('into the void');
   await client.whenReset();
   assert.equal(f.net.sent.length, sent);
+  assert.equal(f.info(forward.id).detail, `The connection to ${NAME} was lost.`);
   f.b.linkClosed('a', 'link-1');
+});
+
+scenario('a link that is gone without notice is noticed when the server speaks', async f => {
+  const server = await f.server();
+  const { conn } = await f.served(server);
+  await waitFor(() => f.net.pending === 0, 'a quiet link');
+  f.net.dropLink('link-1', false);
+  conn.socket.write('into the void');
+  await conn.whenReset();
+  assert.equal(f.net.sent.length, 0);
+  assert.equal(f.lines.b.length, 1);
+  assert.match(f.lines.b[0], /The connection was lost\.$/);
+});
+
+scenario('a link that is gone without notice is noticed with nothing to send', async f => {
+  const server = await f.echoServer();
+  const forward = await f.forward(server.port);
+  const { client, id } = await f.pair(forward, server);
+  f.net.dropHook = send => send.kind === CREDIT && send.from === 'b';
+  await client.echo('up');
+  await waitFor(() => f.net.frames('a', id, CREDIT).some(send => send.settled) && f.net.pending === 0, 'the last CREDIT');
+  const sent = f.net.sent.length;
+  f.net.dropLink('link-1', false);
+  f.net.inject('a', id, CREDIT, credit(1));
+  await client.whenReset();
+  assert.equal(f.info(forward.id).detail, `The connection to ${NAME} was lost.`);
+  assert.equal(f.net.sent.length, sent);
+  f.b.linkClosed('a', 'link-1');
+});
+
+scenario('a busy stream does not ask for its link before every frame', async f => {
+  const size = 200 * PORT_FORWARD_MAX_PAYLOAD;
+  const server = await f.server(conn => { conn.socket.end(Buffer.alloc(size)); });
+  const forward = await f.forward(server.port);
+  f.net.keepPayloads = false;
+  f.net.asked.a = f.net.asked.b = 0;
+  const { client, id } = await f.pair(forward, server);
+  assert.equal((await client.toEnd()).length, size);
+  client.socket.end();
+  await waitFor(() => f.info(forward.id).connections === 0, 'the end');
+  const frames = f.net.frames('b', id).length, credits = f.net.frames('a', id, CREDIT).length;
+  assert.ok(frames > 200 && credits > 20, `${frames} frames, ${credits} CREDITs`);
+  assert.ok(f.net.asked.a < 10, `the receiving end asked ${f.net.asked.a} times`);
+  // A CREDIT that comes while there is nothing to send asks.
+  assert.ok(f.net.asked.b < credits + 10 && f.net.asked.b < frames, `the sending end asked ${f.net.asked.b} times for ${frames} frames`);
 });
 
 scenario('connections that wait at the same time share one dial', async f => {
@@ -626,6 +672,27 @@ scenario('a client that leaves during the dial causes no open', async f => {
   assert.equal(f.net.requests.length, 1);
 });
 
+for (const [what, leave] of [
+  ['its client left', (_f: Fixture, client: Conn) => { client.socket.resetAndDestroy(); }],
+  ['its link closed', (f: Fixture) => { f.net.dropLink('link-1'); f.net.openLink('link-2'); }],
+] as const) {
+  scenario(`an open that waits for its turn is never sent once ${what}`, async f => {
+    const server = await f.echoServer();
+    const forward = await f.forward(server.port);
+    const turn = f.gate();
+    let waiting = 0;
+    f.net.turnHook = () => { waiting++; return turn.passed; };
+    const gone = await f.client(forward.localPort);
+    await waitFor(() => waiting === 1, 'the open to wait');
+    leave(f, gone);
+    await waitFor(() => f.info(forward.id).connections === 0 && f.net.pending === 0, 'the open to be given up');
+    f.net.turnHook = undefined;
+    turn.open();
+    await (await f.client(forward.localPort)).echo('the slot is free');
+    assert.equal(f.net.requests.length, 1);
+  }, { limits: { a: { streams: 1 } } });
+}
+
 scenario('a slot stays taken until the late answer for a client that left, which is answered with RESET', async f => {
   const server = await f.echoServer();
   const forward = await f.forward(server.port);
@@ -637,7 +704,7 @@ scenario('a slot stays taken until the late answer for a client that left, which
   gone.socket.resetAndDestroy();
   await waitFor(() => f.net.frames('a', id, RESET).some(s => s.settled), 'the first RESET');
   assert.equal(f.info(forward.id).connections, 0);
-  assert.equal(signal.aborted, false);
+  assert.equal(signal.aborted, true, 'which gives up only what was not sent yet');
   await (await f.client(forward.localPort)).whenReset();
   assert.equal(f.net.requests.length, 1, 'no open while the slot is taken');
   gate.open();
@@ -659,7 +726,7 @@ scenario('a slot stays taken until the RESET was sent or timed out', async f => 
   assert.equal(f.info(forward.id).connections, 0);
   await (await f.client(forward.localPort)).whenReset();
   assert.equal(f.net.requests.length, 1);
-  f.clock.advance(20_000);
+  f.clock.advance(120_000);
   assert.equal(f.net.frames('a', id, RESET)[0].signal.aborted, true);
   await waitFor(() => f.net.pending === 0, 'the aborted RESET');
   await turns(5);
@@ -686,10 +753,10 @@ for (const from of ['a', 'b'] as const) {
     const never = f.gate();
     f.net.sendHook = send => send.from === from && send.kind === DATA ? never.passed : undefined;
     client.socket.write('hello');
-    await waitFor(() => f.net.frames(from, id, DATA).length === 1 && f.clock.has(20_000), 'a stuck send');
+    await waitFor(() => f.net.frames(from, id, DATA).length === 1 && f.clock.has(120_000), 'a stuck send');
     const stuck = f.net.frames(from, id, DATA)[0];
     await waitFor(() => f.net.pending === 1, 'only the stuck send');
-    f.clock.advance(19_999);
+    f.clock.advance(119_999);
     await turns(5);
     assert.equal(stuck.signal.aborted, false); assert.equal(client.closed, false);
     f.clock.advance(1);
@@ -1137,7 +1204,7 @@ for (const how of ['fails', 'gets stuck'] as const) {
     await waitFor(() => f.net.frames('a', id).length === 1, 'a send in flight');
     await handOver(conn, engine, numbered(1000));
     // sendMs has begun before the flush, so it can end within flushMs.
-    f.clock.advance(19_000);
+    f.clock.advance(119_000);
     conn.socket.resetAndDestroy();
     await waitFor(() => engine.closed, 'A to notice the reset');
     await turns(20);
@@ -1157,7 +1224,7 @@ for (const how of ['fails', 'gets stuck'] as const) {
     f.net.sendHook = send => send.kind === DATA ? sending : undefined;
     await handOver(conn, engine, numbered(10));
     await waitFor(() => f.net.frames('a', id).length === 1, 'a send in flight');
-    f.clock.advance(19_000);
+    f.clock.advance(119_000);
     f.net.inject('a', id, DATA, Buffer.from('answer')); f.net.inject('a', id, RESET);
     await turns(5);
     assert.equal(engine.destroyed, false, 'the socket is kept for the data');

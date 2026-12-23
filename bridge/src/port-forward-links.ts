@@ -85,7 +85,10 @@ export function portForwardLinks(links: Pick<PeerLinks, 'bridgeId' | 'preferredL
       requestLink(endpointId, channel);
       return turns.run(channel, signal, async () => {
         const target = requestLink(endpointId, channel);
-        return control.portRequest(target.bridgeId, target.channel, body as PortForwardOpen, signal);
+        const { status, body: answer } = await control.portRequest(target.bridgeId, target.channel, body as PortForwardOpen, signal);
+        const refused = answer !== null && typeof answer === 'object' && !Array.isArray(answer) && answer.error === 'port_forward_refused';
+        // Anything else was said before the other forwarder saw the request, so its status is not about the port.
+        return { status: status === 200 || refused || status === 503 ? status : 400 };
       });
     },
     send: (endpointId, channel, frame, signal) => links.sendOnLink(endpointId, channel, frame, signal),

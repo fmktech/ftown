@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, request, type IncomingMessage, type RequestListener } from 'node:http';
-import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
+import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { MARKER, cut, openLan, options, trio, type Bridge } from './peer-trio-fixtures.test.js';
 import { PORT_FORWARD_MAX_REQUESTS } from './port-forward-links.js';
 import {
-  PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE, type PortForwardAdded, type PortForwardList, type PortForwardOpen,
+  PORT_FORWARD_LOCAL, PORT_FORWARD_RESET, PORT_FORWARD_WIRE, type PortForwardAdded, type PortForwardList, type PortForwardOpen,
+  type PortForwardTimings,
 } from './port-forward-protocol.js';
 import type { BridgePointer } from './wire-types.js';
 
@@ -127,6 +128,32 @@ function streamsAt(t: TestContext, b: Bridge) {
     const id = Buffer.from((body as PortForwardOpen).streamId.replaceAll('-', ''), 'hex');
     return { channel, frames: frames.calls.map(call => call.arguments).filter(([, , frame]) => frame.subarray(0, 16).equals(id)) };
   });
+}
+
+/** Ends A's wait for the answers to its open requests when told, instead of after 15 s. */
+function giveUpOnDemand(a: Bridge): () => void {
+  const { timing } = a.ports as unknown as { timing: PortForwardTimings };
+  const { openMs, setTimer } = timing, waits = new Set<() => void>();
+  timing.setTimer = (callback, delayMs) => {
+    if (delayMs !== openMs) return setTimer(callback, delayMs);
+    waits.add(callback);
+    return () => { waits.delete(callback); };
+  };
+  return () => { for (const over of [...waits]) over(); };
+}
+
+/** A connection that is expected to fail. */
+async function assertReset(port: number): Promise<void> {
+  const socket = connect(port, '127.0.0.1');
+  await once(socket, 'connect');
+  await assert.rejects(once(socket.resume(), 'close'), { code: 'ECONNRESET' });
+}
+
+/** What `end` still keeps for connections to or from `other`. */
+function kept(end: Bridge, other: Bridge) {
+  const { streams, slots } = end.ports as unknown as { streams: Map<string, unknown>; slots: Set<unknown> };
+  const { links } = end.links as unknown as { links: Set<{ peer: { bridgeId: string }; holds: number }> };
+  return { streams: streams.size, slots: slots.size, holds: [...links].filter(link => link.peer.bridgeId === other.id).map(link => link.holds) };
 }
 
 /** Checks a GET and a large POST, whose body and answer hold the marker. */
@@ -267,6 +294,77 @@ test('a hundred connections opened at once are all answered', options, async t =
   assert.deepEqual(answers.map(({ status, body }) => [status, body.toString()]), paths.map(path => [200, path]));
   assert.equal(connections() - before, count);
   assert.equal(most, PORT_FORWARD_MAX_REQUESTS);
+});
+
+test('a connection opened after the other end gave up on it is closed again', options, async t => {
+  const { a, b } = await trio(t);
+  await openLan(a, b);
+  const server = createTcpServer(), ended: (string | undefined)[] = [];
+  let open = 0;
+  server.on('connection', socket => {
+    let code: string | undefined;
+    open++;
+    socket.on('error', (error: NodeJS.ErrnoException) => { code = error.code; });
+    socket.on('close', () => { open--; ended.push(code); server.emit('ended'); });
+    socket.resume();
+  });
+  t.after(() => { server.close(); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const endings = async (count: number) => { while (ended.length < count) await once(server, 'ended', { signal: t.signal }); };
+  const { forward: { localPort } } = await forward(a, (server.address() as AddressInfo).port);
+  // The check of the port is over on both ends.
+  await endings(1);
+
+  const giveUp = giveUpOnDemand(a), late = Promise.withResolvers<void>();
+  const execute = b.links.execute.bind(b.links), receive = b.links.receiveBinary.bind(b.links);
+  t.mock.method(b.links, 'execute', async (...args: Parameters<typeof execute>) => {
+    // The request reached B, which admits it only after the RESET that follows it.
+    giveUp();
+    await late.promise;
+    return execute(...args);
+  });
+  t.mock.method(b.links, 'receiveBinary', (...args: Parameters<typeof receive>) => {
+    receive(...args);
+    if (args[2][16] === PORT_FORWARD_RESET) late.resolve();
+  });
+  const answers = t.mock.method(b.ports, 'handle').mock;
+  await assertReset(localPort);
+  await endings(2);
+  assert.deepEqual(await Promise.all(answers.calls.map(call => call.result)), [{ status: 200 }]);
+  assert.deepEqual([ended[1], ended.length, open], ['ECONNRESET', 2, 0]);
+  for (const [end, other] of [[a, b], [b, a]]) assert.deepEqual(kept(end, other), { streams: 0, slots: 0, holds: [0] });
+  assert.equal(a.ports.list()[0].connections, 0);
+});
+
+test('a link whose other end went silent is closed, and the next connection dials again', options, async t => {
+  const { a, b } = await trio(t);
+  await openLan(a, b);
+  const { port } = await serve(t);
+  const { forward: { localPort } } = await forward(a, port);
+  const silent = a.links.channel(b.id, true);
+  const execute = b.links.execute.bind(b.links), exchange = a.links.exchange.bind(a.links);
+  t.mock.method(b.links, 'execute', (...args: Parameters<typeof execute>) =>
+    args[1].channel === silent ? new Promise<never>(() => {}) : execute(...args));
+  const giveUp = giveUpOnDemand(a);
+  // Both waits are 15 s: A gives up as soon as the request is sent, and the link counts as silent right after.
+  const hurried = t.mock.method(a.links, 'exchange', (...[bridgeId, packet, timeoutMs, closeOnTimeout, silentMs]: Parameters<typeof exchange>) => {
+    const answer = exchange(bridgeId, packet, timeoutMs, closeOnTimeout, silentMs && 1);
+    giveUp();
+    return answer;
+  }).mock;
+
+  await assertReset(localPort);
+  await Promise.all([[a, b], [b, a]].map(([end, other]) => end.until(() => end.links.channel(other.id) === null)));
+  assert.equal(hurried.callCount(), 1);
+  hurried.restore();
+  assert.deepEqual(a.ports.list().map(item => [item.state, item.connections, item.detail]), [['listening', 0, 'The connection to Desk was lost.']]);
+
+  const dialed = t.mock.method(a.control, 'connectDirect').mock;
+  await greets(localPort);
+  assert.deepEqual(dialed.calls.map(call => call.arguments), [[b.id, 'on-demand']]);
+  assert.notEqual(a.links.channel(b.id), silent);
+  assert.deepEqual(a.ports.list().map(item => item.detail), [undefined]);
 });
 
 test('a bridge with port forwarding turned off refuses, and the command says so', options, async t => {

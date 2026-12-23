@@ -142,6 +142,8 @@ export class Network {
   readonly violations: string[] = [];
   readonly holds: Record<End, number> = { a: 0, b: 0 };
   readonly holdChannels: string[] = [];
+  /** isOpen() calls. */
+  readonly asked: Record<End, number> = { a: 0, b: 0 };
   /** Loop sequence of the moment handle() resolved with 200, by stream. */
   readonly answered = new Map<string, number>();
   private readonly accepted = new Set<string>();
@@ -154,6 +156,8 @@ export class Network {
   /** What this end's own links adapter fails at. `null` is a connect() that resolves to nothing. */
   readonly broken: Record<End, Set<'connect' | 'null' | 'isOpen' | 'hold' | 'bridgeName'>> = { a: new Set(), b: new Set() };
   connectHook?: (from: End, bridge: string, kind: string) => Promise<PortForwardLink | { error: string } | undefined> | undefined;
+  /** Holds a request back before it is sent; an abort then gives it up. */
+  turnHook?: (from: End, open: PortForwardOpen) => Promise<void> | undefined;
   /** Answers in place of the other end. */
   requestHook?: (request: WireRequest) => Promise<{ status: number }> | undefined;
   /** Holds back or replaces the other end's answer. */
@@ -234,9 +238,9 @@ export class Network {
         const request: WireRequest = { from: self, channel, body: body as PortForwardOpen, signal, seq: ++this.seq };
         assert.equal(endpoint, other);
         moved();
-        this.requests.push(request);
-        this.channelOf.set(request.body.streamId, channel);
         const work = async () => {
+          this.requests.push(request);
+          this.channelOf.set(request.body.streamId, channel);
           if (!this.open.includes(channel)) throw new Error('link gone');
           let answer = await this.requestHook?.(request);
           if (!answer) {
@@ -253,13 +257,19 @@ export class Network {
           return answer;
         };
         this.pending++;
-        try { return await abortable(work(), signal); } finally { this.pending--; moved(); }
+        try {
+          const turn = this.turnHook?.(self, request.body);
+          if (turn) await abortable(turn, signal);
+          signal.throwIfAborted();
+          return await work();
+        } finally { this.pending--; moved(); }
       },
       send: async (endpoint, channel, data, signal) => {
         const id = uuidOf(data.subarray(0, 16).toString('hex')), kind = data[16], payload = Buffer.from(data.subarray(17));
         const send: WireSend = { from: self, channel, id, kind, size: payload.length, payload: this.keepPayloads ? payload : Buffer.alloc(0), signal, seq: ++this.seq, settled: false };
         this.check(send, endpoint, data.length);
         moved();
+        if (!this.open.includes(channel)) throw new Error('link gone');
         this.sent.push(send);
         const key = `${self}:${id}`;
         if (kind === PORT_FORWARD_DATA) {
@@ -289,7 +299,7 @@ export class Network {
           moved();
         }
       },
-      isOpen: (endpoint, channel) => { check('isOpen'); return endpoint === other && this.open.includes(channel); },
+      isOpen: (endpoint, channel) => { this.asked[self]++; check('isOpen'); return endpoint === other && this.open.includes(channel); },
       hold: channel => {
         check('hold');
         moved();
@@ -306,7 +316,7 @@ export class Network {
   private check(send: WireSend, endpoint: string, length: number): void {
     const bad = (what: string) => { this.violations.push(`${send.from} kind ${send.kind}: ${what}`); };
     if (endpoint !== OTHER[send.from]) bad(`sent to ${endpoint}`);
-    if (!this.open.includes(send.channel)) bad('sent on a closed link');
+    if (send.kind === PORT_FORWARD_RESET && !this.open.includes(send.channel)) bad('sent on a closed link');
     if (length > PORT_FORWARD_MAX_FRAME) bad(`frame of ${length} bytes`);
     if (send.kind === PORT_FORWARD_DATA && send.size === 0) bad('empty DATA');
     const channel = this.channelOf.get(send.id);
@@ -686,7 +696,7 @@ export class Fixture {
   finished = false;
   async finish(): Promise<void> {
     const { net, clock } = this;
-    net.connectHook = net.requestHook = net.answerHook = net.sendHook = net.dropHook = undefined;
+    net.connectHook = net.turnHook = net.requestHook = net.answerHook = net.sendHook = net.dropHook = undefined;
     net.broken.a.clear(); net.broken.b.clear();
     for (const run of this.cleanups.splice(0).reverse()) await within(Promise.resolve(run()), 'the end of a helper');
     for (const conn of this.conns) conn.socket.destroy();

@@ -68,7 +68,8 @@ export interface PeerDirect {
   sendBinary?(peerBridgeId: string, frame: Buffer, signal: AbortSignal, channel?: string): Promise<void>;
   /** With `physical`, only a link of its own. */
   channel(peerBridgeId: string, physical?: boolean): string | null;
-  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean): Promise<SecureEnvelope>;
+  /** With `silentMs`, a link on which nothing at all arrived for that long after an unanswered request is closed. */
+  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number): Promise<SecureEnvelope>;
   ensureLan?(peer: LedgerBridge): Promise<boolean>;
   ensure(peer: LedgerBridge, signal: PeerLinkSignal, options?: PeerLinkDialOptions): Promise<boolean>;
 }
@@ -120,6 +121,10 @@ const LINK_SIGNAL_TIMEOUT_MS = 15_000;
 const FORWARD_DELAY_MS = 4_000;
 /** One setup request on a forward leg; the forwarder enforces its own 5 s budget. */
 const FORWARD_REQUEST_TIMEOUT_MS = 6_000;
+/** An open port request can be answered this late: the other bridge accepts it until it expires, then takes up to 5 s to connect. */
+const PORT_ANSWER_MS = TRANSFER_REQUEST_TTL_MS + 10_000;
+/** A link that stays silent this long after an open port request is dead. */
+const PORT_SILENT_MS = 15_000;
 /** Failed forwarding is not repeated for requests this long, doubling up to the maximum. */
 const FORWARD_BACKOFF_MS = 60_000;
 const FORWARD_BACKOFF_MAX_MS = 600_000;
@@ -382,19 +387,29 @@ export class PeerControl {
     return { status: answer.status };
   }
 
-  /** One port-open request on exactly the link whose requests are sealed for `channel`, physical or forwarded. A timeout leaves the link open. */
-  async portRequest(peerBridgeId: string, channel: string, body: PortForwardOpen, signal: AbortSignal): Promise<{ status: number }> {
+  /**
+   * One port-open request on exactly the link whose requests are sealed for `channel`, physical or forwarded. A timeout leaves the link
+   * open. An abort counts only until the request is sent; afterwards the answer is needed, because the peer may have opened a connection.
+   */
+  async portRequest(peerBridgeId: string, channel: string, body: PortForwardOpen, signal: AbortSignal): Promise<{ status: number; body: ApplicationJson }> {
     signal.throwIfAborted();
     const peer = this.security.peerBridges().find(candidate => candidate.bridgeId === peerBridgeId);
     const direct = this.direct;
     if (!peer || !direct) throw new PeerLinkError('unsent');
-    const route: PeerPath = { direct: true, channel, send: async (packet, timeoutMs) => {
-      // An open request sent after its stream ended would leave a connection behind. The handshake may serve other requests too.
-      if (packet.purpose === 'application') signal.throwIfAborted();
-      return direct.exchange(peer.bridgeId, packet, timeoutMs, false);
+    const unsent = new AbortController();
+    const giveUp = () => unsent.abort(signal.reason);
+    // The handshake gets the same wait: its own timeout would end the check for silence just before it is due.
+    const route: PeerPath = { direct: true, channel, send: async packet => {
+      // The handshake may serve other requests too, so an abort does not stop it.
+      if (packet.purpose === 'application') {
+        signal.throwIfAborted();
+        signal.removeEventListener('abort', giveUp);
+      }
+      return direct.exchange(peer.bridgeId, packet, PORT_ANSWER_MS, false, PORT_SILENT_MS);
     } };
-    const answer = await orAborted(this.request(peer, route, 'POST', PORT_FORWARD_WIRE, body, TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS), signal);
-    return { status: answer.status };
+    signal.addEventListener('abort', giveUp, { once: true });
+    try { return await orAborted(this.request(peer, route, 'POST', PORT_FORWARD_WIRE, body, TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS), unsent.signal); }
+    finally { signal.removeEventListener('abort', giveUp); }
   }
 
   private async request(peer: LedgerBridge, route: PeerPath, method: PeerHttpMethod, path: string, body: unknown,

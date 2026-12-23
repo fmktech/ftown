@@ -14,6 +14,7 @@ import {
 
 const noIPv6 = !hasIPv6 && '::1 is not available';
 const NAME = NAMES.b;
+const NOT_ACCEPTED = `${NAME} did not accept the request. Check that both computers have the right time and the same ftown version.`;
 /** Remote ports nobody serves: unassigned or long obsolete ones, so that no test reaches a real server of this computer. */
 const UNUSED = 4;
 const inUse = (port: number) => `Port ${port} is in use on this computer. Choose another with --local-port.`;
@@ -189,8 +190,16 @@ scenario('a remote port the other bridge does not allow is not added', async f =
   await assertNothingKept(f, port);
 }, { enabled: false });
 
+scenario('a bridge that does not accept the request is not added', async f => {
+  const port = await freePort();
+  f.net.requestHook = async () => ({ status: 400 });
+  assert.deepEqual(await f.a.add(NAME, UNUSED, port), refused(502, NOT_ACCEPTED));
+  await assertNothingKept(f, port);
+});
+
 for (const [what, answer] of [
   ['another status', async () => ({ status: 429 })],
+  ['a bridge that is not ready', async () => ({ status: 503 })],
   ['a request that fails on an open link', async () => { throw new Error('bad envelope'); }],
 ] as [string, () => Promise<{ status: number }>][]) {
   scenario(`${what} adds the forward as unconfirmed`, async f => {
@@ -608,6 +617,25 @@ scenario('rosterChanged resets streams of closed links on both ends, and list sh
   await kept.client.echo('other link');
 });
 
+scenario('a roster change asks once for each link', async f => {
+  const server = await f.echoServer();
+  const forward = await f.forward(server.port);
+  const first = await f.pair(forward, server), second = await f.pair(forward, server);
+  f.net.openLink('link-2');
+  const third = await f.pair(forward, server), fourth = await f.pair(forward, server);
+  for (const { client } of [first, second, third, fourth]) await client.echo('up');
+  await waitFor(() => f.net.pending === 0, 'quiet links');
+  f.net.asked.a = 0;
+  f.a.rosterChanged();
+  assert.equal(f.net.asked.a, 2);
+  f.net.dropLink('link-1', false);
+  f.a.rosterChanged();
+  assert.equal(f.net.asked.a, 4);
+  await Promise.all([first.client.whenReset(), second.client.whenReset()]);
+  await third.client.echo('other link'); await fourth.client.echo('other link');
+  f.b.linkClosed('a', 'link-1');
+});
+
 // --- Refusals -----------------------------------------------------------------------------------------------------------------------------
 
 scenario('failed opens reset the client and explain themselves until one succeeds', async f => {
@@ -617,7 +645,8 @@ scenario('failed opens reset the client and explain themselves until one succeed
   const lost = `The connection to ${NAME} was lost.`;
   for (const [status, sentence] of [
     [502, `Nothing listens on port ${UNUSED} on ${NAME}.`], [504, `Port ${UNUSED} on ${NAME} did not answer.`], [403, `${NAME} does not allow forwarding port ${UNUSED}.`],
-    [429, `${NAME} has too many open connections.`], [400, lost], [409, lost], [0, lost],
+    [429, `${NAME} has too many open connections.`], [400, NOT_ACCEPTED],
+    [503, `${NAME} is not ready yet. Try again in a moment.`], [409, lost], [0, lost],
   ] as const) {
     answer = () => { if (status === 0) throw new Error('broken'); return status; };
     await (await f.client(forward.localPort)).whenReset();

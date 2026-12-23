@@ -10,6 +10,7 @@ import {
   attachPortForwarding, PORT_FORWARD_CONNECT_MS, PORT_FORWARD_MAX_REQUESTS, portForwardLinks, RequestTurns,
 } from './port-forward-links.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
+import type { ApplicationJson } from './security/protocol.js';
 
 const OPEN = { type: 'open', streamId: '5e0d3c52-7d1b-4c0e-9a35-0d6f1c9b7a11', port: 3000 } as const;
 const LAN: PeerLinkName = { endpointId: 'ep-desk', channel: 'in-lan', network: 'lan' };
@@ -24,9 +25,9 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
 }
 const isUnsent = (error: unknown) => assert.ok(error instanceof PeerLinkError && error.reason === 'unsent');
 
-interface Sent { bridgeId: string; channel: string; body: unknown; signal: AbortSignal; answer(status: number): void; fail(error: Error): void }
+interface Sent { bridgeId: string; channel: string; body: unknown; signal: AbortSignal; answer(status: number, body?: ApplicationJson): void; fail(error: Error): void }
 
-/** Links and control with one bridge, `desk`. Requests stay open until the test answers them. */
+/** Links and control with one bridge, `desk`. Requests count as sent, so they stay open until the test answers them, aborted or not. */
 function fixture() {
   const state = {
     peers: [peer('desk', 'Desk')], current: (): boolean => true,
@@ -56,8 +57,8 @@ function fixture() {
     connectDirect: (target, discovery) => { state.dials.push([target, discovery]); return state.dial(); },
     connectionError: target => `No data connection to ${resolve(target).label}.`,
     portRequest: (bridgeId, channel, body, signal) => new Promise((done, reject) => {
-      state.sent.push({ bridgeId, channel, body, signal, answer: status => done({ status }), fail: reject });
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      state.sent.push({ bridgeId, channel, body, signal, fail: reject,
+        answer: (status, answer = status === 200 ? { ok: true } : { error: 'port_forward_refused' }) => done({ status, body: answer }) });
     }),
   };
   const roster = { peers: () => state.peers, current: () => state.current() };
@@ -185,9 +186,43 @@ test('requests beyond the limit of a link wait in order, and every outcome lets 
   assert.deepEqual(ports(state.sent).slice(max), [max, max + 1]);
   requests[7].abort.abort(new Error('too late'));
   await settle();
+  assert.deepEqual(ports(state.sent).slice(max), [max, max + 1], 'the other bridge still works on what was sent');
+  state.sent[7].answer(200);
+  await settle();
   assert.deepEqual(ports(state.sent).slice(max), [max, max + 1, max + 2]);
-  assert.deepEqual([requests[3].outcome, (requests[5].outcome as Error).message, (requests[7].outcome as Error).message], [200, 'Peer link lost', 'too late']);
+  assert.deepEqual([requests[3].outcome, (requests[5].outcome as Error).message, requests[7].outcome], [200, 'Peer link lost', 200]);
   assert.equal(requests[max + 3].outcome, undefined);
+});
+
+test('turns that were passed on still count against the limit', async () => {
+  const { state, adapter } = fixture();
+  const max = PORT_FORWARD_MAX_REQUESTS;
+  burst(adapter, max + 5);
+  await settle();
+  for (let i = 0; i < 5; i++) state.sent[i].answer(200);
+  await settle();
+  assert.equal(state.sent.length, max + 5);
+  burst(adapter, 5);
+  await settle();
+  assert.equal(state.sent.length, max + 5);
+  for (const { answer } of state.sent.slice(5, 8)) answer(200);
+  await settle();
+  assert.equal(state.sent.length, max + 8);
+});
+
+test('only the forwarder of the other bridge gives its own reasons', async () => {
+  const { state, adapter } = fixture();
+  const seen = [];
+  for (const [status, body] of [
+    [200, { ok: true }], [403, undefined], [429, undefined], [503, undefined], [403, { error: 'permission_denied' }], [404, { error: 'Not found' }],
+    [502, { error: 'Bad gateway' }], [429, null], [504, 'timeout'], [403, ['port_forward_refused']], [503, { error: 'Port forwarding is starting' }],
+  ] as [number, ApplicationJson | undefined][]) {
+    const answer = adapter.request('ep-desk', 'in-lan', OPEN, new AbortController().signal);
+    await settle();
+    state.sent.at(-1)!.answer(status, body);
+    seen.push(await answer);
+  }
+  assert.deepEqual(seen, [200, 403, 429, 503, 400, 400, 400, 400, 400, 400, 503].map(status => ({ status })));
 });
 
 test('an aborted waiter is refused at once and gives up its place', async () => {
