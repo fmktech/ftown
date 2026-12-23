@@ -15,12 +15,16 @@ import { startPeerLan } from './peer-lan.js';
 import { PeerLinks } from './peer-link.js';
 import { createPeerPqIdentity } from './peer-pq-identity.js';
 import { trustPeer } from './peer-pq-trust.js';
+import { PeerOutbox } from './peer-outbox.js';
 import { loadPeerTlsPolicy } from './peer-tls-policy.js';
 import { ProjectBoardStore } from './project-board-store.js';
+import { deliverDiscussionMail } from './project-discussion-delivery.js';
+import { ProjectStorageMoves } from './project-storage-move.js';
 import { PEER_RENDEZVOUS_PATH } from './protocol/peer-routing.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import { generateEndpoint } from './security/crypto.js';
 import type { VerifiedApplication } from './security/protocol.js';
+import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
 
 /**
  * Three complete bridges of one signed account on real loopback sockets, with forwarding attached as bridge-runtime.ts does. A and B each know only
@@ -339,7 +343,7 @@ test('the instruction timer opens no tunnel and syncs once over one that is open
   assert.deepEqual([a.tunnels(), b.tunnels(), c.tunnels()], [0, 0, 0]);
   assert.equal(await a.control.connectDirect(b.id), true);
   assert.equal((await sync()).status, 200);
-  await assert.rejects(sync(), /Already synced/);
+  await assert.rejects(sync(), /Not due over this forwarded link/);
 });
 
 test('failed forwarding is held back until a link to the peer opens', options, async t => {
@@ -355,3 +359,88 @@ test('failed forwarding is held back until a link to the peer opens', options, a
   assert.equal(await a.control.connectDirect(b.id), false);
   assert.equal(asked.callCount(), 2);
 });
+
+/** What one maintenance tick does for work A keeps for B. `prepare` runs while B is in reach, `queue` once it is away. */
+interface Delivery { prepare?(): Promise<void>; queue?(): Promise<unknown>; tick(): Promise<unknown>; delivered(): boolean }
+
+const queued: Record<string, (t: TestContext, a: Bridge, b: Bridge, projectId: string, mailed: () => unknown[]) => Delivery> = {
+  mail(t, a, b, _projectId, mailed) {
+    const outbox = new PeerOutbox(join(a.dataDir, 'outbox.sqlite'), { peers: a.control, rosterCurrent: () => true, notify: async () => true });
+    t.after(() => outbox.close());
+    return { queue: async () => assert.equal((await outbox.sendMail(b.id, 'boss', { from: 'kid', type: 'result', body: 'Done' } as never)).state, 'queued'),
+      tick: () => outbox.flush(), delivered: () => mailed().length === 1 };
+  },
+  'ticket notice'(_t, a, b, projectId) {
+    const inbox = new TicketNotificationInbox(join(b.dataDir, 'tickets.sqlite'), b.id);
+    b.api.setTicketInbox(inbox);
+    const deliver = (periodic: boolean) => deliverTicketNotifications(a.board, {} as TicketNotificationInbox, a.id, a.control, projectId, periodic);
+    return { async queue() {
+      a.board.mutate({ projectId, bridgeId: a.id, action: 'create_ticket', ticketId: randomUUID(), title: 'Inspect', assignee: { kind: 'bridge', bridgeId: b.id } });
+      await deliver(false);
+    }, tick: () => deliver(true), delivered: () => inbox.list(0, 10).notifications.length === 1 && a.board.pendingNotifications(projectId).length === 0 };
+  },
+  'discussion notice'(_t, a, b, projectId, mailed) {
+    const deliver = (periodic: boolean) => deliverDiscussionMail(a.board, projectId, a.id, a.control, async () => null, async () => ({ ok: true }), periodic);
+    return { async queue() {
+      const threadId = randomUUID(), user = { name: 'User' };
+      a.board.discussion(projectId, { action: 'create_thread', channelId: 'general', threadId, title: 'Builds', postId: randomUUID(), text: 'Who?' }, user, true);
+      a.board.discussion(projectId, { action: 'reply', threadId, postId: randomUUID(), text: 'You?', mentions: [{ bridgeId: b.id, sessionId: 'boss' }] }, user, true);
+      await deliver(false);
+    }, tick: () => deliver(true), delivered: () => mailed().length === 1 && a.board.pendingDiscussionMail(projectId).length === 0 };
+  },
+  'project move'(t, a, b, projectId) {
+    const moves = new ProjectStorageMoves(join(a.dataDir, 'boards'), a.id, a.board, a.control);
+    b.api.setBoardCommands({ bridgeId: b.id, security: b.security, projectBoards: b.board, ready: () => true, deliverProject: async () => {},
+      storageMoves: new ProjectStorageMoves(join(b.dataDir, 'boards'), b.id, b.board, b.control) });
+    return { async prepare() {
+      const send = a.control.directHttp.bind(a.control);
+      const lost = t.mock.method(a.control, 'directHttp', async (...args: Parameters<typeof send>) => {
+        if ((args[2] as { action?: string }).action !== 'commit') return send(...args);
+        await send(...args);
+        await cut(a, b);
+        throw new Error('The answer was lost with the link');
+      });
+      await assert.rejects(moves.move(projectId, b.id), /answer was lost/);
+      lost.mock.restore();
+    }, async tick() {
+      moves.recover(projectId);
+      await Promise.resolve();
+      await (moves as unknown as { sending: Map<string, { promise: Promise<unknown> }> }).sending.get(projectId)?.promise.catch(() => undefined);
+    }, delivered: () => a.board.list().length === 0 && b.board.list().length === 1 };
+  },
+};
+
+for (const [name, deliver] of Object.entries(queued)) {
+  test(`a queued ${name} reaches a bridge that was away through a third one, with no request from a user`, options, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    t.mock.method(console, 'log', () => {});
+    const { a, b, c } = await trio(t);
+    const mailed: unknown[] = [], dispatch = b.api.dispatchSecure.bind(b.api);
+    t.mock.method(b.api, 'dispatchSecure', async (message: VerifiedApplication) => {
+      const { route } = message.application;
+      if (route.kind !== 'http' || !route.path.endsWith('/inbox')) return dispatch(message);
+      mailed.push(message.application.data);
+      return { status: 201, body: { id: 'stored' } };
+    });
+    const projectId = randomUUID();
+    a.board.mutate({ projectId, bridgeId: a.id, action: 'create_project', name: 'Demo' });
+    const work = deliver(t, a, b, projectId, () => mailed);
+    const asked = t.mock.method(c.forwarder, 'handle');
+    await work.tick();
+    assert.deepEqual([asked.mock.callCount(), a.tunnels()], [0, 0], 'nothing queued: no tunnel');
+    asked.mock.restore();
+
+    await work.prepare?.();
+    const away = t.mock.method(c.forwarder, 'handle', async () => ({ status: 503 as const }));
+    await work.queue?.();
+    await work.tick();
+    await work.tick();
+    assert.equal(away.mock.callCount(), 1, 'the backoff applies');
+    assert.equal(work.delivered(), false);
+    away.mock.restore();
+    t.mock.timers.setTime(Date.now() + 60_000);
+    await work.tick();
+    assert.equal(work.delivered(), true);
+    assert.equal(a.links.network(b.id), 'forwarded');
+  });
+}

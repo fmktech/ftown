@@ -19,6 +19,8 @@ test('the bridge attaches forwarding with its own environment, and its timers us
   assert.deepEqual(calls.get('attachPeerForwarding'), ['security, peerLinks, peerControl, localApiServer, process.env']);
   assert.deepEqual(calls.get('localApiServer.managerStillAnswers'), ['child']);
   assert.equal(calls.get('localApiServer.managerCanAnswer'), undefined);
+  // In source order: the 30 s check, then the start-up one that `ready` waits for.
+  assert.deepEqual(calls.get('coordination.escalateOrphanedParentItems'), ['', '{ remote: false }']);
   assert.deepEqual(calls.get('deliverProject'), ['id, true', 'payload.projectId']);
   assert.equal(calls.get('deliverTicketNotifications')?.[0].split(', ').at(-1), 'periodic');
   assert.equal(calls.get('deliverDiscussionMail')?.[0].split(', ').at(-1), 'periodic');

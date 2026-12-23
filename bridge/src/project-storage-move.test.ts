@@ -16,7 +16,7 @@ function fixture(t: TestContext) {
   const link = {
     online: true,
     turn: true,
-    direct: true,
+    done: 0,
     dials: [] as string[],
     before: (_action: string) => {},
     after: (_action: string) => {},
@@ -26,8 +26,8 @@ function fixture(t: TestContext) {
     const store = new ProjectBoardStore(data, id);
     const moves = new ProjectStorageMoves(data, id, store, {
       resolve: (bridgeId) => ({ bridgeId }),
-      connectDirect: async (_target, discovery = 'on-demand') => { link.dials.push(discovery); return link.online && (discovery !== 'timer' || link.direct); },
-      periodicTurn: () => link.turn,
+      connectDirect: async (_target, discovery = 'on-demand') => { link.dials.push(discovery); return link.online; },
+      periodicTurn: (_target, _task, queued) => { assert.equal(queued, true); return link.turn ? () => { link.done++; } : null; },
       directHttp: async (target, path, body) => {
         assert.equal(path, PROJECT_MOVE);
         const { action } = body as { action: string };
@@ -182,7 +182,7 @@ test('long-running move requests return progress and a poll joins the same trans
   assert.equal(b.store.projectName(projectId), 'Planner');
 });
 
-test('a recovery opens no tunnel and respects its turn; a request made meanwhile then may', async (t) => {
+test('a recovery may open a tunnel and respects its turn; a request made meanwhile then tries for itself', async (t) => {
   const { projectId, a, b, link } = fixture(t);
   link.after = (action) => { if (action === 'commit') throw new Error('link lost'); };
   await assert.rejects(a.moves.move(projectId, 'B'), /link lost/);
@@ -194,14 +194,30 @@ test('a recovery opens no tunnel and respects its turn; a request made meanwhile
   a.moves.recover(projectId);
   await Promise.resolve();
   await assert.rejects(recovering()!, /must be online/);
-  assert.deepEqual(link.dials.splice(0), ['timer']);
+  assert.deepEqual(link.dials.splice(0), ['on-demand']);
 
-  link.turn = true;
-  link.direct = false;
   a.moves.recover(projectId);
   await Promise.resolve();
   await Promise.all([a.moves.move(projectId, 'B'), a.moves.move(projectId, 'B')]);
-  assert.deepEqual(link.dials, ['timer', 'user']);
+  assert.deepEqual(link.dials, ['on-demand', 'user']);
+  assert.equal(link.done, 0);
   assert.deepEqual(a.store.list(), []);
+  assert.equal(b.store.projectName(projectId), 'Planner');
+});
+
+test('a recovery that got through ends its wait', async (t) => {
+  const { projectId, a, b, link } = fixture(t);
+  link.after = (action) => { if (action === 'commit') throw new Error('link lost'); };
+  await assert.rejects(a.moves.move(projectId, 'B'), /link lost/);
+  const recover = async () => {
+    a.moves.recover(projectId);
+    await Promise.resolve();
+    await (a.moves as unknown as { sending: Map<string, { promise: Promise<unknown> }> }).sending.get(projectId)?.promise.catch(() => {});
+  };
+  await recover();
+  assert.equal(link.done, 0);
+  link.after = () => {};
+  await recover();
+  assert.equal(link.done, 1);
   assert.equal(b.store.projectName(projectId), 'Planner');
 });

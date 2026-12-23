@@ -93,7 +93,8 @@ export async function queueAttentionAnswer({ child, item, sender, acceptMail }: 
 
 export interface EscalateParentChildrenDeps {
   listSessions(): Promise<Session[]>;
-  remoteParentRunning?: (child: Session) => Promise<boolean>;
+  /** `unreachable`: the parent's bridge did not say. */
+  remoteParentRunning?: (child: Session) => Promise<boolean | 'unreachable'>;
   attention: {
     listRouted: AttentionRoutingStoreApi['listRouted'];
     setRoute(
@@ -140,7 +141,12 @@ async function escalateChildItems(childId: string, items: AttentionItem[], deps:
 export interface EscalateOrphanedParentItemsDeps extends EscalateParentChildrenDeps {
   /** Extra liveness probe; when supplied, a stored 'running' parent must also pass it. */
   isParentRunning?: (parent: Session) => boolean;
+  /** Managers the last sweep could not reach. Kept by the caller between sweeps and updated here. */
+  unreachable?: Set<string>;
 }
+
+/** Managers on other bridges asked at once. */
+const MAX_ASKED = 4;
 
 /** A parent can still answer routed items only under the same checks decideRoute applies. */
 function parentCanAnswer(parent: Session | undefined, deps: EscalateOrphanedParentItemsDeps): boolean {
@@ -152,19 +158,24 @@ function parentCanAnswer(parent: Session | undefined, deps: EscalateOrphanedPare
 }
 
 /**
- * Start-up sweep: escalate every open parent-routed item whose parent cannot
- * answer it (missing, no longer running, or a shell). Parents that died while
- * the bridge was down never pass through the live exit path, so without this
- * pass their children wait on the parent indefinitely. Idempotent: escalation
- * is compare-and-set on route 'parent', so a second pass escalates nothing.
+ * Escalate every open parent-routed item whose parent cannot answer it (missing,
+ * no longer running, or a shell). Parents that died while the bridge was down
+ * never pass through the live exit path, so without this pass their children
+ * wait on the parent indefinitely. Idempotent: escalation is compare-and-set on
+ * route 'parent', so a second pass escalates nothing.
+ *
+ * Local parents come first. With `remote`, managers on other bridges are asked
+ * side by side. One its bridge reports gone is escalated at once; one that could
+ * not be reached only when the previous sweep could not reach it either.
  */
 export async function escalateOrphanedParentItems(
   deps: EscalateOrphanedParentItemsDeps,
+  { remote = true }: { remote?: boolean } = {},
 ): Promise<Array<{ sessionId: string; item: AttentionItem }>> {
   const sessions = await deps.listSessions();
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const results: Array<{ sessionId: string; item: AttentionItem }> = [];
-  const liveness = new Map<string, boolean>();
+  const managers = new Map<string, { child: Session; items: AttentionItem[] }[]>();
   for (const child of sessions) {
     const parentId = child.parentSessionId;
     const routed = await deps.attention.listRouted(child.id);
@@ -174,15 +185,31 @@ export async function escalateOrphanedParentItems(
     if (orphaned.length) results.push(...await escalateChildItems(child.id, orphaned, deps));
     const items = routed.filter(item => !orphaned.includes(item));
     if (!items.length || !parentId || parentId === child.id) continue;
-    const remote = !!child.parentBridgeId && child.parentBridgeId !== child.bridgeId;
-    if (!remote && parentCanAnswer(byId.get(parentId), deps)) continue;
-    if (remote) {
+    if (child.parentBridgeId && child.parentBridgeId !== child.bridgeId) {
       const key = JSON.stringify([child.parentBridgeId, parentId]);
-      if (!liveness.has(key)) liveness.set(key, !!await deps.remoteParentRunning?.(child));
-      if (liveness.get(key)) continue;
-    }
-    results.push(...await escalateChildItems(child.id, items, deps));
+      const waiting = managers.get(key);
+      if (waiting) waiting.push({ child, items });
+      else managers.set(key, [{ child, items }]);
+    } else if (!parentCanAnswer(byId.get(parentId), deps)) results.push(...await escalateChildItems(child.id, items, deps));
   }
+  if (!remote) return results;
+
+  const unreachable = new Set<string>();
+  const next = managers.entries();
+  await Promise.all(Array.from({ length: MAX_ASKED }, async () => {
+    // The workers share one iterator, so each manager is asked once.
+    for (const [key, waiting] of next) {
+      const running = await deps.remoteParentRunning?.(waiting[0].child).catch(() => 'unreachable' as const);
+      if (running === true) continue;
+      if (running === 'unreachable') {
+        unreachable.add(key);
+        if (!deps.unreachable?.has(key)) continue;
+      }
+      for (const { child, items } of waiting) results.push(...await escalateChildItems(child.id, items, deps));
+    }
+  }));
+  deps.unreachable?.clear();
+  for (const key of unreachable) deps.unreachable?.add(key);
   return results;
 }
 

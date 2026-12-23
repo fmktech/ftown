@@ -1,6 +1,6 @@
 /**
  * Runs one delivery per project at a time. Requests made meanwhile share it, except that a request never settles for a periodic run,
- * which may not reach every bridge: it gets a run of its own afterwards. `deliver` must not reject.
+ * which skips a bridge whose last retry failed: it gets a run of its own afterwards. `deliver` must not reject.
  */
 export function projectDeliveries(deliver: (projectId: string, periodic: boolean) => Promise<void>) {
   const runs = new Map<string, { done: Promise<void>; periodic: boolean }>();

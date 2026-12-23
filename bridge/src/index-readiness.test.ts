@@ -111,7 +111,8 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const pullRequestReview = {};
     const publishRouter = { handleCommand() {} };
     const resurrection = { resurrectSessions: async () => { startupSteps.push('resurrect'); } };
-    const coordination = { escalateOrphanedParentItems: async () => {
+    const coordination = { escalateOrphanedParentItems: async (options?: { remote?: boolean }) => {
+      if (options?.remote !== false) throw new Error('Start-up must not wait for other bridges');
       if (!resurrectionComplete) throw new Error('Invalid orphan sweep ordering');
       startupSteps.push('sweep');
       return [];

@@ -327,10 +327,13 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private async syncInstructions(target: string, periodic = false) {
     const peers = this.peerControl;
     if (!peers || !await peers.connectDirect(target, periodic ? 'timer' : 'user')) throw new Error('Direct bridge link unavailable');
-    if (periodic && !peers.periodicTurn(target, 'instructions')) throw new Error('Already synced over this forwarded link');
+    const done = periodic ? peers.periodicTurn(target, 'instructions') : () => {};
+    if (!done) throw new Error('Not due over this forwarded link');
     const result = await peers.directHttp(target, INSTRUCTIONS_SYNC, readRevision('global'));
     if (result.status !== 200) return result;
-    return { status: 200, body: mergeGlobal(result.body) };
+    const body = mergeGlobal(result.body);
+    done();
+    return { status: 200, body };
   }
 
   private async dispatchInstructions(message: VerifiedApplication, path: string): Promise<ApplicationJson> {
@@ -920,6 +923,12 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   /** Look up the current manager at the owner explicitly named by the child. */
   async loadManager(child: Session): Promise<Session | null> {
+    const parent = await this.askForManager(child);
+    return parent === 'unreachable' ? null : parent;
+  }
+
+  /** `unreachable`: the manager's bridge did not say whether it has that manager. */
+  private async askForManager(child: Session): Promise<Session | null | 'unreachable'> {
     if (!child.parentSessionId || !this.store) return null;
     const owner = child.parentBridgeId ?? child.bridgeId;
     if (owner === child.bridgeId) {
@@ -932,8 +941,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const reply = await this.peerControl.http(owner, 'GET', '/api/sessions/' + encodeURIComponent(child.parentSessionId), undefined, 6_000);
       if (actor) await this.security!.revalidate(actor);
       const parent = (reply.body as { session?: Session } | null)?.session;
-      return reply.status === 200 && parent?.id === child.parentSessionId && parent.bridgeId === owner && typeof parent.name === 'string' ? parent : null;
-    } catch { return null; }
+      if (reply.status !== 200) return reply.status === 404 ? null : 'unreachable';
+      return parent?.id === child.parentSessionId && parent.bridgeId === owner && typeof parent.name === 'string' ? parent : null;
+    } catch { return 'unreachable'; }
   }
 
   /** `queued`: the manager's bridge is unreachable, so this bridge delivers the mail later. The manager cannot act on it yet. */
@@ -955,19 +965,21 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   /**
    * managerCanAnswer for the periodic sweep, which asks only while a question waits. Somebody is waiting then, so unlike other timers
    * it may open a forwarded link, and it gets the time that takes: a busy manager must not look unavailable because a tunnel closed.
+   * `unreachable`: its bridge did not say. That can pass, for example when the carrying bridge restarts.
    */
-  async managerStillAnswers(child: Session): Promise<boolean> {
+  async managerStillAnswers(child: Session): Promise<boolean | 'unreachable'> {
     const peers = this.peerControl, owner = child.parentBridgeId;
     if (peers && owner && owner !== child.bridgeId) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const connected = await Promise.race([peers.connectDirect(owner),
           new Promise<false>(resolve => { timer = setTimeout(resolve, MANAGER_CONNECT_MS, false); })]);
-        if (!connected) return false;
-      } catch { return false; } // The manager's bridge was removed.
+        if (!connected) return 'unreachable';
+      } catch { return 'unreachable'; } // The manager's bridge was removed, or the roster cannot be read now.
       finally { clearTimeout(timer); }
     }
-    return this.managerCanAnswer(child);
+    const { route, unreachable } = await this.resolveAttentionRouting(child);
+    return unreachable ? 'unreachable' : route === 'parent';
   }
 
   async remoteResultReported(child: Session): Promise<boolean> {
@@ -980,9 +992,11 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private async resolveAttentionRouting(
     child: Session,
     to?: 'human',
-  ): Promise<{ route: AttentionRoute; parent: Session | null }> {
+  ): Promise<{ route: AttentionRoute; parent: Session | null; unreachable?: boolean }> {
     if (to === 'human') return {route: 'human', parent: null};
-    const parent = await this.loadManager(child);
+    const manager = await this.askForManager(child);
+    let unreachable = manager === 'unreachable';
+    const parent = manager === 'unreachable' ? null : manager;
     let parentRunning = !!parent && parent.status === 'running';
     if (parentRunning && parent) {
       if (parent.bridgeId === child.bridgeId) {
@@ -991,10 +1005,11 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         try {
           const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running', undefined, 6_000);
           parentRunning = reply.status === 200 && (reply.body as { running?: boolean } | null)?.running === true;
-        } catch { parentRunning = false; }
+          unreachable = reply.status !== 200 && reply.status !== 404;
+        } catch { parentRunning = false; unreachable = true; }
       }
     }
-    return { route: decideRoute(child, parent, parentRunning, to), parent };
+    return { route: decideRoute(child, parent, parentRunning, to), parent, unreachable };
   }
 
   /** Hold pushes for this session until the created item id is known. */

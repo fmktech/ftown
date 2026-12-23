@@ -31,11 +31,12 @@ export const PEER_HTTP_METHODS = ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'] as co
 export type PeerHttpMethod = typeof PEER_HTTP_METHODS[number];
 
 /**
- * Who wants a link. `user`: somebody waits, so every backoff is skipped. `on-demand`: a request or delivery. `timer`: dials directly
- * like a request, but never forwards. `background`: refreshes a snapshot and starts nothing hosted. Periodic callers of the last two
- * also ask `periodicTurn` before they use a link.
+ * Who wants a link. `user`: somebody waits, so every backoff is skipped. `on-demand`: a request or delivery. `queued`: work kept for a
+ * peer that was away; it may forward, but starts nothing hosted. `timer`: nothing is waiting, so it dials directly like a request but
+ * never forwards. `background`: refreshes a snapshot, and neither forwards nor starts anything hosted. Periodic callers also ask
+ * `periodicTurn` before they use a link.
  */
-export type PeerDiscovery = 'user' | 'on-demand' | 'timer' | 'background';
+export type PeerDiscovery = 'user' | 'on-demand' | 'queued' | 'timer' | 'background';
 
 /** What PeerControl needs from the bridge security service (BridgeSecurityService implements it). */
 export interface PeerSecurity {
@@ -121,6 +122,12 @@ const FORWARD_REQUEST_TIMEOUT_MS = 6_000;
 /** Failed forwarding is not repeated for requests this long, doubling up to the maximum. */
 const FORWARD_BACKOFF_MS = 60_000;
 const FORWARD_BACKOFF_MAX_MS = 600_000;
+/**
+ * A periodic task that failed over a forwarded link waits this long, doubling up to the maximum. The maximum is longer than a link may
+ * idle, so a task that keeps failing does not hold open a tunnel nobody else uses.
+ */
+const TURN_RETRY_MS = 60_000;
+const TURN_RETRY_MAX_MS = 15 * 60_000;
 const linkAnswerSchema = z.object({ sdp: z.string().min(1).max(MAX_LINK_SDP_CHARS) }).strict();
 
 /** A link attempt in progress. `forwards`: it may still try a tunnel through another bridge. */
@@ -137,8 +144,8 @@ export class PeerControl {
   private readonly forwardFailures = new Map<string, number>();
   /** Until when requests do not repeat a failed forwarding, by peer bridgeId. */
   private readonly forwardBackoff = new Map<string, { until: number; delay: number; fingerprint: string | undefined }>();
-  /** The forwarded link each periodic task last used, by task and peer. */
-  private readonly periodicLinks = new Map<string, string>();
+  /** The forwarded link each periodic task last used, and until when it may not use that link again, by task and peer. */
+  private readonly periodicTurns = new Map<string, { link: string; until: number; delay: number }>();
   private forwarding?: PeerForwarding;
   private rendezvous?: Pick<WorkspaceRendezvous, 'available' | 'exchange'> & Partial<Pick<WorkspaceRendezvous, 'publicIceAllowed'>>;
 
@@ -146,7 +153,7 @@ export class PeerControl {
 
   setWorkspaceRendezvous(rendezvous: Pick<WorkspaceRendezvous, 'available' | 'exchange'> & Partial<Pick<WorkspaceRendezvous, 'publicIceAllowed'>>): void { this.rendezvous = rendezvous; }
 
-  /** Lets user and on-demand dials fall back to a tunnel through another bridge. */
+  /** Lets user, on-demand and queued dials fall back to a tunnel through another bridge. */
   setForwarding(forwarding: PeerForwarding): void { this.forwarding = forwarding; }
 
   /** Any link to a peer, whichever side opened it, ends what was held against forwarding to that peer. */
@@ -156,17 +163,24 @@ export class PeerControl {
   }
 
   /**
-   * Whether a periodic `task` may use the open link now. A forwarded link serves each task once: repeated use would keep a tunnel that
-   * nobody needs from idling out.
+   * Null while a periodic `task` may not use the open link; otherwise what to call once the task has succeeded. Repeated use would keep a
+   * tunnel that nobody needs from idling out, so a forwarded link serves each task until it succeeds once, and a failed task waits before
+   * it tries again. `queued` work is needed: after a success, more of it may follow at once.
    */
-  periodicTurn(target: string, task: string): boolean {
+  periodicTurn(target: string, task: string, queued = false): (() => void) | null {
     const { bridgeId } = this.resolve(target);
     const link = this.direct?.channel(bridgeId) ?? null;
-    if (link === null || this.direct!.channel(bridgeId, true) !== null) return true;
+    if (link === null || this.direct!.channel(bridgeId, true) !== null) return () => {};
     const key = JSON.stringify([task, bridgeId]);
-    if (this.periodicLinks.get(key) === link) return false;
-    this.periodicLinks.set(key, link);
-    return true;
+    const last = this.periodicTurns.get(key);
+    const same = last?.link === link ? last : undefined;
+    if (same && Date.now() < same.until) return null;
+    const delay = same ? Math.min(same.delay * 2, TURN_RETRY_MAX_MS) : TURN_RETRY_MS;
+    this.periodicTurns.set(key, { link, until: Date.now() + delay, delay });
+    return () => {
+      if (queued) this.periodicTurns.delete(key);
+      else this.periodicTurns.set(key, { link, until: Infinity, delay });
+    };
   }
 
   /** The other bridges of this account (ledger order). With `probe`, each is sent a handshake (in parallel) to report reachability. */
@@ -432,10 +446,11 @@ export class PeerControl {
   }
 
   /**
-   * Coalesce local and remote signaling attempts. The local path needs no relay subscription. LAN goes first, then direct; user and
-   * on-demand dials also try a tunnel through another bridge, FORWARD_DELAY_MS after direct began or at once when direct fails or is
-   * held back. The first open link wins. A recent direct refusal means the peer's identity is in doubt: then nothing is forwarded.
-   * A request that can forward replaces an attempt that cannot, or can no longer; the dials underneath still coalesce.
+   * Coalesce local and remote signaling attempts. The local path needs no relay subscription. LAN goes first, then direct, which queued
+   * work skips where it would be hosted. User, on-demand and queued dials also try a tunnel through another bridge, FORWARD_DELAY_MS
+   * after direct began or at once when direct fails, is held back or is skipped. The first open link wins. A recent direct refusal means
+   * the peer's identity is in doubt: then nothing is forwarded. A request that can forward replaces an attempt that cannot, or can no
+   * longer; the dials underneath still coalesce.
    */
   private link(peer: LedgerBridge, discovery: PeerDiscovery): void {
     const direct = this.direct;
@@ -443,14 +458,15 @@ export class PeerControl {
     const open = direct.channel(peer.bridgeId) !== null;
     // Nobody waits while a forwarded link serves, so a user request then follows the backoff too.
     const mode = discovery === 'user' && open ? 'on-demand' : discovery;
-    const background = mode === 'background';
-    const forwards = !!this.forwarding && !open && (mode === 'user' || (mode === 'on-demand' && !this.forwardHeld(peer.bridgeId)));
+    // Neither starts hosted signaling, so a request dials for itself beside them.
+    const background = mode === 'background' || mode === 'queued';
+    const forwards = !!this.forwarding && !open && (mode === 'user' || ((mode === 'on-demand' || mode === 'queued') && !this.forwardHeld(peer.bridgeId)));
     const running = this.linking.get(peer.bridgeId);
     if (running && !(running.background && !background) && !(forwards && !running.forwards)) return;
     const attempt: LinkAttempt = { result: Promise.resolve(false), background, forwards };
     attempt.result = (async () => {
       if (await direct.ensureLan?.(peer)) return true;
-      const physical = this.dialDirect(peer, mode);
+      const physical = mode === 'queued' && this.rendezvous ? Promise.resolve(false) : this.dialDirect(peer, mode);
       return forwards ? this.raceForwarding(peer, physical, attempt, mode === 'user') : physical;
     })().catch(() => false).then(ok => {
       if (ok) this.linkOpened(peer.bridgeId);
@@ -526,7 +542,7 @@ export class PeerControl {
   /** LAN-free direct signaling: introductions, the hosted broker, or the relay. */
   private dialDirect(peer: LedgerBridge, mode: PeerDiscovery): Promise<boolean> {
     const direct = this.direct!;
-    const discovery = mode === 'timer' ? 'on-demand' : mode;
+    const discovery = mode === 'timer' ? 'on-demand' : mode === 'queued' ? 'background' : mode;
     return (async () => {
       const rendezvous = this.rendezvous;
       if (rendezvous) {

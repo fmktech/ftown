@@ -153,7 +153,7 @@ export class ProjectStorageMoves {
     const current = this.sending.get(id);
     if (current) {
       if (current.target !== target) throw new Error('A move to another bridge is in progress');
-      // A recovery opens no link through another bridge. When it fails, the request tries for itself.
+      // A recovery respects every backoff. When it fails, the request tries for itself.
       if (current.periodic && !periodic) return current.promise.catch(() => this.move(id, target));
       return current.promise;
     }
@@ -200,7 +200,9 @@ export class ProjectStorageMoves {
     if (!listed && initial.phase !== 'moved') throw new Error('Project has been deleted');
     const name = database(file, (db) => String(db.prepare('SELECT name FROM project').get()!.name), true);
     if (initial.phase === 'moved') return { id: projectId, name, bridgeId: target, homeRevision: initial.revision };
-    if (!(await this.peers.connectDirect(target, periodic ? 'timer' : 'user')) || (periodic && !this.peers.periodicTurn(target, 'move ' + projectId)))
+    const connected = await this.peers.connectDirect(target, periodic ? 'on-demand' : 'user');
+    const recovered = connected && (periodic ? this.peers.periodicTurn(target, 'move ' + projectId, true) : () => {});
+    if (!recovered)
       throw new Error('The destination bridge must be online with a direct connection');
 
     const m = database(file, (db) =>
@@ -298,6 +300,7 @@ export class ProjectStorageMoves {
       }
       throw error;
     }
+    recovered();
     database(file, (db) => {
       transaction(db, () => {
         db.exec('PRAGMA defer_foreign_keys=ON');

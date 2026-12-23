@@ -46,7 +46,7 @@ export class TicketNotificationInbox {
   }
 }
 
-/** An outbox row is removed only after its recipient durably acknowledges that exact event. A `periodic` retry opens no forwarded link. */
+/** An outbox row is removed only after its recipient durably acknowledges that exact event. A `periodic` retry that failed over a forwarded link waits. */
 export async function deliverTicketNotifications(projects: ProjectBoardStore, inbox: TicketNotificationInbox, homeBridgeId: string,
   peers: PeerControl, projectId: string, periodic = false) {
   const unreachable = new Set<string>();
@@ -65,8 +65,9 @@ export async function deliverTicketNotifications(projects: ProjectBoardStore, in
     await Promise.all(Array.from(batches, async ([target, batch]) => {
       if (unreachable.has(target)) return;
       try {
-        if (target !== homeBridgeId && (!allowed.has(target) || !await peers.connectDirect(target, periodic ? 'timer' : 'on-demand')
-          || (periodic && !peers.periodicTurn(target, 'tickets ' + projectId)))) {
+        const reached = target === homeBridgeId || (allowed.has(target) && await peers.connectDirect(target, 'on-demand'));
+        const delivered = reached && (periodic && target !== homeBridgeId ? peers.periodicTurn(target, 'tickets ' + projectId, true) : () => {});
+        if (!delivered) {
           unreachable.add(target);
           return;
         }
@@ -81,6 +82,7 @@ export async function deliverTicketNotifications(projects: ProjectBoardStore, in
           }
           projects.acknowledgeNotification(projectId, notice.id);
         }
+        delivered();
       } catch { unreachable.add(target); }
     }));
   }

@@ -7,6 +7,7 @@ import { acquireReadyWorkspaceBridgeInstance, acquireSoloKeyRotation } from './w
 import { startWorkspaceBrowserGateway } from './workspace/browser-gateway.js';
 import { WorkspaceRuntime } from './workspace/runtime.js';
 import { workspaceExists } from './workspace/authority.js';
+import { maintenanceTasks } from './maintenance.js';
 import { projectDeliveries } from './project-deliveries.js';
 import { deliverDiscussionMail, discussionSession } from './project-discussion-delivery.js';
 import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
@@ -1343,7 +1344,6 @@ program
       observations.set(projectId, next);
       return next;
     }
-    let maintenance: Promise<void> | undefined;
     async function refreshProjects() {
       const projects = projectBoards.list();
       if (!projects.length) return;
@@ -1354,11 +1354,14 @@ program
         void deliverProject(id, true);
       }));
     }
+    const maintenance = maintenanceTasks({
+      'refresh project boards': refreshProjects,
+      'check waiting questions': () => coordination.escalateOrphanedParentItems(),
+    });
     const ticketTimer = setInterval(() => {
       if (!ready || updateAdmission.isFrozen) return;
       retryPeerDeliveries();
-      maintenance ??= Promise.all([refreshProjects(), coordination.escalateOrphanedParentItems()]).then(() => {}).catch(() => console.error('[Bridge] Could not refresh project boards'))
-        .finally(() => { maintenance = undefined; });
+      maintenance.tick();
     }, 30_000);
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
@@ -1466,8 +1469,9 @@ program
           // Start-up sweep: parents already dead (or removed) before this
           // bridge started never hit resurrection's dead path, so escalate
           // their children's still-parent-routed items now. Idempotent with
-          // the per-session escalation resurrection just ran.
-          await coordination.escalateOrphanedParentItems();
+          // the per-session escalation resurrection just ran. Managers on other
+          // bridges are left to the 30 s check: a slow one must not delay readiness.
+          await coordination.escalateOrphanedParentItems({ remote: false });
           const knownSessions = await store.listSessions();
           await attentionStore.restoreIdleNotifications(knownSessions
             .filter(session => session.status === 'running' && session.shellType !== 'shell')
@@ -1528,7 +1532,7 @@ program
 
           const drained = await Promise.allSettled([
             nativeControl?.close(), peerOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
-            maintenance, ...deliveries.running(),
+            ...maintenance.running(), ...deliveries.running(),
             // An already-started resurrection can still attach a PTY. Detach once it finishes.
             // Bounded: a stuck startup step must never block shutdown.
             boundedStartupWait(startupWork, STARTUP_SHUTDOWN_WAIT_MS).then(() => terminalOutput.stop()),
