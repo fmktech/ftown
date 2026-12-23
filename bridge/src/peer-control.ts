@@ -47,6 +47,7 @@ export interface PeerTransport {
 /** What PeerControl needs from the direct links (PeerLinks implements it). */
 export interface PeerDirect {
   lastDial?(peerBridgeId: string): PeerDialResult | undefined;
+  noteNoSignal?(peerBridgeId: string): void;
   network?(peerBridgeId: string): 'lan' | 'webrtc' | null;
   protection?(peerBridgeId: string): 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null;
   sendBinary?(peerBridgeId: string, frame: Buffer, signal: AbortSignal): Promise<void>;
@@ -225,10 +226,12 @@ export class PeerControl {
   connectionError(target: string): string {
     const peer = this.resolve(target);
     const name = peer.label || peer.bridgeId;
-    const outcome = this.direct?.lastDial?.(peer.bridgeId)?.outcome;
-    if (outcome === 'no-signal') return `No data connection to ${name}: no-signal.`;
-    if (outcome === 'no-path') return `No data connection to ${name}: no-path; try a shared LAN/VPN.`;
-    if (outcome === 'refused') return `No data connection to ${name}: refused.`;
+    const dial = this.direct?.lastDial?.(peer.bridgeId);
+    const age = dial ? Date.now() - dial.at : -1;
+    const outcome = dial && age >= 0 && age < 600_000 ? dial.outcome : undefined;
+    if (outcome === 'no-signal') return `${name} did not answer.`;
+    if (outcome === 'no-path') return `${name} answered, but no direct path opened. Use a shared LAN or VPN.`;
+    if (outcome === 'refused') return `${name} refused the secure connection.`;
     return `No data connection to ${name}.`;
   }
 
@@ -332,7 +335,8 @@ export class PeerControl {
           ? offer => rendezvous.exchange(id, offer, 'broker') : undefined;
         if (rendezvous.available(id, 'introduction')) return direct.ensure(peer,
           offer => rendezvous.exchange(id, offer, 'introduction'), { publicIce: rendezvous.publicIceAllowed ?? false, remoteFallback: remote, discovery });
-        return remote ? direct.ensure(peer, remote, { publicIce: rendezvous.publicIceAllowed ?? false, discovery }) : false;
+        if (!remote) { direct.noteNoSignal?.(peer.bridgeId); return false; }
+        return direct.ensure(peer, remote, { publicIce: rendezvous.publicIceAllowed ?? false, discovery });
       }
       if (!this.transport.peerChannel()) return false;
       return direct.ensure(peer, async offer => {

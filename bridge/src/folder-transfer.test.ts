@@ -298,7 +298,7 @@ test('sender uses user discovery and reports the connection diagnosis', { timeou
   const peers = {
     resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
     connectDirect: async (_target: string, discovery?: string) => { observed.resolve(discovery); return false; },
-    connectionError: () => 'No data connection to peer: no-path; try a shared LAN/VPN.',
+    connectionError: () => 'peer answered, but no direct path opened. Use a shared LAN or VPN.',
     directHttp: async () => assert.fail('No data exchange without a direct link'),
   } as unknown as PeerControl;
   const transfers = new FolderTransfers(peers);
@@ -314,7 +314,7 @@ test('sender uses user discovery and reports the connection diagnosis', { timeou
     status = await transfers.local({ action: 'status', id }) as Status;
   }
   assert.equal(status.state, 'failed');
-  assert.match(status.error!, /no-path.*LAN\/VPN/);
+  assert.match(status.error!, /answered, but no direct path opened\. Use a shared LAN or VPN\./);
 });
 
 test('remote transfer monitoring uses user discovery and preserves status and cancel safety', { timeout: 5_000 }, async t => {
@@ -326,7 +326,7 @@ test('remote transfer monitoring uses user discovery and preserves status and ca
   const peers = {
     resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }),
     connectDirect: async (_target: string, mode?: string) => { modes.push(mode); return connected; },
-    connectionError: () => 'No data connection to peer: no-path; try a shared LAN/VPN.',
+    connectionError: () => 'peer answered, but no direct path opened. Use a shared LAN or VPN.',
     sendBinary: async () => {},
     directHttp: async (_target: string, _path: string, body: { action: string }) => {
       if (body.action === 'verify') { finished.resolve(); throw new Error('lost'); }
@@ -345,7 +345,7 @@ test('remote transfer monitoring uses user discovery and preserves status and ca
   const fallback = await transfers.local({ action: 'status', id }) as Status;
   assert.equal(fallback.state, 'failed');
   assert.match(fallback.error!, /Check transfer status on the recipient/);
-  await assert.rejects(transfers.local({ action: 'cancel', id }), /no-path.*Cancel or discard on the recipient/);
-  await assert.rejects(transfers.local({ action: 'discard', id }), /no-path.*Cancel or discard on the recipient/);
+  await assert.rejects(transfers.local({ action: 'cancel', id }), /answered, but no direct path opened\. Use a shared LAN or VPN\. Cancel or discard on the recipient/);
+  await assert.rejects(transfers.local({ action: 'discard', id }), /answered, but no direct path opened\. Use a shared LAN or VPN\. Cancel or discard on the recipient/);
   assert.deepEqual(modes, ['user', 'user', 'user', 'user']);
 });

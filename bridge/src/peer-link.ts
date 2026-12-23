@@ -9,6 +9,7 @@ import type { LedgerBridge } from './security/ledger/protocol.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { ROSTER_PREFIX, type RosterSync, type RosterSyncLink } from './workspace/peer-sync.js';
 import { wrapPeerTlsChannel } from './peer-tls-channel.js';
+import { privateHost } from './peer-lan-address.js';
 import { FrameAssembler, MAX_MESSAGE_CHARS, frameMessage } from './direct-transport/framing.js';
 
 export { FrameAssembler, frameMessage };
@@ -83,6 +84,23 @@ function readDescription(sdp: string): { sdp: string; fingerprint?: string } {
     return false;
   });
   return { sdp: fingerprint ? retained.join(sdp.includes('\r\n') ? '\r\n' : '\n') : sdp, fingerprint };
+}
+
+const HOST_CANDIDATE = /^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ host(?:\s|$)/i;
+const SRFLX_CANDIDATE = /(?:^|\s)typ\s+srflx(?:\s|$)/im;
+
+/** Local-only links keep private host candidates. Public, link-local, reflexive, and relay addresses stay out of the applied description. */
+function retainPrivateHosts(sdp: string): string {
+  const newline = sdp.includes('\r\n') ? '\r\n' : '\n';
+  return sdp.split(/\r?\n/).filter(line => {
+    if (!line.toLowerCase().startsWith('a=candidate:')) return true;
+    const match = HOST_CANDIDATE.exec(line);
+    return match !== null && privateHost(match[1]);
+  }).join(newline);
+}
+
+function hasSrflx(sdp: string): boolean {
+  return SRFLX_CANDIDATE.test(sdp);
 }
 
 function advertise(sdp: string, fingerprint?: string): string {
@@ -216,6 +234,8 @@ class PeerLink {
   private opened = false;
   refused = false;
   setupFailed = false;
+  /** The raw data channel opened, before the secure link did. */
+  rawOpened = false;
   private closed = false;
   private resolveClosed!: () => void;
   readonly whenClosed = new Promise<void>(resolve => { this.resolveClosed = resolve; });
@@ -255,14 +275,36 @@ class PeerLink {
     return !!this.protection && this.owner.permits(this.peer, this.protection, this.remoteFingerprint);
   }
 
+  /** Marks rawOpened when the underlying channel opens, without replacing the TLS wrapper's single onOpen. */
+  private observeRawOpen(raw: LinkDataChannel): LinkDataChannel {
+    if (raw.isOpen()) this.rawOpened = true;
+    let openListener: (() => void) | undefined;
+    return {
+      sendMessage: message => raw.sendMessage(message),
+      ...(raw.sendMessageBinary ? { sendMessageBinary: (message: Buffer) => raw.sendMessageBinary!(message) } : {}),
+      ...(raw.bufferedAmount ? { bufferedAmount: () => raw.bufferedAmount!() } : {}),
+      isOpen: () => raw.isOpen(),
+      close: () => raw.close(),
+      onOpen: cb => {
+        openListener = cb;
+        raw.onOpen(() => { this.rawOpened = true; openListener?.(); });
+        if (raw.isOpen()) this.rawOpened = true;
+      },
+      onClosed: cb => raw.onClosed(cb),
+      onError: cb => raw.onError(cb),
+      onMessage: cb => raw.onMessage(cb),
+    };
+  }
+
   bind(raw: LinkDataChannel, server: boolean, tls: NegotiatedTls | undefined): void {
     if (this.dc || this.closed) { try { raw.close(); } catch { /* gone */ } return; }
     this.protection = tls ? (tls.requireMlDsa ? 'pinned-pq-tls' : 'hybrid-tls') : 'classical';
     this.remoteFingerprint = tls?.peerFingerprint;
     if (!this.permitted) { this.refused = true; this.close(); return; }
+    const watched = this.observeRawOpen(raw);
     try {
-      this.dc = tls ? wrapPeerTlsChannel(raw, { server, cert: tls.cert, key: tls.key,
-        peerFingerprint: tls.peerFingerprint, requireMlDsa: tls.requireMlDsa }) : raw;
+      this.dc = tls ? wrapPeerTlsChannel(watched, { server, cert: tls.cert, key: tls.key,
+        peerFingerprint: tls.peerFingerprint, requireMlDsa: tls.requireMlDsa }) : watched;
     } catch { this.setupFailed = true; this.close(); return; }
     this.bindChannel(this.dc, !!tls);
   }
@@ -444,6 +486,8 @@ export class PeerLinks {
   private readonly now: () => number;
   private readonly interfaces: typeof networkInterfaces;
   private readonly userAttempts = new Map<string, number>();
+  /** When an automated caller last used a network-change bypass, so flaps cannot reset backoff. */
+  private readonly networkBypassAt = new Map<string, number>();
   private readonly failures = new Map<string, PeerDialResult>();
   private lan?: { dial(peer: LedgerBridge): Promise<boolean>; close(): void };
   private readonly stopRevocation: () => void;
@@ -467,7 +511,14 @@ export class PeerLinks {
   /** Called whenever a data link to a peer becomes usable, whichever side opened it. */
   onOpen(listener: (peerBridgeId: string) => void): void { this.openListener = listener; }
 
-  notifyOpen(peer: LedgerBridge): void { this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); this.openListener?.(peer.bridgeId); }
+  notifyOpen(peer: LedgerBridge): void {
+    this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); this.userAttempts.delete(peer.bridgeId);
+    this.openListener?.(peer.bridgeId);
+  }
+
+  noteNoSignal(peerBridgeId: string): void {
+    this.failures.set(peerBridgeId, { outcome: 'no-signal', at: Date.now() });
+  }
 
   lastDial(peerBridgeId: string): PeerDialResult | undefined { return this.failures.get(peerBridgeId); }
 
@@ -601,10 +652,14 @@ export class PeerLinks {
     const now = this.now();
     const user = options.discovery === 'user';
     const lastUser = this.userAttempts.get(peer.bridgeId);
-    if (user && lastUser !== undefined && now - lastUser < 10_000) return Promise.resolve(false);
+    const insideFloor = user && lastUser !== undefined && now - lastUser < 10_000;
     const previous = this.backoff.get(peer.bridgeId);
-    const wait = previous?.fingerprint === fingerprint ? previous : undefined;
-    if (!user && wait && wait.until > now) return Promise.resolve(false);
+    const bypassAt = this.networkBypassAt.get(peer.bridgeId);
+    const bypassReady = bypassAt === undefined || now - bypassAt >= 60_000;
+    // A changed network may dial immediately. Automated callers get that once a minute and keep the accumulated delay.
+    const networkBypass = !user && previous !== undefined && previous.fingerprint !== fingerprint && previous.until > now && bypassReady;
+    if ((!user || insideFloor) && previous && !networkBypass && previous.until > now) return Promise.resolve(false);
+    if (networkBypass) this.networkBypassAt.set(peer.bridgeId, now);
     if (user) this.userAttempts.set(peer.bridgeId, now);
     const attempt = (async () => {
       let result = await this.dial(peer, signal, options.publicIce !== false);
@@ -617,13 +672,13 @@ export class PeerLinks {
       if (result.ok || this.open(peer.bridgeId)) return true;
       if (!this.stopped && this.isPeer(peer)) {
         this.failures.set(peer.bridgeId, { outcome: result.outcome, at: Date.now() });
-        this.log(`[Peers] Direct link not opened: ${result.outcome}`);
+        this.log(`[Peers] Direct link not opened with ${peer.label || peer.bridgeId}: ${result.outcome}`);
       }
       return false;
     })().then(ok => {
       if (ok || this.open(peer.bridgeId)) { this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); return true; }
       if (!user && !this.stopped && this.isPeer(peer)) {
-        const delay = Math.min(wait ? wait.delay * 2 : this.timings.backoffMs, this.timings.backoffMaxMs);
+        const delay = Math.min(previous ? previous.delay * 2 : this.timings.backoffMs, this.timings.backoffMaxMs);
         this.backoff.set(peer.bridgeId, { until: this.now() + delay, delay, fingerprint });
       }
       return false;
@@ -638,7 +693,8 @@ export class PeerLinks {
     const pairId = randomUUID();
     let link: PeerLink | undefined;
     let stage: 'identity' | 'setup' | 'signal' | 'description' | 'negotiate' | 'ice' = 'identity';
-    let srflx = false;
+    let offerSrflx = false;
+    let answerSrflx = false;
     try {
       const identity = this.identity(peer);
       stage = 'setup';
@@ -649,6 +705,7 @@ export class PeerLinks {
       const dc = pc.createDataChannel(PEER_LINK_LABEL);
       const offer = await gathered;
       if (link.isClosed || !offer || offer.type !== 'offer') return fail('no-signal');
+      offerSrflx = hasSrflx(offer.sdp);
       const advertised = advertise(offer.sdp, identity?.localFingerprint);
       stage = 'signal';
       const answer = await Promise.race([signal({ pairId, sdp: advertised }), link.whenClosed]);
@@ -656,16 +713,20 @@ export class PeerLinks {
       stage = 'description';
       if (typeof answer.sdp !== 'string' || !answer.sdp || answer.sdp.length > MAX_LINK_SDP_CHARS) return fail('refused');
       const remote = readDescription(answer.sdp);
-      srflx = /(?:^|\s)typ\s+srflx(?:\s|$)/im.test(remote.sdp);
+      answerSrflx = hasSrflx(remote.sdp);
       stage = 'negotiate';
       const tls = this.negotiate(peer, identity, remote.fingerprint);
       stage = 'description';
-      pc.setRemoteDescription(remote.sdp, 'answer');
+      pc.setRemoteDescription(publicIce ? remote.sdp : retainPrivateHosts(remote.sdp), 'answer');
       stage = 'ice';
       link.bind(dc, false, tls);
-      if (!await link.whenOpen()) return fail(link.refused ? 'refused' : link.setupFailed ? 'no-signal' : 'no-path', !link.refused && !link.setupFailed && !srflx);
+      if (!await link.whenOpen()) {
+        if (link.refused || link.rawOpened) return fail('refused');
+        return fail('no-path', !(offerSrflx && answerSrflx));
+      }
       return { ok: true, outcome: 'no-path', fallback: false };
     } catch (error) {
+      if (link?.rawOpened) return fail('refused');
       if (stage === 'signal' && error instanceof PeerLinkRefusedError) return fail('refused');
       if (stage === 'identity' || stage === 'negotiate' || stage === 'description') return fail('refused');
       if (stage === 'signal') return fail('no-signal', true);
@@ -693,7 +754,7 @@ export class PeerLinks {
     try {
       pc.onDataChannel(dc => link.bind(dc, true, tls));
       const gathered = this.gathered(link);
-      pc.setRemoteDescription(remote.sdp, 'offer');
+      pc.setRemoteDescription(publicIce ? remote.sdp : retainPrivateHosts(remote.sdp), 'offer');
       const answer = await gathered;
       if (link.isClosed || !answer || answer.type !== 'answer' || answer.sdp.length > MAX_LINK_SDP_CHARS) throw new Error('No answer');
       return { sdp: advertise(answer.sdp, tls?.localFingerprint) };

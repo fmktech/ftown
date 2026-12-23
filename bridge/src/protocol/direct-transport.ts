@@ -24,7 +24,7 @@ export const MAX_DIRECT_ADDRESSES = 16;
 
 /** The single data channel of an addressed connection: negotiated in advance on both sides, so no in-band open is needed. */
 export const ADDRESSED_CHANNEL_ID = 0;
-export const STUN_SERVERS = ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'];
+export const STUN_SERVERS = ['stun:stun.l.google.com:19302'];
 
 export const PAIR_TIMEOUT_MS = 4_000;
 export const PING_INTERVAL_MS = 15_000;

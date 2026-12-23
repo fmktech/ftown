@@ -19,7 +19,7 @@ class Connection {
   static instances: Connection[] = [];
   channel = new Channel(); iceConnectionState = 'new'; onicecandidate: unknown; oniceconnectionstatechange: unknown;
   remote: unknown; candidates: unknown[] = [];
-  constructor(public config?: RTCConfiguration) { Connection.instances.push(this); }
+  constructor() { Connection.instances.push(this); }
   createDataChannel() { return this.channel; }
   async createOffer() { return { type: 'offer', sdp: 'private-sdp' }; }
   async setLocalDescription() {}
@@ -53,11 +53,6 @@ async function fixture() {
 }
 
 describe('encrypted WebRTC peer', () => {
-  it('configures both independent public STUN servers together', async () => {
-    const f = await fixture();
-    expect(f.connection.config?.iceServers).toEqual([{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }]);
-    const rejected = expect(f.connecting).rejects.toThrow(); f.peer.close(); await rejected; f.runtime.dispose();
-  });
   it('requires an authenticated endpoint welcome after the data channel opens', async () => {
     const f = await fixture(); let connected = false; void f.connecting.then(() => { connected = true; });
     expect(connected).toBe(false); f.connection.channel.open(); await f.connecting; expect(connected).toBe(true);

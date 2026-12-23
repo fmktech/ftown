@@ -99,9 +99,9 @@ Full guide: [docs/solo.md](docs/solo.md)
 
 Bridges prefer an available authenticated LAN or peer connection. Run `ftown bridges --probe` to see the network path and negotiated protection. For the hosted browser, each selected bridge has its own pinned TLS session. A reachable WebRTC path can take over from the scoped relay. In **Computers**, bridge names come from the signed workspace roster. Select **Connect** to open a bridge’s sessions.
 
-A user-requested connection retries promptly, with at most one fresh attempt per peer every 10 seconds. A network change resets the automatic retry backoff. A probe may report `reachable, no direct path`; sharing a LAN or VPN can help the bridges connect. Introductions can use public STUN even without a broker; the broker is an optional signaling fallback.
+A user-requested connection retries promptly. Opening a link clears the 10-second limit. Until that limit passes, another forced attempt follows the automatic backoff. A network change lets an automatic retry happen immediately, at most once a minute per peer, and keeps the accumulated delay. A probe may report `reachable, no direct path`; sharing a LAN or VPN can help the bridges connect. Introductions can use public STUN even without a broker; the broker is an optional signaling fallback.
 
-For a private-network deployment, `ftown start --local-only` disables public rendezvous and STUN. [Bridge-owned workspace setup](docs/runbooks/bridge-workspace.md)
+For a private-network deployment, `ftown start --local-only` disables public rendezvous and STUN and does not send connectivity checks to public addresses a peer offers. [Bridge-owned workspace setup](docs/runbooks/bridge-workspace.md)
 
 ### Live file previews
 
