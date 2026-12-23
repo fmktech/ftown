@@ -192,6 +192,8 @@ The sidebar groups sessions by project, then sessions and their descendants acro
 
 For a worker that needs a folder from another machine, see **Copy a folder and launch a worker** in `references/sessions.md`. The recipient runs `ftown transfer receive`, the sender runs `ftown transfer send`, and the worker can start once the transfer reports `installed`. When the folder already exists on the destination, go straight to session creation. Use `ftown sessions list --remembered` to inspect last-known peer sessions from the local bridge.
 
+To reach a server that runs on another bridge, run `ftown forward <port> --bridge <target>` on the computer that should reach it, then use `http://localhost:<port>` there. Manage forwards with `ftown forward list` and `ftown forward stop <id>`.
+
 Read `references/sessions.md` for the session, mail and terminal command
 reference. Read `references/orchestrator.md` for practical worker coordination
 examples. Read `references/quota.md` before choosing a CLI, model and effort for delegated

@@ -622,6 +622,16 @@ Use this workflow when a remote worker needs a one-time copy of local files. Bot
 
 Use `ftown transfer list` to find local transfers or `ftown transfer cancel <receive-id>` to cancel one. If status is `retained`, the recipient has the verified snapshot. Correct the installation problem there and run `ftown transfer retry <receive-id>`, or use `ftown transfer discard <receive-id>` to remove that retained copy.
 
+## Open a port from another bridge
+
+Use this when a server runs on another computer and you need to reach it from here, for example to check a web app a worker started there. The server must listen on that computer's localhost. Run the command on the computer that should reach the port.
+
+```bash
+ftown forward 3000 --bridge mac-studio.local
+```
+
+Then open `http://localhost:3000` on this computer. Use `--local-port <n>` when the port is in use here. The forward stays after the command ends and after a restart. Check forwards with `ftown forward list --json` and remove one with `ftown forward stop <id>`. Forwards carry TCP only.
+
 ## If the CLI is missing
 
 Run `npx ftown@<version> setup`, using the
