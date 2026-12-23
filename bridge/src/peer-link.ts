@@ -280,6 +280,7 @@ class PeerLink {
   /** Binary frames waiting for room in the send buffer, in arrival order. */
   private readonly waiting = new Set<WaitingFrame>();
   private sendTimer?: ReturnType<typeof setTimeout>;
+  /** What the send buffer was last seen to hold, plus what was written since. Never raised by a look: TLS over a tunnel counts new bytes twice for a moment. */
   private sendLevel = 0;
   /** When something last arrived, or the send buffer was last seen empty or lower than before. */
   private lifeAt = 0;
@@ -524,18 +525,17 @@ class PeerLink {
     return true;
   }
 
-  /** Every write looks at the send buffer before and after, so that whatever leaves it between two writes is noticed. */
+  /** Every write looks at the send buffer first, so that whatever left it since the last one is noticed. */
   private sendText(dc: LinkDataChannel, frame: string): boolean {
     this.observeSendBuffer();
     const sent = dc.sendMessage(frame);
-    this.observeSendBuffer();
+    if (sent || dc.isOpen()) this.sendLevel += Buffer.byteLength(frame);
     return sent;
   }
 
   private observeSendBuffer(): number {
     const level = this.dc?.bufferedAmount?.() ?? 0;
-    if (level === 0 || level < this.sendLevel) this.lifeAt = this.owner.now();
-    this.sendLevel = level;
+    if (level === 0 || level < this.sendLevel) { this.lifeAt = this.owner.now(); this.sendLevel = level; }
     return level;
   }
 
@@ -565,7 +565,7 @@ class PeerLink {
     if (!this.isOpen || !this.owner.isPeer(this.peer)) throw new PeerLinkError('lost');
     const dc = this.dc!;
     if (!dc.sendMessageBinary!(frame) && !dc.isOpen()) throw new PeerLinkError('lost');
-    this.observeSendBuffer();
+    this.sendLevel += frame.length;
     this.lastUsed = Date.now();
   }
 

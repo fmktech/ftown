@@ -1228,15 +1228,24 @@ test('a one-byte binary frame counts as traffic and is handed to nobody', { time
 });
 
 const FULL = 2 * 1024 * 1024;
-/** A LAN socket whose send buffer the test drains; it starts full. */
+/** A LAN socket whose send buffer the test drains. */
 class SlowChannel extends LanChannel {
-  buffered = FULL + 1;
+  buffered = 0;
   reads = 0;
   bufferedAmount() { this.reads++; return this.buffered; }
-  override sendMessageBinary(message: Buffer) { this.buffered += message.length; return super.sendMessageBinary(message); }
+  protected wrote(bytes: number) { this.buffered += bytes; }
+  override sendMessage(message: string) { this.wrote(Buffer.byteLength(message)); return super.sendMessage(message); }
+  override sendMessageBinary(message: Buffer) { this.wrote(message.length); return super.sendMessageBinary(message); }
 }
-/** A link over a SlowChannel with a mocked clock. `checks` counts reads of the roster and of the trust store. */
-async function slowLink(t: TestContext) {
+/** Like TLS over a tunnel: a write counts twice for 300 ms, as plaintext and as ciphertext, and then once with 27 bytes of overhead. */
+class DoubleChannel extends SlowChannel {
+  protected override wrote(bytes: number) {
+    this.buffered += 2 * bytes;
+    setTimeout(() => { this.buffered -= bytes - 27; }, 300);
+  }
+}
+/** A link over a SlowChannel that holds one written frame of `fill` bytes, with a mocked clock. `checks` counts reads of the roster and of the trust store. */
+async function slowLink(t: TestContext, { dc = new SlowChannel(), fill = FULL + 100 }: { dc?: SlowChannel; fill?: number } = {}) {
   const [self, other] = await members();
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const checks = { roster: 0, trust: 0 };
@@ -1245,10 +1254,10 @@ async function slowLink(t: TestContext) {
   const b: PinnedBridge = pinnedBridge(t, self, [other], { now: () => Date.now(), peers: () => { checks.roster++; return b.peers; }, log: line => { lines.push(line); },
     roster: { attach: (_peer, send) => { sendRoster = send; return { draining: () => false, receive() {}, close() {} }; }, close() {} } });
   b.trust.accepts = () => { checks.trust++; return true; };
-  const dc = new SlowChannel();
   assert.equal(b.links.adoptLan(other.entry, 'lan', dc, other.tls.fingerprint256), true);
-  checks.roster = checks.trust = 0;
   const send = (frame: Buffer, signal = new AbortController().signal) => b.links.sendOnLink(other.id, inbound('lan'), frame, signal);
+  await send(Buffer.alloc(fill));
+  dc.sent = []; dc.reads = checks.roster = checks.trust = 0;
   /** Sends and records the outcome under the frame's text. */
   const outcomes: string[] = [];
   const track = (name: string, signal?: AbortSignal) => send(Buffer.from(name), signal).then(() => { outcomes.push(`${name} sent`); },
@@ -1259,7 +1268,7 @@ async function slowLink(t: TestContext) {
   const seen = async () => { await settle(); return outcomes.splice(0); };
   /** A request that stays unanswered; it rejects when the link closes. */
   const request = () => { void b.links.exchange('other', envelope(self, other, outbound('lan')), 300_000, false, 15_000).then(() => {}, () => {}); };
-  return { b, dc, checks, send, track, tick, advance, seen, settle, request, roster: () => sendRoster('frame'), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
+  return { b, dc, checks, send, track, tick, advance, seen, settle, request, roster: (frame = 'frame') => sendRoster(frame), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
     reason: () => /, ([^,]+)\)$/.exec(lines.at(-1) ?? '')?.[1], sent: () => dc.sent.splice(0).map(String) };
 }
 
@@ -1341,7 +1350,6 @@ test('a link whose full buffer shows no life for 60 s closes, which fails every 
 
 test('a full link stays open while anything arrives, or while its buffer shrinks at all', async t => {
   const { dc, track, advance, seen, open } = await slowLink(t);
-  dc.buffered = FULL + 100;
   void track('a');
   for (const life of [() => dc.receive(Buffer.of(0)), () => dc.receive(Buffer.from('frame')), () => dc.receive(ROSTER_PREFIX), () => { dc.buffered -= 1; }]) {
     await advance(59_000);
@@ -1356,10 +1364,14 @@ test('a full link stays open while anything arrives, or while its buffer shrinks
 test('time without traffic does not count when frames start to wait, whatever is sent first', async t => {
   for (const first of ['binary', 'text', 'roster'] as const) {
     t.mock.timers.reset();
-    const { dc, track, tick, advance, request, roster, open } = await slowLink(t);
+    const { dc, track, tick, advance, request, roster, open } = await slowLink(t, { dc: new DoubleChannel() });
+    // The check of this request sees the buffer empty, so nothing is left to drain when the quiet hour starts.
+    request();
+    await advance(300);
     dc.buffered = 0;
+    await advance(14_700);
+    dc.receive(Buffer.of(0));
     for (let minutes = 0; minutes < 60; minutes++) await tick(60_000);
-    dc.onSent = () => { dc.buffered += 500; };
     if (first === 'text') request(); else if (first === 'roster') roster();
     void track('burst');
     dc.buffered += FULL;
@@ -1380,8 +1392,7 @@ test('what left the buffer between two writes counts as life, although it holds 
     t.mock.timers.reset();
     const { dc, track, advance, roster, open } = await slowLink(t);
     dc.buffered = 0;
-    dc.onSent = () => { dc.buffered += 100_000; };
-    if (first === 'text') roster(); else void track('x'.repeat(100_000));
+    if (first === 'text') roster('x'.repeat(100_000)); else void track('x'.repeat(100_000));
     await advance(50_000);
     dc.buffered -= 10_000;
     void track('y');
@@ -1493,7 +1504,7 @@ test('a link on which nothing arrives after a request is closed after silentMs; 
 });
 
 test('an unanswered request closes a silent link at the first check when its buffer is empty, and only after 60 s without life when it is not', async t => {
-  for (const [buffered, closesAt] of [[0, 15_000], [1_000, 60_000], [FULL + 1, 60_000]]) {
+  for (const [buffered, closesAt] of [[0, 15_000], [5_000, 60_000], [FULL + 1, 60_000]]) {
     t.mock.timers.reset();
     const { dc, tick, advance, request, open, reason } = await slowLink(t);
     dc.buffered = 0;
@@ -1508,8 +1519,6 @@ test('an unanswered request closes a silent link at the first check when its buf
 
 test('a silent link with an unanswered request stays open when a batch leaves its buffer after 45 s', async t => {
   const { dc, tick, advance, request, open } = await slowLink(t);
-  dc.buffered = 0;
-  dc.onSent = () => { dc.buffered = FULL; };
   request();
   await advance(44_900);
   dc.buffered = 1_000;
@@ -1537,6 +1546,50 @@ test('a request that waited behind a batch has a full period for its answer afte
     assert.equal(open(), answered);
     if (answered) { await advance(60_000); assert.equal(open(), true); } else assert.equal(reason(), 'no answer');
   }
+});
+
+test('bytes that a channel counts twice for a moment are no life when they settle, whoever looks at that moment', async t => {
+  // With 15 s between requests a write sees the settled buffer. With 14.9 s the check of an earlier request, and with a waiting frame the queue, looks before.
+  for (const [fill, every, reason] of [[1_000, 15_000, 'no answer'], [1_000, 14_900, 'no answer'], [FULL + 100, 15_000, 'send stalled']] as const) {
+    t.mock.timers.reset();
+    const link = await slowLink(t, { dc: new DoubleChannel(), fill });
+    if (fill > FULL) void link.track('waits');
+    for (let at = 0; at < 59_900; at += 100) {
+      if (at % every === 0) link.request();
+      await link.advance(100);
+    }
+    assert.equal(link.open(), true, `${fill} bytes, a request every ${every} ms`);
+    await link.advance(100);
+    assert.deepEqual([link.open(), link.reason()], [false, reason], `${fill} bytes, a request every ${every} ms`);
+  }
+});
+
+test('a real drain is life on a channel that counts bytes twice for a moment', async t => {
+  const { dc, advance, request, open } = await slowLink(t, { dc: new DoubleChannel(), fill: 100_000 });
+  for (let at = 0; at < 89_900; at += 100) {
+    if (at === 30_000) dc.buffered -= 1_000;
+    if (at % 15_000 === 0) request();
+    await advance(100);
+  }
+  assert.equal(open(), true);
+  await advance(100);
+  assert.equal(open(), false);
+});
+
+test('a write that the channel refuses is no life', async t => {
+  const { dc, track, advance, request, roster, seen, open } = await slowLink(t, { fill: 1_000 });
+  request();
+  dc.sendMessage = dc.sendMessageBinary = () => { throw new Error('refused'); };
+  for (let round = 0; round < 5; round++) {
+    await advance(10_000);
+    void track('x'.repeat(50_000));
+    assert.match((await seen()).join(), / Error: refused$/);
+    assert.throws(() => roster('x'.repeat(50_000)), /refused/);
+  }
+  await advance(9_900);
+  assert.equal(open(), true);
+  await advance(100);
+  assert.equal(open(), false);
 });
 
 test('having no signaling path does not erase a refusal for 10 minutes, but the outcome of a later dial does', async t => {
