@@ -22,6 +22,10 @@ function dataDir(t: { after(fn: () => void): void }): string {
 }
 
 test('a bridge started in the background updates itself unless told not to', posix, async t => {
+  // A test run inside a session of an older bridge can inherit the marker.
+  const inherited = process.env.FTOWN_BACKGROUND_BRIDGE;
+  delete process.env.FTOWN_BACKGROUND_BRIDGE;
+  t.after(() => { if (inherited !== undefined) process.env.FTOWN_BACKGROUND_BRIDGE = inherited; });
   for (const [options, expected] of [[[], null], [['--no-allow-updates'], 'not_enabled']] as const) {
     let started: { args: readonly string[]; env: NodeJS.ProcessEnv } | undefined;
     const start = ((_file: string, args: string[], { env }: { env: NodeJS.ProcessEnv }) => {
