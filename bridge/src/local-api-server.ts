@@ -85,6 +85,7 @@ import {
   queueAttentionAnswer,
   formatParentQuestionMail,
   markArchivedWorktreeRetained,
+  type ManagerAnswer,
 } from './coordination/attention-routing.js';
 import { handleBriefRoutes } from './coordination/routes-brief.js';
 import { idleWorkRef } from './coordination/child-updates.js';
@@ -242,6 +243,8 @@ function getQueryInt(url: URL, name: string, defaultValue: number): number {
 
 /** LAN and the delay before forwarding take up to 4 s each, setting up a tunnel up to 5 s more. */
 const MANAGER_CONNECT_MS = 15_000;
+/** Longest time after a restart in which a manager check is told that sessions are still being restored. */
+const RESTORE_MAX_MS = 120_000;
 
 export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private server: Server | null = null;
@@ -958,6 +961,20 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     } catch { return { ok: false, error: 'Manager bridge unavailable' }; }
   }
 
+  private restoring?: symbol;
+
+  /**
+   * After a restart, a manager that is not running yet may still be restored, so another bridge's check gets "not known yet" instead of
+   * "not running". This ends when `restored` settles either way, and after RESTORE_MAX_MS even if it never does.
+   */
+  restoringSessions(restored: Promise<unknown>): void {
+    const mine = this.restoring = Symbol();
+    const end = () => { clearTimeout(timer); if (this.restoring === mine) this.restoring = undefined; };
+    const timer = setTimeout(end, RESTORE_MAX_MS);
+    timer.unref();
+    restored.then(end, end);
+  }
+
   async managerCanAnswer(child: Session): Promise<boolean> {
     return (await this.resolveAttentionRouting(child)).route === 'parent';
   }
@@ -965,16 +982,17 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   /**
    * managerCanAnswer for the periodic sweep, which asks only while a question waits. Somebody is waiting then, so unlike other timers
    * it may open a forwarded link, and it gets the time that takes: a busy manager must not look unavailable because a tunnel closed.
-   * `unreachable`: its bridge did not say. That can pass, for example when the carrying bridge restarts.
    */
-  async managerStillAnswers(child: Session): Promise<boolean | 'unreachable'> {
+  async managerStillAnswers(child: Session): Promise<ManagerAnswer> {
     const peers = this.peerControl, owner = child.parentBridgeId;
     if (peers && owner && owner !== child.bridgeId) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
+        // Read before the attempt, which starts a new backoff when it fails.
+        const held = peers.forwardingHeld(owner);
         const connected = await Promise.race([peers.connectDirect(owner),
           new Promise<false>(resolve => { timer = setTimeout(resolve, MANAGER_CONNECT_MS, false); })]);
-        if (!connected) return 'unreachable';
+        if (!connected) return held ? 'held' : 'unreachable';
       } catch { return 'unreachable'; } // The manager's bridge was removed, or the roster cannot be read now.
       finally { clearTimeout(timer); }
     }
@@ -1003,7 +1021,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         if (typeof this.runner?.isRunning === 'function') parentRunning = this.runner.isRunning(parent.id);
       } else {
         try {
-          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running', undefined, 6_000);
+          const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running?for=manager-check', undefined, 6_000);
           parentRunning = reply.status === 200 && (reply.body as { running?: boolean } | null)?.running === true;
           unreachable = reply.status !== 200 && reply.status !== 404;
         } catch { parentRunning = false; unreachable = true; }
@@ -1058,6 +1076,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         routedTo: parent.id,
       });
       if (!routed) return { item, skipNotice: false };
+      this.getCoordination()?.managerReached(session);
       const fallback = await this.sendParentQuestionMail(session, parent, routed);
       // The create push is the parent's to swallow. A mail failure publishes its own.
       return { item: fallback ?? routed, skipNotice: true, suppressPushId: item.id };
@@ -2740,6 +2759,10 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       }
 
       const running = this.runner ? this.runner.isRunning(sessionId) : false;
+      if (!running && this.restoring && url.searchParams.get('for') === 'manager-check' && (session.status === 'running' || session.status === 'pending')) {
+        jsonResponse(res, 503, { error: 'Sessions are still being restored' });
+        return;
+      }
       jsonResponse(res, 200, { sessionId, running });
       return;
     }

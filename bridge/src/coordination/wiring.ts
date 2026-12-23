@@ -1,7 +1,7 @@
 import type { Activity, AttentionItem } from '../attention-events.js';
 import type { PullRequestState } from '../pull-request-status-protocol.js';
 import type { MailMessage, Session } from '../types.js';
-import { escalateOrphanedParentItems as sweepOrphanedParentItems, escalateParentChildren, type EscalateParentChildrenDeps } from './attention-routing.js';
+import { escalateOrphanedParentItems as sweepOrphanedParentItems, escalateParentChildren, managerKey, type EscalateParentChildrenDeps, type ManagerAnswer, type ManagerFailures } from './attention-routing.js';
 import { BoardService } from './board.js';
 import { CardStore } from './card-store.js';
 import type { AttentionRoute, AttentionRoutingFields } from './contract-b.js';
@@ -60,7 +60,7 @@ export interface CoordinationDeps {
   remoteResultSender?: (id: string, manager: Session) => Promise<Session | null>;
   remoteEvent?: (child: Session, event: TreeEventInput) => void;
   remotePlanLifecycle?: (child: Session, action: 'complete' | 'release') => Promise<void>;
-  remoteParentRunning?: (child: Session) => Promise<boolean | 'unreachable'>;
+  remoteParentRunning?: (child: Session) => Promise<ManagerAnswer>;
   remoteChildren?: BoardDeps['remoteChildren'];
   attention: CoordinationAttentionStore;
   prStatus: (url: string) => Promise<CoordinationPrStatusResult | null>;
@@ -111,6 +111,8 @@ export interface Coordination {
    * Idempotent; never re-notifies an item the live exit path already escalated.
    */
   escalateOrphanedParentItems(options?: { remote?: boolean }): Promise<Array<{ sessionId: string; item: AttentionItem }>>;
+  /** The child's manager was just reached, which ends what earlier checks held against it. */
+  managerReached(child: Session): void;
   /** Pushes children's card changes to their parent as mail; undefined without mailParent. */
   childUpdates?: ChildUpdateNotifier;
 }
@@ -221,13 +223,13 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     await escalateParentChildren(sessionId, routing);
   }
 
-  const unreachable = new Set<string>();
+  const failures: ManagerFailures = new Map();
 
   async function escalateOrphanedParentItems(options?: { remote?: boolean }): Promise<Array<{ sessionId: string; item: AttentionItem }>> {
     const routing = routingDeps();
     if (!routing) return [];
     try {
-      return await sweepOrphanedParentItems({ ...routing, unreachable }, options);
+      return await sweepOrphanedParentItems({ ...routing, failures }, options);
     } catch (error) {
       console.warn(
         '[Coordination] Failed to escalate orphaned parent-routed attention:',
@@ -413,6 +415,7 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     onSessionExit,
     onSessionStart,
     escalateOrphanedParentItems,
+    managerReached: child => { failures.delete(managerKey(child)); },
     ...(childUpdates ? { childUpdates } : {}),
   };
 }

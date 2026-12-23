@@ -1463,7 +1463,9 @@ program
           }
         }
         try {
-          await resurrection.resurrectSessions();
+          const restored = resurrection.resurrectSessions();
+          localApiServer.restoringSessions(restored);
+          await restored;
           if (shutdownRun) return;
           resurrectionComplete = true;
           // Start-up sweep: parents already dead (or removed) before this

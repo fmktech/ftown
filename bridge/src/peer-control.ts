@@ -530,6 +530,11 @@ export class PeerControl {
     return false;
   }
 
+  /** Whether a request to this peer made now would not try another bridge, because that failed recently. */
+  forwardingHeld(target: string): boolean {
+    return this.forwardHeld(this.resolve(target).bridgeId);
+  }
+
   /** Whether a recent failure holds back forwarding for requests. Another network starts over. */
   private forwardHeld(peerBridgeId: string): boolean {
     const held = this.forwardBackoff.get(peerBridgeId);

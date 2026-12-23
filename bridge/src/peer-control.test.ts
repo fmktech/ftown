@@ -1738,11 +1738,11 @@ limited('the sweep opens a tunnel to the manager of a waiting question, gives it
   api.setSecurity({ bridgeId: 'self' } as BridgeSecurityService, { protocolVersion: 1, ownerId: 'o', bridgeId: 'self', endpoint: {} as never, relayUserId: 'o' }, async () => null);
   (api as unknown as { store: unknown }).store = {};
   let running = true, waiting = false;
-  s.reply = path => path.endsWith('/running') ? { running } : { session: { id: 'boss', bridgeId: 'desk', name: 'Boss', status: 'running', shellType: 'claude' } };
+  s.reply = path => path.endsWith('/running?for=manager-check') ? { running } : { session: { id: 'boss', bridgeId: 'desk', name: 'Boss', status: 'running', shellType: 'claude' } };
   const item = { id: 'q', route: 'parent', routedTo: 'boss' } as never;
-  const unreachable = new Set<string>();
+  const failures = new Map();
   const sweep = async () => (await escalateOrphanedParentItems({
-    unreachable,
+    failures,
     listSessions: async () => [{ id: 'kid', bridgeId: 'self', parentSessionId: 'boss', parentBridgeId: 'desk' } as never],
     remoteParentRunning: child => api.managerStillAnswers(child),
     attention: { listRouted: async () => waiting ? [item] : [], setRoute: async () => ({ route: 'human' }) as never },
@@ -1786,13 +1786,15 @@ limited('the sweep tells a manager its bridge reports gone from one it could not
   (api as unknown as { store: unknown }).store = {};
   const child = { id: 'kid', bridgeId: 'self', parentSessionId: 'boss', parentBridgeId: 'desk' } as never;
   const ask = () => api.managerStillAnswers(child);
-  assert.deepEqual([await ask(), await ask()], ['unreachable', 'unreachable']);
+  assert.deepEqual([await ask(), await ask()], ['unreachable', 'held']);
   assert.equal(s.tunnels.length, 1);
+  await advance(t, MINUTE);
+  assert.deepEqual([await ask(), await ask(), s.tunnels.length], ['unreachable', 'held', 2]);
   s.forwarded = 'tunnel';
   const boss = { session: { id: 'boss', bridgeId: 'desk', name: 'Boss', status: 'running', shellType: 'claude' } };
   const answer = (session: [number, unknown], running: [number, unknown] = [200, { running: true }]) => {
-    s.reply = path => (path.endsWith('/running') ? running : session)[1];
-    s.status = path => (path.endsWith('/running') ? running : session)[0];
+    s.reply = path => (path.endsWith('/running?for=manager-check') ? running : session)[1];
+    s.status = path => (path.endsWith('/running?for=manager-check') ? running : session)[0];
   };
   for (const [session, running, expected] of [
     [[200, boss], [200, { running: true }], true],

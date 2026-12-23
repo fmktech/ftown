@@ -91,10 +91,21 @@ export async function queueAttentionAnswer({ child, item, sender, acceptMail }: 
   }
 }
 
+/**
+ * Whether a manager on another bridge can answer. `unreachable`: its bridge was asked and did not say. `held`: a recent failure held the
+ * attempt back, so nobody was asked.
+ */
+export type ManagerAnswer = boolean | 'unreachable' | 'held';
+
+/** Managers not reached since `since`, and how many checks asked in vain, by manager key. */
+export type ManagerFailures = Map<string, { since: number; asked: number }>;
+
+/** Identifies the manager of a child on another bridge. */
+export const managerKey = (child: Session): string => JSON.stringify([child.parentBridgeId, child.parentSessionId]);
+
 export interface EscalateParentChildrenDeps {
   listSessions(): Promise<Session[]>;
-  /** `unreachable`: the parent's bridge did not say. */
-  remoteParentRunning?: (child: Session) => Promise<boolean | 'unreachable'>;
+  remoteParentRunning?: (child: Session) => Promise<ManagerAnswer>;
   attention: {
     listRouted: AttentionRoutingStoreApi['listRouted'];
     setRoute(
@@ -141,12 +152,14 @@ async function escalateChildItems(childId: string, items: AttentionItem[], deps:
 export interface EscalateOrphanedParentItemsDeps extends EscalateParentChildrenDeps {
   /** Extra liveness probe; when supplied, a stored 'running' parent must also pass it. */
   isParentRunning?: (parent: Session) => boolean;
-  /** Managers the last sweep could not reach. Kept by the caller between sweeps and updated here. */
-  unreachable?: Set<string>;
+  /** Kept by the caller between sweeps and updated here. */
+  failures?: ManagerFailures;
 }
 
 /** Managers on other bridges asked at once. */
 const MAX_ASKED = 4;
+/** A waiting question is given to the human once its manager has not been reached for this long, asked or not. */
+const MAX_UNREACHED_MS = 3 * 60_000;
 
 /** A parent can still answer routed items only under the same checks decideRoute applies. */
 function parentCanAnswer(parent: Session | undefined, deps: EscalateOrphanedParentItemsDeps): boolean {
@@ -165,8 +178,9 @@ function parentCanAnswer(parent: Session | undefined, deps: EscalateOrphanedPare
  * route 'parent', so a second pass escalates nothing.
  *
  * Local parents come first. With `remote`, managers on other bridges are asked
- * side by side. One its bridge reports gone is escalated at once; one that could
- * not be reached only when the previous sweep could not reach it either.
+ * side by side. One its bridge reports gone is escalated at once. One that is not
+ * reached is escalated when a second sweep has asked in vain, or after
+ * MAX_UNREACHED_MS; a sweep that was held back only lets that time run.
  */
 export async function escalateOrphanedParentItems(
   deps: EscalateOrphanedParentItemsDeps,
@@ -186,7 +200,7 @@ export async function escalateOrphanedParentItems(
     const items = routed.filter(item => !orphaned.includes(item));
     if (!items.length || !parentId || parentId === child.id) continue;
     if (child.parentBridgeId && child.parentBridgeId !== child.bridgeId) {
-      const key = JSON.stringify([child.parentBridgeId, parentId]);
+      const key = managerKey(child);
       const waiting = managers.get(key);
       if (waiting) waiting.push({ child, items });
       else managers.set(key, [{ child, items }]);
@@ -194,22 +208,24 @@ export async function escalateOrphanedParentItems(
   }
   if (!remote) return results;
 
-  const unreachable = new Set<string>();
+  const { failures = new Map() as ManagerFailures, now = Date.now } = deps;
+  for (const key of failures.keys()) if (!managers.has(key)) failures.delete(key);
   const next = managers.entries();
   await Promise.all(Array.from({ length: MAX_ASKED }, async () => {
     // The workers share one iterator, so each manager is asked once.
     for (const [key, waiting] of next) {
       const running = await deps.remoteParentRunning?.(waiting[0].child).catch(() => 'unreachable' as const);
+      if (running === 'unreachable' || running === 'held') {
+        // Read only now: the manager may have been reached for another question meanwhile.
+        const failure = failures.get(key) ?? { since: now(), asked: 0 };
+        if (running === 'unreachable') failure.asked++;
+        failures.set(key, failure);
+        if (failure.asked < 2 && now() - failure.since < MAX_UNREACHED_MS) continue;
+      } else failures.delete(key);
       if (running === true) continue;
-      if (running === 'unreachable') {
-        unreachable.add(key);
-        if (!deps.unreachable?.has(key)) continue;
-      }
       for (const { child, items } of waiting) results.push(...await escalateChildItems(child.id, items, deps));
     }
   }));
-  deps.unreachable?.clear();
-  for (const key of unreachable) deps.unreachable?.add(key);
   return results;
 }
 

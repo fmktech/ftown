@@ -667,6 +667,8 @@ describe('coordination wiring', () => {
       lastSeenAt: '2026-11-13T10:00:00.000Z', occurrences: 1, route: 'parent', routedTo: 'boss' }]);
     assert.deepEqual(await h.coord.escalateOrphanedParentItems({ remote: false }), []);
     assert.deepEqual(await h.coord.escalateOrphanedParentItems(), []);
+    h.coord.managerReached(h.sessions.get('kid')!);
+    assert.deepEqual(await h.coord.escalateOrphanedParentItems(), [], 'a manager reached in between starts over');
     assert.deepEqual((await h.coord.escalateOrphanedParentItems()).map(entry => entry.item.id), ['q']);
   });
 

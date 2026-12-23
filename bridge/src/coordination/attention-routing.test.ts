@@ -11,6 +11,8 @@ import {
   decideRoute,
   queueAttentionAnswer,
   escalateOrphanedParentItems,
+  type ManagerAnswer,
+  type ManagerFailures,
   escalateParentChildren,
   formatParentQuestionMail,
   markArchivedWorktreeRetained,
@@ -311,12 +313,13 @@ describe('attention-routing', () => {
   });
 
   /** One waiting question per child; every child has its own manager on another bridge, which answers `ask`. */
-  const remoteSweep = (children: string[], ask: (child: string) => Promise<boolean | 'unreachable'>) => {
-    const waiting = new Set(children), escalated: string[] = [], unreachable = new Set<string>();
+  const remoteSweep = (children: string[], ask: (child: string) => Promise<ManagerAnswer>) => {
+    const waiting = new Set(children), escalated: string[] = [], failures: ManagerFailures = new Map(), clock = { now: 0 };
     const local = makeSession('local', { parentSessionId: 'gone' });
     const sessions = children.map(id => makeSession(id, { parentSessionId: `boss-${id}`, parentBridgeId: 'other' }));
     const deps = {
-      unreachable,
+      failures,
+      now: () => clock.now,
       listSessions: async () => [...sessions, local],
       remoteParentRunning: (child: Session) => ask(child.id),
       attention: {
@@ -324,11 +327,11 @@ describe('attention-routing', () => {
         setRoute: async (id: string) => { waiting.delete(id); escalated.push(id); return makeItem({ id: `q-${id}`, route: 'human' }); },
       },
     };
-    return { waiting, escalated, sweep: async (options?: { remote: boolean }) => { await escalateOrphanedParentItems(deps, options); return escalated.splice(0); } };
+    return { waiting, escalated, failures, clock, sweep: async (options?: { remote: boolean }) => { await escalateOrphanedParentItems(deps, options); return escalated.splice(0); } };
   };
 
   it('gives a question to the human only when two sweeps in a row could not reach its manager, or at once when it is gone', { timeout: 60_000 }, async () => {
-    const answers: Record<string, boolean | 'unreachable' | Error> = { a: 'unreachable', b: false, c: true, d: new Error('lost') };
+    const answers: Record<string, ManagerAnswer | Error> = { a: 'unreachable', b: false, c: true, d: new Error('lost') };
     const { waiting, sweep } = remoteSweep(['a', 'b', 'c', 'd'], async id => { const answer = answers[id]; if (answer instanceof Error) throw answer; return answer; });
     assert.deepEqual(await sweep(), ['b']);
     answers.a = true;
@@ -341,6 +344,27 @@ describe('attention-routing', () => {
     assert.deepEqual(await sweep(), [], 'so does a sweep without its question');
     assert.deepEqual(await sweep({ remote: false }), []);
     assert.deepEqual(await sweep(), ['a']);
+  });
+
+  it('counts only checks that asked, but gives a question to the human 3 minutes after the first failure regardless', { timeout: 60_000 }, async () => {
+    const answers: Record<string, ManagerAnswer> = { a: 'unreachable', b: 'held' };
+    const { waiting, clock, sweep } = remoteSweep(['a', 'b'], async id => answers[id]);
+    clock.now = 1_000;
+    assert.deepEqual(await sweep(), []);
+    answers.a = 'held';
+    for (clock.now += 30_000; clock.now < 121_000; clock.now += 30_000) assert.deepEqual(await sweep(), [], `held at ${clock.now}`);
+    answers.a = 'unreachable';
+    assert.deepEqual(await sweep(), ['a'], 'a held check neither counts nor starts over');
+    clock.now = 180_999;
+    assert.deepEqual(await sweep(), []);
+    clock.now = 181_000;
+    assert.deepEqual(await sweep(), ['b']);
+
+    waiting.add('b');
+    answers.b = true;
+    await sweep();
+    answers.b = 'held';
+    assert.deepEqual(await sweep(), [], 'the time starts over once the manager was reached');
   });
 
   it('asks managers side by side, at most four at a time, after local questions; a start-up sweep asks none', { timeout: 60_000 }, async () => {
