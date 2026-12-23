@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PeerForwarder, PEER_FORWARD_WINDOW, PEER_FORWARD_MAX_FRAME, type ForwardRequest, type OuterLinks, type PeerForwardLimits, type PeerForwardTimings } from './peer-forward.js';
+import { PeerForwarder, PEER_FORWARD_WINDOW, PEER_FORWARD_MAX_FRAME, PEER_FORWARD_MAX_UNCREDITED_FRAMES, PEER_FORWARD_CREDIT_BATCH, type ForwardRequest, type OuterLinks, type PeerForwardLimits, type PeerForwardTimings } from './peer-forward.js';
 import type { LinkDataChannel } from './peer-link.js';
 import { createPeerPqIdentity } from './peer-pq-identity.js';
 import { wrapPeerTlsChannel } from './peer-tls-channel.js';
@@ -33,7 +33,10 @@ const credit = (n: number) => { const p = Buffer.alloc(4); p.writeUInt32BE(n); r
 
 class Network {
   nodes = new Map<string, PeerForwarder>();
+  /** Preferred channel per ordered pair, as physical() reports it. */
   channels = new Map<string, string>();
+  /** Every open, pinned, non-forwarded link, as `${self}:${peer}:${channel}`. */
+  open = new Set<string>();
   members = new Set(['a', 'b', 'c', 'd', 'e', 'f']);
   sent: { from: string; to: string; channel: string; frame: Buffer }[] = [];
   requests: { from: string; to: string; body: ForwardRequest }[] = [];
@@ -42,16 +45,28 @@ class Network {
   /** DATA payload bytes C has received per tunnel and source but not yet finished sending on: what C retains. */
   retained = new Map<string, number>();
   peak = new Map<string, number>();
+  retainedFrames = new Map<string, number>();
+  peakFrames = new Map<string, number>();
   private retain(key: string, n: number) {
-    const value = (this.retained.get(key) ?? 0) + n;
+    const value = (this.retained.get(key) ?? 0) + n, frames = (this.retainedFrames.get(key) ?? 0) + Math.sign(n);
     this.retained.set(key, value); this.peak.set(key, Math.max(this.peak.get(key) ?? 0, value));
+    this.retainedFrames.set(key, frames); this.peakFrames.set(key, Math.max(this.peakFrames.get(key) ?? 0, frames));
   }
   requestHook?: (from: string, to: string, body: ForwardRequest, signal: AbortSignal) => Promise<{ status: number }> | undefined;
   sendHook?: (from: string, to: string, data: Buffer, signal: AbortSignal) => Promise<void> | undefined;
-  connect(a: string, b: string) { const name = `${[a, b].sort().join('-')}-physical`; this.channels.set(`${a}:${b}`, name); this.channels.set(`${b}:${a}`, name); }
+  /** Opens a link and makes it the preferred one for the pair. */
+  connect(a: string, b: string, name = `${[a, b].sort().join('-')}-physical`) {
+    this.channels.set(`${a}:${b}`, name); this.channels.set(`${b}:${a}`, name);
+    this.open.add(`${a}:${b}:${name}`); this.open.add(`${b}:${a}:${name}`);
+  }
+  disconnect(a: string, b: string, name = this.channels.get(`${a}:${b}`)!) {
+    this.open.delete(`${a}:${b}:${name}`); this.open.delete(`${b}:${a}:${name}`);
+    if (this.channels.get(`${a}:${b}`) === name) { this.channels.delete(`${a}:${b}`); this.channels.delete(`${b}:${a}`); }
+  }
   links(self: string): OuterLinks {
     return {
       physical: peer => this.channels.get(`${self}:${peer}`) ?? null,
+      isPhysical: (peer, channel) => this.open.has(`${self}:${peer}:${channel}`),
       isBridge: peer => this.members.has(peer),
       request: async (peer, body, signal) => {
         this.requests.push({ from: self, to: peer, body });
@@ -182,6 +197,8 @@ test('real pinned ML-DSA TLS carries 32 MiB in each direction through opaque rel
     tls.set(self, channel); channel.onOpen(() => f.net.nodes.get(self)!.tlsOpened(id)); return true;
   } });
   t.after(f.close);
+  // A slow C-to-B leg makes C accumulate A's data, so the retention bound is actually reached.
+  f.net.sendHook = (from, to, bytes) => from === 'c' && to === 'b' && bytes[16] === 0 ? new Promise<void>(resolve => setImmediate(resolve)) : undefined;
   assert.equal(await f.a.dial('b', ['c'], new AbortController().signal), true);
   const left = tls.get('a')!, right = tls.get('b')!;
   if (!right.isOpen()) await new Promise<void>(resolve => right.onOpen(() => { f.b.tlsOpened(f.net.requests.find(x => x.from === 'a')!.body.tunnelId); resolve(); }));
@@ -205,6 +222,9 @@ test('real pinned ML-DSA TLS carries 32 MiB in each direction through opaque rel
   assert.equal(f.net.sent.some(item => item.frame.includes(marker)), false);
   assert.equal(f.net.peak.size, 2);
   for (const value of f.net.peak.values()) assert.ok(value > 0 && value <= PEER_FORWARD_WINDOW + PEER_FORWARD_MAX_FRAME - 17, `C retained ${value}`);
+  const slow = f.net.peak.get(`${f.net.requests.find(x => x.from === 'a')!.body.tunnelId.replaceAll('-', '')}:a`)!;
+  // B may hold up to one CREDIT batch delivered but not yet credited; C holds the rest of the window.
+  assert.ok(slow >= PEER_FORWARD_WINDOW - PEER_FORWARD_CREDIT_BATCH, `the slow leg made C retain only ${slow}`);
 });
 
 test('dial tries only the first three unique eligible introducers in order', async t => {
@@ -463,7 +483,7 @@ test('successful accept on a replaced physical link fails setup and leaves no tu
   const id = randomUUID(), channel = f.net.channels.get('c:a')!;
   const setup = f.c.handle('a', channel, { type: 'open', tunnelId: id, to: 'b' });
   await requested.promise;
-  f.net.channels.set('c:b', 'replacement-channel');
+  f.net.disconnect('c', 'b'); f.net.connect('c', 'b', 'replacement-channel');
   accept.resolve({ status: 200 });
   assert.notEqual((await setup).status, 200);
   assert.equal(f.c.receive('a', channel, frame(id, 0, Buffer.from('x'))), false);
@@ -529,9 +549,14 @@ test('relay rejects CREDIT for DATA queued but not handed to send', async t => {
     return undefined;
   };
   const ca = f.net.channels.get('c:a')!, cb = f.net.channels.get('c:b')!, data = frame(id, 0, Buffer.alloc(32768));
+  f.net.muted.add('a');
   f.c.receive('a', ca, data); await started.promise; f.c.receive('a', ca, data);
-  f.c.receive('b', cb, frame(id, 1, credit(65536))); await tick();
-  assert.equal(a.isOpen(), false); blocked.resolve();
+  assert.equal(f.c.receive('b', cb, frame(id, 1, credit(65536))), true);
+  // C itself closed: the id is unknown there and no CREDIT went on towards a.
+  assert.equal(f.c.receive('a', ca, frame(id, 0, Buffer.from('x'))), false);
+  assert.equal(f.net.sent.some(x => x.from === 'c' && x.to === 'a' && x.frame[16] === 1), false);
+  assert.equal(f.net.sent.some(x => x.from === 'c' && x.to === 'a' && x.frame[16] === 2), true);
+  void a; blocked.resolve();
 });
 
 test('endpoint rejects CREDIT for DATA queued but not handed to send', async t => {
@@ -682,4 +707,172 @@ test('outer link loss closes the tunnel and sends CLOSE only on the surviving le
   assert.equal(b.isOpen(), false);
   const closes = f.net.sent.slice(before).filter(x => x.frame[16] === 2 && x.from === 'c');
   assert.deepEqual(closes.map(x => x.to), ['b']);
+});
+
+test('a tiny-frame flood closes the tunnel at C with bounded retention', async t => {
+  const f = fixture(); t.after(f.close); const { id } = await established(f);
+  const blocked = Promise.withResolvers<void>();
+  f.net.sendHook = (from, to, bytes) => from === 'c' && to === 'b' && bytes[16] === 0 ? blocked.promise : undefined;
+  f.net.muted.add('a');
+  const ca = f.net.channels.get('c:a')!, one = frame(id, 0, Buffer.from([1]));
+  for (let i = 0; i < PEER_FORWARD_MAX_UNCREDITED_FRAMES; i++) assert.equal(f.c.receive('a', ca, one), true);
+  assert.equal(f.net.sent.some(x => x.from === 'c' && x.frame[16] === 2), false);
+  f.c.receive('a', ca, one);
+  assert.equal(f.net.sent.filter(x => x.from === 'c' && x.frame[16] === 2).map(x => x.to).sort().join(), 'a,b');
+  assert.equal(f.c.receive('a', ca, one), false);
+  // Only the one blocked send ever left C.
+  assert.equal(f.net.sent.filter(x => x.from === 'c' && x.to === 'b' && x.frame[16] === 0).length, 1);
+  blocked.resolve();
+});
+
+test('the receiving end closes above the uncredited frame limit', async t => {
+  const f = fixture(); t.after(f.close); const { id, b } = await established(f);
+  f.net.muted.add('c');
+  const cb = f.net.channels.get('b:c')!, one = frame(id, 0, Buffer.from([1]));
+  for (let i = 0; i < PEER_FORWARD_MAX_UNCREDITED_FRAMES; i++) f.b.receive('c', cb, one);
+  assert.equal(b.isOpen(), true);
+  f.b.receive('c', cb, one); assert.equal(b.isOpen(), false);
+});
+
+test('an honest sender of 10,000 one-byte messages completes within the frame limit', async t => {
+  const f = fixture(); t.after(f.close); const { id, a, b } = await established(f);
+  let received = 0, ordered = true;
+  b.onMessage(value => { if ((value as Buffer)[0] !== received % 251) ordered = false; received++; });
+  for (let i = 0; i < 10_000; i++) a.sendMessageBinary!(Buffer.from([i % 251]));
+  // No clock advance: only the 256-frame CREDIT trigger can keep the sender going.
+  for (let i = 0; i < 10_000 && received < 10_000; i++) await tick();
+  assert.equal(received, 10_000); assert.equal(ordered, true); assert.equal(a.isOpen(), true);
+  f.clock.advance(0); await tick(); assert.equal(a.bufferedAmount!(), 0);
+  const key = `${id.replaceAll('-', '')}:a`;
+  assert.ok(f.net.peakFrames.get(key)! <= PEER_FORWARD_MAX_UNCREDITED_FRAMES, `C held ${f.net.peakFrames.get(key)} frames`);
+});
+
+test('a preferred second link keeps existing tunnels, and an open on the non-preferred link works', async t => {
+  const f = fixture(); t.after(f.close); const { b, a } = await established(f);
+  const old = f.net.channels.get('c:a')!;
+  f.net.connect('a', 'c', 'a-c-second'); f.a.rosterChanged(); f.c.rosterChanged(); f.b.rosterChanged();
+  const got = Promise.withResolvers<string>(); b.onMessage(value => got.resolve(Buffer.from(value as Buffer).toString()));
+  a.sendMessageBinary!(Buffer.from('still here')); assert.equal(await got.promise, 'still here');
+  assert.equal(a.isOpen(), true);
+  assert.equal((await f.c.handle('a', old, { type: 'open', tunnelId: randomUUID(), to: 'b' })).status, 200);
+  f.net.disconnect('a', 'c', old); f.a.rosterChanged(); assert.equal(a.isOpen(), false);
+});
+
+test('open and CLOSE churn against a stalled B keeps slots until setup settles and bounds CLOSE sends', async t => {
+  const f = fixture({ timings: { sendMs: 3_600_000 } }); t.after(f.close);
+  for (const peer of ['d', 'e', 'f']) f.net.connect('c', peer);
+  f.net.requestHook = (_from, _to, body) => body.type === 'accept' ? new Promise<{ status: number }>(() => {}) : undefined;
+  f.net.sendHook = (from, to) => from === 'c' && to === 'b' ? new Promise<void>(() => {}) : undefined;
+  const churn = async (source: string, to: string) => {
+    const id = randomUUID(), channel = f.net.channels.get(`c:${source}`)!;
+    const pending = f.c.handle(source, channel, { type: 'open', tunnelId: id, to }); await tick();
+    f.c.receive(source, channel, frame(id, 2));
+    return { id, status: (await pending).status };
+  };
+  // Per source: a holds 4 slots although every tunnel was closed at once.
+  for (const to of ['b', 'b', 'd', 'e']) assert.equal((await churn('a', to)).status, 502);
+  assert.equal((await churn('a', 'f')).status, 429);
+  // Per pair: b and d each still have room as sources, but a-b is full.
+  assert.equal((await churn('b', 'a')).status, 429);
+  // Global: four more reach 8, the ninth is refused.
+  for (const [source, to] of [['b', 'd'], ['b', 'e'], ['d', 'e'], ['d', 'f']]) assert.equal((await churn(source, to)).status, 502);
+  assert.equal((await churn('e', 'f')).status, 429);
+  f.clock.advance(5000); await tick();
+  // Timeouts free every slot; three rounds of 8 tunnels towards b (two per source) exceed the CLOSE cap.
+  for (let round = 0; round < 3; round++) {
+    for (const source of ['a', 'a', 'd', 'd', 'e', 'e', 'f', 'f']) assert.equal((await churn(source, 'b')).status, 502);
+    f.clock.advance(5000); await tick();
+  }
+  assert.equal(f.net.sent.filter(x => x.from === 'c' && x.to === 'b' && x.frame[16] === 2).length, 16);
+});
+
+test('a late 200 after an aborted dial makes A send CLOSE, and an immediate redial works', async t => {
+  const f = fixture({ limits: { perPair: 1 } }); t.after(f.close);
+  const gate = Promise.withResolvers<void>(); let held = true;
+  f.net.requestHook = (from, to, body) => {
+    if (from !== 'a' || body.type !== 'open' || !held) return undefined;
+    held = false;
+    return f.c.handle('a', f.net.channels.get('c:a')!, body).then(async result => { await gate.promise; return result; });
+  };
+  const abort = new AbortController(); const first = f.a.dial('b', ['c'], abort.signal); await tick();
+  abort.abort(); assert.equal(await first, false);
+  const before = f.net.sent.filter(x => x.from === 'a' && x.frame[16] === 2).length;
+  gate.resolve(); await tick();
+  assert.equal(f.net.sent.filter(x => x.from === 'a' && x.frame[16] === 2).length, before + 1);
+  const second = f.a.dial('b', ['c'], new AbortController().signal); await tick();
+  const id = f.net.requests.filter(x => x.from === 'a').at(-1)!.body.tunnelId;
+  f.b.tlsOpened(id); f.a.tlsOpened(id);
+  assert.equal(await second, true);
+});
+
+test('C never forwards the target status: refusals become 502 and a timeout 504', async t => {
+  for (const status of [403, 404, 409, 429, 500]) {
+    const f = fixture();
+    f.net.requestHook = (_from, _to, body) => body.type === 'accept' ? Promise.resolve({ status }) : undefined;
+    assert.equal((await f.c.handle('a', f.net.channels.get('c:a')!, { type: 'open', tunnelId: randomUUID(), to: 'b' })).status, 502);
+    f.close();
+  }
+  const f = fixture(); t.after(f.close);
+  f.net.requestHook = (_from, _to, body) => body.type === 'accept' ? new Promise<{ status: number }>(() => {}) : undefined;
+  const pending = f.c.handle('a', f.net.channels.get('c:a')!, { type: 'open', tunnelId: randomUUID(), to: 'b' }); await tick();
+  f.clock.advance(5000); assert.equal((await pending).status, 504);
+});
+
+test('a rejected send closes the tunnel, and send receives the tunnel signal', async t => {
+  const f = fixture(); t.after(f.close); const { a } = await established(f);
+  const signals: AbortSignal[] = [];
+  f.net.sendHook = (from, _to, bytes, signal) => {
+    if (from === 'a' && bytes[16] === 0) { signals.push(signal); return Promise.reject(new Error('link failed')); }
+    return undefined;
+  };
+  a.sendMessageBinary!(Buffer.from('x')); await tick();
+  assert.equal(a.isOpen(), false); assert.equal(signals.length, 1); assert.equal(signals[0].aborted, true);
+});
+
+test('B closes an end whose TLS does not open in 10 s; tlsOpened keeps it', async t => {
+  for (const opened of [false, true]) {
+    const f = fixture(); const id = randomUUID();
+    assert.equal((await f.b.handle('c', f.net.channels.get('b:c')!, { type: 'accept', tunnelId: id, from: 'a' })).status, 200);
+    if (opened) f.b.tlsOpened(id);
+    f.clock.advance(9999); assert.equal(f.raw.get('b')!.isOpen(), true);
+    f.clock.advance(1); assert.equal(f.raw.get('b')!.isOpen(), opened);
+    f.close();
+  }
+});
+
+test('dial respects the ends limit without asking an introducer', async t => {
+  const f = fixture({ limits: { ends: 1 } }); t.after(f.close); await established(f);
+  const before = f.net.requests.length;
+  assert.equal(await f.a.dial('b', ['c'], new AbortController().signal), false);
+  assert.equal(f.net.requests.length, before);
+});
+
+test('C answers 404 when it has no link to the target', async t => {
+  const f = fixture(); t.after(f.close);
+  assert.equal((await f.c.handle('a', f.net.channels.get('c:a')!, { type: 'open', tunnelId: randomUUID(), to: 'd' })).status, 404);
+});
+
+test('bufferedAmount counts bytes awaiting CREDIT with nothing queued', async t => {
+  const f = fixture(); t.after(f.close); const { a, b } = await established(f);
+  a.sendMessageBinary!(Buffer.from('12345')); await tick();
+  assert.equal(f.net.sent.filter(x => x.from === 'a' && x.frame[16] === 0).length, 1);
+  assert.equal(a.bufferedAmount!(), 5);
+  b.onMessage(() => {}); f.clock.advance(0); await tick();
+  assert.equal(a.bufferedAmount!(), 0);
+});
+
+test('receive checks the tunnel is still alive before delivering', async t => {
+  const f = fixture(); t.after(f.close); const { id, b } = await established(f);
+  const got: Buffer[] = []; b.onMessage(value => got.push(value as Buffer));
+  f.net.members.delete('c');
+  assert.equal(f.b.receive('c', f.net.channels.get('b:c')!, frame(id, 0, Buffer.from('x'))), true);
+  assert.equal(got.length, 0); assert.equal(b.isOpen(), false);
+});
+
+test('pump checks the tunnel is still alive before sending', async t => {
+  const f = fixture(); t.after(f.close); const { a } = await established(f);
+  f.net.members.delete('c');
+  a.sendMessageBinary!(Buffer.from('x')); await tick();
+  assert.equal(f.net.sent.some(x => x.from === 'a' && x.frame[16] === 0), false);
+  assert.equal(a.isOpen(), false);
 });

@@ -1,29 +1,42 @@
 import { randomUUID } from 'node:crypto';
 import type { LinkDataChannel } from './peer-link.js';
+
 export const PEER_FORWARD_PATH = '/api/peers/forward';
+/** Unacknowledged DATA payload bytes allowed per direction. */
 export const PEER_FORWARD_WINDOW = 2 * 1024 * 1024;
+/** Unacknowledged DATA frames allowed per direction, beside the byte window. */
+export const PEER_FORWARD_MAX_UNCREDITED_FRAMES = 1024;
+/** Largest whole frame on an outer link: 16-byte id, kind, payload. */
 export const PEER_FORWARD_MAX_FRAME = 60 * 1024;
+/** The receiver returns CREDIT once this many bytes, or this many frames, were delivered. */
 export const PEER_FORWARD_CREDIT_BATCH = 256 * 1024;
-export type ForwardRequest = {
-  type: 'open';
-  tunnelId: string;
-  to: string;
-} | {
-  type: 'accept';
-  tunnelId: string;
-  from: string;
-};
+export const PEER_FORWARD_CREDIT_FRAMES = 256;
+
+const HEADER = 17;
+const DATA = 0, CREDIT = 1, CLOSE = 2;
+/** Unsettled CLOSE sends per outer link; further ones are dropped, as the other end's timers clean up. */
+const MAX_CLOSING_PER_LINK = 16;
+/** Local bytes a sender may hold, waiting for credit or in flight, before the tunnel is closed. */
+const LOCAL_QUEUE_LIMIT = 8 * 1024 * 1024;
+/** request() result for a setup that timed out. */
+const SETUP_TIMEOUT = -1;
+
+export type ForwardRequest =
+  | { type: 'open'; tunnelId: string; to: string }
+  | { type: 'accept'; tunnelId: string; from: string };
+
 /** Outer links, implemented over PeerLinks in the bridge and by a fake in tests. */
 export interface OuterLinks {
-  /** Channel name of the open, pinned, NON-forwarded link to this endpoint; null if none. */
-  physical(id: string): string | null;
-  send(id: string, channel: string, frame: Buffer, signal: AbortSignal): Promise<void>;
-  request(id: string, body: ForwardRequest, signal: AbortSignal): Promise<{
-    status: number;
-  }>;
+  /** Channel name of the preferred open, pinned, NON-forwarded link to this endpoint; null if none. Only for choosing a channel. */
+  physical(endpointId: string): string | null;
+  /** That exact link is open, pinned and not forwarded. */
+  isPhysical(endpointId: string, channel: string): boolean;
+  send(endpointId: string, channel: string, frame: Buffer, signal: AbortSignal): Promise<void>;
+  request(endpointId: string, body: ForwardRequest, signal: AbortSignal): Promise<{ status: number }>;
   /** Current roster members with role bridge that are not revoked. */
-  isBridge(id: string): boolean;
+  isBridge(endpointId: string): boolean;
 }
+
 export interface PeerForwardTimings {
   setupMs: number;
   sendMs: number;
@@ -32,34 +45,89 @@ export interface PeerForwardTimings {
   creditIdleMs: number;
   setTimer(cb: () => void, delayMs: number): () => void;
 }
+
 export interface PeerForwardLimits {
   carried: number;
   perPair: number;
+  perSource: number;
   ends: number;
 }
+
 interface Options {
   selfEndpointId: string;
   links: OuterLinks;
   enabled: boolean;
-  adopt(peer: string, id: string, raw: LinkDataChannel, server: boolean, via: string): boolean;
+  adopt(peerEndpointId: string, tunnelId: string, raw: LinkDataChannel, server: boolean, viaEndpointId: string): boolean;
   timings?: Partial<PeerForwardTimings>;
   limits?: Partial<PeerForwardLimits>;
   now?: () => number;
 }
+
+/** FIFO whose head operations are O(1) amortised: no Array.shift(). */
+class Fifo<T> {
+  private items: (T | undefined)[] = [];
+  private head = 0;
+  get length(): number { return this.items.length - this.head; }
+  push(value: T): void { this.items.push(value); }
+  peek(): T | undefined { return this.items[this.head]; }
+  shift(): T | undefined {
+    if (this.head >= this.items.length) return undefined;
+    const value = this.items[this.head];
+    this.items[this.head++] = undefined;
+    if (this.head === this.items.length) this.clear();
+    else if (this.head >= 1024 && this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return value;
+  }
+  clear(): void { this.items = []; this.head = 0; }
+}
+
+/** Bytes and frames of one direction not yet covered by cumulative CREDIT. */
+class Window {
+  private readonly ends = new Fifo<number>();
+  private total = 0;
+  private covered = 0;
+  get bytes(): number { return this.total - this.covered; }
+  get frames(): number { return this.ends.length; }
+  get credited(): number { return this.covered; }
+  fits(size: number): boolean {
+    return this.bytes + size <= PEER_FORWARD_WINDOW && this.frames < PEER_FORWARD_MAX_UNCREDITED_FRAMES;
+  }
+  add(size: number): void {
+    this.total += size;
+    this.ends.push(this.total);
+  }
+  /** Retires every frame the cumulative CREDIT now covers; false if n exceeds the uncredited bytes. */
+  credit(n: number): boolean {
+    if (n <= 0 || n > this.bytes) return false;
+    this.covered += n;
+    for (let end = this.ends.peek(); end !== undefined && end <= this.covered; end = this.ends.peek()) this.ends.shift();
+    return true;
+  }
+}
+
 interface Leg {
   id: string;
   channel: string;
-  queue: Array<{ data: Buffer; ready?: () => boolean; start?: () => void }>;
+  queue: Fifo<{ frame: Buffer; size: number }>;
+  /** Pending CREDIT for this leg; later ones are summed into it. */
   credit: number;
-  creditStart?: (amount: number) => void;
+  ready?: (size: number) => boolean;
+  handed: (size: number) => void;
+  creditHanded?: (amount: number) => void;
   running: boolean;
   cancelSend?: () => void;
 }
+
 interface Raw extends LinkDataChannel {
   deliver(data: Buffer): void;
-  credit(): void;
   finish(): void;
 }
+
+interface Slot { a: string; b: string }
+
 interface Tunnel {
   id: string;
   a: string;
@@ -68,142 +136,391 @@ interface Tunnel {
   carried: boolean;
   active: boolean;
   closed: boolean;
-  debt: number[];
-  handed: number[];
+  /** Ends: [outgoing, incoming]. C: per direction, DATA arriving on leg i. */
+  windows: [Window, Window];
+  /** C: cumulative DATA bytes from leg i handed to send() on the other leg. */
+  handed: [number, number];
   abort: AbortController;
-  cancelSetup?: () => void;
+  slot?: Slot;
+  setupSettled: boolean;
+  settleSetup?: () => void;
   cancelTls?: () => void;
   cancelIdle?: () => void;
   last: number;
   raw?: Raw;
   opened: boolean;
-  resolveOpen?: (v: boolean) => void;
+  resolveOpen?: (opened: boolean) => void;
   done: Promise<void>;
   doneResolve: () => void;
 }
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const timer = (cb: () => void, ms: number) => {
   const t = setTimeout(cb, ms);
   t.unref();
   return () => clearTimeout(t);
 };
-const limits = {
-  carried: 8, perPair: 2, ends: 8
-};
-function frame(id: string, kind: number, data: Buffer = Buffer.alloc(0)): Buffer {
-  return Buffer.concat([Buffer.from(id.replaceAll('-', ''), 'hex'), Buffer.from([kind]), data]);
+const defaultLimits: PeerForwardLimits = { carried: 8, perPair: 2, perSource: 4, ends: 8 };
+
+function encode(id: string, kind: number, payload: Buffer = Buffer.alloc(0)): Buffer {
+  return Buffer.concat([Buffer.from(id.replaceAll('-', ''), 'hex'), Buffer.from([kind]), payload]);
 }
+
 function idOf(b: Buffer): string {
   const s = b.subarray(0, 16).toString('hex');
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
 }
+
 export class PeerForwarder {
   private readonly ts = new Map<string, Tunnel>();
+  /** Tunnels whose setup request has not settled, by id; their ids stay taken. */
+  private readonly setups = new Map<string, Tunnel>();
+  /** C's carried slots; each is held until its tunnel closed and its setup settled. */
+  private readonly slots = new Set<Slot>();
+  /** Unsettled CLOSE sends per outer link. */
+  private readonly closing = new Map<string, number>();
   private readonly timing: PeerForwardTimings;
   private readonly limit: PeerForwardLimits;
   private readonly now: () => number;
   private stopped = false;
+
   constructor(private readonly o: Options) {
     this.timing = {
-      setupMs: 5000, sendMs: 20000, tlsOpenMs: 10000, idleMs: 900000, creditIdleMs: 0, setTimer: timer, ...o.timings
+      setupMs: 5000, sendMs: 20000, tlsOpenMs: 10000, idleMs: 15 * 60 * 1000, creditIdleMs: 0, setTimer: timer, ...o.timings,
     };
-    this.limit = { ...limits, ...o.limits };
+    this.limit = { ...defaultLimits, ...o.limits };
+    for (const k of ['carried', 'perPair', 'perSource', 'ends'] as const) {
+      if (!Number.isInteger(this.limit[k]) || this.limit[k] < 0 || this.limit[k] > defaultLimits[k]) throw Error('Invalid limit');
+    }
+    for (const k of ['setupMs', 'sendMs', 'tlsOpenMs', 'idleMs', 'creditIdleMs'] as const) {
+      if (!Number.isFinite(this.timing[k]) || this.timing[k] < 0) throw Error('Invalid timing');
+    }
     this.now = o.now ?? Date.now;
-    for (const k of ['carried', 'perPair', 'ends'] as const)
-      if (!Number.isInteger(this.limit[k]) || this.limit[k] < 0 || this.limit[k] > limits[k])
-        throw Error('Invalid limit');
-    for (const k of ['setupMs', 'sendMs', 'tlsOpenMs', 'idleMs', 'creditIdleMs'] as const)
-      if (!Number.isFinite(this.timing[k]) || this.timing[k] < 0)
-        throw Error('Invalid timing');
   }
+
+  async dial(peerEndpointId: string, via: readonly string[], signal: AbortSignal): Promise<boolean> {
+    const self = this.o.selfEndpointId;
+    try {
+      if (signal.aborted || !this.valid(self, peerEndpointId) || peerEndpointId === self) return false;
+      const seen = new Set<string>();
+      let tried = 0;
+      for (const v of via) {
+        if (seen.has(v)) continue;
+        seen.add(v);
+        if (v === peerEndpointId || v === self || !this.valid(v)) continue;
+        const channel = this.o.links.physical(v);
+        if (!channel) continue;
+        if (++tried > 3 || signal.aborted || this.stopped || this.ends() >= this.limit.ends) break;
+        if (await this.attempt(peerEndpointId, v, channel, signal)) return true;
+      }
+    } catch { /* A failed attempt is a refusal. */ }
+    return false;
+  }
+
+  async handle(sourceEndpointId: string, channel: string, body: unknown): Promise<{ status: number }> {
+    const source = sourceEndpointId, self = this.o.selfEndpointId;
+    try {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 400 };
+      const v = body as Record<string, unknown>;
+      if ((v.type !== 'open' && v.type !== 'accept')
+        || Object.keys(v).sort().join(',') !== (v.type === 'open' ? 'to,tunnelId,type' : 'from,tunnelId,type')
+        || typeof v.tunnelId !== 'string' || !uuid.test(v.tunnelId)) return { status: 400 };
+      const remote = v.type === 'open' ? v.to : v.from;
+      if (typeof remote !== 'string' || !remote || !source || !channel) return { status: 400 };
+      if (!this.valid(self, source, remote) || source === self || remote === source || remote === self
+        || !this.o.links.isPhysical(source, channel) || (v.type === 'open' && !this.o.enabled)) return { status: 403 };
+      if (this.ts.has(v.tunnelId) || this.setups.has(v.tunnelId)) return { status: 409 };
+      if (v.type === 'accept') return { status: this.accept(v.tunnelId, remote, source, channel) };
+      return { status: await this.carry(v.tunnelId, source, channel, remote) };
+    } catch {
+      return { status: 403 };
+    }
+  }
+
+  /** Called from the adopted secure channel's onOpen on both ends; dial() resolves true only after it. */
+  tlsOpened(tunnelId: string): void {
+    const t = this.ts.get(tunnelId);
+    if (!t || t.carried || t.closed || t.opened) return;
+    t.opened = true;
+    t.cancelTls?.();
+    t.cancelTls = undefined;
+    t.resolveOpen?.(true);
+    t.resolveOpen = undefined;
+  }
+
+  receive(sourceEndpointId: string, channel: string, b: Buffer): boolean {
+    if (!Buffer.isBuffer(b) || b.length < 16) return false;
+    const t = this.ts.get(idOf(b));
+    if (!t) return false;
+    const i = t.legs.findIndex(l => l.id === sourceEndpointId && l.channel === channel);
+    if (i < 0) return true;
+    if (!this.alive(t)) {
+      this.destroy(t, 'link changed');
+      return true;
+    }
+    if (b.length < HEADER || b.length > PEER_FORWARD_MAX_FRAME) {
+      this.destroy(t, 'invalid frame');
+      return true;
+    }
+    const kind = b[16], p = b.subarray(HEADER);
+    if (kind === CLOSE && !p.length) {
+      this.destroy(t, 'remote closed', t.legs[i]);
+      return true;
+    }
+    if (kind === DATA && p.length) {
+      // Nothing may be sent before setup completes; early DATA is a protocol violation.
+      if (!t.active) this.destroy(t, 'early data');
+      else if (!t.carried) t.raw?.deliver(Buffer.from(p));
+      else if (!t.windows[i].fits(p.length)) this.destroy(t, 'window exceeded');
+      else {
+        t.windows[i].add(p.length);
+        t.last = this.now();
+        this.sendData(t, t.legs[1 - i], Buffer.from(b), p.length);
+      }
+      return true;
+    }
+    if (kind === CREDIT && p.length === 4) {
+      const n = p.readUInt32BE();
+      if (n > 0 && n <= PEER_FORWARD_WINDOW) {
+        if (t.carried) {
+          // CREDIT from leg i acknowledges DATA that arrived on the other leg, and only bytes already handed to send().
+          const d = 1 - i, w = t.windows[d];
+          if (n <= t.handed[d] - w.credited && w.credit(n)) {
+            this.sendCredit(t, t.legs[d], n);
+            return true;
+          }
+        } else if (t.windows[0].credit(n)) {
+          this.pump(t, t.legs[0]);
+          return true;
+        }
+      }
+    }
+    this.destroy(t, 'invalid frame');
+    return true;
+  }
+
+  outerClosed(endpointId: string, channel: string): void {
+    for (const t of [...this.ts.values()]) {
+      const leg = t.legs.find(l => l.id === endpointId && l.channel === channel);
+      if (leg) this.destroy(t, 'outer closed', leg);
+    }
+  }
+
+  /** Closes tunnels whose ends are no longer bridges, or whose outer links went away. */
+  rosterChanged(): void {
+    for (const t of [...this.ts.values()]) if (!this.alive(t)) this.destroy(t, 'roster changed');
+  }
+
+  close(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const t of [...this.ts.values()]) this.destroy(t, 'shutdown');
+    for (const t of [...this.setups.values()]) t.settleSetup?.();
+    this.slots.clear();
+  }
+
+  private async attempt(peer: string, via: string, channel: string, signal: AbortSignal): Promise<boolean> {
+    const t = this.create(randomUUID(), this.o.selfEndpointId, peer, [this.leg(via, channel)], false);
+    const abort = () => this.destroy(t, 'aborted');
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const status = await this.request(t, via, { type: 'open', tunnelId: t.id, to: peer });
+      if (status !== 200 || !this.alive(t) || signal.aborted) {
+        this.destroy(t, 'setup failed');
+        return false;
+      }
+      t.active = true;
+      t.raw = this.raw(t);
+      let adopted = false;
+      try { adopted = this.o.adopt(peer, t.id, t.raw, false, via); } catch { /* Refused. */ }
+      if (!adopted || t.closed) {
+        this.destroy(t, 'adopt refused');
+        return false;
+      }
+      const opened = await new Promise<boolean>(resolve => {
+        if (t.opened) return resolve(true);
+        if (t.closed) return resolve(false);
+        t.resolveOpen = resolve;
+        t.cancelTls = this.timing.setTimer(() => this.destroy(t, 'TLS timeout'), this.timing.tlsOpenMs);
+      });
+      if (opened && this.alive(t) && !signal.aborted) return true;
+      this.destroy(t, 'TLS failed');
+      return false;
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
+  /** B: creates the server end for a tunnel C carries from `from`. */
+  private accept(id: string, from: string, via: string, channel: string): number {
+    if (this.ends() >= this.limit.ends) return 429;
+    const t = this.create(id, from, this.o.selfEndpointId, [this.leg(via, channel)], false);
+    t.active = true;
+    t.raw = this.raw(t);
+    let adopted = false;
+    try { adopted = this.o.adopt(from, id, t.raw, true, via); } catch { /* Refused. */ }
+    if (!adopted || !this.alive(t)) {
+      this.destroy(t, 'adopt refused');
+      return 403;
+    }
+    if (!t.opened) t.cancelTls = this.timing.setTimer(() => this.destroy(t, 'TLS timeout'), this.timing.tlsOpenMs);
+    return 200;
+  }
+
+  /** C: reserves a slot, asks the target to accept, and registers the tunnel only on its 200. */
+  private async carry(id: string, source: string, channel: string, to: string): Promise<number> {
+    const target = this.o.links.physical(to);
+    if (!target) return 404;
+    const slots = [...this.slots];
+    if (slots.length >= this.limit.carried
+      || slots.filter(s => (s.a === source && s.b === to) || (s.a === to && s.b === source)).length >= this.limit.perPair
+      || slots.filter(s => s.a === source).length >= this.limit.perSource) return 429;
+    const slot: Slot = { a: source, b: to };
+    this.slots.add(slot);
+    const t = this.create(id, source, to, [this.leg(source, channel), this.leg(to, target)], true);
+    t.slot = slot;
+    t.legs[0].handed = size => { t.handed[1] += size; };
+    t.legs[1].handed = size => { t.handed[0] += size; };
+    const status = await this.request(t, to, { type: 'accept', tunnelId: id, from: source });
+    if (status !== 200 || !this.alive(t)) {
+      this.destroy(t, 'setup failed');
+      return status === SETUP_TIMEOUT ? 504 : 502;
+    }
+    t.active = true;
+    this.idle(t);
+    return 200;
+  }
+
   private valid(...ids: string[]): boolean {
     return !this.stopped && ids.every(id => !!id && this.o.links.isBridge(id));
   }
+
   private alive(t: Tunnel): boolean {
-    return !t.closed && this.valid(this.o.selfEndpointId, t.a, t.b, ...t.legs.map(l => l.id)) && t.legs.every(l => this.o.links.physical(l.id) === l.channel);
+    return !t.closed && this.valid(this.o.selfEndpointId, t.a, t.b, ...t.legs.map(l => l.id))
+      && t.legs.every(l => this.o.links.isPhysical(l.id, l.channel));
   }
+
+  private ends(): number {
+    let n = 0;
+    for (const t of this.ts.values()) if (!t.carried) n++;
+    return n;
+  }
+
   private leg(id: string, channel: string): Leg {
-    return {
-      id, channel, queue: [], credit: 0, running: false
-    };
+    return { id, channel, queue: new Fifo(), credit: 0, handed: () => {}, running: false };
   }
+
   private create(id: string, a: string, b: string, legs: Leg[], carried: boolean): Tunnel {
     let doneResolve!: () => void;
-    const done = new Promise<void>(r => {
-      doneResolve = r;
-    });
+    const done = new Promise<void>(resolve => { doneResolve = resolve; });
     const t: Tunnel = {
-      id, a, b, legs, carried, active: false, closed: false, debt: [0, 0], handed: [0, 0], abort: new AbortController(), last: this.now(), opened: false, done, doneResolve
+      id, a, b, legs, carried, active: false, closed: false, windows: [new Window(), new Window()], handed: [0, 0],
+      abort: new AbortController(), setupSettled: false, last: this.now(), opened: false, done, doneResolve,
     };
     this.ts.set(id, t);
     return t;
   }
-  private count(carried: boolean): number {
-    return [...this.ts.values()].filter(t => t.carried === carried).length;
+
+  /**
+   * Sends one setup request. Resolves with its status, SETUP_TIMEOUT, or 0 when it failed or the tunnel closed.
+   * The setup stays unsettled, holding C's slot and the id, until the request settles or times out.
+   */
+  private request(t: Tunnel, to: string, body: ForwardRequest): Promise<number> {
+    return new Promise<number>(resolve => {
+      let answered = false;
+      const answer = (status: number) => {
+        if (answered) return;
+        answered = true;
+        resolve(status);
+      };
+      const cancel = this.timing.setTimer(() => {
+        settle();
+        this.destroy(t, 'setup timeout');
+        answer(SETUP_TIMEOUT);
+      }, this.timing.setupMs);
+      const settle = () => {
+        if (t.setupSettled) return;
+        t.setupSettled = true;
+        cancel();
+        if (this.setups.get(t.id) === t) this.setups.delete(t.id);
+        this.release(t);
+      };
+      t.settleSetup = settle;
+      this.setups.set(t.id, t);
+      void t.done.then(() => {
+        answer(0);
+        // An end has no slot to hold; C keeps its slot until the target answers or the timeout.
+        if (!t.carried) settle();
+      });
+      void Promise.resolve().then(() => this.o.links.request(to, body, t.abort.signal)).then(result => {
+        settle();
+        const status = result && typeof result.status === 'number' ? result.status : 0;
+        if (status === 200 && t.closed) {
+          // The other side created state for a tunnel that is gone here: tell it.
+          const leg = t.legs.find(l => l.id === to);
+          if (leg && this.o.links.isPhysical(leg.id, leg.channel)) this.sendClose(t.id, leg);
+        }
+        answer(status);
+      }, () => {
+        settle();
+        answer(0);
+      });
+    });
   }
-  private sendData(t: Tunnel, leg: Leg, data: Buffer, start?: () => void, ready?: () => boolean): void {
+
+  private release(t: Tunnel): void {
+    if (!t.slot || !t.closed || !t.setupSettled) return;
+    this.slots.delete(t.slot);
+    t.slot = undefined;
+  }
+
+  private sendData(t: Tunnel, leg: Leg, frame: Buffer, size: number): void {
     if (t.closed) return;
-    leg.queue.push({ data, start, ready });
+    leg.queue.push({ frame, size });
     this.pump(t, leg);
   }
-  private sendCredit(t: Tunnel, leg: Leg, amount: number, start?: (amount: number) => void): void {
+
+  private sendCredit(t: Tunnel, leg: Leg, amount: number): void {
     if (t.closed) return;
     if (leg.credit + amount > PEER_FORWARD_WINDOW) {
       this.destroy(t, 'credit overflow');
       return;
     }
     leg.credit += amount;
-    if (start) leg.creditStart = start;
     this.pump(t, leg);
   }
+
+  /** One send() in flight per leg; pending CREDIT goes ahead of queued DATA. */
   private pump(t: Tunnel, leg: Leg): void {
     if (t.closed || leg.running) return;
     leg.running = true;
     void (async () => {
       try {
-        while (!t.closed && (leg.credit || leg.queue.length)) {
-          if (!this.alive(t)) {
-            this.destroy(t, 'link changed');
-            break;
-          }
-          let data: Buffer;
-          let start: (() => void) | undefined;
+        while (!t.closed) {
+          let frame: Buffer;
           if (leg.credit) {
+            if (!this.alive(t)) {
+              this.destroy(t, 'link changed');
+              break;
+            }
             const amount = leg.credit;
             leg.credit = 0;
-            const callback = leg.creditStart;
-            leg.creditStart = undefined;
             const payload = Buffer.allocUnsafe(4);
             payload.writeUInt32BE(amount);
-            data = frame(t.id, 1, payload);
-            start = () => callback?.(amount);
+            frame = encode(t.id, CREDIT, payload);
+            leg.creditHanded?.(amount);
           } else {
-            const item = leg.queue[0];
-            if (item.ready && !item.ready()) break;
+            const item = leg.queue.peek();
+            if (!item || (leg.ready && !leg.ready(item.size))) break;
+            if (!this.alive(t)) {
+              this.destroy(t, 'link changed');
+              break;
+            }
             leg.queue.shift();
-            data = item.data;
-            start = item.start;
+            frame = item.frame;
+            leg.handed(item.size);
           }
-          start?.();
-          if (t.closed) break;
-          const cancelTimer = this.timing.setTimer(() => this.destroy(t, 'send timeout'), this.timing.sendMs);
-          leg.cancelSend = cancelTimer;
-          let abortWait!: () => void;
-          const stopped = new Promise<boolean>(resolve => {
-            abortWait = () => resolve(false);
-            t.abort.signal.addEventListener('abort', abortWait, { once: true });
-            if (t.abort.signal.aborted) abortWait();
-          });
-          let result: boolean;
-          try {
-            const sending = Promise.resolve(this.o.links.send(leg.id, leg.channel, data, t.abort.signal));
-            result = await Promise.race([sending.then(() => true), stopped]);
-          } finally {
-            cancelTimer();
-            if (leg.cancelSend === cancelTimer) leg.cancelSend = undefined;
-            t.abort.signal.removeEventListener('abort', abortWait);
-          }
-          if (!result) break;
+          if (!(await this.transmit(t, leg, frame))) break;
         }
       } catch {
         if (!t.closed) this.destroy(t, 'send failed');
@@ -212,23 +529,57 @@ export class PeerForwarder {
       }
     })();
   }
-  private sendClose(id: string, leg: Leg): void {
-    const controller = new AbortController();
-    const cancel = this.timing.setTimer(() => controller.abort(), this.timing.sendMs);
+
+  /** Resolves true once send() settles, false if the tunnel closed first; a rejected send() throws. */
+  private async transmit(t: Tunnel, leg: Leg, frame: Buffer): Promise<boolean> {
+    const cancel = this.timing.setTimer(() => this.destroy(t, 'send timeout'), this.timing.sendMs);
+    leg.cancelSend = cancel;
+    let onAbort!: () => void;
+    const aborted = new Promise<boolean>(resolve => { onAbort = () => resolve(false); });
+    t.abort.signal.addEventListener('abort', onAbort, { once: true });
     try {
-      void Promise.resolve(this.o.links.send(leg.id, leg.channel, frame(id, 2), controller.signal))
-        .then(cancel, cancel);
-    } catch {
+      if (t.abort.signal.aborted) return false;
+      const sending = Promise.resolve(this.o.links.send(leg.id, leg.channel, frame, t.abort.signal));
+      return await Promise.race([sending.then(() => true), aborted]);
+    } finally {
       cancel();
+      if (leg.cancelSend === cancel) leg.cancelSend = undefined;
+      t.abort.signal.removeEventListener('abort', onAbort);
     }
   }
+
+  private sendClose(id: string, leg: Leg): void {
+    const key = `${leg.id}\n${leg.channel}`;
+    const pending = this.closing.get(key) ?? 0;
+    if (pending >= MAX_CLOSING_PER_LINK) return;
+    this.closing.set(key, pending + 1);
+    const controller = new AbortController();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cancel();
+      const left = (this.closing.get(key) ?? 1) - 1;
+      if (left > 0) this.closing.set(key, left);
+      else this.closing.delete(key);
+    };
+    const cancel = this.timing.setTimer(() => {
+      controller.abort();
+      finish();
+    }, this.timing.sendMs);
+    try {
+      void Promise.resolve(this.o.links.send(leg.id, leg.channel, encode(id, CLOSE), controller.signal)).then(finish, finish);
+    } catch {
+      finish();
+    }
+  }
+
+  /** CLOSE is an abort: queued DATA and CREDIT are dropped, then CLOSE goes on every other live leg. */
   private destroy(t: Tunnel, why: string, except?: Leg): void {
-    if (t.closed)
-      return;
+    if (t.closed) return;
     t.closed = true;
-    this.ts.delete(t.id);
+    if (this.ts.get(t.id) === t) this.ts.delete(t.id);
     t.abort.abort();
-    t.cancelSetup?.();
     t.cancelTls?.();
     t.cancelIdle?.();
     t.resolveOpen?.(false);
@@ -236,282 +587,52 @@ export class PeerForwarder {
     for (const l of t.legs) {
       l.cancelSend?.();
       l.cancelSend = undefined;
-      l.queue.length = 0;
+      l.queue.clear();
       l.credit = 0;
-      l.creditStart = undefined;
     }
     t.raw?.finish();
-    for (const l of t.legs)
-      if (l !== except && this.o.links.physical(l.id) === l.channel) {
-        this.sendClose(t.id, l);
-      }
+    for (const l of t.legs) if (l !== except && this.o.links.isPhysical(l.id, l.channel)) this.sendClose(t.id, l);
+    this.release(t);
     console.log(`[Peers] Forward ${t.a} ${t.b} closed: ${why}`);
   }
+
+  /** C closes a carried tunnel after idleMs without DATA in either direction; CREDIT does not extend it. */
   private idle(t: Tunnel): void {
-    t.cancelIdle?.();
     t.cancelIdle = this.timing.setTimer(() => {
-      if (t.closed)
-        return;
-      if (this.now() - t.last >= this.timing.idleMs)
-        this.destroy(t, 'idle timeout');
-      else
-        this.idle(t);
+      if (t.closed) return;
+      if (this.now() - t.last >= this.timing.idleMs) this.destroy(t, 'idle timeout');
+      else this.idle(t);
     }, Math.max(0, this.timing.idleMs - (this.now() - t.last)));
   }
-  private async request(t: Tunnel, id: string, body: ForwardRequest): Promise<number> {
-    let cancel = () => {
-    };
-    const timeout = new Promise<number>(resolve => {
-      cancel = this.timing.setTimer(() => {
-        this.destroy(t, 'setup timeout');
-        resolve(504);
-      }, this.timing.setupMs);
-    });
-    t.cancelSetup = cancel;
-    const request = Promise.resolve().then(() => this.o.links.request(id, body, t.abort.signal)).then(result => {
-      if (result.status === 200 && t.closed && body.type === 'accept' && !this.ts.has(t.id)) {
-        const leg = t.legs.find(item => item.id === id);
-        if (leg && this.o.links.physical(id) === leg.channel) {
-          this.sendClose(t.id, leg);
-        }
-      }
-      return result.status;
-    }, () => 0);
-    try {
-      return await Promise.race([request, timeout, t.done.then(() => 0)]);
-    }
-    finally {
-      cancel();
-      if (t.cancelSetup === cancel)
-        t.cancelSetup = undefined;
-    }
-  }
-  async dial(peer: string, via: readonly string[], signal: AbortSignal): Promise<boolean> {
-    try {
-      if (signal.aborted || !this.valid(this.o.selfEndpointId, peer) || peer === this.o.selfEndpointId)
-        return false;
-      const seen = new Set<string>();
-      let n = 0;
-      for (const v of via) {
-        if (seen.has(v))
-          continue;
-        seen.add(v);
-        if (v === peer || v === this.o.selfEndpointId || !this.valid(v))
-          continue;
-        const channel = this.o.links.physical(v);
-        if (!channel)
-          continue;
-        if (++n > 3 || signal.aborted || this.stopped || this.count(false) >= this.limit.ends)
-          break;
-        const t = this.create(randomUUID(), this.o.selfEndpointId, peer, [this.leg(v, channel)], false);
-        const abort = () => this.destroy(t, 'aborted');
-        signal.addEventListener('abort', abort, { once: true });
-        try {
-          const status = await this.request(t, v, {
-            type: 'open', tunnelId: t.id, to: peer
-          });
-          if (status !== 200 || !this.alive(t) || signal.aborted) {
-            this.destroy(t, 'setup failed');
-            continue;
-          }
-          t.active = true;
-          t.raw = this.raw(t);
-          let ok = false;
-          try {
-            ok = this.o.adopt(peer, t.id, t.raw, false, v);
-          }
-          catch {
-          }
-          if (!ok || t.closed) {
-            this.destroy(t, 'adopt refused');
-            continue;
-          }
-          const opened = await new Promise<boolean>(r => {
-            if (t.opened)
-              return r(true);
-            if (t.closed)
-              return r(false);
-            t.resolveOpen = r;
-            t.cancelTls = this.timing.setTimer(() => this.destroy(t, 'TLS timeout'), this.timing.tlsOpenMs);
-          });
-          if (opened && this.alive(t) && !signal.aborted)
-            return true;
-          this.destroy(t, 'TLS failed');
-        }
-        finally {
-          signal.removeEventListener('abort', abort);
-        }
-      }
-    }
-    catch {
-    }
-    return false;
-  }
-  async handle(source: string, channel: string, body: unknown): Promise<{
-    status: number;
-  }> {
-    try {
-      if (!body || typeof body !== 'object' || Array.isArray(body))
-        return { status: 400 };
-      const v = body as Record<string, unknown>;
-      if ((v.type !== 'open' && v.type !== 'accept') || Object.keys(v).sort().join(',') !== (v.type === 'open' ? 'to,tunnelId,type' : 'from,tunnelId,type') || typeof v.tunnelId !== 'string' || !uuid.test(v.tunnelId))
-        return { status: 400 };
-      const remote = v.type === 'open' ? v.to : v.from;
-      if (typeof remote !== 'string' || !remote || !source || !channel)
-        return { status: 400 };
-      if (!this.valid(this.o.selfEndpointId, source, remote) || source === this.o.selfEndpointId || remote === source || remote === this.o.selfEndpointId || this.o.links.physical(source) !== channel || (v.type === 'open' && !this.o.enabled))
-        return { status: 403 };
-      if (this.ts.has(v.tunnelId))
-        return { status: 409 };
-      if (v.type === 'accept') {
-        if (this.count(false) >= this.limit.ends)
-          return { status: 429 };
-        const t = this.create(v.tunnelId, remote, this.o.selfEndpointId, [this.leg(source, channel)], false);
-        t.active = true;
-        t.raw = this.raw(t);
-        let ok = false;
-        try {
-          ok = this.o.adopt(remote, t.id, t.raw, true, source);
-        }
-        catch {
-        }
-        if (!ok || !this.alive(t)) {
-          this.destroy(t, 'adopt refused');
-          return { status: 403 };
-        }
-        if (!t.opened)
-          t.cancelTls = this.timing.setTimer(() => this.destroy(t, 'TLS timeout'), this.timing.tlsOpenMs);
-        return { status: 200 };
-      }
-      const c = this.o.links.physical(remote);
-      if (!c)
-        return { status: 404 };
-      if (this.count(true) >= this.limit.carried || [...this.ts.values()].filter(t => t.carried && ((t.a === source && t.b === remote) || (t.a === remote && t.b === source))).length >= this.limit.perPair)
-        return { status: 429 };
-      const t = this.create(v.tunnelId, source, remote, [this.leg(source, channel), this.leg(remote, c)], true);
-      const status = await this.request(t, remote, {
-        type: 'accept', tunnelId: t.id, from: source
-      });
-      if (status !== 200 || !this.alive(t)) {
-        this.destroy(t, 'setup failed');
-        return { status: status === 200 ? 403 : status || 504 };
-      }
-      t.active = true;
-      this.idle(t);
-      return { status: 200 };
-    }
-    catch {
-      return { status: 403 };
-    }
-  }
-  /** Called from the adopted secure channel's onOpen on both ends; dial() resolves true only after it. */
-  tlsOpened(id: string): void {
-    const t = this.ts.get(id);
-    if (!t || t.carried || t.closed || t.opened)
-      return;
-    t.opened = true;
-    t.cancelTls?.();
-    t.cancelTls = undefined;
-    t.resolveOpen?.(true);
-    t.resolveOpen = undefined;
-  }
-  receive(source: string, channel: string, b: Buffer): boolean {
-    if (!Buffer.isBuffer(b) || b.length < 16)
-      return false;
-    const t = this.ts.get(idOf(b));
-    if (!t)
-      return false;
-    const i = t.legs.findIndex(l => l.id === source && l.channel === channel);
-    if (i < 0)
-      return true;
-    const leg = t.legs[i];
-    if (!this.alive(t)) {
-      this.destroy(t, 'link changed');
-      return true;
-    }
-    if (b.length < 17 || b.length > PEER_FORWARD_MAX_FRAME) {
-      this.destroy(t, 'invalid frame');
-      return true;
-    }
-    const kind = b[16], p = b.subarray(17);
-    if (kind === 2 && !p.length) {
-      this.destroy(t, 'remote closed', leg);
-      return true;
-    }
-    if (kind === 0 && p.length) {
-      if (!t.active) {
-        // Nothing may be sent before setup completes; early DATA is a protocol violation.
-        this.destroy(t, 'early data');
-        return true;
-      }
-      if (t.carried) {
-        if (t.debt[i] + p.length > PEER_FORWARD_WINDOW) {
-          this.destroy(t, 'window exceeded');
-          return true;
-        }
-        t.debt[i] += p.length;
-        t.last = this.now();
-        this.sendData(t, t.legs[1 - i], Buffer.from(b), () => { t.handed[i] += p.length; });
-      } else {
-        t.raw?.deliver(Buffer.from(p));
-      }
-      return true;
-    }
-    if (kind === 1 && p.length === 4) {
-      const n = p.readUInt32BE();
-      const direction = t.carried ? 1 - i : 0;
-      const outstanding = t.carried ? t.handed[direction] : t.debt[0];
-      if (n > 0 && n <= PEER_FORWARD_WINDOW && n <= outstanding) {
-        t.debt[direction] -= n;
-        if (t.carried) {
-          t.handed[direction] -= n;
-          this.sendCredit(t, t.legs[1 - i], n);
-        } else {
-          t.raw?.credit();
-        }
-        return true;
-      }
-    }
-    this.destroy(t, 'invalid frame');
-    return true;
-  }
-  outerClosed(id: string, channel: string): void {
-    for (const t of [...this.ts.values()]) {
-      const leg = t.legs.find(l => l.id === id && l.channel === channel);
-      if (leg)
-        this.destroy(t, 'outer closed', leg);
-    }
-  }
-  rosterChanged(): void {
-    for (const t of [...this.ts.values()])
-      if (!this.alive(t))
-        this.destroy(t, 'roster changed');
-  }
-  close(): void {
-    if (this.stopped)
-      return;
-    this.stopped = true;
-    for (const t of [...this.ts.values()])
-      this.destroy(t, 'shutdown');
-  }
+
+  /** The virtual channel an end hands to adopt(). One message is one DATA frame. */
   private raw(t: Tunnel): Raw {
+    const leg = t.legs[0], [out, inbound] = t.windows;
     let closed = false;
     let onOpen: (() => void) | undefined;
     let onClosed: (() => void) | undefined;
     let onMessage: ((message: string | Buffer | ArrayBuffer) => void) | undefined;
-    let queuedBytes = 0;
-    let incoming: Buffer[] = [];
-    let incomingBytes = 0;
-    let returned = 0;
+    let queued = 0;
+    const incoming = new Fifo<Buffer>();
+    let returned = 0, returnedFrames = 0;
     let delivering = false;
     let cancelCredit: (() => void) | undefined;
+    // The sender waits at either limit; bytes count as outstanding once handed to send().
+    leg.ready = size => out.fits(size);
+    leg.handed = size => {
+      queued -= size;
+      out.add(size);
+    };
+    // Received bytes stay uncredited until their CREDIT is handed to send().
+    leg.creditHanded = amount => { inbound.credit(amount); };
     const credit = () => {
       cancelCredit?.();
       cancelCredit = undefined;
       if (closed || !returned) return;
       const amount = returned;
       returned = 0;
-      this.sendCredit(t, t.legs[0], amount, sent => { incomingBytes -= sent; });
+      returnedFrames = 0;
+      this.sendCredit(t, leg, amount);
     };
     const deliver = () => {
       if (delivering || closed || !onMessage) return;
@@ -519,31 +640,39 @@ export class PeerForwarder {
       try {
         while (!closed && incoming.length) {
           const data = incoming.shift()!;
-          try { onMessage!(data); } catch { this.destroy(t, 'consumer failed'); break; }
+          try {
+            onMessage!(data);
+          } catch {
+            this.destroy(t, 'consumer failed');
+            break;
+          }
           if (closed) break;
           returned += data.length;
-          if (returned >= PEER_FORWARD_CREDIT_BATCH) credit();
+          returnedFrames++;
+          if (returned >= PEER_FORWARD_CREDIT_BATCH || returnedFrames >= PEER_FORWARD_CREDIT_FRAMES) credit();
           else if (!cancelCredit) cancelCredit = this.timing.setTimer(credit, this.timing.creditIdleMs);
         }
-      } finally { delivering = false; }
+      } finally {
+        delivering = false;
+      }
     };
     return {
       sendMessage: () => false,
       sendMessageBinary: data => {
         if (closed || t.closed) return false;
-        if (!Buffer.isBuffer(data) || !data.length || data.length > PEER_FORWARD_MAX_FRAME - 17 || queuedBytes + t.debt[0] + data.length > 8 * 1024 * 1024) {
+        if (!Buffer.isBuffer(data) || !data.length || data.length > PEER_FORWARD_MAX_FRAME - HEADER) {
+          this.destroy(t, 'invalid message');
+          return false;
+        }
+        if (queued + out.bytes + data.length > LOCAL_QUEUE_LIMIT) {
           this.destroy(t, 'send buffer exceeded');
           return false;
         }
-        const size = data.length;
-        queuedBytes += size;
-        this.sendData(t, t.legs[0], frame(t.id, 0, Buffer.from(data)), () => {
-          queuedBytes -= size;
-          t.debt[0] += size;
-        }, () => t.debt[0] + size <= PEER_FORWARD_WINDOW);
-        return queuedBytes === 0;
+        queued += data.length;
+        this.sendData(t, leg, encode(t.id, DATA, data), data.length);
+        return queued === 0;
       },
-      bufferedAmount: () => queuedBytes + t.debt[0],
+      bufferedAmount: () => queued + out.bytes,
       isOpen: () => !closed && !t.closed && t.active,
       close: () => this.destroy(t, 'local closed'),
       onOpen: cb => {
@@ -553,26 +682,27 @@ export class PeerForwarder {
       onClosed: cb => { onClosed = cb; },
       // Transport failures close the raw channel, which is signaled by onClosed.
       onError: () => {},
-      onMessage: cb => { onMessage = cb; deliver(); },
+      onMessage: cb => {
+        onMessage = cb;
+        deliver();
+      },
       deliver: data => {
         if (closed) return;
-        if (incomingBytes + data.length > PEER_FORWARD_WINDOW) {
+        if (!inbound.fits(data.length)) {
           this.destroy(t, 'window exceeded');
           return;
         }
-        incomingBytes += data.length;
+        inbound.add(data.length);
         incoming.push(data);
         deliver();
       },
-      credit: () => this.pump(t, t.legs[0]),
       finish: () => {
         if (closed) return;
         closed = true;
         cancelCredit?.();
-        incoming = [];
-        queuedBytes = 0;
-        incomingBytes = 0;
-        try { onClosed?.(); } catch {}
+        incoming.clear();
+        queued = 0;
+        try { onClosed?.(); } catch { /* The consumer's failure cannot reopen the channel. */ }
         onMessage = undefined;
         onClosed = undefined;
         onOpen = undefined;
