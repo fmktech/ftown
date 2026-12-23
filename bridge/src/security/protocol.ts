@@ -192,6 +192,8 @@ export interface InboundTransportContext {
   pairId: string | null;
   /** Set by the transport after it authenticates a workspace endpoint over pinned PQ TLS. */
   authenticatedEndpointId?: string;
+  /** Set when the bridge link runs through another bridge (end to end encrypted), not over a link of its own. */
+  forwarded?: true;
 }
 
 export interface VerifiedApplication {

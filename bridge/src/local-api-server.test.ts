@@ -1998,6 +1998,49 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.deepEqual(after.body.items, []);
   });
 
+  it('answers a manager check 503 while a session may still be restored, and never after that', { timeout: 60_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await coordFixture(t);
+    const live = new Set<string>();
+    f.server.setDependencies(f.store, { stop: () => false, isRunning: (id: string) => live.has(id) } as unknown as ProcessRunner, {} as CentrifugoClient, 'user-1');
+    const check = async (query = '?for=manager-check', id = 'root-1') => {
+      const { status, body } = await f.call('GET', `/api/sessions/${id}/running${query}`);
+      return status === 200 ? body.running : status;
+    };
+    const settled = () => new Promise<void>(resolve => { setImmediate(resolve); });
+    assert.equal(await check(), false);
+
+    const restored = Promise.withResolvers<void>();
+    f.server.restoringSessions(restored.promise);
+    assert.deepEqual([await check(), await check('')], [503, false], 'only the manager check waits');
+    await f.store.saveSession({ ...f.childB, status: 'error' });
+    assert.deepEqual([await check(undefined, 'child-b'), await check(undefined, 'nobody')], [false, 404]);
+    live.add('root-1');
+    assert.equal(await check(), true, 'a session is answered for as soon as it is back');
+    live.clear();
+    restored.resolve();
+    await settled();
+    assert.equal(await check(), false);
+
+    f.server.restoringSessions(Promise.reject(new Error('disk')));
+    await settled();
+    assert.equal(await check(), false, 'a failed restore ends it');
+    f.server.restoringSessions(new Promise(() => {}));
+    t.mock.timers.tick(119_999);
+    assert.equal(await check(), 503);
+    t.mock.timers.tick(1);
+    assert.equal(await check(), false, 'and so does one that never ends');
+  });
+
+  it('tells the check of waiting questions which manager a question was routed to', async (t) => {
+    const f = await coordFixture(t);
+    const reached = t.mock.method(f.coordination, 'managerReached').mock;
+    await f.call('POST', '/api/sessions/child-a/attention', { title: 'Mine', message: 'For you', to: 'human' });
+    assert.equal(reached.callCount(), 0);
+    await f.call('POST', '/api/sessions/child-a/attention', { title: 'Pick', message: 'Which one?' });
+    assert.deepEqual(reached.calls.map(call => call.arguments[0].id), ['child-a']);
+  });
+
   it('routes directly to the human when the parent is not running', async (t) => {
     const f = await coordFixture(t);
     const notices: HookEvent[] = [];

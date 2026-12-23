@@ -111,7 +111,13 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const pullRequestReview = {};
     const publishRouter = { handleCommand() {} };
     const resurrection = { resurrectSessions: async () => { startupSteps.push('resurrect'); } };
-    const coordination = { escalateOrphanedParentItems: async () => {
+    const localApiServer = { restoringSessions(restored: Promise<void>) {
+      if (resurrectionComplete) throw new Error('Announced too late');
+      startupSteps.push('restoring');
+      void restored.then(() => startupSteps.push('restored'));
+    } };
+    const coordination = { escalateOrphanedParentItems: async (options?: { remote?: boolean }) => {
+      if (options?.remote !== false) throw new Error('Start-up must not wait for other bridges');
       if (!resurrectionComplete) throw new Error('Invalid orphan sweep ordering');
       startupSteps.push('sweep');
       return [];
@@ -175,7 +181,7 @@ test('Solo invite advice is emitted only when its actual encrypted CLI command c
 test('startup keeps its command gate closed until the existing readiness timer', async () => {
   const result = await startup();
   assert.equal(result.timerMs, 2000);
-  assert.deepEqual(result.startupSteps, ['resurrect', 'sweep', 'list', 'restore']);
+  assert.deepEqual(result.startupSteps, ['resurrect', 'restoring', 'restored', 'sweep', 'list', 'restore']);
   assert.equal(result.before.response.success, false);
   assert.equal(result.before.response.error, 'bridge_offline');
   assert.equal(result.after.response.success, true);

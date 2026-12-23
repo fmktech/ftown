@@ -1,7 +1,7 @@
 import type { Activity, AttentionItem } from '../attention-events.js';
 import type { PullRequestState } from '../pull-request-status-protocol.js';
 import type { MailMessage, Session } from '../types.js';
-import { escalateOrphanedParentItems as sweepOrphanedParentItems, escalateParentChildren, type EscalateParentChildrenDeps } from './attention-routing.js';
+import { escalateOrphanedParentItems as sweepOrphanedParentItems, escalateParentChildren, managerKey, type EscalateParentChildrenDeps, type ManagerAnswer, type ManagerFailures } from './attention-routing.js';
 import { BoardService } from './board.js';
 import { CardStore } from './card-store.js';
 import type { AttentionRoute, AttentionRoutingFields } from './contract-b.js';
@@ -60,7 +60,7 @@ export interface CoordinationDeps {
   remoteResultSender?: (id: string, manager: Session) => Promise<Session | null>;
   remoteEvent?: (child: Session, event: TreeEventInput) => void;
   remotePlanLifecycle?: (child: Session, action: 'complete' | 'release') => Promise<void>;
-  remoteParentRunning?: (child: Session) => Promise<boolean>;
+  remoteParentRunning?: (child: Session) => Promise<ManagerAnswer>;
   remoteChildren?: BoardDeps['remoteChildren'];
   attention: CoordinationAttentionStore;
   prStatus: (url: string) => Promise<CoordinationPrStatusResult | null>;
@@ -104,12 +104,15 @@ export interface Coordination {
   onSessionExit(sessionId: string, snapshot?: Session): Promise<void>;
   onSessionStart(sessionId: string): void;
   /**
-   * Start-up sweep (run once, after session resurrection): escalate open
-   * parent-routed items whose parent is not running. Covers parents that died
-   * before this bridge started and so never hit onSessionExit or resurrection.
+   * Escalate open parent-routed items whose parent is not running. Runs after
+   * session resurrection, for parents that died before this bridge started and
+   * so never hit onSessionExit or resurrection, then periodically, which also
+   * asks managers on other bridges; `remote: false` leaves those out.
    * Idempotent; never re-notifies an item the live exit path already escalated.
    */
-  escalateOrphanedParentItems(): Promise<Array<{ sessionId: string; item: AttentionItem }>>;
+  escalateOrphanedParentItems(options?: { remote?: boolean }): Promise<Array<{ sessionId: string; item: AttentionItem }>>;
+  /** The child's manager was just reached, which ends what earlier checks held against it. */
+  managerReached(child: Session): void;
   /** Pushes children's card changes to their parent as mail; undefined without mailParent. */
   childUpdates?: ChildUpdateNotifier;
 }
@@ -220,11 +223,13 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     await escalateParentChildren(sessionId, routing);
   }
 
-  async function escalateOrphanedParentItems(): Promise<Array<{ sessionId: string; item: AttentionItem }>> {
+  const failures: ManagerFailures = new Map();
+
+  async function escalateOrphanedParentItems(options?: { remote?: boolean }): Promise<Array<{ sessionId: string; item: AttentionItem }>> {
     const routing = routingDeps();
     if (!routing) return [];
     try {
-      return await sweepOrphanedParentItems(routing);
+      return await sweepOrphanedParentItems({ ...routing, failures }, options);
     } catch (error) {
       console.warn(
         '[Coordination] Failed to escalate orphaned parent-routed attention:',
@@ -410,6 +415,7 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     onSessionExit,
     onSessionStart,
     escalateOrphanedParentItems,
+    managerReached: child => { failures.delete(managerKey(child)); },
     ...(childUpdates ? { childUpdates } : {}),
   };
 }
