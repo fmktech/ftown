@@ -13,6 +13,8 @@ const IDENTITY = { bridgeId: 'bridge', ownerId: 'owner', endpointId: 'endpoint' 
 const KEPT = {
   FTOWN_PEER_FORWARD: '0', FTOWN_DISABLE_BRIDGE_EXEC: '1', FTOWN_MAX_TERMINAL_LOG_BYTES: '1000', FTOWN_PROJECT_DIR: '/projects',
   SSH_AUTH_SOCK: '/agent.sock', HTTPS_PROXY: 'http://user:proxy-secret@proxy.example:8080', no_proxy: 'localhost',
+  CLAUDE_CONFIG_DIR: '/config/claude', CODEX_HOME: '/config/codex', OPENCODE_CONFIG_DIR: '/config/opencode', PI_CODING_AGENT_DIR: '/config/pi',
+  XDG_CONFIG_HOME: '/config/xdg', XDG_DATA_HOME: '/data/xdg', XDG_CACHE_HOME: '/cache/xdg',
 };
 
 function alive(pid: number): boolean {
