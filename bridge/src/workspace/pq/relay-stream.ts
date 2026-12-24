@@ -158,6 +158,9 @@ class Stream implements RelayStream {
     return ++this.lateRounds < MAX_LATE_ROUNDS;
   }
 
+  /** The relay returned a frame of this stream, so it still delivers, however slowly. */
+  delivered(): void { this.lateRounds = 0; }
+
   private async slot(): Promise<void> {
     while (this.inFlight >= RELAY_SEND_WINDOW && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
     if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
@@ -298,7 +301,8 @@ export class RelayStreamMux {
     }
     const { frame, payload } = parsed;
     // Our own frames come back as echoes: d = 0 on streams we opened, d = 1 on streams we accepted.
-    if (frame.d === 0 ? this.local.has(frame.s) : this.remote.has(frame.s)) return;
+    const own = (frame.d === 0 ? this.local : this.remote).get(frame.s);
+    if (own) return own.delivered();
     if (this.closedIds.has(frame.s)) return;
     const owned = frame.d === 1 ? this.local.get(frame.s) : this.remote.get(frame.s);
     if (owned) return owned.receive(frame, payload);
@@ -312,6 +316,12 @@ export class RelayStreamMux {
     }
     void stream.send('open').catch(() => {});
     this.options.accept(stream);
+  }
+
+  /** For a party that only dials and must not answer the streams of others: takes the echoes of its own frames, nothing else. */
+  receiveEcho(data: unknown): void {
+    const parsed = parseFrame(data);
+    if ('frame' in parsed && parsed.frame.d === 0) this.local.get(parsed.frame.s)?.delivered();
   }
 
   forget(stream: Stream): void {
