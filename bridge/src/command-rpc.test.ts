@@ -91,7 +91,7 @@ test('get_attention_summary batches live owner sessions with unresolved explicit
     sessionController: { get: async (id: string) => { reads.push(id); return sessions.get(id); } } as unknown as SessionController,
     publishCommandResponse: async response => { responses.push(response); } });
   await handler({ type: 'get_attention_summary', requestId: 'summary', payload: { bridgeId: 'owner', sessionIds: ['one', 'two', 'stopped', 'pending', 'foreign', 'missing', 'one'] } } as unknown as Command);
-  assert.deepEqual(responses.at(-1)?.data, { summary: { one: { attention: item, sequence: item?.sequence }, pending: { attention: pending, sequence: pending?.sequence } } });
+  assert.deepEqual((responses.at(-1)?.data as { summary: unknown }).summary, { one: { attention: item, sequence: item?.sequence }, pending: { attention: pending, sequence: pending?.sequence } });
   assert.deepEqual(reads, ['one', 'two', 'stopped', 'pending', 'foreign', 'missing']);
   const before = reads.length;
   for (const payload of [null, [], {}, { bridgeId: 'owner', sessionIds: null }, { bridgeId: 'owner', sessionIds: ['__proto__'] }, { bridgeId: 'owner', sessionIds: ['a'.repeat(201)] },
@@ -102,6 +102,31 @@ test('get_attention_summary batches live owner sessions with unresolved explicit
   assert.equal(reads.length, before);
 });
 
+test('get_attention_summary adds each live session\'s last activity and the bridge clock from the reads it already makes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'activity-summary-rpc-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const id of ['idle', 'untouched', 'stopped']) await mkdir(join(dir, id));
+  let resolved: string[] = [];
+  const attentionStore = new AttentionStore(id => { resolved.push(id); return join(dir, id); });
+  const earliest = Date.now();
+  await attentionStore.record('idle', 'Stop', {});
+  await attentionStore.record('stopped', 'Stop', {});
+  await attentionStore.explicitSnapshot('untouched');
+  resolved = [];
+  await attentionStore.explicitSnapshot('idle'); const readsBefore = resolved.length;
+  resolved = [];
+  const responses: CommandResponse[] = [];
+  await createCommandHandler({ bridgeId: 'owner', attentionStore,
+    sessionController: { get: async (id: string) => ({ id, bridgeId: 'owner', status: id === 'stopped' ? 'completed' : 'running' }) } as unknown as SessionController,
+    publishCommandResponse: async response => { responses.push(response); },
+  })({ type: 'get_attention_summary', requestId: 'r', payload: { bridgeId: 'owner', sessionIds: ['idle', 'untouched', 'stopped'] } } as unknown as Command);
+  const data = responses.at(-1)?.data as { lastActivity: Record<string, string>; now: string };
+  assert.deepEqual(Object.keys(data.lastActivity), ['idle'], 'unknown and ended sessions are left out');
+  const at = Date.parse(data.lastActivity.idle), now = Date.parse(data.now);
+  assert.ok(at >= earliest && at <= now && now <= Date.now());
+  assert.equal(resolved.length, readsBefore * 2, 'one record read for each live session, as before');
+});
+
 test('attention summaries revalidate read authority before access and after asynchronous reads', async () => {
   for (const revokeAt of ['before', 'during'] as const) {
     let allowed = revokeAt !== 'before', reads = 0, checks = 0;
@@ -110,7 +135,7 @@ test('attention summaries revalidate read authority before access and after asyn
       checks++; assert.equal(permission, 'read');
       if (!allowed) throw new BridgeSecurityError('permission_denied');
     } } } as unknown as BridgeSecurityService;
-    const attentionStore = { explicitSnapshot: async () => {
+    const attentionStore = { summarySnapshot: async () => {
       reads++; await Promise.resolve(); allowed = false;
       return { attention: { id: 'notice', sequence: 1, message: 'must not be returned' }, sequence: 1 };
     } } as unknown as AttentionStore;
@@ -127,13 +152,13 @@ test('attention summaries revalidate read authority before access and after asyn
 
 test('summary permission checks remain bounded for a multi-session read and preserve trusted adapters', async () => {
   const checks: string[] = []; const responses: CommandResponse[] = [];
-  const base = { bridgeId: 'bridge', attentionStore: { explicitSnapshot: async () => ({ attention: null, sequence: 0 }) } as unknown as AttentionStore,
+  const base = { bridgeId: 'bridge', attentionStore: { summarySnapshot: async () => ({ attention: null, sequence: 0 }) } as unknown as AttentionStore,
     sessionController: { get: async () => ({ bridgeId: 'bridge', status: 'running' }) } as unknown as SessionController,
     publishCommandResponse: async (response: CommandResponse) => { responses.push(response); } };
   const security = { revalidate: async () => {}, policy: { revalidate: async (_principal: unknown, permission: string) => { checks.push(permission); } } } as unknown as BridgeSecurityService;
   const command: Command = { type: 'get_attention_summary', requestId: 'batch', payload: { bridgeId: 'bridge', sessionIds: Array.from({ length: 100 }, (_, n) => `session-${n}`) } };
   await createCommandHandler({ ...base, security })(command, { principal: {} } as VerifiedApplication);
-  assert.deepEqual(checks, ['read', 'read']); assert.deepEqual(responses.at(-1)?.data, { summary: {} });
+  assert.deepEqual(checks, ['read', 'read']); assert.deepEqual((responses.at(-1)?.data as { summary: unknown }).summary, {});
   await createCommandHandler(base)(command); assert.equal(responses.at(-1)?.success, true);
 });
 
@@ -187,7 +212,7 @@ test('oversized attention summaries return a sealable split hint and legal small
     Object.assign(combined, (response.data as { summary: typeof expected }).summary);
   }
   assert.deepEqual(combined, expected);
-  const empty = await send([]); assert.equal(empty.success, true); assert.deepEqual(empty.data, { summary: {} });
+  const empty = await send([]); assert.equal(empty.success, true); assert.deepEqual((empty.data as { summary: unknown }).summary, {});
 });
 
 test('a maximum-plan dashboard list seals successfully while the authoritative board retains the full plan', async t => {

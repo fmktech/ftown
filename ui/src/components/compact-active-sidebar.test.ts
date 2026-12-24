@@ -106,7 +106,7 @@ describe("sidebar project groups", () => {
     }
   });
 
-  it("shows a compact age that says it counts from creation", () => {
+  it("does not pass off the time since creation as activity; it is in the name's tooltip", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-21T12:00:00Z"));
     render(createElement(SessionList, {
@@ -118,7 +118,8 @@ describe("sidebar project groups", () => {
       onSelectSession: vi.fn(),
     }));
 
-    expect(screen.getByText("10d").title).toMatch(/^Created /);
+    expect(screen.queryByText("10d")).toBeNull();
+    expect(screen.getByText("Older session").title).toMatch(/Created /);
     expect(screen.queryByText("8/11/2026")).toBeNull();
   });
 

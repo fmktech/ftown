@@ -9,8 +9,9 @@ import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from './ticket-no
 import { boardCommandForPath, PROJECT_DIRECTORY, PROJECT_MOVE, type ProjectDirectoryEntry } from './project-directory-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { mergeGlobal, readRevision } from './instructions.js';
-import { SKILLS_PATH } from './skills-protocol.js';
+import { SKILLS_CHANGE_PATH, SKILLS_PATH } from './skills-protocol.js';
 import { skillsRequest, type SkillService } from './skill-inventory.js';
+import { skillChangeRequest, type SkillSharing } from './skill-sharing.js';
 import { peerResources, type HostResources } from './host-resources.js';
 import { sessionBlocksTicket } from './project-board-store.js';
 import { TransferJournal } from './folder-transfer-journal.js';
@@ -100,6 +101,7 @@ import { createWorktreeRoutes } from './coordination/routes-worktrees.js';
 import { createCoordination, type Coordination } from './coordination/wiring.js';
 import { GitWorktrees } from './worktrees.js';
 import { PeerTargetError, type PeerControl } from './peer-control.js';
+import { parseProcessRequest, type ProcessReply, type RestartOptions } from './bridge-restart.js';
 import type { PeerOutbox } from './peer-outbox.js';
 import { MAX_LINK_SDP_CHARS, type PeerLinks } from './peer-link.js';
 
@@ -185,7 +187,7 @@ export function archivedSessionWasResumed(
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
-function parseBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -198,20 +200,24 @@ function parseBody(req: IncomingMessage): Promise<Record<string, unknown>> {
       }
       chunks.push(chunk);
     });
-    req.on('end', () => {
-      const body = Buffer.concat(chunks).toString('utf-8');
-      if (!body) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(body) as Record<string, unknown>);
-      } catch {
-        reject(new BadRequestError('Invalid JSON body'));
-      }
-    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf-8')));
     req.on('error', reject);
   });
+}
+
+async function parseBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const body = await readBody(req);
+  if (!body) return {};
+  try { return JSON.parse(body) as Record<string, unknown>; }
+  catch { throw new BadRequestError('Invalid JSON body'); }
+}
+
+/** What `ftown stop` and `ftown restart` control through the local token. */
+export interface BridgeLifecycle {
+  version: string;
+  ready(): boolean;
+  stop(): boolean;
+  restart(options: RestartOptions): Promise<ProcessReply>;
 }
 
 function constantTimeEq(a: string, b: string): boolean {
@@ -290,7 +296,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   private peerControl: PeerControl | null = null;
   /** Cross-bridge control: forwards the local CLI's requests to other bridges of this account. */
-  private skills?: SkillService;
+  private skills?: SkillService & { sharing: SkillSharing };
   private hostResources?: () => Promise<HostResources>;
   private rememberedPeerSessions?: () => Promise<unknown[]>;
   private peerLinks: PeerLinks | null = null;
@@ -299,7 +305,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private peerForwarder?: Pick<PeerForwarder, 'handle'>;
   private portForwarder?: Pick<PortForwarder, 'local' | 'handle'>;
 
-  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>, skills?: SkillService): void {
+  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>, skills?: SkillService & { sharing: SkillSharing }): void {
     this.skills = skills;
     this.hostResources = hostResources;
     this.rememberedPeerSessions = remembered;
@@ -760,6 +766,15 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       await this.security.revalidate(message.principal);
       if (!this.hostResources) return { status: 503, body: { error: 'Host resources unavailable' } };
       return { status: 200, body: applicationJson({ bridgeId: this.security.bridgeId, nestedSessions: true, resources: await this.hostResources() }) };
+    }
+    if (routePath === SKILLS_CHANGE_PATH && route.method === 'POST') {
+      await this.security.revalidate(message.principal);
+      if (!this.skills) return { status: 500, body: { error: 'Skills unavailable' } };
+      let answer: { status: number; body: ApplicationJson };
+      try { answer = { status: 200, body: applicationJson(await this.skills.sharing.request(skillChangeRequest((message.application.data as { body?: unknown } | null)?.body))) }; }
+      catch (error) { answer = { status: 400, body: { error: error instanceof Error ? error.message : 'Skills unavailable' } }; }
+      await this.security.revalidate(message.principal);
+      return answer;
     }
     if (routePath === SKILLS_PATH && route.method === 'POST') {
       await this.security.revalidate(message.principal);
@@ -1549,8 +1564,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     }
   }
 
-  private lifecycle?: { ready(): boolean; stop(): boolean };
-  setLifecycle(lifecycle: { ready(): boolean; stop(): boolean }) { this.lifecycle = lifecycle; }
+  private lifecycle?: BridgeLifecycle;
+  setLifecycle(lifecycle: BridgeLifecycle) { this.lifecycle = lifecycle; }
 
   private handleRequest(req: IncomingMessage, res: ServerResponse): void {
     if (!isLoopbackHost(req.headers.host, this.port)) {
@@ -1617,9 +1632,19 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       }
       res.setHeader('Cache-Control', 'no-store');
       if (req.method === 'GET') {
-        jsonResponse(res, 200, { pid: process.pid, ready: this.lifecycle.ready() }); return;
+        const { version, ready } = this.lifecycle;
+        jsonResponse(res, 200, { pid: process.pid, ready: ready(), version, restart: true }); return;
       }
-      jsonResponse(res, this.lifecycle.stop() ? 202 : 409, {});
+      const lifecycle = this.lifecycle;
+      void readBody(req).then(async raw => {
+        const request = parseProcessRequest(raw);
+        const reply = !request ? { status: 400, body: { error: 'Invalid request' } }
+          : request.action === 'restart' ? await lifecycle.restart(request) : { status: lifecycle.stop() ? 202 : 409, body: {} };
+        jsonResponse(res, reply.status, reply.body);
+      }).catch(error => {
+        console.error('[Bridge] Stop or restart request failed:', error);
+        if (!res.headersSent && !res.destroyed) jsonResponse(res, error instanceof BadRequestError ? 400 : 500, { error: 'The request failed. The bridge keeps running.' });
+      });
       return;
     }
     if (path === '/hook' && req.method === 'POST') {

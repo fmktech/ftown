@@ -12,12 +12,12 @@ export const SKILL_PATH_CHARS = 1_024;
 export const SKILLS_MAX_PAGES = 200;
 
 /** Control characters, direction overrides and invisible characters never reach a terminal or page from a file or another computer. */
-export function plainText(value: string, limit: number): string {
-  const clean = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/\p{Cf}+/gu, '').trim();
+export function plainText(value: string, limit: number, /** Persian, Indic scripts and emoji need the two joiners in running text. */ joiners = false): string {
+  const clean = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(joiners ? /(?![\u200c\u200d])\p{Cf}/gu : /\p{Cf}+/gu, '').trim();
   const points = Array.from(clean.slice(0, limit * 2));
   return points.length > limit || clean.length > limit * 2 ? points.slice(0, limit - 1).join('') + '…' : clean;
 }
-const text = (limit: number) => z.string().max(limit * 2 + 1).transform(value => plainText(value, limit));
+const text = (limit: number, joiners = false) => z.string().max(limit * 2 + 1).transform(value => plainText(value, limit, joiners));
 const count = z.number().int().nonnegative().safe();
 const id = z.string().regex(/^[a-z0-9-]{1,32}$/);
 
@@ -32,17 +32,25 @@ export type SkillSource = typeof SKILL_SOURCES[number];
 export const SKILL_STATES = ['ok', 'broken-link', 'link-loop', 'no-skill-file', 'bad-front-matter', 'unreadable', 'outside-link', 'too-large', 'timed-out'] as const;
 export type SkillState = typeof SKILL_STATES[number];
 
+export const SKILL_CHANGES = ['share', 'unshare', 'remove'] as const;
+export type SkillChange = typeof SKILL_CHANGES[number];
+
 const readerSchema = z.object({ harness: id, accounts: z.array(id).max(200).optional() });
 /** One path a skill was found at. `link` is the folder a link leads to; absent for a real folder. */
 const placeSchema = z.object({ path: text(SKILL_PATH_CHARS), link: text(SKILL_PATH_CHARS).optional(), readers: z.array(readerSchema).max(50) });
+/** Which harnesses or accounts a shared skill is for. */
+const choice = z.union([z.literal('all'), z.array(id).max(200)]);
+export type SkillChoice = z.infer<typeof choice>;
 /** One folder with content. Links to the same folder are places of one skill, not copies. */
 const skillSchema = z.object({
-  name: text(SKILL_NAME_CHARS), description: text(SKILL_DESCRIPTION_CHARS),
+  name: text(SKILL_NAME_CHARS), description: text(SKILL_DESCRIPTION_CHARS, true),
   source: z.enum(SKILL_SOURCES), plugin: text(SKILL_NAME_CHARS * 2).optional(),
   // A state added later is still a skill that was not compared.
   state: z.enum(SKILL_STATES).catch('unreadable'),
   hash: z.string().regex(/^[a-f0-9]{64}$/).nullable(), files: count, bytes: count, modifiedAt: count.nullable(),
   places: z.array(placeSchema).min(1).max(500),
+  /** Kept once by ftown and linked. `changed`: places whose link was changed or removed by someone else. */
+  shared: z.object({ harnesses: choice, accounts: choice, changed: z.array(text(SKILL_PATH_CHARS)).max(500) }).optional(),
 });
 const harnessSchema = z.object({
   id, /** False: ftown could not confirm which folders this harness reads. */ known: z.boolean(),
@@ -54,8 +62,49 @@ export const skillsPageSchema = z.object({
   /** True when a limit stopped the scan, so an absent skill may exist. */
   incomplete: z.boolean(),
   issues: z.array(z.object({ path: text(SKILL_PATH_CHARS), problem: z.enum(['unreadable', 'too-many', 'timed-out']).catch('unreadable') })).max(50),
+  /** A change of a shared skill that did not end; the start of the bridge or the next change finishes or undoes it. */
+  interrupted: z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), at: count }).optional(),
+  /** How the last interrupted change ended. */ recovered: z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']), at: count, kept: text(SKILL_PATH_CHARS).optional() }).optional(),
+  /** Old folders of a made change that wait for the backup, because it could not be written. */ unfinished: z.array(text(SKILL_PATH_CHARS)).max(500).optional(),
+  /** Folder with what changes replaced, when there is one. ftown never empties it. */ backups: text(SKILL_PATH_CHARS).optional(),
+  /** ftown's record of shared skills cannot be read. */ sharedUnreadable: z.boolean().optional(),
   total: count, skills: z.array(skillSchema).max(5_000), nextCursor: z.string().max(100).nullable(),
 });
+
+/** Plans, makes and compares; every action shows skill files or changes them, so it needs the permission to control. */
+export const SKILLS_CHANGE_PATH = '/api/skills/change';
+/** First bridge version that answers a change request. */
+export const SKILLS_CHANGE_SINCE = '0.30.125';
+const place = text(SKILL_PATH_CHARS);
+const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']),
+  /** Where an edit made meanwhile was put. */ kept: place.optional() }).optional();
+export const skillChangeSchema = z.object({
+  bridgeId: z.string().max(200), action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS),
+  /** Names exactly this plan. A change is made only for a digest that still fits. */ digest: z.string().regex(/^[a-f0-9]{64}$/),
+  done: z.boolean(), /** Everything is already as asked. */ nothing: z.boolean(),
+  /** Copies with different content: nothing happens until one is picked with `from`. */
+  conflict: z.array(z.object({ paths: z.array(place).max(500), files: count, bytes: count, modifiedAt: count.nullable(), readable: z.boolean(),
+    /** Installed harnesses and accounts that use this copy now. */ readers: z.array(readerSchema).max(50) })).max(500),
+  files: z.array(z.object({ path: place, bytes: count, script: z.boolean() })).max(500), fileCount: count, bytes: count,
+  steps: z.array(z.object({ path: place, to: z.enum(['link', 'copy', 'nothing']), was: z.enum(['nothing', 'folder', 'link', 'own-link']), /** What to know about it before saying yes. */ note: text(200).optional() })).max(1_000),
+  /** Places that stay as they are, and why. */ left: z.array(z.object({ path: place, reason: text(500) })).max(1_000),
+  /** Harnesses that were not chosen but read one of the folders. */ alsoRead: z.array(id).max(50),
+  /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),
+  backup: place.nullable(), /** The change is made, but moving old folders to the backup did not end. */ unfinished: z.boolean().optional(), recovered,
+});
+export type SkillChangeAnswer = z.infer<typeof skillChangeSchema>;
+const diffText = z.string().max(200_000).transform(value => value.replace(/[^\P{Cc}\n\t]/gu, '\ufffd').replace(/(?![\u200c\u200d])\p{Cf}/gu, '\ufffd'));
+export const skillDiffSchema = z.object({
+  bridgeId: z.string().max(200), name: text(SKILL_NAME_CHARS),
+  versions: z.array(z.object({ letter: z.string().max(4), paths: z.array(place).max(500), shared: z.boolean(), files: count, modifiedAt: count.nullable() })).max(100),
+  comparisons: z.array(z.object({ from: z.string().max(4), to: z.string().max(4), more: z.boolean(),
+    files: z.array(z.object({ path: place, status: z.enum(['added', 'removed', 'changed']), text: diffText.optional(), note: text(200).optional() })).max(500) })).max(100),
+  /** Copies that cannot be read or compared. */ unreadable: z.array(place).max(500),
+});
+export type SkillDiffAnswer = z.infer<typeof skillDiffSchema>;
+export interface SkillChangeRequest {
+  action: SkillChange | 'diff'; name: string; from?: string; harnesses?: SkillChoice; accounts?: SkillChoice; /** Digest of the plan to carry out; without it only the plan is made. */ expect?: string;
+}
 
 export type SkillReader = z.infer<typeof readerSchema>;
 export type SkillPlace = z.infer<typeof placeSchema>;

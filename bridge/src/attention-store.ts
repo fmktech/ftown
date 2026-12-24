@@ -63,6 +63,7 @@ export interface AttentionPage {
 }
 export interface AttentionReadOptions { cursor?: string; limit?: number; includeResolved?: boolean; actionableOnly?: boolean }
 export interface ExplicitAttentionSnapshot { attention: AttentionItem | null; sequence: number }
+export interface SummaryAttentionSnapshot extends ExplicitAttentionSnapshot { lastActivityAt?: string }
 export interface AttentionAnswerResult { item: AttentionItem; snapshot: ExplicitAttentionSnapshot; waiterLive: boolean }
 export interface AttentionRecordOptions { prompt?: AttentionPrompt; promptOrigin?: 'human' | 'injected' }
 export class AttentionError extends Error {
@@ -389,6 +390,14 @@ export class AttentionStore implements AttentionRoutingStoreApi {
     return this.withLock(id, async () => {
       const ledger = await this.load(id);
       return { attention: this.latestExplicit(ledger), sequence: ledger.sequence };
+    });
+  }
+  /** The explicit snapshot plus the last activity time, from the same single read. */
+  async summarySnapshot(id: string): Promise<SummaryAttentionSnapshot> {
+    return this.withLock(id, async () => {
+      const ledger = await this.load(id);
+      const { lastActivityAt } = ledger.activity;
+      return { attention: this.latestExplicit(ledger), sequence: ledger.sequence, ...(lastActivityAt !== undefined && { lastActivityAt }) };
     });
   }
   /** Dismiss the displayed incident and its superseded explicit predecessors. */

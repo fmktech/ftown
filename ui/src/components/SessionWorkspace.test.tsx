@@ -1796,6 +1796,22 @@ describe('a child item in the side pane', () => {
     expect(childPane('Worker')).toBeTruthy();
   });
 
+  it('a link whose item loads after the owner opened the PR review does not pull them out of it', () => {
+    resizeTo(900);
+    function Linked({ entries }: { entries: InboxEntry[] }) {
+      const [front, setFront] = useState(true);
+      return <SessionWorkspace session={boss} sessions={[boss, worker]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()} reviewOpen reviewActivation={1}
+        attentionEntries={entries} openAttentionId="a" openAttentionFront={front} onOpenAttentionFront={setFront} onOpenAttentionChange={vi.fn()} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}><div>Terminal</div></SessionWorkspace>;
+    }
+    const { rerender } = render(<Linked entries={[]} />);
+    fireEvent.click(viewTab('PR review'));
+    rerender(<Linked entries={[childEntry(worker, 'a')]} />);
+    expect(viewTab('PR review').getAttribute('aria-selected')).toBe('true');
+    expect(childPane('Worker')).toBeNull();
+    fireEvent.click(viewTab('Waiting'));
+    expect(childPane('Worker')).toBeTruthy();
+  });
+
   it('does not show the outcome of an answer on the Overview of another session', async () => {
     const prompt = { channel: 'mail' as const, questions: [{ question: 'Which path?', options: [{ label: 'Safe' }], multiSelect: false, allowText: false }] };
     const entry = childEntry(worker, 'a');
@@ -1846,6 +1862,14 @@ describe('a child item in the side pane', () => {
     rerender(view([live]));
     fireEvent.click(needs().getByRole('button', { name: /shipped/ }));
     expect(needs().getAllByText(/Allow this command\? · you/)).toHaveLength(1);
+  });
+
+  it('leaves a live permission prompt that waits with the manager under active, without a button', () => {
+    const entry = childEntry(worker, 'x');
+    mount({ entries: [{ ...entry, notice: { type: 'permission_prompt', title: 'Allow this command?', message: 'rm', receivedAt: 1, route: 'parent', routedTo: 'boss' } }] });
+    expect(within(overview()!).queryByRole('region', { name: 'Needs attention' })).toBeNull();
+    expect(within(overview()!).queryByRole('button', { name: 'Open session Worker' })).toBeNull();
+    expect(within(overview()!).getByRole('region', { name: 'Active' })).toBeTruthy();
   });
 
   it('offers the child item before the files, in the tabs and in the select', () => {

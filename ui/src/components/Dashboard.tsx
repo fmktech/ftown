@@ -39,7 +39,7 @@ import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 import { queueSessionReply } from "@/lib/session-reply";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
-import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
+import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, inboxSections, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./child-attention";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionWorkspace } from "./SessionWorkspace";
@@ -52,7 +52,8 @@ import { TerminalCopySheet } from "./TerminalCopySheet";
 import { NewSessionModal, SessionDefaults } from "./NewSessionModal";
 import { CloudConnectionNotice } from "./CloudConnectionNotice";
 import { HeaderTooltip } from "./HeaderTooltip";
-import { SessionHeaderActions } from "./SessionHeaderActions";
+import { SessionBarMenu, SessionHeaderActions, type SessionHeaderActionsProps } from "./SessionHeaderActions";
+import { sessionRowStatus } from "./SessionRowStatus";
 import { SessionConfirmDialog } from "./SessionConfirmDialog";
 import { SessionJump } from "./SessionJump";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
@@ -399,6 +400,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
     ? workspaceComputers.some(computer => computer.connecting || computer.path === "Reconnecting")
     : connectionStatus === "connecting" || (connectionStatus === "connected" && !presenceLoaded) || bridges.some(bridge => securityRuntime?.state(bridge.bridgeId).status === "connecting");
   const computerCount = workspaceComputers?.length ?? bridges.length;
+  const onlineComputers = workspaceComputers ? workspaceComputers.filter(computer => computer.online).length : computerCount;
   const securityBridges = useMemo(() => {
     if (workspaceComputers) return workspaceComputers.map(({ bridgeId, label }) => ({ bridgeId, label,
       security: securityRuntime?.state(bridgeId) ?? { bridgeId, status: "offline" as const, endpoint: null } }));
@@ -426,7 +428,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   }, [showNavigation, closeNavigation]);
   useEffect(() => { if (isDesktop) setShowNavigation(false); }, [isDesktop]);
 
-  const { sessionActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention } = useAllSessionEvents(client, rawSessions, userId, rpc, directOnlyCommandIds);
+  const { sessionActivity, lastActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention } = useAllSessionEvents(client, rawSessions, userId, rpc, directOnlyCommandIds);
   // When each session's activity became idle: stamped from the live activity map
   // (hook events and optimistic interrupts) and kept for the Overview's `idle <n>m`.
   const [idleSince, setIdleSince] = useState<Record<string, string>>({});
@@ -561,6 +563,9 @@ PY`;
     }
     return counts;
   }, [inbox]);
+  // The jump key follows the Inbox page. Finished work only counts once no question is left: the key goes on from the selected session, so it would come before an older question.
+  const inboxGroups = inboxSections(inbox);
+  const jumpIds = (inboxGroups.waiting.length ? inboxGroups.waiting : inboxGroups.finished).map(entry => entry.session.id);
   const selectedWaitingEntry = selectedSession ? inbox.find(e => e.session.id === selectedSession.id && !isWithParent(e.notice)) ?? null : null;
   // A preview is shown unless the owner closed this exact revision; a new or changed preview shows again.
   const { isDismissed, setPreviewDismissed } = usePreviewDismissal();
@@ -570,7 +575,8 @@ PY`;
   const reviewIdentity = reviewIdentityFor(selectedSession);
   const [reviewChoice, setReviewChoice] = useState<{ identity: string; activation: number }>({ identity: "", activation: 0 });
   const reviewOpen = !!reviewIdentity && reviewChoice.identity === reviewIdentity;
-  const openReview = useCallback(() => { if (!reviewIdentity) return; setReviewChoice(previous => ({ identity: reviewIdentity, activation: previous.activation + 1 })); setMobileTab("review"); }, [reviewIdentity]);
+  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
+  const openReview = useCallback(() => { if (!reviewIdentity) return; if (openAttentionPane === null) setOpenAttentionFront(false); setReviewChoice(previous => ({ identity: reviewIdentity, activation: previous.activation + 1 })); setMobileTab("review"); }, [reviewIdentity, openAttentionPane, setOpenAttentionFront]);
   // The waiting item of the selected session is shown in the side pane unless the owner hid exactly that item.
   // The marker carries the item key, so a new item is shown again; selecting a session clears it.
   const [attentionHidden, setAttentionHidden] = useState<string | null>(null);
@@ -583,7 +589,6 @@ PY`;
   // The Overview tab exists while the selected session manages children; it shows the same manager view the desktop does.
   const selectedHasChildren = useMemo(() => !!selectedSession && childSessionsOf(selectedSession, sessions).length > 0, [selectedSession, sessions]);
   const moveFocusAfterHideRef = useRef(false);
-  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
   const showAttention = useCallback(() => setAttentionHidden(null), []);
   const hideAttention = useCallback((moveFocus: boolean) => {
     if (!attentionMarker) return;
@@ -652,9 +657,15 @@ PY`;
     if (selectedSessionId) retrySession(selectedSessionId);
   }, [selectedSessionId, retrySession]);
   const selectedTransportMode = selectedSessionId ? transport?.getMode(selectedSessionId) ?? "connecting" : null;
-  const sessionHeaderActions = selectedSession ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions hasPreview={Boolean(selectedPreviewDescriptor)} previewOpen={previewOpen}
-    running={selectedSession.status === "running"} relaunchLabel={sessionRelaunchLabel ?? null}
-    onPreview={() => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }} onStop={handleStopSession} onRelaunch={handleRelaunchSession} hasReview={!!reviewIdentity} onReview={openReview} hasWaiting={attentionMarker !== null && !inboxOpen && !attentionShown} onWaiting={() => { setOpenAttentionFront(false); showAttention(); }} offline={offlineBridges.has(selectedSession.bridgeId)} /></> : null;
+  const sessionActionProps: SessionHeaderActionsProps | null = selectedSession && { hasPreview: Boolean(selectedPreviewDescriptor), previewOpen,
+    running: selectedSession.status === "running", relaunchLabel: sessionRelaunchLabel ?? null,
+    onPreview: () => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }, onStop: handleStopSession, onRelaunch: handleRelaunchSession, hasReview: !!reviewIdentity, onReview: openReview, hasWaiting: attentionMarker !== null && !inboxOpen && !attentionShown, onWaiting: () => { setOpenAttentionFront(false); showAttention(); }, offline: offlineBridges.has(selectedSession.bridgeId) };
+  const sessionHeaderActions = selectedSession && sessionActionProps ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions {...sessionActionProps} /></> : null;
+  const phoneSessionBar = !isDesktop && selectedSession && sessionActionProps ? {
+    status: sessionRowStatus(selectedSession, sessionActivity.get(selectedSession.id), selectedOfflineBridge).icon,
+    menu: (details: string[]) => <SessionBarMenu key={selectedSession.id} {...sessionActionProps}
+      details={selectedSession.account && selectedSession.account !== "default" ? [...details, `Account: ${selectedSession.account}`] : details} />,
+  } : undefined;
 
   // Claude's Stop hook does not fire on user interrupt, so a lone ESC leaves the
   // dashboard stuck on "thinking"/"tool_use". Optimistically clear it locally.
@@ -830,7 +841,9 @@ PY`;
     setSessionActivation(count => count + 1);
     setAttentionHidden(null);
     setInboxOpen(false);
-    setOpenAttention(target.viaParent ? { id: pendingAttention.attentionId, front: true } : null);
+    // An item that is not loaded yet may belong to a child that is not listed yet either: keep waiting for it.
+    const itemLoaded = inbox.some(entry => entry.notice.attentionId === pendingAttention.attentionId);
+    setOpenAttention(target.viaParent || !itemLoaded ? { id: pendingAttention.attentionId, front: true } : null);
     if (!window.matchMedia("(min-width: 768px)").matches) {
       // The side pane takes over from the Overview as soon as the item is there.
       if (target.viaParent) setMobileTab("overview");
@@ -844,10 +857,17 @@ PY`;
     setPendingAttention(null);
   }, [pendingAttention, inbox, sessions]);
 
+  // The awaited item is the selected session's own: its own pane shows it.
+  const ownAttentionId = selectedWaitingEntry?.notice.attentionId;
+  useEffect(() => {
+    if (openAttentionId && openAttentionId === ownAttentionId) setOpenAttention(null);
+  }, [openAttentionId, ownAttentionId]);
+
   useEffect(() => {
     if (pendingAttention) return;
     const url = new URL(window.location.href);
-    if (openAttentionId && selectedSessionId) {
+    // Without children there is no pane for the item: it may be answered long ago, and a reload must not come back here for it.
+    if (openAttentionId && selectedSessionId && selectedHasChildren) {
       if (url.searchParams.get("session") === selectedSessionId && url.searchParams.get("attention") === openAttentionId) return;
       url.searchParams.set("session", selectedSessionId);
       url.searchParams.set("attention", openAttentionId);
@@ -858,7 +878,7 @@ PY`;
     url.searchParams.delete("attention");
     url.searchParams.delete("session");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [openAttentionId, selectedSessionId, pendingAttention]);
+  }, [openAttentionId, selectedSessionId, selectedHasChildren, pendingAttention]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -888,11 +908,13 @@ PY`;
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
     canAutoSelectPreview.current = false;
     setInboxOpen(false);
+    // Tapped while the item of a link still loads: another view means it is only offered there. SessionWorkspace has the same rule for its tabs.
+    if (openAttentionPane === null) setOpenAttentionFront(tab !== "terminal" && tab !== "review");
     setMobileTab(tab);
     if (tab === "terminal") {
       scheduleTerminalRenderAdjustment();
     }
-  }, [scheduleTerminalRenderAdjustment]);
+  }, [scheduleTerminalRenderAdjustment, openAttentionPane, setOpenAttentionFront]);
 
   // A tab SessionWorkspace moves to because its view went away, or because a child item opened or closed. The owner tapped nothing, so the Inbox page stays open.
   const handleMobileTabFallback = useCallback((tab: "terminal" | "overview" | "preview" | "review") => {
@@ -1086,10 +1108,14 @@ PY`;
 
         <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
           <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] ${workspaceStatus ? "min-w-0" : "shrink-0"}`}>
-            <HeaderTooltip label={workspaceComputers ? `Computers: ${workspaceComputers.filter(b => b.online).length} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
-              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span></button>
+            <HeaderTooltip label={workspaceComputers ? `Computers: ${onlineComputers} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
+              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]">
+                <span className="hidden items-center gap-1 md:flex"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span>
+                <span className="flex items-center gap-1.5 whitespace-nowrap md:hidden"><StatusDot kind={onlineComputers > 0 ? "running" : "disconnected"} pulse={false} />
+                  <span>{workspaceComputers ? `${onlineComputers} of ${computerCount}` : computerCount}<span className="max-[359px]:hidden"> computer{computerCount === 1 ? "" : "s"}</span></span></span>
+              </span></button>
             </HeaderTooltip>
-            {workspaceStatus ? <span role="status" className="min-w-0 truncate">{workspaceStatus}</span> : <>
+            {workspaceStatus ? <span role="status" className="min-w-0 truncate text-[11px] max-md:sr-only">{workspaceStatus}</span> : <>
             <HeaderTooltip label={selectedTransportMode === "local" ? "Local: this computer" : localMode && connectionStatus === "connected" ? "Local: controller connected" : "Local: not in use"} focusable className={`${selectedTransportMode === "local" || localMode ? "flex" : "hidden md:flex"} items-center`}>
               <span role="img" aria-label={selectedTransportMode === "local" ? "Selected terminal: Local" : localMode && connectionStatus === "connected" ? "Local controller connected" : "No selected Local terminal"} style={{ color: selectedTransportMode === "local" || localMode && connectionStatus === "connected" ? "var(--status-running)" : "var(--text-faint)" }}><NavigationIcon kind="local" /></span>
             </HeaderTooltip>
@@ -1513,6 +1539,7 @@ PY`;
               onSetSessionParent={setSessionParent}
               onReorderSessions={handleReorderSessions}
               sessionActivity={sessionActivity}
+              lastActivity={lastActivity}
               collapsed={isDesktop && sidebarCollapsed}
               onHandoff={handleHandoff}
               onDismissBlock={dismissSessionBlock}
@@ -1577,6 +1604,7 @@ PY`;
             offlineNotice={selectedOfflineNotice}
             bridgeIdentity={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId) : undefined}
             headerActions={sessionHeaderActions}
+            phoneBar={phoneSessionBar}
             sessionName={selectedSession?.name ?? selectedSession?.prompt?.slice(0, 48) ?? null}
             pullRequestUrl={selectedSession?.pullRequestUrl}
             usage={selectedSessionId ? sessionActivity.get(selectedSessionId)?.usage : undefined}
@@ -1618,7 +1646,7 @@ PY`;
         initialBridgeId={securityBridgeId} workspaceDeviceActions={workspaceDeviceActions}
         workspaceAccess={workspaceRoster && workspaceComputers && workspaceEndpointId ? { roster: workspaceRoster, computers: workspaceComputers, currentEndpointId: workspaceEndpointId } : undefined} />
       {showSkills && <SkillsPage send={rpc.sendCommand} close={() => setShowSkills(false)}
-        computers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, ready: commandReadyIds.has(b.bridgeId),
+        computers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, ready: commandReadyIds.has(b.bridgeId), control: canReply(b.bridgeId),
           name: workspaceById?.get(b.bridgeId)?.label || bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId, version: updates.get(b.bridgeId)?.status?.currentVersion }))} />}
       {instructionBridge && <InstructionsDialog bridgeId={instructionBridge} name={bridgeIdentities.get(instructionBridge)?.name || instructionBridge}
         send={rpc.sendCommand} close={() => setInstructionBridge(null)} />}
@@ -1632,7 +1660,7 @@ PY`;
         offlineComputer={offlineBridges.has(confirmTarget.bridgeId) ? bridgeIdentities.get(confirmTarget.bridgeId)?.name || confirmTarget.bridgeId : undefined}
         onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
       <SessionJump sessions={projectSessions} activity={sessionActivity} offlineBridges={offlineBridges} selectedSessionId={openBoard || inboxOpen ? null : selectedSessionId}
-        waitingIds={inbox.filter(entry => !isWithParent(entry.notice)).map(entry => entry.session.id)}
+        waitingIds={jumpIds}
         projects={projectDirectory.projects} projectOf={projectOf} computerOf={session => bridgeIdentities.get(session.bridgeId)?.name || session.bridgeId}
         onSelect={id => { moveFocusAfterHideRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }}
         onNewSession={hasBridges ? () => setShowNewSession(true) : undefined}

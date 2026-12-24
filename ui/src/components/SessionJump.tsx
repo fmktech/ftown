@@ -18,7 +18,7 @@ export interface SessionJumpProps {
   sessions: readonly Session[];
   activity: ReadonlyMap<string, SessionActivity>;
   offlineBridges: ReadonlyMap<string, OfflineBridge>;
-  /** The sessions that need the user, in the order of the inbox. */
+  /** The sessions the jump key goes through, in the order of the inbox. */
   waitingIds: readonly string[];
   selectedSessionId: string | null;
   projects: readonly { id: string; name: string }[];

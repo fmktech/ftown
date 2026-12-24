@@ -1,4 +1,4 @@
-import type { Skill, SkillInventory, SkillSource, SkillState } from './skills-protocol.js';
+import type { Skill, SkillChangeAnswer, SkillInventory, SkillSource, SkillState } from './skills-protocol.js';
 
 /** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
 export interface SkillComputer {
@@ -83,3 +83,24 @@ export function newestVersion(row: SkillRow): string | undefined {
 export const SKILL_SOURCE_TEXT: Record<SkillSource, string> = {
   user: 'User folder', ftown: 'ftown', plugin: 'Plugin', 'claude.ai': 'claude.ai', project: 'Project', system: 'Administrator',
 };
+
+/** What a change does at one place; the same words in the CLI and on the page. */
+export function skillStepText({ to, was, note }: SkillChangeAnswer['steps'][number]): string {
+  return `${stepText(to, was)}${note ? ` (${note})` : ''}`;
+}
+function stepText(to: SkillChangeAnswer['steps'][number]['to'], was: SkillChangeAnswer['steps'][number]['was']): string {
+  const old = was === 'folder' || was === 'link' ? `; the ${was} there now goes to the backup` : '';
+  if (to === 'nothing') return was === 'own-link' ? 'the link goes' : 'goes to the backup';
+  return to === 'link' ? `link to the shared copy${old}` : was === 'own-link' ? 'its own copy instead of the link' : `the shared copy${old}`;
+}
+export const skillDoneText = ({ action, name, backup }: SkillChangeAnswer): string =>
+  `${action === 'share' ? `${name} is shared.` : action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is removed.`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
+export const SKILL_UNFINISHED_TEXT = 'Some old folders are not in the backup yet. They are kept beside the new ones; the next change of a shared skill moves them.';
+export const skillRecoveredText = ({ action, name, result, kept }: NonNullable<SkillChangeAnswer['recovered']>): string =>
+  `An interrupted change was ${result}: ${action} ${name}.${kept ? ` What was edited meanwhile is in ${kept}.` : ''}`;
+/** The copy that was changed last, when that is known for certain. */
+export function newestCopy<T extends { modifiedAt: number | null }>(copies: readonly T[]): T | undefined {
+  if (copies.length < 2 || copies.some(copy => copy.modifiedAt === null)) return undefined;
+  const [first, second] = [...copies].sort((a, b) => b.modifiedAt! - a.modifiedAt!);
+  return first.modifiedAt === second.modifiedAt ? undefined : first;
+}

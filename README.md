@@ -366,6 +366,22 @@ gracefully, or use `ftown start --foreground` with a service manager or for
 interactive logs. For a custom data directory, use the same `--data-dir` with
 both commands. Its log is under that directory’s `logs/`.
 
+`ftown restart` restarts the background bridge with the options and environment
+it was started with. It runs the version that is now installed, so it also
+completes a manual upgrade. If that version cannot start, for example because it
+needs a newer Node, the running bridge says so and keeps running. Sessions in
+tmux keep running and reattach, and forwarded ports return, but connections that
+are open through them end. A restart would end direct sessions, so it needs
+`--force` while any are running. You can run it inside an ftown session. To
+change other options or environment variables, use `ftown stop`, then `ftown start`. Restart a foreground bridge from its
+terminal or service manager. `ftown restart` does not support Windows. A bridge
+from before 0.30.123 cannot restart itself: once, use `ftown stop`, then
+`ftown start` with your options.
+
+A bridge that was started through `npx` runs from the installed copy after a
+restart. It can then update itself, so automatic updates become active unless you
+started it with `--no-allow-updates` or add that option to `ftown restart`.
+
 `ftown start --solo` and `ftown start --local` remain foreground commands unless
 you pass `--background`. These modes can check npm at startup. Use `--no-update`
 to skip that check, or set `FTOWN_NO_AUTO_UPDATE=1` to also skip periodic
@@ -382,7 +398,7 @@ safely repeat them while preserving customized assets and saved data.
 
 Setup provides:
 
-- `ftown` — `setup`, `start`, `stop`, `sessions`, `harness`, and `env` commands (existing launchers remain compatible)
+- `ftown` — `setup`, `start`, `stop`, `restart`, `sessions`, `harness`, and `env` commands (existing launchers remain compatible)
 - `~/.ftown/harness-agent.md` — short pointer to the authoritative installed ftown skill
 - `~/.ftown/bridge.json` — port + token while bridge is running
 
@@ -555,7 +571,7 @@ instructions. If the latest release requires a newer Node version, upgrade Node
 on that computer before updating the bridge.
 
 `--allow-updates` and `--no-allow-updates` apply when a bridge starts. To change
-this for a running bridge, run `ftown stop` first.
+this for a background bridge, run `ftown restart` with the option.
 
 An update from 0.30.115 or later keeps the bridge's `FTOWN_` settings, its proxy
 variables, `SSH_AUTH_SOCK`, `NODE_EXTRA_CA_CERTS` and the variables that move an
@@ -618,16 +634,25 @@ ftown instructions show bridge --bridge studio
 
 ### Agent skills on every computer
 
-`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers. Nothing is changed on any computer.
+`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers.
 
 ```sh
 ftown skills list                       # this computer, with the skills of the current project folder
 ftown skills list --bridge studio       # another computer
 ftown skills list --all-bridges         # one column per computer; "!" marks copies with different content
 ftown skills list --harness codex --json
+
+ftown skills diff release-notes         # compare the copies on this computer
+ftown skills share release-notes        # one copy, linked for every installed harness and account
+ftown skills unshare release-notes      # give every place its own copy back
+ftown skills remove release-notes       # delete a shared skill and its links
 ```
 
-Copies are compared by content, so equal skills match whatever their folder, date or computer. Files such as `.DS_Store` and `.git` are ignored. Skills from plugins and claude.ai are listed as managed there. A computer that is offline or has an older ftown (before 0.30.121) is named, not shown as having no skills. Project skills are listed only for a folder you name with `--project`, or for the current folder. A skill with more than 2,000 files or 64 MB, or with links to files outside its folder, is listed but not compared. Which folders Kimi Code reads is not known yet. Only names, descriptions, paths, sizes, dates and content hashes leave a computer.
+Copies are compared by content, so equal skills match whatever their folder, date or computer. Files such as `.DS_Store` and `.git` are ignored. Skills from plugins and claude.ai are listed as managed there. A computer that is offline or has an older ftown (before 0.30.121) is named, not shown as having no skills. Project skills are listed only for a folder you name with `--project`, or for the current folder. A skill with more than 2,000 files or 64 MB, or with links to files outside its folder, is listed but not compared. Which folders Kimi Code reads is not known yet. Only names, descriptions, paths, sizes, dates and content hashes leave a computer for this list. Comparing shows file contents, so it needs the same permission as a change.
+
+Sharing keeps one copy in `~/.ftown/shared-skills` and puts links to it into the folders the harnesses read. First you see the files, with scripts marked, and every place that changes. Copies that differ are never merged: pick one with `--from <folder>`. `--harness` and `--account` narrow the choice, though some harnesses also read Claude's folder; ftown names them. A harness or account you add later gets the skill with `ftown setup` or `ftown accounts add`. The same actions are in the opened skill in the dashboard. Without a terminal, every change needs `--yes`.
+
+What a change replaces goes to `~/.ftown/skill-backups`. ftown never deletes these backups; remove old ones yourself. If a change is interrupted, the next bridge start or skills change finishes or undoes it. ftown refuses skills of a project, a plugin, claude.ai or ftown itself, skills with a `.env` file or links to files outside their folder, and skills with more than 2,000 files or 20 MB. Each command changes one computer.
 
 ### Project workspaces and placement
 
