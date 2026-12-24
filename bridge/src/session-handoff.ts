@@ -371,12 +371,13 @@ function fallbackName(name: string): string {
 /** An account belongs to one harness. Another one starts with its default, never with an account of the parent, and only if this session may use it. */
 function accountFor(session: Session, shellType: ShellType | undefined): string | undefined {
   const target = shellType ?? 'claude';
-  if (target === (session.shellType ?? 'claude')) return session.account;
+  const standard = target === 'claude' || target === 'codex' ? 'default' : undefined;
+  if (target === (session.shellType ?? 'claude')) return session.account ?? standard;
   if (session.allowedAccounts && !session.allowedAccounts.includes('default')) {
     throw new AccountSelectionError('account_not_allowed',
       `${session.account && session.account !== 'default' ? `Account ${session.account} cannot be used with ${target}, and this` : `A handoff to ${target} uses the default account, and this`} session does not allow the default account (allowed: ${session.allowedAccounts.join(', ') || 'none'})`);
   }
-  return target === 'claude' || target === 'codex' ? 'default' : undefined;
+  return standard;
 }
 
 async function resolveTarget(session: Session, request: HandoffRequest, routing: HandoffRouting | undefined): Promise<{ shellType?: ShellType; model?: string; name: string }> {

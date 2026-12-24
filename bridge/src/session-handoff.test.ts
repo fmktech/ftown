@@ -438,7 +438,11 @@ test('a handoff that an account limit forbids is refused before the old session 
     assert.match(refused.error?.message ?? '', /default account.*allowed: personal/);
     assert.deepEqual(refused.h.events, []);
   }
-  assert.equal((await run({ account: undefined }, 'claude')).h.created[0]?.account, undefined, 'the same harness changes nothing');
+  // On the same harness it stays on the default account it runs on, also after a move under a parent that has an account.
+  for (const shellType of ['claude', 'codex'] as const) for (const allowedAccounts of [undefined, ['default'], ['personal']]) {
+    assert.equal((await run({ shellType, account: undefined, allowedAccounts, parentSessionId: 'parent' }, shellType)).h.created[0]?.account, 'default');
+  }
+  assert.equal((await run({ shellType: 'grok', account: undefined }, 'grok')).h.created[0]?.account, undefined);
   const asked: unknown[] = [];
   const { error, h } = await run({ parentSessionId: 'parent' }, 'codex', async input => { asked.push([input.shellType, input.account, input.parentSessionId]); throw new Error('parent says no'); });
   assert.match(error?.message ?? '', /parent says no/);
