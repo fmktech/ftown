@@ -563,7 +563,8 @@ PY`;
   const reviewIdentity = reviewIdentityFor(selectedSession);
   const [reviewChoice, setReviewChoice] = useState<{ identity: string; activation: number }>({ identity: "", activation: 0 });
   const reviewOpen = !!reviewIdentity && reviewChoice.identity === reviewIdentity;
-  const openReview = useCallback(() => { if (!reviewIdentity) return; setReviewChoice(previous => ({ identity: reviewIdentity, activation: previous.activation + 1 })); setMobileTab("review"); }, [reviewIdentity]);
+  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
+  const openReview = useCallback(() => { if (!reviewIdentity) return; if (openAttentionPane === null) setOpenAttentionFront(false); setReviewChoice(previous => ({ identity: reviewIdentity, activation: previous.activation + 1 })); setMobileTab("review"); }, [reviewIdentity, openAttentionPane, setOpenAttentionFront]);
   // The waiting item of the selected session is shown in the side pane unless the owner hid exactly that item.
   // The marker carries the item key, so a new item is shown again; selecting a session clears it.
   const [attentionHidden, setAttentionHidden] = useState<string | null>(null);
@@ -576,7 +577,6 @@ PY`;
   // The Overview tab exists while the selected session manages children; it shows the same manager view the desktop does.
   const selectedHasChildren = useMemo(() => !!selectedSession && childSessionsOf(selectedSession, sessions).length > 0, [selectedSession, sessions]);
   const moveFocusAfterHideRef = useRef(false);
-  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
   const showAttention = useCallback(() => setAttentionHidden(null), []);
   const hideAttention = useCallback((moveFocus: boolean) => {
     if (!attentionMarker) return;
@@ -823,7 +823,9 @@ PY`;
     setSessionActivation(count => count + 1);
     setAttentionHidden(null);
     setInboxOpen(false);
-    setOpenAttention(target.viaParent ? { id: pendingAttention.attentionId, front: true } : null);
+    // An item that is not loaded yet may belong to a child that is not listed yet either: keep waiting for it.
+    const itemLoaded = inbox.some(entry => entry.notice.attentionId === pendingAttention.attentionId);
+    setOpenAttention(target.viaParent || !itemLoaded ? { id: pendingAttention.attentionId, front: true } : null);
     if (!window.matchMedia("(min-width: 768px)").matches) {
       // The side pane takes over from the Overview as soon as the item is there.
       if (target.viaParent) setMobileTab("overview");
@@ -836,6 +838,12 @@ PY`;
     }
     setPendingAttention(null);
   }, [pendingAttention, inbox, sessions]);
+
+  // The awaited item is the selected session's own: its own pane shows it.
+  const ownAttentionId = selectedWaitingEntry?.notice.attentionId;
+  useEffect(() => {
+    if (openAttentionId && openAttentionId === ownAttentionId) setOpenAttention(null);
+  }, [openAttentionId, ownAttentionId]);
 
   useEffect(() => {
     if (pendingAttention) return;
@@ -881,11 +889,13 @@ PY`;
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
     canAutoSelectPreview.current = false;
     setInboxOpen(false);
+    // Tapped while the item of a link still loads: another view means it is only offered there. SessionWorkspace has the same rule for its tabs.
+    if (openAttentionPane === null) setOpenAttentionFront(tab !== "terminal" && tab !== "review");
     setMobileTab(tab);
     if (tab === "terminal") {
       scheduleTerminalRenderAdjustment();
     }
-  }, [scheduleTerminalRenderAdjustment]);
+  }, [scheduleTerminalRenderAdjustment, openAttentionPane, setOpenAttentionFront]);
 
   // A tab SessionWorkspace moves to because its view went away, or because a child item opened or closed. The owner tapped nothing, so the Inbox page stays open.
   const handleMobileTabFallback = useCallback((tab: "terminal" | "overview" | "preview" | "review") => {
