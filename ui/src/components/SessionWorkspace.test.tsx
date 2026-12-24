@@ -1670,6 +1670,17 @@ describe('a child item in the side pane', () => {
     expect(screen.queryByRole('tab', { name: 'Waiting' })).toBeNull();
   });
 
+  it('a closed child item with typed text does not follow to another manager', () => {
+    const { set } = mount({ entries: [childEntry(worker, 'a')] });
+    openFrom('Worker');
+    fireEvent.change(reply('Worker'), { target: { value: 'half' } });
+    set({ entries: [] });
+    expect(childPane('Worker')).toBeTruthy();
+    set({ entries: [], session: { ...boss, id: 'other', name: 'Other' } });
+    expect(childPane('Worker')).toBeNull();
+    expect(document.querySelector('[data-child-item]')).toBeNull();
+  });
+
   it('keeps reading the board behind the pane, so an item known only from the board closes when it is answered elsewhere', async () => {
     resizeTo(900);
     vi.useFakeTimers();

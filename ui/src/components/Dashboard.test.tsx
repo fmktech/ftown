@@ -1191,6 +1191,59 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     expect((within(pane()!).getByLabelText("Reply to Regular shell") as HTMLTextAreaElement).value).toBe("");
   });
 
+  it("a closed item stays with its own session, and does not come back empty once another session was selected", async () => {
+    waiting({ ordinary: question("a") });
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    fireEvent.change(within(pane()!).getByLabelText("Reply to Regular shell"), { target: { value: "for a" } });
+    waiting({});
+    await refresh();
+    expectShown(layout, "a");
+    if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
+    enter(/project-t42-implement/);
+    expect(paneInDom()).toBeNull();
+    expect(screen.queryByText("Question a")).toBeNull();
+    waiting({ ordinary: { ...question("b"), attentionSequence: 2 } });
+    await refresh();
+    if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
+    enter(/Regular shell/);
+    expectShown(layout, "b");
+    expect(screen.queryByText("Question a")).toBeNull();
+  });
+
+  it("says why the text of a closed item cannot be sent, with the name of the computer", async () => {
+    waiting({ ordinary: question("a") });
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    fireEvent.change(within(pane()!).getByLabelText("Reply to Regular shell"), { target: { value: "for a" } });
+    waiting({});
+    await refresh();
+    const line = () => within(pane()!).getByRole("status").textContent;
+    expect(line()).toBe("This item is closed. You can still send your text: the session gets it as a message.");
+    const { bridges, sessions } = state;
+    try {
+      state.bridges = [];
+      await refresh();
+      expect(line()).toBe("This item is closed. Your text cannot be sent: Reconnect alpha before replying. You can copy it.");
+      expect((within(pane()!).getByRole("button", { name: "Send reply" }) as HTMLButtonElement).disabled).toBe(true);
+      state.bridges = bridges;
+      state.sessions = sessions.map(item => item.id === "ordinary" ? { ...item, status: "completed" } : item);
+      await refresh();
+      expect(line()).toBe("This item is closed. Your text cannot be sent: This session is not running. You can copy it.");
+    } finally { state.bridges = bridges; state.sessions = sessions; }
+  });
+
+  it("does not call an item closed that went to the parent session with text in it", async () => {
+    waiting({ ordinary: question("a") });
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    fireEvent.change(within(pane()!).getByLabelText("Reply to Regular shell"), { target: { value: "for a" } });
+    waiting({ ordinary: { ...question("a"), route: "parent", routedTo: "worker" } as ReturnType<typeof question> });
+    await refresh();
+    expect(paneInDom()).toBeNull();
+    expect(screen.queryByText(/This item is closed/)).toBeNull();
+  });
+
   it("a newer item brings a hidden pane back, also when a closed one with typed text is before it", async () => {
     waiting({ ordinary: question("a") });
     const { refresh } = mountDashboard();
