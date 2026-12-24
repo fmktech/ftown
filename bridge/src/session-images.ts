@@ -9,6 +9,8 @@ const IMAGES_DIR = 'pasted-images';
 const SWEEP_EVERY_MS = 60 * 60_000;
 /** How long a finished upload answers a repeated chunk and can still be pasted. */
 const FINISHED_MS = 10 * 60_000;
+/** An image this new may still be waiting to be read by its program, so no size limit deletes it. */
+const RECENT_MS = 60 * 60_000;
 
 export interface SessionImageLimits {
   /** Uploads in progress. They are held in memory, at most SESSION_IMAGE_MAX_BYTES each. */
@@ -16,12 +18,14 @@ export interface SessionImageLimits {
   bridgeUploads: number;
   /** An upload without a new chunk for this long is dropped. */
   idleMs: number;
-  /** Stored files per session. The oldest are deleted to make room. */
+  /** Stored files per session. The oldest are deleted to make room, but none from the last hour. */
   sessionBytes: number;
+  /** Stored files of all sessions on this bridge, with the same rule. */
+  computerBytes: number;
   maxAgeMs: number;
 }
 
-const LIMITS: SessionImageLimits = { sessionUploads: 3, bridgeUploads: 8, idleMs: 60_000, sessionBytes: 100 * 1024 * 1024, maxAgeMs: 7 * 24 * 60 * 60_000 };
+const LIMITS: SessionImageLimits = { sessionUploads: 3, bridgeUploads: 8, idleMs: 60_000, sessionBytes: 100 * 1024 * 1024, computerBytes: 1024 * 1024 * 1024, maxAgeMs: 7 * 24 * 60 * 60_000 };
 
 const MESSAGES: Record<SessionImageErrorCode, string> = {
   invalid: 'Invalid image upload.',
@@ -36,6 +40,8 @@ const MESSAGES: Record<SessionImageErrorCode, string> = {
 export class SessionImageError extends Error {
   constructor(readonly code: SessionImageErrorCode) { super(MESSAGES[code]); this.name = 'SessionImageError'; }
 }
+
+interface StoredImage { path: string; size: number; mtimeMs: number }
 
 interface Upload {
   sessionId: string;
@@ -72,6 +78,8 @@ export class SessionImages {
   private readonly limits: SessionImageLimits;
   private readonly now: () => number;
   private sweptAt = -Infinity;
+  private cleaning: Promise<void> = Promise.resolve();
+  private cleanupWaits = false;
 
   constructor(private readonly store: Pick<SessionStore, 'sessionDir' | 'inSessionDir' | 'sessionIds'>,
     options: { limits?: Partial<SessionImageLimits>; now?: () => number } = {}) {
@@ -101,14 +109,39 @@ export class SessionImages {
     return paths.every((path): path is string => path !== undefined) ? paths : null;
   }
 
-  /** Deletes files past their age. Does nothing when the last pass was less than an hour ago. */
+  /** Deletes files past their age, and the oldest above the limit of the computer. Does nothing when the last pass was less than an hour ago. */
   async sweep(): Promise<void> {
     const now = this.now();
     if (now - this.sweptAt < SWEEP_EVERY_MS) return;
     this.sweptAt = now;
+    this.cleanUp();
+    await this.cleaning;
+  }
+
+  /** Settles when the cleanup that is running or waiting now has ended. */
+  cleaned(): Promise<void> { return this.cleaning; }
+
+  /** Runs in the background, one at a time: with many sessions it takes seconds. A cleanup that has not begun covers later pastes too. */
+  private cleanUp(): void {
+    if (this.cleanupWaits) return;
+    this.cleanupWaits = true;
+    this.cleaning = this.cleaning.then(() => { this.cleanupWaits = false; return this.makeRoom(this.now()); })
+      .catch(error => { console.error('[Bridge] Could not delete old pasted images:', (error as NodeJS.ErrnoException).code ?? 'unknown'); });
+  }
+
+  private async makeRoom(now: number): Promise<void> {
+    const kept: StoredImage[] = [];
     for (const sessionId of await this.store.sessionIds()) {
-      const dir = join(this.store.sessionDir(sessionId), IMAGES_DIR);
-      for (const file of await this.files(dir)) if (now - file.mtimeMs > this.limits.maxAgeMs) await rm(file.path, { force: true });
+      for (const file of await this.files(join(this.store.sessionDir(sessionId), IMAGES_DIR))) {
+        if (now - file.mtimeMs > this.limits.maxAgeMs) await rm(file.path, { force: true });
+        else kept.push(file);
+      }
+    }
+    let total = kept.reduce((sum, file) => sum + file.size, 0);
+    for (const file of kept.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+      if (total <= this.limits.computerBytes || now - file.mtimeMs <= RECENT_MS) break;
+      await rm(file.path, { force: true });
+      total -= file.size;
     }
   }
 
@@ -150,6 +183,7 @@ export class SessionImages {
     }
     if (path === null) throw new SessionImageError('session_unavailable');
     upload.path = path; upload.finishedAt = this.now();
+    this.cleanUp();
     return path;
   }
 
@@ -160,7 +194,7 @@ export class SessionImages {
     const files = (await this.files(dir)).sort((a, b) => a.mtimeMs - b.mtimeMs);
     let total = files.reduce((sum, file) => sum + file.size, bytes.length);
     for (const file of files) {
-      if (total <= this.limits.sessionBytes) break;
+      if (total <= this.limits.sessionBytes || this.now() - file.mtimeMs <= RECENT_MS) break;
       await rm(file.path, { force: true });
       total -= file.size;
     }
@@ -170,9 +204,13 @@ export class SessionImages {
     return path;
   }
 
-  private async files(dir: string): Promise<Array<{ path: string; size: number; mtimeMs: number }>> {
+  private async files(dir: string): Promise<StoredImage[]> {
     let names: string[];
-    try { names = await readdir(dir); } catch { return []; }
+    try {
+      // A link would lead to files that are not ours.
+      if (!(await lstat(dir)).isDirectory()) return [];
+      names = await readdir(dir);
+    } catch { return []; }
     const found = await Promise.all(names.filter(name => name.startsWith('image-')).map(async name => {
       const path = join(dir, name);
       const info = await stat(path).catch(() => null);

@@ -1,5 +1,10 @@
 /** Rules for what a paste means and what a program in the terminal may copy. The clipboard is always this computer's own. */
 
+import type { ShellType } from "@/types";
+
+/** Sessions that run Claude Code, some with another provider. */
+export const CLAUDE_CODE_SHELLS: ReadonlySet<ShellType> = new Set<ShellType>(["claude", "zai", "kimi", "deepseek", "fireworks"]);
+
 /** Longest text a program may put on the clipboard, in UTF-16 units. */
 export const COPY_MAX_CHARS = 1_000_000;
 
