@@ -407,6 +407,18 @@ it.each([
 ])("keeps the reviewed request %j among the questions", message => {
   expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
 });
+/** The second round of the review, and orders at the start of a sentence. */
+it.each([
+  "Postgres or SQLite: both are set up and tested with the data.", "The token has expired, so the last step is not done.", "The tests are red on macOS and I stopped.",
+  "Deploy it with the attached script.", "Open the preview and leave a comment.", "The branch is pushed. Reviewer wanted.",
+  "The deploy failed at the last step.", "The upload doesn't work with the new key.", "The build is stuck and the log is attached.",
+  "All the files are there. Upload them to the store.", "The key is ready.\n- Rotate the old one with the script.", "Next steps are in the file: run the migration.",
+])("keeps %j among the questions", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
+});
+it.each(["Deployed the site and opened the port.", "The open files are closed and the test run is green.", "Added the export. The deploy went through with all checks green."])("still takes %j for finished work", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(true);
+});
 it.each(["Outcome: PR merged. Checks: all green. PR: https://github.com/o/r/pull/1", "Fixed the input field. Help page updated."])("still takes %j for finished work", message => {
   expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(true);
 });
