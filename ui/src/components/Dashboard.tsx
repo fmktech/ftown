@@ -5,6 +5,7 @@ import { BridgeBadge } from "./BridgeBadge";
 import { usePeerRoutes } from "@/hooks/usePeerRoutes";
 import { useBridgeIdentities } from "@/hooks/useBridgeIdentities";
 import { InstructionsDialog } from "./InstructionsDialog";
+import { SkillsPage } from "./SkillsPage";
 import { ProjectBoardPanel } from "./ProjectBoardPanel";
 import { useProjectDirectory, type HomeProject } from "@/hooks/useProjectDirectory";
 import { BridgesDialog } from "./BridgesDialog";
@@ -177,6 +178,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNavigation, setShowNavigation] = useState(false);
   const [showSecurity, setShowSecurity] = useState(false);
+  const [showSkills, setShowSkills] = useState(false);
   const [instructionBridge, setInstructionBridge] = useState<string | null>(null);
   const [updateBridgeId, setUpdateBridgeId] = useState<string | null>(null);
   const [modelRoutingBridgeId, setModelRoutingBridgeId] = useState<string | null>(null);
@@ -1575,12 +1577,15 @@ PY`;
       })} resources={resourcesByBridge} close={() => setShowBridges(false)}
         connect={onConnectWorkspaceBridge}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}
-        instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
+        skills={() => setShowSkills(true)} instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
         routing={setModelRoutingBridgeId} />}
       <SecurityPanel open={showSecurity} onClose={() => setShowSecurity(false)} bridges={securityBridges}
         currentEndpointId={securityRuntime?.identity.endpoint.id ?? null} currentComputerIds={currentComputerIds} execute={executeSecurity}
         initialBridgeId={securityBridgeId} workspaceDeviceActions={workspaceDeviceActions}
         workspaceAccess={workspaceRoster && workspaceComputers && workspaceEndpointId ? { roster: workspaceRoster, computers: workspaceComputers, currentEndpointId: workspaceEndpointId } : undefined} />
+      {showSkills && <SkillsPage send={rpc.sendCommand} close={() => setShowSkills(false)}
+        computers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, ready: commandReadyIds.has(b.bridgeId),
+          name: workspaceById?.get(b.bridgeId)?.label || bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId, version: updates.get(b.bridgeId)?.status?.currentVersion }))} />}
       {instructionBridge && <InstructionsDialog bridgeId={instructionBridge} name={bridgeIdentities.get(instructionBridge)?.name || instructionBridge}
         send={rpc.sendCommand} close={() => setInstructionBridge(null)} />}
       {updateBridgeId && <BridgeUpdatesDialog open name={bridges.find(bridge => bridge.bridgeId === updateBridgeId)?.hostname ?? updateBridgeId}

@@ -612,6 +612,19 @@ ftown instructions sync global --bridge studio
 ftown instructions show bridge --bridge studio
 ```
 
+### Agent skills on every computer
+
+`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers. Nothing is changed on any computer.
+
+```sh
+ftown skills list                       # this computer, with the skills of the current project folder
+ftown skills list --bridge studio       # another computer
+ftown skills list --all-bridges         # one column per computer; "!" marks copies with different content
+ftown skills list --harness codex --json
+```
+
+Copies are compared by content, so equal skills match whatever their folder, date or computer. Files such as `.DS_Store` and `.git` are ignored. Skills from plugins and claude.ai are listed as managed there. A computer that is offline or has an older ftown (before 0.30.121) is named, not shown as having no skills. Project skills are listed only for a folder you name with `--project`, or for the current folder. A skill with more than 2,000 files or 64 MB, or with links to files outside its folder, is listed but not compared. Which folders Kimi Code reads is not known yet. Only names, descriptions, paths, sizes, dates and content hashes leave a computer.
+
 ### Project workspaces and placement
 
 Use **Create project** at the bottom of the dashboard sidebar to keep an empty project, then **+** beside its name to launch a session. Open **… → Project settings** to rename or delete a project and choose which bridges the dashboard offers for new sessions. **All bridges** includes newly paired computers. If every allowed bridge is offline, creation waits until you choose an available bridge or change the project settings. Choose a **Home bridge** when creating a project. Its board and tickets live in a dedicated SQLite database at `<bridge-data-dir>/projects/<project-id>/board.sqlite`. Renaming the project preserves its ID. Paired bridges exchange a directory of project names, IDs, and home bridges, so empty hosted projects are discoverable. Placement preferences still belong to the browser.
