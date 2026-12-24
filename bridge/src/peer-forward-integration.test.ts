@@ -328,3 +328,26 @@ for (const [name, deliver] of Object.entries(queued)) {
     assert.equal(a.links.network(b.id), 'forwarded');
   });
 }
+
+/** The TCP listeners, TCP connections and timers that keep this process alive. */
+const running = () => process.getActiveResourcesInfo().filter(name => /^TCP|^Timeout$/.test(name)).sort();
+
+test('a setup that is cut short at any step leaves nothing running', options, async t => {
+  const before = running();
+  for (let last = 1, cut = true; cut; last++) {
+    const controller = new AbortController(), { signal } = controller, hooks: (() => Promise<void>)[] = [];
+    const check = signal.throwIfAborted.bind(signal);
+    let steps = 0;
+    // The test ends while the step after this one is in progress.
+    signal.throwIfAborted = () => { check(); if (++steps === last) controller.abort(); };
+    const setup = trio({ signal, mock: t.mock, after: (hook: () => Promise<void>) => { hooks.push(hook); } } as unknown as TestContext);
+    const ended = setup.then(() => false, (error: unknown) => { if (!signal.aborted) throw error; return true; });
+    await Promise.race([ended, once(signal, 'abort')]);
+    for (const hook of hooks) await hook();
+    cut = await ended;
+    // A closed handle goes with the next turns of the event loop.
+    for (let turn = 0; turn < 100 && running().length > before.length; turn++) await new Promise<void>(resolve => { setImmediate(resolve); });
+    assert.deepEqual(running(), before, `cut short after step ${last}`);
+    if (!cut) assert.equal(steps, last, 'every step was tried');
+  }
+});

@@ -12,6 +12,7 @@ import { attachPeerForwarding } from './peer-forward-links.js';
 import { startPeerLan } from './peer-lan.js';
 import { PeerLinks } from './peer-link.js';
 import { attachPortForwarding } from './port-forward-links.js';
+import type { PortForwardTimings } from './port-forward-protocol.js';
 import type { PortForwarder } from './port-forward.js';
 import { createPeerPqIdentity } from './peer-pq-identity.js';
 import { trustPeer } from './peer-pq-trust.js';
@@ -28,30 +29,56 @@ import type { VerifiedApplication } from './security/protocol.js';
 
 const host = '127.0.0.1';
 export const MARKER = 'plaintext-the-carrier-must-not-see';
-export const options = { timeout: 30_000 };
+/** Only a net against a test that hangs: no test may depend on it, and a busy machine must not reach it. */
+export const options = { timeout: 120_000 };
 
 export interface TransferStatus { id: string; state: string; error?: string }
 export type Bridge = Awaited<ReturnType<typeof trio>>['a'];
 
+/** Every bridge the setup began, with what runs of it so far. */
+type Started = { api: LocalApiServer; links?: PeerLinks; ports?(): PortForwarder }[];
+
+/** No wait of the engine runs out, so the speed of the machine decides nothing. A delay of zero is not a wait but the next turn. */
+function withoutTimeouts(ports: PortForwarder): PortForwarder {
+  const { timing } = ports as unknown as { timing: PortForwardTimings }, { setTimer } = timing;
+  timing.setTimer = (callback, delayMs) => delayMs === 0 ? setTimer(callback, delayMs) : () => {};
+  return ports;
+}
+
 /** `portForwardEnv` is the environment port forwarding reads, by bridge id. */
-export async function trio(t: TestContext, carries = true, portForwardEnv: Record<string, { FTOWN_PORT_FORWARD?: string }> = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'ftown-forward-'));
-  const started: { api: LocalApiServer; links: PeerLinks; ports(): PortForwarder }[] = [];
-  // Registered before the security services exist, so it also runs before they close.
+export function trio(t: TestContext, carries = true, portForwardEnv: Record<string, { FTOWN_PORT_FORWARD?: string }> = {}) {
+  const started: Started = [], cleanups: (() => unknown)[] = [];
+  const setup = setUp(t, started, close => { cleanups.push(close); }, carries, portForwardEnv);
   t.after(async () => {
+    // A test that timed out does not wait for its setup, which stops at the next step. Until then it may still start something.
+    await setup.catch(() => undefined);
     await Promise.all(started.map(({ api }) => api.closeTransfers()));
-    const stopped = started.map(({ ports }) => ports().close());
-    for (const { api, links } of started) { links.closeAll(); api.stop(); }
+    const stopped = started.map(({ ports }) => ports?.().close());
+    for (const { api, links } of started) { links?.closeAll(); api.stop(); }
     await Promise.all(stopped);
-    await rm(dir, { recursive: true, force: true });
+    for (const close of cleanups) await close();
   });
-  const w = await world();
-  const hub = await computer(w.root.accountId, 'hub-0001', 'Hub');
-  const chain = await append(w.both, w.passkey, { type: 'add_bridge', bridge: hub.entry });
-  const roster = await Promise.all([w.studio, w.desk, hub].map(async who => {
+  return setup;
+}
+
+async function setUp(t: TestContext, started: Started, after: (close: () => unknown) => void, carries: boolean,
+  portForwardEnv: Record<string, { FTOWN_PORT_FORWARD?: string }>) {
+  /** Awaits one step of the setup, and ends the setup there once the test is over. */
+  const step = async <T>(work: Promise<T>): Promise<T> => {
+    const done = await work;
+    t.signal.throwIfAborted();
+    return done;
+  };
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-forward-'));
+  after(() => rm(dir, { recursive: true, force: true }));
+  t.signal.throwIfAborted();
+  const w = await step(world());
+  const hub = await step(computer(w.root.accountId, 'hub-0001', 'Hub'));
+  const chain = await step(append(w.both, w.passkey, { type: 'add_bridge', bridge: hub.entry }));
+  const roster = await step(Promise.all([w.studio, w.desk, hub].map(async who => {
     const dataDir = join(dir, who.id);
     return { who, dataDir, pq: await createPeerPqIdentity(dataDir) };
-  }));
+  })));
   for (const local of roster) for (const { who, pq } of roster) {
     if (who !== local.who) trustPeer(local.dataDir, local.who.identity.endpoint.id, who.id, who.identity.endpoint.id, pq.fingerprint256);
   }
@@ -59,11 +86,12 @@ export async function trio(t: TestContext, carries = true, portForwardEnv: Recor
   async function start(who: Computer, carrierPort?: number) {
     const { dataDir } = roster.find(item => item.who === who)!;
     // The command line is another process, so its envelopes carry the real time.
-    const security = Object.assign(await bridge(t, w, who, chain), { now: Date.now });
-    const api = new LocalApiServer();
+    const security = Object.assign(await step(bridge({ after } as unknown as TestContext, w, who, chain)), { now: Date.now });
+    const api = new LocalApiServer(), running: Started[number] = { api };
+    started.push(running);
     api.setSecurity(security, { protocolVersion: 1, ownerId: w.root.accountId, bridgeId: who.id, endpoint: security.endpoint,
       relayUserId: w.root.accountId }, async () => null);
-    const localApiPort = await api.start();
+    const localApiPort = await step(api.start());
     const events = new EventEmitter();
     let admission: Promise<void> = Promise.resolve();
     const links: PeerLinks = new PeerLinks({
@@ -77,20 +105,21 @@ export async function trio(t: TestContext, carries = true, portForwardEnv: Recor
       }),
       log: () => events.emit('link'),
     });
+    running.links = links;
     links.onOpen(() => events.emit('link'));
-    const lan = await startPeerLan({ links, dataDir, scope: w.root.accountId, peers: () => security.peerBridges(), host, port: 0, discovery: false,
-      bootstrap: peer => carrierPort && peer.bridgeId === hub.id ? { host, port: carrierPort } : undefined });
+    const lan = await step(startPeerLan({ links, dataDir, scope: w.root.accountId, peers: () => security.peerBridges(), host, port: 0, discovery: false,
+      bootstrap: peer => carrierPort && peer.bridgeId === hub.id ? { host, port: carrierPort } : undefined }));
     const control = new PeerControl(security, { peerChannel: () => null, peerExchange: () => assert.fail('There is no relay') }, links);
     const forwarder = attachPeerForwarding(security, links, control, api, who === hub && !carries ? { FTOWN_PEER_FORWARD: '0' } : {});
     api.setPeerControl(control, links, join(dataDir, 'folder-transfers'));
-    const attachPorts = () => attachPortForwarding({ links, control, api, file: join(dataDir, `port-forwards-${security.endpoint.id}.json`),
+    const attachPorts = () => withoutTimeouts(attachPortForwarding({ links, control, api, file: join(dataDir, `port-forwards-${security.endpoint.id}.json`),
       roster: { peers: () => security.peerBridges(), current: () => ['active', 'revoked'].includes(security.ledgerStatus().own) },
-      ownPorts: () => [localApiPort, lan.port], env: portForwardEnv[who.id] ?? {} });
+      ownPorts: () => [localApiPort, lan.port], env: portForwardEnv[who.id] ?? {} }));
     let ports = attachPorts();
-    started.push({ api, links, ports: () => ports });
+    running.ports = () => ports;
     /** What a restart of this bridge does to its forwards. */
     const restartPorts = async () => {
-      await ports.close();
+      await step(ports.close());
       ports = attachPorts();
       await ports.restore();
       ports.rosterChanged();
@@ -98,9 +127,9 @@ export async function trio(t: TestContext, carries = true, portForwardEnv: Recor
     const board = new ProjectBoardStore(join(dataDir, 'boards'), who.id);
     api.setBoardCommands({ bridgeId: who.id, security, projectBoards: board, ready: () => true, deliverProject: async () => {} });
 
-    const cli = await loadOrCreateIdentity(dataDir, w.root.accountId, 'local-cli');
-    await security.policy.provisionLocalEndpoint(cli.endpoint);
-    const principal = await security.policy.principal(cli.endpoint.id);
+    const cli = await step(loadOrCreateIdentity(dataDir, w.root.accountId, 'local-cli'));
+    await step(security.policy.provisionLocalEndpoint(cli.endpoint));
+    const principal = await step(security.policy.principal(cli.endpoint.id));
     const transfer = async (body: unknown): Promise<TransferStatus> => {
       const answer = await api.dispatchSecure({ principal, application: { route: { kind: 'http', method: 'POST', path: TRANSFER_LOCAL }, data: { body } },
       } as unknown as VerifiedApplication) as { status: number; body: unknown };
@@ -118,8 +147,8 @@ export async function trio(t: TestContext, carries = true, portForwardEnv: Recor
   const a = await start(w.studio, c.lan.port);
   const b = await start(w.desk, c.lan.port);
   const inbox = join(dir, 'inbox'), source = join(dir, 'source');
-  await mkdir(inbox);
-  await Promise.all([a, b].flatMap(end => [end.until(() => end.links.network(c.id) === 'lan'), c.until(() => c.links.network(end.id) === 'lan')]));
+  await step(mkdir(inbox));
+  await step(Promise.all([a, b].flatMap(end => [end.until(() => end.links.network(c.id) === 'lan'), c.until(() => c.links.network(end.id) === 'lan')])));
   assert.deepEqual([a.links.network(b.id), b.links.network(a.id)], [null, null]);
 
   // Spies that call through.

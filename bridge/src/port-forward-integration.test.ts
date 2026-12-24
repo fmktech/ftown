@@ -126,7 +126,7 @@ function streamsAt(t: TestContext, b: Bridge) {
   });
 }
 
-/** Ends A's wait for the answers to its open requests when told, instead of after 15 s. */
+/** Ends A's wait for the answers to its open requests when told; in the trio it never ends by itself. */
 function giveUpOnDemand(a: Bridge): () => void {
   const { timing } = a.ports as unknown as { timing: PortForwardTimings };
   const { openMs, setTimer } = timing, waits = new Set<() => void>();
