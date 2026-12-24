@@ -193,7 +193,9 @@ test('encrypted browser read commands dispatch account metadata and session list
   assert.deepEqual(dispatched, ['list_sessions', 'get_accounts']);
   const summary = await send('get_attention_summary');
   assert.equal(summary.success, true);
-  assert.deepEqual(summary.data, { summary: {} });
+  const { now, ...report } = summary.data as Record<string, unknown>;
+  assert.deepEqual(report, { summary: {}, lastActivity: {} });
+  assert.ok(Number.isFinite(Date.parse(String(now))));
   assert.deepEqual(dispatched, ['list_sessions', 'get_accounts', 'get_attention_summary']);
 });
 
