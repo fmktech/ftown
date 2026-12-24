@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   boardSnapshot: null as unknown,
   projects: null as unknown,
   load: 0,
+  replyRefused: false,
   rpcCommands: [] as string[],
   terminalGetText: vi.fn(() => "terminal output"),
   terminalPaste: vi.fn(),
@@ -56,6 +57,7 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
     if (command.type === "list_projects" && state.projects) return { success: true, data: { projects: state.projects } };
     if (command.type === "get_host_resources" && state.load) return { success: true, data: { bridgeId: command.payload.bridgeId, hostResources: { sampledAt: 1, cpuPercent: state.load, freeRamBytes: 2 ** 34, totalRamBytes: 2 ** 35, freeDiskBytes: null } } };
     if (command.type === "get_session_board" && state.boardSnapshot) return { success: true, data: state.boardSnapshot };
+    if (command.type === "send_message" && state.replyRefused) return { success: false, data: { code: "unknown_command" } };
     return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
   }),
   onSubscribed: () => () => {}, onResponse: () => () => {},
@@ -123,6 +125,7 @@ beforeEach(() => {
   state.boardSnapshot = null;
   state.projects = null;
   state.load = 0;
+  state.replyRefused = false;
   state.sessions = [
     session("ordinary", "Regular shell"),
     session("legacy", "Preserved run", { loopId: "retired-loop", status: "error" }),
@@ -1453,6 +1456,18 @@ describe("inbox answers", () => {
     fireEvent.change(within(screen.getByRole("region", { name: "Inbox" })).getByLabelText("Reply to Regular shell"), { target: { value: "hello" } });
     fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Send reply" }));
     await waitFor(() => expect(state.refreshSessionAttention).toHaveBeenCalledWith("ordinary"));
+  });
+  it("names the computer when a reply fails", async () => {
+    state.replyRefused = true;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    state.activity = new Map([["ordinary", { activity: "idle", attention: { type: "agent_needs_input" as const, title: "Review", message: "Inspect", receivedAt: 10, attentionId: "att-2", attentionSequence: 1 } }]]);
+    dashboard();
+    fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
+    const inbox = within(screen.getByRole("region", { name: "Inbox" }));
+    fireEvent.click(inbox.getByRole("button", { name: "Reply" }));
+    fireEvent.change(inbox.getByLabelText("Reply to Regular shell"), { target: { value: "hello there" } });
+    fireEvent.click(inbox.getByRole("button", { name: "Send reply" }));
+    expect(await inbox.findByText("alpha needs an ftown upgrade before replies can be sent.")).toBeTruthy();
   });
   it("does not re-read after an unstamped reply", async () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
