@@ -8,12 +8,14 @@ export function bridgeLetter(number: number): string {
   return label;
 }
 
-export function BridgeBadge({ bridge, full = false }: { bridge?: BridgeIdentity; full?: boolean }) {
+export function BridgeBadge({ bridge, full = false, responsive = false }: { bridge?: BridgeIdentity; full?: boolean;
+  /** The letter where space is short, the computer's name on a phone. */
+  responsive?: boolean }) {
   if (!bridge) return null;
   const letter = bridgeLetter(bridge.number);
-  return <span className={full ? "bridge-owner bridge-owner-full" : "bridge-owner"}
+  return <span className={full ? "bridge-owner bridge-owner-full" : responsive ? "bridge-owner bridge-owner-responsive" : "bridge-owner"}
     aria-label={`Computer ${letter}: ${bridge.name}`} title={bridge.name}>
     <span className="bridge-index">{letter}</span>
-    {full && <span className="bridge-owner-name">{bridge.name}</span>}
+    {(full || responsive) && <span className="bridge-owner-name">{bridge.name}</span>}
   </span>;
 }

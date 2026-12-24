@@ -5,7 +5,8 @@ import type { PullRequestStatus } from "../../../bridge/src/pull-request-status-
 
 interface PullRequestLinkProps { url?: string; badge?: boolean; onReview?: () => void }
 const compactStyle: CSSProperties = {
-  color: "var(--accent)", fontSize: 10, border: "1px solid var(--border-muted)", borderRadius: 3, padding: "1px 4px",
+  // Its own line height: the badge and its placeholder sit in parents with different ones, and must be the same size.
+  color: "var(--accent)", fontSize: 10, lineHeight: "15px", border: "1px solid var(--border-muted)", borderRadius: 3, padding: "1px 4px",
   display: "inline-block", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis",
 };
 function statusText(status?: PullRequestStatus): string {
