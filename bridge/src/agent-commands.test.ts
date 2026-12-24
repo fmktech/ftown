@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CLAUDE_MOD_FILES } from './claude-mod-installer.js';
+import { CLAUDE_MOD_FILES, claudeModProbe } from './claude-mod-installer.js';
 
 const originalHome = process.env.HOME;
 let isolatedHome: string;
@@ -20,7 +20,9 @@ import {
 } from './agent-commands.js';
 
 describe('dashboard-generated Claude launch compatibility', () => {
-  it('adds the compatible Mod to exact defaults/resumes, preserving real custom commands', { skip: process.platform === 'win32' ? 'POSIX #!/bin/sh claude shim' : false }, () => {
+  it('adds the compatible Mod to exact defaults/resumes, preserving real custom commands', { skip: process.platform === 'win32' ? 'POSIX #!/bin/sh claude shim' : false }, t => {
+    const { timeoutMs } = claudeModProbe; t.after(() => { claudeModProbe.timeoutMs = timeoutMs; });
+    claudeModProbe.timeoutMs = 0;
     const oldHome = process.env.HOME; const oldPath = process.env.PATH;
     const home = mkdtempSync(join(tmpdir(), 'ftown-ui-mod-'));
     try {

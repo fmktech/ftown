@@ -50,7 +50,15 @@ export function createClaudeModLaunchPath(defaultProbe: () => string): (options?
   };
 }
 
+/**
+ * How long `claude --version` may take before a launch goes on without the Mod. A test that starts a real executable sets
+ * 0 (no limit): how long its first start takes depends on the machine's load.
+ */
+export const claudeModProbe = { timeoutMs: 1500 };
+
+export const readClaudeVersion = (): string => execFileSync('claude', ['--version'], {
+  encoding: 'utf8', timeout: claudeModProbe.timeoutMs, maxBuffer: 8192, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+});
+
 /** Read-only, bounded compatibility probe; a missing/old CLI retains classic hooks. */
-export const claudeModLaunchPath = createClaudeModLaunchPath(() => execFileSync('claude', ['--version'], {
-  encoding: 'utf8', timeout: 1500, maxBuffer: 8192, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
-}));
+export const claudeModLaunchPath = createClaudeModLaunchPath(readClaudeVersion);

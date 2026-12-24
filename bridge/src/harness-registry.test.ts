@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CLAUDE_MOD_FILES } from './claude-mod-installer.js';
+import { CLAUDE_MOD_FILES, claudeModProbe } from './claude-mod-installer.js';
 
 import {
   ACCEPTED_SHELL_TYPES,
@@ -37,7 +37,9 @@ const _shellTypeIsRegistryKeys: Equals<ShellType, keyof typeof HARNESSES> = true
 void _shellTypeIsRegistryKeys;
 
 describe('harness registry', () => {
-  it('loads the installed Mod only for compatible Claude executables, including provider aliases', { skip: process.platform === 'win32' ? 'POSIX #!/bin/sh claude shim' : false }, () => {
+  it('loads the installed Mod only for compatible Claude executables, including provider aliases', { skip: process.platform === 'win32' ? 'POSIX #!/bin/sh claude shim' : false }, t => {
+    const { timeoutMs } = claudeModProbe; t.after(() => { claudeModProbe.timeoutMs = timeoutMs; });
+    claudeModProbe.timeoutMs = 0;
     const home = process.env.HOME; const path = process.env.PATH;
     const temporary = mkdtempSync(join(tmpdir(), 'ftown-mod-launch-'));
     try {

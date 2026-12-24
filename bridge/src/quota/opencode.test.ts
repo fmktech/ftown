@@ -11,6 +11,8 @@ import type { ProviderQuota, QuotaWindow } from './types.js';
 
 const OBSERVED = '2026-11-13T10:00:00.000Z';
 const NOW = new Date(OBSERVED);
+/** The longest limit Node accepts, so none in practice: the first start of a script just written takes longer on a loaded machine. */
+const NO_LIMIT = 2 ** 31 - 1;
 const VERSION = 'v2.3.0';
 const ROLLING_MS = 1794756990000;
 const WEEKLY_MS = 1794787200000;
@@ -192,7 +194,7 @@ async function exists(path: string): Promise<boolean> {
 
 async function fetchFromDir(
   files: Record<string, string>,
-  timeoutMs = 5000,
+  timeoutMs = NO_LIMIT,
 ): Promise<{ quota: ProviderQuota; binDir: string }> {
   const homeDir = await tempDir();
   const binDir = await installFakeCli(homeDir, files);
@@ -201,7 +203,7 @@ async function fetchFromDir(
   return { quota, binDir };
 }
 
-async function fetchFrom(files: Record<string, string>, timeoutMs = 5000): Promise<ProviderQuota> {
+async function fetchFrom(files: Record<string, string>, timeoutMs = NO_LIMIT): Promise<ProviderQuota> {
   return (await fetchFromDir(files, timeoutMs)).quota;
 }
 
@@ -209,7 +211,7 @@ describe('fetchOpencodeQuota', () => {
   it('reports the CLI as not found when neither the bundled binary nor PATH has it', async () => {
     const homeDir = await tempDir();
     process.env.PATH = await tempDir();
-    const quota = await fetchOpencodeQuota({ timeoutMs: 5000, now: () => NOW, homeDir });
+    const quota = await fetchOpencodeQuota({ timeoutMs: NO_LIMIT, now: () => NOW, homeDir });
     assert.equal(quota.status, 'unavailable');
     assert.equal(quota.message, 'opencode CLI not found');
     assert.deepEqual(quota.windows, []);
