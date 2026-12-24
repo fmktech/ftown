@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { listNativeSessions } from './native-session-list.js';
+import { shellEnvironment } from './update-options.js';
 import { loadAccounts } from './accounts.js';
 import { claudeConfigDir } from './config-dirs.js';
 import type { NativeSessionHarness, NativeSessionSummary } from './native-session-list.js';
@@ -763,6 +764,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
 
           try {
             const { stdout, stderr } = await execAsync(payload.command, {
+              env: shellEnvironment(process.env),
               cwd: payload.workingDir ?? process.cwd(),
               timeout: payload.timeout ?? 30000,
               maxBuffer: 1024 * 1024,

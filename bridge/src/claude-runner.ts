@@ -12,6 +12,7 @@ import {
   readAndClearExitCode,
   tmuxSessionName,
 } from './tmux.js';
+import { shellEnvironment } from './update-options.js';
 import { applyTerminalColorEnv } from './xterm-theme.js';
 import { directShellCommand } from './direct-shell.js';
 
@@ -249,7 +250,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
 
   private buildEnv(sessionId: string, options: RunOptions): Record<string, string> {
     const env: Record<string, string> = {
-      ...process.env as Record<string, string>,
+      ...shellEnvironment(process.env) as Record<string, string>,
     };
     // Cursor IDE sets NO_COLOR=1 on the bridge process; do not pass that to PTY agents.
     delete env.NO_COLOR;
