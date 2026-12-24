@@ -35,8 +35,9 @@ async function hashFile(path: string): Promise<{ hash: string; bytes: number; st
 /**
  * Every file of a skill, with the content hash the list shows. `strict` refuses what must not be shared; without it, for
  * giving a skill back, everything that can be copied is.
+ * `content` is strict too, but reads only what counts as content: what the list ignores, such as node_modules, never leaves the computer.
  */
-export async function readTree(path: string, strict: boolean): Promise<SkillTree> {
+export async function readTree(path: string, strict: boolean | 'content'): Promise<SkillTree> {
   const root = await realpath(path);
   const tree: SkillTree = { root, folders: [], files: [], bytes: 0, hash: '', modifiedAt: null, lines: [] };
   const content: Array<[string, string]> = [];
@@ -46,6 +47,7 @@ export async function readTree(path: string, strict: boolean): Promise<SkillTree
   for (let folder = pending.pop(); folder; folder = pending.pop()) {
     if (folder.depth > DEPTH) throw new SkillRefused(`${folder.path} is nested too deeply`);
     for await (const entry of await opendir(join(root, folder.path))) {
+      if (strict === 'content' && CLUTTER.has(entry.name)) continue;
       const name = join(folder.path, entry.name);
       const full = join(root, name);
       const shown = name.split(sep).join('/');

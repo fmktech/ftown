@@ -8,7 +8,8 @@ import type { PeerControl } from './peer-control.js';
 import type { BridgeSecurityService } from './security/bridge/security.js';
 import { classifyCommand, classifyHttp } from './security/bridge/permissions.js';
 import type { VerifiedApplication } from './security/protocol.js';
-import { createSkillService } from './skill-inventory.js';
+import { createSkillService, scanSkills } from './skill-inventory.js';
+import { createSkillSync, type SkillSync } from './skill-sync.js';
 import { createSkillSharing, skillChangeRequest } from './skill-sharing.js';
 import { runSkills, type SkillsAsk } from './skills-cli.js';
 import type { Skill, SkillInventory } from './skills-protocol.js';
@@ -89,8 +90,9 @@ test('a computer\'s name and message are printed as plain text, and an answer fo
 
 test('wrong options are explained', async () => {
   const never: SkillsAsk = async () => assert.fail('no request expected');
-  for (const [args, expected] of [[['copy'], /Unknown skills command/], [['share'], /Expected: ftown skills share <name>/], [['share', 'pdf', '--all'], /One computer at a time/],
-    [['remove', 'pdf', '--bridge', 'a', '--bridge', 'b'], /One computer at a time/], [['share', 'pdf', '--from', 'x', '--bridge', 'a'], /full path/], [['unshare', 'pdf', '--harness', 'claude'], /Unknown option/], [['diff', 'pdf', '--yes'], /Unknown option/],
+  for (const [args, expected] of [[['copy'], /Unknown skills command/], [['share'], /Expected: ftown skills share <name>/], [['share', 'pdf', '--all', '--bridge', 'a'], /Use one of --all, --bridge and --only-here/], [['pick', 'pdf'], /pick <name> here\|<computer>/], [['sync', 'pdf'], /Expected: ftown skills sync/],
+    [['diff', 'pdf', '--bridge', 'a', '--on', 'b'], /not both/], [['share', 'pdf', '--bridge', ','], /needs a value/],
+    [['remove', 'pdf', '--bridge', 'a', '--bridge', 'b'], /Use --bridge once/], [['share', 'pdf', '--from', 'x', '--on', 'a'], /full path/], [['unshare', 'pdf', '--harness', 'claude'], /Unknown option/], [['diff', 'pdf', '--yes'], /Unknown option/],
     [['share', 'pdf', '--harness', ','], /needs a value/], [['list', '--bridge', 'a', '--all-bridges'], /not both/], [['list', '--harness', 'x'], /Unknown harness/],
     [['list', '--harness', 'kimi-code'], /not known/], [['list', '--bridge', 'a', '--project', 'x'], /absolute/], [['list', '--wat'], /Unknown option/]] as const) {
     const { status, err } = await run([...args], never);
@@ -108,6 +110,9 @@ test('the request is a read for the command and the route, and only in that form
   assert.equal(classifyCommand('change_skill').permission, 'control');
   assert.deepEqual([classifyHttp('POST', '/api/skills/change').permission, classifyHttp('POST', '/api/skills/change').mutating], ['control', true]);
   assert.throws(() => classifyHttp('GET', '/api/skills/change'));
+  assert.deepEqual([classifyHttp('POST', '/api/skills/sync').permission, classifyHttp('POST', '/api/skills/sync').mutating], ['control', true]);
+  assert.throws(() => classifyHttp('GET', '/api/skills/sync'));
+  assert.throws(() => classifyHttp('POST', '/api/skills/sync?x=1'));
 });
 
 test('the route answers one page and refuses fields it does not know', async () => {
@@ -116,7 +121,7 @@ test('the route answers one page and refuses fields it does not know', async () 
     { bridgeId: 'a' } as Parameters<LocalApiServer['setSecurity']>[1], async () => null);
   const { total: _total, nextCursor: _next, ...inventory } = page('a', [skill('pdf', '1')]);
   server.setPeerControl({} as PeerControl, undefined, undefined, undefined, undefined, { ...createSkillService({ scan: async () => inventory as SkillInventory }),
-    sharing: { changing: () => false, catchUp: async () => [], resume: async () => null, request: async () => { throw new Error('Someone else changes skills'); } } });
+    sharing: { request: async () => { throw new Error('Someone else changes skills'); } } });
   const ask = (body?: unknown, path = '/api/skills') => server.dispatchSecure({
     principal: { endpoint: { id: 'peer', ownerId: 'o', kind: 'bridge', publicKey: '', createdAt: 0 }, permission: 'control' },
     application: { type: 'application', route: { kind: 'http', requestId: 'r', method: 'POST', path }, data: { ...(body !== undefined && { body }) }, mcp: null },
@@ -177,4 +182,61 @@ test('an older computer is named; the peer gets the same request', async () => {
   const old = await run(['unshare', 'pdf', '--bridge', 'desk'], async (_method, path, body) => { seen.push([path, body]); return { status: 403, body: { error: 'permission_denied' } }; });
   assert.deepEqual(seen, [['/api/peers/http', { bridge: 'desk', method: 'POST', path: '/api/skills/change', body: { action: 'unshare', name: 'pdf' }, timeoutMs: 60_000 }]]);
   assert.match(old.err, /desk does not accept this: its ftown is older than 0\.30\.125/);
+});
+
+test('two computers from the command line: share with all, who changed it, a question on both sides, and an end for all', async t => {
+  const syncs = new Map<string, SkillSync>();
+  const labels: Record<string, string> = { A: 'laptop', B: 'studio' };
+  const made = await Promise.all(['A', 'B'].map(async id => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skills-two-')));
+    const write = async (path: string, content: string) => { await mkdir(dirname(join(home, path)), { recursive: true }); await writeFile(join(home, path), content, { mode: path.startsWith('bin/') ? 0o755 : 0o644 }); };
+    await write('bin/claude', '#!/bin/sh\n');
+    const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: [], systemFolders: false };
+    const other = id === 'A' ? 'B' : 'A';
+    const sync = createSkillSync({ bridgeId: id, home, sharing: createSkillSharing(scan), peers: { list: () => [{ bridgeId: other, label: labels[other] }], allowed: async () => async () => {}, connect: async () => true,
+      linked: () => true, turn: () => () => {}, ask: async (_peer, body) => { try { return { status: 200, body: JSON.parse(JSON.stringify(await syncs.get(other)!.serve(id, body))) }; } catch (error) { return { status: 400, body: { error: (error as Error).message } }; } } } });
+    syncs.set(id, sync);
+    t.after(async () => { await sync.close(); await rm(home, { recursive: true, force: true }); });
+    const service = createSkillService({ scan: async () => sync.annotate(await scanSkills(scan)) });
+    const ask: SkillsAsk = async (_method, path, body) => {
+      const answer = async () => path === '/api/peers' ? { peers: [{ bridgeId: other, label: labels[other] }] } : path === '/api/skills' ? service.page({}) : path === '/api/skills/change' ? sync.request(skillChangeRequest(body))
+        : (body as { action: string }).action === 'now' ? sync.now() : sync.compare('pdf', (body as { with: string }).with);
+      try { return { status: 200, body: JSON.parse(JSON.stringify(await answer())) }; } catch (error) { return { status: 400, body: { error: (error as Error).message } }; }
+    };
+    return { write, cli: (...args: string[]) => run(args, ask) };
+  }));
+  const [a, b] = made;
+  const text = (body: string) => `---\nname: pdf\ndescription: d\n---\n${body}\n`;
+  await a.write('.claude/skills/pdf/SKILL.md', text('one'));
+  const asked = await a.cli('share', 'pdf', '--all');
+  assert.match(asked.out, /Computers: all your computers, also ones you add later\.\n\nAn edit on any of these computers reaches the others later without a question, new and changed scripts too/);
+  assert.equal(asked.status, 1);
+  assert.match((await a.cli('share', 'pdf', '--all', '--yes')).out, /It goes to the other computers as soon as they are connected/);
+  assert.match((await b.cli('sync')).out, /laptop: (took pdf|nothing new here)/);
+  await b.write('.ftown/shared-skills/pdf/SKILL.md', text('two'));
+  await b.write('.ftown/shared-skills/pdf/go.sh', 'true');
+  await b.cli('sync');
+  assert.match((await a.cli('list')).out, /pdf is synced with all your computers, also ones you add later\. Last change: studio, \d{4}-\d\d-\d\d \d\d:\d\d\. It brought new or changed scripts: go\.sh\.\n {2}studio: in sync/);
+
+  await b.cli('unshare', 'pdf', '--yes');
+  await b.write('.claude/skills/pdf/SKILL.md', text('three'));
+  await a.write('.ftown/shared-skills/pdf/SKILL.md', text('four'));
+  await a.cli('sync');
+  assert.match((await a.cli('list')).out, /studio: stopped syncing it/);
+  await b.cli('share', 'pdf', '--bridge', 'laptop', '--yes');
+  await b.cli('sync');
+  assert.match((await b.cli('list')).out, /laptop: changed on both sides\n {2}Compare: ftown skills diff pdf --bridge laptop\. Pick: ftown skills pick pdf here\|laptop/);
+  assert.match((await b.cli('diff', 'pdf', '--bridge', 'laptop')).out, /-three\n.*\+four/);
+  const pick = await b.cli('pick', 'pdf', 'laptop');
+  assert.match(pick.out, /The one here goes to the backup/);
+  assert.match(pick.err, /use --yes to pick it/);
+  assert.equal((await b.cli('pick', 'pdf', 'laptop', '--yes')).status, 0);
+  await b.cli('sync');
+  assert.match((await a.cli('list')).out, /studio: in sync/);
+
+  const end = await a.cli('remove', 'pdf', '--all', '--yes');
+  assert.match(end.out, /This deletes pdf on every computer that syncs it[^]*pdf is removed\. The other computers follow/);
+  await a.cli('sync');
+  assert.match((await b.cli('list')).out, /No skills found/);
+  assert.match((await b.cli('pick', 'pdf', 'here')).err, /nothing to pick/);
 });

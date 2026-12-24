@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HarnessAccount } from './accounts.js';
-import { locateSkills, mergeReaders, type LocatedSkill, type ScanOptions } from './skill-inventory.js';
+import { CLUTTER, locateSkills, mergeReaders, type LocatedSkill, type ScanOptions } from './skill-inventory.js';
 import { readFrontMatter } from './skill-front-matter.js';
 import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './skill-roots.js';
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
@@ -647,6 +647,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const pending = [''];
     for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
       for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
+        if (CLUTTER.has(entry.name)) continue;
         const name = join(folder, entry.name);
         const info = await lstat(join(root, name), { bigint: true });
         lines.push(`${name}\0${info.mode} ${info.size} ${info.mtimeNs} ${info.ctimeNs} ${info.ino}`);
@@ -662,7 +663,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const stamp = await stampOf(own);
     const known = looks.get(name);
     if (known?.stamp === stamp) return known;
-    const found = await readTree(own, true).then((tree): { tree?: SkillTree; refused?: string } => tree.files.some(file => file.path === 'SKILL.md') ? { tree } : { refused: 'It has no SKILL.md' },
+    const found = await readTree(own, 'content').then((tree): { tree?: SkillTree; refused?: string } => tree.files.some(file => file.path === 'SKILL.md') ? { tree } : { refused: 'It has no SKILL.md' },
       error => { if (error instanceof SkillRefused) return { refused: error.message }; throw error; });
     // Changed while it was read: the next look reads it again.
     if (await stampOf(own) === stamp) looks.set(name, { stamp, ...found }); else looks.delete(name);
@@ -775,7 +776,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       if (!skillNameSchema.safeParse(name).success) throw new SkillRefused('This skill is not synced here');
       const synced = syncedAs(await readRecord(home), name);
       if (synced?.state !== 'shared' || synced.hash !== hash) throw new SkillRefused('This version is not here any more');
-      const tree = await readTree(sharedFolder(home, name), true);
+      const tree = await readTree(sharedFolder(home, name), 'content');
       if (syncHash(tree) !== hash) throw new SkillRefused('This version is not here any more');
       return packSkill(tree);
     },

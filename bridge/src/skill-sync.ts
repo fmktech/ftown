@@ -54,6 +54,13 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   const parts = new Map<string, Pick<SkillListing, 'place' | 'skills' | 'problems'>>();
   const packs = new Map<string, { data: Promise<Buffer>; timer: NodeJS.Timeout }>();
   let closed = false;
+  const said = new Map<string, string>();
+  /** Once, not with every round. */
+  const complain = (peer: SyncPeer, error: unknown) => {
+    const text = message(error);
+    if (said.get(peer.bridgeId) !== text) log(`Skills were not synced with ${peer.label}: ${text}`);
+    said.set(peer.bridgeId, text);
+  };
 
   async function known(): Promise<Map<string, Heard>> {
     if (heard) return heard;
@@ -210,10 +217,11 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         // Nothing to say to a computer while neither of the two syncs anything.
         if (after.skills.length || after.problems.length || told.has(peer.bridgeId)) await tell(peer, after);
         done();
+        said.delete(peer.bridgeId);
         return { contact: 'ok', took };
       } catch (error) {
         if (error instanceof Outdated) { oldUntil.set(peer.bridgeId, now() + REFUSED_MS); return end('outdated', error.message); }
-        log(`Skills were not synced with ${peer.label}: ${message(error)}`);
+        complain(peer, error);
         return end('failed', message(error));
       }
     });
@@ -229,7 +237,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       const after = await mine();
       // Only news, so that two computers do not answer each other forever.
       if (digest(after) !== told.get(peer.bridgeId) && !closed) await tell(peer, after);
-    } catch (error) { log(`Skills were not synced with ${peer.label}: ${message(error)}`); }
+    } catch (error) { complain(peer, error); }
   });
   const places = new Map<string, SkillListing['place']>();
   
@@ -390,7 +398,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
             if (!theirs.busy || performance.now() > until) break;
             await new Promise(resolve => setTimeout(resolve, 200));
           }
-        } catch (error) { log(`Skills were not synced with ${peer.label}: ${message(error)}`); }
+        } catch (error) { complain(peer, error); }
         return { id: peer.bridgeId, name: nameOf(peer.bridgeId), state: contact, ...(text && { text }), took };
       })) };
     },

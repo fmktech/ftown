@@ -646,13 +646,28 @@ ftown skills diff release-notes         # compare the copies on this computer
 ftown skills share release-notes        # one copy, linked for every installed harness and account
 ftown skills unshare release-notes      # give every place its own copy back
 ftown skills remove release-notes       # delete a shared skill and its links
+
+ftown skills share release-notes --all             # sync it with all your computers
+ftown skills share release-notes --bridge studio   # or only with chosen ones
+ftown skills diff release-notes --bridge studio    # compare the one here with the one there
+ftown skills pick release-notes studio             # after changes on both: keep that one ("here" for this one)
+ftown skills unshare release-notes                 # this computer stops syncing it; --all: every computer does
+ftown skills remove release-notes --all            # delete it on every computer that syncs it
+ftown skills sync                                  # exchange changes now, not at the next round
 ```
 
 Copies are compared by content, so equal skills match whatever their folder, date or computer. Files such as `.DS_Store` and `.git` are ignored. Skills from plugins and claude.ai are listed as managed there. A computer that is offline or has an older ftown (before 0.30.121) is named, not shown as having no skills. Project skills are listed only for a folder you name with `--project`, or for the current folder. A skill with more than 2,000 files or 64 MB, or with links to files outside its folder, is listed but not compared. Which folders Kimi Code reads is not known yet. Only names, descriptions, paths, sizes, dates and content hashes leave a computer for this list. Comparing shows file contents, so it needs the same permission as a change.
 
 Sharing keeps one copy in `~/.ftown/shared-skills` and puts links to it into the folders the harnesses read. First you see the files, with scripts marked, and every place that changes. Copies that differ are never merged: pick one with `--from <folder>`. `--harness` and `--account` narrow the choice, though some harnesses also read Claude's folder; ftown names them. A harness or account you add later gets the skill with `ftown setup` or `ftown accounts add`. The same actions are in the opened skill in the dashboard. Without a terminal, every change needs `--yes`.
 
-What a change replaces goes to `~/.ftown/skill-backups`. ftown never deletes these backups; remove old ones yourself. If a change is interrupted, the next bridge start or skills change finishes or undoes it. ftown refuses skills of a project, a plugin, claude.ai or ftown itself, skills with a `.env` file or links to files outside their folder, and skills with more than 2,000 files or 20 MB. Each command changes one computer.
+What a change replaces goes to `~/.ftown/skill-backups`. ftown never deletes these backups; remove old ones yourself. If a change is interrupted, the next bridge start or skills change finishes or undoes it. ftown refuses skills of a project, a plugin, claude.ai or ftown itself, skills with a `.env` file or links to files outside their folder, and skills with more than 2,000 files or 20 MB.
+
+Nothing leaves a computer until you share a skill with others. With `--all`, a computer you add later gets it too. After that, an edit made on any of these computers reaches the others by itself, **new and changed scripts included**, so a script changed on one computer can then run on all of them. An edit travels when it has been unchanged for about half a minute. `ftown skills list` shows who changed a skill last, which scripts that brought, and how each computer stands. To take back an edit, share again with `--from` and a folder from the backups.
+
+- **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name.
+- **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, you are asked.
+- **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.131; an older one is named and skipped.
+- **What stays:** `.git`, `node_modules` and other ignored files are not sent, and each computer keeps its own. Two computers that use one home folder, for example on a network disk, do not sync with each other.
 
 ### Project workspaces and placement
 

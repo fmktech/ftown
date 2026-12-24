@@ -1,44 +1,68 @@
 import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { apiResponse, loadPointer } from './cli-client.js';
-import { extractBridgeOption } from './peers-cli.js';
-import { newestCopy, SKILL_UNFINISHED_TEXT, skillDoneText, skillRecoveredText, skillStepText } from './skills-matrix.js';
+import { localSyncSchema, SKILLS_SYNC_PATH, SKILLS_SYNC_SINCE, syncResultSchema } from './skill-sync-protocol.js';
+import { newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText } from './skills-matrix.js';
 import { errorText, skillsUsage, type SkillsAsk } from './skills-cli.js';
-import { skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
+import { plainText, SKILL_NAME_CHARS, skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
-interface Options { target: string | null; request: SkillChangeRequest; dryRun: boolean; yes: boolean; json: boolean }
+interface Options { /** Where it runs; null: here. */ target: string | null; /** For diff: the computer to compare with. */ against: string | null; request: SkillChangeRequest; dryRun: boolean; yes: boolean; json: boolean }
 
 function parse(raw: string[], cwd: string): Options {
-  // Before --bridge is read, which takes one computer.
-  if (raw.includes('--all') || raw.includes('--all-bridges')) throw new Error('One computer at a time for now: changing a skill on all computers is not possible yet. Use --bridge <peer> for another one');
-  if (raw.filter(arg => arg === '--bridge' || arg.startsWith('--bridge=')).length > 1) throw new Error('One computer at a time for now: use --bridge once');
-  const { args, target } = extractBridgeOption(raw);
-  const [action, ...rest] = args;
-  const request: SkillChangeRequest = { action: action as SkillChangeRequest['action'], name: '' };
-  const options: Options = { target: target ?? null, request, dryRun: false, yes: false, json: false };
-  const names: string[] = [];
+  const [action, ...rest] = raw;
+  const request: SkillChangeRequest = { action: (action === 'pick' ? 'share' : action) as SkillChangeRequest['action'], name: '' };
+  const options: Options = { target: null, against: null, request, dryRun: false, yes: false, json: false };
+  const listed = (text: string) => [...new Set(text.split(',').map(item => item.trim()).filter(Boolean))];
+  const names: string[] = [], bridges: string[] = [];
+  const computers = new Set<string>();
   for (let index = 0; index < rest.length; index++) {
     const [name, inline] = rest[index].split(/=(.*)/s);
+    const value = () => {
+      const given = inline ?? rest[++index];
+      if (!given || given.startsWith('--')) throw new Error(`${name} needs a value`);
+      return given;
+    };
     if (rest[index] === '--json') options.json = true;
     else if (rest[index] === '--dry-run' && action !== 'diff') options.dryRun = true;
     else if (rest[index] === '--yes' && action !== 'diff') options.yes = true;
+    else if (name === '--on') { if (options.target) throw new Error('Use --on once'); options.target = value(); }
+    else if (name === '--bridge') { const list = listed(value()); if (!list.length) throw new Error('--bridge needs a value'); bridges.push(...list); }
+    else if (rest[index] === '--all' && action === 'share') computers.add('all');
+    else if (rest[index] === '--only-here' && action === 'share') computers.add('here');
+    else if (rest[index] === '--all' && (action === 'unshare' || action === 'remove')) request.everywhere = true;
     else if (action === 'share' && ['--from', '--harness', '--account'].includes(name)) {
-      const value = inline ?? rest[++index];
-      if (!value || value.startsWith('--')) throw new Error(`${name} needs a value`);
-      if (name === '--from') {
-        if (target && !isAbsolute(value) && !value.startsWith('~/')) throw new Error('--from needs a full path or one that starts with ~/ for another computer');
-        request.from = value.startsWith('~/') ? value : resolve(cwd, value);
-      } else {
-        const list = [...new Set(value.split(',').map(item => item.trim()).filter(Boolean))];
+      const given = value();
+      if (name === '--from') request.from = given;
+      else {
+        const list = listed(given);
         if (!list.length) throw new Error(`${name} needs a value`);
-        const choice = list.includes('all') ? 'all' as const : list;
-        if (name === '--harness') request.harnesses = choice; else request.accounts = choice;
+        request[name === '--harness' ? 'harnesses' : 'accounts'] = list.includes('all') ? 'all' : list;
       }
     } else if (rest[index].startsWith('-')) throw new Error(`Unknown option ${rest[index]} for ${action}`);
     else names.push(rest[index]);
   }
+  if (action === 'pick') {
+    if (names.length !== 2) throw new Error('Expected: ftown skills pick <name> here|<computer>');
+    request.pick = names.pop()!;
+  }
   if (names.length !== 1) throw new Error(`Expected: ftown skills ${action} <name>`);
   request.name = names[0];
+  if (action === 'share') {
+    if (computers.size + (bridges.length ? 1 : 0) > 1) throw new Error('Use one of --all, --bridge and --only-here');
+    if (bridges.length) request.computers = bridges;
+    else if (computers.size) request.computers = computers.has('all') ? 'all' : 'here';
+  } else if (bridges.length) {
+    if (bridges.length > 1) throw new Error('Use --bridge once');
+    if (action === 'diff') options.against = bridges[0];
+    else if (options.target) throw new Error('Use --on or --bridge, not both');
+    // One computer ends something for itself: there is only one meaning.
+    else options.target = bridges[0];
+  }
+  if (options.against && options.target) throw new Error('Use --on or --bridge, not both');
+  if (request.from && !request.from.startsWith('~/')) {
+    if (options.target && !isAbsolute(request.from)) throw new Error('--from needs a full path or one that starts with ~/ for another computer');
+    if (!options.target) request.from = resolve(cwd, request.from);
+  }
   return options;
 }
 
@@ -50,11 +74,11 @@ function day(time: number | null): string {
   return `, changed ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
 }
 
-function planText(plan: SkillChangeAnswer): string {
-  const lines = [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
+function planText(plan: SkillChangeAnswer, names: ReadonlyMap<string, string>): string {
+  const lines = plan.fileCount === 0 ? [] : [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
   if (plan.fileCount > plan.files.length) lines.push(`  … and ${plan.fileCount - plan.files.length} more`);
   if (plan.steps.length) lines.push('', plan.done ? 'Changed:' : 'Changes:', ...plan.steps.map(step => `  ${step.path}: ${skillStepText(step)}`));
-  return [...lines, ...leftText(plan)].join('\n');
+  return [...lines, ...leftText(plan), ...skillSyncPlanText(plan, id => names.get(id) ?? id).flatMap(line => ['', line])].join('\n').trimStart();
 }
 function leftText(plan: SkillChangeAnswer): string[] {
   return [
@@ -79,6 +103,40 @@ export function diffLines(diff: SkillDiffAnswer): string {
   return lines.join('\n');
 }
 
+function question({ action, name, sync }: SkillChangeAnswer): string {
+  const everywhere = sync?.everywhere ? ' on every computer' : '';
+  if (action !== 'share') return `${action === 'unshare' ? 'Stop sharing' : 'Remove'} ${name}${everywhere}?`;
+  return sync?.computers ? `Share ${name} with ${sync.computers === 'all' ? 'all your computers' : 'these computers'}?` : `Share ${name}?`;
+}
+/** Names for the ids in an answer; the ids themselves when they cannot be read. */
+export async function computerNames(ask: SkillsAsk, plan?: Pick<SkillChangeAnswer, 'bridgeId' | 'sync'>): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  if (plan && !plan.sync) return names;
+  const listed = await ask('GET', '/api/peers').catch(() => null);
+  for (const { bridgeId, label } of (listed?.status === 200 ? (listed.body as { peers?: Array<{ bridgeId: string; label?: string }> } | null)?.peers : null) ?? []) names.set(bridgeId, plainText(label || bridgeId, SKILL_NAME_CHARS));
+  if (plan) names.set(plan.bridgeId, names.get(plan.bridgeId) ?? 'this computer');
+  return names;
+}
+
+const CONTACT_TEXT: Record<string, string> = { waiting: 'waiting', outdated: 'update needed', 'same-folder': 'nothing to sync', failed: 'failed' };
+export async function runSkillSync(raw: string[], deps: { ask?: SkillsAsk }, out: (text: string) => void, err: (text: string) => void): Promise<number> {
+  const json = raw.includes('--json');
+  try {
+    if (raw.slice(1).some(arg => arg !== '--json')) throw new Error('Expected: ftown skills sync [--json]');
+    const pointer = deps.ask ? null : loadPointer();
+    const ask: SkillsAsk = deps.ask ?? ((method, path, body) => apiResponse(pointer!, method, path, body));
+    const answer = await ask('POST', SKILLS_SYNC_PATH, { action: 'now' });
+    if (answer.status === 403) throw new Error(`The bridge of this computer is older than ${SKILLS_SYNC_SINCE}; restart it with the new version`);
+    if (answer.status !== 200) throw new Error(errorText(answer.body, answer.status));
+    const { computers } = syncResultSchema.parse(answer.body);
+    if (json) out(JSON.stringify({ computers }, null, 2));
+    else if (!computers.length) out('No other computer is paired with this one.');
+    else for (const { name, state, text, took } of computers) out(`${name}: ${state === 'ok' ? took.length ? `took ${took.join(', ')}` : 'nothing new here' : `${CONTACT_TEXT[state] ?? state}${text ? `; ${text}` : ''}`}`);
+    if (!json && computers.length) out('How each skill stands: ftown skills list');
+    return computers.every(({ state }) => state !== 'failed') ? 0 : 1;
+  } catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); return 1; }
+}
+
 async function askOnTerminal(question: string): Promise<boolean> {
   const terminal = createInterface({ input: process.stdin, output: process.stderr });
   try { return /^y(es)?$/i.test((await terminal.question(`${question} [y/N] `)).trim()); } finally { terminal.close(); }
@@ -90,6 +148,8 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
   try { options = parse(raw, deps.cwd ?? process.cwd()); }
   catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }
   const { request, target, json } = options;
+  const picking = request.pick !== undefined;
+  const verb = picking ? 'pick' : request.action;
   try {
     const pointer = deps.ask ? null : loadPointer();
     const ask: SkillsAsk = deps.ask ?? ((method, path, body) => apiResponse(pointer!, method, path, body));
@@ -97,18 +157,22 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       const answer = target === null ? await ask('POST', SKILLS_CHANGE_PATH, body)
         : await ask('POST', '/api/peers/http', { bridge: target, method: 'POST', path: SKILLS_CHANGE_PATH, body, timeoutMs: 60_000 });
       if (answer.status === 403) throw new Error(`${target ?? 'The bridge of this computer'} does not accept this: its ftown is older than ${SKILLS_CHANGE_SINCE}, or it does not let this computer make changes`);
-      if (answer.status !== 200) throw new Error(errorText(answer.body, answer.status));
+      const text = answer.status === 200 ? '' : errorText(answer.body, answer.status);
+      if (text === 'Invalid skills request' && (body.computers !== undefined || body.everywhere || body.pick !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot sync skills yet: its ftown is older than ${SKILLS_SYNC_SINCE}`);
+      if (text) throw new Error(text);
       return answer.body;
     };
     if (request.action === 'diff') {
-      const parsed = skillDiffSchema.safeParse(await send(request));
+      const compared = options.against === null ? null : await ask('POST', SKILLS_SYNC_PATH, localSyncSchema.parse({ action: 'compare', name: request.name, with: options.against }));
+      if (compared && compared.status !== 200) throw new Error(errorText(compared.body, compared.status));
+      const parsed = skillDiffSchema.safeParse(compared ? compared.body : await send(request));
       if (!parsed.success) throw new Error('Invalid skills answer');
       out(json ? JSON.stringify(parsed.data, null, 2) : diffLines(parsed.data));
       return 0;
     }
     const change = async (body: SkillChangeRequest) => {
       const parsed = skillChangeSchema.safeParse(await send(body));
-      if (!parsed.success || parsed.data.name !== request.name || parsed.data.action !== request.action) throw new Error('Invalid skills answer');
+      if (!parsed.success || parsed.data.name !== request.name || (!picking && parsed.data.action !== request.action)) throw new Error('Invalid skills answer');
       return parsed.data;
     };
     const plan = await change(request);
@@ -130,14 +194,15 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
     }
     if (plan.unfinished) err(SKILL_UNFINISHED_TEXT);
     if (plan.nothing) { out(json ? JSON.stringify(plan, null, 2) : [`${plan.name} is already shared like this. Nothing to do.`, ...leftText(plan)].join('\n')); return 0; }
-    if (!json) out(planText(plan));
+    const names = json ? new Map<string, string>() : await computerNames(ask, plan);
+    if (!json) out(planText(plan, names));
     if (options.dryRun) { out(json ? JSON.stringify(plan, null, 2) : '\nNothing was changed (--dry-run).'); return 0; }
     if (!options.yes) {
       const confirm = deps.confirm ?? (!deps.ask && !json && process.stdin.isTTY ? askOnTerminal : undefined);
-      if (confirm) { if (!await confirm(`${request.action === 'share' ? 'Share' : request.action === 'unshare' ? 'Stop sharing' : 'Remove'} ${plan.name}?`)) { err('Nothing was changed.'); return 1; } }
+      if (confirm) { if (!await confirm(question(plan))) { err('Nothing was changed.'); return 1; } }
       else {
         if (json) out(JSON.stringify(plan, null, 2));
-        err(`Nothing was changed. Look at the files and places${request.action === 'share' ? ', the scripts too' : ''}, then use --yes to ${request.action} it.`);
+        err(`Nothing was changed. Look at the files and places${plan.action === 'share' ? ', the scripts too' : ''}, then use --yes to ${verb} it.`);
         return 1;
       }
     }

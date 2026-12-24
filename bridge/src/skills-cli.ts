@@ -3,26 +3,33 @@ import { isAbsolute, resolve } from 'node:path';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
-import { compareSkills, installedReaders, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
-import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE } from './skills-protocol.js';
+import { compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, type Skill } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
-       ftown skills diff <name>
-       ftown skills share <name> [--from <folder>] [--harness a,b] [--account x,y] [--yes] [--dry-run]
-       ftown skills unshare <name> [--yes] [--dry-run]
-       ftown skills remove <name> [--yes] [--dry-run]
+       ftown skills diff <name> [--bridge <peer>]
+       ftown skills share <name> [--all | --bridge <peer>,… | --only-here] [--from <folder>] [--harness a,b] [--account x,y]
+       ftown skills unshare <name> [--all]
+       ftown skills remove <name> [--all]
+       ftown skills pick <name> here|<peer>
+       ftown skills sync
 
 list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state
-diff     Compare the copies of a skill on one computer
+diff     Compare the copies of a skill on this computer, or with --bridge the one here with the one another computer syncs
 share    Keep one copy in ~/.ftown/shared-skills and link it into the folder of every installed harness and account,
-         or only the chosen ones. Copies that differ: nothing happens until --from names the one to keep
-unshare  Put a real copy back in every place that has the link
-remove   Delete a shared skill and its links
+         or only the chosen ones. Copies that differ: nothing happens until --from names the one to keep.
+         With --all or --bridge other computers get it too, and later every edit made on any of them, scripts included
+unshare  Put a real copy back in every place that has the link. This computer stops syncing it; with --all every computer does
+remove   Delete a shared skill and its links, here or with --all on every computer that syncs it
+pick     After changes on two computers: keep the version here or that of the named computer, on all of them
+sync     Exchange changes with the other computers now; the bridge does it by itself every 30 seconds
 
 Without a terminal to ask on, a change needs --yes; otherwise the plan is shown and nothing is changed.
-What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it. --bridge and --json work with every command.
+What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it. To take back an edit, share again with
+--from and a folder in there. --dry-run and --json work with every change; --on <peer> makes it on another computer.
 
   --bridge <peer>    Another computer of this account (id, id prefix or name; see ftown bridges)
+  --only-here        No longer sync it with other computers
   --all-bridges      Compare every computer: one row per skill, one column per computer, "!" where copies differ
   --harness <name>   Only skills this harness reads (${SKILL_HARNESSES.join(', ')})
   --project <folder> Include the skills of this project folder. For this computer alone the current folder is the default;
@@ -107,13 +114,41 @@ function table(rows: string[][]): string {
   return rows.map(row => row.map((value, column) => column === row.length - 1 ? value : value.padEnd(widths[column])).join('  ').trimEnd()).join('\n');
 }
 
+/** How the synced skills of one computer stand on the others. */
+function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id: string) => string): string[] {
+  const at = all ? `${name}: ` : '';
+  const lines: string[] = [];
+  const say = (skill: string, states: NonNullable<Skill['sync']>['states']) => {
+    for (const { id, state, text } of states) if (!all || needsPick(state) || state === 'refused') lines.push(`${at}  ${nameOf(id)}: ${SKILL_SYNC_TEXT[state]}${text ? ` (${text})` : ''}`);
+    const open = states.find(({ state }) => needsPick(state));
+    if (!open) return;
+    // The other computer's own skill does not leave it: the choice is made where both can be seen.
+    if (open.state === 'different') lines.push(`${at}  Pick on ${nameOf(open.id)}: ftown skills pick ${skill} here|${nameOf(inventory!.bridgeId)}`);
+    else lines.push(`${at}  Compare: ftown skills diff ${skill} --bridge ${nameOf(open.id)}. Pick: ftown skills pick ${skill} here|${nameOf(open.id)}`);
+  };
+  const seen = new Set<string>();
+  for (const { name: skill, sync } of inventory!.skills) {
+    if (!sync || seen.has(skill)) continue;
+    seen.add(skill);
+    if (sync.computers) lines.push(`${at}${skill} is synced with ${skillComputersText(sync.computers, nameOf)}. Last change: ${nameOf(sync.by!)}, ${stamp(sync.at!)}.`
+      + (sync.brought.length ? ` It brought new or changed scripts: ${sync.brought.join(', ')}${sync.more ? ` and ${sync.more} more` : ''}.` : ''));
+    else lines.push(`${at}${skill} is not synced here.`);
+    if (sync.problem) lines.push(`${at}  Here: ${sync.problem}`);
+    say(skill, sync.states);
+  }
+  for (const { name: skill, states } of inventory!.syncQuestions ?? []) { lines.push(`${at}${skill} is not on this computer.`); say(skill, states); }
+  return lines;
+}
+const stamp = (time: number) => { const two = (value: number) => String(value).padStart(2, '0'), at = new Date(time); return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`; };
+
 interface Deps { ask?: SkillsAsk; name?: string; cwd?: string; out?: (text: string) => void; err?: (text: string) => void; /** Absent without a terminal to ask on. */ confirm?: (question: string) => Promise<boolean> }
 
 export async function runSkills(raw: string[], deps: Deps = {}): Promise<number> {
   const out = deps.out ?? console.log;
   const err = deps.err ?? console.error;
   if (!raw.length || raw.includes('--help') || raw.includes('-h')) { out(skillsUsage); return 0; }
-  if (['share', 'unshare', 'remove', 'diff'].includes(extractBridgeOption(raw).args[0])) return (await import('./skills-change-cli.js')).runSkillChange(raw, deps, out, err);
+  if (raw[0] === 'sync') return (await import('./skills-change-cli.js')).runSkillSync(raw, deps, out, err);
+  if (['share', 'unshare', 'remove', 'diff', 'pick'].includes(raw[0])) return (await import('./skills-change-cli.js')).runSkillChange(raw, deps, out, err);
   let options: Options;
   try { options = parse(raw); }
   catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }
@@ -139,7 +174,10 @@ export async function runSkills(raw: string[], deps: Deps = {}): Promise<number>
           (readers.length ? readers : readersOf([copy]).map(reader => `(${reader})`)).join(', ') || '-', copy.places[0].path];
       }))]));
     } else if (ready.length) out('No skills found.');
+    const synced = ready.some(({ inventory }) => inventory!.syncQuestions || inventory!.skills.some(skill => skill.sync));
+    const names = synced ? await (await import('./skills-change-cli.js')).computerNames(ask) : new Map<string, string>();
     const notes = [
+      ...ready.flatMap(computer => syncLines(computer, options.all, id => id === computer.id ? computer.name : names.get(id) ?? computers.find(other => other.id === id)?.name ?? id)),
       ...rows.some(row => row.differs) ? ['"!" marks a skill whose copies have different content.'] : [],
       ...options.all && rows.some(row => row.cells.some(cell => cell.state === 'missing' || cell.state === 'unknown')) ? ['"-" not there, "?" not known.'] : [],
       ...!options.all && rows.some(row => row.cells[0].copies.some(copy => readersOf([copy]).length && !installedReaders([copy], computers[0].inventory).length))

@@ -156,6 +156,31 @@ test('an older ftown that ended the sharing meanwhile only took this computer ou
   assert.equal(await a.sharing.sync.take('B', await b.version(), null), 'nothing');
 });
 
+test('a bad edit from another computer is taken back with a version from the backup, everywhere', async t => {
+  const { a, b } = await pair(t);
+  await a.edit('bad');
+  await a.version('now');
+  await b.take(a);
+  const [folder] = await readdir(join(b.home, '.ftown/skill-backups/pdf'));
+  const done = await b.change({ action: 'share', name: 'pdf', from: `~/.ftown/skill-backups/pdf/${folder}/shared` });
+  assert.deepEqual([done.done, done.sync!.computers], [true, 'all']);
+  assert.equal(await a.take(b), 'fetched');
+  assert.deepEqual([await a.read(), await b.read()], ['one', 'one']);
+});
+
+test('files that never travel do not stop a skill, however many there are', async t => {
+  const { a, b } = await pair(t);
+  for (let index = 0; index < 2_100; index++) await a.write(`${own}/node_modules/m${index}.js`, '');
+  await a.edit('two');
+  assert.deepEqual((await a.version('now')).version, { A: 2 });
+  assert.equal(await b.take(a), 'fetched');
+  assert.deepEqual((await readdir(join(b.home, own))).sort(), ['SKILL.md', 'run.sh']);
+  await b.edit('three');
+  await b.version('now');
+  assert.equal(await a.take(b), 'fetched');
+  assert.deepEqual([await a.read(), (await readdir(join(a.home, own, 'node_modules'))).length], ['three', 2_100]);
+});
+
 test('a password file added later stops the skill here and is never sent', async t => {
   const { a, b } = await pair(t);
   await a.write(`${own}/.env`, 'KEY=1');
