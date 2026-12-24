@@ -30,8 +30,8 @@ function RawDiff({ diff }: { diff: string }) {
   </div>;
 }
 
-export function PullRequestReview({ session, client, userId, visible, readable, securityGeneration, sendCommand, subscribeAuthority, onClose, expanded, onExpand }: {
-  session: Session | null; client: MessageClient | null; userId: string; visible: boolean; readable: boolean; securityGeneration: number;
+export function PullRequestReview({ session, computerName, client, userId, visible, readable, securityGeneration, sendCommand, subscribeAuthority, onClose, expanded, onExpand }: {
+  session: Session | null; computerName?: string; client: MessageClient | null; userId: string; visible: boolean; readable: boolean; securityGeneration: number;
   sendCommand: BridgeRpc["sendCommand"]; subscribeAuthority?: (listener: () => void) => () => void; onClose: () => void; expanded: boolean; onExpand: () => void;
 }) {
   const { state, refresh } = usePullRequestReview({ session, client, userId, visible, readable, securityGeneration, sendCommand, subscribeAuthority });
@@ -72,7 +72,7 @@ export function PullRequestReview({ session, client, userId, visible, readable, 
         </div>}
       </div>
     </> : <div className="pr-review-main">
-      <ReviewStatusView state={state} pullRequestUrl={pr?.url ?? null} onRetry={refresh} />
+      <ReviewStatusView state={state} computerName={computerName} pullRequestUrl={pr?.url ?? null} onRetry={refresh} />
     </div>}
   </section>;
 }

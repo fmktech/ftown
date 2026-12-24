@@ -54,7 +54,7 @@ it("labels computer scope explicitly while keeping default account authority sep
   expect(screen.getByRole("heading", { name: "Computer access" })).toBeTruthy();
   expect(screen.getByRole("list", { name: "Approved devices" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Account access" })).toBeNull();
-  expect(screen.getByText(/Approvals apply only to this computer/)).toBeTruthy();
+  expect(screen.getByText(/Approvals apply only to that computer/)).toBeTruthy();
   view.rerender(<SecurityAccessMap {...data} />);
   expect(screen.getByRole("heading", { name: "Account access" })).toBeTruthy();
   expect(screen.getByRole("list", { name: "Account devices" })).toBeTruthy();

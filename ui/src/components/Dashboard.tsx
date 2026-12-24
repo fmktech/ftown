@@ -1,5 +1,6 @@
 "use client";
 
+import { nameComputer } from "@/lib/computer-name";
 import { projectLabeler } from "@/lib/session-project";
 import { BridgeBadge } from "./BridgeBadge";
 import { usePeerRoutes } from "@/hooks/usePeerRoutes";
@@ -315,7 +316,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
   const sessionClipboard = useSessionClipboard(rpc);
-  const { sessions: rawSessions, listed: sessionsListed, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
+  const { sessions: rawSessions, listing, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
@@ -397,7 +398,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
 
   const hasBridges = readyBridges.length > 0;
   // Until the computers are known and one has listed its sessions, an empty list does not mean that there are none.
-  const connecting = hasBridges ? !sessionsListed : workspaceComputers
+  const connecting = hasBridges ? listing === "waiting" : workspaceComputers
     ? workspaceComputers.some(computer => computer.connecting || computer.path === "Reconnecting")
     : connectionStatus === "connecting" || (connectionStatus === "connected" && !presenceLoaded) || bridges.some(bridge => securityRuntime?.state(bridge.bridgeId).status === "connecting");
   const computerCount = workspaceComputers?.length ?? bridges.length;
@@ -575,7 +576,7 @@ PY`;
     const session = sessions.find(item => item.id === entry.session.id && item.bridgeId === entry.session.bridgeId);
     const newer = !!notice && (notice.attentionSequence ?? notice.receivedAt) > (entry.notice.attentionSequence ?? entry.notice.receivedAt);
     return { ...entry, session: session ?? entry.session, closed: newer ? "replaced" : "closed",
-      replyDisabledReason: session ? replyBlockedReason(session, commandReadyIds, canReply) : "This session is not available any more." };
+      replyDisabledReason: session ? replyBlockedReason(session, bridgeIdentities.get(session.bridgeId)?.name || entry.bridgeName, commandReadyIds, canReply) : "This session is not available any more." };
   };
   // The pane shows one item: a closed one with typed text stays in it before the next item takes the place.
   const { kept: keptWaiting, onDraft: onWaitingDraft } = useKeptDrafts(selectedWaitingEntry ? [selectedWaitingEntry] : [], describeClosed);
@@ -767,60 +768,68 @@ PY`;
     previousShownAttention.current = shownAttention;
     if (shownAttention && shownAttention !== previous && !isDesktop && (mobileTab === "terminal" || mobileTab === "overview")) setMobileTab("preview");
   }, [shownAttention, isDesktop, mobileTab]);
-  const replyToInbox = async (entry: InboxEntry, message: string): Promise<void> => {
+  /** Runs an inbox action; its messages then name the computer of the session. */
+  const namingComputer = <Input, Result extends void | AttentionAnswerSubmitResult>(run: (entry: InboxEntry, input: Input) => Promise<Result>) => async (entry: InboxEntry, input: Input): Promise<Result> => {
+    const named = (text: string) => nameComputer(text, bridgeIdentities.get(entry.session.bridgeId)?.name);
+    try {
+      const result = await run(entry, input);
+      return result && { ...result, message: named(result.message) };
+    } catch (error) { throw error instanceof Error ? new Error(named(error.message), { cause: error }) : error; }
+  };
+  const replyToInbox: (entry: InboxEntry, message: string) => Promise<void> = namingComputer(async (entry, message: string) => {
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     const notice = sessionActivity.get(entry.session.id)?.attention;
     // A closed item says so itself; the text typed for it still goes to its session, under the item's own id.
     if (entry.closed) return replyChildAttention(entry, message);
     if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) throw new Error("This message has changed. Review the latest notice.");
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
+    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect the computer that runs this session before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
     await queueSessionReply(rpc.sendCommand, accountId ?? userId, { ...entry, session: current }, message);
     if (entry.notice.attentionId) await refreshSessionAttention(current.id);
-  };
-  const answerInbox = async (entry: InboxEntry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => {
+  });
+  const answerInbox = namingComputer(async (entry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => {
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     const notice = sessionActivity.get(entry.session.id)?.attention;
     if (!current || !notice || noticeKey(current.id, notice) !== noticeKey(entry.session.id, entry.notice)) return { ok: false, message: "This message has changed. Review the latest notice." };
     if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
+    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect the computer that runs this session before replying." };
     if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
     const result = await answerSessionAttention(current.id, notice, answers);
     return attentionAnswerSubmitResult(current.name || current.prompt?.slice(0, 36) || "Session", result);
-  };
+  });
   /** The entry is the session's live inbox item (same guarded path as the inbox). */
   const isLiveEntry = (entry: InboxEntry): boolean => {
     const notice = sessionActivity.get(entry.session.id)?.attention;
     return !!notice && !!entry.notice.attentionId && notice.attentionId === entry.notice.attentionId
       && noticeKey(entry.session.id, notice) === noticeKey(entry.session.id, entry.notice);
   };
-  const answerChildAttention = async (entry: InboxEntry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => {
+  const answerChildAttention = namingComputer(async (entry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => {
     if (isLiveEntry(entry)) return answerInbox(entry, answers);
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     if (!current) return { ok: false, message: "The session is unavailable. Reconnect and try again." };
     if (current.status !== "running") return { ok: false, message: "This session is no longer running. Open it to check." };
-    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect this computer before replying." };
+    if (!commandReadyIds.has(current.bridgeId)) return { ok: false, message: "Reconnect the computer that runs this session before replying." };
     if (!canReply(current.bridgeId)) return { ok: false, message: "This browser does not have permission to answer this session." };
     // Same answer_session_attention RPC the inbox uses; the bridge allows a human answer to a parent-routed item.
     const result = await answerAttentionItem(current.id, entry.notice, answers);
     return attentionAnswerSubmitResult(current.name || current.prompt?.slice(0, 36) || "Session", result);
-  };
+  });
   const dismissChildAttention = async (entry: InboxEntry) => {
     if (isLiveEntry(entry)) { await clearSessionAttention(entry.session.id, entry.notice); return; }
     if (!entry.notice.attentionId) throw new Error("This message has changed. Review the latest notice.");
     await dismissAttentionItem(entry.session.id, entry.notice.attentionId);
   };
-  const replyChildAttention = async (entry: InboxEntry, message: string): Promise<void> => {
+  const replyChildAttention: (entry: InboxEntry, message: string) => Promise<void> = namingComputer(async (entry, message: string) => {
     if (!entry.closed && isLiveEntry(entry)) return replyToInbox(entry, message);
     const current = sessions.find(session => session.id === entry.session.id && session.bridgeId === entry.session.bridgeId);
     if (!current) throw new Error("The session is unavailable. Reconnect and try again.");
     if (current.status !== "running") throw new Error("This session is no longer running. Open it to check.");
-    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect this computer before replying.");
+    if (!commandReadyIds.has(current.bridgeId)) throw new Error("Reconnect the computer that runs this session before replying.");
     if (!canReply(current.bridgeId)) throw new Error("This browser does not have permission to reply to this session.");
     await queueSessionReply(rpc.sendCommand, accountId ?? userId, { ...entry, session: current }, message);
     await refreshSessionAttention(current.id);
-  };
+  });
 
   const handleCreateSession = useCallback(
     async (prompt: string, options: CreateSessionOptions): Promise<void> => {
@@ -1081,7 +1090,7 @@ PY`;
 
           <span style={{ width: 1, height: 16, background: "var(--border-muted)" }} />
 
-          <HeaderTooltip label={hasBridges ? "Create a new session" : "No computers connected — start a bridge first"} focusable={!hasBridges}>
+          <HeaderTooltip label={hasBridges ? "Create a new session" : "No computers connected — start ftown on one first"} focusable={!hasBridges}>
           <button
             className="btn-accent"
             aria-label="Create a new session"
@@ -1116,7 +1125,7 @@ PY`;
             onClick={() => setShowToken(!showToken)}
             style={showToken ? { color: "var(--accent)", borderColor: "var(--accent-dim)" } : {}}
           >
-            Connect a bridge
+            Connect a computer
           </button>}
 
         </div>
@@ -1124,7 +1133,7 @@ PY`;
         <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
           <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] ${workspaceStatus ? "min-w-0" : "shrink-0"}`}>
             <HeaderTooltip label={workspaceComputers ? `Computers: ${onlineComputers} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
-              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]">
+              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} computers; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]">
                 <span className="hidden items-center gap-1 md:flex"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span>
                 <span className="flex items-center gap-1.5 whitespace-nowrap md:hidden"><StatusDot kind={onlineComputers > 0 ? "running" : "disconnected"} pulse={false} />
                   <span>{workspaceComputers ? `${onlineComputers} of ${computerCount}` : computerCount}<span className="max-[359px]:hidden"> computer{computerCount === 1 ? "" : "s"}</span></span></span>
@@ -1176,7 +1185,7 @@ PY`;
             </svg>
           </a></HeaderTooltip>
           {!isDesktop && workspaceComputers && onDisconnect && <button type="button" className="btn-ghost flex min-h-11 items-center gap-2 text-left" onClick={() => { closeNavigation(); onDisconnect(); }}>
-            <NavigationIcon kind="switch" /><span>Return to bridges</span>
+            <NavigationIcon kind="switch" /><span>Return to computers</span>
           </button>}
           <div ref={userMenuRef} hidden={!isDesktop} style={{ position: "relative" }}>
             <HeaderTooltip label={`Account: ${userId}`}>
@@ -1272,7 +1281,7 @@ PY`;
                     e.currentTarget.style.background = "none";
                   }}
                 >
-                  {workspaceComputers ? "Return to bridges" : localMode ? "Forget this browser" : "Disconnect"}
+                  {workspaceComputers ? "Return to computers" : localMode ? "Forget this browser" : "Disconnect"}
                 </button>
               </div>
             )}
@@ -1299,7 +1308,7 @@ PY`;
           }}
         >
           <div className="mb-2" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            Connect a bridge:
+            Connect a computer:
           </div>
           <div className="flex items-center justify-between mb-2">
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -1361,7 +1370,7 @@ PY`;
             {startCommand}
           </code>
           <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
-            Use this instead of npx — the installed copy is what lets the bridge install updates from this dashboard. Open a new terminal if ftown isn't found.
+            Use this instead of npx — the installed copy is what lets ftown install updates from this dashboard. Open a new terminal if ftown isn't found.
           </div>
           <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
             After the first start, approve the computer here:{" "}
@@ -1514,7 +1523,7 @@ PY`;
           </section>}
           <div className="flex-1 overflow-y-auto">
             <SessionList
-              offlineBridges={offlineBridges} connecting={connecting}
+              offlineBridges={offlineBridges} emptyText={connecting ? "Connecting…" : hasBridges && listing === "silent" ? "The computers did not answer. Reconnect to try again." : undefined}
               boards={{ projects: projectDirectory.projects, activeProjectId: openBoard?.id,
                 homes: updateIds.map(id => ({ id, label: bridgeIdentities.get(id)?.name || id })),
                 move: async (project, target) => {
@@ -1585,7 +1594,7 @@ PY`;
         {/* Terminal area */}
         <main aria-hidden={!isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 flex-col min-h-0 min-w-0 ${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}>
           {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
-            unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home bridge online · no data connection" : "Waiting for a secure connection to the home bridge") : "Home bridge offline"}
+            unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home computer online · no data connection" : "Waiting for a secure connection to the home computer") : "Home computer offline"}
             online={updateIds.includes(openBoard.bridgeId)}
             bridgeNames={new Map(securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => [b.bridgeId, bridgeIdentities.get(b.bridgeId)?.name ?? (b.label || b.bridgeId)]))}
             onOpenSession={handleSelectSession}
@@ -1607,7 +1616,7 @@ PY`;
               entries={inbox} waitingCount={waitingCount} openInbox={openInboxFromNotification} />} onClose={() => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); }}
             onOpenSession={id => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }} onDismiss={entry => clearSessionAttention(entry.session.id, entry.notice)} onReply={replyToInbox} onAnswer={answerInbox} />
           <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
-          <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && !selectedOffline && commandReadyIds.has(selectedSession.bridgeId)} offlineNotice={selectedOfflineNotice} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} openAttentionFront={openAttention?.front ?? true} onOpenAttentionChange={handleOpenAttentionChange} onOpenAttentionFront={setOpenAttentionFront} onOpenAttentionPane={setOpenAttentionPane} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} describeClosed={describeClosed} attention={paneEntry ? { entry: paneEntry, onDraft: onWaitingDraft, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
+          <SessionWorkspace computerName={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId)?.name : undefined} visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && !selectedOffline && commandReadyIds.has(selectedSession.bridgeId)} offlineNotice={selectedOfflineNotice} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} openAttentionFront={openAttention?.front ?? true} onOpenAttentionChange={handleOpenAttentionChange} onOpenAttentionFront={setOpenAttentionFront} onOpenAttentionPane={setOpenAttentionPane} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} describeClosed={describeClosed} attention={paneEntry ? { entry: paneEntry, onDraft: onWaitingDraft, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
           <Terminal
             key={selectedComputer ? `${selectedComputer.bridgeId}:${selectedComputer.terminalGeneration}` : undefined}
             workspacePath={workspacePath}

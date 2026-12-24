@@ -292,10 +292,10 @@ export class SecureMessageClient implements MessageClient {
           : await direct(bridgeId, request, body, ms, path === "attached", mark);
       } catch (error) {
         if (!attempted && error instanceof SecurityError && !error.retryable) throw error;
-        throw new RequestRouteError(attempted ? "unconfirmed" : "unsent", "The connection to the bridge was lost before it answered.");
+        throw new RequestRouteError(attempted ? "unconfirmed" : "unsent", "The connection to the computer was lost before it answered.");
       }
       if (!handle) {
-        if (attempted) throw new RequestRouteError("unconfirmed", "The bridge did not confirm this action.");
+        if (attempted) throw new RequestRouteError("unconfirmed", "The computer did not confirm this action.");
         return null;
       }
       return { answer: handle.answer.then(reply => {
@@ -306,10 +306,10 @@ export class SecureMessageClient implements MessageClient {
           this.deliverDirect(bridgeId, route.requestId, { success: false, error: "Encrypted request rejected", data: { code: body.code } });
           return;
         }
-        throw new RequestRouteError("unconfirmed", "The bridge did not confirm this action.");
+        throw new RequestRouteError("unconfirmed", "The computer did not confirm this action.");
       }, (error: unknown) => {
         const unsent = error instanceof Error && error.name === "DirectUnsentError";
-        throw new RequestRouteError(unsent ? "unsent" : "unconfirmed", "The connection to the bridge was lost before it answered.");
+        throw new RequestRouteError(unsent ? "unsent" : "unconfirmed", "The connection to the computer was lost before it answered.");
       }) };
     };
 
@@ -330,7 +330,7 @@ export class SecureMessageClient implements MessageClient {
       const unknown = !readOnly && error.delivery === "unconfirmed";
       this.deliverDirect(bridgeId, route.requestId, {
         success: false,
-        error: unknown ? error.message + " Delivery may be uncertain; refresh before retrying." : "No data connection to the bridge. Reconnect a direct link and try again.",
+        error: unknown ? error.message + " Delivery may be uncertain; refresh before retrying." : "No data connection to the computer. Reconnect a direct link and try again.",
         data: { code: unknown ? "outcome_unknown" : "no_data_connection" },
       });
     };
@@ -543,14 +543,14 @@ export class SecureMessageClient implements MessageClient {
       return [bridgeId];
     }
     if (value.type === "list_sessions") return this.securityRuntime.pinnedBridges().filter(pin => !["revoked", "key_changed"].includes(this.securityRuntime.state(pin.bridgeId).status)).map(pin => pin.bridgeId);
-    throw new SecurityError("wrong_context", "Select an approved bridge before issuing this command");
+    throw new SecurityError("wrong_context", "Select an approved computer before issuing this command");
   }
   publish(channel: string, input: unknown, options: MessagePublishOptions = {}): Promise<unknown> {
     try {
       if (options.delivery) options.delivery.phase = "queued";
       const value = applicationJson(input);
       const targets = this.targets(value, channel);
-      if (!targets.length) throw new SecurityError("approval_required", "No approved bridge is available");
+      if (!targets.length) throw new SecurityError("approval_required", "No approved computer is available");
       // Relay reconnection invalidates queued relay work, while established direct links have a separate lifetime.
       const relayBound = !this.securityRuntime.accountManaged || (record(value) && typeof value.type === "string" && isRelayControlCommand(value.type));
       const generation = this.generation;
@@ -603,7 +603,7 @@ export class SecureMessageClient implements MessageClient {
         } else if (canUseBroker) {
           await publishBroker();
         } else {
-          const message = "No data connection to the bridge. Reconnect a direct link and try again.";
+          const message = "No data connection to the computer. Reconnect a direct link and try again.";
           if (route.kind !== "command" || typeof packet.requestId !== "string") throw new Error(message);
           this.deliverDirect(bridgeId, route.requestId, { success: false, error: message, data: { code: "no_data_connection" } });
         }

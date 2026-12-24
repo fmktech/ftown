@@ -874,15 +874,39 @@ it("addresses session actions to the observed owner and ignores sessions with no
 
 it("says whether any computer has answered with its sessions, and starts again for another account", () => {
   const h = setup(true);
-  expect(h.result.current.listed).toBe(false);
+  expect(h.result.current.listing).toBe("waiting");
   h.reply(h.request(), [], "a");
   expect(h.result.current.sessions).toEqual([]);
-  expect(h.result.current.listed).toBe(true);
+  expect(h.result.current.listing).toBe("done");
   h.rerender({ userId: "someone-else", selectedUsageView: null });
-  expect(h.result.current.listed).toBe(false);
+  expect(h.result.current.listing).toBe("waiting");
 });
 it("does not wait for ever when a computer refuses to list its sessions", () => {
   const h = setup(true);
   h.reply(h.request(), [], "a", false);
-  expect(h.result.current.listed).toBe(true);
+  expect(h.result.current.listing).toBe("done");
+});
+it("gives up waiting when no computer answers either request, and recovers with a later answer", () => {
+  const h = setup(true, 5_000);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(h.result.current.listing).toBe("waiting");
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(h.result.current.listing).toBe("silent");
+  h.refresh();
+  expect(h.result.current.listing).toBe("waiting");
+  h.reply(h.request(), [row("late")], "a");
+  expect(h.result.current.listing).toBe("done");
+  expect(h.ids()).toEqual(["late"]);
+});
+it("does not report silence over a list that has arrived, or while a newer request still waits", () => {
+  const answered = setup(true, 5_000);
+  act(() => vi.advanceTimersByTime(5_000));
+  answered.reply(answered.request(), [row("here")], "a");
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(answered.result.current.listing).toBe("done");
+  const h = setup(true, 5_000);
+  act(() => vi.advanceTimersByTime(8_000));
+  h.refresh();
+  act(() => vi.advanceTimersByTime(3_000));
+  expect(h.result.current.listing).toBe("waiting");
 });

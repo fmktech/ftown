@@ -4,7 +4,7 @@ export function projectDatabaseError(message: string) {
 
 export function ProjectDatabaseUpdate({ bridgeName, onOpenUpdates }: { bridgeName: string; onOpenUpdates?: () => void }) {
   return <p role="alert" className="my-2 flex flex-wrap items-center gap-2">
-    <span>A bridge on {bridgeName} is too old to read this project database. Check for an older running copy or update the bridge.</span>
-    {onOpenUpdates && <button type="button" className="btn-ghost" onClick={onOpenUpdates}>Bridge updates</button>}
+    <span>ftown on {bridgeName} is too old to read this project database. Check for an older running copy or update ftown.</span>
+    {onOpenUpdates && <button type="button" className="btn-ghost" onClick={onOpenUpdates}>ftown updates</button>}
   </p>;
 }

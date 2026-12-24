@@ -1,5 +1,6 @@
 "use client";
 
+import { nameComputer } from "@/lib/computer-name";
 import { sessionLineage } from "@/lib/session-lineage";
 import { formatResources, ramCapacity, type HostResources } from "@/lib/host-resources";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
@@ -316,7 +317,7 @@ function getSubmitModifier(): "metaKey" | "ctrlKey" {
   return /mac/i.test(platform) ? "metaKey" : "ctrlKey";
 }
 
-function ProviderTokenHint({ provider, envVar, flavor }: { provider: string; envVar: string; flavor: string }) {
+function ProviderTokenHint({ provider, envVar, flavor, computer }: { provider: string; envVar: string; flavor: string; computer?: string }) {
   const [copied, setCopied] = useState(false);
   const command = `ftown env set ${flavor} <token>`;
 
@@ -333,7 +334,7 @@ function ProviderTokenHint({ provider, envVar, flavor }: { provider: string; env
   return (
     <div className="px-3 py-2.5 border border-[var(--border-default)] rounded-[var(--radius-sm)] bg-[var(--bg-base)]">
       <div className="text-xs text-[var(--text-muted)]">
-        Register your {provider} token on the bridge machine — the bridge maps it onto the session&apos;s auth var:
+        Register your {provider} token on {computer ?? "the selected computer"} — ftown maps it onto the session&apos;s auth var:
       </div>
       <div className="flex items-center gap-2 mt-1.5">
         <code className="flex-1 text-xs text-[var(--accent)] font-mono break-all">
@@ -349,7 +350,7 @@ function ProviderTokenHint({ provider, envVar, flavor }: { provider: string; env
         </button>
       </div>
       <div className="text-[11px] text-[var(--text-faint)] mt-1.5">
-        Or export <span className="font-mono">{envVar}</span> where the bridge launches (e.g. <span className="font-mono">~/.zshrc</span>). Tokens never pass through the UI.
+        Or export <span className="font-mono">{envVar}</span> where ftown starts (e.g. <span className="font-mono">~/.zshrc</span>). Tokens never pass through the UI.
       </div>
     </div>
   );
@@ -467,6 +468,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   const computerProblem = pinnedBridgeId && !selectedBridge
     ? `${bridgeNames.current.get(pinnedBridgeId) ?? pinnedBridgeId.slice(0, 8)} is ${online.has(pinnedBridgeId) ? "not allowed for this project" : "offline"}. Choose another computer to start this session.`
     : undefined;
+  const selectedName = selectedBridge && computerName(selectedBridge, bridges);
   const hostname = selectedBridge?.hostname ?? "";
   const localParent = parent?.bridgeId === effectiveBridgeId ? parent : undefined;
   const parentPolicies = lineage?.chain.flatMap(row =>
@@ -475,13 +477,13 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     ? parentPolicies.reduce((allowed, policy) => allowed.filter(id => policy.includes(id))) : undefined;
   let parentProblem: string | undefined;
   if (parentSessionId && !parent) {
-    parentProblem = "Reconnect the selected parent bridge to create a subsession.";
+    parentProblem = "Reconnect the selected parent computer to create a subsession.";
   } else if (lineage?.problem === "cycle" || lineage?.problem === "owner") {
     parentProblem = "The selected session has an invalid parent link.";
   } else if (lineage && lineage.chain.length > 32) {
     parentProblem = "This session has reached the maximum nesting depth of 32.";
   } else if (effectiveBridgeId && parent?.parentSessionId && !upgradedBridges?.has(effectiveBridgeId)) {
-    parentProblem = "Update the destination bridge to FTown 0.30.72 or later to create a nested subsession.";
+    parentProblem = "Update the destination computer to FTown 0.30.72 or later to create a nested subsession.";
   }
   const accountHarness: AccountHarness | null = shellType === "claude" || shellType === "codex" ? shellType : null;
   const currentAccounts = accountsView?.bridgeId === effectiveBridgeId ? accountsView : null;
@@ -550,18 +552,18 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
           const unsupported = response.error === "Unknown command type: get_accounts";
           const starting = code === "bridge_starting";
           setAccountsView({ bridgeId: effectiveBridgeId, status: unsupported ? "unsupported" : "error", accounts: [], error: unsupported
-            ? "Update this computer's bridge to choose registered accounts."
-            : starting ? "This computer is still starting. Try again shortly." : "Could not load accounts from this computer." });
+            ? "Update ftown on the selected computer to choose registered accounts."
+            : starting ? "The selected computer is still starting. Try again shortly." : "Could not load accounts from the selected computer." });
           return;
         }
         const accounts = parseAccounts(response.data);
         setAccountsView(accounts === null
-          ? { bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not read the accounts returned by this computer." }
+          ? { bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not read the accounts returned by the selected computer." }
           : { bridgeId: effectiveBridgeId, status: "ready", accounts });
       } catch (error) {
         if (!cancelled) {
           console.warn(`[get_accounts] ${diagnosticContext} send:${error instanceof Error && error.message === "get_accounts timed out" ? "timeout" : "rejected"}`);
-          setAccountsView({ bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not load accounts from this computer." });
+          setAccountsView({ bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not load accounts from the selected computer." });
         }
       }
     })();
@@ -695,7 +697,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     if (parentProblem) return;
     if (!(inheritedProject || projectName.trim())) { setSubmitError("Enter a project name."); return; }
     if (computerProblem) return;
-    if (!effectiveBridgeId) { setSubmitError("No eligible bridge is connected."); return; }
+    if (!effectiveBridgeId) { setSubmitError("No eligible computer is connected."); return; }
     if (accountBlocked) {
       setSubmitError(accountsLoading ? "Wait for accounts to finish loading." : "This parent does not allow an account for the selected shell.");
       return;
@@ -753,7 +755,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     try {
       if (newBoard && createProjectBoard) {
         const home = boardHome || effectiveBridgeId;
-        if (!home) throw Error("Choose a home bridge for the project.");
+        if (!home) throw Error("Choose a home computer for the project.");
         await createProjectBoard(projectName.trim(), home);
       }
       // Agents read a first argument that starts with "-" as an option, and a single word such as "update" as a subcommand.
@@ -887,7 +889,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
             <input id="ns-project" className={INPUT_CLASS + " min-h-10 text-sm"} maxLength={256} required value={inheritedProject || projectName}
               list="hosted-projects" disabled={Boolean(inheritedProject)} onChange={event => setProjectName(event.target.value)} />
             <datalist id="hosted-projects">{[...new Set(hostedProjects)].map(name => <option key={name} value={name} />)}</datalist>
-            {newBoard && <label className="mt-2 block text-sm">Home bridge for new project
+            {newBoard && <label className="mt-2 block text-sm">Home computer for new project
               <select className={INPUT_CLASS} value={boardHome || effectiveBridgeId || ""} onChange={e => setBoardHome(e.target.value)}>
                 {bridges.map(b => <option key={b.bridgeId} value={b.bridgeId}>{b.hostname || b.bridgeId}</option>)}
               </select>
@@ -941,7 +943,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
                 className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-pending)] bg-[rgba(255,170,0,0.08)] text-xs text-[var(--status-pending)] flex items-start gap-2"
               >
                 <span aria-hidden>⚠</span>
-                <span>{allowed ? "No allowed bridges are connected for this project." : "No bridges connected. Run ftown start on a computer first."}</span>
+                <span>{allowed ? "No allowed computers are connected for this project." : "No computers connected. Run ftown start on one first."}</span>
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -973,7 +975,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
               <div className="empty:hidden">
             {shellType === "zai" && (
               <div className="mt-3 space-y-2">
-                <ProviderTokenHint provider="z.ai" envVar="ZAI_API_TOKEN" flavor="zai" />
+                <ProviderTokenHint computer={selectedName} provider="z.ai" envVar="ZAI_API_TOKEN" flavor="zai" />
                 {(["opus", "sonnet", "haiku"] as const).map((slot) => (
                   <div key={slot}>
                     <label htmlFor={`ns-zai-${slot}`} className="block text-xs text-[var(--text-faint)] mb-1 uppercase tracking-wider">
@@ -1001,16 +1003,16 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
             )}
 
             {shellType === "kimi" && (
-              <ProviderTokenHint provider="Kimi" envVar="KIMI_API_TOKEN" flavor="kimi" />
+              <ProviderTokenHint computer={selectedName} provider="Kimi" envVar="KIMI_API_TOKEN" flavor="kimi" />
             )}
 
             {shellType === "deepseek" && (
-              <ProviderTokenHint provider="DeepSeek" envVar="DEEPSEEK_API_TOKEN" flavor="deepseek" />
+              <ProviderTokenHint computer={selectedName} provider="DeepSeek" envVar="DEEPSEEK_API_TOKEN" flavor="deepseek" />
             )}
 
             {shellType === "fireworks" && (
               <div className="mt-3 space-y-2">
-                <ProviderTokenHint provider="Fireworks" envVar="FIREWORKS_API_TOKEN" flavor="fireworks" />
+                <ProviderTokenHint computer={selectedName} provider="Fireworks" envVar="FIREWORKS_API_TOKEN" flavor="fireworks" />
                 {(["opus", "sonnet", "haiku"] as const).map((slot) => (
                   <div key={slot}>
                     <label htmlFor={`ns-fw-${slot}`} className="block text-xs text-[var(--text-faint)] mb-1 uppercase tracking-wider">
@@ -1195,12 +1197,12 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
                 {choices.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.label}</option>)}
               </select>
               <p id="ns-account-help" className="mt-1 text-xs text-[var(--text-faint)]">
-                {accountsLoading ? "Loading accounts…" : parentPolicy !== undefined ? "Only accounts allowed by the parent are available." : "Uses the account configured on the selected computer."}
+                {accountsLoading ? "Loading accounts…" : parentPolicy !== undefined ? "Only accounts allowed by the parent are available." : `Uses the account configured on ${selectedName ?? "the selected computer"}.`}
               </p>
               {needsReplacement && <p role="alert" className="mt-1 text-xs text-[var(--status-pending)]">The requested account could not be verified. Choose another account or retry loading accounts.</p>}
             </div>}
             {currentAccounts?.error && <div className="mt-1 flex items-center gap-2 text-xs text-[var(--status-pending)]" role="status">
-              <span>{currentAccounts.error}</span>
+              <span>{nameComputer(currentAccounts.error, selectedName)}</span>
               {currentAccounts.status === "error" && <button type="button" className="btn-ghost shrink-0" onClick={() => setAccountsReload(value => value + 1)}>Retry</button>}
             </div>}
             {incompatibleInheritance && <p role="alert" className="text-xs text-[var(--status-pending)]">This child shell cannot inherit the parent&apos;s account. Choose a compatible shell or a different parent.</p>}
@@ -1261,7 +1263,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
               }}
               onFocus={() => setShowSuggestions(true)}
               onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
-              placeholder={localParent?.workingDir ?? "Use the project directory on this bridge"}
+              placeholder={localParent?.workingDir ?? `Use the project directory on ${selectedName ?? "the selected computer"}`}
               className={INPUT_CLASS + " text-sm"}
               onKeyDown={handleKeyDown}
             />
@@ -1335,6 +1337,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
               </div>
             ) : (
               <ClaudeSessionPicker
+                computer={selectedName}
                 bridgeId={effectiveBridgeId}
                 workingDir={workingDir.trim()}
                 account={shellType === "claude" ? selectedAccount : "default"}

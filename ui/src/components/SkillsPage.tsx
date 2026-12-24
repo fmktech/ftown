@@ -29,12 +29,12 @@ const CELL: Record<SkillCell["state"], { mark: string; text: string }> = {
 };
 
 /** Icons of the harnesses that read these copies; faded when none of their programs is on that computer. */
-function Harnesses({ copies, inventory }: { copies: readonly Skill[]; inventory?: SkillInventory }) {
-  const installed = installedReaders(copies, inventory);
+function Harnesses({ copies, computer }: { copies: readonly Skill[]; computer: SkillComputer }) {
+  const installed = installedReaders(copies, computer.inventory);
   const shown = installed.length ? installed : readersOf(copies);
   if (!shown.length) return null;
   const names = shown.map(harnessName).join(", ");
-  return <span className="skills-harnesses" data-installed={installed.length > 0} title={installed.length ? `Read by ${names}` : `${names}: not installed on this computer`}>
+  return <span className="skills-harnesses" data-installed={installed.length > 0} title={installed.length ? `Read by ${names}` : `${names}: not installed on ${computer.name}`}>
     <span className="sr-only">{installed.length ? `, read by ${names}` : `, for ${names}, not installed`}</span>
     <span aria-hidden="true">{shown.map(id => <HarnessIcon key={id} harness={id as ShellType} size={15} title={harnessName(id)} />)}</span>
   </span>;
@@ -64,7 +64,7 @@ function isOlder(version: string | undefined, than: string): boolean {
 }
 /** Why skills cannot be changed on a computer now. */
 function blockedReason(computer: SkillsComputer | undefined): string | undefined {
-  if (!computer?.ready) return `${computer?.name ?? "This computer"} is offline or not connected. Its skills can be changed when it is back.`;
+  if (!computer?.ready) return `${computer?.name ?? "The selected computer"} is offline or not connected. Its skills can be changed when it is back.`;
   if (isOlder(computer.version, SKILLS_CHANGE_SINCE)) return `${computer.name} needs ftown ${SKILLS_CHANGE_SINCE} or later to share skills (it has ${computer.version}). Update it in Computers.`;
   return computer.control === false ? `This browser may look at ${computer.name}, but not change it.` : undefined;
 }
@@ -258,7 +258,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                   {shown.map(computer => {
                     const cell = row.cells.find(candidate => candidate.computerId === computer.id)!;
                     return <td role="cell" key={computer.id} data-state={cell.state}><span className="skills-cell-name" aria-hidden="true">{computer.name}</span>
-                      <span className="skills-cell"><StateLabel cell={cell} managed={managed} alone={alone} /><Harnesses copies={cell.copies} inventory={computer.inventory} /></span></td>;
+                      <span className="skills-cell"><StateLabel cell={cell} managed={managed} alone={alone} /><Harnesses copies={cell.copies} computer={computer} /></span></td>;
                   })}
                   {/* Phones show this line instead of one line per computer. */}
                   {absent.length > 0 && <td role="cell" className="skills-absent">Missing on {absent.map(computer => computer.name).join(", ")}</td>}

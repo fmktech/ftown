@@ -67,8 +67,8 @@ interface SessionListProps {
   onDismissBlock?: (session: Session) => Promise<void>;
   /** Computers that are currently unreachable, by bridgeId. Their sessions are greyed and their actions disabled. */
   offlineBridges?: ReadonlyMap<string, OfflineBridge>;
-  /** The sessions are not known yet, so an empty list says nothing. */
-  connecting?: boolean;
+  /** Why the list is empty, when that is not because there are no sessions. */
+  emptyText?: string;
 }
 
 type ContextMenuState = { kind: "session"; session: Session; x: number; y: number };
@@ -442,7 +442,7 @@ export function SessionList({
   onHandoff,
   onDismissBlock,
   offlineBridges,
-  connecting,
+  emptyText,
 }: SessionListProps) {
   const [handoffTarget, setHandoffTarget] = useState<Session | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -1136,8 +1136,8 @@ export function SessionList({
       throw new Error("Choose an unused project name.");
     }
     const hosted = boards?.projects.filter(project => project.name === from) ?? [];
-    if (hosted.length > 1) throw new Error("Multiple home bridges have a board with this name.");
-    if (hosted[0] && !boards?.homes.some(home => home.id === hosted[0].bridgeId)) throw new Error("The project home bridge is offline.");
+    if (hosted.length > 1) throw new Error("Multiple home computers have a board with this name.");
+    if (hosted[0] && !boards?.homes.some(home => home.id === hosted[0].bridgeId)) throw new Error("The project home computer is offline.");
     pendingRename.current = to ? { from, to } : null;
     for (const root of projects.get(from) ?? []) await transferTree(root, to ?? "", false, to ? hosted[0]?.id : undefined);
     if (hosted[0]) await boards!.change(hosted[0], to);
@@ -1266,7 +1266,7 @@ export function SessionList({
         {Array.from(projects.keys()).filter(project => hiddenProjects.has(project)).map(project =>
           <button type="button" className="btn-ghost block text-xs" key={project} onClick={() => toggleProject(project)}>Show {project || "No project"}</button>)}
       </details>}
-      {!projects.size && !collapsed && <p className="p-4 text-xs text-[var(--text-muted)]">{connecting ? "Connecting…" : "No sessions yet"}</p>}
+      {!projects.size && !collapsed && <p className="p-4 text-xs text-[var(--text-muted)]">{emptyText ?? "No sessions yet"}</p>}
       {!collapsed && <button type="button" className="btn-ghost m-2 text-left text-sm" onClick={() => {
         setAdopting(null); setNewProject(""); setMoveError(null);
       }}>+ Create project</button>}
@@ -1275,7 +1275,7 @@ export function SessionList({
         submit={async () => {
           const name = newProject.trim();
           if (boards) {
-            if (!home) throw Error("Connect a home bridge first.");
+            if (!home) throw Error("Connect a home computer first.");
             if (boards.projects.some(project => project.name === name)) throw Error("This project already has a board.");
             const project = await boards.create(name, home);
             setSavedProjects(previous => new Set([...previous].filter(p => p !== name)));
@@ -1286,9 +1286,9 @@ export function SessionList({
         <label className="block text-sm">Project name
           <input className="mt-1 w-full rounded border border-[var(--border-muted)] p-2" maxLength={256} value={newProject}
             disabled={!!adopting} onChange={event => setNewProject(event.target.value)} /></label>
-        {boards && <label className="block text-sm">Home bridge
+        {boards && <label className="block text-sm">Home computer
           <select className="mt-1 w-full rounded border border-[var(--border-muted)] p-2" value={home} onChange={event => setChosenHome(event.target.value)}>
-            {!boards.homes.length && <option value="">No connected bridge</option>}
+            {!boards.homes.length && <option value="">No connected computer</option>}
             {boards.homes.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
           </select></label>}
       </SidebarFormDialog>}
