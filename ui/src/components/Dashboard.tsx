@@ -873,6 +873,7 @@ PY`;
 
   const handleCloneSession = useCallback((session: Session) => {
     setSessionDefaults({
+      source: `clone:${session.id}`,
       projectName: session.projectName,
       workingDir: session.workingDir,
       bridgeId: session.bridgeId,
@@ -1514,7 +1515,7 @@ PY`;
             onOpenSession={handleSelectSession}
             onLaunch={ticketId => {
               setLaunchTicket({ project: openBoard, ticketId });
-              setSessionDefaults({ projectName: openBoard.name });
+              setSessionDefaults({ projectName: openBoard.name, source: `ticket:${ticketId}` });
               setShowNewSession(true);
             }}
             send={rpc.sendCommand} sessions={sessions} attentionIds={new Set(openAttentionBySession.keys())}

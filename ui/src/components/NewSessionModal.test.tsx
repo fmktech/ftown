@@ -385,7 +385,10 @@ it("restricts typed project names to eligible bridges and blocks an empty allowl
   fireEvent.change(project, { target: { value: "Closed" } });
   expect((screen.getByRole("button", { name: "Create Session" }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.change(project, { target: { value: "Build" } });
-  expect((screen.getAllByRole("radio") as HTMLInputElement[]).map(option => option.value)).toEqual(["b"]);
+  expect((screen.getAllByRole("radio") as HTMLInputElement[]).map(option => [option.value, option.checked])).toEqual([["b", false]]);
+  expect(screen.getByRole("alert").textContent).toContain("first is not allowed for this project");
+  expect((screen.getByRole("button", { name: "Create Session" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("radio", { name: /second/ }));
   fireEvent.click(screen.getByRole("button", { name: "Create Session" }));
   expect(submit).toHaveBeenCalledWith("", expect.objectContaining({ projectName: "Build", bridgeId: "b", workingDir: undefined }));
 });
@@ -496,4 +499,96 @@ it("names each computer, counts its live sessions and marks a busy one", () => {
     bridges={[...bridges, { ...bridges[1], bridgeId: "c0ffee00-1111" }]} sessions={[row("1", "running"), row("2", "pending"), row("3", "completed")]} resourcesByBridge={new Map<string, import("@/lib/host-resources").HostResources>([["a", load], ["b", { ...load, cpuPercent: 12, memoryPressure: "warning" }]])} />);
   expect((screen.getAllByRole("radio") as HTMLInputElement[]).map(option => option.closest("label")!.textContent)).toEqual([
     "first91% CPU · 2 GB free2 sessions, busy", "second (b)12% CPU · 2 GB free0 sessions, low memory", "second (c0ffee00)0 sessions"]);
+});
+
+function reopenable(first: SessionDefaults | undefined, onSubmit = vi.fn(async () => undefined as void)) {
+  const props = { onClose: vi.fn(), onSubmit, bridges, sessions: [{ ...parent, allowedAccounts: undefined }], hostedProjects: ["storefront", "infra"], sendCommand: vi.fn(async () => ({ requestId: "accounts", success: true, data: { accounts } })) };
+  const view = render(<NewSessionModal {...props} isOpen defaults={first} />);
+  return { ...props, open: (defaults?: SessionDefaults, online = bridges) => view.rerender(<NewSessionModal {...props} bridges={online} isOpen defaults={defaults} />),
+    close: () => view.rerender(<NewSessionModal {...props} isOpen={false} defaults={undefined} />) };
+}
+
+it.each<[string, SessionDefaults | undefined]>([
+  ["another project", { projectName: "infra" }],
+  ["a subsession", { projectName: "storefront", parentSessionId: "parent" }],
+  ["a ticket of the same project", { projectName: "storefront", source: "ticket:7" }],
+  ["a clone", { projectName: "storefront", source: "clone:parent" }],
+  ["no project", undefined],
+])("never shows a kept task in a window opened for %s", (_name, other) => {
+  const h = reopenable({ projectName: "storefront" });
+  fireEvent.change(task(), { target: { value: "Deploy the storefront" } });
+  fireEvent.keyDown(task(), { key: "Escape" });
+  h.close();
+  h.open(other);
+  expect(task().value).toBe("");
+});
+
+it("brings a kept task back together with everything it was meant for", async () => {
+  const h = reopenable(undefined);
+  await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).disabled).toBe(false));
+  fireEvent.change(task(), { target: { value: "Deploy" } });
+  fireEvent.change(screen.getByLabelText("Project"), { target: { value: "infra" } });
+  fireEvent.click(screen.getByRole("radio", { name: /second/ }));
+  await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).disabled).toBe(false));
+  fireEvent.change(screen.getByLabelText(/Parent Session/), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Account"), { target: { value: "spare" } });
+  fireEvent.change(screen.getByLabelText(/Working Directory/), { target: { value: "/srv/infra" } });
+  fireEvent.keyDown(task(), { key: "Escape" });
+  h.close();
+  h.open(undefined);
+  await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).disabled).toBe(false));
+  await act(async () => { fireEvent.click(create()); });
+  expect(h.onSubmit).toHaveBeenCalledWith("Task:\nDeploy", expect.objectContaining({ projectName: "infra", bridgeId: "b", account: "spare", workingDir: "/srv/infra" }));
+});
+
+it("cannot be closed while a start is running, so a late answer never clears a later window", async () => {
+  let finish!: () => void;
+  const h = reopenable({ projectName: "storefront", shellType: "shell" }, vi.fn(() => new Promise<void>(resolve => { finish = resolve; })));
+  fireEvent.change(task(), { target: { value: "npm test" } });
+  fireEvent.click(create());
+  fireEvent.keyDown(task(), { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("dialog").parentElement!);
+  expect(h.onClose).not.toHaveBeenCalled();
+  expect(task().readOnly).toBe(true);
+  expect(screen.getByRole("status").textContent).toBe("Starting…");
+  await act(async () => finish());
+  expect(h.onClose).toHaveBeenCalledTimes(1);
+});
+
+it.each<[string, SessionDefaults, () => void, typeof bridges]>([
+  ["the user chose", { projectName: "storefront", shellType: "shell" }, () => fireEvent.click(screen.getByRole("radio", { name: /second/ })), [bridges[0]]],
+  ["the window was opened for", { projectName: "storefront", shellType: "shell", bridgeId: "b" }, () => {}, [bridges[0]]],
+  ["was shown when the task was typed", { projectName: "storefront", shellType: "shell" }, () => fireEvent.change(task(), { target: { value: "make" } }), [bridges[1]]],
+])("never sends a task to another computer when the one %s goes offline", async (_name, defaults, choose, left) => {
+  const h = reopenable(defaults);
+  choose();
+  const name = left[0].bridgeId === "a" ? "second" : "first";
+  h.open(defaults, left);
+  expect(screen.getByRole("alert").textContent).toContain(`${name} is offline`);
+  expect(create().disabled).toBe(true);
+  fireEvent.keyDown(task(), { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(task(), { key: "Enter", metaKey: true });
+  expect(h.onSubmit).not.toHaveBeenCalled();
+  h.open(defaults, bridges);
+  expect((screen.getByRole("radio", { name: new RegExp(name) }) as HTMLInputElement).checked).toBe(true);
+  h.open(defaults, left);
+  fireEvent.click(screen.getByRole("radio"));
+  await act(async () => { fireEvent.click(create()); });
+  expect(h.onSubmit).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ bridgeId: left[0].bridgeId }));
+});
+
+it.each([["update", "Task:\nupdate"], ["/review", "/review"], ["Fix it", "Fix it"]])("keeps a one-word task from running a subcommand: %s", async (typed, sent) => {
+  const onSubmit = renderModal({ projectName: "P", shellType: "cursor" });
+  fireEvent.change(task(), { target: { value: typed } });
+  await act(async () => { fireEvent.click(create()); });
+  expect(onSubmit).toHaveBeenCalledWith(sent, expect.anything());
+});
+
+it("opens More options for a remembered provider, and says that a timed-out start may have worked", async () => {
+  localStorage.setItem("ftown:lastSessionDefaults", JSON.stringify({ shellType: "zai" }));
+  reopenable({ projectName: "storefront" }, vi.fn(async () => { throw new Error("create_session timed out"); }));
+  expect(more().open).toBe(true);
+  await act(async () => { fireEvent.click(create()); });
+  expect(screen.getByText(/may have started anyway/).textContent).toContain("Check the session list");
 });
