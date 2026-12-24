@@ -17,6 +17,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanup, PeerConnection } from 'node-datachannel';
 import { LocalApiServer } from './local-api-server.js';
+import { createSkillService } from './skill-inventory.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder-transfer-protocol.js';
 import { generateEndpoint, open, seal } from './security/crypto.js';
@@ -917,6 +918,8 @@ test('a browser resolves attention through an authenticated peer with the relay 
     let response: CommandResponse | undefined;
     await createCommandHandler({ bridgeId: security.bridgeId, security, peerControl: peers, attentionStore: attention,
       hostResources: async () => ({ sampledAt: 123, cpuPercent: 25, freeRamBytes: 50, totalRamBytes: 100, freeDiskBytes: 200 }),
+      skills: createSkillService({ scan: async () => ({ bridgeId: security.bridgeId, takenAt: 1, harnesses: [], incomplete: false, issues: [], skills: [
+        { name: 'pdf', description: '', source: 'user', state: 'ok', hash: null, files: 1, bytes: 1, modifiedAt: 1, places: [{ path: '~/x', readers: [] }] }] }) }),
       sessionController: { get: async () => ({ id: sessionId, bridgeId: desk.bridgeId, status: 'running' }) } as unknown as SessionController,
       publishCommandResponse: async value => { response = value; } })(message.application.data as unknown as Command, message);
     assert.ok(response);
@@ -961,6 +964,12 @@ test('a browser resolves attention through an authenticated peer with the relay 
   const resources = await send('get_host_resources', {});
   assert.equal(resources.success, true);
   assert.equal((await decrypt(browser, desk, resources.data.packet, innerChannel, 'application')).data.response.data.hostResources.cpuPercent, 25);
+  const skills = await send('list_skills', {});
+  assert.equal(skills.success, true);
+  const listed = (await decrypt(browser, desk, skills.data.packet, innerChannel, 'application')).data.response;
+  assert.deepEqual([listed.success, listed.data.bridgeId, listed.data.skills[0].name], [true, desk.bridgeId, 'pdf']);
+  const refused = await send('list_skills', { path: '/etc' });
+  assert.equal((await decrypt(browser, desk, refused.data.packet, innerChannel, 'application')).data.response.success, false);
   const resolved = await send('resolve_session_attention', { sessionId, eventId: event.id });
   assert.equal(resolved.success, true);
   assert.equal((await decrypt(browser, desk, resolved.data.packet, innerChannel, 'application')).data.response.success, true);

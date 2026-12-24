@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Command, CommandResponse } from "@/types";
+import type { Skill } from "../../../bridge/src/skills-protocol";
+import { SkillsPage } from "./SkillsPage";
+
+afterEach(cleanup);
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
+
+const skill = (name: string, hash: string | null, harness = "claude", extra: Partial<Skill> = {}): Skill => ({ name, description: `About ${name}`, source: "user", state: "ok",
+  hash: hash && hash.repeat(64), files: 3, bytes: 2048, modifiedAt: 1_700_000_000_000, places: [{ path: `~/.${harness}/skills/${name}`, readers: [{ harness, ...(harness === "claude" && { accounts: ["default", "work"] }) }] }], ...extra });
+const page = (bridgeId: string, skills: Skill[], extra = {}) => ({ bridgeId, takenAt: 1, incomplete: false, issues: [], total: skills.length, nextCursor: null, skills,
+  harnesses: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "work", label: "Client work" }] }, { id: "codex", known: true, installed: true },
+    { id: "grok", known: true, installed: false }, { id: "kimi-code", known: false, installed: false }], ...extra });
+const ok = (data: unknown): CommandResponse => ({ requestId: "r", success: true, data } as CommandResponse);
+const refused = (error: string): CommandResponse => ({ requestId: "r", success: false, error });
+const bridgeOf = (command: Command) => (command.payload as unknown as { bridgeId: string }).bridgeId;
+const computers = [{ id: "a", name: "Laptop", ready: true }, { id: "b", name: "Desk", ready: true }];
+const lists: Record<string, Skill[]> = {
+  a: [skill("pdf", "1"), skill("notes", "1"), skill("bad", null, "codex", { state: "broken-link" }), skill("docx", "5", "claude", { source: "claude.ai" })],
+  b: [skill("pdf", "1"), skill("notes", "2", "codex")],
+};
+const send = vi.fn(async (command: Command) => ok(page(bridgeOf(command), lists[bridgeOf(command)])));
+const cells = (name: string) => within(screen.getByRole("button", { name: new RegExp(`^${name}`) }).closest("tr")!).getAllByRole("cell").map(cell => cell.querySelector(".skills-state")!.textContent);
+
+it("shows per computer whether a skill is the same, differs, is missing, broken or managed", async () => {
+  render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
+  await screen.findByText("4 skills on 2 computers · 1 differs");
+  expect(cells("pdf")).toEqual(["✓Same", "✓Same"]);
+  expect(cells("notes")).toEqual(["≠DiffersA", "≠DiffersB"]);
+  expect(cells("bad")).toEqual(["!Broken", "–Missing"]);
+  expect(cells("docx")).toEqual(["✓Managed", "–Missing"]);
+  expect(send.mock.calls[0][0]).toMatchObject({ type: "list_skills", payload: { bridgeId: "a" } });
+  // Nothing on the page changes a skill.
+  expect(screen.queryByRole("button", { name: /share|remove|delete|sync|install/i })).toBeNull();
+});
+
+it("filters by name, difference, harness and computer, and clears the filters", async () => {
+  render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
+  await screen.findByText(/4 skills/);
+  const names = () => screen.queryAllByRole("rowheader").map(row => row.querySelector(".skills-name")!.textContent);
+  expect(names()).toEqual(["bad", "notes", "pdf", "docx"]);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "PD" } });
+  expect(names()).toEqual(["pdf"]);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: /Differs/ }));
+  expect(names()).toEqual(["notes"]);
+  fireEvent.click(screen.getByRole("button", { name: /Differs/ }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Harness" }), { target: { value: "codex" } });
+  expect(names()).toEqual(["bad", "notes"]);
+  expect(cells("notes")).toEqual(["–Missing", "✓Only here"]);
+  fireEvent.change(screen.getByRole("combobox", { name: "Computer" }), { target: { value: "b" } });
+  expect(names()).toEqual(["notes"]);
+  expect(screen.queryByRole("columnheader", { name: "Laptop" })).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "zzz" } });
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(names()).toHaveLength(4);
+});
+
+it("opens a skill with its places, accounts, size and matching computers, and returns focus", async () => {
+  const close = vi.fn();
+  render(<SkillsPage computers={computers} send={send} close={close} />);
+  await screen.findByText(/4 skills/);
+  const row = screen.getByRole("button", { name: /^pdf/ });
+  fireEvent.click(row);
+  const details = screen.getByRole("region", { name: "pdf" });
+  expect(document.activeElement).toBe(within(details).getByRole("heading", { name: "pdf" }));
+  expect(within(details).getByText("About pdf")).toBeTruthy();
+  expect(within(details).getByText("The same on Laptop, Desk.")).toBeTruthy();
+  const laptop = within(details).getByRole("region", { name: "Laptop" });
+  expect(laptop.textContent).toContain("~/.claude/skills/pdf");
+  expect(laptop.textContent).toContain("Claude (default, Client work)");
+  expect(laptop.textContent).toContain("3 files · 2 KB · changed");
+  // Escape closes the details first, then the page.
+  const cancel = () => fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+  cancel();
+  expect(screen.queryByRole("region", { name: "pdf" })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(row));
+  expect(close).not.toHaveBeenCalled();
+  cancel();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("shows fast answers while a slow computer loads, and names offline, old and failing ones", async () => {
+  let finish!: (value: CommandResponse) => void;
+  let fail = true;
+  const mixed = async (command: Command): Promise<CommandResponse> => {
+    switch (bridgeOf(command)) {
+      case "slow": return new Promise(resolve => { finish = resolve; });
+      case "old": return refused("permission_denied");
+      case "odd": return fail ? refused("Command timed out") : ok(page("odd", []));
+      default: return ok(page("a", lists.a));
+    }
+  };
+  render(<SkillsPage send={mixed} close={vi.fn()} computers={[computers[0], { id: "slow", name: "Slow", ready: true }, { id: "old", name: "Old", ready: true, version: "0.30.117" },
+    { id: "odd", name: "Odd", ready: true }, { id: "off", name: "Off", ready: false }]} />);
+  await screen.findByText(/4 skills on 1 computer/);
+  const notices = within(screen.getByRole("list", { name: "Computers without a complete list" })).getAllByRole("listitem").map(item => item.textContent);
+  expect(notices).toEqual(["SlowLoading skills…", "OldNeeds ftown 0.30.121 or later to list skills (it has 0.30.117). Update it in Computers.",
+    "OddCould not list its skills: Command timed outTry again", "OffOffline or not connected. Its skills are not known."]);
+  expect(cells("pdf")).toEqual(["✓Only here", "·Not known"]);
+  await act(async () => finish(ok(page("slow", [skill("pdf", "1")]))));
+  expect(cells("pdf")).toEqual(["✓Same", "✓Same"]);
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try Odd again" }));
+  await screen.findByText(/on 3 computers/);
+});
+
+it("asks a computer once it comes online and reads every page", async () => {
+  const paged = vi.fn(async (command: Command) => {
+    const { cursor } = command.payload as unknown as { cursor?: string };
+    return ok(page("a", [skill(cursor ? "two" : "one", "1")], { total: 2, nextCursor: cursor ? null : "next" }));
+  });
+  const { rerender } = render(<SkillsPage computers={[{ ...computers[0], ready: false }]} send={paged} close={vi.fn()} />);
+  expect(screen.getByText("Skills appear here when a computer is online and up to date.")).toBeTruthy();
+  expect(paged).not.toHaveBeenCalled();
+  rerender(<SkillsPage computers={[computers[0]]} send={paged} close={vi.fn()} />);
+  await screen.findByText("2 skills on 1 computer");
+  expect(paged).toHaveBeenCalledTimes(2);
+});
+
+it("says when a list is incomplete, empty, or a harness's folders are not known", async () => {
+  const { unmount } = render(<SkillsPage computers={[computers[0]]} close={vi.fn()} send={async () => ok(page("a", [], { incomplete: true, issues: [{ path: "~/.codex/skills", problem: "unreadable" }],
+    harnesses: [{ id: "kimi-code", known: false, installed: true }] }))} />);
+  await screen.findByText("The list is not complete: ~/.codex/skills cannot be read.");
+  expect(screen.getByText("Kimi Code: which folders it reads skills from is not known.")).toBeTruthy();
+  unmount();
+  render(<SkillsPage computers={[computers[0]]} close={vi.fn()} send={async () => ok(page("a", []))} />);
+  await screen.findByText("No skills found.");
+});

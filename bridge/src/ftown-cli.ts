@@ -5,7 +5,7 @@ export { isCliEntry } from './cli-entry.js';
 
 export function usage(): string {
   return `Usage: ftown [bridge options]
-       ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|stop|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|projects|boards|tickets|discuss> [args...]
+       ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|stop|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|instructions|skills|projects|boards|tickets|discuss> [args...]
 
 With no subcommand, start the bridge. Run setup, then ftown init or ftown join before the first workspace start.
 Add --bridge <name|id> (or set FTOWN_BRIDGE) to run sessions, status, board, events, attention, brief,
@@ -42,6 +42,7 @@ Subcommands:
   plan       Manager plan list (add, start, done, drop, todo, edit, rm)
   bridges    List the other bridges of this workspace (--probe to check which answer)
   instructions  Read bridge guidance or sync shared global instructions
+  skills     List agent skills per computer, harness and account
   transfer   Copy a folder once between paired bridges`;
 }
 
@@ -74,6 +75,7 @@ export async function runFtown(argv: string[], start?: (argv: string[]) => Promi
   if (group === 'dashboard') return (await import('./workspace/local-dashboard-cli.js')).runLocalDashboard(rawArgs);
   if (group === 'client') return (await import('./workspace/native-client-cli.js')).runNativeClient(rawArgs);
   if (group === 'instructions') return (await import('./instructions-cli.js')).runInstructions(rawArgs);
+  if (group === 'skills') return (await import('./skills-cli.js')).runSkills(rawArgs);
   if (group === 'transfer') return (await import('./transfer-cli.js')).runTransfer(rawArgs);
   const { extractBridgeOption, PEER_GROUPS } = await import('./peers-cli.js');
   const { setPeerTarget } = await import('./cli-client.js');

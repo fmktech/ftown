@@ -1,0 +1,58 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Command, CommandResponse } from "@/types";
+import { collectSkills } from "../../../bridge/src/skills-protocol";
+import type { SkillComputer } from "../../../bridge/src/skills-matrix";
+
+export interface SkillsComputer { id: string; name: string; /** Whether this browser can ask it now. */ ready: boolean; version?: string }
+type Answer = Pick<SkillComputer, "status" | "inventory" | "error">;
+
+/** Bridges refuse a command they do not know. A paired browser may always read, so a refusal means an older bridge. */
+const OLD_BRIDGE = /permission_denied|unknown_command|unknown command/i;
+
+/** Asks each computer on its own: a slow or failed one never holds back the others. */
+export function useSkills(computers: readonly SkillsComputer[], send: (command: Command) => Promise<CommandResponse>) {
+  const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(new Map());
+  const requests = useRef(new Map<string, symbol>());
+  const sender = useRef(send);
+  useEffect(() => { sender.current = send; }, [send]);
+
+  const load = useCallback((bridgeId: string) => {
+    const request = Symbol(bridgeId);
+    requests.current.set(bridgeId, request);
+    const settle = (answer: Answer) => {
+      if (requests.current.get(bridgeId) === request) setAnswers(current => new Map(current).set(bridgeId, answer));
+    };
+    // A refresh keeps the previous list on screen until the new one is there.
+    setAnswers(current => new Map(current).set(bridgeId, { status: "loading", inventory: current.get(bridgeId)?.inventory }));
+    collectSkills(async cursor => {
+      const answer = await sender.current({ type: "list_skills", requestId: crypto.randomUUID(), payload: { bridgeId, ...(cursor && { cursor }) } } as Command);
+      if (!answer.success) throw new Error(answer.error || "Could not list skills.");
+      return answer.data;
+    }, bridgeId).then(inventory => settle({ status: "ready", inventory }), (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      settle(OLD_BRIDGE.test(message) ? { status: "outdated" } : { status: "error", error: message });
+    });
+  }, []);
+
+  const ready = computers.filter(computer => computer.ready).map(computer => computer.id).sort().join("\n");
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    const ids = ready ? ready.split("\n") : [];
+    // Asked again when it comes back.
+    for (const id of asked.current) if (!ids.includes(id)) asked.current.delete(id);
+    for (const id of ids) if (!asked.current.has(id)) { asked.current.add(id); load(id); }
+  }, [ready, load]);
+  useEffect(() => () => { requests.current.clear(); asked.current.clear(); }, []);
+
+  return {
+    computers: computers.map(({ id, name, ready: online }): SkillComputer => {
+      const answer = answers.get(id);
+      // A list received before the connection was lost is still the last thing known, but not a current answer.
+      return { id, name, ...(online ? answer ?? { status: "loading" } : { status: "offline" }) };
+    }),
+    refresh: () => { for (const { id, ready: online } of computers) if (online) load(id); },
+    retry: load,
+  };
+}

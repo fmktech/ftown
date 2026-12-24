@@ -1,0 +1,76 @@
+import type { Skill, SkillInventory, SkillSource, SkillState } from './skills-protocol.js';
+
+/** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
+export interface SkillComputer {
+  id: string; name: string;
+  /** `outdated`: its ftown is too old to list skills. Only `ready` computers can be said to lack a skill. */
+  status: 'loading' | 'ready' | 'offline' | 'outdated' | 'error';
+  inventory?: SkillInventory; error?: string;
+}
+/** `unknown`: this computer gave no complete list. `unchecked`: found, but not read completely. `single`: no other copy to compare with. */
+export type SkillCellState = 'same' | 'single' | 'differs' | 'broken' | 'unchecked' | 'missing' | 'unknown';
+export interface SkillCell { computerId: string; state: SkillCellState; copies: Skill[]; /** Letters of the content versions found here, when versions differ. */ versions: string[] }
+export interface SkillRow {
+  key: string; name: string; description: string; source: SkillSource; plugin?: string;
+  differs: boolean; cells: SkillCell[];
+  /** Distinct contents, most common first. */ versions: Array<{ letter: string; hash: string }>;
+}
+
+const BROKEN: ReadonlySet<SkillState> = new Set(['broken-link', 'link-loop', 'no-skill-file', 'bad-front-matter', 'unreadable']);
+export const isBroken = (state: SkillState): boolean => BROKEN.has(state);
+export const isManaged = (source: SkillSource): boolean => source === 'plugin' || source === 'claude.ai' || source === 'system';
+
+/** ftown's own skill and the user's skills share names; a plugin's, a project's and claude.ai's are separate skills. */
+function rowKey(skill: Skill): string {
+  const group = skill.source === 'ftown' ? 'user' : skill.source;
+  return JSON.stringify([group, skill.plugin ?? '', skill.name]);
+}
+
+const letter = (index: number): string => index < 26 ? String.fromCharCode(65 + index) : `${letter(Math.floor(index / 26) - 1)}${letter(index % 26)}`;
+
+export function compareSkills(computers: readonly SkillComputer[]): SkillRow[] {
+  const groups = new Map<string, Map<string, Skill[]>>();
+  for (const computer of computers) for (const skill of computer.inventory?.skills ?? []) {
+    const key = rowKey(skill);
+    const group = groups.get(key) ?? new Map<string, Skill[]>();
+    groups.set(key, group);
+    group.set(computer.id, [...group.get(computer.id) ?? [], skill]);
+  }
+  return [...groups].map(([key, group]) => {
+    const all = [...group.values()].flat();
+    const counts = new Map<string, number>();
+    for (const copies of group.values()) for (const hash of new Set(copies.map(copy => copy.hash))) if (hash) counts.set(hash, (counts.get(hash) ?? 0) + 1);
+    const versions = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([hash], index) => ({ hash, letter: letter(index) }));
+    const differs = versions.length > 1;
+    const comparable = all.filter(copy => copy.hash).length;
+    const best = all.find(copy => copy.state === 'ok') ?? all.find(copy => copy.description) ?? all[0];
+    const cells = computers.map(({ id, inventory }): SkillCell => {
+      const copies = group.get(id) ?? [];
+      const state: SkillCellState = !copies.length ? inventory && !inventory.incomplete ? 'missing' : 'unknown'
+        : copies.some(copy => isBroken(copy.state)) ? 'broken'
+          : copies.some(copy => !copy.hash) ? 'unchecked'
+            : differs ? 'differs' : comparable > 1 ? 'same' : 'single';
+      return { computerId: id, state, copies, versions: differs ? versions.filter(version => copies.some(copy => copy.hash === version.hash)).map(version => version.letter) : [] };
+    });
+    return { key, name: best.name, description: best.description, source: best.source, ...(best.plugin && { plugin: best.plugin }), differs, versions, cells };
+  }).sort((a, b) => a.name.localeCompare(b.name, 'en') || a.key.localeCompare(b.key, 'en'));
+}
+
+/** The harnesses that read any of these copies. */
+export function readersOf(copies: readonly Skill[]): string[] {
+  return [...new Set(copies.flatMap(copy => copy.places.flatMap(place => place.readers.map(reader => reader.harness))))];
+}
+/** Of those, the ones whose program is on that computer. */
+export function installedReaders(copies: readonly Skill[], inventory: SkillInventory | undefined): string[] {
+  const installed = new Set(inventory?.harnesses.filter(harness => harness.installed).map(harness => harness.id));
+  return readersOf(copies).filter(harness => installed.has(harness));
+}
+
+export const SKILL_STATE_TEXT: Record<SkillState, string> = {
+  ok: 'OK', 'broken-link': 'Broken link', 'link-loop': 'Links that point at each other', 'no-skill-file': 'No SKILL.md',
+  'bad-front-matter': 'No readable name and description in SKILL.md', unreadable: 'Cannot be read', 'outside-link': 'Links to files outside the skill; not compared',
+  'too-large': 'Too large; not compared', 'timed-out': 'Took too long to read; not compared',
+};
+export const SKILL_SOURCE_TEXT: Record<SkillSource, string> = {
+  user: 'User folder', ftown: 'ftown', plugin: 'Plugin', 'claude.ai': 'claude.ai', project: 'Project', system: 'Administrator',
+};
