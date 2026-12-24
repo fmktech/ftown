@@ -73,21 +73,22 @@ done
 # run_isolated drops every inherited variable that names a real configuration
 # folder. HOME alone is not enough: those variables do not follow it.
 source "$REPO/scripts/test-env/real-config-env.sh"
-# Reserve distinct ephemeral ports before creating the signed LAN addresses.
-# There is a brief handoff between releasing the sockets and starting the bridges.
+# Six free ports for the signed LAN addresses. The bridges start on them only after the setup below, so they lie under the
+# ephemeral ranges of Linux and macOS: a port from listen(0) could go to any other connection in the meantime.
 workspace_ports=($(node --input-type=module <<'JS'
+import { randomInt } from 'node:crypto';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-const servers = Array.from({ length: 6 }, () => createServer());
-await Promise.all(servers.map(async server => {
-  server.listen(0, '::');
-  await once(server, 'listening');
-}));
-for (const server of servers) {
-  // A string: with FORCE_COLOR, console.log adds colour codes to a number.
-  console.log(String(server.address().port));
+const ports = [];
+while (ports.length < 6) {
+  const port = randomInt(10_000, 20_000), server = createServer();
+  if (ports.includes(port)) continue;
+  try { server.listen(port, '::'); await once(server, 'listening'); } catch { continue; }
   server.close();
+  await once(server, 'close');
+  ports.push(port);
 }
+process.stdout.write(ports.join('\n') + '\n');
 JS
 ))
 [ "${#workspace_ports[@]}" = 6 ] || { echo "[start] could not allocate workspace ports"; exit 1; }
