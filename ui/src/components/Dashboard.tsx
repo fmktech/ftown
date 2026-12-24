@@ -37,7 +37,7 @@ import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 import { queueSessionReply } from "@/lib/session-reply";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
-import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
+import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, inboxSections, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./child-attention";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionWorkspace } from "./SessionWorkspace";
@@ -554,6 +554,9 @@ PY`;
     }
     return counts;
   }, [inbox]);
+  // The jump key follows the Inbox page. Finished work only counts once no question is left: the key goes on from the selected session, so it would come before an older question.
+  const inboxGroups = inboxSections(inbox);
+  const jumpIds = (inboxGroups.waiting.length ? inboxGroups.waiting : inboxGroups.finished).map(entry => entry.session.id);
   const selectedWaitingEntry = selectedSession ? inbox.find(e => e.session.id === selectedSession.id && !isWithParent(e.notice)) ?? null : null;
   // A preview is shown unless the owner closed this exact revision; a new or changed preview shows again.
   const { isDismissed, setPreviewDismissed } = usePreviewDismissal();
@@ -1631,7 +1634,7 @@ PY`;
         offlineComputer={offlineBridges.has(confirmTarget.bridgeId) ? bridgeIdentities.get(confirmTarget.bridgeId)?.name || confirmTarget.bridgeId : undefined}
         onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
       <SessionJump sessions={projectSessions} activity={sessionActivity} offlineBridges={offlineBridges} selectedSessionId={openBoard || inboxOpen ? null : selectedSessionId}
-        waitingIds={inbox.filter(entry => !isWithParent(entry.notice)).map(entry => entry.session.id)}
+        waitingIds={jumpIds}
         projects={projectDirectory.projects} projectOf={projectOf} computerOf={session => bridgeIdentities.get(session.bridgeId)?.name || session.bridgeId}
         onSelect={id => { moveFocusAfterHideRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }}
         onNewSession={hasBridges ? () => setShowNewSession(true) : undefined}

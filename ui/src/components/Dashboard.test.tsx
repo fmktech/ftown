@@ -1788,19 +1788,33 @@ describe("jump keys", () => {
     expect(screen.queryByRole("dialog", { name: "Jump to a session" })).toBeNull();
   });
 
-  it("goes round the sessions that need the user, in the order of the inbox, and skips the ones with a parent", () => {
+  const finished = (receivedAt: number) => question("Work complete", receivedAt, { type: "agent_needs_input", message: "All done." });
+  it("goes round the questions in the order of the inbox, and skips finished work and what waits with a parent", () => {
+    state.sessions = [...state.sessions, session("done", "Finished one")];
     state.activity = new Map([
       ["ordinary", question("Older", 1)],
       ["worker", question("Newer", 2)],
       ["legacy", question("With parent", 3, { route: "parent", routedTo: "ordinary" })],
+      ["done", finished(4)],
     ]);
     dashboard();
-    next();
-    expect(selected()).toBe("worker");
-    next();
-    expect(selected()).toBe("ordinary");
-    next();
-    expect(selected()).toBe("worker");
+    for (const id of ["ordinary", "worker", "ordinary", "worker"]) {
+      next();
+      expect(selected()).toBe(id);
+    }
+  });
+
+  it("goes to finished work, the newest first, once no question is left", () => {
+    state.activity = new Map([
+      ["ordinary", finished(1)],
+      ["worker", finished(2)],
+      ["legacy", question("With parent", 3, { route: "parent", routedTo: "ordinary" })],
+    ]);
+    dashboard();
+    for (const id of ["worker", "ordinary", "worker"]) {
+      next();
+      expect(selected()).toBe(id);
+    }
   });
 
   it("says so when no session needs the user", () => {
