@@ -130,6 +130,9 @@ describe('private update reservation and receipt', () => {
     assert.deepEqual(selected, { PATH: '/bin', FTOWN_ALLOW_INSECURE_API: '1', LANG: 'en_US' });
     assert.deepEqual(selectUpdateLaunchEnvironment({ FTOWN_ALLOW_INSECURE_API: '0' }), {});
   });
+  it('keeps a port forwarding refusal across an update restart', () => {
+    assert.deepEqual(selectUpdateLaunchEnvironment({ PATH: '/bin', FTOWN_PORT_FORWARD: '0', FTOWN_TOKEN: 'secret' }), { PATH: '/bin', FTOWN_PORT_FORWARD: '0' });
+  });
   it('writes and reads a private atomic receipt with exact operation identity', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'ftown-receipt-'))); const root = join(home, '.ftown', 'updates');
     try {
