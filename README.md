@@ -218,6 +218,14 @@ encrypted end to end. Forwards carry TCP only, so HTTP, WebSocket, SSH and
 database connections work, but UDP does not. A bridge allows at most 32
 forwards, 128 connections per link and 256 connections in total.
 
+A server that answers and closes the connection while the client is still
+uploading can cut its reply short when the reply is above about 128 KB.
+
+If a computer can only be reached through a third bridge and was away,
+connections to an existing forward can fail for a minute or more after it
+returns. Running `ftown forward` for it again starts a new attempt at once. If
+the first forward still exists, use another `--local-port`.
+
 To refuse forwards on a computer, set `FTOWN_PORT_FORWARD=0` for its bridge.
 A bridge always refuses to forward a port that it uses itself. Forwards are
 not reachable from the hosted browser or from a phone.
