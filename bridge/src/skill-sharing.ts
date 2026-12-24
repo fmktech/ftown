@@ -151,7 +151,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       });
     }
     for (const { next } of journal.steps) if (next) await rm(next, { recursive: true, force: true });
-    await rm(join(journal.backup, 'backup.json'), { force: true });
+    // With what a kill left while it was written: that is no edit.
+    for (const name of await readdir(journal.backup).catch(() => [])) if (/^backup\.json(\..+\.tmp)?$/.test(name)) await rm(join(journal.backup, name), { force: true });
     for (const folder of [journal.backup, dirname(journal.backup)]) await rmdir(folder).catch(() => undefined);
     // Also what an earlier, interrupted undo kept there.
     kept ||= await exists(journal.backup);

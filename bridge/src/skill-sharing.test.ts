@@ -534,3 +534,18 @@ test('names of object members and names that differ only in case are safe; lefto
   await f.ask({ action: 'share', name: 'pdf' });
   assert.equal(await f.missing('.ftown/shared-skills/.pending.json.1234.tmp'), true);
 });
+
+test('a kill while the list of the backup is written leaves nothing behind and claims no edit', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  const before = await f.state();
+  const crash = { checkpoint: (step: string) => { if (step === 'switching' || step === 'undoing') throw new Error('stop'); } };
+  await refused(f.run({ action: 'share', name: 'pdf' }, crash), /Nothing is lost/);
+  const parent = join(f.home, '.ftown/skill-backups/pdf');
+  const [folder] = await readdir(parent);
+  await f.write(`.ftown/skill-backups/pdf/${folder}/backup.json.1234.tmp`, '{');
+  assert.equal(await createSkillSharing(f.options).resume(), 'share pdf was undone');
+  assert.equal((await f.scan()).recovered!.kept, undefined);
+  await refused(readdir(parent), /ENOENT/);
+  assert.deepEqual(await f.state(), before);
+});
