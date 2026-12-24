@@ -1,6 +1,7 @@
 import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH } from '../../protocol/peer-routing.js';
 import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from '../../ticket-notification-protocol.js';
 import { PROJECT_MOVE, PROJECT_DIRECTORY, boardCommandForPath } from '../../project-directory-protocol.js';
+import { SKILLS_PATH } from '../../skills-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from '../../instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE } from '../../folder-transfer-protocol.js';
 import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE } from '../../port-forward-protocol.js';
@@ -10,7 +11,7 @@ import { SESSION_BOARD_CHUNK_BYTES } from '../../session-board-protocol.js';
 
 export interface OperationPermission { permission: EndpointPermission; mutating: boolean; operation: string; sessionId: string | null }
 const session = /^[A-Za-z0-9_-]+$/;
-const readCommands = new Set(['get_project_discussion', 'list_projects', 'get_project_board', 'get_ticket_comments', 'get_instructions', 'get_direct_address', 'get_dashboard_events', 'get_peer_routes', 'get_pull_request_statuses', 'session_preview_status', 'session_preview_chunk', 'get_bridge_update', 'list_sessions', 'get_host_resources', 'get_history', 'get_session_usage', 'get_sessions_usage', 'get_session_attention', 'get_session_attention_result', 'get_attention_summary',
+const readCommands = new Set(['get_project_discussion', 'list_projects', 'get_project_board', 'get_ticket_comments', 'get_instructions', 'list_skills', 'get_direct_address', 'get_dashboard_events', 'get_peer_routes', 'get_pull_request_statuses', 'session_preview_status', 'session_preview_chunk', 'get_bridge_update', 'list_sessions', 'get_host_resources', 'get_history', 'get_session_usage', 'get_sessions_usage', 'get_session_attention', 'get_session_attention_result', 'get_attention_summary',
   'ledger_head', 'ledger_chain',
   'get_model_routing', 'get_accounts', 'get_session_board', 'list_native_sessions']);
 const controlCommands = new Set(['mutate_project_discussion', 'mutate_project_board', 'set_instructions', 'update_bridge', 'create_session', 'stop_session', 'dismiss_session_block', 'retry_session', 'handoff_session', 'send_message', 'rename_session', 'remove_session',
@@ -59,6 +60,7 @@ export function classifyHttp(method: string, path: string): OperationPermission 
     return deny();
   }
   // Cross-bridge control (the local API server additionally limits both to the OS-local CLI).
+  if (url.pathname === SKILLS_PATH) return method === 'POST' && !url.search ? result('read', 'list_skills') : deny();
   if (url.pathname === '/api/host-resources') return method === 'GET' && !url.search ? result('read', 'get_host_resources') : deny();
   if (url.pathname === '/api/peers') return method === 'GET' && queryAllows(url, ['probe', 'resources']) ? result('read', 'peers_list') : deny();
   if (url.pathname === '/api/peers/sessions') return method === 'GET' && !url.search ? result('read', 'remembered_sessions') : deny();
@@ -189,6 +191,8 @@ export function classifyCommand(command: string, payload?: ApplicationJson): Ope
   if (command === 'get_pull_request_review' || command === 'get_pull_request_review_chunk') return sessionId && sessionId.length <= 200 ? result('read', command, sessionId) : deny();
   if (command === 'session_preview_status' || command === 'session_preview_chunk') return sessionId && sessionId.length <= 200 ? result('read', command, sessionId) : deny();
   if (command === 'preview_chat_list' || command === 'preview_chat_send' || command === 'preview_chat_reply') return sessionId && sessionId.length <= 200 ? result(command === 'preview_chat_list' ? 'read' : 'control', command, sessionId) : deny();
+  // The same permission as terminal input: both put text into the session.
+  if (command === 'upload_session_image' || command === 'paste_session_images') return sessionId && sessionId.length <= 200 ? result('control', command, sessionId) : deny();
   if (readCommands.has(command)) return result('read', command, sessionId);
   if (controlCommands.has(command)) return result('control', command, sessionId);
   if (adminCommands.has(command)) return result('admin', command, sessionId);

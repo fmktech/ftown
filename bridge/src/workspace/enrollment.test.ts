@@ -1,3 +1,4 @@
+import '../../../scripts/test-env/isolate-process.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as pty from 'node-pty';

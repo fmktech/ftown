@@ -148,6 +148,7 @@ test.describe("session lifecycle", () => {
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("running");
       await checkTerminalHeaderGeometry(page, testInfo, "Stop", true);
       await header.getByRole("button", { name: "Stop", exact: true }).click();
+      await page.getByRole("dialog", { name: `Stop “${name}”?` }).getByRole("button", { name: "Stop session" }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("completed");
       await header.getByRole("button", { name: "Rerun", exact: true }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("running");
@@ -418,6 +419,15 @@ test.describe("session lifecycle", () => {
     await stop.focus();
     await expect(stop).toBeFocused();
     await stop.press("Enter");
+    // The question opens on the safe answer: Escape leaves the session running and gives the focus back.
+    const stopQuestion = page.getByRole("dialog", { name: `Stop “${name}”?` });
+    await expect(stopQuestion.getByRole("button", { name: "Keep running" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(stopQuestion).toHaveCount(0);
+    await expect(stop).toBeFocused();
+    expect(await statusOf(sid)).toBe("running");
+    await stop.press("Enter");
+    await stopQuestion.getByRole("button", { name: "Stop session" }).click();
     await expect.poll(() => statusOf(sid), { timeout: 30_000 }).toBe("completed");
     await expect(headerActions.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     await checkTerminalHeaderGeometry(page, testInfo, "Rerun");
@@ -431,6 +441,7 @@ test.describe("session lifecycle", () => {
     await row.click({ button: "right" });
     const menu = page.getByRole("menu", { name: "Session actions" });
     await menu.getByRole("menuitem", { name: "Stop" }).click();
+    await stopQuestion.getByRole("button", { name: "Stop session" }).click();
 
     // session-controller stop() drives status → 'completed' (no 'stopped'/'exited' in the enum).
     await expect
@@ -445,6 +456,7 @@ test.describe("session lifecycle", () => {
       .getByRole("menu", { name: "Session actions" })
       .getByRole("menuitem", { name: "Remove" })
       .click();
+    await page.getByRole("dialog", { name: `Remove “${name}”?` }).getByRole("button", { name: "Remove session" }).click();
 
     // It disappears from the list…
     await expect(row).toHaveCount(0, { timeout: 15_000 });

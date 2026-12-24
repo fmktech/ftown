@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile, utimes } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -253,6 +253,8 @@ test('bounded chunks and digest follow changes; missing and empty files behave',
   assert.deepEqual(previewChunk(prepared.preview.id, fileId, snapshot, 'a'.repeat(64), 0), { state: 'stale_revision' });
   // content changes produce a new revision
   await writeFile(path, Buffer.from(`<p>${'x'.repeat(bytes.length - 7)}</p>`));
+  // Two writes within one tick of the file system clock share a timestamp, and the size is the same here.
+  await utimes(path, new Date(0), new Date(0));
   const changed = await reader.read(session, source, fileId);
   assert.notEqual(changed.revision, snapshot.revision);
   // a missing file reports reason 'missing'

@@ -1,0 +1,214 @@
+"use client";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { Command, CommandResponse, ShellType } from "@/types";
+import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
+import { SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
+import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
+  type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
+import { HarnessIcon, harnessLabel } from "./HarnessIcon";
+
+interface Props {
+  computers: SkillsComputer[];
+  send: (command: Command) => Promise<CommandResponse>;
+  close: () => void;
+}
+
+const harnessName = (id: string): string => harnessLabel(id as ShellType) ?? id;
+const plural = (count: number, word: string): string => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const [value, unit] = bytes < 1024 ** 2 ? [bytes / 1024, "KB"] : [bytes / 1024 ** 2, "MB"];
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unit}`;
+}
+
+const CELL: Record<SkillCell["state"], { mark: string; text: string }> = {
+  same: { mark: "✓", text: "Same" }, single: { mark: "✓", text: "Only here" }, differs: { mark: "≠", text: "Differs" }, broken: { mark: "!", text: "Broken" },
+  unchecked: { mark: "?", text: "Not compared" }, missing: { mark: "–", text: "Missing" }, unknown: { mark: "·", text: "Not known" },
+};
+
+/** Icons of the harnesses that read these copies; faded when none of their programs is on that computer. */
+function Harnesses({ copies, inventory }: { copies: readonly Skill[]; inventory?: SkillInventory }) {
+  const installed = installedReaders(copies, inventory);
+  const shown = installed.length ? installed : readersOf(copies);
+  if (!shown.length) return null;
+  const names = shown.map(harnessName).join(", ");
+  return <span className="skills-harnesses" data-installed={installed.length > 0} title={installed.length ? `Read by ${names}` : `${names}: not installed on this computer`}>
+    <span className="sr-only">{installed.length ? `, read by ${names}` : `, for ${names}, not installed`}</span>
+    <span aria-hidden="true">{shown.map(id => <HarnessIcon key={id} harness={id as ShellType} size={15} title={harnessName(id)} />)}</span>
+  </span>;
+}
+
+const REASON: Partial<Record<SkillState, string>> = {
+  "broken-link": "link target is gone", "link-loop": "links point at each other", "no-skill-file": "no SKILL.md", "bad-front-matter": "name or description cannot be read",
+  unreadable: "cannot be read", "outside-link": "links to files outside it", "too-large": "too large", "timed-out": "took too long to read",
+};
+
+function StateLabel({ cell, managed, alone }: { cell: SkillCell; managed: boolean; /** No other computer has it. */ alone: boolean }) {
+  const { mark, text } = CELL[cell.state];
+  // Another program looks after these, so a computer without a copy is normal.
+  if (managed && cell.state === "missing") return <span className="skills-state" data-state="missing"><span aria-hidden="true">–</span><span className="sr-only">Not there</span></span>;
+  const label = cell.versions.length ? `Version ${cell.versions.join(" + ")}`
+    : managed && (cell.state === "same" || cell.state === "single") ? "Managed" : cell.state === "single" && !alone ? "OK" : text;
+  const reason = cell.state === "broken" || cell.state === "unchecked" ? cell.copies.map(copy => REASON[copy.state]).find(Boolean) : undefined;
+  return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span><span>{label}{reason && `: ${reason}`}</span></span>;
+}
+
+function ComputerNotice({ computer, version, retry }: { computer: SkillComputer; version?: string; retry: () => void }) {
+  const { status, inventory, name } = computer;
+  if (status === "ready" && !inventory?.incomplete) return null;
+  const text = status === "loading" ? inventory ? "Refreshing…" : "Loading skills…"
+    : status === "offline" ? "Offline or not connected. Its skills are not known."
+      : status === "outdated" ? `Needs ftown ${SKILLS_SINCE} or later to list skills${version ? ` (it has ${version})` : ""}. Update it in Computers.`
+        : status === "error" ? `Could not list its skills: ${computer.error}`
+          : `The list is not complete${inventory?.issues.length ? `: ${inventory.issues.slice(0, 3).map(issue => `${issue.path} ${issue.problem === "unreadable" ? "cannot be read" : issue.problem === "too-many" ? "has too many entries" : "took too long"}`).join("; ")}` : "; reading it took too long"}.`;
+  return <li data-status={status}><strong>{name}</strong><span>{text}</span>
+    {(status === "error" || status === "ready") && <button type="button" className="btn-ghost" onClick={retry} aria-label={`Try ${name} again`}>Try again</button>}</li>;
+}
+
+function CopyDetails({ copy, inventory }: { copy: Skill; inventory?: SkillInventory }) {
+  const accounts = new Map(inventory?.harnesses.flatMap(harness => (harness.accounts ?? []).map(account => [`${harness.id} ${account.id}`, account.label ?? account.id] as const)));
+  const installed = new Set(inventory?.harnesses.filter(harness => harness.installed).map(harness => harness.id));
+  return <div className="skills-copy">
+    {copy.state !== "ok" && <p className="skills-problem">{SKILL_STATE_TEXT[copy.state]}</p>}
+    <ul className="skills-places">{copy.places.map(place => <li key={place.path}>
+      <code>{place.path}</code>
+      {place.link && <span className="skills-link">Link to <code>{place.link}</code></span>}
+      {place.readers.some(reader => installed.has(reader.harness)) && <ul aria-label="Read by">{place.readers.filter(reader => installed.has(reader.harness)).map(reader => <li key={reader.harness}>
+        <span aria-hidden="true"><HarnessIcon harness={reader.harness as ShellType} size={14} /></span>{harnessName(reader.harness)}
+        {reader.accounts && (reader.accounts.length > 1 || reader.accounts[0] !== "default") && <> ({reader.accounts.map(id => accounts.get(`${reader.harness} ${id}`) ?? id).join(", ")})</>}
+      </li>)}</ul>}
+      {place.readers.some(reader => !installed.has(reader.harness)) && <p className="skills-facts">Not installed here, but would read it: {place.readers.filter(reader => !installed.has(reader.harness)).map(reader => harnessName(reader.harness)).join(", ")}</p>}
+    </li>)}</ul>
+    {copy.files > 0 && <p className="skills-facts">{plural(copy.files, "file")} · {formatBytes(copy.bytes)}
+      {copy.modifiedAt !== null && <> · changed <time dateTime={new Date(copy.modifiedAt).toISOString()}>{new Date(copy.modifiedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></>}</p>}
+  </div>;
+}
+
+function SkillDetails({ row, computers, close }: { row: SkillRow; computers: readonly SkillComputer[]; close: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const id = useId();
+  useEffect(() => { heading.current?.focus(); }, [row.key]);
+  const newest = newestVersion(row);
+  const names = (test: (cell: SkillCell) => boolean) => row.cells.filter(test).map(cell => computers.find(computer => computer.id === cell.computerId)?.name ?? cell.computerId);
+  const holders = names(cell => cell.copies.some(copy => copy.hash));
+  const missing = names(cell => cell.state === "missing");
+  return <section className="skills-details" aria-labelledby={id}>
+    <header><button type="button" className="btn-ghost skills-back" onClick={close}>← All skills</button>
+      <button type="button" className="btn-ghost skills-details-close" aria-label={`Close ${row.name}`} onClick={close}>×</button>
+      <h3 id={id} ref={heading} tabIndex={-1}>{row.name}</h3>
+      <p className="skills-source">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}{isManaged(row.source) && " · managed there, not by ftown"}</p></header>
+    <p className="skills-description">{row.description || "No description."}</p>
+    <h4>Content</h4>
+    {row.differs ? <ul className="skills-versions">{row.versions.map(version => <li key={version.hash}><span className="skills-version">{version.letter}</span>
+      <span>{names(cell => cell.copies.some(copy => copy.hash === version.hash)).join(", ")}
+        {version.modifiedAt !== null && <span className="skills-changed"> · changed {new Date(version.modifiedAt).toLocaleDateString(undefined, { dateStyle: "medium" })}</span>}
+        {version.letter === newest && <strong> · changed last</strong>}</span></li>)}</ul>
+      : <p>{holders.length > 1 ? `The same on ${holders.join(", ")}.` : holders.length ? `Only on ${holders[0]}.` : "Could not be compared."}</p>}
+    {missing.length > 0 && <p>Missing on {missing.join(", ")}.</p>}
+    <div className="skills-computers">{row.cells.filter(cell => cell.copies.length).map(cell => {
+      const computer = computers.find(candidate => candidate.id === cell.computerId);
+      return <section key={cell.computerId} className="skills-computer" aria-label={computer?.name}>
+        <h4>{computer?.name} {cell.versions.map(version => <span key={version} className="skills-version">{version}</span>)}</h4>
+        {cell.copies.map(copy => <CopyDetails key={copy.places[0].path} copy={copy} inventory={computer?.inventory} />)}
+      </section>;
+    })}</div>
+  </section>;
+}
+
+export function SkillsPage({ computers: known, send, close }: Props) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const title = useId();
+  const { computers, refresh, retry } = useSkills(known, send);
+  const [search, setSearch] = useState("");
+  const [only, setOnly] = useState("");
+  const [harness, setHarness] = useState("");
+  const [differing, setDiffering] = useState(false);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    // Not on touch devices, where focus would open the keyboard over the list.
+    if (window.matchMedia?.("(hover: hover) and (pointer: fine)").matches) field.current?.focus();
+    return () => dialog?.close();
+  }, []);
+
+  const inventories = computers.map(computer => computer.inventory).filter(inventory => inventory !== undefined);
+  const harnesses = [...new Set(inventories.flatMap(inventory => inventory.harnesses.filter(entry => entry.installed && entry.known).map(entry => entry.id)))];
+  const unknownHarnesses = [...new Set(inventories.flatMap(inventory => inventory.harnesses.filter(entry => entry.installed && !entry.known).map(entry => entry.id)))];
+  const compared = harness ? computers.map(computer => computer.inventory
+    ? { ...computer, inventory: { ...computer.inventory, skills: computer.inventory.skills.filter(skill => readersOf([skill]).includes(harness)) } } : computer) : computers;
+  const signature = inventories.map(inventory => `${inventory.bridgeId} ${inventory.takenAt}`).join() + computers.map(computer => `${computer.id} ${computer.status}`).join() + harness;
+  // Comparing hundreds of skills on every key press would be wasted work: the inputs change only with the signature.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const all = useMemo(() => compareSkills(compared), [signature]);
+  const words = search.trim().toLowerCase();
+  // A computer that gave no list has a notice above the table; a column of "not known" would say nothing more.
+  const shown = computers.filter(computer => (!only || computer.id === only) && (computer.inventory || computer.status === "loading"));
+  const rows = all.filter(row => (!words || row.name.toLowerCase().includes(words) || row.plugin?.toLowerCase().includes(words))
+    && (!differing || row.differs) && (!only || row.cells.some(cell => cell.computerId === only && cell.copies.length)));
+  const groups = [
+    { name: "Your skills", rows: rows.filter(row => !isManaged(row.source)) },
+    { name: "Managed by plugins, claude.ai or an administrator", rows: rows.filter(row => isManaged(row.source)) },
+  ].filter(group => group.rows.length);
+  const open = all.find(row => row.key === openKey);
+  const loading = computers.some(computer => computer.status === "loading");
+  const differs = all.filter(row => row.differs).length;
+  const filtered = !!(words || only || harness || differing);
+  const closeDetails = () => { setOpenKey(null); requestAnimationFrame(() => opener.current?.focus()); };
+  const notices = computers.filter(computer => computer.status !== "ready" || computer.inventory?.incomplete);
+
+  return <dialog ref={ref} className="skills-page" aria-labelledby={title} onCancel={event => { event.preventDefault(); if (open) closeDetails(); else close(); }}>
+    <header className="skills-heading">
+      <div><h2 id={title}>Skills</h2><p role="status">{inventories.length ? `${plural(all.length, "skill")} on ${plural(inventories.length, "computer")}${differs ? ` · ${differs} ${differs === 1 ? "differs" : "differ"}` : ""}` : loading ? "Loading…" : "No computer has answered"}</p></div>
+      <button type="button" className="btn-ghost" disabled={loading || !known.some(computer => computer.ready)} onClick={refresh}>Refresh</button>
+      <button type="button" className="btn-ghost" aria-label="Close skills" onClick={close}>×</button>
+    </header>
+    <div className="skills-body" data-details={!!open}>
+      <div className="skills-main">
+        <div className="skills-filters" role="search" aria-label="Filter skills">
+          <input ref={field} type="search" aria-label="Search skills by name" placeholder="Search by name" value={search} onChange={event => setSearch(event.target.value)} />
+          <select aria-label="Computer" value={only} onChange={event => setOnly(event.target.value)}><option value="">All computers</option>
+            {computers.map(computer => <option key={computer.id} value={computer.id}>{computer.name}</option>)}</select>
+          <select aria-label="Harness" value={harness} onChange={event => setHarness(event.target.value)}><option value="">All harnesses</option>
+            {harnesses.map(id => <option key={id} value={id}>{harnessName(id)}</option>)}</select>
+          <button type="button" className="skills-toggle" aria-pressed={differing} onClick={() => setDiffering(value => !value)}><span aria-hidden="true">≠</span> Differs{differs ? ` (${differs})` : ""}</button>
+        </div>
+        {notices.length > 0 && <ul className="skills-notices" aria-label="Computers without a complete list">{notices.map(computer => <ComputerNotice key={computer.id} computer={computer}
+          version={known.find(candidate => candidate.id === computer.id)?.version} retry={() => retry(computer.id)} />)}</ul>}
+        {unknownHarnesses.length > 0 && <p className="skills-note">{unknownHarnesses.map(harnessName).join(", ")}: which folders it reads skills from is not known.</p>}
+        {!known.length ? <p className="skills-empty">No computers yet.</p>
+          : !rows.length ? loading && !inventories.length ? <div className="skills-loading" aria-hidden="true">{[0, 1, 2, 3, 4].map(index => <div key={index} className="skeleton" />)}</div>
+            : <div className="skills-empty">{filtered && all.length + Number(!!harness) > 0 ? <><p>No skill matches.</p>
+              <button type="button" className="btn-ghost" onClick={() => { setSearch(""); setOnly(""); setHarness(""); setDiffering(false); }}>Clear filters</button></>
+              : inventories.length ? <p>No skills found{loading ? " yet" : ""}.</p> : !loading && <p>Skills appear here when a computer is online and up to date.</p>}</div>
+            : <table role="table" className="skills-table"><caption className="sr-only">Skills by computer</caption>
+              <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Skill</th>{shown.map(computer => <th role="columnheader" scope="col" key={computer.id} title={computer.name}>{computer.name}</th>)}</tr></thead>
+              {groups.map(group => <tbody role="rowgroup" key={group.name}>
+                <tr role="row" className="skills-group"><th role="columnheader" scope="colgroup" colSpan={shown.length + 1}>{group.name} <span>{group.rows.length}</span></th></tr>
+                {group.rows.map(row => {
+                  const managed = isManaged(row.source);
+                  const alone = shown.length > 1 && !loading && row.cells.filter(cell => cell.copies.length).length === 1;
+                  const absent = managed ? [] : shown.filter(computer => row.cells.some(cell => cell.computerId === computer.id && cell.state === "missing"));
+                  return <tr role="row" key={row.key} data-open={row.key === openKey}>
+                  <th role="rowheader" scope="row"><button type="button" aria-expanded={row.key === openKey} onClick={event => { opener.current = event.currentTarget; setOpenKey(row.key); }}>
+                    <span className="skills-name">{row.name}</span>{row.source !== "user" && <span className="skills-tag">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}</span>}</button>
+                    {(row.description || row.cells.some(cell => cell.copies.some(copy => copy.state === "ok"))) && <span className="skills-summary">{row.description || "No description"}</span>}</th>
+                  {shown.map(computer => {
+                    const cell = row.cells.find(candidate => candidate.computerId === computer.id)!;
+                    return <td role="cell" key={computer.id} data-state={cell.state}><span className="skills-cell-name" aria-hidden="true">{computer.name}</span>
+                      <span className="skills-cell"><StateLabel cell={cell} managed={managed} alone={alone} /><Harnesses copies={cell.copies} inventory={computer.inventory} /></span></td>;
+                  })}
+                  {/* Phones show this line instead of one line per computer. */}
+                  {absent.length > 0 && <td role="cell" className="skills-absent">Missing on {absent.map(computer => computer.name).join(", ")}</td>}
+                </tr>;
+                })}
+              </tbody>)}
+            </table>}
+      </div>
+      {open && <SkillDetails row={open} computers={computers} close={closeDetails} />}
+    </div>
+  </dialog>;
+}

@@ -107,6 +107,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const sessionController = {};
     const peerControl = {};
     const hostResources = async () => ({});
+    const skills = {};
     const projectBoards = {}; const storageMoves = {};
     const findDiscussionSession = async () => null;
     const observeProject = async () => ({});
@@ -118,6 +119,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
       startupSteps.push('restore');
     } };
     const pullRequestStatuses = {};
+    const sessionImages = {}; const readHostClipboard = () => false;
     const pullRequestReview = {};
     const publishRouter = { handleCommand() {} };
     const resurrection = { resurrectSessions: async () => { startupSteps.push('resurrect'); } };

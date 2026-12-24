@@ -39,6 +39,7 @@ import { PreviewChatStore } from './preview-chat.js';
 import { LocalApiServer, type BridgeLifecycle } from './local-api-server.js';
 import { parsePeerSessions, startPeerSessionCache, startPeerProjectDirectory } from './peer-session-cache.js';
 import { hostResourceSampler } from './host-resources.js';
+import { createSkillService, scanSkills } from './skill-inventory.js';
 import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHierarchyWrites } from './session-parent.js';
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
@@ -85,6 +86,8 @@ import { completePendingIdentityReset } from './identity-reset.js';
 import { BridgeRestart, clearRestart, recordRestart } from './bridge-restart.js';
 import { resolveDefaultDataDir, resolveFtownHome } from './ftown-home.js';
 import { SessionController } from './session-controller.js';
+import { SessionImages } from './session-images.js';
+import { hostClipboard } from './host-clipboard.js';
 import { createServer } from 'node:http';
 import { generateAccessKey, mintHubJwt } from './solo/solo-auth.js';
 import { DEFAULT_SOLO_PORT, SOLO_USER_ID, type SoloConfig } from './solo/contract.js';
@@ -1402,9 +1405,15 @@ program
         void deliverProject(id, true);
       }));
     }
+    const sessionImages = new SessionImages(store);
+    partialStartup.push(() => sessionImages.close());
+    const readHostClipboard = hostClipboard();
+    // Ask now, so the first session list usually has the answer.
+    readHostClipboard();
     const maintenance = maintenanceTasks({
       'refresh project boards': refreshProjects,
       'check waiting questions': () => coordination.escalateOrphanedParentItems(),
+      'delete old pasted images': () => sessionImages.sweep(),
     });
     const ticketTimer = setInterval(() => {
       if (!ready || updateAdmission.isFrozen) return;
@@ -1414,6 +1423,7 @@ program
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
     const hostResources = hostResourceSampler(dataDir);
+    const skills = createSkillService({ scan: project => scanSkills({ bridgeId, project }) });
     const dispatchCommand = async (message: VerifiedApplication): Promise<ApplicationJson> => {
       if (!ready) return { type: 'command_response', response: { requestId: message.envelope.messageId, success: false, error: 'bridge_offline' } };
       const route = message.application.route;
@@ -1425,10 +1435,11 @@ program
         return { type: 'command_response', response: { requestId: route.requestId, success: true } };
       }
       let result: CommandResponse | undefined;
-      await createCommandHandler({ bridgeId, peerControl, hostResources, dashboardEventPosition: () => localApiServer.dashboardEventPosition(), dashboardEvents: (after, epoch) => localApiServer.dashboardEvents(after, epoch), projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
+      await createCommandHandler({ bridgeId, peerControl, hostResources, skills, dashboardEventPosition: () => localApiServer.dashboardEventPosition(), dashboardEvents: (after, epoch) => localApiServer.dashboardEvents(after, epoch), projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
         discussionSession: findDiscussionSession, observeProject, security, sessionController, attentionStore, updates, updateEffects, pullRequestStatuses,
         directAddress: () => addressed?.address() ?? null, loopbackPort: hookPort, pullRequestReview,
         modelRouting: () => modelRouting,
+        sessionImages, hostClipboard: readHostClipboard, writeTerminal: (id, data) => runner.write(id, data),
         // Commands may arrive during bootstrap; only board reads resolve this late-bound source.
         get sessionBoard() { return sessionBoard; },
         enqueueSessionMessage: (...args) => localApiServer.enqueueSessionMessage(...args),
@@ -1445,7 +1456,7 @@ program
     };
     localApiServer.setSecurity(security, { protocolVersion: 1, ownerId: auth.ownerId, bridgeId, endpoint: security.endpoint,
       relayUserId: userId }, dispatchCommand, updateEffects);
-    localApiServer.setPeerControl(peerControl, peerLinks, join(dataDir, 'folder-transfers'), peerCache.list, hostResources);
+    localApiServer.setPeerControl(peerControl, peerLinks, join(dataDir, 'folder-transfers'), peerCache.list, hostResources, skills);
     localApiServer.startInstructionSync(security.bridgeId);
     if (workspaceRuntime) {
       workspaceBrowserGateway = await startWorkspaceBrowserGateway(workspaceRuntime, hookPort, loopbackServer);

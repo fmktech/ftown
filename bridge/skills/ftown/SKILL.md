@@ -18,6 +18,8 @@ description: >-
 
 Setup points Claude and Codex to `~/.ftown/global.md` and `~/.ftown/bridge.md`. Use `ftown instructions show global|bridge --bridge <peer>` to read guidance over a paired direct link. Paired bridges automatically sync global guidance, with the newest edit winning on both machines. Use `ftown instructions sync global --bridge <peer>` for an immediate exchange. Bridge guidance stays local. In Computers, choose Edit agent instructions on the target bridge to edit either file.
 
+`ftown skills list` shows which agent skills a computer has, which harnesses and accounts read each one, and its state. It only reads. Add `--bridge <peer>` for another computer, `--all-bridges` to compare all of them (`!` marks copies that differ), `--harness <name>` to narrow it, `--project <folder>` for a project's skills, and `--json` for paths, accounts, sizes and content hashes. Computers that are offline or too old are named on stderr; do not read them as having no skills.
+
 Use `ftown start`, `ftown sessions`, `ftown harness`, and `ftown env`. Run `ftown --help`
 for command discovery; if it is missing from PATH, use `~/.ftown/ftown`.
 The bridge installs this skill at `~/.ftown/skills/ftown`, linked from

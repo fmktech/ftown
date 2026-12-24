@@ -52,7 +52,8 @@ export async function createShellSession(page: Page, name: string, bridgeId: str
   await expect(page.getByText("New Session", { exact: true })).toBeVisible();
   await page.getByLabel("Project", { exact: true }).fill("E2E");
   await page.locator("#ns-shell-type").selectOption("shell");
-  await page.locator("#ns-bridge").selectOption(bridgeId);
+  await page.locator(`input[name="ns-computer"][value="${bridgeId}"]`).check();
+  await page.getByText("More options").click();
   await page.locator('input[placeholder="Optional name for this session"]').fill(name);
   await page.getByRole("button", { name: "Create Session" }).click();
 }

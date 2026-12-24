@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { isolatedEnv } from '../../scripts/test-env/real-config-env.mjs';
 
 test('the upgraded bridge keeps the launcher PID managed by the service', {
   skip: process.platform === 'win32' || typeof process.execve !== 'function',
@@ -27,7 +28,7 @@ test('the upgraded bridge keeps the launcher PID managed by the service', {
     });
   `);
   const { stdout } = await promisify(exec)(process.execPath, ['--import', import.meta.resolve('tsx'), launcher], {
-    env: { ...process.env, HOME: home, PATH: home + ':' + process.env.PATH }, timeout: 20000,
+    env: isolatedEnv(home, { PATH: home + ':' + process.env.PATH }), timeout: 20000,
   });
   const pid = stdout.match(/^launcher (\d+)$/m)?.[1];
   assert.ok(pid);

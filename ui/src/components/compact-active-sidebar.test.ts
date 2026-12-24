@@ -83,7 +83,7 @@ describe("sidebar project groups", () => {
     expect(screen.getByText("Remote child")).toBeTruthy();
   });
 
-  it("shows verbose activity only for the expanded row and keeps age beside its indicator", async () => {
+  it("shows verbose activity only for the expanded row and keeps a short status beside each indicator", async () => {
     const sessionActivity = new Map([
       ["session-a", { activity: "tool_use" as const, toolName: "Bash" }],
       ["session-b", { activity: "tool_use" as const, toolName: "Bash" }],
@@ -102,11 +102,11 @@ describe("sidebar project groups", () => {
     await waitFor(() => expect(screen.getAllByRole("status", { name: "Using a tool" })).toHaveLength(2));
     expect(screen.getAllByText("using Bash")).toHaveLength(1);
     for (const indicator of screen.getAllByRole("status", { name: "Using a tool" })) {
-      expect(indicator.nextElementSibling?.textContent).not.toBe("");
+      expect(indicator.closest("[data-row-status]")?.textContent).toBe("Working");
     }
   });
 
-  it("uses compact relative days instead of full dates", () => {
+  it("shows a compact age that says it counts from creation", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-21T12:00:00Z"));
     render(createElement(SessionList, {
@@ -118,7 +118,7 @@ describe("sidebar project groups", () => {
       onSelectSession: vi.fn(),
     }));
 
-    expect(screen.getByText("10d")).toBeTruthy();
+    expect(screen.getByText("10d").title).toMatch(/^Created /);
     expect(screen.queryByText("8/11/2026")).toBeNull();
   });
 
