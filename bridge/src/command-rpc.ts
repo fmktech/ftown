@@ -5,6 +5,7 @@ import { ProjectBoardChanged } from './project-board-store.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, PEER_ROUTE_LIMIT, peerRouteChannel } from './protocol/peer-routing.js';
 import { skillsRequest, type SkillService } from './skill-inventory.js';
+import { skillChangeRequest, type SkillSharing } from './skill-sharing.js';
 import type { PeerControl } from './peer-control.js';
 import type { ApplicationJson, DashboardEventPosition, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
@@ -89,8 +90,8 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   dashboardEvents?: (after: number, epoch: string | null) => Promise<ApplicationJson>;
   peerControl?: Pick<PeerControl, 'list' | 'directHttp'>;
   hostResources?: ReturnType<typeof import('./host-resources.js').hostResourceSampler>;
-  /** Lists this computer's agent skills. */
-  skills?: SkillService;
+  /** Lists and shares this computer's agent skills. */
+  skills?: SkillService & { sharing: SkillSharing };
   sessionController: SessionController;
   pullRequestStatuses?: PullRequestStatusService;
   pullRequestReview?: PrReviewService;
@@ -367,6 +368,14 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           if (writing && typeof text !== 'string') throw new Error('Expected Markdown text');
           const data = writing ? saveInstructions(scope, text as string) : readRevision(scope);
           response = { requestId: command.requestId, success: true, data };
+          break;
+        }
+        case 'change_skill': {
+          if (!verified || !deps.security || payloadBridgeId !== bridgeId) throw new BridgeSecurityError('approval_required');
+          await deps.security.policy.revalidate(verified.principal, 'control');
+          if (!deps.skills) throw new Error('Skills unavailable');
+          const { bridgeId: _target, ...request } = command.payload as Record<string, unknown>;
+          response = { requestId: command.requestId, success: true, data: await deps.skills.sharing.request(skillChangeRequest(request)) };
           break;
         }
         case 'list_skills': {

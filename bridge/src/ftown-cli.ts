@@ -42,7 +42,7 @@ Subcommands:
   plan       Manager plan list (add, start, done, drop, todo, edit, rm)
   bridges    List the other bridges of this workspace (--probe to check which answer)
   instructions  Read bridge guidance or sync shared global instructions
-  skills     List agent skills per computer, harness and account
+  skills     List, compare and share agent skills per computer, harness and account
   transfer   Copy a folder once between paired bridges
   forward    Open a port of another bridge on this computer`;
 }

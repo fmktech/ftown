@@ -3,10 +3,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
-import { SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
+import { SKILLS_CHANGE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
 import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
-  type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
+  skillRecoveredText, type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
+import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
 
 interface Props {
   computers: SkillsComputer[];
@@ -54,9 +55,51 @@ function StateLabel({ cell, managed, alone }: { cell: SkillCell; managed: boolea
   return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span><span>{label}{reason && `: ${reason}`}</span></span>;
 }
 
+/** Older by number; an unknown version is asked and answers for itself. */
+function isOlder(version: string | undefined, than: string): boolean {
+  const [own, least] = [version, than].map(value => /^(\d+)\.(\d+)\.(\d+)/.exec(value ?? "")?.slice(1).map(Number));
+  if (!own || !least) return false;
+  const at = own.findIndex((part, index) => part !== least[index]);
+  return at >= 0 && own[at] < least[at];
+}
+/** Why skills cannot be changed on a computer now. */
+function blockedReason(computer: SkillsComputer | undefined): string | undefined {
+  if (!computer?.ready) return `${computer?.name ?? "This computer"} is offline or not connected. Its skills can be changed when it is back.`;
+  if (isOlder(computer.version, SKILLS_CHANGE_SINCE)) return `${computer.name} needs ftown ${SKILLS_CHANGE_SINCE} or later to share skills (it has ${computer.version}). Update it in Computers.`;
+  return computer.control === false ? `This browser may look at ${computer.name}, but not change it.` : undefined;
+}
+
+function SkillActions({ cell, computer, name, act }: { cell: SkillCell; computer: SkillsComputer; name: string; act: (action: SkillAction) => void }) {
+  const reason = useId();
+  const blocked = blockedReason(computer);
+  const shared = cell.copies.find(copy => copy.shared)?.shared;
+  const own = cell.copies.filter(copy => copy.source === "user");
+  if (!own.length) return null;
+  const differing = new Set(own.map(copy => copy.hash ?? copy.places[0].path)).size > 1;
+  const button = (kind: SkillAction["kind"], label: string) => <button type="button" className="btn-ghost" disabled={!!blocked} aria-describedby={blocked && reason}
+    aria-label={`${label} ${name} on ${computer.name}`} onClick={() => act({ kind, name, computer })}>{label}</button>;
+  return <div className="skill-actions">
+    {shared && <p>Shared by ftown for {shared.harnesses === "all" ? "all harnesses" : shared.harnesses.map(harnessName).join(", ")}{shared.accounts === "all" ? " and accounts" : ` (accounts: ${shared.accounts.join(", ")})`}.
+      {shared.changed.length > 0 && <> Its link was changed or removed at {shared.changed.join(", ")}.</>}</p>}
+    <div role="group" aria-label={`Change ${name} on ${computer.name}`}>
+      {/* One button that changes its word keeps the focus when the list is refreshed. */}
+      {button(shared ? "unshare" : "share", shared ? "Stop sharing" : "Share")}
+      {differing && shared && button("share", "Share again")}
+      {differing && button("diff", "Compare")}
+      {shared && button("remove", "Remove")}
+    </div>
+    {blocked && <p id={reason} className="skills-facts">{blocked}</p>}
+  </div>;
+}
+
 function ComputerNotice({ computer, version, retry }: { computer: SkillComputer; version?: string; retry: () => void }) {
   const { status, inventory, name } = computer;
-  if (status === "ready" && !inventory?.incomplete) return null;
+  const changes = <>
+    {inventory?.interrupted && <li data-status="interrupted"><strong>{name}</strong><span>A change was interrupted ({inventory.interrupted.action} {inventory.interrupted.name}). Nothing is lost; the next start of ftown there or change of a shared skill finishes or undoes it.</span></li>}
+    {inventory?.recovered && <li data-status="recovered"><strong>{name}</strong><span>{skillRecoveredText(inventory.recovered)}</span></li>}
+    {inventory?.sharedUnreadable && <li data-status="error"><strong>{name}</strong><span>ftown cannot read its record of shared skills (~/.ftown/shared-skills.json).</span></li>}
+  </>;
+  if (status === "ready" && !inventory?.incomplete) return changes;
   const text = status === "loading" ? inventory ? "Refreshing…" : "Loading skills…"
     : status === "offline" ? "Offline or not connected. Its skills are not known."
       : status === "outdated" ? `Needs ftown ${SKILLS_SINCE} or later to list skills${version ? ` (it has ${version})` : ""}. Update it in Computers.`
@@ -85,11 +128,15 @@ function CopyDetails({ copy, inventory }: { copy: Skill; inventory?: SkillInvent
   </div>;
 }
 
-function SkillDetails({ row, computers, close }: { row: SkillRow; computers: readonly SkillComputer[]; close: () => void }) {
+function SkillDetails({ row, computers, known, act, close }: { row: SkillRow; computers: readonly SkillComputer[]; known: readonly SkillsComputer[]; act: (action: SkillAction) => void; close: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
   useEffect(() => { heading.current?.focus(); }, [row.key]);
+  // The button that had the focus can be gone after a refresh: do not leave the keyboard nowhere.
+  const shared = row.cells.map(cell => cell.copies.some(copy => copy.shared)).join();
+  useEffect(() => { if (document.activeElement === document.body || !document.activeElement) heading.current?.focus(); }, [shared]);
   const newest = newestVersion(row);
+  const away = isManaged(row.source) ? [] : computers.filter(computer => computer.status === "offline");
   const names = (test: (cell: SkillCell) => boolean) => row.cells.filter(test).map(cell => computers.find(computer => computer.id === cell.computerId)?.name ?? cell.computerId);
   const holders = names(cell => cell.copies.some(copy => copy.hash));
   const missing = names(cell => cell.state === "missing");
@@ -106,11 +153,13 @@ function SkillDetails({ row, computers, close }: { row: SkillRow; computers: rea
         {version.letter === newest && <strong> · changed last</strong>}</span></li>)}</ul>
       : <p>{holders.length > 1 ? `The same on ${holders.join(", ")}.` : holders.length ? `Only on ${holders[0]}.` : "Could not be compared."}</p>}
     {missing.length > 0 && <p>Missing on {missing.join(", ")}.</p>}
+    {away.length > 0 && <p>Offline: {away.map(computer => computer.name).join(", ")}. What is there is not known, and it cannot be changed now.</p>}
     <div className="skills-computers">{row.cells.filter(cell => cell.copies.length).map(cell => {
       const computer = computers.find(candidate => candidate.id === cell.computerId);
       return <section key={cell.computerId} className="skills-computer" aria-label={computer?.name}>
         <h4>{computer?.name} {cell.versions.map(version => <span key={version} className="skills-version">{version}</span>)}</h4>
         {cell.copies.map(copy => <CopyDetails key={copy.places[0].path} copy={copy} inventory={computer?.inventory} />)}
+        {known.some(candidate => candidate.id === cell.computerId) && <SkillActions cell={cell} name={row.name} computer={known.find(candidate => candidate.id === cell.computerId)!} act={act} />}
       </section>;
     })}</div>
   </section>;
@@ -127,6 +176,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const [harness, setHarness] = useState("");
   const [differing, setDiffering] = useState(false);
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [action, setAction] = useState<SkillAction | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
@@ -156,13 +207,20 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const open = all.find(row => row.key === openKey);
   const loading = computers.some(computer => computer.status === "loading");
   const differs = all.filter(row => row.differs).length;
+  // A removed skill leaves the list, and its details with it.
+  const vanished = openKey !== null && !open && !loading && !action;
+  useEffect(() => { if (vanished) { setOpenKey(null); if (!document.activeElement || document.activeElement === document.body) heading.current?.focus(); } }, [vanished]);
   const filtered = !!(words || only || harness || differing);
   const closeDetails = () => { setOpenKey(null); requestAnimationFrame(() => opener.current?.focus()); };
-  const notices = computers.filter(computer => computer.status !== "ready" || computer.inventory?.incomplete);
+  const back = () => { if (open) closeDetails(); else close(); };
+  const notices = computers.filter(computer => computer.status !== "ready" || computer.inventory?.incomplete || computer.inventory?.interrupted || computer.inventory?.recovered || computer.inventory?.sharedUnreadable);
 
-  return <dialog ref={ref} className="skills-page" aria-labelledby={title} onCancel={event => { event.preventDefault(); if (open) closeDetails(); else close(); }}>
+  return <dialog ref={ref} className="skills-page" aria-labelledby={title} onCancel={event => { event.preventDefault(); back(); }}
+    // Chrome closes a dialog on a second Escape in a row without asking it; a handled key does not get that far.
+    onKeyDown={event => { if (event.key !== "Escape" || (event.target === field.current && search)) return; event.preventDefault(); back(); }}
+    onClose={() => { if (!ref.current?.open) close(); }}>
     <header className="skills-heading">
-      <div><h2 id={title}>Skills</h2><p role="status">{inventories.length ? `${plural(all.length, "skill")} on ${plural(inventories.length, "computer")}${differs ? ` · ${differs} ${differs === 1 ? "differs" : "differ"}` : ""}` : loading ? "Loading…" : "No computer has answered"}</p></div>
+      <div><h2 id={title} ref={heading} tabIndex={-1}>Skills</h2><p role="status">{inventories.length ? `${plural(all.length, "skill")} on ${plural(inventories.length, "computer")}${differs ? ` · ${differs} ${differs === 1 ? "differs" : "differ"}` : ""}` : loading ? "Loading…" : "No computer has answered"}</p></div>
       <button type="button" className="btn-ghost" disabled={loading || !known.some(computer => computer.ready)} onClick={refresh}>Refresh</button>
       <button type="button" className="btn-ghost" aria-label="Close skills" onClick={close}>×</button>
     </header>
@@ -176,7 +234,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
             {harnesses.map(id => <option key={id} value={id}>{harnessName(id)}</option>)}</select>
           <button type="button" className="skills-toggle" aria-pressed={differing} onClick={() => setDiffering(value => !value)}><span aria-hidden="true">≠</span> Differs{differs ? ` (${differs})` : ""}</button>
         </div>
-        {notices.length > 0 && <ul className="skills-notices" aria-label="Computers without a complete list">{notices.map(computer => <ComputerNotice key={computer.id} computer={computer}
+        {notices.length > 0 && <ul className="skills-notices" aria-label="Computers that need attention">{notices.map(computer => <ComputerNotice key={computer.id} computer={computer}
           version={known.find(candidate => candidate.id === computer.id)?.version} retry={() => retry(computer.id)} />)}</ul>}
         {unknownHarnesses.length > 0 && <p className="skills-note">{unknownHarnesses.map(harnessName).join(", ")}: which folders it reads skills from is not known.</p>}
         {!known.length ? <p className="skills-empty">No computers yet.</p>
@@ -194,7 +252,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                   const absent = managed ? [] : shown.filter(computer => row.cells.some(cell => cell.computerId === computer.id && cell.state === "missing"));
                   return <tr role="row" key={row.key} data-open={row.key === openKey}>
                   <th role="rowheader" scope="row"><button type="button" aria-expanded={row.key === openKey} onClick={event => { opener.current = event.currentTarget; setOpenKey(row.key); }}>
-                    <span className="skills-name">{row.name}</span>{row.source !== "user" && <span className="skills-tag">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}</span>}</button>
+                    <span className="skills-name">{row.name}</span>{row.cells.some(cell => cell.copies.some(copy => copy.shared)) && <span className="skills-tag" data-shared="true">Shared</span>}{row.source !== "user" && <span className="skills-tag">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}</span>}</button>
                     {(row.description || row.cells.some(cell => cell.copies.some(copy => copy.state === "ok"))) && <span className="skills-summary">{row.description || "No description"}</span>}</th>
                   {shown.map(computer => {
                     const cell = row.cells.find(candidate => candidate.computerId === computer.id)!;
@@ -208,7 +266,9 @@ export function SkillsPage({ computers: known, send, close }: Props) {
               </tbody>)}
             </table>}
       </div>
-      {open && <SkillDetails row={open} computers={computers} close={closeDetails} />}
+      {open && <SkillDetails row={open} computers={computers} known={known} act={setAction} close={closeDetails} />}
     </div>
+    {action && <SkillChangeDialog key={`${action.kind} ${action.computer.id} ${action.name}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
+      changed={() => retry(action.computer.id)} close={() => setAction(null)} />}
   </dialog>;
 }

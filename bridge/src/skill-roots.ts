@@ -128,6 +128,8 @@ export function skillRoots(dirs: Dirs, accounts: readonly HarnessAccount[], proj
   };
   // ftown's own copy: harnesses see it only through links.
   add(join(dirs.home, '.ftown', 'skills'), 'ftown');
+  // The one copy of each shared skill, also when all its links are gone.
+  add(join(dirs.home, '.ftown', 'shared-skills'), 'user');
   for (const harness of SKILL_HARNESSES) {
     const folders = SKILL_FOLDERS[harness];
     if (!folders) continue;
