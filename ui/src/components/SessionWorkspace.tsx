@@ -328,8 +328,6 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     const sameOpening = previous.sessionKey === sessionKey && previous.openId === openAttentionId && previous.activation === sessionActivation;
     if (childShown) {
       if (sameOpening && previous.shown) return;
-      // The item of a link loaded after the owner moved on to another view: offer it there instead of pulling them out.
-      if (sameOpening && !previous.present && (rawView === 'terminal' || rawView === 'review')) { onOpenAttentionFront?.(false); return; }
       focusChildPane.current ??= 'if-idle';
       showSlot();
     } else if (childItem) {
@@ -339,7 +337,7 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
       if (!previous.visible) return;
       if (focusIsIdle() && previous.childId) focusOverviewRow.current = { childId: previous.childId, eventId: openAttentionId };
       showOverview();
-    } else if (!sameOpening) showOverview();
+    } else if (!sameOpening && hasChildSessions) showOverview();
   });
   // Focus follows the owner into the pane and back to the row that opened it, once the view it moves to is on screen.
   useEffect(() => {
@@ -419,7 +417,12 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   // The desktop aux column never lists Terminal: the terminal is already the centre pane.
   const auxTabs = tabs.filter(tab => tab !== 'terminal');
   const tabLabel = (tab: WorkspaceTab) => tab === 'terminal' ? 'Terminal' : tab === 'overview' ? 'Overview' : tab === 'preview' ? (attentionShown || !showPreview ? 'Waiting' : 'Preview') : 'PR review';
-  const choose = (tab: WorkspaceTab) => { if (tab === 'preview' && !slotOpen) onOpenAttentionFront?.(true); setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab); };
+  const choose = (tab: WorkspaceTab) => {
+    // While the item of a link still loads, choosing another view means it is only offered there; the Overview waits for it.
+    if (openAttentionId && !childItem) onOpenAttentionFront?.(tab !== 'terminal' && tab !== 'review');
+    else if (tab === 'preview' && !slotOpen) onOpenAttentionFront?.(true);
+    setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab);
+  };
   const tabKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); const index = Math.max(0, tabs.indexOf(view as WorkspaceTab));

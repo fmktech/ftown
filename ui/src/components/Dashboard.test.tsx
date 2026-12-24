@@ -601,6 +601,91 @@ describe("coordinator attention", () => {
     } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
   });
 
+  describe("a link whose item loads late", () => {
+    const link = (session: string) => window.history.replaceState(null, "", `/dashboard?session=${session}&attention=att-child`);
+    /** The board and the live notices without the item; `arrive` adds it. */
+    function withoutItem() {
+      const notice = escalated();
+      const board = state.boardSnapshot;
+      state.activity = new Map();
+      state.boardSnapshot = { ...(board as object), attention: [] } as typeof board;
+      return () => { state.boardSnapshot = board; state.activity = new Map([["child", { activity: "idle", attention: notice }]]); };
+    }
+
+    it("phone: opens it although the app itself fell back to the Terminal when the child left the list for a moment", async () => {
+      useLayout("mobile");
+      link("child");
+      const arrive = withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(selectedPhoneTab()).toEqual(["Overview"]));
+      const sessions = state.sessions;
+      state.sessions = sessions.filter(item => item.id !== "child");
+      await refresh();
+      expect(selectedPhoneTab()).toEqual(["Terminal"]);
+      state.sessions = sessions;
+      arrive();
+      await refresh();
+      expect(childPane()).toBeTruthy();
+      expect(selectedPhoneTab()).toEqual(["Waiting"]);
+    });
+
+    it("phone: only offers it after the owner tapped Terminal, and opens it once they are back on the Overview", async () => {
+      useLayout("mobile");
+      link("child");
+      const arrive = withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(selectedPhoneTab()).toEqual(["Overview"]));
+      fireEvent.click(phoneTab("Terminal"));
+      arrive();
+      await refresh();
+      expect(selectedPhoneTab()).toEqual(["Terminal"]);
+      expect(childPane()).toBeNull();
+      fireEvent.click(phoneTab("Waiting"));
+      expect(childPane()).toBeTruthy();
+    });
+
+    it("phone: going back to the Overview before it loads takes the choice of the Terminal back", async () => {
+      useLayout("mobile");
+      link("child");
+      const arrive = withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(selectedPhoneTab()).toEqual(["Overview"]));
+      fireEvent.click(phoneTab("Terminal"));
+      fireEvent.click(phoneTab("Overview"));
+      arrive();
+      await refresh();
+      expect(childPane()).toBeTruthy();
+    });
+
+    it.each(layouts)("opens it when the link named the manager before any child was listed (%s)", async layout => {
+      useLayout(layout);
+      link("boss");
+      const arrive = withoutItem();
+      const sessions = state.sessions;
+      state.sessions = sessions.filter(item => item.id !== "child");
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("boss"));
+      state.sessions = sessions;
+      await refresh();
+      arrive();
+      await refresh();
+      expect(childPane()).toBeTruthy();
+      expect(window.location.search).toBe("?session=boss&attention=att-child");
+    });
+
+    it("forgets the link when the item turns out to be the session's own", async () => {
+      useLayout("wide");
+      window.history.replaceState(null, "", "/dashboard?session=boss&attention=att-own");
+      withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("boss"));
+      state.activity = new Map([["boss", { activity: "idle", attention: { ...question("own"), attentionId: "att-own" } }]]);
+      await refresh();
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+      expect(window.location.search).toBe("");
+    });
+  });
+
   describe("the header and an opened child item", () => {
     function openWithBoth(withPreview = false) {
       useLayout("wide");

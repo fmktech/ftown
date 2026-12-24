@@ -4,6 +4,7 @@ import type { ManualInputNotice } from "@/lib/hook-events";
 import type { InboxEntry } from "./SessionInbox";
 import {
   attentionLinkTarget,
+  childSessionPrompts,
   mergeChildAttentionItems,
   parseAttentionDeepLink,
   resolveAttentionTarget,
@@ -54,6 +55,29 @@ describe("mergeChildAttentionItems", () => {
     expect(items[1].entry.notice.route).toBe("human");
     expect(items[1].entry.session.name).toBe("Child");
     expect(items[2].entry.parentName).toBe("Boss");
+  });
+});
+
+describe("childSessionPrompts", () => {
+  const live = (extra: Partial<ManualInputNotice>): InboxEntry => entry("child", { attentionId: undefined, attentionSequence: undefined, prompt: undefined, type: "permission_prompt", title: "Allow?", ...extra });
+  const prompts = (liveEntries: InboxEntry[], events: Array<Record<string, unknown>> = []) => childSessionPrompts({ childIds: new Set(["child"]), liveEntries, snapshotAttention: events.map(event => ({ sessionId: "child", event: { id: "p", title: "Allow?", ...event } })) });
+
+  it("counts a live notice the board lists once, and never takes another kind of item for it", () => {
+    expect(prompts([live({})], [{ type: "permission_prompt" }]).map(item => item.id)).toEqual(["p"]);
+    expect(prompts([live({})], [{ type: "agent_needs_input" }]).map(item => item.id)).toEqual(["live:child"]);
+  });
+
+  it("drops resolved prompts, questions the pane can open, and sessions that are not children", () => {
+    expect(prompts([], [{ type: "permission_prompt", resolvedAt: "2026-01-01T00:00:00.000Z" }])).toEqual([]);
+    expect(prompts([live({ attentionId: "x" })], [{ type: "agent_needs_input" }])).toEqual([]);
+    expect(prompts([{ ...live({}), session: session("stranger") }])).toEqual([]);
+  });
+
+  it("marks what waits with the manager, until the manager passes it on", () => {
+    expect(prompts([live({ route: "parent" })])[0].withManager).toBe(true);
+    expect(prompts([], [{ type: "permission_prompt", route: "parent" }])[0].withManager).toBe(true);
+    expect(prompts([live({ route: "parent", escalatedAt: "2026-01-01T00:00:00.000Z" })])[0].withManager).toBe(false);
+    expect(prompts([], [{ type: "permission_prompt", route: "parent", escalatedAt: "2026-01-01T00:00:00.000Z" }])[0].withManager).toBe(false);
   });
 });
 
