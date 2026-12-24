@@ -117,10 +117,14 @@ export interface HookEvent {
   data: Record<string, unknown>;
   /** How the session id was attributed; 'workspace' is an untrusted directory fallback. */
   source?: string;
+  /** This Stop stands for a turn that ended on an API error. */
+  turnFailed?: boolean;
 }
 
 interface HookServerEvents {
   event: [HookEvent];
+  /** An agent's turn ended on an API error. `error` is the harness's name for it, `message` the text it showed. */
+  turnFailed: [{ sessionId: string; error: string; message: string }];
 }
 
 interface ApiError {
@@ -253,6 +257,8 @@ function getQueryInt(url: URL, name: string, defaultValue: number): number {
 
 /** LAN and the delay before forwarding take up to 4 s each, setting up a tunnel up to 5 s more. */
 const MANAGER_CONNECT_MS = 15_000;
+/** Read by other bridges, older ones included: do not change the text. */
+const RESTORING = 'Sessions are still being restored';
 /** Longest time after a restart in which a manager check is told that sessions are still being restored. */
 const RESTORE_MAX_MS = 120_000;
 
@@ -1019,9 +1025,14 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   private restoring?: symbol;
 
+  /** The session has no process yet, but this bridge may still bring it back after a restart. */
+  mayBeRestored(session: Pick<Session, 'id' | 'status'>): boolean {
+    return !!this.restoring && !this.runner?.isRunning(session.id) && (session.status === 'running' || session.status === 'pending');
+  }
+
   /**
-   * After a restart, a manager that is not running yet may still be restored, so another bridge's check gets "not known yet" instead of
-   * "not running". This ends when `restored` settles either way, and after RESTORE_MAX_MS even if it never does.
+   * After a restart, a manager that is not running yet may still be restored. Until then its questions stay with it, and another
+   * bridge's check gets "not known yet" instead of "not running". This ends when `restored` settles either way, and after RESTORE_MAX_MS even if it never does.
    */
   restoringSessions(restored: Promise<unknown>): void {
     const mine = this.restoring = Symbol();
@@ -1052,8 +1063,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       } catch { return 'unreachable'; } // The manager's bridge was removed, or the roster cannot be read now.
       finally { clearTimeout(timer); }
     }
-    const { route, unreachable } = await this.resolveAttentionRouting(child);
-    return unreachable ? 'unreachable' : route === 'parent';
+    const { route, unreachable, restoring } = await this.resolveAttentionRouting(child);
+    // Its bridge answered: it is starting. That is no failed attempt, but the time without an answer runs.
+    return restoring ? 'held' : unreachable ? 'unreachable' : route === 'parent';
   }
 
   async remoteResultReported(child: Session): Promise<boolean> {
@@ -1066,19 +1078,26 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private async resolveAttentionRouting(
     child: Session,
     to?: 'human',
-  ): Promise<{ route: AttentionRoute; parent: Session | null; unreachable?: boolean }> {
+  ): Promise<{ route: AttentionRoute; parent: Session | null; unreachable?: boolean; restoring?: boolean }> {
     if (to === 'human') return {route: 'human', parent: null};
     const manager = await this.askForManager(child);
     let unreachable = manager === 'unreachable';
     const parent = manager === 'unreachable' ? null : manager;
+    if (parent && parent.bridgeId === child.bridgeId && this.mayBeRestored(parent)) {
+      // The mail waits in the manager's inbox. If the manager does not come back, the sweep after the restore tells the human.
+      return { route: decideRoute(child, { ...parent, status: 'running' }, true, to), parent, restoring: true };
+    }
     let parentRunning = !!parent && parent.status === 'running';
-    if (parentRunning && parent) {
+    if (parent && (parentRunning || (parent.status === 'pending' && parent.bridgeId !== child.bridgeId))) {
       if (parent.bridgeId === child.bridgeId) {
         if (typeof this.runner?.isRunning === 'function') parentRunning = this.runner.isRunning(parent.id);
       } else {
         try {
           const reply = await this.peerControl!.http(parent.bridgeId, 'GET', '/api/sessions/' + encodeURIComponent(parent.id) + '/running?for=manager-check', undefined, 6_000);
           parentRunning = reply.status === 200 && (reply.body as { running?: boolean } | null)?.running === true;
+          if (reply.status === 503 && (reply.body as { error?: string } | null)?.error === RESTORING) {
+            return { route: decideRoute(child, { ...parent, status: 'running' }, true, to), parent, restoring: true };
+          }
           unreachable = reply.status !== 200 && reply.status !== 404;
         } catch { parentRunning = false; unreachable = true; }
       }
@@ -2825,8 +2844,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       }
 
       const running = this.runner ? this.runner.isRunning(sessionId) : false;
-      if (!running && this.restoring && url.searchParams.get('for') === 'manager-check' && (session.status === 'running' || session.status === 'pending')) {
-        jsonResponse(res, 503, { error: 'Sessions are still being restored' });
+      if (url.searchParams.get('for') === 'manager-check' && this.mayBeRestored(session)) {
+        jsonResponse(res, 503, { error: RESTORING });
         return;
       }
       jsonResponse(res, 200, { sessionId, running });
@@ -3051,6 +3070,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         jsonResponse(res, 200, { ok: true });
         return;
       }
+      // Claude runs StopFailure instead of Stop when a turn ends on an API error. The agent is idle either way.
+      const turnFailed = payload.hook_event_name === 'StopFailure';
+      if (turnFailed) payload.hook_event_name = 'Stop';
       const hookEventName = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : undefined;
       let ftownSessionId = typeof payload.ftown_session_id === 'string' ? payload.ftown_session_id : undefined;
       let source = typeof payload.ftown_session_source === 'string' ? payload.ftown_session_source : undefined;
@@ -3074,6 +3096,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (this.attention && source !== 'workspace' && /^[a-zA-Z0-9_-]+$/.test(ftownSessionId) && await this.store?.loadSession(ftownSessionId)) {
         committedAttention = await this.attention.record(ftownSessionId, hookEventName, rest,
           isPromptSubmit ? { promptOrigin: injected ? 'injected' : 'human' } : undefined);
+        if (turnFailed) this.emit('turnFailed', { sessionId: ftownSessionId, error: String(payload.error ?? ''), message: String(payload.last_assistant_message ?? '').slice(0, 2000) });
       }
       if (hookEventName === 'UserPromptSubmit' || hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse') this.mail.markAgentBusy(ftownSessionId, hookEventName);
       // A tool waiting on subagents is mid-turn; background jobs leave the agent free for mail.
@@ -3087,7 +3110,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         ...rest,
         ...(injected ? { injected: true } : {}),
         ...(committedAttention ? { attentionId: committedAttention.id, attentionSequence: committedAttention.sequence, attentionCreatedAt: committedAttention.createdAt } : {}),
-      }, source };
+      }, source, ...(turnFailed ? { turnFailed } : {}) };
       // Persistence is complete before listeners can publish and before HTTP success.
       this.emit('event', hookEvent);
       jsonResponse(res, 200, { ok: true });

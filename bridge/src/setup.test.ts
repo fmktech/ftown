@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
@@ -100,8 +100,8 @@ test('setup targets the default and every distinct registered account config und
     { id: 'codex-lab', harness: 'codex', configDir: join(home, 'codex-lab') },
     { id: 'default-copy', harness: 'claude', configDir: join(home, '.claude') },
   ] });
-  assert.deepEqual(setupAccountTargets().map(account => account?.configDir ?? 'default'), [
-    'default', join(home, 'claude-personal'), join(home, 'codex-lab'),
+  assert.deepEqual(setupAccountTargets().map(account => account.configDir), [
+    join(home, 'claude-personal'), join(home, 'codex-lab'),
   ]);
 }));
 
@@ -111,6 +111,7 @@ test('real setup installers write each harness only to its own account directory
   const codex = join(bin, 'codex'); writeFileSync(codex, '#!/bin/sh\nexit 0\n'); chmodSync(codex, 0o755);
   const claudeDefault = join(home, 'claude-default'); const codexDefault = join(home, 'codex-default');
   const claudeAccount = join(home, 'claude-account'); const codexAccount = join(home, 'codex-account');
+  const claude = join(bin, 'claude'); writeFileSync(claude, '#!/bin/sh\necho "2.1.358 (Claude Code)"\n'); chmodSync(claude, 0o755);
   process.env.PATH = `${bin}:/bin:/usr/bin`;
   process.env.CLAUDE_CONFIG_DIR = claudeDefault; process.env.CODEX_HOME = codexDefault;
   try {
@@ -119,8 +120,19 @@ test('real setup installers write each harness only to its own account directory
       { id: 'codex-work', harness: 'codex', configDir: codexAccount },
     ] });
     const deps = defaultDependencies();
+    // As left by an older version: without the hook for a turn that failed, and with one of the user's own.
+    const own = { matcher: '', hooks: [{ type: 'command', command: '/own/hook.sh' }] };
+    const notify = join(home, '.ftown', 'notify.sh');
+    mkdirSync(claudeAccount);
+    writeFileSync(join(claudeAccount, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: notify, async: true }] }], StopFailure: [own] } }));
     await deps.integrations(packageRoot());
     deps.skillAndPath(packageRoot());
+    for (const dir of [claudeDefault, claudeAccount]) {
+      const { hooks } = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+      const commands = (event: string) => hooks[event].flatMap(entry => entry.hooks.map(hook => hook.command));
+      assert.equal(commands('Stop').filter(command => command === notify).length, 1);
+      assert.deepEqual(commands('StopFailure'), dir === claudeAccount ? ['/own/hook.sh', notify] : [notify]);
+    }
     for (const dir of [claudeDefault, claudeAccount]) assert.ok(existsSync(join(dir, 'settings.json')));
     for (const dir of [codexDefault, codexAccount]) assert.ok(existsSync(join(dir, 'hooks.json')));
     assert.ok(existsSync(join(claudeAccount, 'skills', 'ftown', 'SKILL.md')));
@@ -143,4 +155,52 @@ test('setup offers later harnesses the shared skills, also when ftown itself is 
   assert.equal(calls.at(-1), 'shared');
   assert.equal((await performSetup({ root, dependencies: deps })).action, 'current');
   assert.equal(calls.filter(call => call === 'shared').length, 2);
+}));
+
+test('an account at the standard folder is set up when the environment names another folder, also through a link', async () => fixture(async (home) => {
+  const previous = { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CODEX_HOME: process.env.CODEX_HOME };
+  const bin = join(home, 'bin'); mkdirSync(bin);
+  writeFileSync(join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  process.env.PATH = `${bin}:/bin:/usr/bin`;
+  const harnesses = [{ harness: 'claude', variable: 'CLAUDE_CONFIG_DIR', standard: join(home, '.claude'), hooks: 'settings.json' },
+    { harness: 'codex', variable: 'CODEX_HOME', standard: join(home, '.codex'), hooks: 'hooks.json' }] as const;
+  try {
+    for (const { harness, variable, standard, hooks } of harnesses) {
+      const run = async (named: string | undefined, accounts: string[], before: () => void = () => {}) => {
+        for (const other of harnesses) { delete process.env[other.variable]; rmSync(other.standard, { recursive: true, force: true }); }
+        for (const name of ['work', 'free', 'link']) rmSync(join(home, name), { recursive: true, force: true });
+        before();
+        if (named) process.env[variable] = named;
+        saveAccounts({ version: 1, accounts: accounts.map((configDir, i) => ({ id: `a${i}`, harness, configDir })) });
+        const deps = defaultDependencies();
+        const results = await deps.integrations(packageRoot());
+        deps.skillAndPath(packageRoot());
+        assert.equal(process.env[variable], named);
+        const has = (dir: string) => existsSync(join(dir, hooks));
+        const note = results.find(result => result.name === `${harness} default account`);
+        return { work: has(join(home, 'work')), standard: has(standard), exists: existsSync(standard), free: has(join(home, 'free')), note: note && `${note.status} ${note.detail}` };
+      };
+      const work = join(home, 'work'), free = join(home, 'free'), link = join(home, 'link');
+      const withStandard = () => mkdirSync(standard);
+      // The variable names a folder that is no account, and an account is registered at the standard folder.
+      assert.deepEqual(await run(free, [standard]), { work: false, standard: true, exists: true, free: true, note: undefined });
+      assert.deepEqual(await run(free, [link], () => { withStandard(); symlinkSync(standard, link); }), { work: false, standard: true, exists: true, free: true, note: undefined });
+      // It names a registered account: the default account is the standard folder, if there is one.
+      const both = await run(work, [work], withStandard);
+      assert.deepEqual({ ...both, note: undefined }, { work: true, standard: true, exists: true, free: false, note: undefined });
+      assert.ok(both.note?.startsWith('installed') && both.note.includes(standard), both.note);
+      const missing = await run(work, [work]);
+      assert.deepEqual({ ...missing, note: undefined }, { work: true, standard: false, exists: false, free: false, note: undefined });
+      assert.ok(missing.note?.startsWith('skipped') && missing.note.includes(standard) && /missing/.test(missing.note), missing.note);
+      assert.deepEqual(await run(work, [work, standard]).then(result => [result.work, result.standard]), [true, true], 'an account registered there is set up');
+      // The variable names the standard folder through a registered link.
+      assert.deepEqual(await run(link, [link], () => { withStandard(); symlinkSync(standard, link); }), { work: false, standard: true, exists: true, free: false, note: undefined });
+      // Without the variable nothing changes.
+      assert.deepEqual(await run(undefined, [work]), { work: true, standard: true, exists: true, free: false, note: undefined });
+    }
+  } finally {
+    for (const key of ['PATH', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'] as const) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  }
 }));

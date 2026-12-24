@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,8 @@ import { writeHarnessAgentGuide } from './harness-installer.js';
 import { ensureFtownOnPath } from './ensure-ftown-path.js';
 import { readSetupState, writeSetupState, assertSetupReady, acquireSetupLock, assertSetupVersion } from './setup-state.js';
 import { runSetupMigrations } from './setup-migrations.js';
-import { loadAccounts, type HarnessAccount } from './accounts.js';
+import { accountEnv, loadAccounts, type AccountHarness, type HarnessAccount } from './accounts.js';
+import { accountDirs, realFolder } from './skill-roots.js';
 import { installInstructions } from './instructions.js';
 import { claudeConfigDir, codexHome } from './config-dirs.js';
 import { assertUpdateReservationAllowed } from './update-handoff.js';
@@ -77,31 +78,19 @@ async function installIntegrations(root: string): Promise<IntegrationResult[]> {
 }
 
 export function defaultDependencies(): SetupDependencies {
-  const withAccountEnv = async <T>(account: HarnessAccount | undefined, task: () => T | Promise<T>): Promise<T> => {
-    if (!account) return await task();
-    const oldClaude = process.env.CLAUDE_CONFIG_DIR; const oldCodex = process.env.CODEX_HOME;
-    if (account.harness === 'claude') process.env.CLAUDE_CONFIG_DIR = account.configDir;
-    else process.env.CODEX_HOME = account.configDir;
-    try { return await task(); }
-    finally {
-      if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
-      if (oldCodex === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldCodex;
-    }
-  };
-  const targets = () => setupAccountTargets();
   return {
     installRuntime: (root) => { installFtownCommandCli(root); },
     integrations: async (root) => {
-      const results: IntegrationResult[] = [];
-      for (const account of targets()) {
-        const current = await withAccountEnv(account, () => installIntegrations(root));
-        results.push(...current.map(result => account ? { ...result, name: `${account.id}/${result.name}` } : result));
+      const { env, notes } = defaultAccounts();
+      const results = await withEnv(env, () => installIntegrations(root));
+      for (const account of setupAccountTargets()) {
+        const current = await withEnv(accountEnv(account), () => installIntegrations(root));
+        results.push(...current.map(result => ({ ...result, name: `${account.id}/${result.name}` })));
       }
-      return results;
+      return [...results, ...notes];
     },
     skillAndPath: (root) => {
-      installFtownSkill('ftown', join(root, 'skills', 'ftown'));
-      for (const account of targets().slice(1)) if (account) withAccountEnvSync(account, () => installFtownSkill('ftown', join(root, 'skills', 'ftown')));
+      for (const env of [defaultAccounts().env, ...setupAccountTargets().map(accountEnv)]) withEnv(env, () => installFtownSkill('ftown', join(root, 'skills', 'ftown')));
       writeHarnessAgentGuide({ wrapperPath: join(homedir(), '.ftown', 'bin', 'ftown-harness') });
       ensureFtownOnPath();
     },
@@ -116,10 +105,31 @@ async function linkSharedSkills(): Promise<void> {
   catch (error) { console.warn(`[Setup] Shared skills were not checked: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
-/** Default harness configs plus each registered account's config directory. */
-export function setupAccountTargets(): Array<HarnessAccount | undefined> {
-  const home = homedir();
-  return [undefined, ...loadAccounts().accounts.filter(account => account.configDir !== (account.harness === 'claude' ? claudeConfigDir(home, {}) : codexHome(home, {})))];
+const VARIABLES = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' } as const;
+
+/**
+ * The default account's folder of each harness, by the same rule as for skills: when the environment names a registered account's folder,
+ * it is the standard one. Setup then writes there only if that folder exists (`used`), and says so, because people who run setup
+ * from an account's session do not expect it.
+ */
+function defaultAccounts(): { env: AccountEnv; notes: IntegrationResult[]; used: Record<AccountHarness, string> } {
+  const dirs = { home: homedir(), env: process.env, platform: process.platform }, { accounts } = loadAccounts();
+  const env: AccountEnv = {}, notes: IntegrationResult[] = [];
+  const folder = (harness: AccountHarness, named: string): string => {
+    const [{ dir }] = accountDirs(harness, dirs, accounts), name = `${harness} default account`;
+    if (realFolder(dir) === realFolder(named)) return named;
+    if (!existsSync(dir)) { notes.push({ name, status: 'skipped', detail: `left out: its folder ${dir} is missing` }); return named; }
+    if (harness === 'claude') env.CLAUDE_CONFIG_DIR = undefined; else env.CODEX_HOME = undefined;
+    notes.push({ name, status: 'installed', detail: `in ${dir}, because ${VARIABLES[harness]} names a registered account` });
+    return dir;
+  };
+  return { used: { claude: folder('claude', claudeConfigDir()), codex: folder('codex', codexHome()) }, env, notes };
+}
+
+/** The registered accounts whose folder is not the one set up for the default account. */
+export function setupAccountTargets(): HarnessAccount[] {
+  const { used } = defaultAccounts();
+  return loadAccounts().accounts.filter(account => realFolder(account.configDir) !== realFolder(used[account.harness]));
 }
 
 /** Install only the registered account's harness integration and skill link. */
@@ -129,7 +139,7 @@ export async function setupAccount(account: HarnessAccount): Promise<Integration
     assertUpdateReservationAllowed(homedir());
     if (!canonicalNotifyReady()) throw new Error('ftown notify script is not installed; run ftown setup');
     const notify = canonicalNotifyPath();
-    const result = await withAccountEnv(account, async () => {
+    const result = await withEnv(accountEnv(account), async () => {
       installInstructions(homedir(), process.env, account.harness);
       if (account.harness === 'claude') {
         if (!installClaudeHooks(notify)) throw new Error('Claude hook setup failed');
@@ -145,26 +155,22 @@ export async function setupAccount(account: HarnessAccount): Promise<Integration
   } finally { release(); }
 }
 
-async function withAccountEnv<T>(account: HarnessAccount, task: () => Promise<T>): Promise<T> {
-  const oldClaude = process.env.CLAUDE_CONFIG_DIR; const oldCodex = process.env.CODEX_HOME;
-  if (account.harness === 'claude') process.env.CLAUDE_CONFIG_DIR = account.configDir;
-  else process.env.CODEX_HOME = account.configDir;
-  try { return await task(); }
-  finally {
-    if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
-    if (oldCodex === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldCodex;
-  }
-}
+/** The folders that name an account; undefined takes the variable away. */
+type AccountEnv = { CLAUDE_CONFIG_DIR?: string; CODEX_HOME?: string };
 
-function withAccountEnvSync<T>(account: HarnessAccount, task: () => T): T {
-  const oldClaude = process.env.CLAUDE_CONFIG_DIR; const oldCodex = process.env.CODEX_HOME;
-  if (account.harness === 'claude') process.env.CLAUDE_CONFIG_DIR = account.configDir;
-  else process.env.CODEX_HOME = account.configDir;
-  try { return task(); }
-  finally {
-    if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
-    if (oldCodex === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldCodex;
-  }
+function withEnv<T>(changes: AccountEnv, task: () => T): T {
+  const { CLAUDE_CONFIG_DIR, CODEX_HOME } = process.env;
+  const apply = (env: AccountEnv): void => {
+    if (env.CLAUDE_CONFIG_DIR === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR;
+    if (env.CODEX_HOME === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = env.CODEX_HOME;
+  };
+  const restore = (): void => apply({ CLAUDE_CONFIG_DIR, CODEX_HOME });
+  apply({ CLAUDE_CONFIG_DIR, CODEX_HOME, ...changes });
+  let result: T;
+  try { result = task(); } catch (error) { restore(); throw error; }
+  if (result instanceof Promise) return result.finally(restore) as T;
+  restore();
+  return result;
 }
 
 export async function performSetup(options: { root?: string; repair?: boolean; dependencies?: SetupDependencies } = {}): Promise<SetupResult> {

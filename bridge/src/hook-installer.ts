@@ -1,8 +1,11 @@
-import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { accessSync, constants, existsSync, readFileSync, realpathSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
+import { delimiter, join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { claudeConfigDir } from './config-dirs.js';
 
+// Claude ignores a settings file with a hook name it does not know, the user's own settings in it included. Before you add a name here,
+// find the oldest version that knows it. Unless every Claude ftown supports does, write it only after a check like claudeKnowsStopFailure.
 const HOOK_EVENTS = ['Notification', 'Stop', 'SessionEnd', 'PreToolUse', 'PostToolUse', 'UserPromptSubmit'] as const;
 const MAIL_PUMP_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
 
@@ -126,7 +129,39 @@ function upsertHookEntry(
   }
 }
 
-export function installClaudeHooks(notifyScriptPath: string): boolean {
+/** Where Claude is installed besides the folders of PATH. A session's login shell may know more folders than setup does. */
+const CLAUDE_FOLDERS = ['/usr/local/bin', '/opt/homebrew/bin'];
+
+/**
+ * Claude before 2.1.78 does not know the hook StopFailure, and ignores a settings file that names it, with everything else in it.
+ * So every Claude on this computer must be new enough; one whose version cannot be read is not.
+ */
+export function claudeKnowsStopFailure({ path = process.env.PATH ?? '', home = homedir(), fixed = CLAUDE_FOLDERS } = {}): boolean {
+  const found = new Set<string>();
+  for (const dir of [...path.split(delimiter).filter(Boolean), join(home, '.local', 'bin'), join(home, '.claude', 'local'), ...fixed]) {
+    try { const file = join(dir, 'claude'); accessSync(file, constants.X_OK); found.add(realpathSync(file)); } catch { /* not here */ }
+  }
+  return found.size > 0 && [...found].every(file => {
+    try {
+      const version = execFileSync(file, ['--version'], { encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 8192, stdio: ['ignore', 'pipe', 'ignore'] });
+      const [, major, minor, patch] = (/^(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(version.trim()) ?? []).map(Number);
+      return major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 78)));
+    } catch { return false; }
+  });
+}
+
+/** Takes ftown's own entry out of an event. Entries of the user stay. */
+function removeNotifyHook(hooks: Record<string, HookMatcherEntry[]>, event: string): void {
+  if (!Array.isArray(hooks[event])) return;
+  hooks[event] = hooks[event].flatMap(entry => {
+    if (!isObject(entry) || !Array.isArray(entry.hooks)) return [entry];
+    const kept = entry.hooks.filter(hook => !(isObject(hook) && typeof hook.command === 'string' && isFtownNotifyCommand(hook.command)));
+    return kept.length || !entry.hooks.length ? [{ ...entry, hooks: kept }] : [];
+  });
+  if (!hooks[event].length) delete hooks[event];
+}
+
+export function installClaudeHooks(notifyScriptPath: string, stopFailure = claudeKnowsStopFailure()): boolean {
   const settingsPath = join(claudeConfigDir(), 'settings.json');
 
   let raw: string;
@@ -165,7 +200,8 @@ export function installClaudeHooks(notifyScriptPath: string): boolean {
 
   const counters = { added: 0, repaired: 0, kept: 0 };
 
-  for (const event of HOOK_EVENTS) {
+  if (!stopFailure) removeNotifyHook(hooks, 'StopFailure');
+  for (const event of stopFailure ? [...HOOK_EVENTS, 'StopFailure'] : HOOK_EVENTS) {
     upsertHookEntry(hooks, event, {
       matches: isFtownNotifyCommand,
       desired: { type: 'command', command: notifyScriptPath, async: true },
