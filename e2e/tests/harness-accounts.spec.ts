@@ -60,7 +60,13 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       await modal.getByRole("button", { name: "Create Session", exact: true }).click();
       await expect(modal).toBeHidden();
       const workspace = page.getByRole("region", { name: `Session workspace: ${name}`, exact: true });
-      await expect(workspace.getByLabel(`Account: ${accountId}`, { exact: true })).toBeVisible();
+      if (viewport.name === "mobile") {
+        // The session bar of a phone has one line; the account is in its menu.
+        await workspace.getByRole("button", { name: "Session details and actions", exact: true }).click();
+        await expect(workspace.getByText(`Account: ${accountId}`, { exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(workspace.getByRole("menu", { name: "Session actions" })).toHaveCount(0);
+      } else await expect(workspace.getByLabel(`Account: ${accountId}`, { exact: true })).toBeVisible();
       await expect.poll(() => readFile(receipt, "utf8").catch(() => ""), { timeout: 20_000 }).toBe(accountDir);
       const listed = await bridgeApiFetch("GET", "/api/sessions");
       expect(listed.status).toBe(200);
