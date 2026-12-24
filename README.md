@@ -135,6 +135,10 @@ ftown sessions preview --remove notes.md
 
 A preview can contain up to 12 pages. Each packaged page travels over the session's encrypted connection and runs in an isolated iframe. Closing the pane keeps the registration. Use `ftown sessions preview --clear` to remove it. The [preview guide](docs/session-html-preview/usage.md) covers supported assets, size limits, and live updates.
 
+### Copy and paste
+
+Copy and paste use the clipboard of the computer you sit at, also when the session runs on another one. Paste a PNG, JPEG, GIF, or WebP image (up to 10 MB) into a session with Cmd+V, or Ctrl+V on Linux and Windows. FTown sends it encrypted to the session's computer and pastes the path of the stored file. Images are deleted with their session, or after seven days. Text that Claude Code copies reaches your clipboard while you are working in that terminal; otherwise the dashboard shows a **Copy** button. Choose automatic, always ask, or off under **Copy from terminal** in the account menu. To select text yourself while a program uses the mouse, hold Option on a Mac or Shift elsewhere.
+
 ### Everything else
 
 - Ten coding-agent CLIs plus raw shells as full interactive sessions
