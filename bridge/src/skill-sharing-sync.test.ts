@@ -191,6 +191,21 @@ test('a password file added later stops the skill here and is never sent', async
   assert.equal(await b.take(a), 'nothing');
 });
 
+test('a plan for other computers than the ones that were shown is refused', async t => {
+  const { a } = await pair(t);
+  const expectRefused = async (shown: SkillChangeRequest, sent: SkillChangeRequest) => {
+    const { digest } = await a.sharing.request(shown) as SkillChangeAnswer;
+    await assert.rejects(a.sharing.request({ ...sent, expect: digest }), /Something changed since this was shown/, JSON.stringify([shown, sent]));
+  };
+  const share = { action: 'share', name: 'pdf' } as const, remove = { action: 'remove', name: 'pdf' } as const, unshare = { action: 'unshare', name: 'pdf' } as const;
+  await expectRefused({ ...share, computers: ['B', 'C'] }, { ...share, computers: ['B'] });
+  await expectRefused({ ...share, computers: 'here' }, { ...share, computers: ['B'] });
+  for (const end of [remove, unshare]) { await expectRefused(end, { ...end, everywhere: true }); await expectRefused({ ...end, everywhere: true }, end); }
+  await a.change(unshare);
+  await expectRefused(share, { ...share, computers: 'all' });
+  await expectRefused({ ...share, computers: 'all' }, share);
+});
+
 test('requests about computers are checked', () => {
   assert.deepEqual(skillChangeRequest({ action: 'share', name: 'pdf', computers: ['Studio'] }), { action: 'share', name: 'pdf', computers: ['Studio'] });
   for (const bad of [{ action: 'share', computers: [] }, { action: 'share', computers: 'some' }, { action: 'share', everywhere: true }, { action: 'remove', everywhere: false }, { action: 'remove', computers: 'all' },

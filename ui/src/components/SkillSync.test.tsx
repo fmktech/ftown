@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Command, CommandResponse } from "@/types";
 import type { Skill, SkillChangeAnswer } from "../../../bridge/src/skills-protocol";
 import type { SkillsComputer } from "@/hooks/useSkills";
 import { SkillsPage } from "./SkillsPage";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
@@ -21,13 +21,15 @@ const answer = (request: Record<string, unknown>, bridgeId: string): SkillChange
   backup: null, files: [], fileCount: 0, bytes: 0, steps: [{ path: "~/.ftown/shared-skills/pdf", to: "copy", was: "nothing" }],
   sync: { computers: request.action === "share" ? request.computers === "here" ? null : Array.isArray(request.computers) ? [bridgeId, ...request.computers as string[]] : "all" : null, before: "all", everywhere: request.everywhere === true, ...(request.pick !== undefined && { picked: request.pick === "here" ? "here" : "there" }) } } as SkillChangeAnswer);
 
-function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Partial<SkillsComputer>>> = {}, refuse = false) {
+function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Partial<SkillsComputer>>> = {}, refuse = false, hold?: (request: Record<string, unknown>) => Promise<void> | undefined) {
   const requests: Array<Record<string, unknown>> = [];
+  let taken = 0;
   const send = async (command: Command): Promise<CommandResponse> => {
     const payload = command.payload as unknown as Record<string, unknown>, id = payload.bridgeId as string;
     if ((command.type as string) !== "list_skills") requests.push(payload);
+    await hold?.(payload);
     if (refuse && payload.against) return { requestId: "r", success: false, error: "Invalid", data: { code: "invalid_command" } } as CommandResponse;
-    const data = (command.type as string) === "list_skills" ? { bridgeId: id, takenAt: 1, incomplete: false, issues: [], total: skills[id].length, nextCursor: null, skills: skills[id], harnesses: [{ id: "claude", known: true, installed: true }] }
+    const data = (command.type as string) === "list_skills" ? { bridgeId: id, takenAt: ++taken, incomplete: false, issues: [], total: skills[id].length, nextCursor: null, skills: skills[id], harnesses: [{ id: "claude", known: true, installed: true }] }
       : payload.action === "diff" ? { bridgeId: id, name: "pdf", versions: [{ letter: "A", paths: ["here"], shared: true, modifiedAt: null }, { letter: "B", paths: ["on Desk"], shared: true, modifiedAt: null }], unreadable: [], comparisons: [] } : answer(payload, id);
     return { requestId: "r", success: true, data } as CommandResponse;
   };
@@ -52,7 +54,7 @@ it("asks once for two versions, however many computers hold them, and sends the 
   const requests = open({ a: [skill("1", sync([{ id: "b", state: "conflict" }, { id: "c", state: "same" }]))], b: [skill("2", sync([{ id: "a", state: "conflict" }, { id: "c", state: "conflict" }]))],
     c: [skill("1", sync([{ id: "a", state: "same" }, { id: "b", state: "conflict" }]))] });
   await openSkill();
-  const question = within(screen.getByRole("group", { name: "Choose a version of pdf" }));
+  const question = within(screen.getByRole("group", { name: "Your choice for pdf" }));
   expect(question.getByText(/one version is on Laptop and Server, the other on Desk/)).toBeTruthy();
   fireEvent.click(question.getByRole("button", { name: "Compare" }));
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "a", action: "diff", against: "b" }));
@@ -80,7 +82,7 @@ it("asks on a computer that can carry it out, and gives the reason when none can
   cleanup();
   open(skills, { a: { control: false }, b: { control: false } });
   await openSkill();
-  const question = within(screen.getByRole("group", { name: "Choose a version of pdf" }));
+  const question = within(screen.getByRole("group", { name: "Your choice for pdf" }));
   expect((question.getByRole("button", { name: "Keep the one of Desk" }) as HTMLButtonElement).disabled).toBe(true);
   expect(question.getByText("This browser may look at Laptop, but not change it.")).toBeTruthy();
 });
@@ -145,5 +147,109 @@ it("names the version a computer needs to compare two computers", async () => {
   open({ a: [skill("1", sync([{ id: "b", state: "conflict" }]))], b: [skill("2")] }, {}, true);
   await openSkill();
   press("Compare");
-  expect((await screen.findByRole("alert")).textContent).toBe("Laptop needs ftown 0.30.128 or later for this.");
+  expect((await screen.findByRole("alert")).textContent).toBe("Laptop needs ftown 0.30.127 or later for this.");
+});
+
+it("shows no plan of an earlier choice, and carries out only the one on screen", async () => {
+  let answerNow = () => {};
+  let slow = false;
+  const requests = open({ a: [skill("1")], b: [], c: [] }, {}, false, request => slow && request.action === "share" && !request.expect ? new Promise<void>(resolve => { answerNow = resolve; }) : undefined);
+  await openSkill();
+  press("Share pdf on Laptop");
+  const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
+  const share = () => dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement;
+  await dialog.findByText("What changes");
+  fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
+  await dialog.findByText("Computers: Laptop, Desk, Server.");
+  slow = true;
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Server/ }));
+  // At once, before the answer.
+  fireEvent.click(share());
+  expect(share().disabled).toBe(true);
+  expect(dialog.queryByText(/^Computers:/)).toBeNull();
+  expect(requests.some(request => request.expect)).toBe(false);
+  await act(async () => answerNow());
+  await dialog.findByText("Computers: Laptop, Desk.");
+  // The last one goes while its plan is on the way: that answer is for nobody.
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Server/ }));
+  const late = answerNow;
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Server/ }));
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Desk/ }));
+  await act(async () => { late(); answerNow(); });
+  expect(share().disabled).toBe(true);
+  expect(dialog.queryByText("What changes")).toBeNull();
+  slow = false;
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Desk/ }));
+  await dialog.findByText("Computers: Laptop, Desk.");
+  fireEvent.click(share());
+  await waitFor(() => expect(last(requests)).toMatchObject({ computers: ["b"], expect: "d".repeat(64) }));
+});
+
+it("shows no plan of an earlier choice when removing either", async () => {
+  let slow = false;
+  const requests = open({ a: [skill("1", sync([{ id: "b", state: "same" }]))], b: [skill("1", sync([{ id: "a", state: "same" }]))] }, {}, false, () => slow ? new Promise<void>(() => {}) : undefined);
+  await openSkill();
+  press("Remove pdf on Laptop");
+  await screen.findByText("Only Laptop stops syncing it; the others go on.");
+  slow = true;
+  fireEvent.click(screen.getByRole("radio", { name: "On every computer that syncs it" }));
+  press("Remove");
+  expect(screen.queryByText("What changes")).toBeNull();
+  expect(requests.some(request => request.expect)).toBe(false);
+});
+
+it("follows a choice until every computer that is there has the version, then stops", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const settle = () => act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); });
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const skills = { a: [skill("1", sync([{ id: "b", state: "conflict" }, { id: "c", state: "waiting" }]))], b: [skill("2", sync([{ id: "a", state: "conflict" }]))], c: [] as Skill[] };
+  let lists = 0;
+  open(skills, { c: { ready: false } }, false, request => { if (!("action" in request)) lists++; if (request.expect) skills.a = [skill("1", sync([{ id: "b", state: "sending" }, { id: "c", state: "sending" }], { at: 1_800_000_000_000 }))]; return undefined; });
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /^pdf/ }));
+  press("Keep the one of Laptop");
+  await settle();
+  const before = lists;
+  press("Keep this version");
+  await settle();
+  press("Close");
+  const states = () => within(screen.getByRole("region", { name: "Sync of pdf" })).getAllByRole("listitem").map(item => item.textContent);
+  expect(states()).toEqual(["…Deskgets this version at the next contact", "…Servergets it when it is back online"]);
+  expect(screen.queryByText("Your choice needed")).toBeNull();
+  await pass(3_000);
+  expect(lists).toBe(before + 4);
+  skills.a = [skill("1", sync([{ id: "b", state: "same" }, { id: "c", state: "sending" }], { at: 1_800_000_000_000 }))];
+  skills.b = [skill("1", sync([{ id: "a", state: "same" }], { at: 1_800_000_000_000 }))];
+  await pass(3_000);
+  expect(states()[0]).toBe("✓Deskin sync");
+  const done = lists;
+  await pass(120_000);
+  expect(lists).toBe(done);
+});
+
+it("stops following when the page is closed", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const settle = () => act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); });
+  let lists = 0;
+  open({ a: [skill("1", sync([{ id: "b", state: "sending" }]))], b: [] }, {}, false, request => { if (!("action" in request)) lists++; return undefined; });
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /^pdf/ }));
+  press("Stop sharing pdf on Laptop");
+  await settle();
+  press("Stop sharing");
+  await settle();
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+  const before = lists;
+  expect(before).toBeGreaterThan(4);
+  cleanup();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(lists).toBe(before);
+});
+
+it("does not say 'choose a version' when one computer removed the skill", async () => {
+  open({ a: [], b: [skill("2", sync([{ id: "a", state: "conflict", removed: "there" }]))] });
+  await openSkill();
+  expect(screen.getAllByText(/Your choice needed/).length).toBe(2);
+  expect(screen.getByText("Keep it or remove it?")).toBeTruthy();
+  expect(screen.queryByText(/Choose a version/)).toBeNull();
 });

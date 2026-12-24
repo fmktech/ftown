@@ -1,5 +1,6 @@
 "use client";
 
+import { nameComputer } from "@/lib/computer-name";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_SINCE, type SkillChange, type SkillChangeAnswer, type SkillChoice, type SkillDiffAnswer, type SkillHarnessInfo } from "../../../bridge/src/skills-protocol";
@@ -18,7 +19,7 @@ interface Props {
   /** The user's other computers, and what keeps one from syncing now. */ others?: ReadonlyArray<{ id: string; name: string; note?: string }>;
   /** Whether that computer is new enough to sync. */ canSync?: boolean;
   /** Why nothing can be changed on that computer now. */ blocked?: string;
-  /** Something was changed: the list is out of date. */ changed: () => void;
+  /** Something was changed: the list is out of date. `ended`: on every computer. */ changed: (ended?: boolean) => void;
   close: () => void;
 }
 
@@ -27,7 +28,7 @@ const TITLE: Record<SkillChange | "diff", (name: string, computer: string) => st
   remove: (name, computer) => `Remove “${name}” from ${computer}?`, diff: (name, computer) => `“${name}” on ${computer}`,
 };
 const INTRO: Record<SkillChange, string> = {
-  share: "ftown keeps one copy on this computer and links it for the harnesses you choose. An edit then counts for all of them.",
+  share: "ftown keeps one copy on the selected computer and links it for the harnesses you choose. An edit then counts for all of them.",
   unshare: "Every place with a link gets its own copy of the skill as it is now.",
   remove: "The shared copy and the links of ftown go. A backup is kept.",
 };
@@ -120,6 +121,11 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   const heading = useRef<HTMLHeadingElement>(null);
   const title = useId(), pickName = useId();
   const [plan, setPlan] = useState<SkillChangeAnswer | null>(null);
+  /** What the plan on screen was asked with: exactly this is carried out. */
+  const planned = useRef<Record<string, unknown>>({});
+  const planBox = useRef<HTMLDivElement>(null);
+  /** Height of the plan that is being replaced, so that the window does not jump. */
+  const [gap, setGap] = useState(0);
   const [conflict, setConflict] = useState<SkillChangeAnswer["conflict"]>([]);
   const [diff, setDiff] = useState<SkillDiffAnswer | null>(null);
   const [recovered, setRecovered] = useState<string | null>(null);
@@ -174,11 +180,18 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     return answer.data;
   }, [ask, computer.id, kind, picking, keep, other]);
   const look = useCallback((source?: string, audience?: { harnesses: SkillChoice; accounts: SkillChoice }, more?: { computers?: Reach; everywhere?: true }) => run("looking", async current => {
-    const next = await change({ ...(source && { from: source }), ...audience, ...more });
+    // An earlier plan is not what was just chosen.
+    setGap(planBox.current?.offsetHeight ?? 0);
+    setPlan(null);
+    const request = { ...(source && { from: source }), ...audience, ...more };
+    const next = await change(request);
     if (!current()) return;
+    planned.current = request;
     if (next.recovered) { setRecovered(skillRecoveredText(next.recovered)); changed(); }
     if (next.conflict.length) { setConflict(next.conflict); setPlan(null); } else setPlan(next);
   }), [run, change, changed]);
+  /** Nothing can be planned with this choice; an answer on its way is not for it either. */
+  const drop = () => { turn.current++; setGap(0); setPlan(null); setBusy(null); setError(null); };
   const compare = useCallback(() => run("comparing", async current => {
     const answer = skillDiffSchema.safeParse(await ask({ action: "diff", ...(other && { against: other.id }) }));
     if (!answer.success || answer.data.bridgeId !== computer.id) throw new Error("The computer gave an answer this page cannot read.");
@@ -195,9 +208,9 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   /** What the user said about other computers; nothing when it stays as it is. */
   const scope = kind === "share" ? reached ? { computers: reach } : {} : everywhere ? { everywhere: true as const } : {};
   const apply = () => run("changing", async current => {
-    const next = await change({ ...(from && { from }), ...chosen, ...scope, expect: plan!.digest });
+    const next = await change({ ...planned.current, expect: plan!.digest });
     // Also when the window was closed meanwhile: the list must show what happened.
-    changed();
+    changed(everywhere || ends);
     if (!current()) return;
     if (!next.done) throw new Error("Nothing was changed. Close this and try again.");
     setPlan(next);
@@ -221,11 +234,11 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     const choice = next ? { harnesses: next.harnesses, accounts: allAccounts.every(id => next.accounts.includes(id)) ? "all" as const : next.accounts } : { harnesses: "all" as const, accounts: "all" as const };
     setChosen(choice);
     if (!next || (next.harnesses.length && (next.accounts.length || allAccounts.length <= 1))) { if (!undecided && !nowhere) void look(from, choice, scope); }
-    else setPlan(null);
+    else drop();
   };
   const chooseReach = (next: Reach) => {
     setReach(next); setReached(true);
-    if (Array.isArray(next) && !next.length) setPlan(null);
+    if (Array.isArray(next) && !next.length) drop();
     else if (!undecided && !nobody) void look(from, chosen, { computers: next });
   };
   const chooseEnd = (next: boolean) => { setEverywhere(next); void look(undefined, undefined, next ? { everywhere: true } : {}); };
@@ -238,14 +251,14 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") { event.preventDefault(); leave(); } }}
     onClose={event => { event.stopPropagation(); if (ref.current?.open) return; if (changing) ref.current?.showModal(); else close(); }}>
     <h2 id={title} ref={heading} tabIndex={-1}>{done ? DONE[kind as SkillChange] : heads}</h2>
-    {!done && intro && <p>{intro}</p>}
+    {!done && intro && <p>{nameComputer(intro, computer.name)}</p>}
     {recovered && <p>{recovered}</p>}
     <div role="status">{busy && <p>{busy === "looking" ? "Looking at the folders…" : busy === "comparing" ? "Comparing…" : "Changing…"}</p>}
       {done && <><p className="skill-done">{skillDoneText(plan)}</p></>}
       {plan?.unfinished && <p>{SKILL_UNFINISHED_TEXT}</p>}
       {plan?.nothing && <p>It is already shared like this. There is nothing to do.</p>}</div>
     {error && <p role="alert" className="skills-problem">{error.text}</p>}
-    {conflict.length > 0 && !done && <fieldset className="skill-pick" disabled={changing}><legend>This computer has {conflict.length} different versions. Which one do you want to keep?</legend>
+    {conflict.length > 0 && !done && <fieldset className="skill-pick" disabled={changing}><legend>{computer.name} has {conflict.length} different versions. Which one do you want to keep?</legend>
       {conflict.map(copy => <label key={copy.paths[0]}><input type="radio" name={pickName} disabled={!copy.readable} checked={from === copy.paths[0]} onChange={() => { setFrom(copy.paths[0]); setPlan(null); if (!nobody && !nowhere) void look(copy.paths[0], chosen, scope); }} />
         {letter(copy.paths[0])}<span>{copy.paths.map(path => <code key={path}>{path}</code>)}<span className="skills-changed">{copy.readable ? `${copy.files.toLocaleString()} ${copy.files === 1 ? "file" : "files"}${copy.modifiedAt === null ? "" : ` · ${moment(copy.modifiedAt, times)}`}` : "cannot be read"}{copy === newest && <strong> · {conflict.length === 2 ? "newer" : "newest"}</strong>}</span>
           <span className="skill-readers">{copy.readers.length ? <>Used by {copy.readers.map(reader => <span key={reader.harness}><span aria-hidden="true"><HarnessIcon harness={reader.harness as ShellType} size={14} /></span> {harnesses([reader.harness])}{reader.accounts && allAccounts.length > 1 && ` (${reader.accounts.map(id => label(reader.harness, id)).join(", ")})`}</span>)}</> : "Used by no installed harness"}</span></span></label>)}
@@ -257,7 +270,8 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     {(kind === "unshare" || kind === "remove") && !picking && !done && action.synced && <EndField everywhere={everywhere} kind={kind} computer={computer.name} disabled={changing} change={chooseEnd} />}
     {kind === "share" && !picking && !done && known.length > 0 && <AudienceField known={known} value={audience} disabled={changing} change={choose} />}
     {nobody && <p>Choose at least one harness{allAccounts.length > 1 && " and account"}.</p>}
-    {plan && !done && !plan.nothing && <Plan plan={plan} nameOf={nameOf} ends={{ here: computer.name, there: other?.name }} />}
+    {!plan && busy === "looking" && gap > 0 && <div style={{ height: gap }} />}
+    {plan && !done && !plan.nothing && <div ref={planBox}><Plan plan={plan} nameOf={nameOf} ends={{ here: computer.name, there: other?.name }} /></div>}
     {blocked && !done && kind !== "diff" && <p className="skills-problem">{blocked}</p>}
     <div className="skill-buttons">
       {kind === "diff" || done || (error && !error.again) ? <>{error?.again && <button type="button" className="btn-ghost" onClick={() => void compare()}>Try again</button>}<button type="button" className="btn-ghost" onClick={leave}>Close</button></> : <>

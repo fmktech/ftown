@@ -634,7 +634,7 @@ ftown instructions show bridge --bridge studio
 
 ### Agent skills on every computer
 
-`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers.
+`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers. There you can also share a skill, choose the computers that sync it, and decide when it was changed on two of them.
 
 ```sh
 ftown skills list                       # this computer, with the skills of the current project folder

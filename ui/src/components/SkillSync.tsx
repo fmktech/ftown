@@ -20,7 +20,8 @@ export function questionsOf(row: SkillRow, usable: (id: string) => boolean = () 
     return cell?.state === "missing" ? "removed" : (cell?.copies.find(copy => copy.sync) ?? cell?.copies[0])?.hash ?? id;
   };
   // A choice made on one computer answers the question before the others have heard of it.
-  const answered = (one: string, two: string) => all.some(({ id, sync }) => [one, two].every(side => side === id || sync.states.some(state => state.id === side && state.state === "sending")));
+  const tells = (one: string, two: string, state: Sync["states"][number]["state"]) => all.some(({ id, sync }) => [one, two].every(side => side === id || sync.states.some(item => item.id === side && item.state === state)));
+  const answered = (one: string, two: string) => tells(one, two, "sending") || (versionOf(one) === versionOf(two) && tells(one, two, "same"));
   const found = new Map<string, SkillQuestion>();
   for (const { id, sync } of all) for (const { id: other, state, removed } of sync.states) {
     // `different` is known only by name here: the other computer can see both.
@@ -37,6 +38,13 @@ export function questionsOf(row: SkillRow, usable: (id: string) => boolean = () 
   }
   return [...found.values()];
 }
+/** Whether a change of this skill is still on its way between computers that are there. `ended`: it was ended everywhere. */
+export function isUnderway(row: SkillRow, reachable: (id: string) => boolean, ended: boolean): boolean {
+  const active = syncs(row).filter(({ id, sync }) => sync.computers !== null && reachable(id));
+  const open = questionsOf(row);
+  if (ended) return active.length > 0 && !open.length;
+  return active.some(({ sync }) => sync.states.some(({ id, state }) => reachable(id) && (state === "sending" || state === "receiving" || state === "waiting" || (!open.length && (state === "conflict" || state === "here" || state === "different")))));
+}
 export const syncedComputers = (row: SkillRow, id: string): Sync["computers"] => syncs(row).find(item => item.id === id)?.sync.computers ?? null;
 export const isSynced = (row: SkillRow): boolean => syncs(row).some(({ sync }) => sync.computers !== null);
 
@@ -48,8 +56,10 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
   const all = syncs(row);
   const questions = questionsOf(row, id => !blocked(id));
   const active = all.filter(({ sync }) => sync.computers !== null);
-  // What an online computer says is newer than what an earlier list says.
-  const lead = active.find(({ id }) => computers.find(computer => computer.id === id)?.status === "ready") ?? active[0];
+  // What an online computer says is newer than what an earlier list says, and who has the newest version knows best who lacks it.
+  const online = (id: string) => known.find(computer => computer.id === id)?.ready ?? true;
+  const newest = (list: typeof active) => list.reduce<typeof active[number] | undefined>((best, item) => !best || (item.sync.at ?? 0) > (best.sync.at ?? 0) ? item : best, undefined);
+  const lead = newest(active.filter(({ id }) => computers.find(computer => computer.id === id)?.status === "ready")) ?? active[0];
   if (!lead && !questions.length) return null;
   const problems = all.filter(({ sync }) => sync.problem);
   return <section aria-label={`Sync of ${row.name}`}>
@@ -59,8 +69,8 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
       const go = (keep: "here" | "there") => act({ kind: "pick", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) }, keep, removed });
       const [mine, theirs] = holders.map(ids => ids.map(nameOf).join(" and "));
       const [gone, changed] = removed === "here" ? [mine, theirs] : [theirs, mine];
-      return <div key={`${at} ${other}`} className="skill-question" role="group" aria-label={`Choose a version of ${row.name}`}>
-        <strong>Choose a version</strong>
+      return <div key={`${at} ${other}`} className="skill-question" role="group" aria-label={`Your choice for ${row.name}`}>
+        <strong>{removed ? "Keep it or remove it?" : "Choose a version"}</strong>
         <p>{removed ? `Removed on ${gone}, but changed on ${changed} meanwhile. The changed one is still there.` : kind === "own" ? `${mine} has another skill of this name than the one on ${theirs}. Nothing was replaced.`
           : `It was changed on two computers while they were apart: one version is on ${mine}, the other on ${theirs}. Nothing was replaced.`}</p>
         <div>{removed ? <><button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed === "here" ? "there" : "here")}>Keep it</button>
@@ -75,7 +85,7 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
       {lead.sync.by && lead.sync.at !== undefined && <p>Last changed on {nameOf(lead.sync.by)}, <time dateTime={new Date(lead.sync.at).toISOString()}>{new Date(lead.sync.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>.</p>}
       {lead.sync.brought.length > 0 && <p className="skill-brought"><strong>New or changed scripts in this version:</strong> {lead.sync.brought.map(path => <code key={path}>{path}</code>)}{lead.sync.more > 0 && ` and ${lead.sync.more} more`}</p>}
       <ul className="skill-sync">
-        {lead.sync.states.map(({ id, state, text, removed }) => <li key={id} data-state={state}><span aria-hidden="true">{MARK[state] ?? "…"}</span><strong>{nameOf(id)}</strong><span>{removed ? removed === "there" ? "removed it" : `changed it after ${nameOf(lead.id)} removed it` : state === "receiving" ? `has a newer version, on its way to ${nameOf(lead.id)}` : SKILL_SYNC_TEXT[state]}{text && state !== "conflict" && `: ${text}`}</span></li>)}</ul></>}
+        {lead.sync.states.map(({ id, state, text, removed }) => <li key={id} data-state={state}><span aria-hidden="true">{MARK[state] ?? "…"}</span><strong>{nameOf(id)}</strong><span>{removed ? removed === "there" ? "removed it" : `changed it after ${nameOf(lead.id)} removed it` : (state === "sending" || state === "waiting") && !online(id) ? "gets it when it is back online" : state === "receiving" ? `has a newer version, on its way to ${nameOf(lead.id)}` : SKILL_SYNC_TEXT[state]}{text && state !== "conflict" && `: ${text}`}</span></li>)}</ul></>}
     {problems.map(({ id, sync }) => <p key={id} className="skills-facts">{nameOf(id)}: {sync.problem}</p>)}
   </section>;
 }
