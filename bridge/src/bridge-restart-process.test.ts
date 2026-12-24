@@ -135,6 +135,10 @@ test('a restarted bridge keeps its options, settings and tmux sessions, even if 
     { pid: fourth.pid, entry: f.installed, recorded: true, args: [...options, '--allow-updates'], settings },
   ]);
   assert.equal(existsSync(join(f.ftown, 'bridge-restart.json')), false, 'the running bridge answers for itself');
+  // A running bridge replaces its files through temporary ones, which can vanish between listing and reading them.
+  const stopped = await f.cli(['stop']);
+  assert.equal(stopped.code, 0, stopped.output);
+  await f.until('bridge exit', () => !alive(fourth.pid));
   assert.deepEqual(filesWith(f.root, [SECRET, PROXY, 'restart-test-password']), []);
 });
 
