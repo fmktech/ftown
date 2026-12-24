@@ -557,6 +557,8 @@ export class Fixture {
   b!: PortForwarder;
   /** The test leaves streams that only a lost link can end. */
   lossy = false;
+  /** Unreadable files the test expects A to have moved aside. */
+  setAside = 0;
   private readonly cleanups: (() => unknown)[] = [];
   private readonly all: PortForwarder[] = [];
   private readonly conns: Conn[] = [];
@@ -711,7 +713,9 @@ export class Fixture {
     assert.deepEqual(net.violations, []);
     for (const end of ['a', 'b'] as const) {
       const names = await readdir(join(this.dir, end)).catch(() => []);
-      assert.deepEqual(names.filter(name => name !== 'forwards.json'), [], 'temporary files left');
+      const aside = names.filter(name => /^forwards\.json\.unreadable-[0-9a-f]{8}$/.test(name));
+      assert.equal(aside.length, end === 'a' ? this.setAside : 0, 'files moved aside');
+      assert.deepEqual(names.filter(name => name !== 'forwards.json' && !aside.includes(name)), [], 'temporary files left');
     }
     this.finished = true;
   }

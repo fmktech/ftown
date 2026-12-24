@@ -1,8 +1,10 @@
 import { strict as assert } from 'node:assert';
-import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import crypto from 'node:crypto';
+import fs, { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { createServer, type Server } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { PortForwarder } from './port-forward.js';
 import {
   NAMES, added, freePort, hasIPv6, listen, newId, reach, scenario, turns, waitFor, type Fixture,
@@ -31,6 +33,17 @@ async function save(f: Fixture, content: unknown): Promise<void> {
 }
 const saveForwards = (f: Fixture, ...forwards: unknown[]) => save(f, { version: 1, forwards });
 const saved = async (f: Fixture) => JSON.parse(await readFile(f.file('a'), 'utf8')) as { version: number; forwards: Saved[] };
+/** The files moved aside, in the order of their names. */
+const aside = async (f: Fixture) => (await readdir(dirname(f.file('a')))).filter(name => name.includes('.unreadable-')).sort().map(name => join(dirname(f.file('a')), name));
+/** Replaces a function of Node until the test calls the result, or ends. */
+function replace<T extends object, K extends keyof T>(f: Fixture, module: T, name: K, value: T[K]): () => void {
+  const original = module[name];
+  const set = (current: T[K]) => { module[name] = current; syncBuiltinESMExports(); };
+  set(value);
+  const restore = () => set(original);
+  f.cleanup(restore);
+  return restore;
+}
 /** Another program on this computer that holds a port until it is closed. */
 async function occupy(f: Fixture, port: number, host: string, ipv6Only = false): Promise<{ port: number; free(): Promise<void> }> {
   const server: Server = createServer(socket => { socket.on('error', () => {}); socket.destroy(); });
@@ -480,10 +493,100 @@ for (const [what, content] of [
     await f.a.restore();
     assert.deepEqual(f.a.list(), []);
     assert.equal(f.lines.a.length, 1);
+    const old = await readFile(f.file('a'), 'utf8');
+    await chmod(f.file('a'), 0o640);
+    f.setAside = 1;
     added(await f.add(UNUSED));
+    assert.equal((await saved(f)).forwards.length, 1);
+    const [path] = await aside(f);
+    assert.equal(await readFile(path, 'utf8'), old); assert.equal((await stat(path)).mode & 0o777, 0o640);
+    added(await f.add(UNUSED));
+    assert.deepEqual(f.lines.a.slice(1), [`[Forward] Moved the unreadable list of saved forwards to ${path}.`]);
+  });
+}
+
+scenario('a file that cannot be read is moved aside by the first change', async f => {
+  // Reading a directory fails for every user on every system.
+  await mkdir(f.file('a'), { recursive: true });
+  await writeFile(join(f.file('a'), 'kept'), 'content');
+  await f.a.restore();
+  assert.equal(f.lines.a.length, 1);
+  f.setAside = 1;
+  const { forward } = added(await f.add(UNUSED));
+  assert.deepEqual((await saved(f)).forwards.map(item => item.id), [forward.id]);
+  assert.equal(await readFile(join((await aside(f))[0], 'kept'), 'utf8'), 'content');
+});
+
+scenario('an unreadable file stays where it is while nothing is saved', async f => {
+  await save(f, 'broken');
+  await f.a.restore();
+  assert.equal((await f.a.local({ action: 'list' })).status, 200);
+  assert.equal((await f.a.stop('aaaaaaaa')).status, 404);
+  f.a.rosterChanged();
+  await f.a.close();
+  assert.equal(await readFile(f.file('a'), 'utf8'), 'broken');
+  assert.deepEqual(await readdir(dirname(f.file('a'))), ['forwards.json']);
+});
+
+scenario('every unreadable file is kept, whatever is there already', async f => {
+  f.setAside = 3;
+  await save(f, 'first');
+  added(await f.add(UNUSED));
+  await f.a.close();
+  await save(f, 'second');
+  const taken = `${f.file('a')}.unreadable-cccccccc`;
+  await writeFile(taken, 'not ours');
+  // The id of the forward, a name that is taken, and one that is free.
+  const next = ['bbbbbbbb', 'cccccccc', 'dddddddd'];
+  const random = crypto.randomBytes;
+  const restore = replace(f, crypto, 'randomBytes', ((size: number) => {
+    const value = size === 4 ? next.shift() : undefined;
+    return value ? Buffer.from(value, 'hex') : random(size);
+  }) as typeof random);
+  added(await f.add(UNUSED));
+  restore();
+  assert.deepEqual(next, []);
+  assert.equal(await readFile(taken, 'utf8'), 'not ours');
+  assert.equal(await readFile(`${f.file('a')}.unreadable-dddddddd`, 'utf8'), 'second');
+  assert.deepEqual((await Promise.all((await aside(f)).map(path => readFile(path, 'utf8')))).sort(), ['first', 'not ours', 'second']);
+});
+
+for (const step of ['rename', 'writeFile'] as const) {
+  scenario(`an unreadable file stays when ${step === 'rename' ? 'it cannot be moved' : 'the new one cannot be written'}, and the next change tries again`, async f => {
+    await save(f, 'broken');
+    await f.a.restore();
+    const original = fs[step] as (...args: unknown[]) => Promise<void>, port = await freePort();
+    let failed = 0;
+    const restore = replace(f, fs, step, (async (...args: unknown[]) => {
+      if (step === 'rename' ? args[0] === f.file('a') : basename(String(args[0])).startsWith('forwards.json.')) {
+        failed++;
+        throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
+      }
+      return original(...args);
+    }) as never);
+    assert.deepEqual(await f.a.add(NAME, UNUSED, port), refused(502, 'Could not save the forward.'));
+    restore();
+    assert.ok(failed > 0);
+    assert.deepEqual(f.a.list(), []);
+    await assertFree(port);
+    assert.equal(await readFile(f.file('a'), 'utf8'), 'broken');
+    assert.deepEqual(await readdir(dirname(f.file('a'))), ['forwards.json']);
+    assert.equal(f.lines.a.length, 1);
+    f.setAside = 1;
+    added(await f.add(UNUSED));
+    assert.equal(await readFile((await aside(f))[0], 'utf8'), 'broken');
     assert.equal((await saved(f)).forwards.length, 1);
   });
 }
+
+scenario('an unreadable file that is gone by the first change is no obstacle', async f => {
+  await save(f, 'broken');
+  await f.a.restore();
+  await rm(f.file('a'));
+  added(await f.add(UNUSED));
+  assert.equal((await saved(f)).forwards.length, 1);
+  assert.equal(f.lines.a.length, 1);
+});
 
 scenario('a missing file is no forwards and nothing to log', async f => {
   await f.a.restore();

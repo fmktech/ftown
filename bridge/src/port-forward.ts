@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { dirname } from 'node:path';
 import {
@@ -106,6 +106,18 @@ const ignore = () => {};
 const lost = (name: string) => `The connection to ${name} was lost.`;
 const gone = (name: string) => `${name} is no longer one of your bridges.`;
 
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+}
+
 /** The value as a record if it has all required keys and no others but the optional ones. */
 function record(value: unknown, required: string[], optional: string[] = []): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -150,6 +162,8 @@ export class PortForwarder {
   /** The one read of the file, by whatever needs the saved forwards first. */
   private loading?: Promise<Forward[]>;
   private restoring?: Promise<void>;
+  /** There is a file that could not be read; the next write moves it aside instead of replacing it. */
+  private unreadable = false;
   /** Writes of the file, one after the other. Never rejects. */
   private filing: Promise<unknown> = Promise.resolve();
   private readonly served = new Set<string>();
@@ -469,11 +483,24 @@ export class PortForwarder {
     try {
       await mkdir(dirname(this.o.file), { recursive: true, mode: 0o700 });
       await writeFile(temporary, `${JSON.stringify({ version: 1, forwards })}\n`, { mode: 0o600, flag: 'wx' });
+      if (this.unreadable) await this.setAside();
       await rename(temporary, this.o.file);
     } catch (error) {
       await rm(temporary, { force: true }).catch(ignore);
       throw error;
     }
+  }
+
+  private async setAside(): Promise<void> {
+    let path: string;
+    do path = `${this.o.file}.unreadable-${randomBytes(4).toString('hex')}`; while (await exists(path));
+    try {
+      await rename(this.o.file, path);
+      this.log(`Moved the unreadable list of saved forwards to ${path}.`);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+    this.unreadable = false;
   }
 
   /** Resolves with the saved forwards that should listen, once all are listed. Never rejects. */
@@ -489,7 +516,9 @@ export class PortForwarder {
       if (saved?.version !== 1 || !Array.isArray(saved.forwards)) throw Error('Invalid file');
       entries = saved.forwards;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.log('Could not read the saved forwards. Starting without them.');
+      if (isMissing(error)) return [];
+      this.unreadable = true;
+      this.log('Could not read the saved forwards. Starting without them.');
       return [];
     }
     const restored: Forward[] = [];
