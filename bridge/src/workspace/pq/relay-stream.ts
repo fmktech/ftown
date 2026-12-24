@@ -19,6 +19,13 @@ export class RelayStreamError extends Error {
 
 class OpenTimeout extends RelayStreamError {}
 
+/** The relay was given a frame but its confirmation is late. The frame is usually delivered: a busy relay or computer is enough. */
+export class RelayConfirmationLate extends Error {
+  constructor() { super('The relay has not confirmed a frame yet'); this.name = 'RelayConfirmationLate'; }
+}
+/** Rounds of late confirmations in a row, each of at least the 5 s the client waits: after about 30 s the relay counts as gone. */
+const MAX_LATE_ROUNDS = 6;
+
 export interface RelayStream {
   readonly id: string;
   /** Resolves once every chunk is published within the send window; rejects if the stream closes first. */
@@ -29,7 +36,7 @@ export interface RelayStream {
 }
 
 export interface RelayStreamOptions {
-  /** Publish one frame to the pair channel. A rejection closes the stream that sent it. */
+  /** Publish one frame to the pair channel. A rejection closes the stream that sent it, except RelayConfirmationLate. */
   publish(frame: RelayFrame): Promise<void>;
   /** Called once per stream the other party opens. Without it, inbound streams are refused. */
   accept?(stream: RelayStream): void;
@@ -118,6 +125,8 @@ class Stream implements RelayStream {
   private timer?: ReturnType<typeof setTimeout>;
   private closing?: Promise<void>;
   private opened = false;
+  private lateRounds = 0;
+  private lateRoundEnd = 0;
 
   constructor(readonly id: string, readonly direction: 0 | 1, private readonly mux: RelayStreamMux, timeoutMs: number, private onAccepted?: (error?: Error) => void) {
     if (direction === 0) {
@@ -129,13 +138,28 @@ class Stream implements RelayStream {
     const frame: RelayFrame = { v: 1, s: this.id, d: this.direction, n: this.sent++, t };
     if (payload) frame.p = encodeBase64Url(payload);
     this.inFlight++;
-    const sent = this.mux.publishFrame(frame).finally(() => {
+    const sent = this.mux.publishFrame(frame).then(() => { this.lateRounds = 0; }, error => {
+      if (!(error instanceof RelayConfirmationLate) || !this.waitsOn(frame.n)) throw error;
+    }).finally(() => {
       this.inFlight--;
       this.waiters.shift()?.();
     });
     sent.catch(() => this.fail(new RelayStreamError('The relay refused a stream frame')));
     return sent;
   }
+
+  /**
+   * A late frame is not sent again and gives its place in the window back. If it was lost after all, the other party sees the
+   * gap at the next frame; an idle session sends one with every keepalive. Frames sent together are late together: one round.
+   */
+  private waitsOn(late: number): boolean {
+    if (late < this.lateRoundEnd) return true;
+    this.lateRoundEnd = this.sent;
+    return ++this.lateRounds < MAX_LATE_ROUNDS;
+  }
+
+  /** The relay returned a frame of this stream, so it still delivers, however slowly. */
+  delivered(): void { this.lateRounds = 0; }
 
   private async slot(): Promise<void> {
     while (this.inFlight >= RELAY_SEND_WINDOW && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
@@ -277,7 +301,8 @@ export class RelayStreamMux {
     }
     const { frame, payload } = parsed;
     // Our own frames come back as echoes: d = 0 on streams we opened, d = 1 on streams we accepted.
-    if (frame.d === 0 ? this.local.has(frame.s) : this.remote.has(frame.s)) return;
+    const own = (frame.d === 0 ? this.local : this.remote).get(frame.s);
+    if (own) return own.delivered();
     if (this.closedIds.has(frame.s)) return;
     const owned = frame.d === 1 ? this.local.get(frame.s) : this.remote.get(frame.s);
     if (owned) return owned.receive(frame, payload);
@@ -291,6 +316,12 @@ export class RelayStreamMux {
     }
     void stream.send('open').catch(() => {});
     this.options.accept(stream);
+  }
+
+  /** For a party that only dials and must not answer the streams of others: takes the echoes of its own frames, nothing else. */
+  receiveEcho(data: unknown): void {
+    const parsed = parseFrame(data);
+    if ('frame' in parsed && parsed.frame.d === 0) this.local.get(parsed.frame.s)?.delivered();
   }
 
   forget(stream: Stream): void {

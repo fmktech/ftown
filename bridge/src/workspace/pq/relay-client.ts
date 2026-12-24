@@ -1,8 +1,8 @@
 // Relay connection for workspace pair channels. Runs in browsers and Node: no Node-only imports. rendezvous-wire.ts
 // imports node:crypto, so the relay naming and response checks it defines are mirrored here and kept equal by tests.
-import { Centrifuge, UnauthorizedError, type Subscription } from 'centrifuge';
+import { Centrifuge, errorCodes, State, SubscriptionState, UnauthorizedError, type Subscription } from 'centrifuge';
 import { brokerFetch } from './broker-gate.js';
-import { decodeBase64Url } from './relay-stream.js';
+import { decodeBase64Url, RelayConfirmationLate } from './relay-stream.js';
 
 export const RELAY_PATH = '/api/workspace/rendezvous';
 export const RELAY_MAX_PEERS = 32;
@@ -285,7 +285,15 @@ export class RelayClient {
         peer: entry.peer, channel: entry.channel,
         ready: (timeoutMs?: number) => subscription.ready(timeoutMs),
         // After close() the socket is closing; frames sent then only raise "WebSocket is already in CLOSING or CLOSED state".
-        publish: async (data: unknown) => { if (this.stopped) return; await subscription.publish(data); },
+        publish: async (data: unknown) => {
+          if (this.stopped) return;
+          // The client reports the same timeout for data it never sent because it was not connected or subscribed.
+          const sent = centrifuge.state === State.Connected && subscription.state === SubscriptionState.Subscribed;
+          try { await subscription.publish(data); } catch (error) {
+            if (sent && (error as { code?: unknown } | null)?.code === errorCodes.timeout) throw new RelayConfirmationLate();
+            throw error;
+          }
+        },
         onPublication: (listener: (data: unknown) => void) => { listeners.push(listener); },
       } satisfies RelayChannel;
     });
