@@ -249,13 +249,13 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     const paste = { sessionId, bridgeId, insert, bracketed: term.modes.bracketedPasteMode, session: sessionName || "The session", computer: bridgeIdentity?.name || "The session's computer", offline: !!offlineNotice };
     const start = (value: PasteChoice) => {
       if (value.kind === "text") {
-        if (!insert(value.text)) clipboard.showPasteNotice({ tone: "error", text: sessionIdRef.current === sessionId
+        if (!insert(value.text)) clipboard.showPasteNotice({ sessionId, tone: "error", text: sessionIdRef.current === sessionId
           ? `${paste.session} cannot take input now. The text was not pasted.` : `${paste.session} is no longer shown. The text was not pasted.` });
       }
       else if (value.kind === "files") clipboard.pasteImages({ ...paste, files: value.files });
     };
     if (choice instanceof Promise) {
-      choice.then(start, () => clipboard.showPasteNotice({ tone: "error", text: "The browser did not allow reading the clipboard. Press Cmd+V to paste." }));
+      choice.then(start, () => clipboard.showPasteNotice({ sessionId, tone: "error", text: "The browser did not allow reading the clipboard. Press Cmd+V to paste." }));
     } else start(choice);
   };
 

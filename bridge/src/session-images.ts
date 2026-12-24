@@ -78,6 +78,8 @@ export class SessionImages {
   private readonly limits: SessionImageLimits;
   private readonly now: () => number;
   private sweptAt = -Infinity;
+  private cleaning: Promise<void> = Promise.resolve();
+  private cleanupWaits = false;
 
   constructor(private readonly store: Pick<SessionStore, 'sessionDir' | 'inSessionDir' | 'sessionIds'>,
     options: { limits?: Partial<SessionImageLimits>; now?: () => number } = {}) {
@@ -112,7 +114,19 @@ export class SessionImages {
     const now = this.now();
     if (now - this.sweptAt < SWEEP_EVERY_MS) return;
     this.sweptAt = now;
-    await this.makeRoom(now);
+    this.cleanUp();
+    await this.cleaning;
+  }
+
+  /** Settles when the cleanup that is running or waiting now has ended. */
+  cleaned(): Promise<void> { return this.cleaning; }
+
+  /** Runs in the background, one at a time: with many sessions it takes seconds. A cleanup that has not begun covers later pastes too. */
+  private cleanUp(): void {
+    if (this.cleanupWaits) return;
+    this.cleanupWaits = true;
+    this.cleaning = this.cleaning.then(() => { this.cleanupWaits = false; return this.makeRoom(this.now()); })
+      .catch(error => { console.error('[Bridge] Could not delete old pasted images:', (error as NodeJS.ErrnoException).code ?? 'unknown'); });
   }
 
   private async makeRoom(now: number): Promise<void> {
@@ -169,8 +183,7 @@ export class SessionImages {
     }
     if (path === null) throw new SessionImageError('session_unavailable');
     upload.path = path; upload.finishedAt = this.now();
-    // The image is stored, so a problem here does not concern the person who pasted it.
-    await this.makeRoom(this.now()).catch(error => { console.error('[Bridge] Could not delete old pasted images:', (error as NodeJS.ErrnoException).code ?? 'unknown'); });
+    this.cleanUp();
     return path;
   }
 

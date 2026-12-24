@@ -189,6 +189,19 @@ describe("paste", () => {
     await waitFor(() => expect(t.bytes().slice(1)).toEqual([`/data/s1-${PNG.length}.png`, `/data/s1-${PNG.length + 4}.png`]));
   });
 
+  it("keeps the error of one session when a paste into another one succeeds, until its own next paste", async () => {
+    let full = true;
+    const t = setup({ handler: async command => (command.payload as { sessionId: string }).sessionId === "s1" && full
+      ? { requestId: command.requestId, success: false, error: "RAW", data: { code: "session_unavailable" } } : stored(command) });
+    t.paste("", [picture()]);
+    await notice("Session s1 is no longer running. The image was not pasted.");
+    t.select("s2"); t.paste("", [picture()]);
+    await waitFor(() => expect(t.bytes()).toHaveLength(1));
+    expect(screen.getByText("Session s1 is no longer running. The image was not pasted.")).toBeTruthy();
+    full = false; t.select("s1"); t.paste("", [picture()]);
+    await notice("Image pasted");
+  });
+
   it.each([
     ["session_unavailable", "Session s1 is no longer running. The image was not pasted."],
     ["no_data_connection", "linux-box cannot be reached. The image was not pasted."],

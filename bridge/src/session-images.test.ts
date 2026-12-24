@@ -21,7 +21,7 @@ async function setup(t: TestContext, limits: Partial<SessionImageLimits> = {}, n
   const add = (id: string) => store.saveSession({ id, bridgeId: 'bridge', name: id, command: 'claude', status: 'running', createdAt: '', updatedAt: '' } as Session);
   await add('one'); await add('two');
   const images = new SessionImages(store, { limits, now });
-  t.after(async () => { images.close(); await rm(dataDir, { recursive: true, force: true }); });
+  t.after(async () => { images.close(); await images.cleaned(); await rm(dataDir, { recursive: true, force: true }); });
   const chunk = (bytes: Buffer, offset: number, fields: Record<string, unknown> = {}) => images.upload({ sessionId: 'one', uploadId: '', sha256: sha(bytes),
     totalBytes: bytes.length, offset, dataBase64: bytes.subarray(offset, offset + SESSION_IMAGE_CHUNK_BYTES).toString('base64'), ...fields } as Parameters<SessionImages['upload']>[0]);
   const send = async (bytes: Buffer, fields: Record<string, unknown> = {}) => {
@@ -125,6 +125,7 @@ test('stored bytes of all sessions stay under the limit of the computer: the old
   const oldest = await send(png(100), { sessionId: 'two' }); await utimes(oldest.path, minutes(300), minutes(300));
   const older = await send(png(100)); await utimes(older.path, minutes(200), minutes(200));
   const newest = await send(png(100));
+  await images.cleaned();
   assert.deepEqual([oldest, older, newest].map(file => existsSync(file.path)), [false, true, true]);
   // A session of its own does not protect a file, and the limit also counts what this bridge stored before it was restarted.
   const restarted = new SessionImages(store, { limits: { computerBytes: 150 }, now: () => clock });
@@ -139,16 +140,22 @@ test('an image from the last hour is kept above the limit of the computer, and g
   const old = await send(png(100)); await utimes(old.path, clock / 1000 - 3_601, clock / 1000 - 3_601);
   const recent = await send(png(100), { sessionId: 'two' }); await utimes(recent.path, clock / 1000 - 3_500, clock / 1000 - 3_500);
   const last = await send(png(100));
+  await images.cleaned();
   assert.deepEqual([old, recent, last].map(file => existsSync(file.path)), [false, true, true]);
   clock += 200_000; await images.sweep();
   assert.deepEqual([recent, last].map(file => existsSync(file.path)), [false, true]);
 });
 
-test('an image that was saved is pasted, also when making room fails', async t => {
-  const { send, store } = await setup(t, { computerBytes: 50 });
-  t.mock.method(console, 'error', () => {});
-  t.mock.method(store, 'sessionIds', async () => { throw new Error('unreadable'); });
+test('a paste does not wait for old images to be deleted, and does not fail with it', async t => {
+  const { send, store, images } = await setup(t, { computerBytes: 50 });
+  const errors = t.mock.method(console, 'error', () => {});
+  let fail!: () => void; const held = new Promise<string[]>((_resolve, reject) => { fail = () => reject(new Error('unreadable')); });
+  const listed = t.mock.method(store, 'sessionIds', () => held);
   assert.equal(existsSync((await send(png(100))).path), true);
+  await send(png(100)); await send(png(100));
+  fail(); await images.cleaned();
+  assert.equal(errors.mock.callCount(), 2);
+  assert.equal(listed.mock.callCount(), 2, 'pastes during a cleanup share the next one');
 });
 
 test('cleaning up never follows a link out of the session folder', async t => {
