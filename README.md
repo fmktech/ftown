@@ -668,7 +668,7 @@ Nothing leaves a computer until you share a skill with others. With `--all`, a c
 - **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, or shared again without knowing, you are asked.
 - **Taken off the list:** a computer you take off keeps its copy as its own and gets nothing more, until you put it on the list again. A computer that was never on the list hears nothing of the skill.
 - **Lost record:** if a computer loses `~/.ftown/shared-skills.json` or gets an old one back, its files are never replaced without a question. Share the skill again there and pick.
-- **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.128; an older one is named and skipped.
+- **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.129; an older one is named and skipped.
 - **`--bridge` and `--on`:** with `share`, `--bridge` names the computers that get the skill of this one; with `diff`, the computer to compare with. In 0.30.125 both commands ran on that computer instead. To run a change there, use `--on studio`.
 - **What stays:** `.git`, `node_modules` and other ignored files are not sent, and each computer keeps its own. Two computers that use one home folder, for example on a network disk, do not sync with each other.
 

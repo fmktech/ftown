@@ -147,7 +147,7 @@ it("names the version a computer needs to compare two computers", async () => {
   open({ a: [skill("1", sync([{ id: "b", state: "conflict" }]))], b: [skill("2")] }, {}, true);
   await openSkill();
   press("Compare");
-  expect((await screen.findByRole("alert")).textContent).toBe("Laptop needs ftown 0.30.128 or later for this.");
+  expect((await screen.findByRole("alert")).textContent).toBe("Laptop needs ftown 0.30.129 or later for this.");
 });
 
 it("shows no plan of an earlier choice, and carries out only the one on screen", async () => {

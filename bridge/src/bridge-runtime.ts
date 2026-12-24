@@ -1225,47 +1225,6 @@ program
     });
 
 
-    // Pointer lives under the instance home (see configure* above): default →
-    // $HOME/.ftown (harness CLIs read it there), custom --data-dir → that dir.
-    // Write and cleanup unlink MUST use this same resolved path.
-    const bridgeStateDir = ftownHome;
-    const bridgePointerPath = join(bridgeStateDir, 'bridge.json');
-    let bridgePointerPublished = false;
-    try {
-      mkdirSync(bridgeStateDir, { recursive: true, mode: 0o700 });
-      writeFileSync(
-        bridgePointerPath,
-        JSON.stringify({
-          port: hookPort,
-          apiUrl: opts.apiUrl,
-          // --solo only: the panel's own front origin, where invitation links belong.
-          // The typeof guard keeps the extracted startup harness (index-readiness) able to run this write without the solo block.
-          ...(typeof solo !== 'undefined' && solo ? { soloOrigin: `http://localhost:${solo.front.port}` } : {}),
-          token: apiToken,
-          dataDir, ownerId: auth.ownerId, endpoint: security.endpoint,
-          bridgeId,
-          pid: process.pid,
-          startedAt: new Date().toISOString(),
-          harness: join(homedir(), '.ftown', 'bin', 'ftown-harness'),
-          harnessCli: join(homedir(), '.ftown', 'cli', 'dist', 'ftown-cli.js'),
-        }, null, 2),
-        { mode: 0o600 },
-      );
-      bridgePointerPublished = true;
-      console.log(`[Bridge] Wrote bridge pointer to ${bridgePointerPath}`);
-    } catch (err) {
-      console.error('[Bridge] Failed to write bridge pointer:', err);
-    }
-
-    const cleanupPointer = (): void => {
-      try {
-        const pointer = JSON.parse(readFileSync(bridgePointerPath, 'utf8'));
-        if (pointer.pid === process.pid && pointer.token === apiToken) unlinkSync(bridgePointerPath);
-      } catch { /* already gone or owned by a newer bridge */ }
-    };
-    process.on('exit', cleanupPointer);
-    partialStartup.push(() => { process.off('exit', cleanupPointer); cleanupPointer(); });
-
     function publishScreenDump(sid: string): void {
       terminalOutput.publishScreenDump(sid);
     }
@@ -1492,6 +1451,49 @@ program
     localApiServer.startInstructionSync(security.bridgeId);
     localApiServer.setSkillSync(skillSync);
     skillSync.start();
+
+    // Pointer lives under the instance home (see configure* above): default →
+    // $HOME/.ftown (harness CLIs read it there), custom --data-dir → that dir.
+    // Write and cleanup unlink MUST use this same resolved path.
+    // Whoever reads the pointer calls at once, so the API must already accept secured requests.
+    const bridgeStateDir = ftownHome;
+    const bridgePointerPath = join(bridgeStateDir, 'bridge.json');
+    let bridgePointerPublished = false;
+    try {
+      mkdirSync(bridgeStateDir, { recursive: true, mode: 0o700 });
+      writeFileSync(
+        bridgePointerPath,
+        JSON.stringify({
+          port: hookPort,
+          apiUrl: opts.apiUrl,
+          // --solo only: the panel's own front origin, where invitation links belong.
+          // The typeof guard keeps the extracted startup harness (index-readiness) able to run this write without the solo block.
+          ...(typeof solo !== 'undefined' && solo ? { soloOrigin: `http://localhost:${solo.front.port}` } : {}),
+          token: apiToken,
+          dataDir, ownerId: auth.ownerId, endpoint: security.endpoint,
+          bridgeId,
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+          harness: join(homedir(), '.ftown', 'bin', 'ftown-harness'),
+          harnessCli: join(homedir(), '.ftown', 'cli', 'dist', 'ftown-cli.js'),
+        }, null, 2),
+        { mode: 0o600 },
+      );
+      bridgePointerPublished = true;
+      console.log(`[Bridge] Wrote bridge pointer to ${bridgePointerPath}`);
+    } catch (err) {
+      console.error('[Bridge] Failed to write bridge pointer:', err);
+    }
+
+    const cleanupPointer = (): void => {
+      try {
+        const pointer = JSON.parse(readFileSync(bridgePointerPath, 'utf8'));
+        if (pointer.pid === process.pid && pointer.token === apiToken) unlinkSync(bridgePointerPath);
+      } catch { /* already gone or owned by a newer bridge */ }
+    };
+    process.on('exit', cleanupPointer);
+    partialStartup.push(() => { process.off('exit', cleanupPointer); cleanupPointer(); });
+
     if (workspaceRuntime) {
       workspaceBrowserGateway = await startWorkspaceBrowserGateway(workspaceRuntime, hookPort, loopbackServer);
       nativeControl = await startWorkspaceNativeControl({ dataDir, bridgeId, bridgeEndpointId: security.endpoint.id,

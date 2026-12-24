@@ -4,9 +4,9 @@ import { plainText, SKILL_NAME_CHARS } from './skills-protocol.js';
 /** Between two paired bridges over their own link, and from the command line of this computer (`now`, `compare`). */
 export const SKILLS_SYNC_PATH = '/api/skills/sync';
 /** First bridge version that syncs skills. */
-export const SKILLS_SYNC_SINCE = '0.30.128';
+export const SKILLS_SYNC_SINCE = '0.30.129';
 /** Compares the versions of two computers for the dashboard. */
-export const SKILLS_COMPARE_SINCE = '0.30.128';
+export const SKILLS_COMPARE_SINCE = '0.30.129';
 /** Bytes of a skill in one answer: base64 twice, once here and once in the envelope, stays below its 450,000. */
 export const SYNC_PIECE_BYTES = 180_000;
 export const SYNC_PAGE_BYTES = 120_000;
