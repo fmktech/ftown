@@ -390,6 +390,13 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       .reduce<StoredItem | undefined>((current, event) => !current || event.sequence > current.sequence ? event : current, undefined);
     return latest ? publicItem(latest) : null;
   }
+  /** The activity, and whether an open item waits for an answer. A finished note does not. */
+  async waitingActivity(id: string): Promise<Activity & { waiting: boolean }> {
+    return this.withLock(id, async () => {
+      const { activity, events } = await this.load(id);
+      return { ...activity, waiting: events.some(event => !event.resolvedAt && !event.acknowledgedAt && !isFinishedNotice(event)) };
+    });
+  }
   async explicitSnapshot(id: string): Promise<ExplicitAttentionSnapshot> {
     return this.withLock(id, async () => {
       const ledger = await this.load(id);

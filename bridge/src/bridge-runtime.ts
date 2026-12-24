@@ -1084,10 +1084,7 @@ program
       publishSession: (session) => centrifugo.publishSessionUpdate(userId, session),
       withSessionWrite: (id, task) => pump.withSessionWrite(id, task),
       loadTerminalLog: (id) => store.loadTerminalLog(id),
-      loadActivity: async (id) => {
-        const { activity, events } = await attentionStore.list(id, { limit: 1, actionableOnly: true });
-        return { ...activity, waiting: events.length > 0 };
-      },
+      loadActivity: id => attentionStore.waitingActivity(id),
       loadScreen: async (id) => {
         await new Promise<void>(done => terminalManager.whenParsed(id, done));
         return terminalManager.allLines(id).slice(-200).join('\n');

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { AttentionStore } from './attention-store.js';
 import { SessionFailureMonitor } from './session-block.js';
 import type { Session } from './types.js';
 import { AUTOMATION_REMOVED_MESSAGE } from './wire-types.js';
@@ -449,4 +453,38 @@ test('an idle agent of another harness is blocked only by a line marked as an er
   const limit = "■ You've hit your usage limit. Try again at 3:05 PM.";
   assert.equal(await show('codex', `${limit}\n`), 'usage_limit');
   assert.equal(await show('codex', `${limit}\n`, `${limit}\n\n› go on\n\n• All done.\n\n› \n`), undefined, 'a redraw shows the limit of an earlier turn');
+});
+
+test('a finished note does not hide a silent limit, an open question does, in both orders', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-silent-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const finished = { title: 'Work complete', message: 'All the files are in the shared folder.' };
+  const question = { title: 'Input needed', message: 'Which colour do you want?' };
+  const cases = [{ open: [finished], blocked: true }, { open: [finished, question], blocked: false }, { open: [question, finished], blocked: false }, { open: [question], blocked: false }];
+  for (const [index, { open, blocked }] of cases.entries()) {
+    const id = `child${index}`;
+    mkdirSync(join(root, id));
+    const store = new AttentionStore(name => join(root, name));
+    t.after(() => store.stopNotifications());
+    for (const [i, notice] of open.entries()) await store.record(id, 'Notification', { notification_type: 'agent_needs_input', notification_id: `n${i}`, ...notice });
+    // Mail starts a turn: it answers nothing.
+    await store.record(id, 'UserPromptSubmit', { prompt: '[ftown mail] go on' }, { promptOrigin: 'injected' });
+    const h = harness();
+    const activity = await store.waitingActivity(id);
+    assert.equal(activity.state, 'thinking');
+    assert.equal((await store.list(id, { actionableOnly: true })).events.length, open.length);
+    h.deps.loadActivity = async () => activity;
+    h.sessions.set('parent', session({ id: 'parent' }));
+    h.sessions.set(id, session({ id, parentSessionId: 'parent', shellType: 'codex' }));
+    h.setScreen("■ You've hit your usage limit. Try again at 3:05 PM.\n\n› Ask anything\n");
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    h.monitor.observe(id, 'x');
+    await h.monitor.flush(id);
+    t.mock.timers.tick(15_000);
+    for (let i = 0; i < 40; i++) await Promise.resolve();
+    t.mock.timers.reset();
+    const name = open.map(notice => notice.title).join(', ');
+    assert.equal(h.sessions.get(id)?.block?.reason, blocked ? 'usage_limit' : undefined, name);
+    assert.equal(h.mail.length, blocked ? 1 : 0, name);
+  }
 });
