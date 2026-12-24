@@ -28,7 +28,7 @@ function validRow(action: string, value: unknown) {
 
 function useCall({ project, online, send }: Context): Call {
   return useCallback(async (action, fields = {}, write = false) => {
-    if (!online) throw Error("The project's home bridge is offline.");
+    if (!online) throw Error("The project's home computer is offline.");
     const result = await send({ type: write ? "mutate_project_discussion" : "get_project_discussion",
       requestId: crypto.randomUUID(), payload: { bridgeId: project.bridgeId, projectId: project.id, action, ...fields } });
     if (!result.success) throw Error(result.error || "Could not reach the project discussion");
@@ -252,7 +252,7 @@ export function TicketThreads({ ticketId, open, onOpenUpdates, bridgeName, ...ct
   const page = usePage<DiscussionThread>(call, expanded && ctx.online, "threads", "ticketId", ticketId, 0);
   return <section aria-label="Linked discussions"><button className="btn-ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Linked discussions</button>
     {expanded && <div className="mt-2 space-y-1">
-      {!ctx.online && <p className={muted}>{ctx.unavailableMessage ?? "Home bridge offline"}</p>}
+      {!ctx.online && <p className={muted}>{ctx.unavailableMessage ?? "Home computer offline"}</p>}
       {page.rows.map(t => <button key={t.id} className="btn-ghost block" onClick={() => open(t)}>{t.title}</button>)}
       {projectDatabaseError(page.error) && <ProjectDatabaseUpdate bridgeName={bridgeName ?? ctx.project.bridgeId} onOpenUpdates={onOpenUpdates} />}
       {ctx.online && page.loaded && !page.rows.length && !page.error && <p className={muted}>No linked threads.</p>}
@@ -265,7 +265,7 @@ type Props = Context & {
   onOpenUpdates?: () => void; initialThread: DiscussionThread | null; onThread: (row: DiscussionThread | null) => void; openTicket: (id: string) => void; onTicketCreated: () => void;
 };
 
-export function ProjectDiscussion({ project, online, unavailableMessage = "Home bridge offline", send, sessions, bridgeNames, tickets, boardEnabled, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
+export function ProjectDiscussion({ project, online, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
   const call = useCall({ project, online, send });
   const [channelId, setChannelId] = useState(thread?.channelId ?? "general");
   const [channelRev, setChannelRev] = useState(0);

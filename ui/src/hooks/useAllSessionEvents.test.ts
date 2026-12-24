@@ -857,6 +857,70 @@ describe("durable explicit attention restoration", () => {
     expect(reopened.current()?.attention).toBeUndefined();
   });
 
+  describe("an older question behind a finished note", () => {
+    const question = { ...saved, id: "older-question", title: "Upload the key", message: "Upload the key, then reply here." };
+    const finished = { ...saved, id: "finished-note", sequence: 2, title: "Work complete", message: "All the files are in the shared folder." };
+    const dismissFinished = async () => {
+      let current = finished as typeof saved;
+      const h = durableSetup(async command => {
+        if (command.type === "resolve_session_attention") current = question;
+        return reply(current, 2);
+      });
+      await settle();
+      expect(h.current()?.attention?.attentionId).toBe(finished.id);
+      await act(async () => { await h.result.current.clearSessionAttention("agent"); });
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+      return h;
+    };
+
+    it("stays after the note is dismissed and the dashboard reads again", async () => {
+      const h = await dismissFinished();
+      act(() => h.reconnect());
+      await settle(); await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+
+    it("stays when the bridge announces the dismissal", async () => {
+      const h = await dismissFinished();
+      await act(async () => { h.publish("AttentionSnapshot"); });
+      await settle(); await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+
+    it("stays through a replay of both events and a reconnect, and the note does not return", async () => {
+      const h = await dismissFinished();
+      act(() => { h.publishSaved(question); h.publishSaved(finished as typeof saved); });
+      act(() => h.reconnect());
+      await settle(); await settle();
+      act(() => { h.publishSaved(finished as typeof saved); h.publishSaved(question); });
+      await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+
+    it("does not bring the note back from a snapshot that is older than the dismissal", async () => {
+      const h = durableSetup(async command => reply(command.type === "resolve_session_attention" ? null : finished as typeof saved, 2));
+      await settle();
+      await act(async () => { await h.result.current.clearSessionAttention("agent"); });
+      act(() => h.reconnect());
+      await settle(); await settle();
+      expect(h.current()?.attention).toBeUndefined();
+      // The same for a read of this one session, as older bridges answer it.
+      h.rpc.sendCommand.mockImplementation(async command => command.type === "get_attention_summary"
+        ? { requestId: "r", success: false, error: "Unknown command type: get_attention_summary" } : reply(finished as typeof saved, 2));
+      act(() => h.reconnect());
+      await settle(); await settle(); await settle();
+      expect(h.rpc.sendCommand).toHaveBeenCalledWith(expect.objectContaining({ type: "get_session_attention" }));
+      expect(h.current()?.attention).toBeUndefined();
+    });
+
+    it("is not replaced by a replay of the dismissed note", async () => {
+      const h = await dismissFinished();
+      act(() => h.publishSaved(finished as typeof saved));
+      await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+  });
+
   it("does not clear a newer request when an earlier dismissal finishes", async () => {
     const write = deferred();
     const h = durableSetup(command => command.type === "resolve_session_attention" ? write.promise : Promise.resolve(reply(saved)));
@@ -1276,10 +1340,10 @@ describe("structured attention questions", () => {
     expect(h.current()?.attention?.attentionId).toBe(saved.id);
     failure = { requestId: "r", success: false, error: "Unknown command type: answer_session_attention" };
     await act(async () => { result = await h.result.current.answerSessionAttention("agent", notice, answers); });
-    expect(result).toMatchObject({ ok: false, message: "Update this computer's ftown bridge to answer questions." });
+    expect(result).toMatchObject({ ok: false, message: "Update ftown on the computer that runs this session to answer questions." });
     failure = { requestId: "r", success: false, error: "x", data: { code: "unknown_command" } };
     await act(async () => { result = await h.result.current.answerSessionAttention("agent", notice, answers); });
-    expect(result).toMatchObject({ ok: false, code: "unknown_command", message: "Update this computer's ftown bridge to answer questions." });
+    expect(result).toMatchObject({ ok: false, code: "unknown_command", message: "Update ftown on the computer that runs this session to answer questions." });
   });
 
   it("rejects a success response with an invalid delivery without clearing", async () => {

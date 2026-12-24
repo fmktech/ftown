@@ -1,5 +1,6 @@
 "use client";
 
+import { ClosedAttention } from "@/lib/closed-attention";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import type { MessageClient, MessageSubscription } from "@/lib/message-client";
 import { sessionChannel } from "@security/ledger/channels";
@@ -89,7 +90,7 @@ async function submitAttentionAnswer(
   const { bridgeId, sessionId, eventId } = payload;
   const requestId = uuidv4();
   const failure = (code: string, error: string): CommandResponse => ({ requestId, success: false, data: { code }, error });
-  const unconfirmed = () => failure("outcome_unknown", "Your answer is saved in this form. Reconnect and submit again to check whether the bridge received it.");
+  const unconfirmed = () => failure("outcome_unknown", "Your answer is saved in this form. Reconnect and submit again to check whether the computer received it.");
   async function checkReceipt(): Promise<CommandResponse> {
     if (!sameOwner()) return unconfirmed();
     const result = await send({ type: "get_session_attention_result", requestId: uuidv4(), payload: { bridgeId, sessionId, eventId } }).catch(() => null);
@@ -97,7 +98,7 @@ async function submitAttentionAnswer(
     if (!result?.success) {
       const code = (result?.data as { code?: string } | undefined)?.code;
       if (code === "unknown_command" || code === "unsupported_command" || result?.error === "Unknown command type: get_session_attention_result") {
-        return failure("outcome_unknown", "Update this computer’s ftown bridge, then submit again to check whether it received your answer.");
+        return failure("outcome_unknown", "Update ftown on the computer that runs this session, then submit again to check whether it received your answer.");
       }
       return unconfirmed();
     }
@@ -106,7 +107,7 @@ async function submitAttentionAnswer(
     if (receipt.bridgeId !== bridgeId || receipt.eventId !== eventId) return unconfirmed();
     if (receipt.state === "open") {
       if (receipt.answer !== undefined || receipt.answeredBy !== undefined || receipt.delivery !== undefined) return unconfirmed();
-      return failure("answer_still_open", "The bridge still shows this question as open. Submit your answer again.");
+      return failure("answer_still_open", "The computer still shows this question as open. Submit your answer again.");
     }
     if (receipt.state !== "resolved") return unconfirmed();
     const answer = receipt.answer as { answers?: unknown; answeredAt?: unknown; delivery?: unknown } | undefined;
@@ -263,7 +264,12 @@ export function useAllSessionEvents(
   const activityOwner = useRef({ client, user: userId });
   const observations = useRef(new Map<string, number>());
   const reads = useRef(new Map<string, number>());
-  const dismissedThrough = useRef(new Map<string, number>());
+  const closedItems = useRef(new ClosedAttention());
+  const markClosed = (sessionId: string, notice: ManualInputNotice): void => {
+    if (notice.attentionId) closedItems.current.close(sessionId, { id: notice.attentionId, sequence: notice.attentionSequence ?? 0 });
+  };
+  const isClosedEvent = (sessionId: string, notice: ManualInputNotice): boolean => !!notice.attentionId && closedItems.current.refusesEvent(
+    sessionId, { id: notice.attentionId, sequence: notice.attentionSequence ?? 0 }, canonical.current.get(sessionId)?.activeId);
   const retries = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const retried = useRef(new Set<string>());
   const uncertainAnswers = useRef(new Set<string>());
@@ -535,7 +541,7 @@ export function useAllSessionEvents(
         const known = canonical.current.get(session.id);
         if ((known?.sequence ?? 0) > snapshot.sequence
           || (activityRef.current.get(session.id)?.attention?.attentionSequence ?? 0) > snapshot.sequence) continue;
-        const incoming = snapshot.attention && snapshot.attention.sequence > (dismissedThrough.current.get(session.id) ?? 0)
+        const incoming = snapshot.attention && !closedItems.current.refusesSnapshot(session.id, snapshot.attention.id)
           ? restoredNotice(snapshot.attention) : undefined;
         canonical.current.set(session.id, { sequence: snapshot.sequence, activeId: snapshot.attention?.id ?? null });
         setActivityMap(prev => {
@@ -629,7 +635,7 @@ export function useAllSessionEvents(
         const known = canonical.current.get(sessionId);
         if (known && known.sequence > snapshot.sequence) { attentionDebug("older snapshot", sessionId, known, snapshot.sequence); return; }
         attentionDebug("read ok", sessionId, { read, resolving, sequence: snapshot.sequence, item: snapshot.attention?.id ?? null });
-        const incoming = snapshot.attention && snapshot.attention.sequence > (dismissedThrough.current.get(sessionId) ?? 0)
+        const incoming = snapshot.attention && !closedItems.current.refusesSnapshot(sessionId, snapshot.attention.id)
           ? restoredNotice(snapshot.attention) : undefined;
         canonical.current.set(sessionId, { sequence: snapshot.sequence, activeId: snapshot.attention?.id ?? null });
         setActivityMap(prev => {
@@ -745,11 +751,10 @@ export function useAllSessionEvents(
             ? extractToolLabel(msg.eventName, msg.data)
             : undefined;
 
-        if (clearsAttention && current.attention?.attentionSequence) dismissedThrough.current.set(sessionId,
-          Math.max(dismissedThrough.current.get(sessionId) ?? 0, current.attention.attentionSequence));
+        if (clearsAttention && current.attention?.attentionSequence) markClosed(sessionId, current.attention);
         const incomingSequence = attention?.attentionSequence;
         const known = canonical.current.get(sessionId);
-        const olderExplicit = incomingSequence !== undefined && (incomingSequence <= (dismissedThrough.current.get(sessionId) ?? 0)
+        const olderExplicit = !!attention && incomingSequence !== undefined && (isClosedEvent(sessionId, attention)
           || (known !== undefined && incomingSequence <= known.sequence && attention?.attentionId !== known.activeId)
           || (isDurableNotice(current.attention) && incomingSequence < (current.attention?.attentionSequence ?? 0)));
         // A yielded with-parent item waits with the parent: its unstamped replays
@@ -816,7 +821,7 @@ export function useAllSessionEvents(
       if (attention?.attentionId && !(shown !== undefined && sameNotice(attention, shown))) {
         const stampedSequence = attention.attentionSequence ?? 0;
         const knownStamp = canonical.current.get(sessionId);
-        const replay = stampedSequence <= (dismissedThrough.current.get(sessionId) ?? 0)
+        const replay = isClosedEvent(sessionId, attention)
           || (knownStamp !== undefined && stampedSequence <= knownStamp.sequence && attention.attentionId !== knownStamp.activeId)
           || (isDurableNotice(shown) && stampedSequence < (shown?.attentionSequence ?? 0));
         if (!replay) {
@@ -889,7 +894,7 @@ export function useAllSessionEvents(
     retries.current.clear(); retried.current.clear();
     for (const timer of stampedDebounce.current.values()) clearTimeout(timer);
     stampedDebounce.current.clear();
-    observations.current.clear(); reads.current.clear(); dismissedThrough.current.clear(); canonical.current.clear(); yieldedItems.current.clear();
+    observations.current.clear(); reads.current.clear(); closedItems.current.clear(); canonical.current.clear(); yieldedItems.current.clear();
     summaryStarted.current.clear(); summaryAttempts.current.clear(); attentionHydration.current.clear(); unsupportedSummaryBridges.current.clear();
     for (const timer of summaryRetries.current.values()) clearTimeout(timer);
     summaryRetries.current.clear(); summaryRetried.current.clear();
@@ -1014,7 +1019,7 @@ export function useAllSessionEvents(
         || !sessionsRef.current.some(row => row.id === sessionId && row.bridgeId === session.bridgeId)) throw new Error("The session changed before dismissal completed.");
       const snapshot = snapshotResponse(response.data, sessionId);
       if (!snapshot) throw new Error("Could not confirm dismissal. Try again.");
-      dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, captured.attentionSequence ?? 0));
+      markClosed(sessionId, captured);
       if (observations.current.get(sessionId) !== observation) return;
       const known = canonical.current.get(sessionId);
       if (!known || snapshot.sequence >= known.sequence) canonical.current.set(sessionId, { sequence: snapshot.sequence, activeId: snapshot.attention?.id ?? null });
@@ -1056,7 +1061,6 @@ export function useAllSessionEvents(
       return fail("session_unavailable", "The session is unavailable. Reconnect and try again.");
     }
     const eventId = expected.attentionId;
-    const sequence = expected.attentionSequence ?? 0;
     observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
     const observation = observations.current.get(sessionId);
     const payload: AnswerSessionAttentionPayload = { bridgeId: session.bridgeId, sessionId, eventId, answers };
@@ -1072,7 +1076,7 @@ export function useAllSessionEvents(
     if (!sameOwner() || subsRef.current.get(sessionId) !== owner) {
       if (!response.success) return fail("session_unavailable", "The session changed while checking your answer.");
       const delivered = answerResponse(response.data, sessionId);
-      if (delivered && sameOwner() && displayed) dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
+      if (delivered && sameOwner() && displayed) markClosed(sessionId, expected);
       return delivered ? { ok: true, delivery: delivered.delivery } : fail("invalid_response", "Could not confirm the answer. Try again.");
     }
     if (!response.success) {
@@ -1082,10 +1086,10 @@ export function useAllSessionEvents(
       if (code === "outcome_unknown" || code === "answer_still_open" || code === "no_data_connection") return fail(code, bridgeMessage);
       if (code === "unknown_command" || code === "unsupported_command" || response.error === "Unknown command type: answer_session_attention") {
         hydrate(sessionId, true);
-        return fail(code === "command_failed" ? "unsupported_command" : code, "Update this computer's ftown bridge to answer questions.");
+        return fail(code === "command_failed" ? "unsupported_command" : code, "Update ftown on the computer that runs this session to answer questions.");
       }
       if (displayed && (code === "attention_already_resolved" || code === "attention_not_found")) {
-        dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
+        markClosed(sessionId, expected);
       }
       // The observation bump fenced any in-flight snapshot; read a fresh one.
       hydrate(sessionId, true);
@@ -1094,7 +1098,7 @@ export function useAllSessionEvents(
     const parsed = answerResponse(response.data, sessionId);
     if (!parsed) { hydrate(sessionId, true); return fail("invalid_response", "Could not confirm the answer. Try again."); }
     const { snapshot, delivery } = parsed;
-    if (displayed) dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));
+    if (displayed) markClosed(sessionId, expected);
     if (observations.current.get(sessionId) !== observation) return { ok: true, delivery };
     const known = canonical.current.get(sessionId);
     if (known && snapshot.sequence < known.sequence) return { ok: true, delivery };

@@ -49,7 +49,7 @@ export default function SoloLocalPage() {
     try {
       const result = await bootstrap(key);
       const infoResponse = await fetch("/api/security/info", { cache: "no-store", credentials: "omit", redirect: "error" });
-      if (!infoResponse.ok) throw new Error("Upgrade bridge for encrypted access");
+      if (!infoResponse.ok) throw new Error("Upgrade ftown on the computer for encrypted access");
       const info = await infoResponse.json() as BridgeSecurityInfo;
       if (info.protocolVersion !== 1 || !info.ownerId.startsWith("solo:") || info.endpoint.ownerId !== info.ownerId) throw new Error("Invalid Solo encryption metadata");
       setBoot({ ...result, ownerId: info.ownerId });

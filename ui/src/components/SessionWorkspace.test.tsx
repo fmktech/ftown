@@ -914,7 +914,7 @@ it('mounts the switched iframe exactly once for unchanged bytes (P3)', async () 
 
 it.each([
   { reason: 'missing', expected: 'a.html is missing' },
-  { reason: 'too_large', expected: 'a.html exceeds this bridge’s preview size limit' },
+  { reason: 'too_large', expected: 'a.html is larger than the computer that runs this session allows for a preview' },
   { reason: 'invalid_utf8', expected: 'a.html is not valid UTF-8' },
   { reason: 'invalid_file', expected: 'a.html is unavailable' },
   { reason: 'unavailable', expected: 'a.html is unavailable' },
@@ -1893,11 +1893,11 @@ describe('a child item in the side pane', () => {
     const prompt = { channel: 'mail' as const, questions: [{ question: 'Which path?', options: [{ label: 'Safe' }], multiSelect: false, allowText: false }] };
     const entry = childEntry(worker, 'a');
     const { spies } = mount({ entries: [{ ...entry, notice: { ...entry.notice, prompt } }] });
-    spies.onAnswer.mockResolvedValueOnce({ ok: false, message: 'Reconnect this computer before replying.' });
+    spies.onAnswer.mockResolvedValueOnce({ ok: false, message: 'Reconnect the computer that runs this session before replying.' });
     fireEvent.click(within(overview()!).getByRole('button', { name: 'Answer Worker' }));
     fireEvent.click(within(childPane('Worker')!).getByLabelText('Safe'));
     await act(async () => { fireEvent.click(within(childPane('Worker')!).getByRole('button', { name: 'Send answer' })); });
-    expect(within(childPane('Worker')!).getByRole('alert').textContent).toBe('Reconnect this computer before replying.');
+    expect(within(childPane('Worker')!).getByRole('alert').textContent).toBe('Reconnect the computer that runs this session before replying.');
     const saved = 'Answer saved, but mail delivery failed. The agent can read it with ftown sessions attention-status.';
     spies.onAnswer.mockResolvedValueOnce({ ok: true, message: saved });
     await act(async () => { fireEvent.click(within(childPane('Worker')!).getByRole('button', { name: 'Send answer' })); });

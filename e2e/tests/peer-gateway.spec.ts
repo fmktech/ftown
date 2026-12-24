@@ -42,7 +42,7 @@ test("a project board is read over the member's own connection while the writer 
     });
     await loginWorkspace(page, { bridge: "member" });
     await page.getByRole("button", { name: "Computers", exact: true }).click();
-    const computers = page.getByRole("dialog", { name: "Bridges" });
+    const computers = page.getByRole("dialog", { name: "Computers" });
     const member = computers.getByRole("region", { name: "E2E Member", exact: true });
     const writer = computers.getByRole("region", { name: "E2E Writer", exact: true });
     await expect(member.getByText("Direct connection", { exact: true })).toBeVisible({ timeout: 45_000 });
@@ -51,7 +51,7 @@ test("a project board is read over the member's own connection while the writer 
 
     await broker.disconnect();
     expect((await mutate("create_ticket", { title: ticket, ticketId: randomUUID() })).status).toBe(200);
-    await computers.getByRole("button", { name: "Close bridges" }).click();
+    await computers.getByRole("button", { name: "Close computers" }).click();
     const openBoard = page.getByRole("region", { name: project, exact: true }).getByRole("button", { name: /^Open board for / });
     await openBoard.click();
     const board = page.getByRole("main").getByRole("region", { name: project + " board" });

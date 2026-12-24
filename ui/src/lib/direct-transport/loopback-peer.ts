@@ -155,7 +155,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   }
 
   private onOpen(): void {
-    if (!this.securityRuntime) { this.fail(new Error('Encrypted bridge approval is required')); return; }
+    if (!this.securityRuntime) { this.fail(new Error('Encrypted approval on the computer is required')); return; }
     void this.securityRuntime.handshake(this.bridgeId, this.secureChannel(), async packet => {
       if (!this.ws || this.ws.readyState !== WS_OPEN || this.closed) throw new Error('loopback closed');
       this.ws.send(JSON.stringify(packet));

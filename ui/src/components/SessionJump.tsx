@@ -3,7 +3,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
-import { isApplePlatform, jumpKey, jumpKeyLabel } from "@/lib/jump-keys";
+import { jumpKey, jumpKeyLabel } from "@/lib/jump-keys";
+import { isApplePlatform } from "@/lib/terminal-clipboard";
 import type { OfflineBridge } from "@/lib/session-reachability";
 import type { Session } from "@/types";
 import { HarnessIcon } from "./HarnessIcon";
@@ -53,7 +54,7 @@ export function SessionJump(props: SessionJumpProps) {
     // Before the terminal, the browser's own shortcut and every other handler.
     event.preventDefault();
     event.stopPropagation();
-    if (event.repeat || (!open && document.querySelector('dialog[open], [aria-modal="true"]'))) return;
+    if (event.repeat || (!open && document.querySelector('dialog[open], [aria-modal="true"], [role="menu"]'))) return;
     if (key === "next") next(); else setOpen(value => !value);
   };
   useEffect(() => {
@@ -117,7 +118,8 @@ function JumpDialog({ sessions, activity, offlineBridges, waitingIds, projects, 
     ...shown.map(session => ({ key: `session:${session.id}`, run: () => onSelect(session.id) })),
     ...actions,
   ];
-  const active = options.find(option => option.key === activeKey) ?? options[0];
+  // When nothing matches the actions are still there to pick, but Enter alone does nothing.
+  const active = options.find(option => option.key === activeKey) ?? (wanted.length && !shown.length && !named.length ? undefined : options[0]);
   const optionId = (key: string) => `${id}-${key}`;
   const activeId = active && optionId(active.key);
   useEffect(() => { if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" }); }, [activeId]);
@@ -135,12 +137,14 @@ function JumpDialog({ sessions, activity, offlineBridges, waitingIds, projects, 
         aria-activedescendant={activeId} placeholder="Search sessions and actions" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
         value={query} onChange={event => { setQuery(event.target.value); setActiveKey(null); }}
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing) return;
+          // Safari sends the Enter that ends a composed word after the composition, with key code 229.
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.key === "Enter") { event.preventDefault(); choose(active); return; }
           const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-          if (!step || !active) return;
+          if (!step) return;
           event.preventDefault();
-          setActiveKey(options[(options.indexOf(active) + step + options.length) % options.length].key);
+          const from = active ? options.indexOf(active) : step > 0 ? -1 : 0;
+          setActiveKey(options[(from + step + options.length) % options.length].key);
         }} />
       <kbd aria-hidden="true">{jumpKeyLabel("search", apple)}</kbd>
     </div>

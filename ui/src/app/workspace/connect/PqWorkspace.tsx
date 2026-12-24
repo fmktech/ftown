@@ -269,7 +269,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           entryAttempt.current = null;
           const state = await loadRoster(d.workspaceId, await loadPageWasm()); if (!signal.aborted) { setDevice(d); setRoster(state); }
         })}>{d.label} · {d.workspaceId.slice(0, 8)}</button>)}
-        {roster && <><h2 className="font-semibold">Bridges</h2>{workspaceBridges(roster).map(m =>
+        {roster && <><h2 className="font-semibold">Computers</h2>{workspaceBridges(roster).map(m =>
           !m.rendezvousGrantDigest ? <p key={m.id} className="px-4 py-2">{m.label} · Private network only</p> :
           <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => { entryAttempt.current = device?.key ?? null; setError(''); setSelection(m); }}>{m.label}</button>)}</>}
         {device?.state === 'enrolled' && <details><summary>Manage this installation</summary>
@@ -277,7 +277,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
             if (shellSaved) await removeWorkspaceShell(); else await enableWorkspaceShell();
             setShellSaved(!shellSaved);
           })}>{shellSaved ? 'Remove saved workspace page' : 'Save workspace page on this device'}</button>
-          <p>Opening a new device session requires a reachable broker and bridge.</p>
+          <p>Opening a new device session requires a reachable broker and computer.</p>
           <p>Removing this local device key requires a new invitation and writer approval to reconnect.</p>
           <button className="btn-ghost min-h-11" onClick={() => {
             if (window.confirm('Remove this installation’s key for the selected workspace?')) void run(async () => {

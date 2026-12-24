@@ -107,7 +107,7 @@ export async function loginWorkspace(
   await button(page, "Computers").click();
   const member = page.getByRole("region", { name: labels.member, exact: true });
   await expect(member.getByText("Online", { exact: true })).toBeVisible({ timeout: 30_000 });
-  await button(page, "Close bridges").click();
+  await button(page, "Close computers").click();
 }
 
 async function unlockBridge(page: Page, name: string, ready: Locator) {

@@ -149,7 +149,7 @@ it("offers upgraded online home bridges in project settings and preserves the de
   fireEvent.click(screen.getByLabelText("More actions for Platform"));
   fireEvent.click(screen.getByRole("menuitem", { name: "Project settings" }));
   const dialog = within(screen.getByRole("dialog", { name: "Project settings" }));
-  const picker = dialog.getByLabelText("New home bridge");
+  const picker = dialog.getByLabelText("New home computer");
   expect(within(picker).queryByRole("option", { name: "Older bridge" })).toBeNull();
   fireEvent.change(picker, { target: { value: "studio" } });
   const button = dialog.getByRole("button", { name: "Move project storage" });

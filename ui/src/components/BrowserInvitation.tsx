@@ -21,12 +21,12 @@ export function BrowserInvitation() {
       try { raw.current = { value: captureInvitation() }; } catch { raw.current = { failed: true }; }
     }
     let active = true;
-    if (raw.current.failed) { setError("Open a fresh invitation from the bridge's local CLI or an approved administrator browser."); setChecking(false); }
+    if (raw.current.failed) { setError("Open a fresh invitation from the computer's local CLI or an approved administrator browser."); setChecking(false); }
     else void parseInvitation(raw.current.value).then(invite => {
-      if (!invite.ownerId.startsWith("solo:")) throw new Error("Expected a Solo bridge invitation");
+      if (!invite.ownerId.startsWith("solo:")) throw new Error("Expected a Solo invitation");
       if (!active) return;
       setInvitation(invite); setChecking(false);
-    }).catch(() => { if (active) { setError("This invitation is invalid or expired. Create a fresh one on the bridge."); setChecking(false); } });
+    }).catch(() => { if (active) { setError("This invitation is invalid or expired. Create a fresh one on the computer."); setChecking(false); } });
     return () => { active = false; alive.current = false; };
   }, []);
 
@@ -64,12 +64,12 @@ export function BrowserInvitation() {
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4">
     <section className="w-full max-w-xl space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-5 sm:p-8">
       <h1 className="text-2xl font-semibold">Approve this browser</h1>
-      <p className="text-sm leading-relaxed text-[var(--text-muted)]">An invitation establishes encrypted trust with one bridge. Verify the account and bridge fingerprint before granting this browser administrator access.</p>
+      <p className="text-sm leading-relaxed text-[var(--text-muted)]">An invitation establishes encrypted trust with one computer. Verify the account and computer fingerprint before granting this browser administrator access.</p>
       {checking && <p role="status">Checking invitation…</p>}
       {error && <p role="alert" className="break-words text-sm text-[var(--status-error)]">{error}</p>}
       {invitation && <dl className="space-y-3 rounded-lg border border-[var(--border-muted)] p-4 text-xs">
         <div><dt className="text-[var(--text-muted)]">Account identity</dt><dd className="break-all font-mono">{invitation.ownerId}</dd></div>
-        <div><dt className="text-[var(--text-muted)]">Bridge</dt><dd className="break-all font-mono">{invitation.bridgeId}</dd></div>
+        <div><dt className="text-[var(--text-muted)]">Computer</dt><dd className="break-all font-mono">{invitation.bridgeId}</dd></div>
         <div><dt className="text-[var(--text-muted)]">Pinned fingerprint</dt><dd className="break-all font-mono">{invitation.bridge.id}</dd></div>
         <div><dt className="text-[var(--text-muted)]">Invitation expires</dt><dd>{new Date(invitation.expiresAt).toLocaleTimeString()}</dd></div>
       </dl>}

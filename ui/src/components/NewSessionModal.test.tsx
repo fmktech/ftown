@@ -149,7 +149,7 @@ it("shows the typed starting message after the picker exhausts its bounded backo
   accountsModal({ sendCommand });
   await act(async () => { await vi.runAllTimersAsync(); });
   expect(sendCommand).toHaveBeenCalledTimes(5);
-  expect(screen.getByRole("status").textContent).toContain("This computer is still starting");
+  expect(screen.getByRole("status").textContent).toMatch(/(first|second) is still starting/);
 });
 
 it("shows the typed bridge startup refusal from session creation", async () => {
@@ -169,7 +169,7 @@ it.each([
   ["duplicate registered ids across harnesses", [...defaultAccounts, { id: "work", harness: "claude", isDefault: false }, { id: "work", harness: "codex", isDefault: false }]],
 ])("rejects malformed account lists: %s", async (_description, rows) => {
   accountsModal({ sendCommand: vi.fn(async () => ({ requestId: "bad", success: true, data: { accounts: rows } })) });
-  expect(await screen.findByText("Could not read the accounts returned by this computer.")).toBeTruthy();
+  expect(await screen.findByText(/^Could not read the accounts returned by (first|second)\.$/)).toBeTruthy();
   expect(screen.queryByRole("option", { name: "work" })).toBeNull();
 });
 
@@ -234,7 +234,7 @@ it("inherits the immediate parent's account and intersects account policies at e
 
 it.each([
   { sessions: [{ ...parent, id: "child", parentSessionId: "child" }], error: /invalid parent link/ },
-  { sessions: [parent, { ...parent, id: "child", parentSessionId: parent.id }], error: /Update the destination bridge/ },
+  { sessions: [parent, { ...parent, id: "child", parentSessionId: parent.id }], error: /Update the destination computer/ },
 ])("keeps an unverifiable or unsupported nested parent from being silently flattened", async ({sessions, error}) => {
   const { onSubmit } = accountsModal({ sessions, upgradedBridges: new Set() });
   await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).disabled).toBe(false));
@@ -350,7 +350,7 @@ it("discards late replies from the previous computer", async () => {
 
 it("keeps default creation available and explains unsupported bridge versions", async () => {
   const { onSubmit } = accountsModal({ sendCommand: vi.fn(async () => ({ requestId: "old", success: false, error: "Unknown command type: get_accounts" })) });
-  await screen.findByText("Update this computer's bridge to choose registered accounts.");
+  await screen.findByText(/^Update ftown on (first|second) to choose registered accounts\.$/);
   fireEvent.click(screen.getByRole("button", { name: "Create Session" }));
   expect(onSubmit).toHaveBeenCalledWith("", expect.objectContaining({ account: "default" }));
 });

@@ -23,7 +23,7 @@ export function BrowserSecurityUnavailable({ code }: { code: string }) {
     <p role="alert" className="text-sm text-[var(--text-secondary)]">{code === "secure_context_required"
       ? "Open FTown over HTTPS or trustworthy localhost. Plain LAN HTTP cannot enable encrypted controls."
       : "This browser could not open its private key storage. Enable IndexedDB, close older FTown tabs, and try again. Lost or cleared keys require approval from an existing device."}</p>
-    <p className="text-xs text-[var(--text-muted)]">No plaintext connection is enabled. Keep access to the bridge's local CLI for recovery.</p>
+    <p className="text-xs text-[var(--text-muted)]">No plaintext connection is enabled. Keep access to the computer's local CLI for recovery.</p>
     <button className="btn-ghost min-h-11" onClick={() => window.location.reload()}>Try again</button>
   </section></main>;
 }

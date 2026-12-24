@@ -91,7 +91,7 @@ export async function readPinnedBridges(ownerId: string): Promise<ApprovedBridge
     const pins = await result(db.transaction("pins").objectStore("pins").getAll()) as PinRecord[];
     const owned = pins.filter(pin => pin.ownerId === ownerId).map(pin => pin.bridge);
     for (const pin of owned) {
-      if (pin.endpoint.ownerId !== ownerId || pin.endpoint.kind !== "bridge") throw new SecurityError("key_unavailable", "Stored bridge trust is invalid");
+      if (pin.endpoint.ownerId !== ownerId || pin.endpoint.kind !== "bridge") throw new SecurityError("key_unavailable", "Stored computer trust is invalid");
       await validatePublicEndpoint(pin.endpoint);
     }
     return owned;
@@ -113,7 +113,7 @@ export async function pinApprovedBridge(ownerId: string, bridge: ApprovedBridge,
       if (previous && previous.bridge.endpoint.id !== bridge.endpoint.id && !replace) { changed = true; transaction.abort(); return; }
       transaction.objectStore("pins").put({ key, ownerId, bridge } satisfies PinRecord);
     };
-    try { await done; } catch (error) { if (changed) throw new SecurityError("key_changed", "Verify the changed bridge key with a fresh invitation"); throw error; }
+    try { await done; } catch (error) { if (changed) throw new SecurityError("key_changed", "Verify the changed computer key with a fresh invitation"); throw error; }
   } finally { db.close(); }
 }
 
@@ -161,8 +161,8 @@ export async function parseInvitation(value: unknown): Promise<BridgeInvitation>
 export function captureInvitation(): unknown {
   const fragment = window.location.hash;
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
-  if (!fragment || fragment.length > 16_384) throw new SecurityError("invitation_invalid", "Open a fresh bridge invitation");
+  if (!fragment || fragment.length > 16_384) throw new SecurityError("invitation_invalid", "Open a fresh invitation");
   const params = new URLSearchParams(fragment.slice(1));
-  if ([...params.keys()].some(key => key !== "invite") || params.getAll("invite").length !== 1) throw new SecurityError("invitation_invalid", "Open a fresh bridge invitation");
+  if ([...params.keys()].some(key => key !== "invite") || params.getAll("invite").length !== 1) throw new SecurityError("invitation_invalid", "Open a fresh invitation");
   try { return JSON.parse(params.get("invite")!); } catch { throw new SecurityError("invitation_invalid", "This invitation is invalid"); }
 }

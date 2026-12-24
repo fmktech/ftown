@@ -47,10 +47,10 @@ test("a disconnected workspace terminal reconnects without replaying offline inp
 
     await broker.disconnect();
     await page.getByRole("button", { name: "Computers", exact: true }).click();
-    const computers = page.getByRole("dialog", { name: "Bridges" });
+    const computers = page.getByRole("dialog", { name: "Computers" });
     const writer = computers.getByRole("region", { name: "E2E Writer", exact: true });
     await expect(writer.getByText("Reconnecting", { exact: true })).toBeVisible();
-    await computers.getByRole("button", { name: "Close bridges" }).click();
+    await computers.getByRole("button", { name: "Close computers" }).click();
     await terminalInput(page, "export E2E_OFFLINE=replayed");
 
     await broker.reconnect();
