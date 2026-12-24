@@ -103,10 +103,12 @@ export function diffLines(diff: SkillDiffAnswer): string {
   return lines.join('\n');
 }
 
-function question({ action, name, sync }: SkillChangeAnswer): string {
+function question({ action, name, sync, bridgeId }: SkillChangeAnswer, nameOf: (id: string) => string): string {
   const everywhere = sync?.everywhere ? ' on every computer' : '';
   if (action !== 'share') return `${action === 'unshare' ? 'Stop sharing' : 'Remove'} ${name}${everywhere}?`;
-  return sync?.computers ? `Share ${name} with ${sync.computers === 'all' ? 'all your computers' : 'these computers'}?` : `Share ${name}?`;
+  const others = sync?.computers === 'all' ? ['all your other computers'] : (sync?.computers ?? []).filter(id => id !== bridgeId).map(nameOf);
+  // Both ends by name: until 0.30.125 `share --bridge X` shared the copy of X instead.
+  return others.length ? `Sync ${name} of ${nameOf(bridgeId)} with ${others.join(', ')}?` : `Share ${name}?`;
 }
 /** Names for the ids in an answer; the ids themselves when they cannot be read. */
 export async function computerNames(ask: SkillsAsk, plan?: Pick<SkillChangeAnswer, 'bridgeId' | 'sync'>): Promise<Map<string, string>> {
@@ -115,6 +117,9 @@ export async function computerNames(ask: SkillsAsk, plan?: Pick<SkillChangeAnswe
   const listed = await ask('GET', '/api/peers').catch(() => null);
   for (const { bridgeId, label } of (listed?.status === 200 ? (listed.body as { peers?: Array<{ bridgeId: string; label?: string }> } | null)?.peers : null) ?? []) names.set(bridgeId, plainText(label || bridgeId, SKILL_NAME_CHARS));
   if (plan) names.set(plan.bridgeId, names.get(plan.bridgeId) ?? 'this computer');
+  // With --on, the only id the list of this computer does not have is its own.
+  const unknown = Array.isArray(plan?.sync?.computers) ? plan.sync.computers.filter(id => !names.has(id)) : [];
+  if (unknown.length === 1 && names.get(plan!.bridgeId) !== 'this computer') names.set(unknown[0], 'this computer');
   return names;
 }
 
@@ -159,6 +164,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       if (answer.status === 403) throw new Error(`${target ?? 'The bridge of this computer'} does not accept this: its ftown is older than ${SKILLS_CHANGE_SINCE}, or it does not let this computer make changes`);
       const text = answer.status === 200 ? '' : errorText(answer.body, answer.status);
       if (text === 'Invalid skills request' && (body.computers !== undefined || body.everywhere || body.pick !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot sync skills yet: its ftown is older than ${SKILLS_SYNC_SINCE}`);
+      if (text.startsWith('No skill named') && Array.isArray(body.computers) && !target) throw new Error(`${text}. --bridge names the computers that get the skill of this one; to share a skill of another computer use --on`);
       if (text) throw new Error(text);
       return answer.body;
     };
@@ -199,7 +205,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
     if (options.dryRun) { out(json ? JSON.stringify(plan, null, 2) : '\nNothing was changed (--dry-run).'); return 0; }
     if (!options.yes) {
       const confirm = deps.confirm ?? (!deps.ask && !json && process.stdin.isTTY ? askOnTerminal : undefined);
-      if (confirm) { if (!await confirm(question(plan))) { err('Nothing was changed.'); return 1; } }
+      if (confirm) { if (!await confirm(question(plan, id => names.get(id) ?? id))) { err('Nothing was changed.'); return 1; } }
       else {
         if (json) out(JSON.stringify(plan, null, 2));
         err(`Nothing was changed. Look at the files and places${plan.action === 'share' ? ', the scripts too' : ''}, then use --yes to ${verb} it.`);

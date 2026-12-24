@@ -29,6 +29,8 @@ What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it
 --from and a folder in there. --dry-run and --json work with every change; --on <peer> makes it on another computer.
 
   --bridge <peer>    Another computer of this account (id, id prefix or name; see ftown bridges)
+                     With share: the computers that get the skill of this one. With diff: the one to compare with.
+                     In 0.30.125 both ran on that computer instead; for that use --on <peer>
   --only-here        No longer sync it with other computers
   --all-bridges      Compare every computer: one row per skill, one column per computer, "!" where copies differ
   --harness <name>   Only skills this harness reads (${SKILL_HARNESSES.join(', ')})

@@ -666,7 +666,8 @@ Nothing leaves a computer until you share a skill with others. With `--all`, a c
 
 - **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name.
 - **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, you are asked.
-- **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.128; an older one is named and skipped.
+- **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.127; an older one is named and skipped.
+- **`--bridge` and `--on`:** with `share`, `--bridge` names the computers that get the skill of this one; with `diff`, the computer to compare with. In 0.30.125 both commands ran on that computer instead. To run a change there, use `--on studio`.
 - **What stays:** `.git`, `node_modules` and other ignored files are not sent, and each computer keeps its own. Two computers that use one home folder, for example on a network disk, do not sync with each other.
 
 ### Project workspaces and placement

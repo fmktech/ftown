@@ -203,11 +203,16 @@ test('two computers from the command line: share with all, who changed it, a que
         : (body as { action: string }).action === 'now' ? sync.now() : sync.compare('pdf', (body as { with: string }).with);
       try { return { status: 200, body: JSON.parse(JSON.stringify(await answer())) }; } catch (error) { return { status: 400, body: { error: (error as Error).message } }; }
     };
-    return { write, cli: (...args: string[]) => run(args, ask) };
+    return { write, cli: (...args: string[]) => run(args, ask), ask: (confirm: (question: string) => Promise<boolean>, ...args: string[]) => run(args, ask, confirm) };
   }));
   const [a, b] = made;
   const text = (body: string) => `---\nname: pdf\ndescription: d\n---\n${body}\n`;
   await a.write('.claude/skills/pdf/SKILL.md', text('one'));
+  const questions: string[] = [];
+  const no = async (question: string) => { questions.push(question); return false; };
+  for (const choice of [['--bridge', 'studio'], ['--all']]) await a.ask(no, 'share', 'pdf', ...choice);
+  assert.deepEqual(questions, ['Sync pdf of this computer with studio?', 'Sync pdf of this computer with all your other computers?']);
+  assert.match((await b.cli('share', 'pdf', '--bridge', 'laptop')).err, /No skill named pdf was found on this computer\. --bridge names the computers that get the skill of this one; [^]*use --on/);
   const asked = await a.cli('share', 'pdf', '--all');
   assert.match(asked.out, /Computers: all your computers, also ones you add later\.\n\nAn edit on any of these computers reaches the others later without a question, new and changed scripts too/);
   assert.equal(asked.status, 1);

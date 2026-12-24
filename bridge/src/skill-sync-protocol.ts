@@ -4,7 +4,7 @@ import { plainText, SKILL_NAME_CHARS } from './skills-protocol.js';
 /** Between two paired bridges over their own link, and from the command line of this computer (`now`, `compare`). */
 export const SKILLS_SYNC_PATH = '/api/skills/sync';
 /** First bridge version that syncs skills. */
-export const SKILLS_SYNC_SINCE = '0.30.128';
+export const SKILLS_SYNC_SINCE = '0.30.127';
 /** Bytes of a skill in one answer: base64 twice, once here and once in the envelope, stays below its 450,000. */
 export const SYNC_PIECE_BYTES = 180_000;
 export const SYNC_PAGE_BYTES = 120_000;
@@ -38,7 +38,9 @@ export const problemSchema = z.object({ name, kind: z.enum(['different', 'refuse
 export type SyncProblem = z.infer<typeof problemSchema>;
 /** Names the folder on disk. Two computers that both appear in `seen` of one id use the same one. */
 export const placeSchema = z.object({ id: z.string().max(100), seen: z.array(bridgeIdSchema).max(100) });
-const page = { place: placeSchema.nullable(), skills: z.array(versionSchema).max(5_000), problems: z.array(problemSchema).max(200) };
+/** Orders what one computer says: an answer can arrive after later news. `run` changes when its bridge restarts. */
+const order = { run: z.string().min(1).max(100), turn: z.number().int().nonnegative().safe() };
+const page = { ...order, place: placeSchema.nullable(), skills: z.array(versionSchema).max(5_000), problems: z.array(problemSchema).max(200) };
 export const listingSchema = z.object({ ...page, /** Still fetching after what it was told. */ busy: z.boolean(), next: name.nullable() });
 export type SkillListing = z.infer<typeof listingSchema>;
 export const pieceSchema = z.object({ total: z.number().int().positive().safe(), data: z.string().max(Math.ceil(SYNC_PIECE_BYTES / 3) * 4) });

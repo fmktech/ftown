@@ -23,6 +23,7 @@ export interface SyncPeers {
   /** Null: not due over this link. Otherwise called after success. */ turn(peer: SyncPeer, needed: boolean): (() => void) | null;
   ask(peer: SyncPeer, body: SyncRequest): Promise<{ status: number; body: unknown }>;
 }
+type Said = Pick<SkillListing, 'run' | 'turn' | 'place' | 'skills' | 'problems'>;
 type Contact = 'ok' | 'waiting' | 'outdated' | 'same-folder' | 'failed';
 
 const ROUND_MS = 30_000;
@@ -51,7 +52,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   const busy = new Map<string, number>();
   const refused = new Map<string, { until: number; problem: SyncProblem }>();
   const oldUntil = new Map<string, number>();
-  const parts = new Map<string, Pick<SkillListing, 'place' | 'skills' | 'problems'>>();
+  const parts = new Map<string, Said>();
   const packs = new Map<string, { data: Promise<Buffer>; timer: NodeJS.Timeout }>();
   let closed = false;
   const said = new Map<string, string>();
@@ -77,6 +78,17 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     onChange();
     if ([...all.values()].some(item => item.skills.length)) await writeJson(file, { version: 1, computers: Object.fromEntries(all) }).catch(error => log(`What other computers said could not be saved: ${message(error)}`));
   }
+  const run = randomUUID();
+  let turn = 0;
+  /** The latest statement heard of each computer. */
+  const latest = new Map<string, Pick<Said, 'run' | 'turn'>>();
+  /** What a computer says about itself, unless it has said something newer. */
+  async function believe(peer: SyncPeer, said: Said): Promise<void> {
+    const before = latest.get(peer.bridgeId);
+    if (before?.run === said.run && before.turn > said.turn) return;
+    latest.set(peer.bridgeId, { run: said.run, turn: said.turn });
+    await hear(peer, { contact: 'ok', text: undefined, skills: said.skills, problems: said.problems });
+  }
   /** One exchange with a computer at a time, whoever began it. */
   function inTurn<T>(id: string, run: () => Promise<T>): Promise<T> {
     busy.set(id, (busy.get(id) ?? 0) + 1);
@@ -86,13 +98,17 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
 
   /** What to say about this computer, including what it could not take. */
-  async function mine(edits: 'settled' | 'now' | 'look' = 'settled'): Promise<Pick<SkillListing, 'place' | 'skills' | 'problems'>> {
-    const own = await sharing.sync.current(edits);
+  let looking: Promise<unknown> = Promise.resolve();
+  async function mine(edits: 'settled' | 'now' | 'look' = 'settled'): Promise<Said> {
+    // One look after the other, so that a higher turn never holds an older state.
+    const look = looking.then(async () => ({ ...await sharing.sync.current(edits), run, turn: ++turn }));
+    looking = look.catch(() => undefined);
+    const own = await look;
     const problems = new Map(own.problems.map(problem => [problem.name, problem]));
     for (const { problem } of refused.values()) if (!problems.has(problem.name)) problems.set(problem.name, problem);
     return { ...own, problems: [...problems.values()].slice(0, 200) };
   }
-  const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const digest = ({ place, skills, problems }: Said) => createHash('sha256').update(JSON.stringify([place, skills, problems])).digest('hex');
 
   function pageAfter(skills: SkillVersion[], after: string | undefined): { skills: SkillVersion[]; next: string | null } {
     const rest = after === undefined ? skills : skills.filter(skill => skill.name > after);
@@ -128,7 +144,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     const skills = byName(own.skills);
     for (let after: string | undefined, first = true; ; first = false) {
       const page = pageAfter(skills, after);
-      await ask(peer, { action: 'tell', first, last: page.next === null, place: own.place, skills: page.skills, problems: first ? own.problems : [] });
+      await ask(peer, { action: 'tell', first, last: page.next === null, run: own.run, turn: own.turn, place: own.place, skills: page.skills, problems: first ? own.problems : [] });
       if (page.next === null) break;
       after = page.next;
     }
@@ -210,7 +226,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         await check();
         // Read again: the other bridge may have put its name into the same file just now.
         if (isSameFolder((await mine()).place, theirs.place, peer)) return await end('same-folder', 'It uses the same home folder as this computer, so there is nothing to sync');
-        await hear(peer, { contact: 'ok', text: undefined, skills: theirs.skills, problems: theirs.problems });
+        await believe(peer, theirs);
         if (byUser) for (const key of refused.keys()) if (theirs.skills.some(skill => key.startsWith(`${skill.name}\n`))) refused.delete(key);
         took.push(...await catchUp(peer, check));
         const after = await mine();
@@ -251,17 +267,17 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       const own = await mine();
       if (request.after === undefined) told.set(from, digest(own));
       const page = pageAfter(byName(own.skills), request.after);
-      return { place: own.place, problems: request.after === undefined ? own.problems : [], ...page, busy: (busy.get(from) ?? 0) > 0 } satisfies SkillListing;
+      return { run: own.run, turn: own.turn, place: own.place, problems: request.after === undefined ? own.problems : [], ...page, busy: (busy.get(from) ?? 0) > 0 } satisfies SkillListing;
     }
     if (request.action === 'tell') {
-      const part = request.first ? { place: request.place, skills: [], problems: request.problems } : parts.get(from);
+      const part = request.first ? { run: request.run, turn: request.turn, place: request.place, skills: [], problems: request.problems } : parts.get(from);
       if (!part || part.skills.length + request.skills.length > 5_000) throw new Error('Invalid skills request');
       part.skills.push(...request.skills);
       if (!request.last) { parts.set(from, part); return { ok: true }; }
       parts.delete(from);
       places.set(from, part.place);
       oldUntil.delete(from);
-      await hear(peer, { contact: 'ok', text: undefined, skills: part.skills, problems: part.problems });
+      await believe(peer, part);
       void answerTell(peer);
       return { ok: true };
     }
@@ -394,7 +410,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         const { contact, text, took } = await exchange(peer, true);
         if (contact === 'ok') try {
           for (let theirs = await listOf(peer); ; theirs = await listOf(peer)) {
-            await hear(peer, { contact: 'ok', text: undefined, skills: theirs.skills, problems: theirs.problems });
+            await believe(peer, theirs);
             if (!theirs.busy || performance.now() > until) break;
             await new Promise(resolve => setTimeout(resolve, 200));
           }
