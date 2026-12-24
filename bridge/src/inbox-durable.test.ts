@@ -248,6 +248,20 @@ describe('inbox reply resolves exactly its item', () => {
     assert.equal(all.events.find((e) => e.id === first.id)?.resolution, 'replied');
   });
 
+  it('a notice of a block stays open while its reply is on its way, also when that reply fails', async (t) => {
+    const f = await fixture(t);
+    const notice = (await f.attention.record('s1', 'Notification', { notification_type: 'agent_needs_input', title: 'Session blocked', message: 'Session blocked' }, { blockNotice: true }))!;
+    let ok = false;
+    // The queued reply wakes the session, and its turn ends well before the reply is recorded.
+    const { handler, verified } = replyHandler(f, async () => { await f.attention.closeBlockNotices('s1'); return ok ? { ok: true, id: 'mail-1' } : { ok: false, error: 'unknown' }; });
+    const command: Command = { type: 'send_message', requestId: 'r1', payload: { bridgeId: 'machine-a', sessionId: 's1', message: 'my reply', eventId: notice.id } } as Command;
+    await handler(command, verified);
+    assert.equal((await f.attention.readItem('s1', notice.id)).resolvedAt, undefined, 'the person can send it again');
+    ok = true;
+    await handler(command, verified);
+    assert.equal((await f.attention.readItem('s1', notice.id)).resolution, 'replied');
+  });
+
   it('replays a browser reply receipt across concurrent requests, inbox compaction and owner restart', async (t) => {
     const f = await fixture(t);
     const { req, q } = await openTwo(f);

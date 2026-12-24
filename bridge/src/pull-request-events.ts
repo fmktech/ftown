@@ -152,7 +152,7 @@ export class PullRequestEventWatcher {
     const observed = new Map(result.observations.map(item => [item.url.toLowerCase(), item]));
     for (const link of links) {
       const observation = observed.get(link.key);
-      if (!observation || observation.stale || observation.reason || !observation.checkedAt || !['in_progress', 'failed', 'passed', 'merged'].includes(observation.state)) continue;
+      if (!observation || observation.stale || observation.unsettled || observation.reason || !observation.checkedAt || !['in_progress', 'failed', 'passed', 'merged'].includes(observation.state)) continue;
       let sessionForWake: Session | undefined;
       let attemptingCommit = false;
       try {

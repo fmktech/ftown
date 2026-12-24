@@ -148,3 +148,51 @@ test('an unknown harness is not classified from the screen', () => {
   assert.equal(detectLimit('shell', 'Usage limit reached'), undefined);
   assert.equal(detectLimit(undefined, 'Usage limit reached'), undefined);
 });
+
+test('claude names its limits in many ways', () => {
+  for (const [line, resetAt] of [
+    ["You've hit your session limit · resets 3:45pm", at(15, 45)],
+    ['  ⎿  You’ve hit your limit · resets 9pm (America/Sao_Paulo)', at(21)],
+    ["You've hit your weekly limit · resets Mon 12:00am", new Date(2026, 0, 5).toISOString()],
+    ["You've hit your Opus limit · resets 3:45pm", at(15, 45)],
+    ["You've hit your org's monthly spend limit · visit https://claude.ai/admin-settings/usage to raise it", undefined],
+    ["You've hit your team's shared budget · ask your admin to raise it", undefined],
+    ['spend limit reached · resets Feb 1', new Date(2026, 1, 1).toISOString()],
+    ["You're out of extra usage · resets 9pm", at(21)],
+    ["You're out of usage credits. Run /usage-credits to keep using Claude", undefined],
+    ['Credit balance is too low', undefined],
+    ['API Error: Usage limit reached', undefined],
+  ] as const) {
+    const hit = detectLimit('claude', line, NOW);
+    assert.deepEqual([hit?.reason, hit?.resetAt], ['usage_limit', resetAt], line);
+  }
+  assert.equal(detectLimit('claude', "You've used 85% of your session limit · resets 3:45pm"), undefined);
+  assert.equal(detectLimit('claude', "You've hit your fast limit · resets in 5m"), undefined, 'the session goes on without fast mode');
+  assert.equal(detectLimit('claude', 'Usage limit reached · wrapping up'), undefined);
+});
+
+test('a screen drawn with cursor movement keeps its words and lines apart', () => {
+  const hit = detectLimit('claude', "\x1b[3;1Hdone\x1b[5;3H⎿\x1b[2CYou've\x1b[1Chit\x1b[Cyour\x1b[1Climit\x1b[1C·\x1b[1Cresets\x1b[1C9pm\x1b[7;1H>", NOW);
+  assert.deepEqual([hit?.reason, hit?.resetAt], ['usage_limit', at(21)]);
+});
+
+test('codex names the time to try again', () => {
+  const hit = detectLimit('codex', "■ You've hit your usage limit. Upgrade to Pro (https://openai.com/pricing) or try\n  again at 3:05 PM.", NOW);
+  assert.deepEqual([hit?.reason, hit?.resetAt], ['usage_limit', at(15, 5)]);
+  assert.equal(parseResetAt('try again at Jan 5th, 2026 3:05 PM', NOW), new Date(2026, 0, 5, 15, 5).toISOString());
+});
+
+test('text about limits is not a limit', () => {
+  for (const shell of ['claude', 'codex', 'grok', 'muse', 'opencode', 'antigravity', 'cursor']) for (const line of [
+    '- Usage limit reached',
+    '⏺ Usage limit reached is now detected for every harness.',
+    'The child stopped because its usage limit was reached',
+    'I fixed the case "usage limit reached" and added a test',
+    "  test('usage limit reached', () => {",
+    'When you see "You\'ve hit your usage limit", wait.',
+    'It now reports a rate limit exceeded error',
+    'grep -n "rate limited" src',
+    '+  RESOURCE_EXHAUSTED: 8,',
+    'feat: tell the parent about a usage limit',
+  ]) assert.equal(detectLimit(shell, line, NOW), undefined, `${shell}: ${line}`);
+});

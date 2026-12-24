@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MailStore } from './mail-store.js';
 import { PullRequestEventWatcher } from './pull-request-events.js';
-import type { PullRequestObservation } from './pull-request-status.js';
+import { PullRequestStatusService, type PullRequestObservation } from './pull-request-status.js';
 import type { Session } from './types.js';
 
 const url = (n: number) => `https://github.com/owner/repo/pull/${n}`;
@@ -256,5 +256,31 @@ test('a failing commit never emits a tree event', async t => {
   await watcher.runOnce();
   assert.equal(events.length, 0, 'a thrown commit is not a durable commit');
   assert.ok(log.mock.calls.length >= 1);
+  await watcher.stop();
+});
+
+test('no mail says passed while GitHub repeats a check, and a restarted bridge does not repeat the mail', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-pr-watch-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'a'));
+  const linked = session('a'), mailStore = new MailStore(id => join(dir, id));
+  let now = 1_000_000, state = 'PENDING', names = ['unit', 'macos'];
+  const start = () => new PullRequestEventWatcher({ bridgeId: 'bridge', now: () => now, withSessionMutation: async (_id, fn) => fn(), mailStore, notifyCommitted: async () => {},
+    store: { listSessions: async () => [linked], loadSession: async () => linked, saveSession: async () => {} },
+    statusService: new PullRequestStatusService(() => now, async () => ({ stderr: '', exitCode: 0, stdout: JSON.stringify({ data: { r0: { pullRequest: { state: 'OPEN', merged: false, headRefOid: 'head',
+      commits: { nodes: [{ commit: { oid: 'head', statusCheckRollup: { state, contexts: { totalCount: names.length, nodes: names.map(name => ({ name, checkSuite: { databaseId: 1 } })) } } } }] } } } } }) })) });
+  let watcher = start();
+  const mail = async (next: string, checks: string[], minutes = 1) => {
+    state = next; names = checks;
+    for (let i = 0; i < minutes; i++) { now += 60_000; await watcher.runOnce(); }
+    return (await mailStore.listAll('a', 0)).map(message => message.body.split('\n')[0]);
+  };
+  const passed = ['GitHub rollup checks passed.'];
+  assert.deepEqual(await mail('PENDING', ['unit', 'macos']), []);
+  assert.deepEqual(await mail('SUCCESS', ['unit']), []);
+  assert.deepEqual(await mail('PENDING', ['unit', 'macos']), []);
+  assert.deepEqual(await mail('SUCCESS', ['unit', 'macos']), []);
+  assert.deepEqual(await mail('SUCCESS', ['unit', 'macos']), passed);
+  await watcher.stop(); watcher = start();
+  assert.deepEqual(await mail('SUCCESS', ['unit', 'macos'], 4), passed);
   await watcher.stop();
 });

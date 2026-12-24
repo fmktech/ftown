@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, before, after } from 'node:test';
-import { installClaudeHooks } from './hook-installer.js';
+import { claudeKnowsStopFailure, installClaudeHooks } from './hook-installer.js';
 import { ASK_HOOK_TIMEOUT_SECONDS } from './attention-prompt-protocol.js';
 
 test('setup reports invalid user settings as failure without replacing them', () => {
@@ -199,4 +199,57 @@ after(() => {
     const value = inheritedPathOverrides[name];
     if (value === undefined) delete process.env[name]; else process.env[name] = value;
   }
+});
+
+test('setup also hooks the end of a turn that failed', () => {
+  withTempHome((_home, settingsPath) => {
+    assert.equal(installClaudeHooks('/tmp/notify.sh', true), true);
+    const hooks = (JSON.parse(readFileSync(settingsPath, 'utf8')) as { hooks: Record<string, AnyHookEntry[]> }).hooks;
+    assert.deepEqual(hooks.StopFailure.flatMap(entry => entry.hooks?.map(hook => hook.command)), ['/tmp/notify.sh']);
+  });
+});
+
+test('an older Claude, which would ignore the whole file, does not get the hook and loses it again', () => {
+  withTempHome((home, settingsPath) => {
+    const notify = join(home, '.ftown', 'notify.sh');
+    const own = { matcher: '', hooks: [{ type: 'command', command: '/own/hook.sh' }] };
+    mkdirSync(dirname(settingsPath), { recursive: true });
+    installClaudeHooks(notify, false);
+    const read = () => (JSON.parse(readFileSync(settingsPath, 'utf8')) as { hooks: Record<string, unknown> }).hooks;
+    assert.equal('StopFailure' in read(), false);
+    installClaudeHooks(notify, true);
+    assert.equal('StopFailure' in read(), true);
+    installClaudeHooks(notify, false);
+    assert.equal('StopFailure' in read(), false);
+    assert.equal('Stop' in read(), true);
+    // The user's own entry is the user's business.
+    writeFileSync(settingsPath, JSON.stringify({ hooks: { StopFailure: [own, { matcher: 'rate_limit', hooks: [{ type: 'command', command: notify }, ...own.hooks] }] } }));
+    installClaudeHooks(notify, false);
+    assert.deepEqual(read().StopFailure, [own, { matcher: 'rate_limit', hooks: own.hooks }]);
+  });
+});
+
+test('the oldest Claude on the computer decides whether the hook is known', () => {
+  withTempHome(home => {
+    const place = (dir: string, body: string) => {
+      mkdirSync(join(home, dir), { recursive: true });
+      const path = join(home, dir, 'claude'); writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); return path;
+    };
+    const path = [join(home, 'a'), join(home, 'b'), '/usr/bin', '/bin'].join(':');
+    const known = () => claudeKnowsStopFailure({ path, home, fixed: [] });
+    assert.equal(known(), false, 'no Claude');
+    const first = place('a', 'echo "2.1.78 (Claude Code)"');
+    assert.equal(known(), true);
+    mkdirSync(join(home, 'b')); symlinkSync(first, join(home, 'b', 'claude'));
+    assert.equal(known(), true, 'a link to the same one');
+    rmSync(join(home, 'b', 'claude'));
+    place('b', 'echo "2.1.77 (Claude Code)"');
+    assert.equal(known(), false);
+    place('b', 'exit 1');
+    assert.equal(known(), false, 'a version that cannot be read');
+    place('b', 'echo "3.0.0"');
+    assert.equal(known(), true);
+    place('.claude/local', 'echo "2.0.76 (Claude Code)"');
+    assert.equal(known(), false, 'one outside the path');
+  });
 });

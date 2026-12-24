@@ -298,6 +298,8 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           }
           if (!deps.enqueueSessionMessage) { response = failure('mail_not_ready', 'Mail is not ready on this bridge.'); break; }
           try {
+            // The reply itself can wake the session, which closes notices before the reply is recorded.
+            if (typeof payload.eventId === 'string') deps.attentionStore?.replyStarted(payload.eventId);
             const result = await deps.enqueueSessionMessage(session, payload.message, replyId, payload.eventId as string | undefined);
             if (result.ok && typeof result.id === 'string' && result.id.length > 0) {
               if (typeof payload.eventId === 'string' && deps.attentionStore) {

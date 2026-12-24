@@ -411,14 +411,16 @@ does not copy, link, or read credentials between account directories.
 
 Choose an account when starting a session with `ftown sessions create
 --shell claude --account personal ...` (or `--shell codex`). A child started
-on its root’s bridge inherits the root’s account unless `--account` is supplied. For a remote root, choose an account registered on the child’s bridge or use its default.
+on its root’s bridge inherits the root’s account unless `--account` is supplied. A child on another harness does not: it uses that harness's default account, and is refused when `--allowed-accounts` leaves out `default`. A session started by that child inherits nothing from further up either, so name its account with `--account`. A handoff to another harness follows the same limits, before it stops the old session. For a remote root, choose an account registered on the child’s bridge or use its default.
 To constrain future children, set `--allowed-accounts personal,work`; the
 bridge enforces this policy for CLI and API requests, intersecting a child's
 requested list with inherited restrictions so descendants can only narrow it.
 When a parent resolves through an alias, both policies apply. Attempts to select an account outside the parent's
 list fail with `account_not_allowed`. An omitted policy leaves children
 unrestricted. Setup installs FTown hooks, skill links, and supported plugins
-for the default configuration and each registered account configuration. For
+for the default configuration and each registered account configuration. When
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME` names a registered account, the default is
+`~/.claude` or `~/.codex`; setup uses it only if it exists, and says so. For
 Codex accounts, setup links the skill into `CODEX_HOME/skills`, a Codex
 compatibility skill root.
 

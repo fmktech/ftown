@@ -68,6 +68,7 @@ card wakes nobody. The target defaults to `FTOWN_SESSION_ID`; `--session-id
 ftown status [--json] [--session-id <id>]
 
 # Update my card (omitted fields unchanged; first write needs --state and --headline)
+# Green means two looks a minute apart, so done can be refused for a minute after the last check.
 # --force bypasses --require-green-pr only when called by the session's parent (exits 5 on 409).
 # The gate is advisory: any local process can present the parent's id (local CLI trust model);
 # it stops honest mistakes, not malicious agents. PR status is fetched fresh (<=15s) at the gate.
@@ -106,8 +107,13 @@ Exit codes for `status`, `board` and `events`: 0 ok, 1 error, 2 usage,
 
 A card state of `blocked` is something the agent sets. Separately, the
 bridge marks a session blocked when its screen shows a usage limit, a rate
-limit, or an expired login, or when an agent reaches `error` or exits without a
+limit, or an expired login, when Claude reports that a turn ended on one, or
+when an agent reaches `error` or exits without a
 result report. An interactive shell that reaches `completed` is not a failure.
+A usage or rate limit stays marked until the agent works again, a login block
+until the model answers. Claude reports such a turn through a hook that versions
+before 2.1.78 do not accept, so setup writes it only when every Claude it finds is
+newer. Run `ftown setup --repair` after installing an older Claude.
 Reasons are `usage_limit`, `rate_limit`, `auth`, `crashed`,
 and `exited`. `resetAt` is set when the screen names a reset time. The
 parent receives one waking escalation per transition (reason, reset time,

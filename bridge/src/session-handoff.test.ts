@@ -157,9 +157,8 @@ test('handoff commits a dirty linked worktree, moves the plan and pull request, 
     assert.equal(input.model, 'fast');
     assert.equal(input.parentSessionId, 'parent');
     assert.equal(input.requireGreenPr, true);
-    assert.equal(input.account, 'work');
+    assert.equal(input.account, undefined, 'the account belongs to the old harness');
     assert.deepEqual(input.allowedAccounts, ['work', 'default']);
-    assert.equal(result.session.account, 'work');
     assert.deepEqual(result.session.allowedAccounts, ['work', 'default']);
     assert.equal(input.worktree, undefined);
     assert.equal(input.planItem, undefined);
@@ -413,4 +412,40 @@ test('hierarchy preflight leaves a manager running when a replacement would orph
   await assert.rejects(handoffSession(h.deps, 'old'), /child sessions/);
   assert.deepEqual(h.events, []);
   assert.deepEqual(h.created, []);
+});
+
+test('a handoff that an account limit forbids is refused before the old session stops', async () => {
+  const run = async (fields: Partial<Session>, shellType: 'claude' | 'codex' | 'grok', check?: SessionHandoffDeps['checkAccount']) => {
+    const h = harness({ git: async () => ({ code: 0, stdout: '', stderr: '' }) as never });
+    h.sessions.set('old', session({ id: 'old', shellType: 'claude', workingDir: '/work', account: 'personal', ...fields }));
+    if (check) h.deps.checkAccount = check;
+    const error = await handoffSession(h.deps, 'old', { shellType }).then(() => undefined, (failure: Error) => failure);
+    return { error, h };
+  };
+  for (const shellType of ['codex', 'grok'] as const) {
+    const { error, h } = await run({ allowedAccounts: ['personal'] }, shellType);
+    assert.match(error?.message ?? '', /personal cannot be used with .*default account.*allowed: personal/);
+    assert.deepEqual(h.events, []);
+    assert.equal((await run({ allowedAccounts: ['personal', 'default'] }, shellType)).h.created[0]?.account, shellType === 'codex' ? 'default' : undefined, 'not an account of the parent');
+    assert.equal((await run({}, shellType)).h.created.length, 1);
+  }
+  assert.equal((await run({ allowedAccounts: ['personal'] }, 'claude')).h.created[0]?.account, 'personal');
+  // A session without an account must not get one of its parent, nor a default that its own list leaves out.
+  for (const from of ['grok', 'codex'] as const) {
+    assert.equal((await run({ shellType: from, account: undefined }, 'claude')).h.created[0]?.account, 'default');
+    assert.equal((await run({ shellType: from, account: undefined, allowedAccounts: ['default'] }, 'claude')).h.created[0]?.account, 'default');
+    const refused = await run({ shellType: from, account: undefined, allowedAccounts: ['personal'] }, 'claude');
+    assert.match(refused.error?.message ?? '', /default account.*allowed: personal/);
+    assert.deepEqual(refused.h.events, []);
+  }
+  // On the same harness it stays on the default account it runs on, also after a move under a parent that has an account.
+  for (const shellType of ['claude', 'codex'] as const) for (const allowedAccounts of [undefined, ['default'], ['personal']]) {
+    assert.equal((await run({ shellType, account: undefined, allowedAccounts, parentSessionId: 'parent' }, shellType)).h.created[0]?.account, 'default');
+  }
+  assert.equal((await run({ shellType: 'grok', account: undefined }, 'grok')).h.created[0]?.account, undefined);
+  const asked: unknown[] = [];
+  const { error, h } = await run({ parentSessionId: 'parent' }, 'codex', async input => { asked.push([input.shellType, input.account, input.parentSessionId]); throw new Error('parent says no'); });
+  assert.match(error?.message ?? '', /parent says no/);
+  assert.deepEqual(h.events, []);
+  assert.deepEqual(asked, [['codex', 'default', 'parent']]);
 });
