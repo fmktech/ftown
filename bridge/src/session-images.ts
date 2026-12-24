@@ -9,7 +9,7 @@ const IMAGES_DIR = 'pasted-images';
 const SWEEP_EVERY_MS = 60 * 60_000;
 /** How long a finished upload answers a repeated chunk and can still be pasted. */
 const FINISHED_MS = 10 * 60_000;
-/** An image this new may still be waiting to be read by its program, so the limit of the computer does not delete it. */
+/** An image this new may still be waiting to be read by its program, so no size limit deletes it. */
 const RECENT_MS = 60 * 60_000;
 
 export interface SessionImageLimits {
@@ -18,9 +18,9 @@ export interface SessionImageLimits {
   bridgeUploads: number;
   /** An upload without a new chunk for this long is dropped. */
   idleMs: number;
-  /** Stored files per session. The oldest are deleted to make room. */
+  /** Stored files per session. The oldest are deleted to make room, but none from the last hour. */
   sessionBytes: number;
-  /** Stored files of all sessions. The oldest are deleted to make room, but none from the last hour. */
+  /** Stored files of all sessions on this bridge, with the same rule. */
   computerBytes: number;
   maxAgeMs: number;
 }
@@ -194,7 +194,7 @@ export class SessionImages {
     const files = (await this.files(dir)).sort((a, b) => a.mtimeMs - b.mtimeMs);
     let total = files.reduce((sum, file) => sum + file.size, bytes.length);
     for (const file of files) {
-      if (total <= this.limits.sessionBytes) break;
+      if (total <= this.limits.sessionBytes || this.now() - file.mtimeMs <= RECENT_MS) break;
       await rm(file.path, { force: true });
       total -= file.size;
     }
