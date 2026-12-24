@@ -253,3 +253,30 @@ test('late frames of one moment count once, and one confirmation starts the coun
   assert.equal(round, 30);
   assert.equal(link.end(), undefined);
 });
+
+test('a relay that is slow but still returns the frames does not end the stream', async () => {
+  for (const echo of ['receive', 'receiveEcho'] as const) {
+    let received!: ReturnType<typeof collect>;
+    const bridge = new RelayStreamMux({ publish: async frame => { opener.receive(frame); }, accept(stream) { received = collect(stream); } });
+    const opener: RelayStreamMux = new RelayStreamMux({ publish: async frame => {
+      bridge.receive(frame);
+      opener[echo](frame);
+      if (frame.t === 'data') { await tick(); throw new RelayConfirmationLate(); }
+    } });
+    const stream = await opener.openWhenReady();
+    for (let i = 0; i < 20; i++) { await stream.write(new Uint8Array([i])); await tick(); await tick(); }
+    assert.equal(received.bytes().length, 20);
+    await stream.close();
+    assert.equal(await received.closed, undefined);
+  }
+});
+
+test('a party that only dials leaves the streams of others alone', async () => {
+  const published: RelayFrame[] = [];
+  const mux = new RelayStreamMux({ publish: async frame => { published.push(frame); } });
+  const foreign = encodeBase64Url(randomBytes(16));
+  for (const [n, t] of [[0, 'open'], [1, 'close']] as const) mux.receiveEcho({ v: 1, s: foreign, d: 0, n, t });
+  for (const data of [null, 'x', { v: 1 }]) mux.receiveEcho(data);
+  await tick();
+  assert.deepEqual(published, []);
+});
