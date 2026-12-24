@@ -118,6 +118,8 @@ export function startBrowserRelay(options: Options) {
         for (const row of invites) {
           const peer = address(inviteRelayId(row.inviteId));
           present.add(peer);
+          // The record of what was published is lost on restart. Announcing the end of all old invitations again would delay a new one.
+          if (row.over) continue;
           const grant = row.active ? { digest: row.relayDigest, expiresAt: row.expiresAt, only: own } : null;
           const state = grant ? String(row.expiresAt) : 'spent';
           if (row.active && published.has(peer) && published.get(peer) !== 'spent') next.set(peer, { mode: 'pair', inviteId: row.inviteId });
