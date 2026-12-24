@@ -1,5 +1,6 @@
 "use client";
 
+import { nameComputer } from '@/lib/computer-name';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import type { MessageClient } from '@/lib/message-client';
 import type { BridgeRpc } from '@/hooks/useBridgeRpc';
@@ -44,6 +45,8 @@ interface Props {
     onReply(entry: InboxEntry, message: string): Promise<void>;
     onAnswer(entry: InboxEntry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult>;
   };
+  /** Name of the session's computer, for messages. */
+  computerName?: string;
   onRefit: () => void; children: ReactNode; sessions?: Session[]; activity?: SessionActivity;
   /** Live activity per session id (the dashboard's map), shown in the overview's children table. */
   activityBySession?: ReadonlyMap<string, SessionActivity>;
@@ -87,7 +90,7 @@ function focusIsIdle(): boolean {
   const active = document.activeElement;
   return !active || active === document.body || !!active.closest('#session-overview-panel');
 }
-export function SessionWorkspace({ session, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
+export function SessionWorkspace({ session, computerName, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
   const mainRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [ratio, setRatio] = useState(50);
@@ -559,16 +562,16 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
               ? markdownPreviewDocument(html, selectedFile.fileName, docId, fileNames, bundledPage)
               : previewDocument(html, docId, fileNames, bundledPage);
             return <><iframe ref={scroll.iframeRef} key={scroll.display.key} title={`Preview: ${selectedFile?.fileName ?? ''}`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc} />{state.updating && <span className="session-preview-updating">Updating preview…</span>}</>;
-          })() : <div className="session-preview-message" role="status"><span>{state.kind === 'loading' || state.kind === 'ready' ? 'Loading preview…' : state.kind === 'offline' ? offlineNotice || 'Reconnect to load preview' : state.kind === 'unregistered' ? 'No preview registered' : state.kind === 'unavailable' ? previewErrorMessage(state.reason, selectedFile?.fileName ?? '') : selectedFile ? previewErrorMessage('unavailable', selectedFile.fileName) : 'Preview unavailable'}</span>{state.kind !== 'loading' && state.kind !== 'ready' && state.kind !== 'unregistered' && <button type="button" className="btn-ghost" onClick={refresh}>Retry</button>}</div>}
+          })() : <div className="session-preview-message" role="status"><span>{state.kind === 'loading' || state.kind === 'ready' ? 'Loading preview…' : state.kind === 'offline' ? offlineNotice || 'Reconnect to load preview' : state.kind === 'unregistered' ? 'No preview registered' : state.kind === 'unavailable' ? nameComputer(previewErrorMessage(state.reason, selectedFile?.fileName ?? ''), computerName) : selectedFile ? nameComputer(previewErrorMessage('unavailable', selectedFile.fileName), computerName) : 'Preview unavailable'}</span>{state.kind !== 'loading' && state.kind !== 'ready' && state.kind !== 'unregistered' && <button type="button" className="btn-ghost" onClick={refresh}>Retry</button>}</div>}
           {scroll.linkPrompt && <div ref={focusLinkPrompt} tabIndex={-1} className="session-preview-link-prompt" role="dialog" aria-label="Open external link" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); scroll.dismissLink(); } }}><div className="session-preview-link-scroll" tabIndex={0} role="group" aria-label="Destination URL"><span className="session-preview-link-host" title={scroll.linkPrompt}>{scroll.linkPrompt}</span></div><div className="session-preview-link-actions"><span>Open in a new tab?</span><button type="button" className="btn-ghost" onClick={scroll.confirmLink}>Open</button><button type="button" className="btn-ghost" onClick={scroll.dismissLink}>Cancel</button></div></div>}
-          {activeExpanded && session && <PreviewConversation session={session} activity={activity} open={conversationOpen} onOpen={() => setConversationOpen(true)} onClose={() => setConversationOpen(false)} conversation={conversation} />}
+          {activeExpanded && session && <PreviewConversation session={session} activity={activity} open={conversationOpen} onOpen={() => setConversationOpen(true)} onClose={() => setConversationOpen(false)} conversation={conversation.error ? { ...conversation, error: nameComputer(conversation.error, computerName) } : conversation} />}
           {dragging && <div className="session-preview-drag-shield" />}
         </div>}
       </section>}
       {switcherColumn && overviewMounted && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ flex: 1, minHeight: 0, display: view === 'overview' ? 'flex' : 'none' }}>
         {overview}
       </div>}
-      {reviewOpen && <PullRequestReview session={session} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}
+      {reviewOpen && <PullRequestReview session={session} computerName={computerName} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}
       </div>}
     </div>
   </div>;

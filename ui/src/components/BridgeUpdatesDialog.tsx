@@ -1,17 +1,18 @@
 "use client";
 
+import { nameComputer } from "@/lib/computer-name";
 import { useEffect, useId, useRef, useState } from "react";
 import type { UpdateView } from "@/hooks/useBridgeUpdates";
 
 const manual = (value: string | undefined): string => value && /^npx ftown@(?:latest|(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)) setup(?: --repair)?$/.test(value) ? value : "npx ftown@latest setup";
 const reason: Record<string, string> = {
   busy: "Waiting for sessions to be safe to restart. Direct sessions must finish first.",
-  permission_denied: "This device does not have control permission for {name}.",
-  not_enabled: "Updates are disabled on {name} or its ftown version uses an older default. Start with ftown start; older versions may require ftown start --allow-updates.",
+  permission_denied: "This device does not have control permission for the selected computer.",
+  not_enabled: "Updates are disabled on the selected computer or its ftown version uses an older default. Start with ftown start; older versions may require ftown start --allow-updates.",
   unsupported_launch: "Automatic updates aren’t available for this installation. Use your service manager or manual setup.",
   in_progress: "Another update is already in progress.",
   release_unavailable: "The latest release could not be checked. Try again later.",
-  node_incompatible: "Upgrade Node on {name} to a version supported by the latest release before updating ftown.",
+  node_incompatible: "Upgrade Node on the selected computer to a version supported by the latest release before updating ftown.",
 };
 const phaseLabel = { staging: "Preparing", prepared: "Ready to restart", restarting: "Restarting", failed: "Failed" } as const;
 const button = "min-h-11 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-10";
@@ -54,14 +55,14 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
       <div className="mt-4" role="status" aria-live="polite">
         <p className="flex items-center gap-2 font-semibold"><span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${warning ? "bg-[var(--status-pending)]" : neutral ? "bg-[var(--text-muted)]" : "bg-[var(--accent)]"}`} />{headline}</p>
         {view.loading && operationLabel && <p className="mt-1 text-[var(--text-secondary)]">{operationLabel}</p>}
-        {view.message && <p className="mt-1 text-[var(--text-secondary)]">{view.message}</p>}
+        {view.message && <p className="mt-1 text-[var(--text-secondary)]">{nameComputer(view.message, name)}</p>}
       </div>
       <dl className="mt-4 grid grid-cols-2 gap-3 rounded-lg border border-[var(--border-muted)] bg-[var(--bg-elevated)] p-3">
         <div className="min-w-0"><dt className="text-xs text-[var(--text-muted)]">Installed</dt><dd className="mt-1 break-all font-[family-name:var(--font-mono)]">{status?.currentVersion ?? "Unknown"}</dd></div>
         <div className="min-w-0"><dt className="text-xs text-[var(--text-muted)]">Latest</dt><dd className="mt-1 break-all font-[family-name:var(--font-mono)]">{status?.latestVersion ?? "Unknown"}</dd></div>
       </dl>
       {status?.blockedReason && <div className="mt-4 rounded-lg border border-[var(--status-pending)] bg-[var(--bg-elevated)] p-3 text-[var(--text-primary)]">
-        <p>{reason[status.blockedReason]?.replace("{name}", () => name)}</p>
+        <p>{reason[status.blockedReason]&& nameComputer(reason[status.blockedReason], name)}</p>
         {nodeBlocked && <dl className="mt-2 space-y-1 text-xs text-[var(--text-muted)]">{runtime}</dl>}
       </div>}
       <details className="mt-4 rounded-lg border border-[var(--border-muted)]">

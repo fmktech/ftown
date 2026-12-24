@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { nameComputer } from "@/lib/computer-name";
 import { REVIEW_LABELS, REVIEW_STATE_COPY, REVIEW_UNAVAILABLE_COPY } from "@/lib/pr-review-types";
 import type { ReviewStatusViewProps } from "@/lib/pr-review-types";
 
@@ -10,7 +11,7 @@ function renderDetail(text: string): ReactNode[] {
 const SKELETON_CARDS = [0, 1, 2] as const;
 const SKELETON_LINES = [0, 1, 2, 3] as const;
 
-export function ReviewStatusView({ state, pullRequestUrl, onRetry }: ReviewStatusViewProps) {
+export function ReviewStatusView({ state, pullRequestUrl, computerName, onRetry }: ReviewStatusViewProps) {
   if (state.kind === "loading") {
     return (
       <div className="pr-review-skeleton" role="status" aria-busy="true">
@@ -38,8 +39,8 @@ export function ReviewStatusView({ state, pullRequestUrl, onRetry }: ReviewStatu
       <span className="pr-review-empty-glyph" aria-hidden="true">
         {copy.glyph}
       </span>
-      <p className="pr-review-empty-title">{copy.title}</p>
-      <p className="pr-review-empty-detail">{renderDetail(copy.detail)}</p>
+      <p className="pr-review-empty-title">{nameComputer(copy.title, computerName)}</p>
+      <p className="pr-review-empty-detail">{renderDetail(nameComputer(copy.detail, computerName))}</p>
       {showActions ? (
         <div className="pr-review-empty-actions">
           {showRetry ? (

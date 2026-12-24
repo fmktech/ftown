@@ -1383,12 +1383,15 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close computers" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
     const inbox = within(screen.getByRole("region", { name: "Inbox" }));
-    expect(inbox.getByText("Reconnect the computer that runs this session before replying.")).toBeTruthy();
+    expect(inbox.getByText("Reconnect alpha before replying.")).toBeTruthy();
     act(() => reportCommands(["bridge-a"]));
+    state.answerSessionAttention.mockResolvedValueOnce({ ok: false, code: "unsupported_command", message: "Update ftown on the computer that runs this session to answer questions." });
     fireEvent.click(inbox.getByLabelText("At 40%"));
     fireEvent.click(inbox.getByRole("button", { name: "Send answer" }));
+    expect(await inbox.findByText("Update ftown on alpha to answer questions.")).toBeTruthy();
+    fireEvent.click(inbox.getByRole("button", { name: "Send answer" }));
     expect((await inbox.findAllByText("Answer delivered to Regular shell.")).length).toBeGreaterThan(0);
-    expect(state.answerSessionAttention).toHaveBeenCalledExactlyOnceWith("ordinary", notice, [{ selected: [0] }]);
+    expect(state.answerSessionAttention).toHaveBeenLastCalledWith("ordinary", notice, [{ selected: [0] }]);
   });
   it("answers a question on a computer reached through a gateway and removes that route when the gateway drops", async () => {
     state.sessions = [session("fps", "fps_1", { bridgeId: "air" })];

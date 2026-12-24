@@ -87,7 +87,7 @@ it("keeps newer notice separate from an old pending reply and passes captured di
 it("disables reply for offline and read-only sessions without removing notices", () => {
   const rows = [session("offline"), session("readonly", { bridgeId: "c" })]; const activity = new Map(rows.map(row => [row.id, { activity: "idle" as const, attention: entry(row.id).notice }]));
   const entries = inboxEntries(rows, activity, [], new Set(), new Set(), new Set(["c"]), () => false); render(<Fixture entries={entries}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-  expect(screen.getByText(/Reconnect the computer that runs this session/)).toBeTruthy(); expect(screen.getByText(/does not have control permission/)).toBeTruthy(); expect(screen.getAllByRole("button", { name: "Reply" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+  expect(screen.getByText(/^Reconnect b before replying\.$/)).toBeTruthy(); expect(screen.getByText(/does not have control permission/)).toBeTruthy(); expect(screen.getAllByRole("button", { name: "Reply" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
 });
 it("confirms a lost acknowledgement using the same reply ID across the inbox and session views", async () => {
   const item = promptEntry("first", "mail");
@@ -185,7 +185,7 @@ it("disables the answer form with the entry's reply reason", () => {
   const rows = [session("offline")]; const item = promptEntry("offline", "mail");
   const entries = inboxEntries(rows, new Map([["offline", { activity: "idle" as const, attention: item.notice }]]), [], new Set(), new Set(), new Set(), () => true);
   render(<Fixture entries={entries}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-  expect(screen.getByText(/Reconnect the computer that runs this session/)).toBeTruthy(); expect(screen.getByRole("group").matches(":disabled")).toBe(true); expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+  expect(screen.getByText(/^Reconnect b before replying\.$/)).toBeTruthy(); expect(screen.getByRole("group").matches(":disabled")).toBe(true); expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
 });
 it("maps answer outcomes to user messages", () => {
   const map = (result: Parameters<typeof attentionAnswerSubmitResult>[1]) => attentionAnswerSubmitResult("Bot", result);

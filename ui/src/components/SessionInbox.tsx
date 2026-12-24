@@ -44,7 +44,7 @@ export function inboxEntries(sessions: readonly Session[], activity: ReadonlyMap
     const notice = activity.get(session.id)?.attention;
     if (!notice || hiddenSessions.has(session.id) || hiddenBridges.has(session.bridgeId)) return [];
     const bridgeName = bridges.find(bridge => bridge.bridgeId === session.bridgeId)?.hostname || peerRoutes?.get(session.bridgeId)?.label || session.bridgeId;
-    const replyDisabledReason = session.status !== "running" ? "This session is not running." : !ready.has(session.bridgeId) ? "Reconnect the computer that runs this session before replying." : !canControl(session.bridgeId) ? "This browser does not have control permission for the computer that runs this session." : undefined;
+    const replyDisabledReason = session.status !== "running" ? "This session is not running." : !ready.has(session.bridgeId) ? `Reconnect ${bridgeName} before replying.` : !canControl(session.bridgeId) ? `This browser does not have control permission for ${bridgeName}.` : undefined;
     const routedParent = notice.route === "parent" && notice.routedTo ? sessions.find(candidate => candidate.id === notice.routedTo) : undefined;
     const parentName = notice.route === "parent" && notice.routedTo
       ? routedParent ? routedParent.name || routedParent.prompt?.slice(0, 36) || routedParent.id : notice.routedTo

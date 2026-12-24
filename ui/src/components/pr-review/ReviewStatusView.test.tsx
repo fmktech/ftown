@@ -74,7 +74,13 @@ describe("ReviewStatusView state copy", () => {
     const detail = container.querySelector(".pr-review-empty-detail");
     const code = detail?.querySelector("code");
     expect(code?.textContent).toBe("gh auth login");
-    expect(detail?.textContent).toBe("Run gh auth login on that computer, then retry.");
+    expect(detail?.textContent).toBe("Run gh auth login on the computer that runs this session, then retry.");
+  });
+
+  it("names the computer to sign in on", () => {
+    const { container } = render(<ReviewStatusView state={{ kind: "unavailable", reason: "unauthenticated" }} pullRequestUrl={null} computerName="studio" onRetry={() => {}} />);
+    expect(container.querySelector(".pr-review-empty-title")?.textContent).toBe("GitHub authentication is unavailable on studio.");
+    expect(container.querySelector(".pr-review-empty-detail")?.textContent).toBe("Run gh auth login on studio, then retry.");
   });
 
   it("renders plain text without <code> when no backticks are present", () => {
