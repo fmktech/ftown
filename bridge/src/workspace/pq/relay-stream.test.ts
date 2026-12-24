@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import {
-  decodeBase64Url, encodeBase64Url, MAX_RELAY_PAYLOAD_BYTES, RELAY_SEND_WINDOW, RelayStreamMux, type RelayFrame, type RelayStream,
+  decodeBase64Url, encodeBase64Url, MAX_RELAY_PAYLOAD_BYTES, RELAY_SEND_WINDOW, RelayConfirmationLate, RelayStreamMux, type RelayFrame, type RelayStream,
 } from './relay-stream.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -161,4 +161,95 @@ test('a listener subscribing after the first open receives one accepted stream a
   await tick();
   assert.equal(reader!.bytes().toString(), 'ready');
   await stream.close();
+});
+
+/** Two parties; `answer` decides how each data frame of the opener is delivered and confirmed. */
+async function pair(answer: (frame: RelayFrame, deliver: (frame: RelayFrame) => void) => Promise<void>) {
+  const ch = channel();
+  let received!: ReturnType<typeof collect>;
+  let accepted = 0;
+  const bridge = ch.join(stream => { accepted++; received = collect(stream); });
+  const opener = ch.join(undefined, { publish: async frame => {
+    if (frame.t === 'open') ch.inject(JSON.parse(JSON.stringify(frame)));
+    else await answer(frame, value => bridge.receive(JSON.parse(JSON.stringify(value))));
+  } });
+  const stream = opener.open();
+  await tick();
+  let end: { error?: Error } | undefined;
+  stream.onClose(error => { end = { error }; });
+  return { ch, stream, received, streams: () => accepted, end: () => end };
+}
+
+test('late confirmations keep the stream and the data complete', async () => {
+  let n = 0;
+  // Every third confirmation comes in time, so there are never many late rounds in a row.
+  const link = await pair(async (frame, deliver) => { deliver(frame); await tick(); if (++n % 3) throw new RelayConfirmationLate(); });
+  const data = randomBytes(40 * MAX_RELAY_PAYLOAD_BYTES);
+  await link.stream.write(data);
+  await link.stream.close();
+  assert.equal(await link.received.closed, undefined);
+  assert.deepEqual(link.received.bytes(), data);
+  assert.equal(link.streams(), 1);
+});
+
+test('a frame that arrives after its confirmation was given up is taken once', async () => {
+  const waiting: (() => void)[] = [];
+  const link = await pair(async (frame, deliver) => { waiting.push(() => deliver(frame)); if (frame.t === 'data') throw new RelayConfirmationLate(); });
+  const data = randomBytes(3 * MAX_RELAY_PAYLOAD_BYTES);
+  await link.stream.write(data);
+  await tick();
+  assert.equal(link.received.bytes().length, 0);
+  assert.equal(link.end(), undefined);
+  for (const deliver of waiting.splice(0)) deliver();
+  assert.deepEqual(link.received.bytes(), data);
+  await link.stream.write(new Uint8Array([1]));
+  await tick();
+  for (const deliver of waiting.splice(0)) deliver();
+  assert.deepEqual(link.received.bytes(), Buffer.concat([data, Buffer.from([1])]));
+});
+
+test('a frame that is late because it was lost closes the stream at the next frame', async () => {
+  let lost = false;
+  const link = await pair(async (frame, deliver) => {
+    if (frame.n === 2 && !lost) { lost = true; throw new RelayConfirmationLate(); }
+    deliver(frame);
+  });
+  await link.stream.write(new Uint8Array([1]));
+  await link.stream.write(new Uint8Array([2]));
+  await tick();
+  assert.equal(link.end(), undefined);
+  await link.stream.write(new Uint8Array([3]));
+  assert.match(String(await link.received.closed), /lost a stream frame/);
+  assert.deepEqual(link.received.bytes(), Buffer.from([1]));
+});
+
+test('any other failure to publish still closes the stream at once', async () => {
+  for (const error of [new Error('permission denied'), { code: 1, message: 'timeout' }, { code: 2, message: 'transport closed' }]) {
+    const link = await pair(async frame => { if (frame.t === 'data') throw error; });
+    await link.stream.write(new Uint8Array([1]));
+    await tick();
+    assert.match(String(link.end()?.error), /refused a stream frame/);
+  }
+});
+
+test('a relay that confirms nothing any more ends the stream, and the window stays bounded until then', async () => {
+  const due: (() => void)[] = [];
+  const link = await pair(frame => frame.t === 'close' ? Promise.resolve() : new Promise((_, reject) => due.push(() => reject(new RelayConfirmationLate()))));
+  const write = link.stream.write(new Uint8Array(200 * MAX_RELAY_PAYLOAD_BYTES));
+  for (let round = 1; round <= 6; round++) {
+    await tick();
+    assert.equal(link.end(), undefined, `closed before round ${round}`);
+    assert.equal(due.length, RELAY_SEND_WINDOW);
+    for (const late of due.splice(0)) late();
+  }
+  await assert.rejects(write);
+  assert.ok(link.end()?.error);
+});
+
+test('late frames of one moment count once, and one confirmation starts the count again', async () => {
+  let round = 0;
+  const link = await pair(async () => { await tick(); if (++round % 6) throw new RelayConfirmationLate(); });
+  for (let i = 0; i < 30; i++) { await link.stream.write(new Uint8Array([i])); await tick(); await tick(); }
+  assert.equal(round, 30);
+  assert.equal(link.end(), undefined);
 });
