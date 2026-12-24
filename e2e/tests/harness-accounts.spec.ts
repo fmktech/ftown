@@ -7,12 +7,13 @@ import { test } from "../helpers/fixtures";
 import { login, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 
 async function accounts(...args: string[]): Promise<void> {
   await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), "accounts", ...args], {
-    env: { ...process.env, HOME: BRIDGE_HOME },
+    env: isolatedEnv(BRIDGE_HOME),
     timeout: 10_000,
   });
 }
