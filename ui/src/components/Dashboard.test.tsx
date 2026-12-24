@@ -27,18 +27,21 @@ const state = vi.hoisted(() => ({
   dismissAttentionItem: vi.fn(),
   refreshSessionAttention: vi.fn(),
   boardSnapshot: null as unknown,
+  load: 0,
   rpcCommands: [] as string[],
   terminalGetText: vi.fn(() => "terminal output"),
   terminalPaste: vi.fn(),
   terminalSendInput: vi.fn(),
   terminalFocus: vi.fn(),
   usageTarget: null as string | null,
+  presenceLoaded: true,
+  listed: true,
 }));
 
 vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usageTarget: string | null) => {
   state.usageTarget = usageTarget;
   return {
-  sessions: state.sessions, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
+  sessions: state.sessions, listed: state.listed, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
   renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn(),
   };
@@ -48,12 +51,13 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
     state.rpcCommands.push(command.type);
     if (command.type === "get_bridge_update") return { success: true, data: { schema: 1, bridgeId: command.payload.bridgeId,
       currentVersion: "1.2.0", latestVersion: "1.3.0", checkedAt: null, availability: "available", canUpdate: false, blockedReason: "unsupported_launch", operation: null, manualCommand: "npx ftown@1.3.0 setup" } };
+    if (command.type === "get_host_resources" && state.load) return { success: true, data: { bridgeId: command.payload.bridgeId, hostResources: { sampledAt: 1, cpuPercent: state.load, freeRamBytes: 2 ** 34, totalRamBytes: 2 ** 35, freeDiskBytes: null } } };
     if (command.type === "get_session_board" && state.boardSnapshot) return { success: true, data: state.boardSnapshot };
     return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
   }),
   onSubscribed: () => () => {},
 }) }));
-vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridges, hasBridges: true, prepareLocalAccess: vi.fn() }) }));
+vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridges, hasBridges: true, presenceLoaded: state.presenceLoaded, lastSeen: new Map(), prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
   sessionActivity: state.activity, markSessionIdle: vi.fn(), clearSessionAttention: state.clearSessionAttention, answerSessionAttention: state.answerSessionAttention, answerAttentionItem: state.answerAttentionItem, dismissAttentionItem: state.dismissAttentionItem, refreshSessionAttention: state.refreshSessionAttention,
 }) }));
@@ -103,6 +107,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.activity = new Map();
   state.usageTarget = null;
+  state.presenceLoaded = true;
+  state.listed = true;
   state.rpcCommands = [];
   state.createSession.mockResolvedValue(undefined);
   state.clearSessionAttention.mockResolvedValue(undefined);
@@ -111,6 +117,7 @@ beforeEach(() => {
   state.dismissAttentionItem.mockResolvedValue(undefined);
   state.refreshSessionAttention.mockResolvedValue(undefined);
   state.boardSnapshot = null;
+  state.load = 0;
   state.sessions = [
     session("ordinary", "Regular shell"),
     session("legacy", "Preserved run", { loopId: "retired-loop", status: "error" }),
@@ -127,10 +134,56 @@ it("does not reissue bridge update reads when Dashboard rerenders with a fresh R
   await waitFor(() => expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1));
   fireEvent.click(screen.getByRole("button", { name: "Computers" }));
   const computers = within(screen.getByRole("dialog", { name: "Bridges" }));
-  expect(await computers.findByText("1.2.0")).toBeTruthy();
+  expect(await computers.findByText("ftown 1.2.0")).toBeTruthy();
   expect(computers.queryByText("1.3.0")).toBeNull();
   await act(async () => { await Promise.resolve(); });
   expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1);
+});
+
+it("shows in Computers what runs there and who needs the user, and opens a session from it", () => {
+  state.activity = new Map([["ordinary", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1 } }]]);
+  dashboard();
+  fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+  const card = within(screen.getByRole("region", { name: "alpha" }));
+  // The question and the session that ended with an error.
+  expect(card.getByText("3 sessions · 2 need you")).toBeTruthy();
+  fireEvent.click(card.getByRole("button", { name: "Show sessions on alpha" }));
+  fireEvent.click(card.getByRole("button", { name: /Which port/ }));
+  expect(screen.queryByRole("dialog", { name: "Bridges" })).toBeNull();
+  expect(screen.getByTestId("terminal").textContent).toBe("ordinary");
+});
+
+it("returns the focus to the computer's menu button after its security log", () => {
+  dashboard();
+  fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+  const more = screen.getByRole("button", { name: "More actions for alpha" });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Security log" }));
+  const dialogs = screen.getAllByRole("dialog");
+  expect(dialogs).toHaveLength(2);
+  fireEvent(dialogs.find(dialog => dialog.getAttribute("aria-label") !== "Bridges")!, new Event("cancel", { cancelable: true }));
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(document.activeElement).toBe(more);
+});
+
+it("drops the load of a computer that stops reporting it, and shows it again later", async () => {
+  vi.useFakeTimers();
+  try {
+    state.load = 91;
+    dashboard();
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("91% busy")).toBeTruthy();
+    state.load = 0;
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.getByText("91% busy")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.queryByText("91% busy")).toBeNull();
+    expect(screen.getByText("Load unavailable")).toBeTruthy();
+    state.load = 12;
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("12%")).toBeTruthy();
+  } finally { vi.useRealTimers(); }
 });
 
 it("requests selected terminal usage only while the workspace is displayed", async () => {
@@ -513,39 +566,181 @@ describe("coordinator attention", () => {
 
   afterEach(() => { window.history.replaceState(null, "", "/dashboard"); });
 
-  it("lists a parent-routed child question on the Overview and answers it there", async () => {
-    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const childPane = () => screen.queryByRole("region", { name: "Request from Worker" });
+  const overview = () => screen.queryByRole("region", { name: "Overview: Boss" });
+  const openOverview = (layout: Layout) => {
+    enter(/Boss/);
+    if (layout === "mobile") fireEvent.click(phoneTab("Overview"));
+  };
+  /** The question as the bridge stores it after the manager passed it on; `live` makes it the child's inbox item too. */
+  function escalated(live = true) {
     bossSessions();
-    dashboard();
-    fireEvent.click(await screen.findByRole("button", { name: /Boss/ }));
-    const overview = await screen.findByRole("region", { name: "Overview: Boss" });
-    const panel = within(overview).getByRole("region", { name: "Child attention requests" });
-    expect(panel.textContent).toContain("Worker");
-    expect(panel.textContent).toContain("Waiting on coordinator");
-    const row = [...overview.querySelectorAll("[data-overview-row]")].find(node => node.textContent?.includes("Worker"));
-    expect(row).toBeTruthy();
-    fireEvent.click(row!);
-    await waitFor(() => expect(overview.querySelector("[data-attention-open='att-child']")).toBeTruthy());
-    fireEvent.click(overview.querySelector("[data-attention-open='att-child']")!);
-    expect(window.location.search).toContain("attention=att-child");
-    expect(window.location.search).toContain("session=boss");
-    const openPanel = within(overview).getByRole("region", { name: "Child attention requests" });
-    fireEvent.click(within(openPanel).getByLabelText("SQLite"));
-    fireEvent.click(within(openPanel).getByRole("button", { name: "Send answer" }));
-    await waitFor(() => expect(state.answerSessionAttention).toHaveBeenCalledWith("child", childNotice, [{ selected: [1] }]));
+    const notice = { ...childNotice, escalatedAt: "2026-11-15T00:01:00.000Z", receivedAt: Date.parse("2026-11-15T00:00:00.000Z") };
+    state.activity = live ? new Map([["child", { activity: "idle" as const, attention: notice }]]) : new Map();
+    (state.boardSnapshot as { attention: Array<{ event: object }> }).attention[0]!.event = { ...(state.boardSnapshot as { attention: Array<{ event: object }> }).attention[0]!.event, escalatedAt: notice.escalatedAt };
+    return notice;
+  }
+
+  it.each(layouts)("opens a question waiting with the manager from the child row and answers it in the side pane (%s)", async layout => {
+    useLayout(layout);
+    bossSessions();
+    const { refresh } = mountDashboard();
+    openOverview(layout);
+    await waitFor(() => expect(overview()).toBeTruthy());
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+    fireEvent.click(within(overview()!).getByRole("button", { name: /Worker/ }));
+    fireEvent.click(within(overview()!).getByRole("button", { name: /Database · with Boss/ }));
+    expect(new URLSearchParams(window.location.search).get("attention")).toBe("att-child");
+    expect(new URLSearchParams(window.location.search).get("session")).toBe("boss");
+    if (layout === "mobile") expect(selectedPhoneTab()).toEqual(["Waiting"]);
+    if (layout === "compact") expect(selectedCompactTab()).toEqual(["Waiting"]);
+    fireEvent.click(within(childPane()!).getByLabelText("SQLite"));
+    fireEvent.click(within(childPane()!).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(state.answerSessionAttention).toHaveBeenCalledExactlyOnceWith("child", childNotice, [{ selected: [1] }]));
+    expect(state.answerAttentionItem).not.toHaveBeenCalled();
+    await waitFor(() => expect(childPane()).toBeNull());
+    state.activity = new Map();
+    await refresh();
+    expect(within(overview()!).getByRole("status").textContent).toBe("Answer delivered to Worker.");
+    if (layout === "mobile") expect(selectedPhoneTab()).toEqual(["Overview"]);
+    expect(window.location.search).toBe("");
   });
 
-  it("opens a deep-linked child question on the parent Overview", async () => {
-    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    window.history.replaceState(null, "", "/dashboard?session=boss&attention=att-child");
-    bossSessions();
-    dashboard();
-    const overview = await screen.findByRole("region", { name: "Overview: Boss" });
-    expect(within(overview).getByRole("region", { name: "Child attention requests" }).textContent).toContain("Waiting on coordinator");
-    expect(within(overview).getByRole("button", { name: "Send answer" })).toBeTruthy();
-    expect(window.location.search).toContain("session=boss");
-    expect(window.location.search).toContain("attention=att-child");
-    window.history.replaceState(null, "", "/dashboard");
+  it.each(layouts)("answers and dismisses an item that is not the child's live one by its id (%s)", async layout => {
+    useLayout(layout);
+    escalated(false);
+    mountDashboard();
+    openOverview(layout);
+    fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" }));
+    state.dismissAttentionItem.mockRejectedValueOnce(new Error("Bridge refused the dismiss"));
+    fireEvent.click(within(childPane()!).getByRole("button", { name: "Dismiss" }));
+    expect((await within(childPane()!).findByRole("alert")).textContent).toBe("Bridge refused the dismiss");
+    expect(state.dismissAttentionItem).toHaveBeenCalledExactlyOnceWith("child", "att-child");
+    expect(state.clearSessionAttention).not.toHaveBeenCalled();
+    state.answerAttentionItem.mockResolvedValueOnce({ ok: true, delivery: "failed" });
+    fireEvent.click(within(childPane()!).getByLabelText("SQLite"));
+    fireEvent.click(within(childPane()!).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(state.answerAttentionItem).toHaveBeenCalledExactlyOnceWith("child", expect.objectContaining({ attentionId: "att-child" }), [{ selected: [1] }]));
+    expect(state.answerSessionAttention).not.toHaveBeenCalled();
+    expect((await within(await screen.findByRole("region", { name: "Overview: Boss" })).findByRole("status")).textContent).toMatch(/^Answer saved, but/);
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+  });
+
+  it.each(layouts)("Close and Escape return to the Overview button that opened the item (%s)", async layout => {
+    useLayout(layout);
+    escalated();
+    mountDashboard();
+    openOverview(layout);
+    const answer = () => screen.getByRole("button", { name: "Answer Worker" });
+    fireEvent.click(answer());
+    expect(document.activeElement).toBe(childPane());
+    fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+    expect(document.activeElement).toBe(answer());
+    fireEvent.click(answer());
+    fireEvent.keyDown(within(childPane()!).getByLabelText("SQLite"), { key: "Escape" });
+    expect(document.activeElement).toBe(answer());
+    expect(state.terminalFocus).not.toHaveBeenCalled();
+    if (layout === "mobile") { expect(selectedPhoneTab()).toEqual(["Overview"]); expect(phoneTabNames()).toEqual(["Workspace", "Overview", "Terminal"]); }
+  });
+
+  it.each(layouts.flatMap(layout => [true, false].map(live => ({ layout, live }))))("a deep link selects the manager and opens the child item in the side pane ($layout, live=$live)", async ({ layout, live }) => {
+    useLayout(layout);
+    window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child");
+    escalated(live);
+    mountDashboard();
+    await waitFor(() => expect(childPane()).toBeTruthy());
+    expect(within(childPane()!).getByRole("button", { name: "Send answer" })).toBeTruthy();
+    expect(screen.getByTestId("terminal").textContent).toBe("boss");
+    if (layout === "mobile") expect(selectedPhoneTab()).toEqual(["Waiting"]);
+    expect(window.location.search).toBe("?session=boss&attention=att-child");
+    fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+    expect(document.activeElement?.getAttribute("data-overview-row")).toBe("child");
+    expect(window.location.search).toBe("");
+  });
+
+  it.each(layouts)("a notification click opens the child item, also when it is already open behind the manager's own item (%s)", async layout => {
+    useLayout(layout);
+    const listeners = new Set<(event: MessageEvent) => void>();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener) } });
+    try {
+      const notice = escalated();
+      state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+      mountDashboard();
+      const notify = () => act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId: "child", attentionId: "att-child" } } as MessageEvent); });
+      await notify();
+      expect(childPane()).toBeTruthy();
+      fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "Waiting for you" }));
+      expect(childPane()).toBeNull();
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+      await notify();
+      expect(childPane()).toBeTruthy();
+      if (layout !== "wide") {
+        if (layout === "mobile") fireEvent.click(phoneTab("Terminal"));
+        else fireEvent.click(within(screen.getByRole("tablist", { name: "Session view" })).getByRole("tab", { name: "Terminal" }));
+        expect(childPane()).toBeNull();
+        await notify();
+        expect(childPane()).toBeTruthy();
+      }
+    } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
+  });
+
+  describe("the header and an opened child item", () => {
+    function openWithBoth(withPreview = false) {
+      useLayout("wide");
+      const notice = escalated();
+      if (withPreview) state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, preview: demoPreview } : item);
+      state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+      mountDashboard();
+      enter(/Boss/);
+    }
+    const openChild = async () => { if (!overview()) fireEvent.click(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "Overview" })); fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" })); expect(childPane()).toBeTruthy(); };
+
+    it("Waiting for you brings the manager's own item in front of it", async () => {
+      openWithBoth();
+      fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+      await openChild();
+      fireEvent.click(within(screen.getByRole("region", { name: "Terminal session header" })).getByRole("button", { name: "Waiting for you" }));
+      expect(childPane()).toBeNull();
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+    });
+
+    it("Open preview brings the file in front of it", async () => {
+      openWithBoth(true);
+      fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "demo.html" }));
+      fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+      await openChild();
+      fireEvent.click(screen.getByRole("button", { name: "Open preview" }));
+      expect(childPane()).toBeNull();
+      expect(screen.getByRole("tab", { name: "demo.html" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("selecting the manager again closes it", async () => {
+      openWithBoth();
+      await openChild();
+      enter(/^(?!.*Answer).*Boss/);
+      expect(childPane()).toBeNull();
+      expect(window.location.search).toBe("");
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+    });
+  });
+
+  it("phone: a child item left behind the manager's own item stays behind when that is resolved, and its tab brings it back", async () => {
+    useLayout("mobile");
+    const notice = escalated();
+    state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+    const { refresh } = mountDashboard();
+    enter(/Boss/);
+    fireEvent.click(phoneTab("Overview"));
+    fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" }));
+    fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "Waiting for you" }));
+    fireEvent.click(phoneTab("Terminal"));
+    state.activity = new Map([["child", { activity: "idle", attention: notice }]]);
+    await refresh();
+    expect(selectedPhoneTab()).toEqual(["Terminal"]);
+    expect(childPane()).toBeNull();
+    fireEvent.click(phoneTab("Waiting"));
+    expect(childPane()).toBeTruthy();
+    expect(selectedPhoneTab()).toEqual(["Waiting"]);
   });
 });
 
@@ -1035,7 +1230,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
     const computer = within(screen.getByRole("region", { name: "alpha" }));
     expect(computer.getByText("Online · no data connection")).toBeTruthy();
-    expect((computer.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((computer.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled).toBe(true);
   });
   it("opens the skills of all computers from Computers and returns there", () => {
     dashboard(false, "paired-account");
@@ -1094,7 +1289,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
     const card = within(await screen.findByRole("region", { name: "MacBook Air" }));
     expect(card.getByText("Online via alpha")).toBeTruthy();
-    expect((card.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((card.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled).toBe(false);
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "bridge-a"]]));
     fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
@@ -1494,4 +1689,199 @@ it("offers to unlock the bridge that requires a fresh passkey", () => {
   expect(screen.getByText("Mac Studio requires a fresh passkey confirmation.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Unlock with passkey" }));
   expect(connect).toHaveBeenCalledExactlyOnceWith("locked");
+});
+
+describe("jump keys", () => {
+  const search = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
+  const next = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true });
+  const field = () => screen.getByRole("combobox", { name: "Search sessions and actions" });
+  const options = () => screen.getAllByRole("option").map(option => option.textContent);
+  const question = (title: string, receivedAt: number, extra = {}) => ({ activity: "idle", attention: { type: "ask_user", title, message: "", receivedAt, ...extra } }) as SessionActivity;
+  const selected = () => screen.getByTestId("terminal").textContent;
+
+  it("finds a session by its name, project or computer and opens it with Enter", () => {
+    state.sessions = [session("one", "Invoice export", { projectName: "billing" }), session("two", "Login page", { projectName: "web" })];
+    dashboard();
+    search();
+    expect(document.activeElement).toBe(field());
+    fireEvent.change(field(), { target: { value: "web alpha" } });
+    expect(options()[0]).toContain("Login page");
+    expect(options().join()).not.toContain("Invoice export");
+    expect(field().getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0].id);
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(screen.queryByRole("combobox", { name: "Search sessions and actions" })).toBeNull();
+    expect(selected()).toBe("two");
+    expect(state.terminalFocus).toHaveBeenCalled();
+  });
+
+  it("works while the terminal has the focus, and the terminal does not get the key", () => {
+    dashboard();
+    fireEvent.click(screen.getByText("Regular shell", { exact: true }));
+    const terminal = screen.getByTestId("terminal");
+    const typed = vi.fn();
+    terminal.addEventListener("keydown", typed);
+    terminal.focus();
+    search();
+    expect(field()).toBeTruthy();
+    expect(typed).not.toHaveBeenCalled();
+    search();
+    expect(screen.queryByRole("dialog", { name: "Jump to a session" })).toBeNull();
+    for (const key of ["k", "j"]) {
+      const event = new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true });
+      terminal.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(typed).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog", { name: "Jump to a session" })).toBeNull();
+  });
+
+  it("goes round the sessions that need the user, in the order of the inbox, and skips the ones with a parent", () => {
+    state.activity = new Map([
+      ["ordinary", question("Older", 1)],
+      ["worker", question("Newer", 2)],
+      ["legacy", question("With parent", 3, { route: "parent", routedTo: "ordinary" })],
+    ]);
+    dashboard();
+    next();
+    expect(selected()).toBe("worker");
+    next();
+    expect(selected()).toBe("ordinary");
+    next();
+    expect(selected()).toBe("worker");
+  });
+
+  it("says so when no session needs the user", () => {
+    dashboard();
+    next();
+    expect(screen.getByText("No session needs you")).toBeTruthy();
+  });
+
+  it("does nothing while another window is open", () => {
+    state.activity = new Map([["worker", question("Newer", 2)]]);
+    dashboard();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Regular shell/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+    search();
+    next();
+    expect(screen.queryByRole("combobox", { name: "Search sessions and actions" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Remove “Regular shell”?" })).toBeTruthy();
+    expect(selected()).not.toBe("worker");
+  });
+
+  it("offers the common actions", () => {
+    dashboard();
+    search();
+    expect(options().slice(-3).map(text => text?.replace("Ctrl+Shift+J", ""))).toEqual(["New session", "Next session that needs me", "Open inbox"]);
+    fireEvent.click(screen.getByRole("option", { name: "New session" }));
+    expect(screen.getByText("New Session")).toBeTruthy();
+  });
+
+  it("opens the inbox by typing its name", () => {
+    dashboard();
+    search();
+    fireEvent.change(field(), { target: { value: "inbox" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Back to workspace" })).toBeTruthy();
+  });
+});
+
+describe("while the dashboard is connecting", () => {
+  it("says Connecting until the computers and their sessions are known", () => {
+    state.sessions = []; state.presenceLoaded = false; state.listed = false;
+    const view = dashboard();
+    expect(screen.getByText("Connecting…")).toBeTruthy();
+    expect(screen.queryByText("No sessions yet")).toBeNull();
+    view.unmount();
+    state.presenceLoaded = true;
+    const second = dashboard();
+    expect(screen.getByText("Connecting…")).toBeTruthy();
+    second.unmount();
+    state.listed = true;
+    dashboard();
+    expect(screen.getByText("No sessions yet")).toBeTruthy();
+  });
+
+  it("does not say Connecting for ever when no computer is on", () => {
+    state.sessions = []; state.listed = false;
+    const bridges = state.bridges;
+    state.bridges = [];
+    try {
+      dashboard();
+      expect(screen.getByText("No sessions yet")).toBeTruthy();
+      cleanup();
+      const computer = { bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: false, terminalGeneration: 0 };
+      const view = dashboard(true, null, [computer]);
+      expect(screen.getByText("No sessions yet")).toBeTruthy();
+      view.unmount();
+      dashboard(true, null, [{ ...computer, connecting: true }]);
+      expect(screen.getByText("Connecting…")).toBeTruthy();
+    } finally { state.bridges = bridges; }
+  });
+});
+
+it("has Return to bridges in the menu of a phone", () => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  dashboard(true, null, [{ bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, terminalGeneration: 0 }]);
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
+  expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to bridges" })).toBeTruthy();
+});
+
+describe("the Stop and Remove question", () => {
+  const ask = (item: "Stop" | "Remove", name = /Regular shell/) => {
+    fireEvent.contextMenu(screen.getByRole("button", { name }));
+    fireEvent.click(screen.getByRole("menuitem", { name: item }));
+  };
+
+  it.each(["Stop", "Remove"] as const)("%s sends nothing once the computer is offline, and says so", item => {
+    const bridges = state.bridges;
+    const client = { securityRuntime: { ownerId: "o", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
+      snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "e" } } } } as unknown as MessageClient;
+    const view = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="t" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} accountId={null} />;
+    try {
+      const page = render(view());
+      ask(item);
+      state.bridges = [];
+      page.rerender(view());
+      const dialog = within(screen.getByRole("dialog", { name: `${item} “Regular shell”?` }));
+      expect(dialog.getByText(/is offline/)).toBeTruthy();
+      fireEvent.click(dialog.getByRole("button", { name: `${item} session` }));
+      expect(state.stopSession).not.toHaveBeenCalled();
+      expect(state.removeSession).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: `${item} “Regular shell”?` })).toBeTruthy();
+      state.bridges = bridges;
+      page.rerender(view());
+      fireEvent.click(dialog.getByRole("button", { name: `${item} session` }));
+      expect(item === "Stop" ? state.stopSession : state.removeSession).toHaveBeenCalledTimes(1);
+    } finally { state.bridges = bridges; }
+  });
+
+  it("also asks for a session that is still starting", () => {
+    state.sessions = [session("starting", "Starting up", { status: "pending" })];
+    dashboard();
+    ask("Stop", /Starting up/);
+    expect(state.stopSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
+    expect(state.stopSession).toHaveBeenCalledWith("starting");
+  });
+
+  it("takes a click outside as no", () => {
+    dashboard();
+    ask("Remove");
+    fireEvent.click(screen.getByRole("dialog", { name: "Remove “Regular shell”?" }));
+    expect(screen.queryByRole("dialog", { name: "Remove “Regular shell”?" })).toBeNull();
+    expect(state.removeSession).not.toHaveBeenCalled();
+  });
+
+  it("moves the focus to the next row after a removal, or to the one before at the end", () => {
+    dashboard();
+    const focused = () => document.activeElement?.closest<HTMLElement>("[data-session-row]")?.dataset.sessionRow;
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-session-row]")).map(row => row.dataset.sessionRow!);
+    const names: Record<string, RegExp> = { ordinary: /Regular shell/, legacy: /Preserved run/, worker: /project-t42-implement/ };
+    ask("Remove", names[rows[0]]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove session" }));
+    expect(focused()).toBe(rows[1]);
+    ask("Remove", names[rows[2]]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove session" }));
+    expect(focused()).toBe(rows[1]);
+  });
 });
