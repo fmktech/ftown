@@ -14,7 +14,7 @@ import type { AttentionAnswerEntry } from '../../../bridge/src/attention-prompt-
 import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
 import { InboxItemBody, inboxItemKey, type InboxEntry } from './SessionInbox';
 import { SessionOverview, childSessionsOf, type OpenAttentionCount } from './SessionOverview';
-import { mergeChildAttentionItems, type ChildAttentionItem } from './child-attention';
+import { childSessionPrompts, mergeChildAttentionItems, type ChildAttentionItem } from './child-attention';
 import { useSessionBoard } from "@/hooks/useSessionBoard";
 import { clampPreviewRatio, isPreviewDescriptor, markdownPreviewDocument, previewDocument, previewRatioBounds } from '@/lib/session-preview';
 import { previewScrollOwnerKey } from '@/lib/preview-scroll-protocol';
@@ -162,7 +162,7 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   const viewWith = (slot: boolean) => rawView === 'preview' && !slot ? (reviewOpen ? 'review' : fallbackView) : rawView === 'review' && !reviewOpen ? (slot ? 'preview' : fallbackView) : rawView;
   // What the slot holds apart from an opened child item, whose data comes from the board read below.
   const ownSlotOpen = showPreview || !!attention?.shown;
-  const childWanted = !!openAttentionId && (openAttentionFront || !ownSlotOpen);
+  const childWanted = !!openAttentionId && openAttentionFront;
   const boardOnScreen = viewWith(ownSlotOpen) === 'overview' || (rawView === 'preview' && childWanted);
   // Dashboard data for the board v3 Overview: one get_session_board snapshot of
   // this manager's tree, fetched only while the Overview or an opened child item is on screen.
@@ -192,13 +192,16 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     setResolvedAttentionIds(current => new Set(current).add(eventId));
   }, [refreshLegacyBoard]);
   const childAttentionItems = useMemo(() => mergeChildAttentionItems({ childIds, liveEntries: attentionEntries ?? [], snapshotAttention: boardSnapshot?.attention, sessionsById, excludeIds: resolvedAttentionIds }), [childIds, attentionEntries, boardSnapshot, sessionsById, resolvedAttentionIds]);
+  const sessionPrompts = useMemo(() => childSessionPrompts({ childIds, liveEntries: attentionEntries ?? [], snapshotAttention: boardSnapshot?.attention }), [childIds, attentionEntries, boardSnapshot]);
   // The "preview" tab is one slot with one item in front: the opened child item, else the session's own waiting item while
-  // attention.shown, else the selected preview file. The selector reaches the others.
+  // attention.shown, else the selected preview file. The selector reaches the others. A child item the owner left behind
+  // never fills the slot by itself: when nothing else is in it the tab stays on offer, and choosing it is the way back.
   const childItem = openAttentionId ? childAttentionItems.find(item => item.eventId === openAttentionId) ?? null : null;
   const childShown = !!childItem && childWanted;
   const ownShown = !!attention?.shown && !childShown;
   const attentionShown = ownShown || childShown;
   const slotOpen = showPreview || attentionShown;
+  const slotOffered = slotOpen || !!childItem;
   const view = viewWith(slotOpen);
   const childVisible = childShown && view === 'preview';
   const attentionVisible = attentionShown && view === 'preview';
@@ -325,6 +328,8 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     const sameOpening = previous.sessionKey === sessionKey && previous.openId === openAttentionId && previous.activation === sessionActivation;
     if (childShown) {
       if (sameOpening && previous.shown) return;
+      // The item of a link loaded after the owner moved on to another view: offer it there instead of pulling them out.
+      if (sameOpening && !previous.present && (rawView === 'terminal' || rawView === 'review')) { onOpenAttentionFront?.(false); return; }
       focusChildPane.current ??= 'if-idle';
       showSlot();
     } else if (childItem) {
@@ -408,13 +413,13 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   // The switcher's slots: manager sessions switch between Overview and Terminal, the side-pane slots follow.
   const tabs: WorkspaceTab[] = [
     ...(hasChildSessions ? (['overview', 'terminal'] as const) : compact ? (['terminal'] as const) : []),
-    ...(slotOpen ? (['preview'] as const) : []),
+    ...(slotOffered ? (['preview'] as const) : []),
     ...(reviewOpen ? (['review'] as const) : []),
   ];
   // The desktop aux column never lists Terminal: the terminal is already the centre pane.
   const auxTabs = tabs.filter(tab => tab !== 'terminal');
-  const tabLabel = (tab: WorkspaceTab) => tab === 'terminal' ? 'Terminal' : tab === 'overview' ? 'Overview' : tab === 'preview' ? (attentionShown ? 'Waiting' : 'Preview') : 'PR review';
-  const choose = (tab: WorkspaceTab) => { setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab); };
+  const tabLabel = (tab: WorkspaceTab) => tab === 'terminal' ? 'Terminal' : tab === 'overview' ? 'Overview' : tab === 'preview' ? (attentionShown || !showPreview ? 'Waiting' : 'Preview') : 'PR review';
+  const choose = (tab: WorkspaceTab) => { if (tab === 'preview' && !slotOpen) onOpenAttentionFront?.(true); setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab); };
   const tabKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); const index = Math.max(0, tabs.indexOf(view as WorkspaceTab));
@@ -485,7 +490,7 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     )
   );
   const overviewMounted = !!session && (view === 'overview' || (hasChildSessions && !!childItem));
-  const overview = session && <SessionOverview session={session} sessions={sessions} activityBySession={activityBySession} openAttentionBySession={openAttentionBySession} snapshot={boardSnapshot ?? undefined} idleSince={idleSince} onHandoff={onHandoff} childAttention={childActions ? { items: childAttentionItems, onOpen: openChildItem } : undefined} notice={childNotice?.sessionKey === sessionKey ? childNotice : null} />;
+  const overview = session && <SessionOverview session={session} sessions={sessions} activityBySession={activityBySession} openAttentionBySession={openAttentionBySession} snapshot={boardSnapshot ?? undefined} idleSince={idleSince} onHandoff={onHandoff} childAttention={childActions ? { items: childAttentionItems, sessionPrompts, onOpen: openChildItem, onOpenSession: childActions.onOpenSession } : undefined} notice={childNotice?.sessionKey === sessionKey ? childNotice : null} />;
   const tabbed = compact || reviewOpen;
   const terminalVisible = !activeExpanded && (!hasAux || !compact || view === 'terminal' || view === 'overview');
   const reviewVisible = reviewOpen && view === 'review';

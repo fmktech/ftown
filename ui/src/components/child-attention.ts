@@ -1,10 +1,13 @@
 import type { Session } from "@/types";
-import type { ManualInputNotice } from "@/lib/hook-events";
+import { isWithParentNotice, type ManualInputNotice } from "@/lib/hook-events";
 import type { InboxEntry } from "./SessionInbox";
 import type { OverviewSnapshot } from "./SessionOverview";
 
 /** One open attention item of a manager's child; the side pane opens it. */
 export interface ChildAttentionItem { entry: InboxEntry; eventId: string }
+
+/** An open prompt of a child that only its own session can answer: a permission prompt, an elicitation, an untracked question. */
+export interface ChildSessionPrompt { sessionId: string; id: string; title: string; withManager: boolean }
 
 const DURABLE_TYPES = new Set(["agent_needs_input", "ask_user"]);
 
@@ -67,6 +70,27 @@ export function mergeChildAttentionItems(input: {
     });
   }
   return items.sort((a, b) => b.entry.notice.receivedAt - a.entry.notice.receivedAt || a.eventId.localeCompare(b.eventId));
+}
+
+/**
+ * What `mergeChildAttentionItems` leaves out although the child waits on it: board items the side pane cannot
+ * answer, and live notices without an id. A live notice the board already lists is counted once.
+ */
+export function childSessionPrompts(input: {
+  childIds: ReadonlySet<string>;
+  liveEntries: ReadonlyArray<InboxEntry>;
+  snapshotAttention?: OverviewSnapshot["attention"];
+}): ChildSessionPrompt[] {
+  const open = (input.snapshotAttention ?? []).filter(({ sessionId, event }) => input.childIds.has(sessionId) && !event.resolvedAt);
+  const prompts: ChildSessionPrompt[] = open
+    .filter(({ event }) => event.type !== undefined && !DURABLE_TYPES.has(event.type))
+    .map(({ sessionId, event }) => ({ sessionId, id: event.id, title: event.title, withManager: event.route === "parent" && !event.escalatedAt }));
+  for (const { session, notice } of input.liveEntries) {
+    if (notice.attentionId || !input.childIds.has(session.id)) continue;
+    if (open.some(({ sessionId, event }) => sessionId === session.id && event.type === notice.type)) continue;
+    prompts.push({ sessionId: session.id, id: `live:${session.id}`, title: notice.title, withManager: isWithParentNotice(notice) });
+  }
+  return prompts;
 }
 
 /** URL state for a deep link: `?session=<session>&attention=<eventId>`; either part may be absent. */

@@ -1335,7 +1335,7 @@ PY`;
         >
           Terminal
         </button>
-        {sidePaneOpen && <button className={`mobile-tab ${mobileTab === "preview" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "preview" ? 0 : -1} aria-selected={mobileTab === "preview"} aria-controls="session-preview-panel" onClick={() => handleMobileTabSwitch("preview")}>{attentionShown || openAttentionPane === "shown" ? "Waiting" : "Preview"}</button>}
+        {sidePaneOpen && <button className={`mobile-tab ${mobileTab === "preview" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "preview" ? 0 : -1} aria-selected={mobileTab === "preview"} aria-controls="session-preview-panel" onClick={() => { if (!previewOpen && !attentionShown) setOpenAttentionFront(true); handleMobileTabSwitch("preview"); }}>{attentionShown || openAttentionPane === "shown" || !previewOpen ? "Waiting" : "Preview"}</button>}
         {reviewOpen && <button className={`mobile-tab ${mobileTab === "review" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "review" ? 0 : -1} aria-selected={mobileTab === "review"} aria-controls="session-review-panel" onClick={() => handleMobileTabSwitch("review")}>PR review</button>}
       </div>}
 

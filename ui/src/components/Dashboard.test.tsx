@@ -600,6 +600,65 @@ describe("coordinator attention", () => {
       }
     } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
   });
+
+  describe("the header and an opened child item", () => {
+    function openWithBoth(withPreview = false) {
+      useLayout("wide");
+      const notice = escalated();
+      if (withPreview) state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, preview: demoPreview } : item);
+      state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+      mountDashboard();
+      enter(/Boss/);
+    }
+    const openChild = async () => { if (!overview()) fireEvent.click(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "Overview" })); fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" })); expect(childPane()).toBeTruthy(); };
+
+    it("Waiting for you brings the manager's own item in front of it", async () => {
+      openWithBoth();
+      fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+      await openChild();
+      fireEvent.click(within(screen.getByRole("region", { name: "Terminal session header" })).getByRole("button", { name: "Waiting for you" }));
+      expect(childPane()).toBeNull();
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+    });
+
+    it("Open preview brings the file in front of it", async () => {
+      openWithBoth(true);
+      fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "demo.html" }));
+      fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+      await openChild();
+      fireEvent.click(screen.getByRole("button", { name: "Open preview" }));
+      expect(childPane()).toBeNull();
+      expect(screen.getByRole("tab", { name: "demo.html" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("selecting the manager again closes it", async () => {
+      openWithBoth();
+      await openChild();
+      enter(/^(?!.*Answer).*Boss/);
+      expect(childPane()).toBeNull();
+      expect(window.location.search).toBe("");
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+    });
+  });
+
+  it("phone: a child item left behind the manager's own item stays behind when that is resolved, and its tab brings it back", async () => {
+    useLayout("mobile");
+    const notice = escalated();
+    state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+    const { refresh } = mountDashboard();
+    enter(/Boss/);
+    fireEvent.click(phoneTab("Overview"));
+    fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" }));
+    fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "Waiting for you" }));
+    fireEvent.click(phoneTab("Terminal"));
+    state.activity = new Map([["child", { activity: "idle", attention: notice }]]);
+    await refresh();
+    expect(selectedPhoneTab()).toEqual(["Terminal"]);
+    expect(childPane()).toBeNull();
+    fireEvent.click(phoneTab("Waiting"));
+    expect(childPane()).toBeTruthy();
+    expect(selectedPhoneTab()).toEqual(["Waiting"]);
+  });
 });
 
 describe("manager Overview tab", () => {

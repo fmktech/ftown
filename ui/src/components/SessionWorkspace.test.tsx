@@ -1541,16 +1541,18 @@ describe('a child item in the side pane', () => {
   const kid = (id: string, name: string): Session => ({ ...plainSession, id, name, parentSessionId: 'boss' });
   const worker = kid('worker', 'Worker'), helper = kid('helper', 'Helper');
   const childEntry = (owner: Session, id: string, message = `Message ${id}`): InboxEntry => ({ ...itemFor(id, message), session: owner });
-  type Props = { entries?: InboxEntry[]; own?: InboxEntry | null; session?: Session; open?: boolean; width?: number; isDesktop?: boolean };
-  function Harness({ entries = [], own = null, session = boss, open = false, isDesktop = true, spies }: Props & { spies: { onAnswer: () => Promise<AttentionAnswerSubmitResult>; onOpenSession: (id: string) => void } }) {
+  type Props = { entries?: InboxEntry[]; own?: InboxEntry | null; session?: Session; open?: boolean; width?: number; isDesktop?: boolean; reviewOpen?: boolean; helperExtra?: Partial<Session>; onTab?: (tab: string) => void };
+  function Harness({ entries = [], own = null, session = boss, open = false, isDesktop = true, reviewOpen = false, helperExtra, onTab, spies }: Props & { spies: { onAnswer: () => Promise<AttentionAnswerSubmitResult>; onOpenSession: (id: string) => void } }) {
     const [item, setItem] = useState<{ id: string; front: boolean } | null>(null);
     const [hidden, setHidden] = useState<string | null>(null);
-    return <SessionWorkspace session={session} sessions={[session, worker, helper]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={open} onClose={vi.fn()}
-      isDesktop={isDesktop} mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()} attentionEntries={entries}
+    const [mobileTab, setMobileTab] = useState<'terminal' | 'overview' | 'preview' | 'review'>('overview');
+    return <SessionWorkspace session={session} sessions={[session, worker, { ...helper, ...helperExtra }]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={open} onClose={vi.fn()}
+      isDesktop={isDesktop} mobileTab={isDesktop ? 'terminal' : mobileTab} onMobileTab={tab => { setMobileTab(tab); onTab?.(tab); }} reviewOpen={reviewOpen} reviewActivation={reviewOpen ? 1 : 0} onRefit={vi.fn()} attentionEntries={entries}
       openAttentionId={item?.id ?? null} openAttentionFront={item?.front ?? true} onOpenAttentionChange={id => setItem(id ? { id, front: true } : null)} onOpenAttentionFront={front => setItem(current => current && { ...current, front })}
       onDismissAttention={vi.fn(async () => {})} onReplyAttention={vi.fn(async () => {})} onAnswerAttention={spies.onAnswer} onOpenSessionById={spies.onOpenSession}
       attention={own ? { entry: own, shown: hidden !== own.notice.attentionId, onShow: () => setHidden(null), onHide: () => setHidden(own.notice.attentionId ?? ''), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn() } : undefined}>
       <div data-testid="terminal-node" tabIndex={-1}>Terminal</div>
+      {!isDesktop && <button onClick={() => setMobileTab('terminal')}>phone terminal tab</button>}
     </SessionWorkspace>;
   }
   function mount(initial: Props) {
@@ -1691,6 +1693,159 @@ describe('a child item in the side pane', () => {
     set({ entries: [], width: 500 });
     expect(screen.getByRole('tab', { name: 'Terminal' }).getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(screen.getByTestId('terminal-node'));
+  });
+
+  describe('a child item left behind never takes over the view', () => {
+    const entries = [childEntry(worker, 'a')];
+    const own = { ...itemFor('own'), session: boss };
+    /** Opens the child item with a half-typed reply, then puts the manager's own item in front of it. */
+    function leaveBehind(props: Props) {
+      const view = mount({ entries, ...props });
+      openFrom('Worker');
+      fireEvent.change(reply('Worker'), { target: { value: 'half' } });
+      view.set({ entries, own, ...props });
+      fireEvent.click(selector().getByRole('tab', { name: 'Waiting for you' }));
+      expect(waitingRegion()).toBeTruthy();
+      return view;
+    }
+    const comesBackWithDraft = () => { expect(reply('Worker').value).toBe('half'); };
+
+    it('compact: the terminal stays, and the Waiting tab brings the item back', () => {
+      const { set } = leaveBehind({ width: 500 });
+      fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }));
+      screen.getByTestId('terminal-node').focus();
+      set({ entries, width: 500 });
+      expect(screen.getByRole('tab', { name: 'Terminal' }).getAttribute('aria-selected')).toBe('true');
+      expect(childPane('Worker')).toBeNull();
+      expect(document.activeElement).toBe(screen.getByTestId('terminal-node'));
+      fireEvent.click(screen.getByRole('tab', { name: 'Waiting' }));
+      comesBackWithDraft();
+    });
+
+    it('phone: the terminal tab stays', () => {
+      const onTab = vi.fn();
+      const { set } = leaveBehind({ isDesktop: false, onTab });
+      fireEvent.click(screen.getByText('phone terminal tab'));
+      onTab.mockClear();
+      set({ entries, isDesktop: false, onTab });
+      expect(onTab).not.toHaveBeenCalled();
+      expect(childPane('Worker')).toBeNull();
+    });
+
+    it('wide: the Overview stays', () => {
+      const { set } = leaveBehind({});
+      fireEvent.click(viewTab('Overview'));
+      set({ entries });
+      expect(overview()).toBeTruthy();
+      expect(childPane('Worker')).toBeNull();
+      fireEvent.click(viewTab('Waiting'));
+      comesBackWithDraft();
+    });
+
+    it('wide: the PR review stays', () => {
+      const { set } = leaveBehind({});
+      set({ entries, own, reviewOpen: true });
+      expect(viewTab('PR review').getAttribute('aria-selected')).toBe('true');
+      set({ entries, reviewOpen: true });
+      expect(viewTab('PR review').getAttribute('aria-selected')).toBe('true');
+      expect(childPane('Worker')).toBeNull();
+    });
+
+    it.each(layouts)('$layout: resolving the own item in the pane returns to the Overview, not to the child item', ({ width }) => {
+      const { set } = leaveBehind({ width });
+      set({ entries, width });
+      expect(childPane('Worker')).toBeNull();
+      expect(overview()).toBeTruthy();
+    });
+  });
+
+  it('opening an item from outside the pane does not take the focus from the terminal', () => {
+    const { rerender } = render(<div />);
+    resizeTo(900);
+    const props = (openId: string | null) => <SessionWorkspace session={boss} sessions={[boss, worker]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()}
+      attentionEntries={[childEntry(worker, 'a')]} openAttentionId={openId} onOpenAttentionChange={vi.fn()} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}><div data-testid="terminal-node" tabIndex={-1}>Terminal</div></SessionWorkspace>;
+    rerender(props(null));
+    screen.getByTestId('terminal-node').focus();
+    rerender(props('a'));
+    expect(childPane('Worker')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId('terminal-node'));
+  });
+
+  it('an item answered elsewhere while on screen does not take the focus from the terminal beside it', () => {
+    const { set } = mount({ entries: [childEntry(worker, 'a')] });
+    openFrom('Worker');
+    screen.getByTestId('terminal-node').focus();
+    set({ entries: [] });
+    expect(overview()).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId('terminal-node'));
+  });
+
+  it('a link whose item loads after the owner went to the terminal does not pull them out of it', () => {
+    resizeTo(500);
+    function Linked({ entries }: { entries: InboxEntry[] }) {
+      const [front, setFront] = useState(true);
+      return <SessionWorkspace session={boss} sessions={[boss, worker]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()}
+        attentionEntries={entries} openAttentionId="a" openAttentionFront={front} onOpenAttentionFront={setFront} onOpenAttentionChange={vi.fn()} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}><div>Terminal</div></SessionWorkspace>;
+    }
+    const { rerender } = render(<Linked entries={[]} />);
+    expect(overview()).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }));
+    rerender(<Linked entries={[childEntry(worker, 'a')]} />);
+    expect(screen.getByRole('tab', { name: 'Terminal' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Waiting' }));
+    expect(childPane('Worker')).toBeTruthy();
+  });
+
+  it('does not show the outcome of an answer on the Overview of another session', async () => {
+    const prompt = { channel: 'mail' as const, questions: [{ question: 'Which path?', options: [{ label: 'Safe' }], multiSelect: false, allowText: false }] };
+    const entry = childEntry(worker, 'a');
+    const entries = [{ ...entry, notice: { ...entry.notice, prompt } }];
+    const { spies, set } = mount({ entries });
+    let settle!: (result: AttentionAnswerSubmitResult) => void;
+    spies.onAnswer.mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
+    fireEvent.click(within(overview()!).getByRole('button', { name: 'Answer Worker' }));
+    fireEvent.click(within(childPane('Worker')!).getByLabelText('Safe'));
+    fireEvent.click(within(childPane('Worker')!).getByRole('button', { name: 'Send answer' }));
+    const other: Session = { ...boss, id: 'other', name: 'Other' };
+    set({ entries: [], session: other, helperExtra: { parentSessionId: 'other' } });
+    await act(async () => { settle({ ok: true, message: 'Answer delivered to Worker.' }); });
+    expect(screen.getByRole('region', { name: 'Overview: Other' })).toBeTruthy();
+    expect(screen.queryByText('Answer delivered to Worker.')).toBeNull();
+  });
+
+  it('starts the answer form again when the question of the item changes', () => {
+    const ask = (label: string): InboxEntry => { const entry = childEntry(worker, 'a'); return { ...entry, notice: { ...entry.notice, prompt: { channel: 'mail', questions: [{ question: `Which ${label}?`, options: [{ label }], multiSelect: false, allowText: false }] } } }; };
+    const { set } = mount({ entries: [ask('path')] });
+    fireEvent.click(within(overview()!).getByRole('button', { name: 'Answer Worker' }));
+    fireEvent.click(within(childPane('Worker')!).getByLabelText('path'));
+    set({ entries: [ask('road')] });
+    expect((within(childPane('Worker')!).getByLabelText('road') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it.each(['permission_prompt', 'elicitation_dialog'] as const)('lists a child stopped at a live %s under needs attention, with a button to its session', type => {
+    const entry = childEntry(worker, 'x');
+    const { spies } = mount({ entries: [{ ...entry, notice: { type, title: 'Allow this command?', message: 'rm', receivedAt: 1 } }] });
+    const needs = within(within(overview()!).getByRole('region', { name: 'Needs attention' }));
+    expect(needs.queryByRole('button', { name: /^(Answer|View) / })).toBeNull();
+    fireEvent.click(needs.getByRole('button', { name: 'Open session Worker' }));
+    expect(spies.onOpenSession).toHaveBeenCalledExactlyOnceWith('worker');
+  });
+
+  it.each(['permission_prompt', 'elicitation_dialog'] as const)('lists a done child stopped at a %s known from the board, once with its live notice', async type => {
+    resizeTo(900);
+    const card = { state: 'done' as const, headline: 'shipped', updatedAt: '2026-01-01T00:00:00.000Z' };
+    const attention = [{ sessionId: 'worker', event: { id: 'p1', type, title: 'Allow this command?', route: 'human' } }];
+    const send = vi.fn(async (command: Command): Promise<CommandResponse> => ({ requestId: command.requestId, success: true, data: { board: { rootId: 'boss', cards: [] }, events: [], attention } }));
+    const live = { ...childEntry(worker, 'x'), notice: { type, title: 'Allow this command?', message: 'rm', receivedAt: 1 } };
+    const view = (entries: InboxEntry[]) => <SessionWorkspace session={boss} sessions={[boss, { ...worker, card }]} client={null} userId="user" readable sendCommand={send} securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()}
+      attentionEntries={entries} openAttentionId={null} onOpenAttentionChange={vi.fn()} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}><div>Terminal</div></SessionWorkspace>;
+    const { rerender } = render(view([]));
+    await act(async () => {});
+    const needs = () => within(within(overview()!).getByRole('region', { name: 'Needs attention' }));
+    expect(needs().getByRole('button', { name: 'Open session Worker' })).toBeTruthy();
+    rerender(view([live]));
+    fireEvent.click(needs().getByRole('button', { name: /shipped/ }));
+    expect(needs().getAllByText(/Allow this command\? · you/)).toHaveLength(1);
   });
 
   it('offers the child item before the files, in the tabs and in the select', () => {

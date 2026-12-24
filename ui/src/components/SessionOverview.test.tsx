@@ -140,6 +140,19 @@ describe("SessionOverview", () => {
     expect(screen.getByRole("img", { name: "working: wrapping up" })).toBeTruthy();
   });
 
+  it("keeps a done child the bridge reports as blocked, and never lists an archived child with an open question", () => {
+    const manager = managerSession({ brief: undefined });
+    const block = { reason: "usage_limit" as const, screenTail: "", detectedAt: minutesAgo(1), transitionKey: "k" };
+    const child = session("a", { name: "Alpha", parentSessionId: "manager", card: card("done"), block });
+    const snapshot: OverviewSnapshot = { board: { rootId: "manager", cards: [snapCard("a", "Alpha", child.card), snapCard("old", "Retired", card("working"), { archived: true })] }, events: [],
+      attention: [{ sessionId: "old", event: { id: "e1", title: "Still open", route: "human" } }] };
+    const retired = session("old", { name: "Retired", parentSessionId: "manager", block });
+    renderOverview(manager, [manager, child, retired], { snapshot });
+    expect(within(screen.getByRole("region", { name: "Active" })).getByLabelText("Blocked: usage limit")).toBeTruthy();
+    expect(screen.queryByText("Retired")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+  });
+
   it("shows the status line alone, with no empty block under it, when every child is done and there is no plan or brief", () => {
     const manager = managerSession({ brief: undefined });
     renderOverview(manager, [manager, session("a", { name: "Alpha", parentSessionId: "manager", card: card("done") })]);
@@ -577,7 +590,7 @@ describe("SessionWorkspace overview toggle", () => {
     const item = (owner: Session, id: string, route: "human" | "parent") => ({ eventId: id, entry: { session: owner, bridgeName: "bridge",
       notice: { type: "agent_needs_input" as const, title: `Database ${id}`, message: "Which database?", receivedAt: NOW - 60_000, attentionId: id, attentionSequence: 1, route, prompt } } });
     const onOpen = vi.fn();
-    renderOverview(manager, [manager, child, helper], { childAttention: { items: [item(child, "evt-1", "human"), item(helper, "evt-2", "parent")], onOpen } });
+    renderOverview(manager, [manager, child, helper], { childAttention: { items: [item(child, "evt-1", "human"), item(helper, "evt-2", "parent")], sessionPrompts: [], onOpen, onOpenSession: vi.fn() } });
     const needs = screen.getByRole("region", { name: "Needs attention" });
     expect(needs.textContent).toContain("needs attention · 1");
     const answer = within(needs).getByRole("button", { name: "Answer Asker" });

@@ -266,3 +266,69 @@ test("a notice and a retired child's item are answered with a typed error, never
     if (parentId) await bridgeApiFetch("DELETE", `/api/sessions/${parentId}`).catch(() => undefined);
   }
 });
+
+for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", width: 860 }, { name: "phone", width: 390 }]) {
+  test(`a child at a permission prompt needs attention, and a child item left behind never takes over the terminal on ${viewport.name}`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: viewport.width, height: 900 });
+    await login(page);
+    await waitForBridgeOnline(page);
+
+    const suffix = Date.now().toString(36);
+    const parentName = `Stay parent ${suffix}`;
+    const askingName = `Asking child ${suffix}`;
+    const promptName = `Prompt child ${suffix}`;
+    const ids: string[] = [];
+    const hook = async (sessionId: string, event: Record<string, unknown>) => {
+      const sent = await bridgeApiFetch("POST", "/hook", { body: { ftown_session_id: sessionId, ftown_session_source: "env", ...event } });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    };
+    const permission = { hook_event_name: "Notification", notification_type: "permission_prompt", title: "Permission", message: "Allow this command?" };
+
+    try {
+      const parentId = await createSession(parentName, { shellType: "codex", command: runningParentCommand() });
+      ids.unshift(parentId);
+      await expect.poll(() => sessionStatus(parentId), { timeout: 30_000 }).toBe("running");
+      const askingId = await createSession(askingName, { shellType: "shell", parentSessionId: parentId });
+      ids.unshift(askingId);
+      const promptId = await createSession(promptName, { shellType: "shell", parentSessionId: parentId });
+      ids.unshift(promptId);
+      const raised = await finish(startWaiter(askingId, ["--title", "Database", "--message", "Which one?", "--option", "Postgres", "--to", "human"]));
+      expect(raised.code, `${raised.stderr}\n${raised.stdout}`).toBe(0);
+      await hook(promptId, permission);
+      await hook(parentId, permission);
+      await expect(page).toHaveTitle(/^\(3\) /, { timeout: 30_000 });
+
+      await selectSession(page, parentName);
+      const views = viewport.name === "desktop" ? page.getByRole("tablist", { name: "Auxiliary view" }) : viewport.name === "compact" ? page.getByRole("tablist", { name: "Session view" }) : page.getByRole("tablist", { name: "Workspace navigation" });
+      const view = (name: string) => views.getByRole("tab", { name, exact: true });
+      await view("Overview").click();
+      const overview = page.getByRole("region", { name: `Overview: ${parentName}` });
+      const needs = overview.getByRole("region", { name: "Needs attention" });
+      await expect(needs.getByRole("button", { name: `Open session ${promptName}` })).toBeVisible({ timeout: 30_000 });
+      await needs.getByRole("button", { name: `Answer ${askingName}` }).click();
+      const child = page.getByRole("region", { name: `Request from ${askingName}` });
+      await child.getByRole("radio", { name: /^Postgres/ }).check();
+
+      // Put the manager's own prompt in front, move on to another view, and answer that prompt in the terminal.
+      await page.getByRole("tablist", { name: "Side pane view" }).getByRole("tab", { name: "Waiting for you" }).click();
+      await expect(page.getByRole("region", { name: "Waiting for you" })).toBeVisible();
+      const other = viewport.name === "desktop" ? "Overview" : "Terminal";
+      await view(other).click();
+      await hook(parentId, { hook_event_name: "UserPromptSubmit", prompt: "yes" });
+      await expect(page).toHaveTitle(/^\(2\) /, { timeout: 30_000 });
+      await expect(view(other)).toHaveAttribute("aria-selected", "true");
+      await expect(child).toHaveCount(0);
+
+      // The tab still offers the child's item, with the half-filled answer.
+      await view("Waiting").click();
+      await expect(child.getByRole("radio", { name: /^Postgres/ })).toBeChecked();
+
+      await view("Overview").click();
+      await needs.getByRole("button", { name: `Open session ${promptName}` }).click();
+      await expect(page.getByRole("region", { name: `Session workspace: ${promptName}` })).toBeVisible();
+    } finally {
+      for (const id of ids) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined);
+    }
+  });
+}

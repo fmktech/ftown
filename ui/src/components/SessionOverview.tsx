@@ -8,7 +8,7 @@ import { isWithParentNotice } from "@/lib/hook-events";
 import { relativeTime } from "@/lib/relative-time";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
-import type { ChildAttentionItem } from "./child-attention";
+import type { ChildAttentionItem, ChildSessionPrompt } from "./child-attention";
 import { SessionCardChip, cardStateLabel, cardStateStyle } from "./SessionCardChip";
 import { PullRequestLink } from "./PullRequestLink";
 
@@ -91,8 +91,16 @@ export interface SessionOverviewProps {
   now?: number;
   /** Continue a blocked child in a new session. Blank fields let the bridge pick. */
   onHandoff?: (sessionId: string, input: HandoffInput) => Promise<void>;
-  /** Children's open attention items; `onOpen` shows one in the side pane and gets the element that asked for it. */
-  childAttention?: { items: ReadonlyArray<ChildAttentionItem>; onOpen: (eventId: string, opener: HTMLElement) => void };
+  /**
+   * Children's open attention items. `onOpen` shows one of `items` in the side pane and gets the element that asked for it;
+   * `sessionPrompts` can only be answered in the child's own session, which `onOpenSession` selects.
+   */
+  childAttention?: {
+    items: ReadonlyArray<ChildAttentionItem>;
+    sessionPrompts: ReadonlyArray<ChildSessionPrompt>;
+    onOpen: (eventId: string, opener: HTMLElement) => void;
+    onOpenSession: (sessionId: string) => void;
+  };
   /** Outcome of the item answered last, shown here because its pane has closed. */
   notice?: { message: string; warn: boolean } | null;
 }
@@ -189,9 +197,10 @@ function agentLabel(shellType?: string, model?: string): string {
 function buildEntries(children: ReadonlyArray<Session>, props: SessionOverviewProps): OverviewEntry[] {
   const { snapshot, activityBySession, openAttentionBySession, idleSince, childAttention, now = Date.now() } = props;
   const byId = new Map(children.map(child => [child.id, child]));
-  const humanQuestions = (id: string): number | undefined => childAttention
-    ? childAttention.items.filter(item => item.entry.session.id === id && !isWithParentNotice(item.entry.notice)).length
-    : snapshot?.attention.filter(item => item.sessionId === id && !item.event.resolvedAt && !withManager(item.event)).length;
+  const questions = questionsByChild(props);
+  const humanQuestions = (id: string): number | undefined => childAttention || snapshot
+    ? questions.get(id)?.filter(question => !question.withManager).length ?? 0
+    : undefined;
   const shared = (id: string, card: SessionCard | undefined, derivedActivity: OverviewEntry["activity"], derivedIdle: string | undefined, openFallback: number) => {
     const live = activityBySession?.get(id);
     const counts = openAttentionBySession?.get(id);
@@ -317,7 +326,7 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** One open question of a child as its row shows it. */
-interface RowQuestion { id: string; title: string; withManager: boolean; escalationNote?: string; prompt?: AttentionPrompt }
+interface RowQuestion { id: string; title: string; withManager: boolean; escalationNote?: string; prompt?: AttentionPrompt; /** Answered in the child's session, not in the side pane. */ inSession?: boolean }
 
 interface RowContext {
   now: number;
@@ -325,12 +334,16 @@ interface RowContext {
   events: ReadonlyArray<SnapshotEvent>;
   questions: ReadonlyMap<string, RowQuestion[]>;
   onOpenAttention?: (eventId: string, opener: HTMLElement) => void;
+  onOpenSession?: (sessionId: string) => void;
 }
 
-/** Open questions per child: the merged items the side pane can open, else the snapshot's. */
+/** Open questions per child: the merged items the side pane can open and the prompts of the child's session, else the snapshot's. */
 function questionsByChild(props: SessionOverviewProps): Map<string, RowQuestion[]> {
   const all: Array<[string, RowQuestion]> = props.childAttention
-    ? props.childAttention.items.map(({ eventId, entry: { session, notice } }) => [session.id, { id: eventId, title: notice.title, withManager: isWithParentNotice(notice), escalationNote: notice.escalationNote, prompt: notice.prompt }])
+    ? [
+        ...props.childAttention.items.map(({ eventId, entry: { session, notice } }): [string, RowQuestion] => [session.id, { id: eventId, title: notice.title, withManager: isWithParentNotice(notice), escalationNote: notice.escalationNote, prompt: notice.prompt }]),
+        ...props.childAttention.sessionPrompts.map(({ sessionId, id, title, withManager }): [string, RowQuestion] => [sessionId, { id, title, withManager, inSession: true }]),
+      ]
     : (props.snapshot?.attention ?? []).filter(item => !item.event.resolvedAt)
       .map(({ sessionId, event }) => [sessionId, { id: event.id, title: event.title, withManager: withManager(event), escalationNote: event.escalationNote, prompt: event.prompt }]);
   const questions = new Map<string, RowQuestion[]>();
@@ -365,8 +378,9 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
   const loud = owner !== undefined;
   const activity = activityText(entry, now);
   const questions = context.questions.get(entry.id) ?? [];
-  const { onOpenAttention } = context;
-  const forUser = onOpenAttention && questions.find(question => !question.withManager);
+  const { onOpenAttention, onOpenSession } = context;
+  const forUser = onOpenAttention && questions.find(question => !question.withManager && !question.inSession);
+  const inSession = onOpenSession && questions.some(question => !question.withManager && question.inSession);
   const recent = context.events.filter(event => event.sessionId === entry.id).slice(-3).reverse();
   const prBadge = prRequirementBadge(entry);
   const stateLabel = card
@@ -397,6 +411,11 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
           {forUser.prompt ? "Answer" : "View"}
         </button>
       )}
+      {inSession && (
+        <button type="button" aria-label={`Open session ${entry.name}`} onClick={() => onOpenSession(entry.id)} style={{ ...resetButton, flexShrink: 0, minHeight: 36, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
+          Open session
+        </button>
+      )}
       {entry.block && onHandoff && (
         <button type="button" aria-label={`Hand off ${entry.name}`} onClick={onHandoff} style={{ ...resetButton, flexShrink: 0, minHeight: 36, padding: "4px 8px", fontSize: 12, color: "var(--status-pending)" }}>
           Hand off
@@ -413,7 +432,7 @@ function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
                 const label = `${question.title} · ${question.withManager ? `with ${managerName}` : "you"}${question.escalationNote ? ` · ${question.escalationNote}` : ""}${question.prompt?.questions[0]?.options.length ? ` · ${question.prompt.questions[0].options.map(option => option.label).join(" / ")}` : ""}`;
                 return (
                   <Detail key={question.id} label="question">
-                    {onOpenAttention ? (
+                    {onOpenAttention && !question.inSession ? (
                       <button type="button" data-attention-open={question.id} onClick={event => onOpenAttention(question.id, event.currentTarget)} style={{ ...resetButton, color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</button>
                     ) : label}
                   </Detail>
@@ -511,7 +530,7 @@ export function SessionOverview(props: SessionOverviewProps) {
   const groups = partitionChildren(entries, owners);
   const managerName = session.name || session.id;
   const plan = props.plan ?? snapshot?.board.plan ?? (session.plan?.items.length ? orderPlan(session.plan.items) : undefined);
-  const context: RowContext = { now, managerName, events: snapshot?.events ?? [], questions: questionsByChild(props), onOpenAttention: props.childAttention?.onOpen };
+  const context: RowContext = { now, managerName, events: snapshot?.events ?? [], questions: questionsByChild(props), onOpenAttention: props.childAttention?.onOpen, onOpenSession: props.childAttention?.onOpenSession };
   const brief = session.brief;
 
   const flip = (set: ReadonlySet<string>, key: string): Set<string> => {
