@@ -418,7 +418,9 @@ requested list with inherited restrictions so descendants can only narrow it.
 When a parent resolves through an alias, both policies apply. Attempts to select an account outside the parent's
 list fail with `account_not_allowed`. An omitted policy leaves children
 unrestricted. Setup installs FTown hooks, skill links, and supported plugins
-for the default configuration and each registered account configuration. For
+for the default configuration and each registered account configuration. When
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME` names a registered account, the default is
+`~/.claude` or `~/.codex`; setup uses it only if it exists, and says so. For
 Codex accounts, setup links the skill into `CODEX_HOME/skills`, a Codex
 compatibility skill root.
 
