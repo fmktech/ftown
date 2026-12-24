@@ -11,12 +11,9 @@ export const SKILL_DESCRIPTION_CHARS = 1_024;
 export const SKILL_PATH_CHARS = 1_024;
 export const SKILLS_MAX_PAGES = 200;
 
-/**
- * Control characters, direction overrides and invisible characters never reach a terminal or page from a file or another computer.
- * The joiners U+200C and U+200D stay between other characters: Persian, Indic scripts and many emoji need them.
- */
+/** Control characters, direction overrides and invisible characters never reach a terminal or page from a file or another computer. */
 export function plainText(value: string, limit: number): string {
-  const clean = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/(?:(?![\u200C\u200D])\p{Cf})+/gu, '').replace(/^[\s\u200C\u200D]+|[\s\u200C\u200D]+$/gu, '');
+  const clean = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/\p{Cf}+/gu, '').trim();
   const points = Array.from(clean.slice(0, limit * 2));
   return points.length > limit || clean.length > limit * 2 ? points.slice(0, limit - 1).join('') + '…' : clean;
 }

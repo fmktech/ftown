@@ -254,6 +254,24 @@ test('a push during the wait starts over without a result of the old commit', as
   }
 });
 
+test('a check is missing by its name, by its suite, or by the number of checks', async () => {
+  const held = ['in_progress', 'in_progress?', 'in_progress?'];
+  // As many checks as before, but another one is new.
+  const other = checks('SUCCESS', [unit, { name: 'docs', suite: 3 }]);
+  assert.deepEqual(await looks(checks('PENDING', [unit, macos]), other, other), held);
+  // Two checks share a name. One is gone, and a third with that name is new.
+  const twin = checks('SUCCESS', [unit, { name: 'unit', suite: 3 }]);
+  assert.deepEqual(await looks(checks('PENDING', [unit, { name: 'unit', suite: 2 }]), twin, twin), held);
+  // One answer names 100 checks. Beyond that only the number tells.
+  const many = (state: string, totalCount: number) => {
+    const answer = checks(state, Array.from({ length: 100 }, (_, i) => ({ name: `check ${i}` })));
+    answer.commits.nodes[0].commit.statusCheckRollup.contexts.totalCount = totalCount;
+    return answer;
+  };
+  assert.deepEqual(await looks(many('PENDING', 130), many('SUCCESS', 129), many('SUCCESS', 129)), held);
+  assert.deepEqual(await looks(many('PENDING', 130), many('SUCCESS', 130), many('SUCCESS', 130)), ['in_progress', 'in_progress?', 'passed']);
+});
+
 test('another head commit starts over, and a check that stays away does not hold a pull request forever', async () => {
   const green = checks('SUCCESS', [unit, macos]), fewer = checks('SUCCESS', [unit]);
   assert.deepEqual(await looks(green, green, checks('SUCCESS', [unit], 'next'), checks('SUCCESS', [unit], 'next')), ['in_progress?', 'passed', 'in_progress?', 'passed']);
