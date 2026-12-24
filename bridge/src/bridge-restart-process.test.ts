@@ -7,6 +7,8 @@ import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { freePort } from './port-forward-fixtures.test.js';
+import type { PortForwardList } from './port-forward-protocol.js';
 import { isTmuxAvailable } from './tmux.js';
 
 // Real bridges in a temporary home with their own tmux socket. They run the built package, like an installed ftown.
@@ -16,7 +18,7 @@ const skip = process.platform === 'win32' ? 'POSIX only'
 const SECRET = 'restart-test-provider-key', PROXY = 'http://user:restart-test-password@127.0.0.1:9';
 const LOCAL = ['--local', '--no-update', '--api-url', 'http://127.0.0.1'];
 
-interface Pointer { pid: number; port: number; token: string }
+interface Pointer { pid: number; port: number; token: string; dataDir: string; endpoint: { id: string } }
 interface Result { code: number; output: string }
 
 function executable(name: string): string | undefined {
@@ -35,9 +37,9 @@ async function installation(t: TestContext) {
     import { appendFileSync, readFileSync } from 'node:fs'; import { createHash } from 'node:crypto';
     const recorded = () => { try { return JSON.parse(readFileSync(${JSON.stringify(join(ftown, 'bridge-restart.json'))}, 'utf8')).pid === process.pid; } catch { return false; } };
     if (process.argv[2] === 'start' && process.argv[3] === '--foreground') appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ pid: process.pid, entry: process.argv[1], recorded: recorded(), args: process.argv.slice(3),
-      settings: createHash('sha256').update([process.env.ZAI_API_KEY, process.env.HTTPS_PROXY, process.env.FTOWN_PEER_FORWARD].join()).digest('hex') }) + '\\n');`);
+      settings: createHash('sha256').update([process.env.ZAI_API_KEY, process.env.HTTPS_PROXY, process.env.FTOWN_PEER_FORWARD, process.env.FTOWN_PORT_FORWARD].join()).digest('hex') }) + '\\n');`);
   const env = { HOME: home, USERPROFILE: home, PATH: bin, SHELL: '/bin/sh', TERM: 'xterm-256color', TMUX_TMPDIR: join(root, 'tmux'), FTOWN_NO_AUTO_UPDATE: '1' };
-  const settings = { ZAI_API_KEY: SECRET, HTTPS_PROXY: PROXY, FTOWN_PEER_FORWARD: '0', NODE_OPTIONS: `--import=${join(root, 'note.mjs')}` };
+  const settings = { ZAI_API_KEY: SECRET, HTTPS_PROXY: PROXY, FTOWN_PEER_FORWARD: '0', FTOWN_PORT_FORWARD: '0', NODE_OPTIONS: `--import=${join(root, 'note.mjs')}` };
   const installed = join(ftown, 'cli', 'dist', 'ftown-cli.js');
   const cli = (args: string[], more: NodeJS.ProcessEnv = {}, entry = args[0] === 'start' ? installed : built) => new Promise<Result>(resolve => {
     execFile(process.execPath, [entry, ...args], { cwd: root, env: { ...env, ...more }, timeout: 90_000 },
@@ -125,7 +127,7 @@ test('a restarted bridge keeps its options, settings and tmux sessions, even if 
   assert.deepEqual(answer, { pid: fourth.pid });
 
   const options = ['--foreground', ...LOCAL, '--no-allow-updates'];
-  const settings = createHash('sha256').update([SECRET, PROXY, '0'].join()).digest('hex');
+  const settings = createHash('sha256').update([SECRET, PROXY, '0', '0'].join()).digest('hex');
   assert.deepEqual(f.starts(), [
     { pid: first.pid, entry: f.installed, recorded: false, args: options, settings },
     { pid: second.pid, entry: f.installed, recorded: true, args: options, settings },
@@ -134,6 +136,32 @@ test('a restarted bridge keeps its options, settings and tmux sessions, even if 
   ]);
   assert.equal(existsSync(join(f.ftown, 'bridge-restart.json')), false, 'the running bridge answers for itself');
   assert.deepEqual(filesWith(f.root, [SECRET, PROXY, 'restart-test-password']), []);
+});
+
+test('a restarted bridge listens on the saved port forwards again', { skip, timeout: 240_000 }, async t => {
+  const f = await installation(t);
+  const started = await f.cli(['start', '--background', ...LOCAL], f.settings);
+  assert.equal(started.code, 0, started.output);
+  const { dataDir, endpoint } = f.pointer()!;
+  // As `ftown forward` leaves it; the other bridge is only needed once a connection arrives.
+  const file = join(dataDir, `port-forwards-${endpoint.id}.json`), localPort = await freePort();
+  const saved = JSON.stringify({ version: 1, forwards: [{ id: 'aaaaaaaa', localPort, bridgeId: 'desk-0001', bridge: 'Desk', remotePort: 3000 }] });
+  writeFileSync(file, saved, { mode: 0o600 });
+  // The first restart takes the port, and the second one takes it over from a bridge that listens on it.
+  for (let restart = 1; restart <= 2; restart++) {
+    await f.settled();
+    const restarted = await f.cli(['restart']);
+    assert.equal(restarted.code, 0, restarted.output);
+    const listening = await f.until('saved forward', async () => {
+      const listed = await f.cli(['forward', 'list', '--json']);
+      assert.equal(listed.code, 0, listed.output);
+      const { forwards } = JSON.parse(listed.output) as PortForwardList;
+      return forwards[0]?.detail !== 'Not listening yet.' && forwards;
+    });
+    assert.deepEqual(listening, [{ id: 'aaaaaaaa', localPort, bridge: { id: 'desk-0001', name: 'Desk' }, remotePort: 3000, state: 'listening',
+      connections: 0, bytesSent: 0, bytesReceived: 0 }]);
+    assert.equal(readFileSync(file, 'utf8'), saved);
+  }
 });
 
 test('a direct session is ended only with --force, and a bridge that cannot start is reported', { skip, timeout: 240_000 }, async t => {

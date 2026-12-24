@@ -14,11 +14,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { getEventListeners } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanup, PeerConnection } from 'node-datachannel';
 import { LocalApiServer } from './local-api-server.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder-transfer-protocol.js';
+import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE } from './port-forward-protocol.js';
 import { generateEndpoint, open, seal } from './security/crypto.js';
 import { createCommandHandler } from './command-rpc.js';
 import { escalateOrphanedParentItems } from './coordination/attention-routing.js';
@@ -886,7 +888,7 @@ test('the encrypted relay cannot admit direct-only requests', async t => {
   const channel = CHANNEL(w);
   const route = { transport: 'cloud' as const, channel, bridgeId: recipient.bridgeId, pairId: null };
   const id = crypto.randomUUID();
-  for (const path of [TRANSFER_WIRE, TRANSFER_LOCAL, INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE, PROJECT_DIRECTORY, TICKET_NOTIFICATION_WIRE, PEER_BROWSER_PACKET]) {
+  for (const path of [TRANSFER_WIRE, TRANSFER_LOCAL, PORT_FORWARD_WIRE, PORT_FORWARD_LOCAL, INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE, PROJECT_DIRECTORY, TICKET_NOTIFICATION_WIRE, PEER_BROWSER_PACKET]) {
     const packet = await sender.sealToPeer(peer, 'application',
       { type: 'application', route: { kind: 'http', method: 'POST', path, requestId: id }, data: {}, mcp: null },
       channel, id, recipient.receiverEpoch, TRANSFER_REQUEST_TTL_MS);
@@ -1107,11 +1109,13 @@ function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper
     last: undefined as PeerDialResult | undefined,
     pins: { helper: 'pinned-pq-tls' } as Record<string, 'pinned-pq-tls' | 'hybrid-tls'>,
     paths: ['introduction', 'broker'], relay: null as string | null, network: 'home',
-    answered: Promise.resolve(), reply: (_path: string): unknown => ({ sdp: 'answer' }), status: (_path: string) => 200,
+    welcomed: Promise.resolve(), answered: Promise.resolve(), reply: (_path: string): unknown => ({ sdp: 'answer' }), status: (_path: string) => 200,
     /** What was started, in order. */
     calls: [] as string[],
     tunnels: [] as { to: string; via: readonly string[]; signal: AbortSignal }[],
     exchanges: [] as Record<string, unknown>[],
+    /** How long each of `exchanges` stays valid, and how long its answer is awaited. */
+    budgets: [] as { ttlMs: number | undefined; timeoutMs: number; silentMs: number | undefined }[],
     frames: [] as unknown[][],
   };
   const ended = (outcome: PeerDialResult['outcome'], ago = 0) => { s.last = { outcome, at: Date.now() - ago }; return false; };
@@ -1128,19 +1132,26 @@ function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper
     ensureLan: () => { s.calls.push('lan'); return s.lan(); },
     ensure: (_peer, _signal, options) => { s.calls.push(`direct ${options?.discovery}`); return s.direct(); },
     sendBinary: async (...args) => { s.frames.push(args); },
-    exchange: async (_id, packet, _timeoutMs, closeOnTimeout) => {
-      const { purpose, channel: sealedFor, body } = packet as any;
+    exchange: async (_id, packet, timeoutMs, closeOnTimeout, silentMs) => {
+      const { purpose, channel: sealedFor, body, ttlMs } = packet as any;
+      s.budgets.push({ ttlMs, timeoutMs, silentMs });
       s.exchanges.push({ purpose, channel: sealedFor, closeOnTimeout,
         ...(purpose === 'application' ? { method: body.route.method, path: body.route.path, body: body.data.body } : {}) });
-      if (purpose === 'hello') return { type: 'welcome', challenge: body.challenge, receiverEpoch: 'epoch' } as any;
-      await s.answered;
+      if (purpose === 'hello') {
+        await s.welcomed;
+        return { type: 'welcome', challenge: body.challenge, receiverEpoch: 'epoch' } as any;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const lost = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new PeerLinkError('lost')), timeoutMs); });
+      try { await Promise.race([s.answered, lost]); } finally { clearTimeout(timer); }
       return { type: 'application', route: { kind: 'response', requestId: body.route.requestId }, data: { status: s.status(body.route.path), body: s.reply(body.route.path) }, mcp: null } as any;
     },
   };
   const security = {
     bridgeId: 'self',
     peerBridges: () => roster.map(id => ({ bridgeId: id, label: id[0].toUpperCase() + id.slice(1), endpoint: { id: `${id}-key` }, approvedAt: T0 })),
-    sealToPeer: async (_peer: unknown, purpose: string, body: unknown, sealedFor: string) => ({ purpose, body, channel: sealedFor }),
+    sealToPeer: async (_peer: unknown, purpose: string, body: unknown, sealedFor: string, _id: string, _epoch: string | null, ttlMs?: number) =>
+      ({ purpose, body, channel: sealedFor, ttlMs }),
     openFromPeer: async (_peer: unknown, packet: unknown) => packet,
   } as any;
   const control = new PeerControl(security, { peerChannel: () => s.relay, peerExchange: async () => { throw new Error('relay'); } }, direct);
@@ -1441,6 +1452,98 @@ limited('a forward setup request travels only on the channel it names and never 
   assert.equal(s.exchanges.length, 3);
   abort.abort(new Error('midway'));
   await assert.rejects(pending, /midway/);
+});
+
+limited('an open port request travels only on the link it names, forwarded or not, within the short request lifetime, and never closes it', async t => {
+  const { s, control } = scripted(t);
+  t.mock.method(performance, 'now', () => 0);
+  const body = { type: 'open', streamId: randomUUID(), port: 3000 } as const;
+  const { signal } = new AbortController();
+  s.forwarded = 'tunnel';
+  s.physical = 'better';
+  s.status = () => 502;
+  s.reply = () => ({ error: 'port_forward_refused' });
+  assert.deepEqual(await control.portRequest('desk', 'tunnel', body, signal), { status: 502, body: { error: 'port_forward_refused' } });
+  s.status = () => 200;
+  s.reply = () => ({ ok: true });
+  assert.deepEqual(await control.portRequest('desk', 'better', body, signal), { status: 200, body: { ok: true } });
+  const application = { purpose: 'application', closeOnTimeout: false, method: 'POST', path: PORT_FORWARD_WIRE, body };
+  assert.deepEqual(s.exchanges, [{ purpose: 'hello', channel: 'tunnel', closeOnTimeout: false },
+    { ...application, channel: 'tunnel' }, { ...application, channel: 'better' }]);
+  // Every wait outlasts the check for silence, which ends with it.
+  const open = { ttlMs: TRANSFER_REQUEST_TTL_MS, timeoutMs: 30_000, silentMs: 15_000 };
+  assert.deepEqual(s.budgets, [{ ...open, ttlMs: undefined }, open, open]);
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  await assert.rejects(control.portRequest('unlisted', 'tunnel', body, signal), (error: unknown) => error instanceof PeerLinkError && error.reason === 'unsent');
+  assert.equal(s.exchanges.length, 3);
+});
+
+limited('an open port request aborted before it was sent ends at once and is never sent', async t => {
+  const { s, control } = scripted(t);
+  const body = { type: 'open', streamId: randomUUID(), port: 3000 } as const;
+  s.forwarded = 'tunnel';
+  const send = (signal: AbortSignal) => control.portRequest('desk', 'tunnel', body, signal);
+  const sent = () => s.exchanges.map(({ purpose }) => purpose);
+  await assert.rejects(send(AbortSignal.abort(new Error('early'))), /early/);
+  assert.deepEqual(sent(), []);
+
+  const failed = new AbortController();
+  s.welcomed = Promise.reject(new PeerLinkError('lost'));
+  await assert.rejects(send(failed.signal), (error: unknown) => error instanceof PeerLinkError && error.reason === 'unsent');
+  assert.equal(getEventListeners(failed.signal, 'abort').length, 0);
+  s.exchanges.length = 0;
+
+  // Two requests share one handshake: ending the first must not take it from the second.
+  const welcome = Promise.withResolvers<void>();
+  s.welcomed = welcome.promise;
+  const waiting = new AbortController();
+  const first = send(waiting.signal);
+  const second = send(new AbortController().signal);
+  waiting.abort(new Error('waiting'));
+  await assert.rejects(first, /waiting/);
+  assert.equal(getEventListeners(waiting.signal, 'abort').length, 0);
+  welcome.resolve();
+  assert.equal((await second).status, 200);
+  await turn();
+  assert.deepEqual(sent(), ['hello', 'application']);
+
+  // With the handshake done, only sealing is left before the request goes out.
+  const sealing = new AbortController();
+  const third = send(sealing.signal);
+  sealing.abort(new Error('sealing'));
+  await assert.rejects(third, /sealing/);
+  await turn();
+  assert.equal(sent().length, 2);
+});
+
+limited('an open port request that was sent keeps its answer after an abort, however late the other bridge may give it', async t => {
+  const { s, control } = scripted(t);
+  s.forwarded = 'tunnel';
+  const answer = Promise.withResolvers<void>();
+  s.answered = answer.promise;
+  const abort = new AbortController();
+  const pending = control.portRequest('desk', 'tunnel', { type: 'open', streamId: randomUUID(), port: 3000 }, abort.signal);
+  let settled = false;
+  void pending.then(() => { settled = true; }, () => { settled = true; });
+  await turn();
+  assert.equal(s.exchanges.length, 2);
+  assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+  await advance(t, 15_000);
+  abort.abort(new Error('gave up'));
+  await advance(t, 9_000);
+  assert.equal(settled, false);
+  answer.resolve();
+  assert.equal((await pending).status, 200);
+});
+
+limited('port forward requests cannot be sent as ordinary requests to another bridge', async t => {
+  const { s, control } = scripted(t);
+  s.physical = 'own';
+  for (const query of ['', '?x=1']) {
+    await assert.rejects(control.http('desk', 'POST', PORT_FORWARD_LOCAL + query, {}), { status: 400, message: 'Port forwards are managed on this computer only' });
+    await assert.rejects(control.http('desk', 'POST', PORT_FORWARD_WIRE + query, {}), { status: 400, message: 'Cross-bridge requests cannot be chained' });
+  }
+  assert.deepEqual(s.exchanges, []);
 });
 
 limited('introductions travel only on a pinned link of its own, never through a forwarded one', async t => {

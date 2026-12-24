@@ -185,6 +185,51 @@ recipient after correcting the installation problem, or use
 `ftown transfer discard <receive-id>` to remove the retained copy. The transfer
 creates a one-time snapshot. Stop writes to the source while it is being read.
 
+### Open a port of another bridge
+
+Run this on the computer where you want to reach the port. The other computer
+must be a bridge of the same workspace, and the server there must listen on
+its own localhost.
+
+```sh
+ftown forward 3000 --bridge mac-studio.local
+```
+
+Then open http://localhost:3000 on this computer. If port 3000 is already in
+use here, pick another local port:
+
+```sh
+ftown forward 3000 --bridge mac-studio.local --local-port 3001
+```
+
+The forward stays in place after the command ends and after a bridge restart.
+When a connection arrives, the bridge connects to the other computer again.
+Manage forwards with:
+
+```sh
+ftown forward list
+ftown forward list --json
+ftown forward stop <id>
+```
+
+The bridge listens on 127.0.0.1 and ::1 only. A forward works over the LAN, a
+direct connection, or through a third bridge of the workspace. Traffic is
+encrypted end to end. Forwards carry TCP only, so HTTP, WebSocket, SSH and
+database connections work, but UDP does not. A bridge allows at most 32
+forwards, 128 connections per link and 256 connections in total.
+
+A server that answers and closes the connection while the client is still
+uploading can cut its reply short when the reply is above about 128 KB.
+
+If a computer can only be reached through a third bridge and was away,
+connections to an existing forward can fail for a minute or more after it
+returns. Running `ftown forward` for it again starts a new attempt at once. If
+the first forward still exists, use another `--local-port`.
+
+To refuse forwards on a computer, set `FTOWN_PORT_FORWARD=0` for its bridge.
+A bridge always refuses to forward a port that it uses itself. Forwards are
+not reachable from the hosted browser or from a phone.
+
 ## Prerequisites
 
 - Bridge runtime with native ML-KEM support: Node.js 24.22.1 or later in the 24.x series, or Node.js 26.12.1 and later.
@@ -321,9 +366,10 @@ both commands. Its log is under that directory’s `logs/`.
 it was started with. It runs the version that is now installed, so it also
 completes a manual upgrade. If that version cannot start, for example because it
 needs a newer Node, the running bridge says so and keeps running. Sessions in
-tmux keep running and reattach. A restart would end direct sessions, so it needs `--force` while any are running. You can
-run it inside an ftown session. To change other options or environment variables,
-use `ftown stop`, then `ftown start`. Restart a foreground bridge from its
+tmux keep running and reattach, and forwarded ports return, but connections that
+are open through them end. A restart would end direct sessions, so it needs
+`--force` while any are running. You can run it inside an ftown session. To
+change other options or environment variables, use `ftown stop`, then `ftown start`. Restart a foreground bridge from its
 terminal or service manager. `ftown restart` does not support Windows. A bridge
 from before 0.30.119 cannot restart itself: once, use `ftown stop`, then
 `ftown start` with your options.

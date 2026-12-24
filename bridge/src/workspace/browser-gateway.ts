@@ -1,6 +1,7 @@
 import { createServer } from 'node:https';
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { LoopbackPeerServer } from '../direct-transport/loopback-server.js';
 import { privateHost } from '../peer-lan-address.js';
@@ -13,7 +14,7 @@ const maxBody = 600_000;
 
 /** Only these three encrypted browser operations and an authenticated terminal socket leave loopback. */
 export async function startWorkspaceBrowserGateway(workspace: WorkspaceRuntime, localPort: number, terminal: LoopbackPeerServer,
-  env: NodeJS.ProcessEnv = process.env): Promise<(() => void) | undefined> {
+  env: NodeJS.ProcessEnv = process.env): Promise<{ port: number; close(): void } | undefined> {
   const origin = env.FTOWN_WORKSPACE_BROWSER_ORIGIN;
   const bind = env.FTOWN_WORKSPACE_BROWSER_BIND;
   const certPath = env.FTOWN_WORKSPACE_BROWSER_CERT;
@@ -90,5 +91,5 @@ export async function startWorkspaceBrowserGateway(workspace: WorkspaceRuntime, 
     server.once('error', reject);
     server.listen(Number(address.port || 443), bind, () => { server.off('error', reject); resolve(); });
   });
-  return () => { server.close(); for (const socket of sockets) socket.destroy(); };
+  return { port: (server.address() as AddressInfo).port, close() { server.close(); for (const socket of sockets) socket.destroy(); } };
 }

@@ -18,8 +18,8 @@ stable npm release channel. Pass `--no-allow-updates` to turn that off.
 
 `ftown restart` restarts a background bridge with the options and environment it
 was started with, for example after a manual upgrade. `ftown restart --no-allow-updates`
-also turns updates off. Sessions in tmux reattach. If direct sessions are running,
-the command says how many and needs `--force`, because a restart ends them.
+also turns updates off. Sessions in tmux reattach. Port forwards return, but
+connections open through them end. If direct sessions are running, the command says how many and needs `--force`, because a restart ends them.
 
 The strict policy is the default. Keep the recovery kit and its passphrase available separately. In another terminal on that bridge, run `ftown invite`. Run the displayed `ftown join` command on the new bridge and paste the invitation secret when prompted. Compare the confirmation code on both computers. Approve that exact request on the enrollment bridge, then start the new bridge. Invitations expire after ten minutes and admit one identity. `ftown workspace pending` lists pending approvals and `ftown workspace cancel <invite-id>` cancels one.
 

@@ -641,7 +641,7 @@ test('CREDIT takes priority over queued DATA after current send completes', asyn
   f.close(); creditBlocked.resolve();
 });
 
-test('never-settling DATA send times out after the injected 20 seconds', async t => {
+test('never-settling DATA send times out after the default 120 seconds', async t => {
   const f = fixture(); t.after(f.close); const { a } = await established(f);
   const blocked = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
   f.net.sendHook = (from, to, bytes) => {
@@ -649,7 +649,7 @@ test('never-settling DATA send times out after the injected 20 seconds', async t
     return undefined;
   };
   a.sendMessageBinary!(Buffer.from('x')); await started.promise;
-  f.clock.advance(19999); assert.equal(a.isOpen(), true);
+  f.clock.advance(119_999); assert.equal(a.isOpen(), true);
   f.clock.advance(1); await tick(); assert.equal(a.isOpen(), false);
   f.close(); assert.equal(f.clock.tasks.size, 0); blocked.resolve();
 });
@@ -703,7 +703,7 @@ test('a never-settling CLOSE send is released by its timeout with no leaked time
   // C never sees the CLOSE, so only its own 15 min idle timer remains besides a's CLOSE guard.
   const baseline = f.clock.tasks.size; a.close(); await tick();
   assert.equal(f.clock.tasks.size, baseline + 1); assert.equal(aborted, false);
-  f.clock.advance(19999); assert.equal(aborted, false);
+  f.clock.advance(119_999); assert.equal(aborted, false);
   f.clock.advance(1); assert.equal(aborted, true); assert.equal(f.clock.tasks.size, baseline);
 });
 
