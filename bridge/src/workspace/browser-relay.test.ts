@@ -110,3 +110,17 @@ test('an invitation whose grant has run out needs no message to the broker', asy
     { peer: f.address(next), active: true },
   ]);
 });
+
+test('the end of an approved invitation is sent while its longer time runs', async t => {
+  const f = await fixture(t);
+  const approved = f.invite();
+  age(f.dir, [approved], 11 * 60_000);
+  // Its own time is over, but approval prolonged the grant. The device is no longer a member.
+  transaction(f.dir, db => {
+    activeWriter(db);
+    db.prepare("UPDATE invitations SET data = json_set(data, '$.approved', json('true'), '$.approvedAt', ?) WHERE id = ?").run(Date.now() - 60_000, approved);
+  });
+  f.start();
+  await waitUntil(() => f.received.length > 0);
+  assert.deepEqual(f.received, [{ peer: f.address(approved), active: false }]);
+});
