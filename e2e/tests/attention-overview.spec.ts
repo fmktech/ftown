@@ -6,6 +6,7 @@ import { test } from "../helpers/fixtures";
 import { login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer, type BridgePointer } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const FTOWN_CLI = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
 
@@ -20,7 +21,7 @@ interface AttentionEvent {
 interface ChildResult { code: number | null; stdout: string; stderr: string }
 
 function childEnv(sessionId: string): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: sessionId };
+  return isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: sessionId });
 }
 
 function shellQuote(value: string): string {

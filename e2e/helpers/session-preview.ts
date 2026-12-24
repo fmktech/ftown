@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import { bridgeApiFetch } from "./bridge-api";
 import { BRIDGE_HOME, E2E_DIR, UI_BASE_URL } from "./config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -126,7 +127,7 @@ export async function createPreviewFixture() {
       try {
         const result = await execute(process.execPath, [join(E2E_DIR, "..", "bridge/dist/ftown-cli.js"), "sessions", ...args], {
           cwd: directory, encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024,
-          env: { ...process.env, HOME: BRIDGE_HOME, USERPROFILE: BRIDGE_HOME, FTOWN_SESSION_ID: sessionId },
+          env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: sessionId }),
         });
         return { code: 0, stdout: result.stdout, stderr: result.stderr };
       } catch (error) {
