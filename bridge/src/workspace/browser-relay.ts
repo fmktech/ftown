@@ -116,9 +116,9 @@ export function startBrowserRelay(options: Options) {
         const writerAuthority = invites.length ? rendezvousAuthority(transaction(dataDir, activeWriter), roster.workspaceId) : '';
         if (invites.length && rendezvousNamespace(writerAuthority) !== ns) throw new Error('Writer namespace mismatch');
         // The record of what was published is lost on restart, and all of it is sent again. Open and ended invitations have
-        // a share each, so neither waits for the other. Of the open ones the newest goes first: someone is waiting for it.
+        // a share each, so neither waits for the other. The newest goes first: someone may be waiting for it.
         const inFlight = (kind: 'open' | 'ended') => [...publishing.values()].filter(value => value === kind).length;
-        for (const row of [...invites.filter(invite => !invite.active), ...invites.filter(invite => invite.active).reverse()]) {
+        for (const row of invites) {
           const peer = address(inviteRelayId(row.inviteId));
           present.add(peer);
           if (row.over) continue; // The broker has dropped its grant by itself.
