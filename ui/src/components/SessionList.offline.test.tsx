@@ -18,7 +18,7 @@ it("shows an offline badge instead of the live state", () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000_000);
   render(<SessionStateIndicator status="running" activity="thinking" offline={{ lastSeen: 1_000_000 - 5 * 60_000 }} />);
-  expect(screen.getByRole("status", { name: "Offline · last seen 5m ago" }).textContent).toContain("Offline · last seen 5m ago");
+  expect(screen.getByRole("status", { name: "Offline · last seen 5m ago" }).textContent).toContain("Offline 5m");
   expect(screen.queryByLabelText("Thinking")).toBeNull();
 });
 

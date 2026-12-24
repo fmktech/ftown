@@ -11,20 +11,19 @@ import { Session } from "@/types";
 import { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { sessionLineage } from "@/lib/session-lineage";
 import { getSessionDropZone, resolveSessionDrop, type SessionDropZone } from "@/lib/session-drop";
-import { StatusDot } from "@/lib/StatusDot";
 import { usePersistentState, stringSetCodec } from "@/lib/use-persistent-state";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { HarnessIcon } from "./HarnessIcon";
-import { SessionStateIndicator } from "./SessionStateIndicator";
+import { SessionRowStatus, sessionRowStatus } from "./SessionRowStatus";
 import type { OfflineBridge } from "@/lib/session-reachability";
-import { HandoffDialog, SessionBlockBadge } from "./SessionBlockBadge";
-import { SessionCardChip, formatCardRollup, rollupChildCards } from "./SessionCardChip";
+import { HandoffDialog } from "./SessionBlockBadge";
+import { formatCardRollup, rollupChildCards } from "./SessionCardChip";
 import { PullRequestBadgePlaceholder, PullRequestLink } from "./PullRequestLink";
 
-export function SessionAccountBadge({ account }: { account?: string }) {
+export function SessionAccountBadge({ account, narrow = false }: { account?: string; narrow?: boolean }) {
   if (!account || account === "default") return null;
   return <span aria-label={`Account: ${account}`} title={`Account: ${account}`}
-    className="inline-flex max-w-28 shrink-0 items-center truncate rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-1.5 py-px font-mono text-[10px] leading-4 text-[var(--text-muted)]">{account}</span>;
+    className={`${narrow ? "max-w-16" : "max-w-28"} inline-block shrink-0 truncate rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-1.5 py-px font-mono text-[10px] leading-4 text-[var(--text-muted)]`}>{account}</span>;
 }
 
 interface ProjectBoardControls {
@@ -806,9 +805,11 @@ export function SessionList({
     }
 
     const hasPullRequest = Boolean(parsePullRequestUrl(session.pullRequestUrl));
-    const hasCollapsedCount = Boolean(treeProps?.isCollapsed && treeProps.descendantCount > 0);
-    const headerTopPadding = (isSelected ? 9 : 6) + (isDragOver && dragOverZone === "above" ? 2 : 0);
-    const headerBottomMargin = isSelected ? 4 : 0;
+    const rowStatus = sessionRowStatus(session, sessionActivity?.get(session.id), offline);
+    const indent = 10 + Math.min(depth, 5) * 16;
+    // Lines below the name start under it: past the harness icon, and past the fold arrow when there is one.
+    const detailsIndent = treeProps?.hasChildren ? 39 : 23;
+    const verticalPadding = isSelected ? 9 : 6;
 
     return (
       <div
@@ -818,8 +819,9 @@ export function SessionList({
         className="min-w-0"
         style={{
           display: "grid",
-          gridTemplateColumns: `minmax(96px, 1fr) ${hasPullRequest ? 6 : 0}px minmax(0, max-content) ${hasCollapsedCount ? 6 : 0}px auto 8px auto`,
-          gridTemplateRows: "auto auto",
+          // Text, pull request, account and computer, menu. Rows: name, status, extra lines.
+          gridTemplateColumns: "minmax(48px, 1fr) minmax(0, max-content) auto auto",
+          gridTemplateRows: "auto auto auto",
           borderBottom: "1px solid var(--border-subtle)",
           background: isSelected ? "var(--bg-elevated)" : "transparent",
         }}
@@ -860,19 +862,17 @@ export function SessionList({
         }}
         style={{
           gridColumn: "1 / -1",
-          gridRow: "1 / 3",
+          gridRow: "1 / 4",
           gridTemplateColumns: "subgrid",
           gridTemplateRows: "subgrid",
           minWidth: 0,
           textAlign: "left",
-          padding: isSelected
-            ? `9px 12px 9px ${18 + Math.min(depth, 5) * 10}px`
-            : `6px 12px 6px ${18 + Math.min(depth, 5) * 10}px`,
+          padding: `${verticalPadding}px 4px ${verticalPadding}px ${indent}px`,
           borderBottom: "none",
           borderTop: isDragOver && dragOverZone === "above" ? "2px solid var(--accent)" : "none",
           ...(isDragOver && dragOverZone === "below" ? { borderBottom: "2px solid var(--accent)" } : {}),
           boxShadow: isDragOver && dragOverZone === "inside" ? "inset 0 0 0 2px var(--accent)" : "none",
-          borderLeft: `2px solid ${isSelected ? "var(--accent)" : depth > 0 ? "var(--border-muted)" : "transparent"}`,
+          borderLeft: `2px solid ${isSelected ? "var(--accent)" : rowStatus.waits ? rowStatus.color : depth > 0 ? "var(--border-muted)" : "transparent"}`,
           background: isSelected ? "var(--bg-elevated)" : "transparent",
           cursor: "grab",
           transition: "background 0.12s ease, border-color 0.12s ease",
@@ -887,8 +887,7 @@ export function SessionList({
           if (!isSelected) e.currentTarget.style.background = "transparent";
         }}
       >
-        <div style={{ display: "grid", gridTemplateColumns: "subgrid", gridColumn: "1 / -1", gridRow: 1, alignItems: "center", marginBottom: headerBottomMargin }}>
-          <div className="flex items-center gap-1.5" style={{ gridColumn: 1, minWidth: 0 }}>
+        <div className="flex items-center gap-1.5" style={{ gridColumn: "1 / 4", gridRow: 1, minWidth: 0 }}>
           {treeProps?.hasChildren ? (
             <span
               role="button"
@@ -919,20 +918,19 @@ export function SessionList({
             >
               {treeProps.isCollapsed ? "▸" : "▾"}
             </span>
-          ) : depth > 0 ? (
-            <span style={{ width: 10, flexShrink: 0 }} />
           ) : null}
           <HarnessIcon harness={session.shellType} size={17} />
             <span
+              data-row-name=""
+              className="text-sm md:text-xs"
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 if (!offline) startEditing(session);
               }}
               title={session.prompt || displayName}
               style={{
-                fontSize: 12,
                 fontWeight: isSelected ? 600 : 400,
-                color: isSelected ? "var(--text-primary)" : "var(--text-secondary)",
+                color: "var(--text-primary)",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
@@ -943,17 +941,10 @@ export function SessionList({
             >
               {displayName}
             </span>
-          <BridgeBadge bridge={bridgeIdentities?.get(session.bridgeId)} />
-          <SessionAccountBadge account={session.account} />
-          </div>
-          <div style={{ gridColumn: 3, display: "flex", minWidth: 0, alignItems: "center" }}>
-            <PullRequestBadgePlaceholder url={session.pullRequestUrl} />
-          </div>
           {treeProps?.isCollapsed && treeProps.descendantCount > 0 && (
             <span
               title={`${treeProps.descendantCount} hidden child session${treeProps.descendantCount === 1 ? "" : "s"}`}
               style={{
-                gridColumn: 5,
                 fontSize: 9,
                 fontWeight: 600,
                 lineHeight: 1,
@@ -969,20 +960,22 @@ export function SessionList({
               {treeProps.descendantCount}
             </span>
           )}
-          <div className="flex items-center gap-1.5" style={{ gridColumn: 7 }}>
-            {session.block && <SessionBlockBadge block={session.block} />}
-            <SessionStateIndicator
-              status={session.status}
-              activity={sessionActivity?.get(session.id)?.activity}
-              needsInput={!offline && Boolean(sessionActivity?.get(session.id)?.attention)}
-              offline={offline}
-            />
-            <span
-              title={new Date(session.createdAt).toLocaleString()}
-              style={{ fontSize: 10, color: "var(--text-faint)", fontVariantNumeric: "tabular-nums" }}
-            >
-              {formatTimestamp(session.createdAt)}
-            </span>
+        </div>
+
+        <div data-row-details="" className="text-xs md:text-[10.5px]" style={{ display: "grid", gridTemplateColumns: "subgrid", gridColumn: "1 / 4", gridRow: 2, alignItems: "center", minWidth: 0, minHeight: 20, paddingLeft: detailsIndent }}>
+          <SessionRowStatus status={rowStatus} progress={session.card} />
+          <span className="flex min-w-0 items-center" style={{ gridColumn: 2, paddingLeft: hasPullRequest ? 6 : 0 }}>
+            <PullRequestBadgePlaceholder url={session.pullRequestUrl} />
+          </span>
+          <span className="flex items-center gap-1.5" style={{ gridColumn: 3, paddingLeft: 6 }}>
+            <span title={`Created ${new Date(session.createdAt).toLocaleString()}`} aria-label={`Created ${formatTimestamp(session.createdAt)} ago`.replace("now ago", "just now")}
+              className="tabular-nums text-[var(--text-faint)]">{formatTimestamp(session.createdAt)}</span>
+            <SessionAccountBadge narrow account={session.account} />
+            <BridgeBadge responsive bridge={bridgeIdentities?.get(session.bridgeId)} />
+          </span>
+        </div>
+
+        <div className="flex items-center" style={{ gridColumn: 4, gridRow: "1 / 3", alignSelf: "center" }}>
             <span
               role="button"
               tabIndex={0}
@@ -1017,10 +1010,9 @@ export function SessionList({
             >
               ⋮
             </span>
-          </div>
         </div>
 
-        <div style={{ gridColumn: "1 / -1", gridRow: 2, minWidth: 0 }}>
+        <div style={{ gridColumn: "1 / -1", gridRow: 3, minWidth: 0, paddingLeft: detailsIndent }}>
         {cardRollups.get(session.id) && (
           <div
             style={{
@@ -1061,12 +1053,6 @@ export function SessionList({
           );
         })()}
 
-        {session.card && (
-          <div style={{ display: "flex", minWidth: 0, marginBottom: 2 }}>
-            <SessionCardChip card={session.card} />
-          </div>
-        )}
-
         {isSelected && session.name && (
           <p
             style={{
@@ -1092,7 +1078,7 @@ export function SessionList({
         </div>
       </button>
       {hasPullRequest && (
-        <div style={{ gridColumn: 3, gridRow: 1, display: "flex", minWidth: 0, alignItems: "center", justifyContent: "center", pointerEvents: "none", paddingTop: headerTopPadding, paddingBottom: headerBottomMargin, fontFamily: "var(--font-mono)", opacity: rowOpacity }}>
+        <div style={{ gridColumn: 2, gridRow: 2, display: "flex", minWidth: 0, alignItems: "center", pointerEvents: "none", paddingLeft: 6, fontFamily: "var(--font-mono)", opacity: rowOpacity }}>
           <PullRequestLink url={session.pullRequestUrl} badge onReview={onReviewPullRequest ? () => onReviewPullRequest(session.id) : undefined} />
         </div>
       )}

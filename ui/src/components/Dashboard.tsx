@@ -51,6 +51,7 @@ import { NewSessionModal, SessionDefaults } from "./NewSessionModal";
 import { CloudConnectionNotice } from "./CloudConnectionNotice";
 import { HeaderTooltip } from "./HeaderTooltip";
 import { SessionHeaderActions } from "./SessionHeaderActions";
+import { SessionConfirmDialog } from "./SessionConfirmDialog";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
 import { StatusDot } from "@/lib/StatusDot";
 import { usePersistentState } from "@/lib/use-persistent-state";
@@ -617,9 +618,20 @@ PY`;
     setSessionOrder(orderedIds);
   }, [setSessionOrder]);
 
+  // Stopping a live session and removing any session ask first. A question whose session has ended or left the list goes away.
+  const [confirming, setConfirming] = useState<{ action: "stop" | "remove"; sessionId: string } | null>(null);
+  const confirmTarget = confirming && sessions.find(row => row.id === confirming.sessionId);
+  const confirmLive = confirmTarget?.status === "running" || confirmTarget?.status === "pending";
+  const confirmOpen = !!confirmTarget && (confirming.action === "remove" || confirmLive);
+  useEffect(() => { if (confirming && !confirmOpen) setConfirming(null); }, [confirming, confirmOpen]);
+  const requestStop = useCallback((sessionId: string) => {
+    const status = sessions.find(row => row.id === sessionId)?.status;
+    if (status === "running" || status === "pending") setConfirming({ action: "stop", sessionId }); else stopSession(sessionId);
+  }, [sessions, stopSession]);
+  const requestRemove = useCallback((sessionId: string) => setConfirming({ action: "remove", sessionId }), []);
   const handleStopSession = useCallback(() => {
-    if (selectedSessionId) stopSession(selectedSessionId);
-  }, [selectedSessionId, stopSession]);
+    if (selectedSessionId) requestStop(selectedSessionId);
+  }, [selectedSessionId, requestStop]);
 
   const handleRelaunchSession = useCallback(() => {
     if (selectedSessionId) retrySession(selectedSessionId);
@@ -1474,8 +1486,8 @@ PY`;
               onReviewPullRequest={handleReviewPullRequest}
               onRenameSession={renameSession}
               onMoveSessionToProject={moveSessionToProject}
-              onStopSession={stopSession}
-              onRemoveSession={handleRemoveSession}
+              onStopSession={requestStop}
+              onRemoveSession={requestRemove}
               onCloneSession={handleCloneSession}
               onSetSessionParent={setSessionParent}
               onReorderSessions={handleReorderSessions}
@@ -1591,6 +1603,10 @@ PY`;
         view={updates.get(updateBridgeId)} onClose={() => setUpdateBridgeId(null)} onCheck={() => void updates.check(updateBridgeId, true)} onUpdate={() => void updates.update(updateBridgeId)} />}
       {modelRoutingBridgeId && <ModelRoutingDialog open bridgeId={modelRoutingBridgeId} name={bridges.find(bridge => bridge.bridgeId === modelRoutingBridgeId)?.hostname ?? modelRoutingBridgeId}
         send={rpc.sendCommand} onClose={() => setModelRoutingBridgeId(null)} />}
+      {confirming && confirmTarget && confirmOpen && <SessionConfirmDialog key={`${confirming.action}:${confirming.sessionId}`} action={confirming.action} sessionId={confirmTarget.id}
+        name={confirmTarget.name || confirmTarget.prompt?.slice(0, 36) || "Session"} running={confirmLive}
+        working={["thinking", "tool_use"].includes(sessionActivity.get(confirmTarget.id)?.activity ?? "")}
+        onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
       <NewSessionModal
         isOpen={showNewSession}
         onClose={() => { setShowNewSession(false); setSessionDefaults(undefined); setLaunchTicket(null); }}
