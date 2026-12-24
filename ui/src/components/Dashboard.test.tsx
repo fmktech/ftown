@@ -684,6 +684,123 @@ describe("coordinator attention", () => {
     } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
   });
 
+  describe("a link whose item loads late", () => {
+    const link = (session: string) => window.history.replaceState(null, "", `/dashboard?session=${session}&attention=att-child`);
+    /** The board and the live notices without the item; `arrive` adds it. */
+    function withoutItem() {
+      const notice = escalated();
+      const board = state.boardSnapshot;
+      state.activity = new Map();
+      state.boardSnapshot = { ...(board as object), attention: [] } as typeof board;
+      return () => { state.boardSnapshot = board; state.activity = new Map([["child", { activity: "idle", attention: notice }]]); };
+    }
+
+    it("phone: opens it although the app itself fell back to the Terminal when the child left the list for a moment", async () => {
+      useLayout("mobile");
+      link("child");
+      const arrive = withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(selectedPhoneTab()).toEqual(["Overview"]));
+      const sessions = state.sessions;
+      state.sessions = sessions.filter(item => item.id !== "child");
+      await refresh();
+      expect(selectedPhoneTab()).toEqual(["Terminal"]);
+      state.sessions = sessions;
+      arrive();
+      await refresh();
+      expect(childPane()).toBeTruthy();
+      expect(selectedPhoneTab()).toEqual(["Waiting"]);
+    });
+
+    it("phone: only offers it after the owner tapped Terminal, and opens it once they are back on the Overview", async () => {
+      useLayout("mobile");
+      link("child");
+      const arrive = withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(selectedPhoneTab()).toEqual(["Overview"]));
+      fireEvent.click(phoneTab("Terminal"));
+      arrive();
+      await refresh();
+      expect(selectedPhoneTab()).toEqual(["Terminal"]);
+      expect(childPane()).toBeNull();
+      fireEvent.click(phoneTab("Waiting"));
+      expect(childPane()).toBeTruthy();
+    });
+
+    it("phone: going back to the Overview before it loads takes the choice of the Terminal back", async () => {
+      useLayout("mobile");
+      link("child");
+      const arrive = withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(selectedPhoneTab()).toEqual(["Overview"]));
+      fireEvent.click(phoneTab("Terminal"));
+      fireEvent.click(phoneTab("Overview"));
+      arrive();
+      await refresh();
+      expect(childPane()).toBeTruthy();
+    });
+
+    it.each(layouts)("opens it when the link named the manager before any child was listed (%s)", async layout => {
+      useLayout(layout);
+      link("boss");
+      const arrive = withoutItem();
+      const sessions = state.sessions;
+      state.sessions = sessions.filter(item => item.id !== "child");
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("boss"));
+      state.sessions = sessions;
+      await refresh();
+      arrive();
+      await refresh();
+      expect(childPane()).toBeTruthy();
+      expect(window.location.search).toBe("?session=boss&attention=att-child");
+    });
+
+    it("phone: a notification without a loaded item stays on the preview of a session without children", async () => {
+      useLayout("mobile");
+      withoutItem();
+      state.sessions = state.sessions.filter(item => item.id === "boss").map(item => ({ ...item, preview: demoPreview }));
+      const listeners = new Set<(event: MessageEvent) => void>();
+      Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener) } });
+      try {
+        mountDashboard();
+        enter(/Boss/);
+        fireEvent.click(phoneTab("Preview"));
+        await act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId: "boss", attentionId: "att-child" } } as MessageEvent); });
+        expect(selectedPhoneTab()).toEqual(["Preview"]);
+        // The item may be answered long ago: a reload must not jump back to this session.
+        expect(window.location.search).toBe("");
+      } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
+    });
+
+    it("only offers it after the owner opened the PR review from the header", async () => {
+      useLayout("wide");
+      link("child");
+      const arrive = withoutItem();
+      state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, pullRequestUrl: "https://github.com/fmktech/ftown/pull/1" } : item);
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("boss"));
+      fireEvent.click(within(screen.getByRole("region", { name: "Terminal session header" })).getByRole("button", { name: "Review pull request" }));
+      arrive();
+      await refresh();
+      expect(childPane()).toBeNull();
+      expect(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "PR review" }).getAttribute("aria-selected")).toBe("true");
+      expect(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "Waiting" })).toBeTruthy();
+    });
+
+    it("forgets the link when the item turns out to be the session's own", async () => {
+      useLayout("wide");
+      window.history.replaceState(null, "", "/dashboard?session=boss&attention=att-own");
+      withoutItem();
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("boss"));
+      state.activity = new Map([["boss", { activity: "idle", attention: { ...question("own"), attentionId: "att-own" } }]]);
+      await refresh();
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+      expect(window.location.search).toBe("");
+    });
+  });
+
   describe("the header and an opened child item", () => {
     function openWithBoth(withPreview = false) {
       useLayout("wide");
@@ -1324,6 +1441,7 @@ describe("inbox answers", () => {
     state.activity = new Map([["ordinary", { activity: "idle", attention: notice }]]);
     fireEvent.click(await screen.findByRole("button", { name: /Regular shell/ }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Reply" }));
     fireEvent.change(within(screen.getByRole("region", { name: "Inbox" })).getByLabelText("Reply to Regular shell"), { target: { value: "hello" } });
     fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Send reply" }));
     await waitFor(() => expect(state.refreshSessionAttention).toHaveBeenCalledWith("ordinary"));
@@ -1335,6 +1453,7 @@ describe("inbox answers", () => {
     state.activity = new Map([["ordinary", { activity: "idle", attention: notice }]]);
     fireEvent.click(await screen.findByRole("button", { name: /Regular shell/ }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Reply" }));
     fireEvent.change(within(screen.getByRole("region", { name: "Inbox" })).getByLabelText("Reply to Regular shell"), { target: { value: "hello" } });
     fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Send reply" }));
     await waitFor(() => expect(state.rpcCommands).toContain("send_message"));
@@ -1736,19 +1855,33 @@ describe("jump keys", () => {
     expect(screen.queryByRole("dialog", { name: "Jump to a session" })).toBeNull();
   });
 
-  it("goes round the sessions that need the user, in the order of the inbox, and skips the ones with a parent", () => {
+  const finished = (receivedAt: number) => question("Work complete", receivedAt, { type: "agent_needs_input", message: "All done." });
+  it("goes round the questions in the order of the inbox, and skips finished work and what waits with a parent", () => {
+    state.sessions = [...state.sessions, session("done", "Finished one")];
     state.activity = new Map([
       ["ordinary", question("Older", 1)],
       ["worker", question("Newer", 2)],
       ["legacy", question("With parent", 3, { route: "parent", routedTo: "ordinary" })],
+      ["done", finished(4)],
     ]);
     dashboard();
-    next();
-    expect(selected()).toBe("worker");
-    next();
-    expect(selected()).toBe("ordinary");
-    next();
-    expect(selected()).toBe("worker");
+    for (const id of ["ordinary", "worker", "ordinary", "worker"]) {
+      next();
+      expect(selected()).toBe(id);
+    }
+  });
+
+  it("goes to finished work, the newest first, once no question is left", () => {
+    state.activity = new Map([
+      ["ordinary", finished(1)],
+      ["worker", finished(2)],
+      ["legacy", question("With parent", 3, { route: "parent", routedTo: "ordinary" })],
+    ]);
+    dashboard();
+    for (const id of ["worker", "ordinary", "worker"]) {
+      next();
+      expect(selected()).toBe(id);
+    }
   });
 
   it("says so when no session needs the user", () => {

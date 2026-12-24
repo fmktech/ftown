@@ -39,7 +39,7 @@ import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 import { queueSessionReply } from "@/lib/session-reply";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
-import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
+import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, inboxSections, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./child-attention";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionWorkspace } from "./SessionWorkspace";
@@ -561,6 +561,9 @@ PY`;
     }
     return counts;
   }, [inbox]);
+  // The jump key follows the Inbox page. Finished work only counts once no question is left: the key goes on from the selected session, so it would come before an older question.
+  const inboxGroups = inboxSections(inbox);
+  const jumpIds = (inboxGroups.waiting.length ? inboxGroups.waiting : inboxGroups.finished).map(entry => entry.session.id);
   const selectedWaitingEntry = selectedSession ? inbox.find(e => e.session.id === selectedSession.id && !isWithParent(e.notice)) ?? null : null;
   // A preview is shown unless the owner closed this exact revision; a new or changed preview shows again.
   const { isDismissed, setPreviewDismissed } = usePreviewDismissal();
@@ -570,7 +573,8 @@ PY`;
   const reviewIdentity = reviewIdentityFor(selectedSession);
   const [reviewChoice, setReviewChoice] = useState<{ identity: string; activation: number }>({ identity: "", activation: 0 });
   const reviewOpen = !!reviewIdentity && reviewChoice.identity === reviewIdentity;
-  const openReview = useCallback(() => { if (!reviewIdentity) return; setReviewChoice(previous => ({ identity: reviewIdentity, activation: previous.activation + 1 })); setMobileTab("review"); }, [reviewIdentity]);
+  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
+  const openReview = useCallback(() => { if (!reviewIdentity) return; if (openAttentionPane === null) setOpenAttentionFront(false); setReviewChoice(previous => ({ identity: reviewIdentity, activation: previous.activation + 1 })); setMobileTab("review"); }, [reviewIdentity, openAttentionPane, setOpenAttentionFront]);
   // The waiting item of the selected session is shown in the side pane unless the owner hid exactly that item.
   // The marker carries the item key, so a new item is shown again; selecting a session clears it.
   const [attentionHidden, setAttentionHidden] = useState<string | null>(null);
@@ -583,7 +587,6 @@ PY`;
   // The Overview tab exists while the selected session manages children; it shows the same manager view the desktop does.
   const selectedHasChildren = useMemo(() => !!selectedSession && childSessionsOf(selectedSession, sessions).length > 0, [selectedSession, sessions]);
   const moveFocusAfterHideRef = useRef(false);
-  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
   const showAttention = useCallback(() => setAttentionHidden(null), []);
   const hideAttention = useCallback((moveFocus: boolean) => {
     if (!attentionMarker) return;
@@ -830,7 +833,9 @@ PY`;
     setSessionActivation(count => count + 1);
     setAttentionHidden(null);
     setInboxOpen(false);
-    setOpenAttention(target.viaParent ? { id: pendingAttention.attentionId, front: true } : null);
+    // An item that is not loaded yet may belong to a child that is not listed yet either: keep waiting for it.
+    const itemLoaded = inbox.some(entry => entry.notice.attentionId === pendingAttention.attentionId);
+    setOpenAttention(target.viaParent || !itemLoaded ? { id: pendingAttention.attentionId, front: true } : null);
     if (!window.matchMedia("(min-width: 768px)").matches) {
       // The side pane takes over from the Overview as soon as the item is there.
       if (target.viaParent) setMobileTab("overview");
@@ -844,10 +849,17 @@ PY`;
     setPendingAttention(null);
   }, [pendingAttention, inbox, sessions]);
 
+  // The awaited item is the selected session's own: its own pane shows it.
+  const ownAttentionId = selectedWaitingEntry?.notice.attentionId;
+  useEffect(() => {
+    if (openAttentionId && openAttentionId === ownAttentionId) setOpenAttention(null);
+  }, [openAttentionId, ownAttentionId]);
+
   useEffect(() => {
     if (pendingAttention) return;
     const url = new URL(window.location.href);
-    if (openAttentionId && selectedSessionId) {
+    // Without children there is no pane for the item: it may be answered long ago, and a reload must not come back here for it.
+    if (openAttentionId && selectedSessionId && selectedHasChildren) {
       if (url.searchParams.get("session") === selectedSessionId && url.searchParams.get("attention") === openAttentionId) return;
       url.searchParams.set("session", selectedSessionId);
       url.searchParams.set("attention", openAttentionId);
@@ -858,7 +870,7 @@ PY`;
     url.searchParams.delete("attention");
     url.searchParams.delete("session");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [openAttentionId, selectedSessionId, pendingAttention]);
+  }, [openAttentionId, selectedSessionId, selectedHasChildren, pendingAttention]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -888,11 +900,13 @@ PY`;
   const handleMobileTabSwitch = useCallback((tab: "sessions" | "terminal" | "overview" | "preview" | "review") => {
     canAutoSelectPreview.current = false;
     setInboxOpen(false);
+    // Tapped while the item of a link still loads: another view means it is only offered there. SessionWorkspace has the same rule for its tabs.
+    if (openAttentionPane === null) setOpenAttentionFront(tab !== "terminal" && tab !== "review");
     setMobileTab(tab);
     if (tab === "terminal") {
       scheduleTerminalRenderAdjustment();
     }
-  }, [scheduleTerminalRenderAdjustment]);
+  }, [scheduleTerminalRenderAdjustment, openAttentionPane, setOpenAttentionFront]);
 
   // A tab SessionWorkspace moves to because its view went away, or because a child item opened or closed. The owner tapped nothing, so the Inbox page stays open.
   const handleMobileTabFallback = useCallback((tab: "terminal" | "overview" | "preview" | "review") => {
@@ -1632,7 +1646,7 @@ PY`;
         offlineComputer={offlineBridges.has(confirmTarget.bridgeId) ? bridgeIdentities.get(confirmTarget.bridgeId)?.name || confirmTarget.bridgeId : undefined}
         onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
       <SessionJump sessions={projectSessions} activity={sessionActivity} offlineBridges={offlineBridges} selectedSessionId={openBoard || inboxOpen ? null : selectedSessionId}
-        waitingIds={inbox.filter(entry => !isWithParent(entry.notice)).map(entry => entry.session.id)}
+        waitingIds={jumpIds}
         projects={projectDirectory.projects} projectOf={projectOf} computerOf={session => bridgeIdentities.get(session.bridgeId)?.name || session.bridgeId}
         onSelect={id => { moveFocusAfterHideRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }}
         onNewSession={hasBridges ? () => setShowNewSession(true) : undefined}
