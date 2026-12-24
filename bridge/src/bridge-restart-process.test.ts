@@ -35,7 +35,7 @@ async function installation(t: TestContext) {
   const starts = join(root, 'starts');
   writeFileSync(join(root, 'note.mjs'), `
     import { appendFileSync, readFileSync } from 'node:fs'; import { createHash } from 'node:crypto';
-    const recorded = () => { try { return JSON.parse(readFileSync(${JSON.stringify(join(ftown, 'bridge-restart.json'))}, 'utf8')).pid === process.pid; } catch { return false; } };
+    const recorded = () => { try { const record = JSON.parse(readFileSync(${JSON.stringify(join(ftown, 'bridge-restart.json'))}, 'utf8')); return record.pid === process.pid && Object.keys(record); } catch { return false; } };
     if (process.argv[2] === 'start' && process.argv[3] === '--foreground') appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ pid: process.pid, entry: process.argv[1], recorded: recorded(), args: process.argv.slice(3),
       settings: createHash('sha256').update([process.env.ZAI_API_KEY, process.env.HTTPS_PROXY, process.env.FTOWN_PEER_FORWARD, process.env.FTOWN_PORT_FORWARD].join()).digest('hex') }) + '\\n');`);
   const env = { HOME: home, USERPROFILE: home, PATH: bin, SHELL: '/bin/sh', TERM: 'xterm-256color', TMUX_TMPDIR: join(root, 'tmux'), FTOWN_NO_AUTO_UPDATE: '1' };
@@ -63,14 +63,19 @@ async function installation(t: TestContext) {
   const setup = await cli(['setup']);
   assert.equal(setup.code, 0, setup.output);
   return { root, bin, ftown, installed, env, settings, cli, pointer, log, until, settled, request: process_,
-    starts: () => readFileSync(starts, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { pid: number; entry: string; recorded: boolean; args: string[]; settings: string }) };
+    starts: () => readFileSync(starts, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { pid: number; entry: string; recorded: string[] | false; args: string[]; settings: string }) };
 }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 function filesWith(directory: string, texts: string[]): string[] {
   return readdirSync(directory, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name))
-    .filter(path => { const content = readFileSync(path); return texts.some(text => content.includes(text)); });
+    .filter(path => {
+      let content: Buffer;
+      // A running bridge replaces its files through temporary ones, which can vanish between listing and reading them.
+      try { content = readFileSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+      return texts.some(text => content.includes(text));
+    });
 }
 
 test('a restarted bridge keeps its options, settings and tmux sessions, even if the command is killed', { skip, timeout: 240_000 }, async t => {
@@ -130,16 +135,18 @@ test('a restarted bridge keeps its options, settings and tmux sessions, even if 
   const settings = createHash('sha256').update([SECRET, PROXY, '0', '0'].join()).digest('hex');
   assert.deepEqual(f.starts(), [
     { pid: first.pid, entry: f.installed, recorded: false, args: options, settings },
-    { pid: second.pid, entry: f.installed, recorded: true, args: options, settings },
-    { pid: third.pid, entry: f.installed, recorded: true, args: [...options, '--allow-updates'], settings },
-    { pid: fourth.pid, entry: f.installed, recorded: true, args: [...options, '--allow-updates'], settings },
+    { pid: second.pid, entry: f.installed, recorded: ['pid', 'startedAt'], args: options, settings },
+    { pid: third.pid, entry: f.installed, recorded: ['pid', 'startedAt'], args: [...options, '--allow-updates'], settings },
+    { pid: fourth.pid, entry: f.installed, recorded: ['pid', 'startedAt'], args: [...options, '--allow-updates'], settings },
   ]);
   assert.equal(existsSync(join(f.ftown, 'bridge-restart.json')), false, 'the running bridge answers for itself');
-  // A running bridge replaces its files through temporary ones, which can vanish between listing and reading them.
+  // While it runs, because a stop removes files such as bridge.json, and after the stop, when no file can escape the search.
+  const secrets = [SECRET, PROXY, 'restart-test-password'];
+  assert.deepEqual(filesWith(f.root, secrets), []);
   const stopped = await f.cli(['stop']);
   assert.equal(stopped.code, 0, stopped.output);
   await f.until('bridge exit', () => !alive(fourth.pid));
-  assert.deepEqual(filesWith(f.root, [SECRET, PROXY, 'restart-test-password']), []);
+  assert.deepEqual(filesWith(f.root, secrets), []);
 });
 
 test('a restarted bridge listens on the saved port forwards again', { skip, timeout: 240_000 }, async t => {

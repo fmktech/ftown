@@ -69,7 +69,7 @@ test('says that an update option was not applied to a bridge that already runs',
 const TOKEN = 'a'.repeat(64);
 
 /** A stand-in for the running bridge that records what the command sends. */
-async function runningBridge(t: TestContext, reply: { status: number; body: object }, state: object = { restart: true }, onRestart = () => {}, starting = () => false) {
+async function runningBridge(t: TestContext, reply: { status: number; body: object }, state: object = { restart: true }, onRestart = () => {}, starting: () => boolean | Promise<boolean> = () => false) {
   const dir = dataDir(t);
   const requests: string[] = [];
   const pointer = (token: string, pid: number) => writeFileSync(join(resolveFtownHome(dir), 'bridge.json'),
@@ -79,7 +79,7 @@ async function runningBridge(t: TestContext, reply: { status: number; body: obje
     let body = '';
     for await (const chunk of request) body += chunk;
     requests.push(`${request.method} ${body}`.trim());
-    if (starting()) { response.statusCode = 426; response.end('{}'); return; }
+    if (await starting()) { response.statusCode = 426; response.end('{}'); return; }
     if (request.method === 'GET') { response.end(JSON.stringify({ pid, ready, ...state })); return; }
     response.statusCode = reply.status;
     response.end(JSON.stringify(reply.body));
@@ -134,6 +134,17 @@ test('restart waits for a bridge that is still starting before it calls it older
   const older = await runningBridge(t, { status: 202, body: {} }, {}, undefined, () => true);
   await assert.rejects(older.restart([], { startingMs: 0 }), /older/);
   assert.deepEqual(older.requests, ['GET']);
+});
+
+test('restart and stop wait for a bridge that needs longer than a second to answer', posix, async t => {
+  const next = nextBridge(t);
+  const slowly = async () => { await new Promise(answer => { setTimeout(answer, 1_500); }); return false; };
+  let first = true;
+  const restarting = await runningBridge(t, { status: 202, body: { pid: next } }, { restart: true }, () => restarting.become(next), () => first && !(first = false) && slowly());
+  assert.equal(await restarting.restart(), 0);
+  const stopping = await runningBridge(t, { status: 202, body: {} }, {}, () => stopping.become(next), slowly);
+  assert.equal(await stopBridge(['--data-dir', stopping.dir]), 0);
+  assert.deepEqual(stopping.requests, ['POST']);
 });
 
 test('start, stop and restart say that a restart is in progress, and ignore a record that is left over', posix, async t => {

@@ -27,6 +27,9 @@ function pointer({ dataDir, pointerPath }: Locations) {
   } catch { /* Missing or incomplete pointer. */ }
 }
 
+/** For a request that is not repeated: a healthy bridge on a busy computer can need more than a second to answer. */
+const ANSWER_MS = 10_000;
+
 async function lifecycle(target: NonNullable<ReturnType<typeof pointer>>, method: 'GET' | 'POST', body?: object, timeout = 1_000) {
   return fetch(`http://127.0.0.1:${target.port}/api/bridge/process`, {
     method, redirect: 'error', headers: { Authorization: `Bearer ${target.token}` }, signal: AbortSignal.timeout(timeout),
@@ -129,7 +132,7 @@ export async function stopBridge(args: string[]): Promise<number> {
     console.log('Bridge is not running.');
     return 0;
   }
-  const response = await lifecycle(target, 'POST');
+  const response = await lifecycle(target, 'POST', undefined, ANSWER_MS);
   if (!response) {
     if (!alive(target.pid)) {
       console.log('Bridge is not running.');
@@ -187,9 +190,10 @@ export async function restartBridge(argv: string[], launch: (args: string[]) => 
   assertNoRestart(paths);
   const target = pointer(paths);
   if (!target || !alive(target.pid)) return runBridgeStart(start, launch, true, deps.start);
-  let probe = await lifecycle(target, 'GET');
+  const ask = () => lifecycle(target, 'GET', undefined, ANSWER_MS);
+  let probe = await ask();
   // A bridge that is still starting answers 426 too, like one that is too old to know this address.
-  for (const until = Date.now() + deps.startingMs; probe?.status === 426 && Date.now() < until; probe = await lifecycle(target, 'GET')) await delay(100);
+  for (const until = Date.now() + deps.startingMs; probe?.status === 426 && Date.now() < until; probe = await ask()) await delay(100);
   if (!probe) throw new Error(`The bridge (PID ${target.pid}) does not respond. If it is no longer running, use ftown start. See ${paths.logPath}`);
   if (!(await running(target, probe))?.restart)
     throw new Error('The running bridge is older and cannot restart itself. This one time, run ftown stop and then ftown start. ' +
