@@ -67,7 +67,8 @@ test('status polls reuse the validated revision after payload expiry and detect 
   const handle = await open(path);
   const reads = t.mock.method(Object.getPrototypeOf(handle), 'read');
   await handle.close();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // A file that has just been written is read again each time.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() + 60_000 });
   const first = await controller.getPreviewStatus('sess-1', id, file.id);
   assert.ok(first.ok && first.preview.state === 'ready' && first.preview.gzipBytes);
   const count = reads.mock.callCount();

@@ -147,6 +147,17 @@ test('restart and stop wait for a bridge that needs longer than a second to answ
   assert.deepEqual(stopping.requests, ['POST']);
 });
 
+test('start recognises a bridge that is slow to answer or still starting', posix, async t => {
+  const start = (() => assert.fail('must not start a second bridge')) as unknown as typeof spawn;
+  let first = true;
+  const slow = await runningBridge(t, { status: 202, body: {} }, {}, undefined, async () => { await new Promise(answer => { setTimeout(answer, 1_500); }); return false; });
+  assert.equal(await runBridgeStart(['--data-dir', slow.dir], launch, true, start), 0);
+  const starting = await runningBridge(t, { status: 202, body: {} }, {}, undefined, () => first && !(first = false));
+  assert.equal(await runBridgeStart(['--data-dir', starting.dir], launch, true, start), 0);
+  assert.deepEqual(starting.requests, ['GET', 'GET']);
+  for (const bridge of [slow, starting]) assert.equal(bridge.printed(), `Bridge already running (PID ${process.pid}).`);
+});
+
 test('start, stop and restart say that a restart is in progress, and ignore a record that is left over', posix, async t => {
   const dir = dataDir(t), args = ['--data-dir', dir], next = nextBridge(t);
   const start = (() => { throw new Error('started'); }) as unknown as typeof spawn;
