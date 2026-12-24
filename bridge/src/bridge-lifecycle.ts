@@ -48,7 +48,8 @@ function alive(pid: number): boolean {
 
 function assertNoRestart(paths: Locations): void {
   const pid = pendingRestart(paths.home);
-  if (pid) throw new Error(`A restart is in progress; the next bridge has PID ${pid}. Try again when it is ready. See ${paths.logPath}`);
+  if (pid) throw new Error(`A restart is in progress; the next bridge has PID ${pid}. Try again when it is ready. ` +
+    `If it never is, run kill ${pid}, then ftown start with your usual options. See ${paths.logPath}`);
 }
 
 function openLog(file: string) {

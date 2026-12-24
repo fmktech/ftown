@@ -328,6 +328,10 @@ terminal or service manager. `ftown restart` does not support Windows. A bridge
 from before 0.30.119 cannot restart itself: once, use `ftown stop`, then
 `ftown start` with your options.
 
+A bridge that was started through `npx` runs from the installed copy after a
+restart. It can then update itself, so automatic updates become active unless you
+started it with `--no-allow-updates` or add that option to `ftown restart`.
+
 `ftown start --solo` and `ftown start --local` remain foreground commands unless
 you pass `--background`. These modes can check npm at startup. Use `--no-update`
 to skip that check, or set `FTOWN_NO_AUTO_UPDATE=1` to also skip periodic

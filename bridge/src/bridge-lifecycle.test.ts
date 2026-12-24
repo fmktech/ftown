@@ -142,7 +142,7 @@ test('start, stop and restart say that a restart is in progress, and ignore a re
   const waits = { start, startingMs: 0, exitMs: 0, readyMs: 0 };
   t.mock.method(console, 'log', () => {});
   recordRestart(resolveFtownHome(dir), next);
-  const message = new RegExp(`A restart is in progress; the next bridge has PID ${next}\\.`);
+  const message = new RegExp(`A restart is in progress; the next bridge has PID ${next}\\. Try again when it is ready\\. If it never is, run kill ${next}, then ftown start with your usual options\\.`);
   await assert.rejects(runBridgeStart(args, launch, true, start), message);
   await assert.rejects(stopBridge(args), message);
   await assert.rejects(restartBridge(args, launch, waits), message);
