@@ -156,20 +156,21 @@ describe("paste", () => {
     expect(t.commands.at(-1)).toMatchObject({ type: "paste_session_images", payload: { bridgeId: "b1", sessionId: "s1", bracketed: true, uploadIds: [(t.commands[0].payload as { uploadId: string }).uploadId] } });
   });
 
-  it("keeps the order of pastes in one session, and does not let one session hold up another", async () => {
-    const held: Record<string, () => void> = {};
+  it("keeps the order of two pastes when the first one takes longer", async () => {
+    let release!: () => void; const released = new Promise<void>(resolve => { release = resolve; });
     const t = setup({ handler: async command => {
-      const { sessionId, totalBytes } = command.payload as { sessionId: string; totalBytes: number };
-      if (sessionId === "s1" && totalBytes === PNG.length) await new Promise<void>(resolve => { held.s1 = resolve; });
-      return { requestId: command.requestId, success: true, data: { state: "complete", path: `/data/${sessionId}-${totalBytes}.png` } };
+      const { totalBytes } = command.payload as { totalBytes: number };
+      if (totalBytes === PNG.length) await released;
+      return { requestId: command.requestId, success: true, data: { state: "complete", path: `/data/${totalBytes}.png` } };
     } });
+    const second = new File([PNG, "more"], "b.png"); const readSecond = vi.spyOn(second, "arrayBuffer");
     t.paste("", [picture()]);
-    t.paste("", [new File([PNG, "more"], "b.png")]);
-    await waitFor(() => expect(held.s1).toBeTypeOf("function"));
-    t.select("s2"); t.paste("", [picture()]);
-    await waitFor(() => expect(t.bytes()).toEqual([`/data/s2-${PNG.length}.png`]));
-    t.select("s1"); held.s1();
-    await waitFor(() => expect(t.bytes().slice(1)).toEqual([`/data/s1-${PNG.length}.png`, `/data/s1-${PNG.length + 4}.png`]));
+    await notice("Sending image to linux-box…");
+    t.paste("", [second]);
+    await act(() => new Promise<void>(resolve => { setTimeout(resolve); }));
+    expect(readSecond).not.toHaveBeenCalled(); expect(t.bytes()).toEqual([]);
+    release();
+    await waitFor(() => expect(t.bytes()).toEqual([`/data/${PNG.length}.png`, `/data/${PNG.length + 4}.png`]));
   });
 
   it.each([
@@ -216,6 +217,7 @@ describe("Ctrl+V", () => {
   it.each<[string, ShellType, unknown]>([
     ["a host with a clipboard", "claude", { images: true, host: true }],
     ["a bridge that does not report it", "claude", undefined],
+    ["a bridge that does not know it yet", "claude", { images: true }],
     ["a plain shell", "shell", { images: true, host: false }],
     ["another agent", "codex", { images: true, host: false }],
   ])("stays the program's key for %s", (_name, shellType, clipboard) => {
@@ -242,14 +244,6 @@ describe("Ctrl+V", () => {
     t.ctrlV("v", "Period"); expect(read).toHaveBeenCalledTimes(1);
     t.ctrlV("м", "KeyV", 86); expect(read).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(t.bytes()).toEqual(["\x0b", "hello", "hello"]));
-  });
-
-  it("says so when the text arrives after a switch to another session", async () => {
-    onMac(); const t = setup(); let deliver!: (value: unknown) => void;
-    read.mockReturnValue(new Promise(resolve => { deliver = resolve; }));
-    t.ctrlV(); t.select("s2"); deliver(items({ "text/plain": new Blob(["hello"]) }));
-    await notice("Session s1 is no longer shown. The text was not pasted.");
-    expect(t.bytes()).toEqual([]);
   });
 
   it("points to Cmd+V when the browser refuses", async () => {

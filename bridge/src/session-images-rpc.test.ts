@@ -31,7 +31,7 @@ async function setup(t: TestContext, options: { permission?: string } = {}) {
     checks.push(permission);
     if (permission !== (options.permission ?? 'control')) throw new BridgeSecurityError('permission_denied');
   } } } as unknown as BridgeSecurityService;
-  const deps: Partial<CommandRpcDeps> = { bridgeId: 'bridge', security, sessionImages: images, hostClipboard: async () => false,
+  const deps: Partial<CommandRpcDeps> = { bridgeId: 'bridge', security, sessionImages: images, hostClipboard: () => false,
     writeTerminal: (id, data) => { if (id !== 'running') return false; written.push([id, data]); return true; },
     sessionController: { get: (id: string) => store.loadSession(id), list: () => store.listSessions() } as unknown as SessionController };
   const send = async (type: string, payload: Record<string, unknown>, extra: Partial<CommandRpcDeps> = {}) => {
@@ -89,6 +89,7 @@ test('a browser that may only read can neither upload nor paste', async t => {
 test('the session list says that images are accepted and whether the computer has a clipboard', async t => {
   const { send } = await setup(t);
   assert.deepEqual((((await send('list_sessions', {})).data) as { clipboard?: unknown }).clipboard, { images: true, host: false });
+  assert.deepEqual((((await send('list_sessions', {}, { hostClipboard: () => undefined })).data) as { clipboard?: unknown }).clipboard, { images: true });
   assert.equal('clipboard' in ((await send('list_sessions', {}, { hostClipboard: undefined })).data as object), false);
 });
 

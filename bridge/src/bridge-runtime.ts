@@ -1391,8 +1391,8 @@ program
     const sessionImages = new SessionImages(store);
     partialStartup.push(() => sessionImages.close());
     const readHostClipboard = hostClipboard();
-    // Ask now, so the first session list does not wait for the clipboard tools.
-    void readHostClipboard();
+    // Ask now, so the first session list usually has the answer.
+    readHostClipboard();
     const maintenance = maintenanceTasks({
       'refresh project boards': refreshProjects,
       'check waiting questions': () => coordination.escalateOrphanedParentItems(),

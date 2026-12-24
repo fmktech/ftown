@@ -37,8 +37,8 @@ export interface PasteSessionImagesPayload {
 /** Part of the `list_sessions` answer. A bridge that leaves it out cannot receive images. */
 export interface BridgeClipboardInfo {
   images: true;
-  /** Whether programs on this computer can read a clipboard there. */
-  host: boolean;
+  /** Whether programs on this computer can read a clipboard there. Left out until the bridge knows. */
+  host?: boolean;
 }
 
 /** The real type of a file, from its first bytes. Names and declared types are not used. */

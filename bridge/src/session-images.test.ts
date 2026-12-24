@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, rm, stat, utimes } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -74,6 +74,21 @@ test('wrong size, hash, type or payload stores nothing', async t => {
     await assert.rejects(chunk(bytes, 0, { uploadId: randomUUID(), ...fields }), code('invalid'), JSON.stringify(fields));
   }
   assert.equal(existsSync(join(dataDir, 'sessions', 'one', 'pasted-images')), false);
+});
+
+test('a file that is not an image is refused at its first chunk, not after the whole upload', async t => {
+  const { chunk } = await setup(t);
+  const bytes = Buffer.alloc(SESSION_IMAGE_CHUNK_BYTES * 2, 'text'); const uploadId = randomUUID();
+  await assert.rejects(chunk(bytes, 0, { uploadId }), code('unsupported_type'));
+});
+
+test('a folder for images that is a link is refused, and nothing is written behind it', async t => {
+  const { dataDir, send } = await setup(t);
+  const outside = join(dataDir, 'outside'); await mkdir(outside, { mode: 0o755 });
+  await symlink(outside, join(dataDir, 'sessions', 'one', 'pasted-images'));
+  t.mock.method(console, 'error', () => {});
+  await assert.rejects(send(png(100)), code('storage'));
+  assert.deepEqual(await readdir(outside), []);
 });
 
 test('one upload cannot change its size or hash between chunks', async t => {

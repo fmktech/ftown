@@ -21,12 +21,15 @@ const LINUX_TOOLS = [
   { display: 'DISPLAY', file: 'xclip', args: ['-selection', 'clipboard', '-t', 'TARGETS', '-o'], unreachable: /can't open display/i },
 ] as const;
 
-/** Whether programs in this bridge's sessions can read a clipboard on this computer. */
-export function hostClipboard(options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; run?: RunTool; wsl?: () => boolean; now?: () => number } = {}): () => Promise<boolean> {
+/**
+ * Whether programs in this bridge's sessions can read a clipboard on this computer. Answers at once with what is known, undefined
+ * before the first check has finished, and checks again in the background: a clipboard tool that hangs delays no one.
+ */
+export function hostClipboard(options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; run?: RunTool; wsl?: () => boolean; now?: () => number } = {}): () => boolean | undefined {
   const { platform = osPlatform(), env = process.env, run = runTool, wsl = detectWsl2, now = Date.now } = options;
-  if (platform !== 'linux' || wsl()) return async () => true;
+  if (platform !== 'linux' || wsl()) return () => true;
   let checkedAt = -Infinity;
-  let answer: Promise<boolean> | undefined;
+  let answer: boolean | undefined;
   const check = async () => {
     for (const tool of LINUX_TOOLS) {
       if (!env[tool.display]) continue;
@@ -36,12 +39,10 @@ export function hostClipboard(options: { platform?: NodeJS.Platform; env?: NodeJ
     return false;
   };
   return () => {
-    if (answer && now() - checkedAt < RECHECK_MS) return answer;
-    checkedAt = now();
-    const next = check().catch(() => false);
-    // Only the first answer is worth waiting for. Later ones replace it when they are there, so a hanging tool delays no one.
-    if (!answer) return answer = next;
-    void next.then(() => { answer = next; });
+    if (now() - checkedAt >= RECHECK_MS) {
+      checkedAt = now();
+      void check().catch(() => false).then(result => { answer = result; });
+    }
     return answer;
   };
 }

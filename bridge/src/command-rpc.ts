@@ -112,8 +112,8 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   sessionBoard?: SessionBoardSource;
   /** Images pasted in a browser; with `hostClipboard` it is announced in the session list. */
   sessionImages?: Pick<SessionImages, 'upload' | 'finished'>;
-  /** Whether programs on this computer can read a clipboard here. */
-  hostClipboard?: () => Promise<boolean>;
+  /** Whether programs on this computer can read a clipboard here; undefined until that is known. */
+  hostClipboard?: () => boolean | undefined;
   /** Types into a session's terminal; false when it has none. */
   writeTerminal?: (sessionId: string, data: string) => boolean;
   /** One-step replacement of a session in its current directory. */
@@ -678,7 +678,8 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           // Only this bridge's own sessions: a data dir can still hold records of another bridge identity (a shared dir, or one left
           // from before an identity reset), and browsers reject a whole list that names any other bridge.
           const sessions = (await sessionController.list()).filter(session => session.bridgeId === bridgeId);
-          const clipboard: BridgeClipboardInfo | undefined = deps.sessionImages && deps.hostClipboard ? { images: true, host: await deps.hostClipboard() } : undefined;
+          const host = deps.hostClipboard?.();
+          const clipboard: BridgeClipboardInfo | undefined = deps.sessionImages && deps.hostClipboard ? { images: true, ...(host !== undefined && { host }) } : undefined;
           response = { requestId: command.requestId, success: true, data: { bridgeId, sessions: sessions.map(toDashboardWireSession), ...(clipboard && { clipboard }), ...(eventPosition && { eventPosition }) } };
           break;
         }

@@ -244,10 +244,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     const insert = insertInto(sessionId);
     const paste = { sessionId, bridgeId, insert, bracketed: term.modes.bracketedPasteMode, session: sessionName || "The session", computer: bridgeIdentity?.name || "The session's computer", offline: !!offlineNotice };
     const start = (value: PasteChoice) => {
-      if (value.kind === "text") {
-        if (!insert(value.text)) clipboard.showPasteNotice({ tone: "error", text: sessionIdRef.current === sessionId
-          ? `${paste.session} cannot take input now. The text was not pasted.` : `${paste.session} is no longer shown. The text was not pasted.` });
-      }
+      if (value.kind === "text") insert(value.text);
       else if (value.kind === "files") clipboard.pasteImages({ ...paste, files: value.files });
     };
     if (choice instanceof Promise) {
