@@ -45,6 +45,7 @@ const SEND_BUFFER_LIMIT = 2 * 1024 * 1024;
 const SEND_POLL_MS = 2;
 /** A link with data to send closes after this long without life. Node reports a TCP batch as sent only when all of it is, which can take most of a minute. */
 const LINK_STALL_MS = 60_000;
+const HELD_CHECK_MS = 5_000;
 export const MAX_LINK_SDP_CHARS = 20_000;
 
 const HYBRID_ATTRIBUTE = 'a=x-ftown-peer-tls';
@@ -287,6 +288,7 @@ class PeerLink {
   private lastUsed = Date.now();
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
+  private heldTimer?: ReturnType<typeof setInterval>;
   private readonly openTimer: ReturnType<typeof setTimeout>;
   private readonly openWaiters: Array<(open: boolean) => void> = [];
 
@@ -466,6 +468,7 @@ class PeerLink {
     this.resolveClosed();
     this.roster?.close();
     clearTimeout(this.openTimer); if (this.idleTimer) clearTimeout(this.idleTimer);
+    clearInterval(this.heldTimer);
     for (const waiter of this.openWaiters.splice(0)) waiter(false);
     for (const id of this.pending.keys()) this.takePending(id)?.reject(new PeerLinkError('lost'));
     this.failWaiting();
@@ -480,13 +483,22 @@ class PeerLink {
     this.holds += 1;
     // The pending idle check can be a full idle period away, which is too late for a keepalive.
     if (this.holds === 1 && !this.physical) this.armIdle(this.owner.timings.idleMs / 2);
+    if (this.holds === 1) this.watchHeld();
     let held = true;
     return () => {
       if (!held) return;
       held = false;
       this.holds -= 1;
+      if (this.holds === 0) clearInterval(this.heldTimer);
       this.lastUsed = Date.now();
     };
+  }
+
+  /** Without a waiting frame or request nothing else would notice that written bytes never leave. An empty buffer is life, and a healthy link that
+   *  is quiet empties its buffer, also through a tunnel. */
+  private watchHeld(): void {
+    this.heldTimer = setInterval(() => { this.observeSendBuffer(); if (this.stalled) this.close('send stalled'); }, HELD_CHECK_MS);
+    this.heldTimer.unref?.();
   }
 
   private armIdle(delay: number): void {

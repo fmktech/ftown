@@ -11,6 +11,7 @@ import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError
 import { ROSTER_PREFIX } from './workspace/peer-sync.js';
 import { createPeerPqIdentity, type PeerPqIdentity } from './peer-pq-identity.js';
 import { wrapPeerTlsChannel } from './peer-tls-channel.js';
+import { trio } from './peer-trio-fixtures.test.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 import type { InboundTransportContext, SecureEnvelope } from './security/protocol.js';
 
@@ -1247,7 +1248,7 @@ class DoubleChannel extends SlowChannel {
 /** A link over a SlowChannel that holds one written frame of `fill` bytes, with a mocked clock. `checks` counts reads of the roster and of the trust store. */
 async function slowLink(t: TestContext, { dc = new SlowChannel(), fill = FULL + 100 }: { dc?: SlowChannel; fill?: number } = {}) {
   const [self, other] = await members();
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
   const checks = { roster: 0, trust: 0 };
   const lines: string[] = [];
   let sendRoster: (frame: string) => boolean = () => false;
@@ -1268,7 +1269,8 @@ async function slowLink(t: TestContext, { dc = new SlowChannel(), fill = FULL + 
   const seen = async () => { await settle(); return outcomes.splice(0); };
   /** A request that stays unanswered; it rejects when the link closes. */
   const request = () => { void b.links.exchange('other', envelope(self, other, outbound('lan')), 300_000, false, 15_000).then(() => {}, () => {}); };
-  return { b, dc, checks, send, track, tick, advance, seen, settle, request, roster: (frame = 'frame') => sendRoster(frame), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
+  const hold = () => b.links.holdLink(inbound('lan'));
+  return { b, dc, checks, send, hold, track, tick, advance, seen, settle, request, roster: (frame = 'frame') => sendRoster(frame), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
     reason: () => /, ([^,]+)\)$/.exec(lines.at(-1) ?? '')?.[1], sent: () => dc.sent.splice(0).map(String) };
 }
 
@@ -1590,6 +1592,110 @@ test('a write that the channel refuses is no life', async t => {
   assert.equal(open(), true);
   await advance(100);
   assert.equal(open(), false);
+});
+
+const STUCK = 1024 * 1024;
+
+test('a held link closes when its buffer stands still for 60 s, although no request and no frame waits', async t => {
+  const { hold, advance, open, reason } = await slowLink(t, { fill: STUCK });
+  hold();
+  await advance(59_900);
+  assert.equal(open(), true);
+  await advance(5_100);
+  assert.deepEqual([open(), reason()], [false, 'send stalled']);
+});
+
+for (const [name, everyMs, life] of [
+  ['its buffer empties in one step every 45 s', 45_000, ({ dc, send }) => { dc.buffered = 0; void send(Buffer.alloc(STUCK)); }],
+  ['its buffer shrinks by a byte every 50 s', 50_000, ({ dc }) => { dc.buffered -= 1; }],
+  ['something arrives every 50 s', 50_000, ({ dc }) => { dc.receive(Buffer.of(0)); }],
+] as [string, number, (link: Awaited<ReturnType<typeof slowLink>>) => void][]) {
+  test(`a held link with bytes to send stays open while ${name}`, async t => {
+    const link = await slowLink(t, { fill: STUCK });
+    link.hold();
+    for (let ms = 0; ms < 660_000; ms += everyMs) { await link.advance(everyMs); life(link); }
+    assert.equal(link.open(), true);
+    await link.advance(70_000);
+    assert.equal(link.open(), false);
+  });
+}
+
+test('a held link with nothing to send stays open for hours, and a later burst does not count them', async t => {
+  const { dc, send, hold, tick, advance, open } = await slowLink(t, { fill: 1 });
+  dc.buffered = 0;
+  hold();
+  for (let minutes = 0; minutes < 180; minutes++) await tick(60_000);
+  assert.equal(open(), true);
+  void send(Buffer.alloc(STUCK));
+  await advance(59_900);
+  assert.equal(open(), true);
+  await advance(5_100);
+  assert.equal(open(), false);
+});
+
+test('only a held link is watched, by one timer that reads nothing but the buffer, until the last release or its end', async t => {
+  const { dc, checks, hold, advance } = await slowLink(t, { fill: 1 });
+  dc.buffered = 0;
+  const reads = async () => { dc.reads = 0; await advance(20_000); return dc.reads; };
+  assert.equal(await reads(), 0);
+  const first = hold(), second = hold();
+  checks.roster = checks.trust = 0;
+  assert.equal(await reads(), 4);
+  assert.deepEqual(checks, { roster: 0, trust: 0 });
+  first(); first();
+  assert.equal(await reads(), 4);
+  second();
+  assert.equal(await reads(), 0);
+  const third = hold();
+  assert.equal(await reads(), 4);
+  dc.close();
+  assert.equal(await reads(), 0);
+  third();
+  assert.equal(await reads(), 0);
+});
+
+test('the watch of a held link does not keep the process alive', async t => {
+  const [self, other] = await members();
+  const b = pinnedBridge(t, self, [other]);
+  openLan(b, other);
+  const started = t.mock.method(globalThis, 'setInterval').mock;
+  b.links.holdLink(inbound('lan'));
+  assert.deepEqual(started.calls.map(call => call.result?.hasRef()), [false]);
+});
+
+test('a held link through a real third bridge empties its buffer after any traffic, so it closes only when bytes really stay', { timeout: 120_000 }, async t => {
+  const { a, b, c } = await trio(t);
+  const signal = new AbortController().signal;
+  assert.equal(await a.forwarder.dial(b.endpoint, [c.endpoint], signal), true);
+  await b.until(() => b.links.network(a.id) === 'forwarded');
+  let skew = 0;
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const pass = (ms: number) => { for (let left = ms; left > 0; left -= 5_000) { skew += 5_000; t.mock.timers.tick(5_000); } };
+  const ends = [[a, b], [b, a]].map(([end, other]) => {
+    Object.assign(end.links, { now: () => performance.now() + skew });
+    const { endpointId, channel, network } = end.links.preferredLink(other.id)!;
+    assert.equal(network, 'forwarded');
+    const { links } = end.links as unknown as { links: Set<{ inboundChannel: string; dc: LinkDataChannel }> };
+    const { dc } = [...links].find(link => link.inboundChannel === channel)!;
+    end.links.holdLink(channel);
+    return { open: () => end.links.isLinkOpen(endpointId, channel), buffered: () => dc.bufferedAmount!(), stick: () => { dc.bufferedAmount = () => STUCK; },
+      send: (bytes: number) => end.links.sendOnLink(endpointId, channel, Buffer.alloc(bytes), signal) };
+  });
+  // Below, at and above the sizes and counts at which the far end returns credit.
+  for (const [bytes, frames] of [[1, 1], [4_099, 1], [61_441, 4], [61_441, 5], [2, 255], [2, 257], [977, 700]]) {
+    await Promise.all(ends.flatMap(end => Array.from({ length: frames }, () => end.send(bytes))));
+    assert.ok(ends.some(end => end.buffered() > 0), 'the buffer counts what the far end has not credited');
+    while (ends.some(end => end.buffered() > 0)) { t.signal.throwIfAborted(); await new Promise(resolve => setImmediate(resolve)); }
+    pass(180_000);
+    assert.deepEqual(ends.map(end => end.open()), [true, true], `${frames} frames of ${bytes} bytes`);
+  }
+
+  // The same link closes once its bytes stay.
+  ends[0].stick();
+  pass(55_000);
+  assert.equal(ends[0].open(), true);
+  pass(10_000);
+  assert.equal(ends[0].open(), false);
 });
 
 test('having no signaling path does not erase a refusal for 10 minutes, but the outcome of a later dial does', async t => {
