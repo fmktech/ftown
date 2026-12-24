@@ -71,7 +71,7 @@ const ASKS_SOMETHING = new RegExp("[?\\uFF1F\\u061F]|\\b(" + [
   "you", "your", "yours", "please", "reply", "respond", "answer", "confirm", "tell me", "let me", "let us", "want me", "should (i|we)", "shall (i|we)", "can (i|we)", "may (i|we)",
   "need", "needs", "needed", "required", "requires", "wait", "waits", "waiting", "await", "awaits", "awaiting", "pending", "blocked", "missing", "cannot", "can't", "can\u2019t", "unable", "until", "unless", "once",
   "review", "approve", "approval", "permission", "sign[- ]?off", "go[- ]?ahead", "merge", "ready (to|for)", "choose", "choice", "pick", "decide", "decision", "which", "whether", "question", "questions",
-  "check", "look", "try", "help", "input", "feedback",
+  "check", "look", "try", "say", "next", "help me", "help us", "input from", "feedback",
 ].join("|") + ")\\b", "i");
 /** Common English words, and no letter outside A to Z: the words above say nothing about a text in another language. */
 const ENGLISH = /\b(the|and|are|were|with|this|that|from|all|have)\b/i;

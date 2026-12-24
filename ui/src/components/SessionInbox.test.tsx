@@ -381,6 +381,36 @@ it.each([
   expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
 });
 
+/** The requests the review of #411 found shown as finished work. */
+it.each([
+  "PR #398 is ready for your review.",
+  "Ready to merge: merge PR #12 when you are happy with it.",
+  "Waiting on your go-ahead to deploy.",
+  "Awaiting approval for the production deploy.",
+  "I need the API token before I can continue.",
+  "Should I deploy to production",
+  "Which database do you want: Postgres or SQLite",
+  "Blocked: the vault password is missing.",
+  "Let us know how to go on.",
+  "Needs review before merge.",
+  "The migration is prepared. Run it from your laptop with admin rights.",
+  "Outcome: feature built. Next: say go and I deploy.",
+  "Want me to delete the old branch",
+  "Escolha entre Postgres e SQLite.",
+  "Por favor, revise a migração.",
+  "Preciso da sua aprovação para publicar.",
+  "Bitte bestätigen, dass ich deployen darf.",
+  "Veuillez approuver la migration.",
+  "請確認後回覆。",
+  "確認してください。",
+  "The migration is ready and tested on a copy of the data. All 214 checks pass. Waiting on your go-ahead to deploy it to production.",
+])("keeps the reviewed request %j among the questions", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
+});
+it.each(["Outcome: PR merged. Checks: all green. PR: https://github.com/o/r/pull/1", "Fixed the input field. Help page updated."])("still takes %j for finished work", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(true);
+});
+
 it("shows the whole text of a finished note without a tap, and the start and the end of a long one", () => {
   const short = "The export is finished. The three files are in the shared folder. " + "Every step of it is described there. ".repeat(10).trim();
   const long = `The start of it. ${"All the middle parts are here. ".repeat(40)}The very last words.`;
