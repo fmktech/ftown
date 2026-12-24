@@ -24,7 +24,9 @@ import { requestNativeBridge, startNativeClientListener } from './native-client-
 import { WorkspaceRuntime } from './runtime.js';
 import { isolatedEnv } from '../../../scripts/test-env/real-config-env.mjs';
 
-test('an approved native client reads and controls a strict bridge through the locked local dashboard', { timeout: 30_000 }, async t => {
+// Only ends a hung run. The test starts the CLI seven times, one after another: 5 s on an idle machine, 17 s with eight copies on three
+// cores, and over 30 s on a busier one.
+test('an approved native client reads and controls a strict bridge through the locked local dashboard', { timeout: 120_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'ftown-native-client-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const writerDir = join(root, 'writer');

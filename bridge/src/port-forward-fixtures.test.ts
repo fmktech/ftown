@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { connect, createServer, Server, Socket } from 'node:net';
@@ -8,12 +8,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
+import { freePort, hasIPv6, listen } from './free-port.test.js';
 import { PortForwarder } from './port-forward.js';
 import {
   PORT_FORWARD_CREDIT, PORT_FORWARD_DATA, PORT_FORWARD_MAX_FRAME, PORT_FORWARD_MAX_UNCREDITED_FRAMES, PORT_FORWARD_RESET, PORT_FORWARD_WINDOW,
   type PortForwardAdded, type PortForwardInfo, type PortForwardLimits, type PortForwardLink, type PortForwardLinks, type PortForwardOpen,
   type PortForwardReply, type PortForwardTimings,
 } from './port-forward-protocol.js';
+export { freePort, hasIPv6, listen };
 
 /** Two forwarders with real TCP sockets on both ends, joined by an in-memory link that tests can break, delay and inspect. */
 
@@ -471,13 +473,6 @@ export class TestServer {
   }
 }
 
-export async function listen(server: Server, port: number, host: string, ipv6Only = false): Promise<number> {
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen({ port, host, ipv6Only }, () => { server.off('error', reject); resolve(); });
-  });
-  return (server.address() as { port: number }).port;
-}
 /** 'open', or the error code of a failed connection. Linux reports a connection that was accepted and reset at once as ECONNRESET. */
 export async function reach(port: number, host = '127.0.0.1'): Promise<string> {
   const socket = connect(port, host);
@@ -487,32 +482,6 @@ export async function reach(port: number, host = '127.0.0.1'): Promise<string> {
       socket.once('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'ECONNRESET' ? 'open' : error.code ?? 'error'));
     }), `an answer from ${host}:${port}`);
   } finally { socket.on('error', () => {}); socket.destroy(); }
-}
-async function canListen(port: number, host: string): Promise<boolean> {
-  const server = createServer();
-  try { await listen(server, port, host, host.includes(':')); } catch { return false; }
-  await new Promise<void>(resolve => { server.close(() => resolve()); });
-  return true;
-}
-export const hasIPv6 = await canListen(0, '::1');
-/**
- * 128 ports that only this process uses among parallel test processes: it holds the first one as long as it lives. They lie below the
- * ephemeral ranges of Linux and macOS, so no outgoing connection and no listen(0) of another process takes one either.
- */
-const BLOCK = 128;
-const claim = createServer(socket => { socket.destroy(); }).unref();
-const block = await (async () => {
-  for (;;) {
-    const first = 20_000 + randomInt(0, 99) * BLOCK;
-    try { await listen(claim, first, '127.0.0.1'); return first; } catch { /* another process has it */ }
-  }
-})();
-let given = 0;
-export async function freePort(): Promise<number> {
-  for (;;) {
-    const port = block + 1 + given++ % (BLOCK - 1);
-    if (await canListen(port, '127.0.0.1') && (!hasIPv6 || await canListen(port, '::1'))) return port;
-  }
 }
 const tcpHandles = () => process.getActiveResourcesInfo().filter(name => /^TCP(Socket|Server)Wrap$|^ConnectWrap$/.test(name)).length;
 

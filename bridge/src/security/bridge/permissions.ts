@@ -192,6 +192,8 @@ export function classifyCommand(command: string, payload?: ApplicationJson): Ope
   if (command === 'get_pull_request_review' || command === 'get_pull_request_review_chunk') return sessionId && sessionId.length <= 200 ? result('read', command, sessionId) : deny();
   if (command === 'session_preview_status' || command === 'session_preview_chunk') return sessionId && sessionId.length <= 200 ? result('read', command, sessionId) : deny();
   if (command === 'preview_chat_list' || command === 'preview_chat_send' || command === 'preview_chat_reply') return sessionId && sessionId.length <= 200 ? result(command === 'preview_chat_list' ? 'read' : 'control', command, sessionId) : deny();
+  // The same permission as terminal input: both put text into the session.
+  if (command === 'upload_session_image' || command === 'paste_session_images') return sessionId && sessionId.length <= 200 ? result('control', command, sessionId) : deny();
   if (readCommands.has(command)) return result('read', command, sessionId);
   if (controlCommands.has(command)) return result('control', command, sessionId);
   if (adminCommands.has(command)) return result('admin', command, sessionId);

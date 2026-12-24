@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { freePort } from './free-port.test.js';
 import { hookHarness, installProxyStub } from './hook-stubs.test.js';
 
 const SCRIPT = fileURLToPath(new URL('../hooks/ftown-antigravity-hook.sh', import.meta.url));
@@ -102,7 +103,6 @@ interface ScriptResult {
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
-  elapsedMs: number;
   endedAt: number;
   proxyRequest?: { method: string; path: string; timeoutMs: number };
 }
@@ -117,7 +117,6 @@ interface RunOptions {
 
 /** Spawns the wrapper with bash, writes the payload and explicitly ends stdin. */
 function runHook(stdin: string, env: Record<string, string | undefined>, options: RunOptions = {}): Promise<ScriptResult> {
-  const started = Date.now();
   return new Promise((resolve, reject) => {
     const harness = hookHarness(HOOK_CLI, TSX_LOADER);
     const bin = dirname(harness);
@@ -144,8 +143,7 @@ function runHook(stdin: string, env: Record<string, string | undefined>, options
         signal,
         stdout,
         stderr,
-        elapsedMs: Date.now() - started,
-        endedAt: Date.now(),
+        endedAt: performance.now(),
         ...(proxyFile && existsSync(proxyFile) ? { proxyRequest: JSON.parse(readFileSync(proxyFile, 'utf8')) } : {}),
       });
     });
@@ -504,11 +502,9 @@ describe('antigravity hook script robustness', () => {
 
   it('exits 0 with one visible stderr line when the bridge is unreachable', async () => {
     const stub = await startStubBridge();
-    const closedPort = stub.port;
-    await stub.close();
     const result = await runHook(
       payload({ hookEventName: 'PreToolUse', toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'ls' } } }),
-      hookEnv(stub, { FTOWN_HOOK_PORT: String(closedPort) }),
+      hookEnv(stub, { FTOWN_HOOK_PORT: String(await freePort()) }),
     );
     assert.equal(result.exitCode, 0);
     assert.equal(result.stdout, '');
@@ -524,7 +520,7 @@ describe('antigravity hook script robustness', () => {
       {
         onSpawn: (child) => {
           void stub.firstRequest.then(() => {
-            setTimeout(() => { killedAt = Date.now(); child.kill('SIGTERM'); }, 100);
+            setTimeout(() => { killedAt = performance.now(); child.kill('SIGTERM'); }, 100);
           });
         },
       },
