@@ -330,3 +330,9 @@ test('a start that fails after port forwarding was attached closes it', () => {
   for (const close of cleanups) close();
   assert.deepEqual(closed, ['closed']);
 });
+
+test('the bridge pointer appears only once the local API accepts secured requests', () => {
+  const source = indexTree.getFullText(), at = (text: string) => { const index = source.indexOf(text); assert.notEqual(index, -1, text); return index; };
+  assert.ok(at('localApiServer.setSecurity(security, ') < at('let bridgePointerPublished = false'));
+  assert.ok(at('localApiServer.setPeerControl(peerControl, ') < at('let bridgePointerPublished = false'));
+});
