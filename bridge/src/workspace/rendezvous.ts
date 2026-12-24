@@ -228,8 +228,8 @@ export class WorkspaceRendezvous {
   private async repeatRemovals(): Promise<void> {
     if (this.repeating) return;
     this.repeating = true;
-    // Failed in this pass: tried again only after all others, so one of them cannot hold up the rest.
-    const failed = new Set<string>();
+    // Refused in this pass: tried again only after all others, so one of them cannot hold up the rest.
+    const refused = new Set<string>();
     try {
       while (!this.stop.signal.aborted) {
         const context = this.context();
@@ -239,8 +239,8 @@ export class WorkspaceRendezvous {
         const key = (id: string) => `${namespace}:${rendezvousAddress(roster.workspaceId, id)}`;
         const waiting = roster.revoked.filter(id => this.removedBefore!.has(id) && this.synced.get(key(id)) !== 0);
         if (!waiting.length) return;
-        if (waiting.every(id => failed.has(id))) failed.clear();
-        const next = waiting.filter(id => !failed.has(id)).at(-1)!;
+        if (waiting.every(id => refused.has(id))) refused.clear();
+        const next = waiting.filter(id => !refused.has(id)).at(-1)!;
         let wait = REPEAT_SPACING_MS;
         if (this.broker!.recentRequests() < REPEAT_BUSY_REQUESTS) {
           try {
@@ -249,7 +249,11 @@ export class WorkspaceRendezvous {
             await this.broker!.grant({ type: 'grant', authority, peer: rendezvousAddress(roster.workspaceId, next),
               revision: leaseOrdering(roster), grant: null }, this.stop.signal);
             this.synced.set(key(next), 0);
-          } catch { failed.add(next); wait = GRANT_RETRY_MS; }
+          } catch (error) {
+            // Any other failure is about the broker or the network, not about this entry: it keeps its place.
+            if (error instanceof RendezvousBrokerError && error.status === 409) refused.add(next);
+            wait = GRANT_RETRY_MS;
+          }
         }
         await waitForRendezvous(wait, this.stop.signal);
       }

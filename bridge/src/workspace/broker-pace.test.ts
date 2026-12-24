@@ -126,3 +126,46 @@ test('a removal while the bridge runs does not wait for the retry of another mes
   await assert.rejects(rendezvous.refreshGrants(), { status: 409 });
   assert.deepEqual(sent, [removed[0], writerId].map(id => rendezvousAddress(workspaceId, id)));
 });
+
+for (const [name, failure] of Object.entries({
+  'no network': () => { throw new TypeError('fetch failed'); },
+  'a broker that is down': () => Response.json({}, { status: 503 }),
+  'a broker over its limit': () => Response.json({}, { status: 429 }),
+  'a refusal of the newest one': undefined,
+})) test(`old removals after a start with ${name}: ${failure ? 'the newest still goes first' : 'the others go on and it follows'}`, {
+  skip: !workspaceRendezvousCryptoAvailable(),
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ftown-broker-start-'));
+  const dir = join(root, 'writer'), kit = join(root, 'kit'), phrase = 'disposable workspace fixture passphrase';
+  await initializeWorkspace(dir, kit, phrase, 'strict', { label: 'Writer' });
+  await authorizeBrowserDevices(dir, kit, phrase, { origin: 'https://workspace.example', acknowledge: [] });
+  const { workspaceId, writerId } = readWorkspace(dir)!;
+  const old = Array.from({ length: 8 }, newSignalId);
+  const newestFirst = [...old].reverse().map(id => rendezvousAddress(workspaceId, id));
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const started = Date.now();
+  t.mock.method(performance, 'now', () => Date.now() - started);
+  resetBrokerGates();
+  const accepted: string[] = [];
+  let failures = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
+    const request = parseBrokerRequest(JSON.parse(String(init.body)));
+    if (failure && Date.now() - started < 30_000) { failures++; return failure(); }
+    if (request?.type !== 'grant') return Response.json({}, { status: 401 });
+    if (request.grant) return Response.json({ accepted: true });
+    if (!failure && request.peer === newestFirst[0] && failures++ === 0) return Response.json({ error: 'stale_grant' }, { status: 409 });
+    accepted.push(request.peer);
+    return Response.json({ accepted: true });
+  });
+  const rendezvous = new WorkspaceRendezvous({ dataDir: dir, snapshot: () => ({ ...readWorkspace(dir)!, revoked: old }), memberId: writerId,
+    signingKey: loadPeerPqIdentity(dir)!.key, localOnly: false, brokerOrigin: 'https://broker.example', linked: () => [], signalRelay: null,
+    accept: async () => { throw new Error('Unexpected offer'); }, introduce: async () => { throw new Error('Unexpected introduction'); } });
+  t.after(async () => { rendezvous.close(); resetBrokerGates(); await rm(root, { recursive: true, force: true }); });
+  for (let second = 0; second < 10 * 60 && accepted.length < old.length; second++) {
+    t.mock.timers.tick(1000);
+    void rendezvous.refreshGrants().catch(() => undefined);
+    for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(failures > 0);
+  assert.deepEqual(accepted, failure ? newestFirst : [...newestFirst.slice(1), newestFirst[0]]);
+});
