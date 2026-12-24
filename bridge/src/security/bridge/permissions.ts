@@ -1,7 +1,7 @@
 import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH } from '../../protocol/peer-routing.js';
 import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from '../../ticket-notification-protocol.js';
 import { PROJECT_MOVE, PROJECT_DIRECTORY, boardCommandForPath } from '../../project-directory-protocol.js';
-import { SKILLS_PATH } from '../../skills-protocol.js';
+import { SKILLS_CHANGE_PATH, SKILLS_PATH } from '../../skills-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from '../../instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE } from '../../folder-transfer-protocol.js';
 import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE } from '../../port-forward-protocol.js';
@@ -14,7 +14,7 @@ const session = /^[A-Za-z0-9_-]+$/;
 const readCommands = new Set(['get_project_discussion', 'list_projects', 'get_project_board', 'get_ticket_comments', 'get_instructions', 'list_skills', 'get_direct_address', 'get_dashboard_events', 'get_peer_routes', 'get_pull_request_statuses', 'session_preview_status', 'session_preview_chunk', 'get_bridge_update', 'list_sessions', 'get_host_resources', 'get_history', 'get_session_usage', 'get_sessions_usage', 'get_session_attention', 'get_session_attention_result', 'get_attention_summary',
   'ledger_head', 'ledger_chain',
   'get_model_routing', 'get_accounts', 'get_session_board', 'list_native_sessions']);
-const controlCommands = new Set(['mutate_project_discussion', 'mutate_project_board', 'set_instructions', 'update_bridge', 'create_session', 'stop_session', 'dismiss_session_block', 'retry_session', 'handoff_session', 'send_message', 'rename_session', 'remove_session',
+const controlCommands = new Set(['mutate_project_discussion', 'mutate_project_board', 'set_instructions', 'change_skill', 'update_bridge', 'create_session', 'stop_session', 'dismiss_session_block', 'retry_session', 'handoff_session', 'send_message', 'rename_session', 'remove_session',
   'bridge_exec', 'clear_terminal', 'update_session_parent', 'move_session_to_project', 'resolve_session_attention', 'answer_session_attention',
   'set_model_routing']);
 const adminCommands = new Set(['security_devices', 'security_invite', 'security_revoke']);
@@ -60,6 +60,7 @@ export function classifyHttp(method: string, path: string): OperationPermission 
     return deny();
   }
   // Cross-bridge control (the local API server additionally limits both to the OS-local CLI).
+  if (url.pathname === SKILLS_CHANGE_PATH) return method === 'POST' && !url.search ? result('control', 'change_skill') : deny();
   if (url.pathname === SKILLS_PATH) return method === 'POST' && !url.search ? result('read', 'list_skills') : deny();
   if (url.pathname === '/api/host-resources') return method === 'GET' && !url.search ? result('read', 'get_host_resources') : deny();
   if (url.pathname === '/api/peers') return method === 'GET' && queryAllows(url, ['probe', 'resources']) ? result('read', 'peers_list') : deny();

@@ -9,8 +9,9 @@ import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from './ticket-no
 import { boardCommandForPath, PROJECT_DIRECTORY, PROJECT_MOVE, type ProjectDirectoryEntry } from './project-directory-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { mergeGlobal, readRevision } from './instructions.js';
-import { SKILLS_PATH } from './skills-protocol.js';
+import { SKILLS_CHANGE_PATH, SKILLS_PATH } from './skills-protocol.js';
 import { skillsRequest, type SkillService } from './skill-inventory.js';
+import { skillChangeRequest, type SkillSharing } from './skill-sharing.js';
 import { peerResources, type HostResources } from './host-resources.js';
 import { sessionBlocksTicket } from './project-board-store.js';
 import { TransferJournal } from './folder-transfer-journal.js';
@@ -301,7 +302,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   private peerControl: PeerControl | null = null;
   /** Cross-bridge control: forwards the local CLI's requests to other bridges of this account. */
-  private skills?: SkillService;
+  private skills?: SkillService & { sharing: SkillSharing };
   private hostResources?: () => Promise<HostResources>;
   private rememberedPeerSessions?: () => Promise<unknown[]>;
   private peerLinks: PeerLinks | null = null;
@@ -310,7 +311,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private peerForwarder?: Pick<PeerForwarder, 'handle'>;
   private portForwarder?: Pick<PortForwarder, 'local' | 'handle'>;
 
-  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>, skills?: SkillService): void {
+  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>, skills?: SkillService & { sharing: SkillSharing }): void {
     this.skills = skills;
     this.hostResources = hostResources;
     this.rememberedPeerSessions = remembered;
@@ -771,6 +772,15 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       await this.security.revalidate(message.principal);
       if (!this.hostResources) return { status: 503, body: { error: 'Host resources unavailable' } };
       return { status: 200, body: applicationJson({ bridgeId: this.security.bridgeId, nestedSessions: true, resources: await this.hostResources() }) };
+    }
+    if (routePath === SKILLS_CHANGE_PATH && route.method === 'POST') {
+      await this.security.revalidate(message.principal);
+      if (!this.skills) return { status: 500, body: { error: 'Skills unavailable' } };
+      let answer: { status: number; body: ApplicationJson };
+      try { answer = { status: 200, body: applicationJson(await this.skills.sharing.request(skillChangeRequest((message.application.data as { body?: unknown } | null)?.body))) }; }
+      catch (error) { answer = { status: 400, body: { error: error instanceof Error ? error.message : 'Skills unavailable' } }; }
+      await this.security.revalidate(message.principal);
+      return answer;
     }
     if (routePath === SKILLS_PATH && route.method === 'POST') {
       await this.security.revalidate(message.principal);

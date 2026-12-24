@@ -3,19 +3,34 @@ import { isAbsolute, resolve } from 'node:path';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
-import { compareSkills, installedReaders, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { compareSkills, installedReaders, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
 import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
+       ftown skills diff <name>
+       ftown skills share <name> [--from <folder>] [--harness a,b] [--account x,y] [--yes] [--dry-run]
+       ftown skills unshare <name> [--yes] [--dry-run]
+       ftown skills remove <name> [--yes] [--dry-run]
 
-List the agent skills of this computer: where each one is, which harnesses and accounts read it, and its state.
-Read only: nothing is changed.
+list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state
+diff     Compare the copies of a skill on one computer
+share    Keep one copy in ~/.ftown/shared-skills and link it into the folder of every installed harness and account,
+         or only the chosen ones. Copies that differ: nothing happens until --from names the one to keep
+unshare  Put a real copy back in every place that has the link
+remove   Delete a shared skill and its links
+
+Without a terminal to ask on, a change needs --yes; otherwise the plan is shown and nothing is changed.
+What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it. --bridge and --json work with every command.
 
   --bridge <peer>    Another computer of this account (id, id prefix or name; see ftown bridges)
   --all-bridges      Compare every computer: one row per skill, one column per computer, "!" where copies differ
   --harness <name>   Only skills this harness reads (${SKILL_HARNESSES.join(', ')})
   --project <folder> Include the skills of this project folder. For this computer alone the current folder is the default;
                      for other computers give an absolute path
+  --from <folder>    The copy to share; the others go to the backup
+  --account <ids>    Only these Claude and Codex accounts (default: all; see ftown accounts list)
+  --dry-run          Show what would change, and change nothing
+  --yes              Do not ask
   --json             Machine-readable output with every place, account, size, date and content hash`;
 
 export type SkillsAsk = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
@@ -42,7 +57,7 @@ function parse(raw: string[]): Options {
   return options;
 }
 
-const errorText = (body: unknown, status: number): string => {
+export const errorText = (body: unknown, status: number): string => {
   const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
   return typeof error === 'string' ? plainText(error, 500) : `HTTP ${status}`;
 };
@@ -92,10 +107,13 @@ function table(rows: string[][]): string {
   return rows.map(row => row.map((value, column) => column === row.length - 1 ? value : value.padEnd(widths[column])).join('  ').trimEnd()).join('\n');
 }
 
-export async function runSkills(raw: string[], deps: { ask?: SkillsAsk; name?: string; cwd?: string; out?: (text: string) => void; err?: (text: string) => void } = {}): Promise<number> {
+interface Deps { ask?: SkillsAsk; name?: string; cwd?: string; out?: (text: string) => void; err?: (text: string) => void; /** Absent without a terminal to ask on. */ confirm?: (question: string) => Promise<boolean> }
+
+export async function runSkills(raw: string[], deps: Deps = {}): Promise<number> {
   const out = deps.out ?? console.log;
   const err = deps.err ?? console.error;
   if (!raw.length || raw.includes('--help') || raw.includes('-h')) { out(skillsUsage); return 0; }
+  if (['share', 'unshare', 'remove', 'diff'].includes(extractBridgeOption(raw).args[0])) return (await import('./skills-change-cli.js')).runSkillChange(raw, deps, out, err);
   let options: Options;
   try { options = parse(raw); }
   catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }
@@ -127,6 +145,19 @@ export async function runSkills(raw: string[], deps: { ask?: SkillsAsk; name?: s
       ...!options.all && rows.some(row => row.cells[0].copies.some(copy => readersOf([copy]).length && !installedReaders([copy], computers[0].inventory).length))
         ? ['(name): reads this folder, but its program was not found on the computer.'] : [],
       ...rows.some(row => isManaged(row.source)) ? ['Skills from a plugin, claude.ai or an administrator are managed there.'] : [],
+      ...ready.flatMap(({ name, inventory }) => {
+        const at = options.all ? `${name}: ` : '';
+        const shared = inventory!.skills.filter(skill => skill.shared);
+        return [
+          ...shared.length ? [`${at}Shared by ftown: ${shared.map(skill => skill.name).join(', ')}.`] : [],
+          ...shared.filter(skill => skill.shared!.changed.length).map(skill => `${at}${skill.name}: the link of ftown was changed or removed at ${skill.shared!.changed.join(', ')}.`),
+          ...inventory!.interrupted ? [`${at}A change was interrupted (${inventory!.interrupted.action} ${inventory!.interrupted.name}). Nothing is lost; the next start of the bridge or change of a shared skill finishes or undoes it.`] : [],
+          ...inventory!.recovered ? [`${at}${skillRecoveredText(inventory!.recovered)}`] : [],
+          ...inventory!.unfinished ? [`${at}Old folders could not be moved to the backup yet: ${inventory!.unfinished.join(', ')}. The next change of a shared skill tries again.`] : [],
+          ...inventory!.backups ? [`${at}What changes replaced is kept in ${inventory!.backups} until you delete it.`] : [],
+          ...inventory!.sharedUnreadable ? [`${at}ftown cannot read its record of shared skills (~/.ftown/shared-skills.json).`] : [],
+        ];
+      }),
       ...!options.harness ? SKILL_HARNESSES.filter(harness => ready.some(computer => computer.inventory!.harnesses.some(info => info.id === harness && !info.known && info.installed)))
         .map(harness => `${harness}: which folders it reads skills from is not known.`) : [],
       ...ready.filter(computer => computer.inventory!.incomplete).map(computer => {

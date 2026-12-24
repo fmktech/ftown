@@ -5,7 +5,7 @@ import type { Command, CommandResponse } from "@/types";
 import { collectSkills } from "../../../bridge/src/skills-protocol";
 import type { SkillComputer } from "../../../bridge/src/skills-matrix";
 
-export interface SkillsComputer { id: string; name: string; /** Whether this browser can ask it now. */ ready: boolean; version?: string }
+export interface SkillsComputer { id: string; name: string; /** Whether this browser can ask it now. */ ready: boolean; version?: string; /** False when it lets this browser look only. */ control?: boolean }
 type Answer = Pick<SkillComputer, "status" | "inventory" | "error">;
 
 /** Codes of a bridge that does not know the command. A paired browser may always read, so a refusal means an older bridge. */

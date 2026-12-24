@@ -16,9 +16,11 @@ description: >-
 
 # ftown
 
-Setup points Claude and Codex to `~/.ftown/global.md` and `~/.ftown/bridge.md`. Use `ftown instructions show global|bridge --bridge <peer>` to read guidance over a paired direct link. Paired bridges automatically sync global guidance, with the newest edit winning on both machines. Use `ftown instructions sync global --bridge <peer>` for an immediate exchange. Bridge guidance stays local. In Computers, choose Edit agent instructions on the target bridge to edit either file.
+Setup points Claude and Codex to `~/.ftown/global.md` and `~/.ftown/bridge.md`. Use `ftown instructions show global|bridge --bridge <peer>` to read guidance over a paired direct link. Paired bridges automatically sync global guidance, with the newest edit winning on both machines. Use `ftown instructions sync global --bridge <peer>` for an immediate exchange. Bridge guidance stays local. In Computers, choose Instructions on the target computer to edit either file.
 
-`ftown skills list` shows which agent skills a computer has, which harnesses and accounts read each one, and its state. It only reads. Add `--bridge <peer>` for another computer, `--all-bridges` to compare all of them (`!` marks copies that differ), `--harness <name>` to narrow it, `--project <folder>` for a project's skills, and `--json` for paths, accounts, sizes and content hashes. Computers that are offline or too old are named on stderr; do not read them as having no skills.
+`ftown skills list` shows which agent skills a computer has, which harnesses and accounts read each one, and its state. Add `--bridge <peer>` for another computer, `--all-bridges` to compare all of them (`!` marks copies that differ), `--harness <name>` to narrow it, `--project <folder>` for a project's skills, and `--json` for paths, accounts, sizes and content hashes. Computers that are offline or too old are named on stderr; do not read them as having no skills.
+
+`ftown skills share <name>` keeps one copy in `~/.ftown/shared-skills` and links it into the folder of every installed harness and account; narrow it with `--harness a,b` or `--account x,y`. Without a terminal, share, unshare and remove only print the plan, its files and scripts; read them, then repeat with `--yes`. If copies differ, nothing is changed: look at `ftown skills diff <name>`, let the user choose, then use `--from <folder>`. `unshare` puts real copies back, `remove` deletes a shared skill. Each works on one computer (`--bridge <peer>` for another). Only the user's own skills can be shared, not those of a project, a plugin, claude.ai or ftown.
 
 Use `ftown start`, `ftown sessions`, `ftown harness`, and `ftown env`. Run `ftown --help`
 for command discovery; if it is missing from PATH, use `~/.ftown/ftown`.

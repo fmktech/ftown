@@ -36,8 +36,6 @@ it("shows per computer whether a skill is the same, differs, is missing, broken 
   expect(screen.getByText("Missing on Desk")).toBeTruthy();
   expect(cells("docx")).toEqual(["✓Managed", "–Not there"]);
   expect(send.mock.calls[0][0]).toMatchObject({ type: "list_skills", payload: { bridgeId: "a" } });
-  // Nothing on the page changes a skill.
-  expect(screen.queryByRole("button", { name: /share|remove|delete|sync|install/i })).toBeNull();
 });
 
 it("filters by name, difference, harness and computer, and clears the filters", async () => {
@@ -105,7 +103,7 @@ it("shows fast answers while a slow computer loads, and names offline, old and f
   render(<SkillsPage send={mixed} close={vi.fn()} computers={[computers[0], { id: "slow", name: "Slow", ready: true }, { id: "old", name: "Old", ready: true, version: "0.30.117" },
     { id: "odd", name: "Odd", ready: true }, { id: "off", name: "Off", ready: false }]} />);
   await screen.findByText(/4 skills on 1 computer/);
-  const notices = within(screen.getByRole("list", { name: "Computers without a complete list" })).getAllByRole("listitem").map(item => item.textContent);
+  const notices = within(screen.getByRole("list", { name: "Computers that need attention" })).getAllByRole("listitem").map(item => item.textContent);
   expect(notices).toEqual(["SlowLoading skills…", "OldNeeds ftown 0.30.121 or later to list skills (it has 0.30.117). Update it in Computers.",
     "OddCould not list its skills: Command timed outTry again", "OffOffline or not connected. Its skills are not known."]);
   expect(cells("pdf")).toEqual(["✓OK", "·Not known"]);

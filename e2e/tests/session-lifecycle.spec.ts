@@ -66,15 +66,38 @@ async function removeSessionQuietly(sid: string): Promise<void> {
   await bridgeApiFetch("DELETE", `/api/sessions/${sid}`).catch(() => undefined);
 }
 
+/** A phone has a bar of one line; the usage and the actions are in its menu. */
+async function checkPhoneBar(page: Page, action: "Stop" | "Rerun", width: number, dense: boolean) {
+  const header = page.getByTestId("terminal-header");
+  const button = header.getByRole("button", { name: "Session details and actions" });
+  await expect(button).toBeVisible();
+  expect((await header.boundingBox())!.height).toBeLessThanOrEqual(45);
+  const box = (await button.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.x + box.width).toBeLessThanOrEqual(width);
+  await button.click();
+  const item = header.getByRole("menuitem", { name: action === "Stop" ? "Stop session…" : "Rerun session" });
+  await expect(item).toBeVisible();
+  const itemBox = (await item.boundingBox())!;
+  expect(itemBox.height).toBeGreaterThanOrEqual(44);
+  expect(itemBox.x).toBeGreaterThanOrEqual(0);
+  expect(itemBox.x + itemBox.width).toBeLessThanOrEqual(width);
+  if (dense) await expect(header.getByText("1.2M in · 456.8K out · sonnet-4-5-20250929", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  await page.keyboard.press("Escape");
+  await expect(item).toHaveCount(0);
+}
+
 async function checkTerminalHeaderGeometry(page: Page, testInfo: TestInfo, action: "Stop" | "Rerun", dense = false) {
   for (const width of [1280, 900, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
+    if (width < 768) { await checkPhoneBar(page, action, width, dense); continue; }
     const header = page.getByTestId("terminal-header");
     const content = page.getByTestId("terminal-header-content");
     const button = header.getByRole("button", { name: action, exact: true });
     await expect(header).toBeVisible();
     await expect(button).toBeVisible();
-    await expect(button).toHaveCSS("min-height", width < 768 ? "44px" : "32px");
+    await expect(button).toHaveCSS("min-height", "32px");
     const headerBox = await header.boundingBox();
     const contentBox = await content.boundingBox();
     const buttonBox = await button.boundingBox();
@@ -86,7 +109,6 @@ async function checkTerminalHeaderGeometry(page: Page, testInfo: TestInfo, actio
     expect(contentBox!.x + contentBox!.width).toBeLessThanOrEqual(buttonBox!.x);
     expect(buttonBox!.x).toBeGreaterThanOrEqual(0);
     expect(buttonBox!.x + buttonBox!.width).toBeLessThanOrEqual(width);
-    if (width < 768) expect(buttonBox!.height).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     if (dense) {
       const usage = header.getByText("1.2M in · 456.8K out · sonnet-4-5-20250929", { exact: true });
@@ -144,9 +166,11 @@ test.describe("session lifecycle", () => {
       const header = page.getByTestId("terminal-header");
       await expect(header.getByText("1.2M in · 456.8K out · sonnet-4-5-20250929", { exact: true })).toBeVisible();
       await checkTerminalHeaderGeometry(page, testInfo, "Rerun", true);
+      await page.setViewportSize({ width: 1280, height: 900 });
       await header.getByRole("button", { name: "Rerun", exact: true }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("running");
       await checkTerminalHeaderGeometry(page, testInfo, "Stop", true);
+      await page.setViewportSize({ width: 1280, height: 900 });
       await header.getByRole("button", { name: "Stop", exact: true }).click();
       await page.getByRole("dialog", { name: `Stop “${name}”?` }).getByRole("button", { name: "Stop session" }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("completed");
@@ -412,11 +436,21 @@ test.describe("session lifecycle", () => {
     await expect(workspaceHeader).toContainText(name);
     await expect(workspaceHeader.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     await page.getByRole("tab", { name: "Terminal", exact: true }).click();
-    const headerActions = page.getByRole("group", { name: "Selected session actions" });
-    await expect(headerActions).toHaveCount(1);
     await checkTerminalHeaderGeometry(page, testInfo, "Stop");
-    const stop = headerActions.getByRole("button", { name: "Stop", exact: true });
-    await stop.focus();
+    // The check ends at phone width, where the actions are in the menu of the session bar.
+    const details = page.getByTestId("terminal-header").getByRole("button", { name: "Session details and actions" });
+    const headerMenu = page.getByRole("menu", { name: "Session actions" });
+    const stop = headerMenu.getByRole("menuitem", { name: "Stop session…" });
+    const rerun = headerMenu.getByRole("menuitem", { name: "Rerun session" });
+    // A small phone held sideways: the terminal pane is lower than the menu, and must not cut it off.
+    await page.setViewportSize({ width: 667, height: 375 });
+    await details.click();
+    await expect(stop).toBeInViewport({ ratio: 1 });
+    await stop.click({ trial: true });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await details.focus();
+    await details.press("Enter");
     await expect(stop).toBeFocused();
     await stop.press("Enter");
     // The question opens on the safe answer: Escape leaves the session running and gives the focus back.
@@ -424,16 +458,21 @@ test.describe("session lifecycle", () => {
     await expect(stopQuestion.getByRole("button", { name: "Keep running" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(stopQuestion).toHaveCount(0);
-    await expect(stop).toBeFocused();
+    await expect(details).toBeFocused();
     expect(await statusOf(sid)).toBe("running");
+    await details.press("Enter");
     await stop.press("Enter");
     await stopQuestion.getByRole("button", { name: "Stop session" }).click();
     await expect.poll(() => statusOf(sid), { timeout: 30_000 }).toBe("completed");
-    await expect(headerActions.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     await checkTerminalHeaderGeometry(page, testInfo, "Rerun");
-    await headerActions.getByRole("button", { name: "Rerun", exact: true }).click();
+    await details.click();
+    await expect(stop).toHaveCount(0);
+    await rerun.click();
     await expect.poll(() => statusOf(sid), { timeout: 30_000 }).toBe("running");
-    await expect(headerActions.getByRole("button", { name: "Rerun", exact: true })).toHaveCount(0);
+    await details.click();
+    await expect(stop).toBeVisible();
+    await expect(rerun).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await runMarkerInTerminal(page, `RERUN${Date.now()}`);
     await page.setViewportSize({ width: 1280, height: 900 });
 
