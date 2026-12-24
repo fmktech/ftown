@@ -22,6 +22,7 @@ import { LOCAL_RECOVERY_AUTHORITY } from './security/bridge/policy.js';
 import type { SecureApplication, SecureEnvelope } from './security/protocol.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { CommandResponse } from './types.js';
+import { waitUntil } from './wait-until.test.js';
 
 const ORIGIN = 'https://ftown.ia.br';
 const BRIDGE = 'integration-bridge';
@@ -152,7 +153,7 @@ test('encrypted direct handshake authenticates frames and revocation closes the 
     const input = await h.packet({ type: 'application', route: { kind: 'terminal', frameType: 'input', sessionId: 'session', pairId },
       data: { kind: 'input', sessionId: 'session', data: 'typed' }, mcp: null }, channel);
     ws.send(JSON.stringify(input));
-    for (let count = 0; count < 50 && !h.inputs.length; count++) await new Promise(resolve => setTimeout(resolve, 5));
+    await waitUntil(() => h.inputs.length > 0);
     assert.deepEqual(h.inputs, [['session', 'typed']]);
     const closed = once(ws, 'close'); await h.security.revokeEndpoint(await h.security.policy.principal(h.browser.endpoint.id), h.browser.endpoint.id); await closed;
   } finally { ws?.terminate(); await h.close(); }

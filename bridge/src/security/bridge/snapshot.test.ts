@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, renameSync, statSync, utimesSync } from 'node:fs';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { z } from 'zod';
 import { BridgeSecurityError } from './errors.js';
 import { AtomicSnapshot } from './snapshot.js';
@@ -14,21 +13,27 @@ describe('AtomicSnapshot identity cache', () => {
   let dir: string;
   let file: string;
   let parses: number;
+  let aheadMs: number;
 
   const schema = z.object({ n: z.number().min(0), items: z.array(z.string()) }).transform((v): State => { parses++; return v; });
   const make = () => new AtomicSnapshot<State>(file, schema, () => ({ n: 0, items: [] }));
   const sync = (value: State) => writeFileSync(file, JSON.stringify(value));
-  // Longer than the 50 ms racy-timestamp window, so a following read may be cached.
-  const settle = () => sleep(120);
+  // Moves the clock past the 50 ms racy-timestamp window, so a following read may be cached. Waiting that long is not enough: the
+  // system clock may be set back meanwhile.
+  const settle = () => { aheadMs += 1_000; };
   const PINNED = new Date('2020-01-01T00:00:00.000Z');
   const pin = (path: string) => utimesSync(path, PINNED, PINNED);
 
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'snapshot-test-')); file = join(dir, 'state.json'); parses = 0; });
-  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'snapshot-test-')); file = join(dir, 'state.json'); parses = 0; aheadMs = 0;
+    const now = Date.now;
+    mock.method(Date, 'now', () => now() + aheadMs);
+  });
+  afterEach(() => { mock.restoreAll(); rmSync(dir, { recursive: true, force: true }); });
 
   it('parses an unchanged file once across two reads', async () => {
     sync({ n: 1, items: ['a'] });
-    await settle();
+    settle();
     const snap = make();
     assert.equal(await snap.read((s) => s.n), 1);
     assert.equal(await snap.read((s) => s.n), 1);
@@ -39,7 +44,7 @@ describe('AtomicSnapshot identity cache', () => {
     const a = make();
     const b = make();
     await a.transact((s) => { s.n = 1; });
-    await settle();
+    settle();
     assert.equal(await a.read((s) => s.n), 1);
     const warmParses = parses;
     assert.equal(await a.read((s) => s.n), 1);
@@ -51,7 +56,7 @@ describe('AtomicSnapshot identity cache', () => {
   it('sees an external in-place rewrite of the same size with a distinct mtime', async () => {
     sync({ n: 1, items: [] });
     const snap = make();
-    await settle();
+    settle();
     assert.equal(await snap.read((s) => s.n), 1);
     const warmParses = parses;
     assert.equal(await snap.read((s) => s.n), 1);
@@ -67,7 +72,7 @@ describe('AtomicSnapshot identity cache', () => {
   it('sees an external write via rename', async () => {
     sync({ n: 1, items: [] });
     const snap = make();
-    await settle();
+    settle();
     assert.equal(await snap.read((s) => s.n), 1);
     const warmParses = parses;
     assert.equal(await snap.read((s) => s.n), 1);
@@ -81,7 +86,7 @@ describe('AtomicSnapshot identity cache', () => {
   it('does not publish state when save fails', async () => {
     sync({ n: 3, items: [] });
     const snap = make();
-    await settle();
+    settle();
     assert.equal(await snap.read((s) => s.n), 3);
     const warmParses = parses;
     assert.equal(await snap.read((s) => s.n), 3);
@@ -96,7 +101,7 @@ describe('AtomicSnapshot identity cache', () => {
   it('does not leak mutations into later reads', async () => {
     sync({ n: 1, items: ['a'] });
     const snap = make();
-    await settle();
+    settle();
     await snap.read((s) => { s.items.push('leak'); s.n = 99; return null; });
     assert.deepEqual(await snap.read((s) => s), { n: 1, items: ['a'] });
     await snap.read((s) => { s.items.push('leak2'); s.n = 98; return null; });
@@ -131,7 +136,7 @@ describe('AtomicSnapshot identity cache', () => {
   it('re-parses once after a successful transact, then serves from cache', async () => {
     const snap = make();
     await snap.transact((s) => { s.n = 1; });
-    await settle();
+    settle();
     const afterTransact = parses;
     assert.equal(await snap.read((s) => s.n), 1);
     assert.equal(parses, afterTransact + 1);
@@ -141,7 +146,7 @@ describe('AtomicSnapshot identity cache', () => {
 
   it('does not leak a mutation made by a throwing first transact on a fresh instance', async () => {
     sync({ n: 1, items: ['a'] });
-    await settle();
+    settle();
     const snap = make();
     await assert.rejects(snap.transact((s) => { s.n = 9; s.items.push('leak'); throw new Error('abort'); }), /abort/);
     assert.deepEqual(await snap.read((s) => s), { n: 1, items: ['a'] });
@@ -150,18 +155,19 @@ describe('AtomicSnapshot identity cache', () => {
   it('sees an in-place same-size rewrite whose mtime is restored (ctime differs)', async () => {
     sync({ n: 1, items: [] });
     pin(file);
-    await settle();
+    settle();
     const snap = make();
     assert.equal(await snap.read((s) => s.n), 1);
-    sync({ n: 2, items: [] });
-    pin(file);
+    // The file system's clock moves in steps of some milliseconds: write again until the file has another ctime.
+    const cached = statSync(file, { bigint: true }).ctimeNs;
+    do { sync({ n: 2, items: [] }); pin(file); } while (statSync(file, { bigint: true }).ctimeNs === cached);
     assert.equal(await snap.read((s) => s.n), 2);
   });
 
   it('sees a same-size rename replacement whose mtime equals the cached one', async () => {
     sync({ n: 1, items: [] });
     pin(file);
-    await settle();
+    settle();
     const snap = make();
     assert.equal(await snap.read((s) => s.n), 1);
     const temporary = join(dir, 'other.tmp');
@@ -173,7 +179,7 @@ describe('AtomicSnapshot identity cache', () => {
 
   it('serves a warm cache hit without waiting a macrotask', async () => {
     sync({ n: 1, items: [] });
-    await settle();
+    settle();
     const snap = make();
     await snap.read((s) => s.n);
     assert.equal(await snap.read((s) => s.n), 1);

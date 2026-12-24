@@ -6,10 +6,17 @@ import { Command } from 'commander';
 import { boundedStartupWait } from './bridge-runtime.js';
 import { configureUpdateOptions, updateLaunch } from './update-options.js';
 
-test('shutdown does not wait forever on startup work that never settles', async () => {
-  const started = Date.now();
-  await boundedStartupWait(new Promise<void>(() => {}), 50);
-  assert.ok(Date.now() - started < 2_000);
+test('shutdown does not wait forever on startup work that never settles', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let over = false;
+  const wait = boundedStartupWait(new Promise<void>(() => {}), 50).then(() => { over = true; });
+  t.mock.timers.tick(49);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(over, false);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(over, true);
+  await wait;
 });
 
 test('shutdown waits for startup work that settles, including a rejection', async () => {

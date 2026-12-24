@@ -5,6 +5,7 @@ import { ProcessRunner } from './claude-runner.js';
 import { SessionFailureMonitor } from './session-block.js';
 import { TerminalPump } from './terminal-pump.js';
 import type { Session } from './types.js';
+import { waitUntil } from './wait-until.test.js';
 
 function session(partial: Partial<Session> & Pick<Session, 'id'>): Session {
   return {
@@ -85,10 +86,7 @@ test('a harness that dies on launch records a reason and mails the parent once',
   pty.data('unrecognized flag\n');
   pty.exit(1);
 
-  const deadline = Date.now() + 2000;
-  while (mail.length === 0 && Date.now() < deadline) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
+  await waitUntil(() => mail.length > 0);
 
   const child = sessions.get('child')!;
   assert.equal(child.status, 'error');
