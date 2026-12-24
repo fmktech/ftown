@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { freePort } from './free-port.test.js';
 import { hookHarness, installProxyStub } from './hook-stubs.test.js';
 
 const SCRIPT = fileURLToPath(new URL('../hooks/ftown-antigravity-hook.sh', import.meta.url));
@@ -501,11 +502,9 @@ describe('antigravity hook script robustness', () => {
 
   it('exits 0 with one visible stderr line when the bridge is unreachable', async () => {
     const stub = await startStubBridge();
-    const closedPort = stub.port;
-    await stub.close();
     const result = await runHook(
       payload({ hookEventName: 'PreToolUse', toolCall: { id: 't1', name: 'run_command', args: { CommandLine: 'ls' } } }),
-      hookEnv(stub, { FTOWN_HOOK_PORT: String(closedPort) }),
+      hookEnv(stub, { FTOWN_HOOK_PORT: String(await freePort()) }),
     );
     assert.equal(result.exitCode, 0);
     assert.equal(result.stdout, '');
