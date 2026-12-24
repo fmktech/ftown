@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AttentionAnswerEntry, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
 import { validateAttentionAnswer } from "../../../bridge/src/attention-prompt";
 
@@ -14,9 +14,13 @@ export interface AttentionAnswerFormProps {
   onAnswerInTerminal?: () => void;
   /** Short options side by side, and the text field and Send answer only once they are needed. */
   compact?: boolean;
+  /** The question is not open any more: what was filled in stays readable, and nothing can be sent. */
+  closed?: boolean;
+  /** The text typed so far, empty once it was sent. */
+  onText?: (text: string) => void;
 }
 
-export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSubmit, onAnswerInTerminal, compact = false }: AttentionAnswerFormProps) {
+export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSubmit, onAnswerInTerminal, compact = false, closed = false, onText }: AttentionAnswerFormProps) {
   const baseId = useId();
   const [entries, setEntries] = useState<AttentionAnswerEntry[]>(() => prompt.questions.map(() => ({ selected: [], text: "" })));
   const [pending, setPending] = useState(false);
@@ -32,7 +36,9 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
   });
   const checked = validateAttentionAnswer(prompt, current);
   const started = current.some(entry => entry.selected.length > 0 || !!entry.text) || textOpen.size > 0;
-  const locked = pending || !!disabledReason || !!done;
+  const locked = pending || !!disabledReason || !!done || closed;
+  const text = done ? "" : current.flatMap(entry => entry.text ? [entry.text] : []).join("\n\n");
+  useEffect(() => { onText?.(text); }, [text, onText]);
 
   function update(index: number, change: (entry: AttentionAnswerEntry) => AttentionAnswerEntry) {
     setEntries(previous => prompt.questions.map((_, i) => (i === index ? change(previous[i] ?? { selected: [], text: "" }) : previous[i] ?? { selected: [], text: "" })));
@@ -128,8 +134,8 @@ export function AttentionAnswerForm({ prompt, sessionName, disabledReason, onSub
           </fieldset>
         );
       })}
-      {disabledReason && <p className="text-xs text-[var(--text-muted)]">{disabledReason}</p>}
-      {(!compact || started || prompt.channel === "hook") && <div className="flex flex-wrap gap-2">
+      {disabledReason && !closed && <p className="text-xs text-[var(--text-muted)]">{disabledReason}</p>}
+      {!closed && (!compact || started || prompt.channel === "hook") && <div className="flex flex-wrap gap-2">
         {(!compact || started) && <button type="submit" className="btn-accent min-h-11" disabled={locked || !checked.ok}>
           {pending ? "Sending..." : "Send answer"}
         </button>}

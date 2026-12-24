@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   boardSnapshot: null as unknown,
   load: 0,
   rpcCommands: [] as string[],
+  rpcPayloads: [] as unknown[],
   terminalGetText: vi.fn(() => "terminal output"),
   terminalPaste: vi.fn(),
   terminalSendInput: vi.fn(),
@@ -50,11 +51,12 @@ vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: u
 vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: state.bridgeExec,
   sendCommand: vi.fn().mockImplementation(async command => {
     state.rpcCommands.push(command.type);
+    if (command.type === "send_message") state.rpcPayloads.push(command.payload);
     if (command.type === "get_bridge_update") return { success: true, data: { schema: 1, bridgeId: command.payload.bridgeId,
       currentVersion: "1.2.0", latestVersion: "1.3.0", checkedAt: null, availability: "available", canUpdate: false, blockedReason: "unsupported_launch", operation: null, manualCommand: "npx ftown@1.3.0 setup" } };
     if (command.type === "get_host_resources" && state.load) return { success: true, data: { bridgeId: command.payload.bridgeId, hostResources: { sampledAt: 1, cpuPercent: state.load, freeRamBytes: 2 ** 34, totalRamBytes: 2 ** 35, freeDiskBytes: null } } };
     if (command.type === "get_session_board" && state.boardSnapshot) return { success: true, data: state.boardSnapshot };
-    return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
+    return command.type === "send_message" ? { success: true, data: { sessionId: command.payload.sessionId, messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
   }),
   onSubscribed: () => () => {}, onResponse: () => () => {},
 }) }));
@@ -112,6 +114,7 @@ beforeEach(() => {
   state.presenceLoaded = true;
   state.listed = true;
   state.rpcCommands = [];
+  state.rpcPayloads = [];
   state.createSession.mockResolvedValue(undefined);
   state.clearSessionAttention.mockResolvedValue(undefined);
   state.answerSessionAttention.mockResolvedValue({ ok: true, delivery: "waiter" });
@@ -861,6 +864,29 @@ describe("coordinator attention", () => {
     expect(childPane()).toBeTruthy();
     expect(selectedPhoneTab()).toEqual(["Waiting"]);
   });
+
+  it("phone: a child item that closed with typed text and whose pane was left comes back with its tab, text included", async () => {
+    useLayout("mobile");
+    bossSessions();
+    state.boardSnapshot = null;
+    state.activity = new Map([["child", { activity: "idle", attention: question("a") }]]);
+    const { refresh } = mountDashboard();
+    enter(/Boss/);
+    fireEvent.click(phoneTab("Overview"));
+    fireEvent.click(await screen.findByRole("button", { name: "View Worker" }));
+    const reply = () => within(childPane()!).getByLabelText("Reply to Worker") as HTMLTextAreaElement;
+    fireEvent.change(reply(), { target: { value: "half" } });
+    state.activity = new Map();
+    await refresh();
+    expect(within(childPane()!).getByRole("status").textContent).toContain("This item is closed.");
+    fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+    expect(childPane()).toBeNull();
+    fireEvent.click(phoneTab("Waiting"));
+    expect(reply().value).toBe("half");
+    fireEvent.click(within(childPane()!).getByRole("button", { name: "Send reply" }));
+    await waitFor(() => expect(childPane()).toBeNull());
+    expect(state.rpcPayloads).toEqual([expect.objectContaining({ sessionId: "child", eventId: "att-a", message: "half" })]);
+  });
 });
 
 describe("manager Overview tab", () => {
@@ -1122,16 +1148,57 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     expectFallback(layout, withPreview);
     showAgain(layout, withPreview);
     expect(reply().value).toBe("half a thought");
-    waiting({ ordinary: question("b") });
+    // The next item waits until the text is sent, emptied or closed.
+    waiting({ ordinary: { ...question("b"), attentionSequence: 2 } });
     await refresh();
+    expectShown(layout, "a");
+    expect(reply().value).toBe("half a thought");
+    expect(within(pane()!).getByRole("status").textContent).toContain("A newer message from this session came after this one. It shows here once");
+    fireEvent.click(within(pane()!).getByRole("button", { name: "Close" }));
     expectShown(layout, "b");
     expect(reply().value).toBe("");
     fireEvent.change(reply(), { target: { value: "for b" } });
     waiting({});
     await refresh();
-    waiting({ ordinary: question("b") });
+    expect(within(pane()!).getByRole("status").textContent).toBe("This item is closed. You can still send your text: the session gets it as a message.");
+    // It is open again, as after a read that came too early.
+    waiting({ ordinary: { ...question("b"), attentionSequence: 2 } });
     await refresh();
-    expect(reply().value).toBe("");
+    expect(within(pane()!).queryByRole("status")).toBeNull();
+    expect(reply().value).toBe("for b");
+    waiting({});
+    await refresh();
+    fireEvent.change(reply(), { target: { value: " " } });
+    expect(pane()).toBeNull();
+  });
+
+  it("sends the text of a closed item to its own session under its own id, and then shows the next one", async () => {
+    waiting({ ordinary: question("a") });
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    fireEvent.change(within(pane()!).getByLabelText("Reply to Regular shell"), { target: { value: "for a" } });
+    waiting({ ordinary: { ...question("b"), attentionSequence: 2 } });
+    await refresh();
+    fireEvent.click(within(pane()!).getByRole("button", { name: "Send reply" }));
+    await waitFor(() => expectShown(layout, "b"));
+    expect(state.rpcPayloads).toEqual([expect.objectContaining({ sessionId: "ordinary", eventId: "att-a", message: "for a" })]);
+    expect((within(pane()!).getByLabelText("Reply to Regular shell") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("a newer item brings a hidden pane back, also when a closed one with typed text is before it", async () => {
+    waiting({ ordinary: question("a") });
+    const { refresh } = mountDashboard();
+    enter(/Regular shell/);
+    const reply = within(pane()!).getByLabelText("Reply to Regular shell");
+    fireEvent.change(reply, { target: { value: "for a" } });
+    fireEvent.keyDown(reply, { key: "Escape" });
+    waiting({});
+    await refresh();
+    expect(pane()).toBeNull();
+    waiting({ ordinary: { ...question("b"), attentionSequence: 2 } });
+    await refresh();
+    expectShown(layout, "a");
+    expect((within(pane()!).getByLabelText("Reply to Regular shell") as HTMLTextAreaElement).value).toBe("for a");
   });
 
   it("hides the pane while the Inbox page is open and never closes that page", async () => {
