@@ -16,7 +16,7 @@ export class LocalAccessError extends Error {
   constructor(message: string, readonly status: number, readonly code?: 'invalid_command') { super(message); }
 }
 export function localOrigin(port: string | number): string {
-  if (!/^\d{1,5}$/.test(String(port)) || Number(port) < 1 || Number(port) > 65535) throw new Error('Enter the local bridge port.');
+  if (!/^\d{1,5}$/.test(String(port)) || Number(port) < 1 || Number(port) > 65535) throw new Error('Enter the local port.');
   return `http://127.0.0.1:${Number(port)}`;
 }
 export function browserBridgeOrigin(address: Pick<LocalDevice, 'port' | 'gatewayOrigin'>): string {
@@ -34,14 +34,14 @@ export async function localRequest<T>(address: number | Pick<LocalDevice, 'port'
       const body: unknown = await response.json();
       if (body && typeof body === 'object' && !Array.isArray(body) && 'code' in body && body.code === 'invalid_command') code = 'invalid_command';
     } catch { /* A malformed rejection remains a transport failure. */ }
-    throw new LocalAccessError('Encrypted local bridge request failed.', response.status, code);
+    throw new LocalAccessError('The encrypted request to this computer failed.', response.status, code);
   }
   return await response.json() as T;
 }
 export async function bootstrapLocal(device: LocalDevice, signal?: AbortSignal): Promise<BrowserBootstrap> {
   const info = await localRequest<BridgeSecurityInfo>(device, '/api/security/info', undefined, undefined, signal);
-  if (info.protocolVersion !== 1 || !info.bridgeId || !info.ownerId || !info.relayUserId || info.endpoint?.kind !== 'bridge') throw new LocalAccessError('Upgrade this bridge for encrypted access.', 426);
-  if (device.bridgeId && device.bridgeId !== info.bridgeId) throw new LocalAccessError('A different bridge is using this port. Verify a fresh invitation.', 401);
+  if (info.protocolVersion !== 1 || !info.bridgeId || !info.ownerId || !info.relayUserId || info.endpoint?.kind !== 'bridge') throw new LocalAccessError('Upgrade ftown on this computer for encrypted access.', 426);
+  if (device.bridgeId && device.bridgeId !== info.bridgeId) throw new LocalAccessError('A different computer is using this port. Verify a fresh invitation.', 401);
   return { ...info, version: 1, userId: info.relayUserId, hostname: info.bridgeId, localPort: device.port };
 }
 const SELECTED = 'ftown:local:port';
@@ -167,7 +167,7 @@ export class LocalBrowserClient implements MessageClient {
       if (reply && typeof reply === 'object' && !Array.isArray(reply) && reply.type === 'command_response' && reply.response) return reply.response as unknown as CommandResponse;
       if (legacySummary && reply && typeof reply === 'object' && !Array.isArray(reply) && reply.status === 400
         && reply.body && typeof reply.body === 'object' && !Array.isArray(reply.body) && reply.body.code === 'invalid_command') return unsupportedSummary();
-      if (isEpochChangedReply(reply)) throw new SecurityError('epoch_changed', 'Bridge restarted; refresh encrypted state before trying a new action');
+      if (isEpochChangedReply(reply)) throw new SecurityError('epoch_changed', 'ftown restarted; refresh encrypted state before trying a new action');
       throw new SecurityError('permission_denied', 'Encrypted local command was rejected');
     } catch (error) {
       if (legacySummary && error instanceof LocalAccessError && error.status === 400 && error.code === 'invalid_command') return unsupportedSummary();
@@ -186,7 +186,7 @@ export class LocalBrowserClient implements MessageClient {
   }
   private handleError(error: unknown): void {
     if (this.abort.signal.aborted) return;
-    this.online = false; this.securityRuntime?.disconnected(this.boot.bridgeId); this.status(false, 'Encrypted local bridge is unavailable.');
+    this.online = false; this.securityRuntime?.disconnected(this.boot.bridgeId); this.status(false, 'The encrypted connection to this computer is unavailable.');
     if (this.lostAuthority(error)) { this.close(); this.unauthorized(); }
   }
   start(): void { if (!this.running) { this.running = true; void this.poll(); } }

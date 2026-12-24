@@ -18,7 +18,13 @@ const { Centrifuge } = require('centrifuge');
 const WebSocket = require('ws');
 const jwt = require('jsonwebtoken');
 const subscriptionRequests = [];
+const sockets = new Set();
 class ObservedWebSocket extends WebSocket {
+  constructor(...args) {
+    super(...args);
+    sockets.add(this);
+    this.once('close', () => sockets.delete(this));
+  }
   send(data, ...options) {
     for (const line of String(data).split('\n')) {
       try {
@@ -29,6 +35,9 @@ class ObservedWebSocket extends WebSocket {
     return super.send(data, ...options);
   }
 }
+/** A socket that is closing can still deliver a publication, and the client then resumes after it. */
+const socketsClosed = () => Promise.all([...sockets].filter(socket => socket.readyState === WebSocket.CLOSING)
+  .map(socket => new Promise(done => socket.once('close', done))));
 const args = process.argv.slice(2);
 assert.ok(!args.length || (args.length === 2 && args[0] === '--archive'), 'Use --archive /path/to/official-platform-archive.tar.gz');
 const archive = args.length ? await readFile(resolve(args[1])) : null;
@@ -157,6 +166,7 @@ try {
     const position = { offset: before.offset, epoch: initialPosition.epoch };
     owner.disconnect();
     sub.unsubscribe(); owner.removeSubscription(sub);
+    await bounded(socketsClosed(), 'dashboard disconnect timeout');
     await bounded(publisher.publish(channel, { type: 'fixture', revision: 2 }), 'disconnected dashboard publish timeout');
     const replay = [];
     let receiveReplay;

@@ -1,5 +1,6 @@
 "use client";
 
+import { nameComputer } from '@/lib/computer-name';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import type { MessageClient } from '@/lib/message-client';
 import type { BridgeRpc } from '@/hooks/useBridgeRpc';
@@ -12,7 +13,7 @@ import { PullRequestReview } from './PullRequestReview';
 import type { SessionActivity } from '@/hooks/useAllSessionEvents';
 import type { AttentionAnswerEntry } from '../../../bridge/src/attention-prompt-protocol';
 import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
-import { InboxItemBody, inboxItemKey, type InboxEntry } from './SessionInbox';
+import { InboxItemBody, inboxItemKey, useKeptDrafts, type DescribeClosed, type InboxEntry } from './SessionInbox';
 import { SessionOverview, childSessionsOf, type OpenAttentionCount } from './SessionOverview';
 import { childSessionPrompts, mergeChildAttentionItems, type ChildAttentionItem } from './child-attention';
 import { useSessionBoard } from "@/hooks/useSessionBoard";
@@ -37,6 +38,8 @@ interface Props {
   attention?: {
     entry: InboxEntry;
     shown: boolean;
+    /** Says whether the shown item holds typed text; the owner then keeps it when it closes. */
+    onDraft?(entry: InboxEntry, typed: boolean): void;
     onShow(): void;
     /** Hide this item. Close and Escape ask the owner of the layout to move focus on (the terminal, or the tab left selected when the terminal is not on screen); choosing another view keeps focus where it is. */
     onHide(moveFocus: boolean): void;
@@ -44,6 +47,8 @@ interface Props {
     onReply(entry: InboxEntry, message: string): Promise<void>;
     onAnswer(entry: InboxEntry, answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult>;
   };
+  /** Name of the session's computer, for messages. */
+  computerName?: string;
   onRefit: () => void; children: ReactNode; sessions?: Session[]; activity?: SessionActivity;
   /** Live activity per session id (the dashboard's map), shown in the overview's children table. */
   activityBySession?: ReadonlyMap<string, SessionActivity>;
@@ -54,6 +59,8 @@ interface Props {
   onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void>;
   /** Live inbox entries (all sessions); a manager's Overview and side pane take its children's items from them. */
   attentionEntries?: ReadonlyArray<InboxEntry>;
+  /** What is known now of a child's item that closed while text was typed for it. */
+  describeClosed?: DescribeClosed;
   /** The child item opened in the side pane (from the Overview, a deep link or a notification); it may not have loaded yet. */
   openAttentionId?: string | null;
   /** False while the owner looks at the session's own item or a file instead; the opened child item stays in the pane's selector. */
@@ -61,7 +68,7 @@ interface Props {
   onOpenAttentionChange?: (id: string | null) => void;
   onOpenAttentionFront?: (front: boolean) => void;
   /** Reports what the pane does with the opened child item, for the phone's tab bar: shown, behind another view, or not there. */
-  onOpenAttentionPane?: (state: 'shown' | 'behind' | null) => void;
+  onOpenAttentionPane?: (state: 'shown' | 'behind' | null, eventId: string | null) => void;
   onDismissAttention?: (entry: InboxEntry) => Promise<void>;
   onReplyAttention?: (entry: InboxEntry, message: string) => Promise<void>;
   onAnswerAttention?: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>;
@@ -71,7 +78,7 @@ type PreviewErrorReason = 'missing' | 'too_large' | 'invalid_utf8' | 'invalid_fi
 function previewErrorMessage(reason: PreviewErrorReason, fileName: string): string {
   switch (reason) {
     case 'missing': return `${fileName} is missing`;
-    case 'too_large': return `${fileName} exceeds this bridge’s preview size limit`;
+    case 'too_large': return `${fileName} is larger than the computer that runs this session allows for a preview`;
     case 'invalid_utf8': return `${fileName} is not valid UTF-8`;
     case 'invalid_file':
     case 'unavailable': return `${fileName} is unavailable`;
@@ -87,7 +94,7 @@ function focusIsIdle(): boolean {
   const active = document.activeElement;
   return !active || active === document.body || !!active.closest('#session-overview-panel');
 }
-export function SessionWorkspace({ session, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
+export function SessionWorkspace({ session, computerName, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, describeClosed, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
   const mainRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [ratio, setRatio] = useState(50);
@@ -196,7 +203,11 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   // The "preview" tab is one slot with one item in front: the opened child item, else the session's own waiting item while
   // attention.shown, else the selected preview file. The selector reaches the others. A child item the owner left behind
   // never fills the slot by itself: when nothing else is in it the tab stays on offer, and choosing it is the way back.
-  const childItem = openAttentionId ? childAttentionItems.find(item => item.eventId === openAttentionId) ?? null : null;
+  // A child item that closed with typed text stays in the pane, also when another item or view was opened meanwhile: it is then the way back.
+  const { kept: keptChildren, onDraft: onChildDraft } = useKeptDrafts(childAttentionItems.map(item => item.entry), describeClosed);
+  const keptChildItems = keptChildren.flatMap(entry => entry.notice.attentionId && childIds.has(entry.session.id) ? [{ entry, eventId: entry.notice.attentionId }] : []);
+  const paneChildItems = [...childAttentionItems, ...keptChildItems];
+  const childItem = (openAttentionId ? paneChildItems.find(item => item.eventId === openAttentionId) : undefined) ?? (openAttentionId ? null : keptChildItems[0] ?? null);
   const childShown = !!childItem && childWanted;
   const ownShown = !!attention?.shown && !childShown;
   const attentionShown = ownShown || childShown;
@@ -243,7 +254,7 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   const childItemId = childItem?.eventId;
   useEffect(() => { if (childItemId) setVisitedChildItems(current => current.has(childItemId) ? current : new Set(current).add(childItemId)); }, [childItemId]);
   const mountedChildItems = childActions
-    ? childAttentionItems.filter(item => item === childItem || visitedChildItems.has(item.eventId)).sort((a, b) => a.eventId.localeCompare(b.eventId))
+    ? paneChildItems.filter(item => item === childItem || visitedChildItems.has(item.eventId)).sort((a, b) => a.eventId.localeCompare(b.eventId))
     : [];
   const { state, refresh, getHardEpoch } = useSessionPreview({ client, userId, target, visible: previewVisible, readable, securityGeneration, sendCommand, subscribeAuthority });
   const owner = target ? previewScrollOwnerKey({ userId, bridgeId: target.bridgeId, sessionId: target.sessionId, previewId: target.preview.id, fileId: target.file.id }) : '';
@@ -370,7 +381,8 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     showOverview();
   };
   const childPaneState = childShown ? 'shown' : childItem ? 'behind' : null;
-  useEffect(() => { onOpenAttentionPane?.(childPaneState); }, [childPaneState, onOpenAttentionPane]);
+  const childPaneItemId = childItem?.eventId ?? null;
+  useEffect(() => { onOpenAttentionPane?.(childPaneState, childPaneItemId); }, [childPaneState, childPaneItemId, onOpenAttentionPane]);
   useEffect(() => {
     if (expanded && (previewDisappeared || rawView !== view || view === 'terminal' || view === 'overview' || attentionVisible)) setExpanded(false);
     previousView.current = { showPreview, view };
@@ -420,7 +432,7 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   const choose = (tab: WorkspaceTab) => {
     // While the item of a link still loads, choosing another view means it is only offered there; the Overview waits for it.
     if (openAttentionId && !childItem) onOpenAttentionFront?.(tab !== 'terminal' && tab !== 'review');
-    else if (tab === 'preview' && !slotOpen) onOpenAttentionFront?.(true);
+    else if (tab === 'preview' && !slotOpen) selectChildItem();
     setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab);
   };
   const tabKeys = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -450,7 +462,7 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   const slotFiles = showPreview ? files : [];
   const selectFileEntry = (fileName: string) => { if (childItem) onOpenAttentionFront?.(false); if (attention?.shown) attention.onHide(false); handleSelectFile(fileName); };
   const selectOwnItem = () => { if (childItem) onOpenAttentionFront?.(false); attention?.onShow(); };
-  const selectChildItem = () => onOpenAttentionFront?.(true);
+  const selectChildItem = () => { if (childItem && !openAttentionId) onOpenAttentionChange?.(childItem.eventId); else onOpenAttentionFront?.(true); };
   const entryCount = slotFiles.length + (attention ? 1 : 0) + (childItem ? 1 : 0);
   const selectorName = attention || childItem ? 'Side pane view' : 'Preview file';
   const attentionLabel = <><span aria-hidden="true" className="session-attention-dot" />Waiting for you</>;
@@ -539,14 +551,14 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
         {/* The item body stays mounted, hidden, while its item exists, so a reply draft or half-filled answer survives a peek at a file. It is keyed by the item: nothing typed for one item can reach another. */}
         {attention && <div key={inboxItemKey(attention.entry)} hidden={!ownShown} role={ownShown ? 'region' : undefined} aria-label={ownShown ? 'Waiting for you' : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); attention.onHide(true); } }}>
           <div className="min-w-0 space-y-2">
-            <InboxItemBody entry={attention.entry} onOpenSession={() => {}} onDismiss={attention.onDismiss} onReply={attention.onReply} onAnswer={attention.onAnswer} hideOpenSession />
+            <InboxItemBody entry={attention.entry} onOpenSession={() => {}} onDismiss={attention.onDismiss} onReply={attention.onReply} onAnswer={attention.onAnswer} onDraft={attention.onDraft} hideOpenSession />
           </div>
         </div>}
         {childActions && mountedChildItems.map(item => {
           const shown = childShown && item === childItem;
           return <div key={inboxItemKey(item.entry)} data-child-item={item.eventId} tabIndex={-1} hidden={!shown} role={shown ? 'region' : undefined} aria-label={shown ? `Request from ${childItemName(item)}` : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto', outline: 'none' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeChildItem(); } }}>
             <div className="min-w-0 space-y-2">
-              <InboxItemBody entry={item.entry} {...childActions} initiallyExpanded />
+              <InboxItemBody entry={item.entry} {...childActions} onDraft={onChildDraft} initiallyExpanded />
             </div>
           </div>;
         })}
@@ -559,16 +571,16 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
               ? markdownPreviewDocument(html, selectedFile.fileName, docId, fileNames, bundledPage)
               : previewDocument(html, docId, fileNames, bundledPage);
             return <><iframe ref={scroll.iframeRef} key={scroll.display.key} title={`Preview: ${selectedFile?.fileName ?? ''}`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc} />{state.updating && <span className="session-preview-updating">Updating preview…</span>}</>;
-          })() : <div className="session-preview-message" role="status"><span>{state.kind === 'loading' || state.kind === 'ready' ? 'Loading preview…' : state.kind === 'offline' ? offlineNotice || 'Reconnect to load preview' : state.kind === 'unregistered' ? 'No preview registered' : state.kind === 'unavailable' ? previewErrorMessage(state.reason, selectedFile?.fileName ?? '') : selectedFile ? previewErrorMessage('unavailable', selectedFile.fileName) : 'Preview unavailable'}</span>{state.kind !== 'loading' && state.kind !== 'ready' && state.kind !== 'unregistered' && <button type="button" className="btn-ghost" onClick={refresh}>Retry</button>}</div>}
+          })() : <div className="session-preview-message" role="status"><span>{state.kind === 'loading' || state.kind === 'ready' ? 'Loading preview…' : state.kind === 'offline' ? offlineNotice || 'Reconnect to load preview' : state.kind === 'unregistered' ? 'No preview registered' : state.kind === 'unavailable' ? nameComputer(previewErrorMessage(state.reason, selectedFile?.fileName ?? ''), computerName) : selectedFile ? nameComputer(previewErrorMessage('unavailable', selectedFile.fileName), computerName) : 'Preview unavailable'}</span>{state.kind !== 'loading' && state.kind !== 'ready' && state.kind !== 'unregistered' && <button type="button" className="btn-ghost" onClick={refresh}>Retry</button>}</div>}
           {scroll.linkPrompt && <div ref={focusLinkPrompt} tabIndex={-1} className="session-preview-link-prompt" role="dialog" aria-label="Open external link" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); scroll.dismissLink(); } }}><div className="session-preview-link-scroll" tabIndex={0} role="group" aria-label="Destination URL"><span className="session-preview-link-host" title={scroll.linkPrompt}>{scroll.linkPrompt}</span></div><div className="session-preview-link-actions"><span>Open in a new tab?</span><button type="button" className="btn-ghost" onClick={scroll.confirmLink}>Open</button><button type="button" className="btn-ghost" onClick={scroll.dismissLink}>Cancel</button></div></div>}
-          {activeExpanded && session && <PreviewConversation session={session} activity={activity} open={conversationOpen} onOpen={() => setConversationOpen(true)} onClose={() => setConversationOpen(false)} conversation={conversation} />}
+          {activeExpanded && session && <PreviewConversation session={session} activity={activity} open={conversationOpen} onOpen={() => setConversationOpen(true)} onClose={() => setConversationOpen(false)} conversation={conversation.error ? { ...conversation, error: nameComputer(conversation.error, computerName) } : conversation} />}
           {dragging && <div className="session-preview-drag-shield" />}
         </div>}
       </section>}
       {switcherColumn && overviewMounted && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ flex: 1, minHeight: 0, display: view === 'overview' ? 'flex' : 'none' }}>
         {overview}
       </div>}
-      {reviewOpen && <PullRequestReview session={session} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}
+      {reviewOpen && <PullRequestReview session={session} computerName={computerName} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}
       </div>}
     </div>
   </div>;

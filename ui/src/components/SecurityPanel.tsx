@@ -23,7 +23,7 @@ export interface SecurityPanelProps {
 export function securityStateLabel(state: BridgeSecurityState["status"]): string {
   return {
     unpaired: "Approval required", connecting: "Connecting securely", ready: "Encrypted connection ready",
-    offline: "Bridge offline", revoked: "Access revoked", key_changed: "Bridge key changed", upgrade_required: "Bridge upgrade required",
+    offline: "Computer offline", revoked: "Access revoked", key_changed: "Computer key changed", upgrade_required: "ftown upgrade required",
   }[state];
 }
 

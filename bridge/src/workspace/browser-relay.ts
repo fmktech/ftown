@@ -31,7 +31,7 @@ export function startBrowserRelay(options: Options) {
   const authority = createBrowserSessionAuthority(dataDir, memberId, fn => { listeners.add(fn); return () => listeners.delete(fn); });
   const sessions = new BrowserSessionServer(authority, options.application);
   const published = new Map<string, string>();
-  const publishing = new Set<string>();
+  const publishing = new Map<string, 'open' | 'ended'>();
   const publicationRetry = new Map<string, number>();
   const muxes = new Map<string, RelayStreamMux>();
   const probeIndividually = new Set<string>();
@@ -115,15 +115,20 @@ export function startBrowserRelay(options: Options) {
         const present = new Set<string>();
         const writerAuthority = invites.length ? rendezvousAuthority(transaction(dataDir, activeWriter), roster.workspaceId) : '';
         if (invites.length && rendezvousNamespace(writerAuthority) !== ns) throw new Error('Writer namespace mismatch');
+        // The record of what was published is lost on restart, and all of it is sent again. Open and ended invitations have
+        // a share each, so neither waits for the other. The newest goes first: someone may be waiting for it.
+        const inFlight = (kind: 'open' | 'ended') => [...publishing.values()].filter(value => value === kind).length;
         for (const row of invites) {
           const peer = address(inviteRelayId(row.inviteId));
           present.add(peer);
+          if (row.over) continue; // The broker has dropped its grant by itself.
+          const kind = row.active ? 'open' : 'ended';
           const grant = row.active ? { digest: row.relayDigest, expiresAt: row.expiresAt, only: own } : null;
           const state = grant ? String(row.expiresAt) : 'spent';
           if (row.active && published.has(peer) && published.get(peer) !== 'spent') next.set(peer, { mode: 'pair', inviteId: row.inviteId });
-          if (published.get(peer) === state || publishing.has(peer) || publishing.size >= 4 ||
+          if (published.get(peer) === state || publishing.has(peer) || inFlight(kind) >= 4 ||
               Date.now() < (publicationRetry.get(peer) ?? 0)) continue;
-          publishing.add(peer);
+          publishing.set(peer, kind);
           void broker.grant({ type: 'grant', peer, authority: writerAuthority, revision: order, grant }, abort.signal)
             .then(() => { if (namespace === ns) { published.set(peer, state); publicationRetry.delete(peer); } })
             .catch(error => publicationRetry.set(peer, Date.now() + (error instanceof RendezvousBrokerError && error.status === 429 ? 60_000 : 5000)))

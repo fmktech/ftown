@@ -223,7 +223,7 @@ export class WorkspaceDashboard {
       this.acceptConnectionRoster(link);
       verified = id ? this.member(id) : undefined;
       if (!verified?.rendezvousGrantDigest || !id || !sameEnrollment(verified, member) || this.owners.has(id) || !link.session.unlockState.unlocked)
-        throw new Error('Bridge is unavailable for this session');
+        throw new Error('Computer is unavailable for this session');
     } catch (error) {
       controller.abort(); link.close(); throw error;
     }

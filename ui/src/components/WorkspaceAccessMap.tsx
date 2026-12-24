@@ -39,7 +39,7 @@ export function workspaceAccessNodes(roster: WorkspaceSnapshot, computers: reado
     const current = member.endpoint.id === currentEndpointId;
     const kind = clientKind(member);
     return { id: member.endpoint.id, label: labelFor(member.endpoint.id, member.label), customLabel: true, current,
-      accessText: current ? `${kind} · ${anyOnline ? "connected now" : "no live bridge route"}` : `${kind} · enrolled; live status unknown`,
+      accessText: current ? `${kind} · ${anyOnline ? "connected now" : "no live route to a computer"}` : `${kind} · enrolled; live status unknown`,
       lockState: current && anyOnline ? "secured" : "unknown", edge: current && anyOnline ? "current" : "historical" };
   });
   return { bridges, browsers, members };
@@ -85,7 +85,7 @@ export function WorkspaceAccessMap({ roster, computers, currentEndpointId, devic
   const member = selected && members.find(m => selected.kind === "bridge" ? m.role === "bridge" && m.bridgeId === selected.id : m.role !== "bridge" && m.endpoint.id === selected.id);
   const online = bridges.filter(bridge => bridge.edge === "current").length;
   const details = member && <div className="space-y-2 text-xs"><dl aria-label="Selected member details" className="space-y-1 text-xs text-[var(--text-muted)]">
-    <div><dt className="inline font-semibold">Role: </dt><dd className="inline">{member.role === "bridge" ? "Computer (bridge)" : clientKind(member)}{member.id === roster.writerId ? " · current roster writer" : ""}</dd></div>
+    <div><dt className="inline font-semibold">Role: </dt><dd className="inline">{member.role === "bridge" ? "Computer" : clientKind(member)}{member.id === roster.writerId ? " · current roster writer" : ""}</dd></div>
     {member.approvedAt && <div><dt className="inline font-semibold">Approved: </dt><dd className="inline">{new Date(member.approvedAt).toLocaleString()}</dd></div>}
     <div><dt className="inline font-semibold">Fingerprint: </dt><dd className="inline break-all font-mono text-[11px] text-[var(--text-faint)]">{member.endpoint.id}</dd></div>
   </dl>

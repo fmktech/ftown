@@ -244,15 +244,16 @@ test('a stale hosted grant keeps only that peer pending while subsequent revocat
     .map(path=>localWorkspaceMember(path,workspace)));
   let state = installWriter(dir,root,writer,'strict');
   for (const member of [first,second]) state = transaction(dir, db => append(db,{type:'add',member},state.head));
-  for (const member of [first,second]) state = transaction(dir, db => append(db,{type:'revoke',id:member.id},state.head));
   let clock = Date.now();
   t.mock.method(Date,'now',()=>clock);
   const calls: string[] = [];
+  let answering = true;
   const addresses = [first,second,writer].map(member=>rendezvousAddress(workspace,member.id));
   t.mock.method(globalThis,'fetch',async (_url: URL, init: RequestInit) => {
     const request = JSON.parse(String(init.body));
     assert.equal(request.revision,state.leaseOrder);
     assert.equal(request.type,'grant');
+    if (!answering) return Response.json({accepted:true});
     calls.push(request.peer);
     if (request.peer !== addresses[2]) assert.equal(request.grant,null);
     if(calls.length === 1) return Response.json({error:'stale_grant'},{status:409});
@@ -263,6 +264,11 @@ test('a stale hosted grant keeps only that peer pending while subsequent revocat
     signingKey:loadPeerPqIdentity(dir)!.key,localOnly:false,brokerOrigin:'https://broker.example',linked:()=>[],
     accept:async()=>{throw new Error('Unexpected offer');}, introduce:async()=>{throw new Error('Unexpected introduction');}});
   t.after(()=>rendezvous.close());
+  // The removals happen while the bridge runs, so they go out at once and in order.
+  answering = false;
+  await rendezvous.refreshGrants();
+  for (const member of [first,second]) state = transaction(dir, db => append(db,{type:'revoke',id:member.id},state.head));
+  answering = true;
   await assert.rejects(rendezvous.refreshGrants(),{status:409});
   assert.deepEqual(calls,addresses);
   clock += 5001;

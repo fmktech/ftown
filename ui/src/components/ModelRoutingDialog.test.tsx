@@ -23,7 +23,7 @@ it("renders a separate row per provider/account, default first, with each accoun
   const value = report();
   value.providers[0].accountEmail = "work@example.com";
   value.providers[1].accountEmail = "personal@example.com";
-  render(<Subscriptions report={value} />);
+  render(<Subscriptions name="studio" report={value} />);
   expect(screen.getAllByRole("listitem").map(row => row.getAttribute("aria-label"))).toEqual([
     "claude account default", "codex account default", "codex account coding", "claude account work",
   ]);
@@ -40,7 +40,7 @@ it("renders a separate row per provider/account, default first, with each accoun
 it("shows an account's authentication problem without borrowing another account's status", () => {
   const value = report();
   value.providers[0] = { ...value.providers[0], status: "auth", message: "Sign in to Work" };
-  render(<Subscriptions report={value} />);
+  render(<Subscriptions name="studio" report={value} />);
   const work = screen.getByRole("listitem", { name: "claude account work" });
   expect(within(work).getByText("login needed").title).toBe("Sign in to Work");
   expect(within(work).queryByText("10% left")).toBeNull();

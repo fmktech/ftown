@@ -21,6 +21,12 @@ export const PRESENCE_POLL_MS = 3_000;
 const PRESENCE_URGENT_MS = 60_000;
 const PRESENCE_MAX_POLL_MS = 30 * 60_000;
 const GRANT_RETRY_MS = 5_000;
+/**
+ * Removals from before this process started are repeated in case the broker lost them, but nothing waits for them. The broker
+ * takes 90 grants a minute: at most 30 of these a minute, and none while 60 requests of any kind went out in the last minute.
+ */
+const REPEAT_SPACING_MS = 2_000;
+const REPEAT_BUSY_REQUESTS = 60;
 const ANSWER_POLL_MS = 2_000;
 /** How long a dial waits for a relay answer before also posting the offer to the broker mailbox. */
 const RELAY_ANSWER_MS = 4_000;
@@ -86,6 +92,9 @@ export class WorkspaceRendezvous {
   private grantRetryMs = GRANT_RETRY_MS;
   private grantRetryState = '';
   private readonly synced = new Map<string, number>();
+  /** Members already removed at the first grant update of this process. */
+  private removedBefore?: ReadonlySet<string>;
+  private repeating = false;
   private readonly relay?: SignalRelay;
 
   constructor(private readonly options: Options) {
@@ -174,15 +183,18 @@ export class WorkspaceRendezvous {
     const namespace = context.brokerIdentity.namespace;
     const revision = leaseOrdering(roster);
     const state = `${namespace}:${roster.head}:${revision}`;
+    this.removedBefore ??= new Set(roster.revoked);
+    void this.repeatRemovals();
     if (this.syncedState === state) return;
-    if (this.grantRetryState !== state) { this.grantRetryState = state; this.grantRetryMs = GRANT_RETRY_MS; }
+    if (this.grantRetryState !== state) { this.grantRetryState = state; this.grantRetryMs = GRANT_RETRY_MS; this.grantRetryAt = 0; }
     if (Date.now() < this.grantRetryAt) throw new RendezvousBrokerError(503);
     const writer = transaction(this.options.dataDir, activeWriter);
     const authority = rendezvousAuthority(writer, context.roster.workspaceId);
     if (rendezvousNamespace(authority) !== namespace) return;
     // The ledger issues a new lease with each membership revision. Resending a current grant is idempotent.
     let conflict: RendezvousBrokerError | undefined;
-    const revoke = roster.revoked.map(id => ({ id, grant: null }));
+    const earlier = this.removedBefore;
+    const revoke = roster.revoked.filter(id => !earlier.has(id)).map(id => ({ id, grant: null }));
     const active = roster.members.flatMap(member => (member.role === 'bridge' || member.role === 'pq-browser') &&
       signalId(member.rendezvousGrantDigest)
       ? [{ id: member.id, grant: { digest: member.rendezvousGrantDigest, expiresAt: roster.leaseUntil } }] : []);
@@ -210,6 +222,43 @@ export class WorkspaceRendezvous {
       throw conflict;
     }
     this.syncedState = state;
+  }
+
+  /** Sends the removals from before this process, newest first, one at a time and only while the broker is not busy. */
+  private async repeatRemovals(): Promise<void> {
+    if (this.repeating) return;
+    this.repeating = true;
+    // Refused in this pass: tried again only after all others, so one of them cannot hold up the rest.
+    const refused = new Set<string>();
+    try {
+      while (!this.stop.signal.aborted) {
+        const context = this.context();
+        // A later membership or lease change calls refreshGrants, which starts this again.
+        if (!context?.brokerIdentity || context.self.id !== context.roster.writerId) return;
+        const { roster, brokerIdentity: { namespace } } = context;
+        const key = (id: string) => `${namespace}:${rendezvousAddress(roster.workspaceId, id)}`;
+        const waiting = roster.revoked.filter(id => this.removedBefore!.has(id) && this.synced.get(key(id)) !== 0);
+        if (!waiting.length) return;
+        if (waiting.every(id => refused.has(id))) refused.clear();
+        const next = waiting.filter(id => !refused.has(id)).at(-1)!;
+        let wait = REPEAT_SPACING_MS;
+        if (this.broker!.recentRequests() < REPEAT_BUSY_REQUESTS) {
+          try {
+            const authority = rendezvousAuthority(transaction(this.options.dataDir, activeWriter), roster.workspaceId);
+            if (rendezvousNamespace(authority) !== namespace) return;
+            await this.broker!.grant({ type: 'grant', authority, peer: rendezvousAddress(roster.workspaceId, next),
+              revision: leaseOrdering(roster), grant: null }, this.stop.signal);
+            this.synced.set(key(next), 0);
+          } catch (error) {
+            // Any other failure is about the broker or the network, not about this entry: it keeps its place.
+            if (error instanceof RendezvousBrokerError && error.status === 409) refused.add(next);
+            wait = GRANT_RETRY_MS;
+          }
+        }
+        await waitForRendezvous(wait, this.stop.signal);
+      }
+    } catch { /* Stopped while waiting. */ }
+    finally { this.repeating = false; }
   }
 
   start(): void {

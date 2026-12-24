@@ -42,11 +42,11 @@ export function startBridgePresence(client: Centrifuge, userId: string): BridgeP
     notify();
   }
   function refresh(): Promise<BridgePresenceSnapshot> {
-    if (disposed || sub.state !== "subscribed") return Promise.reject(new Error("Bridge presence is disconnected"));
+    if (disposed || sub.state !== "subscribed") return Promise.reject(new Error("The list of computers is disconnected"));
     if (inFlight) return inFlight;
     lastRead = Date.now();
     const read = sub.presence().then(result => {
-      if (read !== inFlight || sub.state !== "subscribed") throw new Error("Bridge presence connection changed");
+      if (read !== inFlight || sub.state !== "subscribed") throw new Error("The connection to the list of computers changed");
       const clients: BridgePresenceSnapshot["clients"] = Object.fromEntries(Object.entries(result.clients).filter(([, info]) => isBridge(info.connInfo)));
       for (const [id, info] of changes) {
         if (info) clients[id] = info;

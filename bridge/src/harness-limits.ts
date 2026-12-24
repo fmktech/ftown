@@ -36,14 +36,42 @@ const ANSI_ESCAPE = new RegExp(
 const MAX_LINE = 300;
 const TAIL_CHARS = 4000;
 
-const USAGE_REACHED = /\busage limit reached\b/i;
-const HIT_USAGE = /you(?:'|’)ve hit your usage limit\b/i;
-const RATE_EXCEEDED = /\brate limit exceeded\b/i;
-const RATE_REACHED = /\brate limit reached\b/i;
-const RATE_LIMITED = /\brate limited\b/i;
-const QUOTA_LATER = /\bquota exceeded,\s*try again later\b/i;
-const CODEX_QUOTA = /\bquota exceeded\.\s*check your plan and billing details\b/i;
-const RESOURCE = /(?:^|[^A-Za-z0-9_])RESOURCE_EXHAUSTED(?:[^A-Za-z0-9_]|$)/;
+// A harness states a limit as a line of its own. Text about limits (prose, lists, quotes, code, a reply behind ⏺ or •) starts differently.
+const LINE_START = '^[\\s⎿└│■✖✗⚠×!]*(?:(?:API )?Error:\\s*)?';
+/** After the phrase comes nothing, or when or how to go on. */
+const NOTHING = /^[\s.!]*$/;
+const ADVICE = /^\W.*(?:\b(?:resets?|retry|try\s+again|try$|upgrade|paused|plan|visit|raise|continue|contact|add)\b|\s\/[a-z])/i;
+/** The agent finishes on its allowance. */
+const GOES_ON = /\bwrapp?(?:ing)?[ -]up\b/i;
+
+function stated(phrase: string): (line: string) => boolean {
+  const pattern = new RegExp(`${LINE_START}(?:${phrase})`, 'i');
+  return line => {
+    const match = pattern.exec(line);
+    if (!match) return false;
+    const rest = line.slice(match[0].length);
+    return (NOTHING.test(rest) || ADVICE.test(rest)) && !GOES_ON.test(rest);
+  };
+}
+
+const USAGE_REACHED = stated('usage limit reached');
+const HIT_USAGE = stated("you['’]ve hit your usage limit");
+// "You've hit your session limit", "... Opus limit", "... org's monthly spend limit". Without fast mode the session goes on.
+const CLAUDE_USAGE = stated([
+  "you['’]ve (?:hit|reached) your (?!fast )(?:[\\w.'’ -]{1,40} )?(?:limit|shared budget)(?: for this week)?",
+  "you['’]re out of (?:extra usage|usage credits)",
+  "(?:your org(?:anization)?|the organization you['’]re using) is out of usage(?: credits)?(?: for claude code)?",
+  'spend limit reached',
+  'credit balance (?:is )?too low',
+].join('|'));
+const CURSOR_USAGE = stated("(?:you['’]ve (?:hit|reached) your )?usage limit(?: reached| exceeded)?");
+const RATE_EXCEEDED = stated('rate limit exceeded');
+const RATE_REACHED = stated('rate limit reached');
+const RATE_LIMITED = stated('rate limited');
+const CURSOR_RATE = stated('rate limit(?: reached| exceeded)?');
+const QUOTA_LATER = stated('quota exceeded,\\s*try again later');
+const CODEX_QUOTA = stated('quota exceeded\\.\\s*check your plan and billing details');
+const RESOURCE = stated('(?:\\d{3} )?RESOURCE_EXHAUSTED');
 // Auth messages are complete CLI UI lines. Broad fragments such as "not
 // logged in" and "sign in required" also occur in command output and docs.
 const CLAUDE_AUTH = /^(?:invalid api key(?:\s*[·—-]\s*please run \/login)?|please run \/login|oauth token expired|login expired|token (?:has )?expired(?:\. please log out and sign in again\.)?)\.?$/i;
@@ -65,8 +93,12 @@ export function canonicalHarness(shellType: string | undefined): string | undefi
   return trimmed;
 }
 
+/** Text without escapes. Cursor movement separates what it draws: a step to the right is spaces, another row is a new line. */
 export function stripScreenAnsi(raw: string): string {
-  return raw.replace(ANSI_ESCAPE, '');
+  return raw
+    .replace(/\x1b\[(\d*)C/g, (_, columns: string) => ' '.repeat(Math.min(Number(columns) || 1, 200)))
+    .replace(/\x1b\[[\d;]*[ABEFHfd]/g, '\n')
+    .replace(ANSI_ESCAPE, '');
 }
 
 function shortLine(line: string): string | undefined {
@@ -77,18 +109,19 @@ function shortLine(line: string): string | undefined {
 
 function codexQuota(line: string): boolean {
   if (/file too large/i.test(line)) return false;
-  return CODEX_QUOTA.test(line);
+  return CODEX_QUOTA(line);
 }
 
 function usageHit(shell: string, line: string): boolean {
   // Cursor's local bundle has the auth strings. The limit phrases are screen text.
   if (shell === 'cursor') {
     if (STORAGE_QUOTA.test(line)) return false;
-    return /\busage limit\b/i.test(line);
+    return CURSOR_USAGE(line);
   }
-  if (shell === 'codex' && (HIT_USAGE.test(line) || codexQuota(line))) return true;
+  if (shell === 'codex' && (HIT_USAGE(line) || codexQuota(line))) return true;
+  if (shell === 'claude' && CLAUDE_USAGE(line)) return true;
   if (shell === 'muse' || shell === 'claude' || shell === 'codex' || shell === 'grok' || shell === 'opencode' || shell === 'antigravity') {
-    return USAGE_REACHED.test(line);
+    return USAGE_REACHED(line);
   }
   return false;
 }
@@ -96,17 +129,17 @@ function usageHit(shell: string, line: string): boolean {
 function rateHit(shell: string, line: string): boolean {
   if (shell === 'cursor') {
     if (STORAGE_QUOTA.test(line)) return false;
-    return /\brate limit\b/i.test(line);
+    return CURSOR_RATE(line);
   }
-  if (shell === 'muse') return RATE_LIMITED.test(line);
+  if (shell === 'muse') return RATE_LIMITED(line);
   if (shell === 'opencode' || shell === 'antigravity') {
-    if (RESOURCE.test(line)) return true;
+    if (RESOURCE(line)) return true;
   }
-  if (shell === 'antigravity' && QUOTA_LATER.test(line)) return true;
+  if (shell === 'antigravity' && QUOTA_LATER(line)) return true;
   if (shell === 'claude' || shell === 'codex' || shell === 'grok' || shell === 'opencode' || shell === 'antigravity') {
-    if (RATE_EXCEEDED.test(line)) return true;
+    if (RATE_EXCEEDED(line)) return true;
   }
-  if (shell === 'codex' && RATE_REACHED.test(line)) return true;
+  if (shell === 'codex' && RATE_REACHED(line)) return true;
   return false;
 }
 
@@ -136,6 +169,29 @@ function unitMs(unit: string): number {
   return 1000;
 }
 
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+/** "resets Mon 12:00am", "resets Dec 1", "resets Dec 28 at 3pm", "try again at Dec 25th, 2026 3:05 PM". */
+function resetDate(text: string, now: Date): string | undefined {
+  const match = text.match(new RegExp('\\b(?:resets|try\\s+again)(?:\\s+(?:at|on))?\\s+'
+    + `(?:(${DAYS.join('|')})[a-z]*|(${MONTHS.join('|')})[a-z]*\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?)\\b`
+    + '(?:,?\\s+(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)\\b)?', 'i'));
+  if (!match) return undefined;
+  const [, day, month, date, year, hourText, minute, half] = match;
+  let hour = Number(hourText ?? 0);
+  if (half) hour = hour % 12 + (half.toLowerCase() === 'pm' ? 12 : 0);
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, Number(minute ?? 0));
+  if (day) {
+    target.setDate(target.getDate() + (DAYS.indexOf(day.toLowerCase()) - target.getDay() + 7) % 7);
+    if (target <= now) target.setDate(target.getDate() + 7);
+  } else {
+    target.setFullYear(year ? Number(year) : now.getFullYear(), MONTHS.indexOf(month.toLowerCase()), Number(date));
+    if (!year && target <= now) target.setFullYear(target.getFullYear() + 1);
+  }
+  return target.toISOString();
+}
+
 /** Clock without a date is later today, or tomorrow when that time has passed. */
 export function parseResetAt(text: string, now: Date): string | undefined {
   const iso = text.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)\b/);
@@ -150,7 +206,10 @@ export function parseResetAt(text: string, now: Date): string | undefined {
       return new Date(now.getTime() + amount * unitMs(duration[2])).toISOString();
     }
   }
-  const ampm = text.match(/\bresets(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  const dated = resetDate(text, now);
+  if (dated) return dated;
+  const ampm = text.match(/\bresets(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i)
+    ?? text.match(/\btry\s+again\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
   const clock = ampm ?? text.match(/\bresets(?:\s+at)?\s+(\d{1,2}):(\d{2})\b/);
   if (!clock) return undefined;
   let hour = Number(clock[1]);
@@ -196,4 +255,23 @@ export function detectLimit(shellType: string | undefined, screen: string, now: 
   const nearby = lines.slice(best.index, best.index + 6).join('\n');
   const resetAt = parseResetAt(nearby, now);
   return { reason: best.reason, line: best.line, ...(resetAt ? { resetAt } : {}) };
+}
+
+const PROMPT = /^[\s│┃|]*[›❯>](?:\s|$)/;
+const RULE = /^[\s─━═╭╮╰╯│┃|_-]*$/;
+
+/**
+ * A limit that is the last output above the prompt. Claude shows it right below what the user wrote; for the others that last piece of
+ * output must begin with it.
+ */
+export function limitAbovePrompt(shellType: string | undefined, screen: string, now: Date = new Date()): LimitHit | undefined {
+  const lines = stripScreenAnsi(screen).split(/\r\n|\n|\r/);
+  let end = lines.length - 1;
+  while (end > 0 && !PROMPT.test(lines[end])) end--;
+  while (end > 0 && RULE.test(lines[end - 1])) end--;
+  if (end <= 0) return undefined;
+  let start = end;
+  while (start > 0 && !RULE.test(lines[start - 1])) start--;
+  const hit = detectLimit(shellType, lines.slice(start, end).join('\n'), now);
+  return hit && (canonicalHarness(shellType) === 'claude' || hit.line === lines[start].trim()) ? hit : undefined;
 }

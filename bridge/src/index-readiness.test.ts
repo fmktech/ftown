@@ -123,11 +123,8 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const pullRequestReview = {};
     const publishRouter = { handleCommand() {} };
     const resurrection = { resurrectSessions: async () => { startupSteps.push('resurrect'); } };
-    const localApiServer = { restoringSessions(restored: Promise<void>) {
-      if (resurrectionComplete) throw new Error('Announced too late');
-      startupSteps.push('restoring');
-      void restored.then(() => startupSteps.push('restored'));
-    } };
+    const localApiServer = {};
+    const endRestore = () => { startupSteps.push('restored'); };
     const coordination = { escalateOrphanedParentItems: async (options?: { remote?: boolean }) => {
       if (options?.remote !== false) throw new Error('Start-up must not wait for other bridges');
       if (!resurrectionComplete) throw new Error('Invalid orphan sweep ordering');
@@ -194,10 +191,16 @@ test('Solo invite advice is emitted only when its actual encrypted CLI command c
   assert.deepEqual(result.adviceResults, [{ ok: true }], 'The advised invite must succeed at the advertised readiness milestone');
 });
 
+test('sessions count as being restored from the first request on', () => {
+  const source = indexTree.getFullText(), at = (text: string) => { const index = source.indexOf(text); assert.notEqual(index, -1, text); return index; };
+  const dependencies = 'localApiServer.setDependencies(store, runner, centrifugo, userId, terminalManager);';
+  assert.equal(source.slice(at(dependencies) + dependencies.length, at('localApiServer.restoringSessions(')).includes('await'), false);
+});
+
 test('startup keeps its command gate closed until the existing readiness timer', async () => {
   const result = await startup();
   assert.equal(result.timerMs, 2000);
-  assert.deepEqual(result.startupSteps, ['resurrect', 'restoring', 'restored', 'sweep', 'list', 'restore']);
+  assert.deepEqual(result.startupSteps, ['resurrect', 'restored', 'sweep', 'list', 'restore']);
   assert.equal(result.before.response.success, false);
   assert.equal(result.before.response.error, 'bridge_offline');
   assert.equal(result.after.response.success, true);

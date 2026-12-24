@@ -13,7 +13,7 @@ import { formatTokens, formatUsage, formatUsageDetail } from "@/lib/format-usage
 import { terminalBufferText } from "@/lib/terminal-text";
 import { findTerminalLinks } from "@/lib/terminal-links";
 import { copyText } from "@/lib/copy-text";
-import { isApplePlatform, parseOsc52, pasteEventContent, readLocalClipboard, type PasteChoice } from "@/lib/terminal-clipboard";
+import { CLAUDE_CODE_SHELLS, isApplePlatform, parseOsc52, pasteEventContent, readLocalClipboard, type PasteChoice } from "@/lib/terminal-clipboard";
 import type { SessionClipboard } from "@/hooks/useSessionClipboard";
 import { TerminalClipboardNotices, type CopyNotice } from "./TerminalClipboardNotices";
 import { HarnessIcon } from "./HarnessIcon";
@@ -92,7 +92,7 @@ const TRANSPORT_MODE_BADGES: Record<TerminalTransportMode, TransportModeBadgeCon
   },
   unavailable: {
     label: "No terminal connection",
-    title: "Waiting for a direct connection to the session’s bridge. Terminal input is paused.",
+    title: "Waiting for a direct connection to the session’s computer. Terminal input is paused.",
     color: "var(--status-pending)",
   },
   connecting: {
@@ -248,17 +248,20 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     const insert = insertInto(sessionId);
     const paste = { sessionId, bridgeId, insert, bracketed: term.modes.bracketedPasteMode, session: sessionName || "The session", computer: bridgeIdentity?.name || "The session's computer", offline: !!offlineNotice };
     const start = (value: PasteChoice) => {
-      if (value.kind === "text") insert(value.text);
+      if (value.kind === "text") {
+        if (!insert(value.text)) clipboard.showPasteNotice({ sessionId, tone: "error", text: sessionIdRef.current === sessionId
+          ? `${paste.session} cannot take input now. The text was not pasted.` : `${paste.session} is no longer shown. The text was not pasted.` });
+      }
       else if (value.kind === "files") clipboard.pasteImages({ ...paste, files: value.files });
     };
     if (choice instanceof Promise) {
-      choice.then(start, () => clipboard.showPasteNotice({ tone: "error", text: "The browser did not allow reading the clipboard. Press Cmd+V to paste." }));
+      choice.then(start, () => clipboard.showPasteNotice({ sessionId, tone: "error", text: "The browser did not allow reading the clipboard. Press Cmd+V to paste." }));
     } else start(choice);
   };
 
   /** Claude reads its host's clipboard on Ctrl+V. On a host without one the key would do nothing, so it pastes from here instead. */
   const ctrlVPastesHereRef = useRef<() => boolean>(() => false);
-  ctrlVPastesHereRef.current = () => (shellType === "claude" || shellType === "zai") && !!bridgeId && clipboard?.hostClipboard(bridgeId) === false;
+  ctrlVPastesHereRef.current = () => !!shellType && CLAUDE_CODE_SHELLS.has(shellType) && !!bridgeId && clipboard?.hostClipboard(bridgeId) === false;
 
   const publishTerminalResize = (forceResize = false) => {
     const term = xtermRef.current;

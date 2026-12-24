@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
+import { isFinishedNotice } from "../../../bridge/src/finished-notice";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queueSessionReply } from "@/lib/session-reply";
 import type { Command, Session } from "@/types";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { attentionAnswerSubmitResult, inboxEntries, inboxSections, isFinishedNotice, isWithParent, waitingInboxCount, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
+import { attentionAnswerSubmitResult, inboxEntries, inboxSections, isWithParent, waitingInboxCount, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
 const session = (id: string, extra: Partial<Session> = {}): Session => ({ id, bridgeId: "b", name: id, status: "running", createdAt: "2026-01-01", updatedAt: "2026-01-01", ...extra });
 const entry = (id: string, timestamp = 1): InboxEntry => ({ session: session(id), bridgeName: "Laptop", notice: { type: "agent_needs_input", title: "Review", message: "Full message\n" + "x".repeat(300), receivedAt: timestamp } });
 const base = { onOpenSession: vi.fn(), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn(async (_entry: InboxEntry, _answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => ({ ok: true, message: "Answer sent to first." })) };
@@ -87,7 +88,7 @@ it("keeps newer notice separate from an old pending reply and passes captured di
 it("disables reply for offline and read-only sessions without removing notices", () => {
   const rows = [session("offline"), session("readonly", { bridgeId: "c" })]; const activity = new Map(rows.map(row => [row.id, { activity: "idle" as const, attention: entry(row.id).notice }]));
   const entries = inboxEntries(rows, activity, [], new Set(), new Set(), new Set(["c"]), () => false); render(<Fixture entries={entries}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-  expect(screen.getByText(/Reconnect this computer/)).toBeTruthy(); expect(screen.getByText(/does not have control permission/)).toBeTruthy(); expect(screen.getAllByRole("button", { name: "Reply" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+  expect(screen.getByText(/^Reconnect b before replying\.$/)).toBeTruthy(); expect(screen.getByText(/does not have control permission/)).toBeTruthy(); expect(screen.getAllByRole("button", { name: "Reply" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
 });
 it("confirms a lost acknowledgement using the same reply ID across the inbox and session views", async () => {
   const item = promptEntry("first", "mail");
@@ -131,7 +132,7 @@ it("never converts an unconfirmed keyed send into a legacy send after an owner d
 it("distinguishes a missing route, permission denial, an old bridge and an invalid receipt", async () => {
   const call = (code: string) => vi.fn(async () => ({ requestId: "r", success: false, data: { code } }));
   const item = entry("errors");
-  for (const [code, expected] of [["no_data_connection", "was not sent"], ["permission_denied", "permission"], ["unknown_command", "bridge upgrade"]]) {
+  for (const [code, expected] of [["no_data_connection", "was not sent"], ["permission_denied", "permission"], ["unknown_command", "ftown upgrade"]]) {
     const send = call(code);
     await expect(queueSessionReply(send, "account", item, code)).rejects.toThrow(expected);
     expect(send).toHaveBeenCalledTimes(1);
@@ -185,7 +186,7 @@ it("disables the answer form with the entry's reply reason", () => {
   const rows = [session("offline")]; const item = promptEntry("offline", "mail");
   const entries = inboxEntries(rows, new Map([["offline", { activity: "idle" as const, attention: item.notice }]]), [], new Set(), new Set(), new Set(), () => true);
   render(<Fixture entries={entries}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-  expect(screen.getByText(/Reconnect this computer/)).toBeTruthy(); expect(screen.getByRole("group").matches(":disabled")).toBe(true); expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+  expect(screen.getByText(/^Reconnect b before replying\.$/)).toBeTruthy(); expect(screen.getByRole("group").matches(":disabled")).toBe(true); expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
 });
 it("maps answer outcomes to user messages", () => {
   const map = (result: Parameters<typeof attentionAnswerSubmitResult>[1]) => attentionAnswerSubmitResult("Bot", result);
@@ -194,7 +195,7 @@ it("maps answer outcomes to user messages", () => {
   expect(map({ ok: true, delivery: "mail_failed" })).toEqual({ ok: true, message: "Answer saved, but mail delivery failed. The agent can read it with ftown sessions attention-status." });
   expect(map({ ok: false, code: "attention_already_resolved", message: "x" })).toEqual({ ok: false, message: "This question was already answered or dismissed." });
   expect(map({ ok: false, code: "attention_not_found", message: "x" })).toEqual({ ok: false, message: "This question no longer exists." });
-  expect(map({ ok: false, code: "answer_waiter_gone", message: "x" })).toEqual({ ok: false, message: "This bridge needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." });
+  expect(map({ ok: false, code: "answer_waiter_gone", message: "x" })).toEqual({ ok: false, message: "ftown on the computer that runs this session needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." });
   expect(map({ ok: false, code: "invalid_answer", message: "too long" })).toEqual({ ok: false, message: "The answer was rejected: too long" });
   expect(map({ ok: false, code: "permission_denied", message: "x" }).message).toContain("permission");
   expect(map({ ok: false, code: "weird", message: "Bridge said no" })).toEqual({ ok: false, message: "Bridge said no" });
@@ -210,7 +211,7 @@ it("shows the bridge's typed answer failures instead of a raw transport error", 
   expect(map({ ok: false, code: "invalid_attention_request", message: "Invalid attention answer" }))
     .toEqual({ ok: false, message: "The answer request was malformed. Try again." });
   expect(map({ ok: false, code: "attention_not_ready", message: "Attention store is not ready" }))
-    .toEqual({ ok: false, message: "This computer is not ready to answer. Try again in a moment." });
+    .toEqual({ ok: false, message: "The computer that runs this session is not ready to answer. Try again in a moment." });
 });
 it("offers only Dismiss and Open for a tracked item that carries no question and has no session left to reply to", () => {
   const item = entry("first"); item.notice = { ...item.notice, attentionId: "att-1" }; item.session = session("first", { status: "completed" });
@@ -407,6 +408,18 @@ it.each([
 ])("keeps the reviewed request %j among the questions", message => {
   expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
 });
+/** The second round of the review, and orders at the start of a sentence. */
+it.each([
+  "Postgres or SQLite: both are set up and tested with the data.", "The token has expired, so the last step is not done.", "The tests are red on macOS and I stopped.",
+  "Deploy it with the attached script.", "Open the preview and leave a comment.", "The branch is pushed. Reviewer wanted.",
+  "The deploy failed at the last step.", "The upload doesn't work with the new key.", "The build is stuck and the log is attached.",
+  "All the files are there. Upload them to the store.", "The key is ready.\n- Rotate the old one with the script.", "Next steps are in the file: run the migration.",
+])("keeps %j among the questions", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
+});
+it.each(["Deployed the site and opened the port.", "The open files are closed and the test run is green.", "Added the export. The deploy went through with all checks green."])("still takes %j for finished work", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(true);
+});
 it.each(["Outcome: PR merged. Checks: all green. PR: https://github.com/o/r/pull/1", "Fixed the input field. Help page updated."])("still takes %j for finished work", message => {
   expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(true);
 });
@@ -475,9 +488,9 @@ it("opens the reply box on tap, with the focus in it, and keeps the draft when t
   expect((card("a").getByLabelText("Reply to a") as HTMLTextAreaElement).value).toBe("half");
 });
 it("offers no reply while the session cannot receive one, and says why", () => {
-  render(<Fixture entries={[{ ...note("a", "Q", "Which", 1), replyDisabledReason: "Reconnect this computer before replying." }]}/>); openInbox();
+  render(<Fixture entries={[{ ...note("a", "Q", "Which", 1), replyDisabledReason: "Reconnect the computer that runs this session before replying." }]}/>); openInbox();
   expect((card("a").getByRole("button", { name: "Reply" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(card("a").getByText("Reconnect this computer before replying.")).toBeTruthy();
+  expect(card("a").getByText("Reconnect the computer that runs this session before replying.")).toBeTruthy();
 });
 
 it("shows finished work as one row that opens on tap and is dismissed without opening it", async () => {
@@ -564,4 +577,111 @@ it("shows only Answer in terminal for a harness question until an option is chos
   expect(card("first").queryByRole("button", { name: "Send answer" })).toBeNull();
   fireEvent.click(card("first").getByLabelText("Safe"));
   expect(card("first").getByRole("button", { name: "Send answer" })).toBeTruthy();
+});
+
+describe("an item that closes while text is typed for it", () => {
+  const typeReply = (id: string, value: string) => { fireEvent.click(card(id).getByRole("button", { name: "Reply" })); const box = card(id).getByLabelText(`Reply to ${id}`) as HTMLTextAreaElement; box.focus(); fireEvent.change(box, { target: { value } }); return box; };
+  const items = () => [note("a", "Q", "First?", 1), note("b", "Q", "Second?", 2), note("c", "Q", "Third?", 3)];
+  const shown = () => screen.queryAllByRole("article").map(node => node.getAttribute("data-inbox-entry"));
+
+  it("stays in its place with the focus and says so, while untouched items leave", () => {
+    const view = render(<Fixture entries={items()}/>); openInbox();
+    const box = typeReply("b", "half");
+    view.rerender(<Fixture entries={[note("d", "Q", "Fourth?", 4)]}/>);
+    expect(shown()).toEqual(["b", "d"]);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("half");
+    expect(card("b").getByRole("status").textContent).toBe("This item is closed. You can still send your text: the session gets it as a message.");
+    expect(card("b").queryByText(/^waiting/)).toBeNull();
+    expect(card("d").getByText(/^waiting/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Waiting for your answer · 1" })).toBeTruthy();
+    expect(card("b").queryByRole("button", { name: "Dismiss" })).toBeNull();
+    view.rerender(<Fixture entries={[]}/>);
+    expect(screen.getByRole("heading", { name: "Closed, with your text" })).toBeTruthy();
+    expect(screen.queryByText("No messages.")).toBeNull();
+  });
+
+  it("goes away when the text is emptied, sent or the person closes it", async () => {
+    const view = render(<Fixture entries={items()}/>); openInbox();
+    const [a] = [typeReply("a", "for a"), typeReply("b", "for b"), typeReply("c", "for c")];
+    view.rerender(<Fixture entries={[]}/>);
+    expect(shown()).toEqual(["a", "b", "c"]);
+    fireEvent.change(a, { target: { value: "" } });
+    expect(shown()).toEqual(["b", "c"]);
+    fireEvent.click(card("c").getByRole("button", { name: "Close" }));
+    expect(shown()).toEqual(["b"]);
+    await act(async () => { fireEvent.click(card("b").getByRole("button", { name: "Send reply" })); });
+    expect(base.onReply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ closed: "closed", session: expect.objectContaining({ id: "b" }), notice: expect.objectContaining({ attentionId: items()[1].notice.attentionId }) }), "for b");
+    expect(shown()).toEqual([]);
+    expect(screen.getByText("No messages.")).toBeTruthy();
+    // The same item, open again, starts empty.
+    view.rerender(<Fixture entries={items()}/>);
+    expect(card("a").queryByLabelText("Reply to a")).toBeNull();
+  });
+
+  it("keeps the text when sending it fails after the item closed, and says nothing of closing while it is sent", async () => {
+    let fail: (error: Error) => void = () => {};
+    const actions = { ...base, onReply: vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; })) };
+    const view = render(<Fixture entries={items()} actions={actions}/>); openInbox();
+    const box = typeReply("a", "for a");
+    fireEvent.click(card("a").getByRole("button", { name: "Send reply" }));
+    view.rerender(<Fixture entries={[]} actions={actions}/>);
+    expect(card("a").queryByRole("status")).toBeNull();
+    await act(async () => { fail(new Error("Not sent")); });
+    expect(card("a").getByRole("alert").textContent).toBe("Not sent");
+    expect(card("a").getByRole("status").textContent).toContain("This item is closed.");
+    expect(box.value).toBe("for a");
+  });
+
+  it("leaves at once when the person dismisses it with text in it", async () => {
+    const view = render(<Fixture entries={items()}/>); openInbox();
+    typeReply("a", "never mind");
+    await act(async () => { fireEvent.click(card("a").getByRole("button", { name: "Dismiss" })); });
+    view.rerender(<Fixture entries={items().slice(1)}/>);
+    expect(shown()).toEqual(["b", "c"]);
+  });
+
+  it("says why the text cannot be sent, and copies it", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    try {
+      const describeClosed = (item: InboxEntry): InboxEntry => ({ ...item, closed: "replaced", replyDisabledReason: "This session is not running." });
+      const page = (entries: InboxEntry[]) => <SessionInboxPage entries={entries} describeClosed={describeClosed} open onClose={vi.fn()} {...base}/>;
+      const view = render(page(items()));
+      const box = typeReply("a", "for a");
+      view.rerender(page([]));
+      expect(card("a").getByRole("status").textContent).toBe("A newer message from this session came after this one. Your text cannot be sent: This session is not running. You can copy it.");
+      expect(box.readOnly).toBe(true);
+      expect((card("a").getByRole("button", { name: "Send reply" }) as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => { fireEvent.click(card("a").getByRole("button", { name: "Copy text" })); });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("for a");
+      expect(card("a").getByText("Text copied.")).toBeTruthy();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("keeps the typed answer of a closed question to copy, not to send, and lets one with only an option go", async () => {
+    const ask = (id: string): InboxEntry => { const item = note(id, "Q", "Which?", 1); item.notice = { ...item.notice, prompt: { channel: "mail", questions: [{ question: "Which?", options: [{ label: "Fast" }], multiSelect: false, allowText: true }] } }; return item; };
+    const view = render(<Fixture entries={[ask("a"), ask("b")]}/>); openInbox();
+    fireEvent.click(card("a").getByRole("button", { name: "Other…" }));
+    fireEvent.change(card("a").getByLabelText("Other answer or note (optional)"), { target: { value: "Neither" } });
+    fireEvent.click(card("b").getByLabelText("Fast"));
+    view.rerender(<Fixture entries={[]}/>);
+    expect(shown()).toEqual(["a"]);
+    expect(card("a").getByRole("status").textContent).toBe("This item is closed. Your answer can no longer be sent, but you can copy your text.");
+    expect((card("a").getByLabelText("Other answer or note (optional)") as HTMLTextAreaElement).value).toBe("Neither");
+    expect(card("a").queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(card("a").getByRole("button", { name: "Copy text" })).toBeTruthy();
+    fireEvent.click(card("a").getByRole("button", { name: "Close" }));
+    expect(shown()).toEqual([]);
+  });
+
+  it("does not keep a question whose answer was sent", async () => {
+    const item = promptEntry("a", "mail"); item.notice.prompt!.questions[0].allowText = true;
+    const view = render(<Fixture entries={[item]}/>); openInbox();
+    fireEvent.click(card("a").getByRole("button", { name: "Other…" }));
+    fireEvent.change(card("a").getByLabelText("Other answer or note (optional)"), { target: { value: "Neither" } });
+    await act(async () => { fireEvent.click(card("a").getByRole("button", { name: "Send answer" })); });
+    view.rerender(<Fixture entries={[]}/>);
+    expect(shown()).toEqual([]);
+  });
 });

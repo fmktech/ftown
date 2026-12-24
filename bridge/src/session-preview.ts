@@ -188,6 +188,13 @@ const cacheEntryLimit = 16;
 const cacheLifetimeMs = 60_000;
 const revisionEntryLimit = 256;
 
+/**
+ * Two writes within one tick of the file system clock (up to 10 ms) leave the same times. Until a change is older than that with
+ * room to spare, the same signature does not prove the same content, so nothing is kept or shared under it.
+ */
+const SETTLED_MS = 100;
+const settled = (stat: BigIntStats, now: number) => Number(stat.ctimeNs / 1_000_000n) < now - SETTLED_MS;
+
 function fileSignature(stat: BigIntStats): string {
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
 }
@@ -229,9 +236,10 @@ export function previewAssetPaths(source: SessionPreviewSource, entry: SourceFil
   });
 }
 
-type AssetStat = { path: string; size: number; signature: string } | { path: string; signature: null };
+type AssetStat = { path: string; size: number; signature: string; settled: boolean } | { path: string; signature: null; settled: true };
 
 async function assetStats(root: string, paths: string[]): Promise<AssetStat[]> {
+  const now = Date.now();
   let total = 0;
   return Promise.all(paths.map(async path => {
     try {
@@ -240,10 +248,10 @@ async function assetStats(root: string, paths: string[]): Promise<AssetStat[]> {
       total += Number(info.size);
       if (total > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
       if (!info.isFile()) invalid();
-      return { path, size: Number(info.size), signature: fileSignature(info) };
+      return { path, size: Number(info.size), signature: fileSignature(info), settled: settled(info, now) };
     } catch (error) {
       // A removed asset leaves a broken reference in its page. Other pages stay readable.
-      if (reason(error) === 'missing') return { path, signature: null };
+      if (reason(error) === 'missing') return { path, signature: null, settled: true };
       throw error;
     }
   }));
@@ -333,6 +341,7 @@ export class SessionPreviewReader {
       await validateEntry(source.root, filePath);
       const handle = await this.openFile(filePath);
       try {
+        const now = Date.now();
         const before = await this.initialStat(handle);
         if (!before.isFile()) invalid();
         if (before.size > PREVIEW_MAX_BYTES) throw new PreviewError('too_large');
@@ -340,11 +349,12 @@ export class SessionPreviewReader {
         const paths = previewAssetPaths(source, entry);
         const assets = await assetStats(source.root, paths);
         const key = JSON.stringify([session.id, source.id, fileId, filePath, signature, ...assets.map(asset => asset.signature)]);
-        const cached = (mode === 'status' ? this.revisions.get(key) : undefined) ?? this.cache.get(key)?.snapshot;
-        let work = cached ? undefined : this.pending.get(key);
+        const reusable = settled(before, now) && assets.every(asset => asset.settled);
+        const cached = !reusable ? undefined : (mode === 'status' ? this.revisions.get(key) : undefined) ?? this.cache.get(key)?.snapshot;
+        let work = cached || !reusable ? undefined : this.pending.get(key);
         if (!cached && !work) {
           work = this.render(handle, Number(before.size), entry, assets);
-          this.pending.set(key, work);
+          if (reusable) this.pending.set(key, work);
         }
         try {
           const loaded = cached ? undefined : await work!;
@@ -356,7 +366,7 @@ export class SessionPreviewReader {
               const after = await assetStats(source.root, paths);
               if (assets.some((asset, i) => asset.signature !== after[i].signature)) throw new PreviewError('unavailable');
             }
-            this.remember(key, loaded);
+            if (reusable) this.remember(key, loaded);
           }
           const result = cached ?? loaded!;
           return mode === 'status' ? revisionInfo(result) : result;

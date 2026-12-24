@@ -35,7 +35,7 @@ import { ProjectBoardStore, sessionBlocksTicket, type ProjectBoard } from './pro
 import { SessionStore } from './session-store.js';
 import { MailStore } from './mail-store.js';
 import { AttentionStore } from './attention-store.js';
-import type { AttentionItem } from './attention-events.js';
+import { classifyAttentionHook, type AttentionItem } from './attention-events.js';
 import { PreviewChatStore } from './preview-chat.js';
 import { LocalApiServer, type BridgeLifecycle } from './local-api-server.js';
 import { parsePeerSessions, startPeerSessionCache, startPeerProjectDirectory } from './peer-session-cache.js';
@@ -62,7 +62,7 @@ import { TerminalManager } from './terminal-manager.js';
 import { assertSetupReady } from './setup-state.js';
 import { canonicalNotifyPath } from './install-notify-script.js';
 import { unregisterSession, configureSessionRegistryHome } from './session-registry.js';
-import { createFtownSession, type CreateFtownSessionDeps } from './create-ftown-session.js';
+import { checkSessionAccount, createFtownSession, type CreateFtownSessionDeps, type CreateFtownSessionInput } from './create-ftown-session.js';
 import { loadOrCreateIdentity, readBoundBridgeIdentity } from './security/bridge/identity.js';
 import { BridgeSecurityService, applicationJson } from './security/bridge/security.js';
 import { BridgeStartingError } from './security/bridge/errors.js';
@@ -844,6 +844,9 @@ program
       console.log(`[Bridge] Loopback WS rung ready at ws://127.0.0.1:${hookPort}/ws`);
     }
     localApiServer.setDependencies(store, runner, centrifugo, userId, terminalManager);
+    // From the first request on: a session without a process is not gone while it may still be restored.
+    let endRestore = (): void => {};
+    localApiServer.restoringSessions(new Promise<void>(resolve => { endRestore = resolve; }));
     const attentionStore = new AttentionStore(
       (sessionId) => store.sessionDir(sessionId),
       500,
@@ -881,7 +884,7 @@ program
         localApiServer.publishHumanAttention(sessionId, item);
       },
       mailParent: (parent, body) => localApiServer.acceptSessionMail(parent, body),
-      parentAlive: (parent) => runner.isRunning(parent.id),
+      parentAlive: (parent) => runner.isRunning(parent.id) || localApiServer.mayBeRestored(parent),
     });
     partialStartup.push(() => coordination.childUpdates?.stop());
     const sessionBoard: SessionBoardSource = {
@@ -1081,7 +1084,11 @@ program
       publishSession: (session) => centrifugo.publishSessionUpdate(userId, session),
       withSessionWrite: (id, task) => pump.withSessionWrite(id, task),
       loadTerminalLog: (id) => store.loadTerminalLog(id),
-      loadActivity: async (id) => (await attentionStore.list(id, { limit: 1 })).activity.state,
+      loadActivity: id => attentionStore.waitingActivity(id),
+      loadScreen: async (id) => {
+        await new Promise<void>(done => terminalManager.whenParsed(id, done));
+        return terminalManager.allLines(id).slice(-200).join('\n');
+      },
       listMail: async (sessionId) => (await mailStore.listAll(sessionId, 0)).map((message) => ({ from: message.from, type: message.type })),
       loadParent: child => localApiServer.loadManager(child),
       remoteResultReported: child => localApiServer.remoteResultReported(child),
@@ -1092,8 +1099,11 @@ program
           title: input.title,
           message: input.message,
           notification_id: input.notificationId,
-        });
+        }, { blockNotice: true });
         return item !== undefined;
+      },
+      closeBlockNotices: async (sessionId) => {
+        if (await attentionStore.closeBlockNotices(sessionId)) localApiServer.emit('event', { sessionId, eventName: 'AttentionSnapshot', data: {} });
       },
     });
 
@@ -1263,17 +1273,31 @@ program
       terminalManager.resize(sid, cols, rows);
     }
 
+    localApiServer.on('turnFailed', ({ sessionId, error, message }) => {
+      let release: () => void;
+      try { release = updateAdmission.enter(); } catch { return; }
+      void failureMonitor!.turnFailed(sessionId, error, message)
+        .catch(err => { console.error(`[Bridge] Failed to classify the failed turn of ${sessionId}:`, err instanceof Error ? err.message : err); })
+        .finally(release);
+    });
     localApiServer.on('event', (hookEvent: HookEvent) => {
       const receivedAt = Date.now();
       let release: () => void;
       try { release = updateAdmission.enter(); } catch { return; }
-      pump.withSessionWrite(hookEvent.sessionId, async () => {
+      const { activity } = classifyAttentionHook(hookEvent.eventName, hookEvent.data);
+      const sign = /^stop$/i.test(hookEvent.eventName) ? 'ended' : activity === 'tool_use' || /^postToolUse$/i.test(hookEvent.eventName) ? 'tool'
+        : activity === 'thinking' ? 'prompt' : undefined;
+      const unblocked = sign && hookEvent.source !== 'workspace' && !hookEvent.turnFailed ? failureMonitor!.agentWorks(hookEvent.sessionId, sign) : Promise.resolve();
+      const handled = pump.withSessionWrite(hookEvent.sessionId, async () => {
         await agentIdPersister.persist(hookEvent);
         const usage = await hookUsagePersister.persist(hookEvent);
         await centrifugo.publishHookEvent(userId, hookEvent.sessionId, hookPublication(hookEvent, receivedAt, usage));
       }).catch((err) => {
         console.error(`[Bridge] Failed to handle hook event for ${hookEvent.sessionId}:`, err);
-      }).finally(release);
+      });
+      void Promise.all([handled, unblocked.catch(err => {
+        console.error(`[Bridge] Failed to update the block of ${hookEvent.sessionId}:`, err instanceof Error ? err.message : err);
+      })]).finally(release);
     });
 
     let ready = false;
@@ -1300,6 +1324,7 @@ program
           saveSession: (session) => store.saveSession(session),
           publishSession: (session) => centrifugo.publishSessionUpdate(userId, session),
           createSession: (input) => createFtownSession(sessionFactoryDeps, input),
+          checkAccount: (input) => checkSessionAccount(sessionFactoryDeps, input as CreateFtownSessionInput),
           checkHierarchy: async session => {
             const pending = hierarchyWrites.pendingParents().some(p => p.bridgeId === bridgeId && p.id === session.id);
             const local = await store.listSessions();
@@ -1525,9 +1550,7 @@ program
           }
         }
         try {
-          const restored = resurrection.resurrectSessions();
-          localApiServer.restoringSessions(restored);
-          await restored;
+          try { await resurrection.resurrectSessions(); } finally { endRestore(); }
           if (shutdownRun) return;
           resurrectionComplete = true;
           // Start-up sweep: parents already dead (or removed) before this

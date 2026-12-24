@@ -1,3 +1,4 @@
+import { NOTICE_MESSAGE_MAX } from './finished-notice.js';
 import type { AttentionRoutingFields } from "./coordination/contract-b.js";
 import { z } from 'zod';
 import { ATTENTION_PROMPT_LIMITS as L, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
@@ -180,7 +181,7 @@ export function classifyAttentionHook(eventName: string, data: Record<string, un
     observation.attention = {
       type: data.notification_type as AttentionType,
       title: sanitizeAttentionText(text(data.title) ?? 'Session needs your input', 200),
-      message: sanitizeAttentionText(text(data.message) ?? 'Open the session to respond.', 2000),
+      message: sanitizeAttentionText(text(data.message) ?? 'Open the session to respond.', NOTICE_MESSAGE_MAX),
       ...(sourceId ? { sourceId: sourceId.slice(0, 200) } : {}),
     };
   }
@@ -189,7 +190,7 @@ export function classifyAttentionHook(eventName: string, data: Record<string, un
     observation.attention = {
       type: 'ask_user',
       title: 'Session is asking a question',
-      message: sanitizeAttentionText(question(data) ?? 'Open the session to respond.', 2000),
+      message: sanitizeAttentionText(question(data) ?? 'Open the session to respond.', NOTICE_MESSAGE_MAX),
       ...(sourceId ? { sourceId: sourceId.slice(0, 200) } : {}),
     };
     if (tool === 'askuserquestion') {
