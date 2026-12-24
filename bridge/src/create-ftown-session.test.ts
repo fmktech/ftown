@@ -35,6 +35,7 @@ import {
 import type { CreatePlanStoreDep, CreateFtownSessionDeps } from './create-ftown-session.js';
 import type { SessionWorktree, WorktreeCreateRequest } from './coordination/contract-b.js';
 import type { Session } from './types.js';
+import type { CreateFtownSessionInput } from './create-ftown-session.js';
 
 describe('account-aware session creation', () => {
   it('injects account configuration only into process env and inherits/narrows child policy', async () => {
@@ -85,6 +86,28 @@ describe('account-aware session creation', () => {
       const rejected = fakeDeps([{ ...parent, allowedAccounts: ['personal'] }]);
       await assert.rejects(createFtownSession(rejected.deps, { projectName: 'Test project', parentSessionId: 'parent', account: 'other', workingDir: work }),
         (error: unknown) => error instanceof AccountSelectionError && error.code === 'account_not_allowed');
+
+      // A child on another harness takes no account from its parent, but the parent's limit still holds.
+      const childOf = (parentFields: Partial<Session>, input: Partial<CreateFtownSessionInput>) => {
+        const f = fakeDeps([{ ...parent, allowedAccounts: undefined, ...parentFields }]);
+        return createFtownSession(f.deps, { projectName: 'Test project', parentSessionId: 'parent', workingDir: work, ...input })
+          .then(child => ({ child, env: f.runs[0].env }));
+      };
+      for (const shellType of ['grok', 'antigravity', 'codex'] as const) {
+        const { child: other, env } = await childOf({}, { shellType });
+        assert.equal(other.account, undefined);
+        assert.equal(env?.CLAUDE_CONFIG_DIR, undefined);
+        assert.equal((await childOf({ allowedAccounts: ['personal', 'default'] }, { shellType })).child.account, undefined);
+        await assert.rejects(childOf({ allowedAccounts: ['personal'] }, { shellType }), (error: unknown) => error instanceof AccountSelectionError
+          && error.code === 'account_not_allowed' && /personal is for claude/.test(error.message) && /default account/.test(error.message) && error.message.includes(shellType));
+        await assert.rejects(childOf({}, { shellType, account: 'personal' }),
+          (error: unknown) => error instanceof AccountSelectionError && error.code === 'account_harness_mismatch');
+      }
+      assert.equal((await childOf({ account: 'default' }, { shellType: 'grok' })).child.account, undefined);
+      assert.equal((await childOf({ shellType: 'codex', account: 'codex-lab' }, { shellType: 'claude' })).child.account, undefined);
+      assert.equal((await childOf({ allowedAccounts: ['personal', 'codex-lab'] }, { shellType: 'codex', account: 'codex-lab' })).child.account, 'codex-lab');
+      await assert.rejects(childOf({}, { shellType: 'grok', account: 'default' }),
+        (error: unknown) => error instanceof AccountSelectionError && error.code === 'account_harness_mismatch');
       const mismatch = fakeDeps();
       await assert.rejects(createFtownSession(mismatch.deps, { projectName: 'Test project', shellType: 'codex', account: 'personal', workingDir: work }),
         (error: unknown) => error instanceof AccountSelectionError && error.code === 'account_harness_mismatch');

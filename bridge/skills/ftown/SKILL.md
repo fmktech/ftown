@@ -409,7 +409,7 @@ does not copy, link, or read credentials between account directories.
 
 Choose an account when starting a session with `ftown sessions create
 --shell claude --account personal ...` (or `--shell codex`). A child started
-on its root’s bridge inherits the root’s account unless `--account` is supplied. For a remote root, choose an account registered on the child’s bridge or use its default.
+on its root’s bridge inherits the root’s account unless `--account` is supplied. A child on another harness does not: it uses that harness's default account, and is refused when `--allowed-accounts` leaves out `default`. For a remote root, choose an account registered on the child’s bridge or use its default.
 To constrain future children, set `--allowed-accounts personal,work`; the
 bridge enforces this policy for CLI and API requests, intersecting a child's
 requested list with inherited restrictions so descendants can only narrow it.

@@ -200,3 +200,11 @@ after(() => {
     if (value === undefined) delete process.env[name]; else process.env[name] = value;
   }
 });
+
+test('setup also hooks the end of a turn that failed', () => {
+  withTempHome((_home, settingsPath) => {
+    assert.equal(installClaudeHooks('/tmp/notify.sh'), true);
+    const hooks = (JSON.parse(readFileSync(settingsPath, 'utf8')) as { hooks: Record<string, AnyHookEntry[]> }).hooks;
+    assert.deepEqual(hooks.StopFailure.flatMap(entry => entry.hooks?.map(hook => hook.command)), ['/tmp/notify.sh']);
+  });
+});

@@ -590,7 +590,13 @@ async function createFtownSessionImpl(
   const registeredAccounts = loadAccounts().accounts;
   const registeredIds = new Set(registeredAccounts.map(entry => entry.id));
   if (input.allowedAccounts?.some(id => id !== 'default' && (!/^[a-z0-9-]{1,32}$/.test(id) || !registeredIds.has(id)))) throw new AccountSelectionError('unknown_account', 'allowedAccounts contains an unknown account id');
-  const account = input.account ?? localParent?.account;
+  const shellType = input.shellType !== undefined ? normalizeShellType(input.shellType) : parent?.shellType;
+  const harness = shellType === 'codex' ? 'codex' : shellType === 'claude' || shellType === undefined ? 'claude' : undefined;
+  // An account belongs to one harness. A child on another harness does not inherit it and uses that harness's default.
+  const inherited = localParent?.account;
+  const inheritedHarness = registeredAccounts.find(entry => entry.id === inherited)?.harness;
+  const foreign = input.account === undefined && inherited !== undefined && (!harness || (inheritedHarness !== undefined && inheritedHarness !== harness));
+  const account = input.account ?? (foreign ? undefined : inherited);
   // Accounts are registered independently on each bridge. Preserve every applicable
   // restriction when delegation passes through another bridge and then returns.
   let parentPolicy: string[] | undefined;
@@ -601,6 +607,8 @@ async function createFtownSessionImpl(
   }
   if (parentPolicy) {
     const inheritedOrRequestedAccount = account ?? 'default';
+    if (foreign && !parentPolicy.includes('default')) throw new AccountSelectionError('account_not_allowed',
+      `The parent's account ${inherited}${inheritedHarness ? ` is for ${inheritedHarness} and` : ''} cannot be used with ${shellType ?? 'claude'}, and the parent session does not allow the default account (allowed: ${parentPolicy.join(', ') || 'none'})`);
     if (!parentPolicy.includes(inheritedOrRequestedAccount)) throw new AccountSelectionError('account_not_allowed', `Account ${inheritedOrRequestedAccount} is not allowed by parent session`);
   }
   const allowedAccounts = parentPolicy
@@ -630,8 +638,6 @@ async function createFtownSessionImpl(
     }
   }
 
-  const shellType = input.shellType !== undefined ? normalizeShellType(input.shellType) : parent?.shellType;
-  const harness = shellType === 'codex' ? 'codex' : shellType === 'claude' || shellType === undefined ? 'claude' : undefined;
   let selectedAccountEnv: Record<string, string> = {};
   if (account && account !== 'default') {
     const selected = registeredAccounts.find(entry => entry.id === account);

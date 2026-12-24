@@ -2035,6 +2035,72 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal(await check(), false, 'and so does one that never ends');
   });
 
+  it('leaves a question with the manager while a restarted bridge restores it, and gives it to the human if it does not come back', async (t) => {
+    const f = await coordFixture(t);
+    const live = new Set<string>();
+    f.server.setDependencies(f.store, { stop: () => false, isRunning: (id: string) => live.has(id) } as unknown as ProcessRunner, {} as CentrifugoClient, 'user-1');
+    const ask = async (title: string) => ((await f.call('POST', '/api/sessions/child-a/attention', { title, message: title })).body.event as AttentionItem);
+    const routeOf = async (title: string) => (await ask(title)).route ?? 'human';
+    const restored = Promise.withResolvers<void>();
+    f.server.restoringSessions(restored.promise);
+    const early = await ask('Early');
+    assert.equal(early.route, 'parent');
+    assert.equal((await f.mail.listUndelivered('root-1')).length, 1, 'the mail waits for the manager');
+    assert.deepEqual(f.pushes, []);
+    await f.store.saveSession({ ...f.root, status: 'pending' });
+    assert.equal(await routeOf('Pending'), 'parent');
+    await f.store.saveSession({ ...f.root, status: 'error' });
+    assert.equal(await routeOf('Dead'), 'human', 'a manager that cannot come back is not waited for');
+    restored.resolve();
+    await restored.promise;
+    await f.coordination.escalateOrphanedParentItems({ remote: false });
+    assert.equal((await f.attention.waitForItem('child-a', early.id, 0)).route, 'human');
+    await f.store.saveSession(f.root);
+    assert.equal(await routeOf('Late'), 'human', 'after the restore a session without a process is gone');
+    live.add('root-1');
+    assert.equal(await routeOf('Back'), 'parent');
+  });
+
+  it('leaves a question with a manager on another bridge that is still restoring', async (t) => {
+    const f = await coordFixture(t);
+    let answer = { status: 503, body: { error: 'Sessions are still being restored' } as Record<string, unknown> };
+    const manager = { ...f.root, id: 'far-root', bridgeId: 'bridge-2' };
+    const child = { ...f.childA, parentSessionId: 'far-root', parentBridgeId: 'bridge-2' };
+    await f.store.saveSession(child);
+    Object.assign((f.server as unknown as { security: object }).security, { permitsPeerLookup: () => true });
+    f.server.setPeerControl({ forwardingHeld: () => false, connectDirect: async () => true,
+      http: async (_bridge: string, _method: string, path: string) => path.includes('/running') ? answer : { status: 200, body: { session: manager } } } as never);
+    f.server.setPeerOutbox({ sendMail: async () => ({ state: 'delivered' }) } as never);
+    const ask = async (title: string) => ((await f.call('POST', '/api/sessions/child-a/attention', { title, message: title })).body.event as AttentionItem).route;
+    assert.equal(await ask('One'), 'parent');
+    assert.equal(await f.server.managerStillAnswers(child), 'held', 'the periodic check does not count it as a failure');
+    answer = { status: 503, body: { error: 'Server not ready' } };
+    assert.notEqual(await ask('Two'), 'parent');
+    assert.equal(await f.server.managerStillAnswers(child), 'unreachable');
+    answer = { status: 200, body: { running: false } };
+    assert.notEqual(await ask('Three'), 'parent');
+  });
+
+  it('a turn that ends on an API error makes the session idle and is reported with its text', async (t) => {
+    const f = await coordFixture(t);
+    const failed: unknown[] = [], events: string[] = [];
+    f.server.on('turnFailed', failure => failed.push(failure));
+    f.server.on('event', event => events.push(event.eventName));
+    f.server.setAuthToken('hook-token');
+    const port = await f.server.start(0);
+    const hook = (body: Record<string, unknown>) => fetch(`http://127.0.0.1:${port}/hook`, { method: 'POST',
+      headers: { 'x-bridge-token': 'hook-token', 'content-type': 'application/json' }, body: JSON.stringify({ ftown_session_id: 'child-a', ftown_session_source: 'env', ...body }) });
+    await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'go' });
+    const text = "You've hit your session limit · resets 3:45pm";
+    assert.equal((await hook({ hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: text })).status, 200);
+    assert.equal((await f.attention.list('child-a', { limit: 1 })).activity.state, 'idle');
+    assert.deepEqual(failed, [{ sessionId: 'child-a', error: 'rate_limit', message: text }]);
+    assert.deepEqual(events, ['UserPromptSubmit', 'Stop'], 'viewers know the event as Stop');
+    await hook({ hook_event_name: 'StopFailure', ftown_session_source: 'workspace', error: 'rate_limit', last_assistant_message: text });
+    await hook({ hook_event_name: 'StopFailure', ftown_session_id: 'nobody', error: 'rate_limit', last_assistant_message: text });
+    assert.equal(failed.length, 1, 'only a known session of this bridge');
+  });
+
   it('tells the check of waiting questions which manager a question was routed to', async (t) => {
     const f = await coordFixture(t);
     const reached = t.mock.method(f.coordination, 'managerReached').mock;

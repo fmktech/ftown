@@ -106,8 +106,10 @@ Exit codes for `status`, `board` and `events`: 0 ok, 1 error, 2 usage,
 
 A card state of `blocked` is something the agent sets. Separately, the
 bridge marks a session blocked when its screen shows a usage limit, a rate
-limit, or an expired login, or when an agent reaches `error` or exits without a
+limit, or an expired login, when Claude reports that a turn ended on one, or
+when an agent reaches `error` or exits without a
 result report. An interactive shell that reaches `completed` is not a failure.
+A usage or rate limit stays marked until the agent works again.
 Reasons are `usage_limit`, `rate_limit`, `auth`, `crashed`,
 and `exited`. `resetAt` is set when the screen names a reset time. The
 parent receives one waking escalation per transition (reason, reset time,

@@ -843,6 +843,9 @@ program
       console.log(`[Bridge] Loopback WS rung ready at ws://127.0.0.1:${hookPort}/ws`);
     }
     localApiServer.setDependencies(store, runner, centrifugo, userId, terminalManager);
+    // From the first request on: a session without a process is not gone while it may still be restored.
+    let endRestore = (): void => {};
+    localApiServer.restoringSessions(new Promise<void>(resolve => { endRestore = resolve; }));
     const attentionStore = new AttentionStore(
       (sessionId) => store.sessionDir(sessionId),
       500,
@@ -880,7 +883,7 @@ program
         localApiServer.publishHumanAttention(sessionId, item);
       },
       mailParent: (parent, body) => localApiServer.acceptSessionMail(parent, body),
-      parentAlive: (parent) => runner.isRunning(parent.id),
+      parentAlive: (parent) => runner.isRunning(parent.id) || localApiServer.mayBeRestored(parent),
     });
     partialStartup.push(() => coordination.childUpdates?.stop());
     const sessionBoard: SessionBoardSource = {
@@ -1080,7 +1083,14 @@ program
       publishSession: (session) => centrifugo.publishSessionUpdate(userId, session),
       withSessionWrite: (id, task) => pump.withSessionWrite(id, task),
       loadTerminalLog: (id) => store.loadTerminalLog(id),
-      loadActivity: async (id) => (await attentionStore.list(id, { limit: 1 })).activity.state,
+      loadActivity: async (id) => {
+        const { activity, events } = await attentionStore.list(id, { limit: 1, actionableOnly: true });
+        return { ...activity, waiting: events.length > 0 };
+      },
+      loadScreen: async (id) => {
+        await new Promise<void>(done => terminalManager.whenParsed(id, done));
+        return terminalManager.allLines(id).slice(-200).join('\n');
+      },
       listMail: async (sessionId) => (await mailStore.listAll(sessionId, 0)).map((message) => ({ from: message.from, type: message.type })),
       loadParent: child => localApiServer.loadManager(child),
       remoteResultReported: child => localApiServer.remoteResultReported(child),
@@ -1262,6 +1272,13 @@ program
       terminalManager.resize(sid, cols, rows);
     }
 
+    localApiServer.on('turnFailed', ({ sessionId, error, message }) => {
+      let release: () => void;
+      try { release = updateAdmission.enter(); } catch { return; }
+      void failureMonitor!.turnFailed(sessionId, error, message)
+        .catch(err => { console.error(`[Bridge] Failed to classify the failed turn of ${sessionId}:`, err instanceof Error ? err.message : err); })
+        .finally(release);
+    });
     localApiServer.on('event', (hookEvent: HookEvent) => {
       const receivedAt = Date.now();
       let release: () => void;
@@ -1520,9 +1537,7 @@ program
           }
         }
         try {
-          const restored = resurrection.resurrectSessions();
-          localApiServer.restoringSessions(restored);
-          await restored;
+          try { await resurrection.resurrectSessions(); } finally { endRestore(); }
           if (shutdownRun) return;
           resurrectionComplete = true;
           // Start-up sweep: parents already dead (or removed) before this

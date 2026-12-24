@@ -419,7 +419,8 @@ export async function handoffSession(deps: SessionHandoffDeps, sessionId: string
     workingDir: dir,
     shellType: target.shellType,
     model: target.model,
-    ...(session.account !== undefined ? { account: session.account } : {}),
+    // An account belongs to one harness; another one starts with its own default.
+    ...(session.account !== undefined && (target.shellType ?? 'claude') === (session.shellType ?? 'claude') ? { account: session.account } : {}),
     ...(session.allowedAccounts !== undefined ? { allowedAccounts: session.allowedAccounts } : {}),
     projectName: session.projectName || "Unassigned",
     parentBridgeId: session.parentBridgeId,

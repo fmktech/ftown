@@ -2,8 +2,8 @@
  * Records a blocked sub-state when a child hits a harness limit or ends
  * without a result, and tells the parent once per transition.
  */
-import { sanitizeAttentionText } from './attention-events.js';
-import { detectLimit, stripScreenAnsi, type LimitReason } from './harness-limits.js';
+import { sanitizeAttentionText, type Activity } from './attention-events.js';
+import { detectLimit, stripScreenAnsi, type LimitHit, type LimitReason } from './harness-limits.js';
 import type { BlockReason, Session, SessionBlock, SessionStatus } from './types.js';
 import { AUTOMATION_REMOVED_MESSAGE } from './wire-types.js';
 
@@ -14,6 +14,10 @@ const ERROR_CHARS = 2000;
 const MAIL_CHARS = 8000;
 const ATTENTION_CHARS = 2000;
 const BACKOFF_MS = 5000;
+/** A working agent animates its screen. One that counts as working and is silent for this long has stopped without saying so. */
+const SILENT_MS = 15_000;
+/** A limit that ended the turn is among the last lines, above the prompt. */
+const SILENT_LINES = 15;
 /** Failure annotations are transient even if a session never emits again. */
 export const BLOCK_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -50,7 +54,10 @@ export interface SessionFailureDeps {
   publishSession(session: Session): Promise<void>;
   withSessionWrite(id: string, task: () => Promise<void>): Promise<void>;
   loadTerminalLog?(id: string): Promise<string>;
-  loadActivity?(id: string): Promise<'thinking' | 'tool_use' | 'idle' | 'unknown'>;
+  /** `waiting`: something asks for an answer. */
+  loadActivity?(id: string): Promise<Activity & { waiting?: boolean }>;
+  /** The screen as a viewer sees it. */
+  loadScreen?(id: string): Promise<string>;
   loadParent?(child: Session): Promise<Session | null>;
   remoteResultReported?(child: Session): Promise<boolean>;
   listMail?(sessionId: string): Promise<Array<{ from: string; type: string }>>;
@@ -59,6 +66,8 @@ export interface SessionFailureDeps {
   now?: () => Date;
   debounceMs?: number;
 }
+
+const working = (activity: Activity): boolean => activity.state === 'thinking' || activity.state === 'tool_use';
 
 export function transitionKey(reason: BlockReason, resetAt: string | undefined, status: SessionStatus): string {
   return `${reason}|${resetAt ?? ''}|${status}`;
@@ -157,6 +166,8 @@ export function classifyFailure(input: {
   message?: string;
   hasResult: boolean;
   now: Date;
+  /** Found by other means than the screen. */
+  hit?: LimitHit;
 }): ClassifiedFailure {
   const { session } = input;
   if (retirement(input.message, session.errorReason)) return { action: 'ignore', notify: false };
@@ -164,7 +175,7 @@ export function classifyFailure(input: {
   if (status === 'completed' && input.hasResult) return { action: 'ignore', notify: false };
   if (status !== 'running' && status !== 'error' && status !== 'completed') return { action: 'ignore', notify: false };
 
-  const hit = detectLimit(session.shellType, input.screen, input.now);
+  const hit = input.hit ?? detectLimit(session.shellType, input.screen, input.now);
   const ending = status === 'error' || status === 'completed';
   if (status === 'running' && !hit) return { action: 'ignore', notify: false };
   if (!ending && !hit) return { action: 'ignore', notify: false };
@@ -216,9 +227,15 @@ function combineScreen(log: string, pending: string): string {
   return (log + pending).slice(-RING_CHARS);
 }
 
+/** What Claude's name for a failed turn means here. Other failures (overload, a bad request) are not a limit. */
+const TURN_ERRORS: Record<string, LimitReason> = {
+  rate_limit: 'rate_limit', billing_error: 'usage_limit', authentication_failed: 'auth', oauth_org_not_allowed: 'auth', account_on_hold: 'auth',
+};
+
 export class SessionFailureMonitor {
   private readonly buffers = new Map<string, string>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly silent = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly backoffUntil = new Map<string, number>();
   private readonly observed = new Set<string>();
   private readonly debounceMs: number;
@@ -230,6 +247,7 @@ export class SessionFailureMonitor {
   /** Buffer live output and classify once the screen has been quiet. */
   observe(sessionId: string, chunk: string): void {
     if (!chunk) return;
+    this.endSilence(sessionId);
     const next = (this.buffers.get(sessionId) ?? '') + chunk;
     this.buffers.set(sessionId, next.length > RING_CHARS ? next.slice(-RING_CHARS) : next);
     const pending = this.timers.get(sessionId);
@@ -244,6 +262,49 @@ export class SessionFailureMonitor {
     this.timers.set(sessionId, timer);
   }
 
+  /** The harness reported that a turn ended on an API error, with the text it showed. */
+  async turnFailed(sessionId: string, error: string, message: string): Promise<void> {
+    this.endSilence(sessionId);
+    await this.deps.withSessionWrite(sessionId, async () => {
+      const session = await this.deps.loadSession(sessionId);
+      if (session?.status !== 'running') return;
+      const reason = TURN_ERRORS[error];
+      const line = message.split('\n')[0].trim() || error;
+      const hit = detectLimit(session.shellType, message, this.now()) ?? (reason && { reason, line });
+      if (hit) await this.apply(session, classifyFailure({ session, screen: message, hasResult: false, now: this.now(), hit }));
+    });
+  }
+
+  private endSilence(sessionId: string): void {
+    clearTimeout(this.silent.get(sessionId));
+    this.silent.delete(sessionId);
+  }
+
+  /** Not every harness says that a limit ended its turn. If the session then still counts as working, its silent screen tells. */
+  private awaitSilence(sessionId: string): void {
+    if (!this.deps.loadScreen) return;
+    this.endSilence(sessionId);
+    const timer = setTimeout(() => {
+      this.silent.delete(sessionId);
+      void this.checkSilent(sessionId).catch((err) => {
+        console.error(`[Bridge] Failed to classify silent session ${sessionId}:`, err instanceof Error ? err.message : err);
+      });
+    }, SILENT_MS);
+    timer.unref?.();
+    this.silent.set(sessionId, timer);
+  }
+
+  private async checkSilent(sessionId: string): Promise<void> {
+    await this.deps.withSessionWrite(sessionId, async () => {
+      const session = await this.deps.loadSession(sessionId);
+      if (session?.status !== 'running' || session.block) return;
+      const activity = await this.deps.loadActivity!(sessionId);
+      if (activity.waiting || !working(activity)) return;
+      const screen = (await this.deps.loadScreen!(sessionId)).split('\n').filter(line => line.trim()).slice(-SILENT_LINES).join('\n');
+      await this.apply(session, classifyFailure({ session, screen, hasResult: false, now: this.now() }));
+    });
+  }
+
   /** Run a pending screen classification now. Tests use this. */
   async flush(sessionId: string): Promise<void> {
     const pending = this.timers.get(sessionId);
@@ -254,6 +315,7 @@ export class SessionFailureMonitor {
 
   /** Classify after the terminal status write has been released. */
   async settle(sessionId: string, event: { kind: 'completed' | 'error'; message?: string }): Promise<void> {
+    this.endSilence(sessionId);
     const pending = this.timers.get(sessionId);
     if (pending) clearTimeout(pending);
     this.timers.delete(sessionId);
@@ -297,14 +359,24 @@ export class SessionFailureMonitor {
         this.buffers.delete(sessionId);
       }
       if (event.kind === 'output' && pending && session.status === 'running' && this.deps.loadActivity) {
-        const activity = await this.deps.loadActivity(sessionId).catch(() => 'unknown' as const);
-        if (activity === 'thinking' || activity === 'tool_use') return;
+        const activity: Activity = await this.deps.loadActivity(sessionId).catch(() => ({ state: 'unknown' }));
+        const limited = session.block?.reason === 'usage_limit' || session.block?.reason === 'rate_limit';
+        if (working(activity)) {
+          this.awaitSilence(sessionId);
+          // Work that began after the limit was seen shows that it is over.
+          if (limited && Date.parse(activity.lastActivityAt ?? '') > Date.parse(session.block!.detectedAt)) await this.clear(session);
+          return;
+        }
+        if (activity.state === 'idle') {
+          // The prompt is redrawn under a limit too. Only new work ends it.
+          if (limited) return;
+          // Claude reports a turn that a limit ended, so an idle Claude that shows such a line wrote it.
+          const hit = session.shellType === 'claude' ? detectLimit(session.shellType, screen, this.now()) : undefined;
+          if (hit && hit.reason !== 'auth') return;
+        }
       }
       if (event.kind === 'output' && pending && session.status === 'running' && session.block && screenTail(screen) && !detectLimit(session.shellType, screen, this.now())) {
-        clearSessionBlock(session);
-        session.updatedAt = this.now().toISOString();
-        await this.deps.saveSession(session);
-        await this.deps.publishSession(session);
+        await this.clear(session);
         return;
       }
       const message = event.kind === 'output' ? undefined : event.message ?? session.errorReason;
@@ -312,37 +384,44 @@ export class SessionFailureMonitor {
         ? await this.reportedResult(session)
         : false;
       if (session.status === 'completed' && hasResult && session.block) {
-        clearSessionBlock(session);
-        session.updatedAt = this.now().toISOString();
-        await this.deps.saveSession(session);
-        await this.deps.publishSession(session);
+        await this.clear(session);
         return;
       }
-      const decision = classifyFailure({ session, screen, message, hasResult, now: this.now() });
-      if (decision.action !== 'apply' || !decision.block || !decision.lastError) return;
-
-      session.block = decision.block;
-      session.lastError = decision.lastError;
-      if (decision.exitCode !== undefined) session.exitCode = decision.exitCode;
-      else delete session.exitCode;
-      if (session.status === 'error' && decision.errorReason) session.errorReason = decision.errorReason;
-
-      if (decision.notify && !this.backingOff(sessionId)) {
-        // The transition key is durable before the external write. If the
-        // bridge dies after mail append but before the notifiedAt save, retry
-        // with the same idempotency key and the inbox will collapse it.
-        session.updatedAt = this.now().toISOString();
-        await this.deps.saveSession(session);
-        await this.deps.publishSession(session);
-        const sent = await this.notify(session, decision.block, decision.lastError);
-        if (sent) session.block.notifiedAt = this.now().toISOString();
-        else this.backoffUntil.set(sessionId, this.now().getTime() + BACKOFF_MS);
-      }
-
-      session.updatedAt = this.now().toISOString();
-      await this.deps.saveSession(session);
-      await this.deps.publishSession(session);
+      await this.apply(session, classifyFailure({ session, screen, message, hasResult, now: this.now() }));
     });
+  }
+
+  private async clear(session: Session): Promise<void> {
+    clearSessionBlock(session);
+    await this.save(session);
+  }
+
+  private async save(session: Session): Promise<void> {
+    session.updatedAt = this.now().toISOString();
+    await this.deps.saveSession(session);
+    await this.deps.publishSession(session);
+  }
+
+  private async apply(session: Session, decision: ClassifiedFailure): Promise<void> {
+    if (decision.action !== 'apply' || !decision.block || !decision.lastError) return;
+
+    session.block = decision.block;
+    session.lastError = decision.lastError;
+    if (decision.exitCode !== undefined) session.exitCode = decision.exitCode;
+    else delete session.exitCode;
+    if (session.status === 'error' && decision.errorReason) session.errorReason = decision.errorReason;
+
+    if (decision.notify && !this.backingOff(session.id)) {
+      // The transition key is durable before the external write. If the
+      // bridge dies after mail append but before the notifiedAt save, retry
+      // with the same idempotency key and the inbox will collapse it.
+      await this.save(session);
+      const sent = await this.notify(session, decision.block, decision.lastError);
+      if (sent) session.block.notifiedAt = this.now().toISOString();
+      else this.backoffUntil.set(session.id, this.now().getTime() + BACKOFF_MS);
+    }
+
+    await this.save(session);
   }
 
   private backingOff(sessionId: string): boolean {

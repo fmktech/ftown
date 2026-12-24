@@ -26,7 +26,7 @@ function harness() {
   const attention: Attention[] = [];
   let now = new Date('2026-01-01T12:00:00.000Z');
   let mailOk = true;
-  let activity: 'thinking' | 'tool_use' | 'idle' | 'unknown' = 'unknown';
+  let activity: 'thinking' | 'tool_use' | 'idle' | 'unknown' = 'unknown', activeAt: string | undefined, question = false, screen = '';
   let mailCalls = 0;
   const acceptedKeys: Array<string | undefined> = [];
   const deps = {
@@ -34,7 +34,8 @@ function harness() {
       const found = sessions.get(id);
       return found ? structuredClone(found) : null;
     },
-    loadActivity: async () => activity,
+    loadActivity: async () => ({ state: activity, lastActivityAt: activeAt, waiting: question }),
+    loadScreen: async () => screen,
     saveSession: async (next) => { sessions.set(next.id, structuredClone(next)); },
     publishSession: async () => {},
     withSessionWrite: async (_id, task) => { await task(); },
@@ -66,7 +67,8 @@ function harness() {
     acceptedKeys,
     setNow(next: Date) { now = next; },
     setMailOk(ok: boolean) { mailOk = ok; },
-    setActivity(next: typeof activity) { activity = next; },
+    setActivity(next: typeof activity, at?: Date) { activity = next; activeAt = at?.toISOString(); },
+    setScreen(next: string, asking = false) { screen = next; question = asking; },
   };
 }
 
@@ -318,4 +320,73 @@ test('expired blocks are removed at startup using the injected clock', async () 
   h.sessions.set('child', session({ id: 'child', block: { reason: 'crashed', screenTail: '', detectedAt: '2025-12-20T00:00:00.000Z', transitionKey: 'crashed||error' } }));
   await h.monitor.expire('child');
   assert.equal(h.sessions.get('child')?.block, undefined);
+});
+
+const LIMIT = "You've hit your session limit · resets 9:00pm";
+
+test('a turn that failed on a limit blocks the session, whatever its text says', async () => {
+  for (const [error, message, reason] of [
+    ['rate_limit', LIMIT, 'usage_limit'],
+    ['rate_limit', 'API Error: Server is temporarily limiting requests (not your usage limit)', 'rate_limit'],
+    ['rate_limit', 'Limite atingido', 'rate_limit'],
+    ['billing_error', 'Something about money', 'usage_limit'],
+    ['authentication_failed', 'Please log in', 'auth'],
+    ['server_error', 'API Error: 529', undefined],
+    ['unknown', LIMIT, 'usage_limit'],
+  ] as const) {
+    const h = harness();
+    h.sessions.set('parent', session({ id: 'parent' }));
+    h.sessions.set('child', session({ id: 'child', parentSessionId: 'parent', shellType: 'claude' }));
+    h.setActivity('idle');
+    await h.monitor.turnFailed('child', error, message);
+    assert.equal(h.sessions.get('child')?.block?.reason, reason, message);
+    assert.equal(h.mail.length, reason ? 1 : 0);
+    if (reason) assert.ok(h.mail[0].body.includes(message));
+  }
+});
+
+test('a usage limit stays until the agent works again, not until the prompt is redrawn', async () => {
+  const h = harness();
+  h.sessions.set('child', session({ id: 'child', shellType: 'claude' }));
+  h.setActivity('idle');
+  await h.monitor.turnFailed('child', 'rate_limit', LIMIT);
+  const show = async (text: string) => { h.monitor.observe('child', text); await h.monitor.flush('child'); return h.sessions.get('child')?.block?.reason; };
+  assert.equal(await show('> \n? for shortcuts\n'), 'usage_limit');
+  h.setActivity('thinking', new Date('2026-01-01T11:59:00.000Z'));
+  assert.equal(await show('old work\n'), 'usage_limit');
+  h.setActivity('thinking', new Date('2026-01-01T12:01:00.000Z'));
+  assert.equal(await show('Working\n'), undefined);
+});
+
+test('an idle Claude that writes about a limit is not blocked', async () => {
+  const h = harness();
+  h.sessions.set('child', session({ id: 'child', shellType: 'claude' }));
+  h.setActivity('idle');
+  h.monitor.observe('child', `  ${LIMIT}\n`);
+  await h.monitor.flush('child');
+  assert.equal(h.sessions.get('child')?.block, undefined);
+});
+
+test('a session that counts as working but fell silent under a limit is blocked', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const silent = async (screen: string, options: { asking?: boolean; later?: string } = {}) => {
+    const h = harness();
+    h.sessions.set('child', session({ id: 'child', shellType: 'codex' }));
+    h.setActivity('tool_use');
+    h.setScreen(screen, options.asking);
+    h.monitor.observe('child', 'x');
+    await h.monitor.flush('child');
+    t.mock.timers.tick(14_999); await settle();
+    assert.equal(h.sessions.get('child')?.block, undefined);
+    if (options.later) h.monitor.observe('child', options.later);
+    t.mock.timers.tick(1); await settle();
+    return h.sessions.get('child')?.block?.reason;
+  };
+  const limit = "■ You've hit your usage limit. Try again at 3:05 PM.\n\n› \n";
+  assert.equal(await silent(limit), 'usage_limit');
+  assert.equal(await silent(limit, { later: 'spinner' }), undefined, 'it still works');
+  assert.equal(await silent(limit, { asking: true }), undefined, 'it waits for an answer');
+  assert.equal(await silent(limit + 'line\n'.repeat(15)), undefined, 'the limit is history');
+  assert.equal(await silent('running a long build'), undefined);
 });

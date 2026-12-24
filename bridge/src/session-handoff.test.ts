@@ -157,9 +157,8 @@ test('handoff commits a dirty linked worktree, moves the plan and pull request, 
     assert.equal(input.model, 'fast');
     assert.equal(input.parentSessionId, 'parent');
     assert.equal(input.requireGreenPr, true);
-    assert.equal(input.account, 'work');
+    assert.equal(input.account, undefined, 'the account belongs to the old harness');
     assert.deepEqual(input.allowedAccounts, ['work', 'default']);
-    assert.equal(result.session.account, 'work');
     assert.deepEqual(result.session.allowedAccounts, ['work', 'default']);
     assert.equal(input.worktree, undefined);
     assert.equal(input.planItem, undefined);
