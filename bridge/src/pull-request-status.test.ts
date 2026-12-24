@@ -7,13 +7,15 @@ const pr = (state = 'SUCCESS', count = 1, oid = 'head') => ({ state: 'OPEN', mer
 const reply = (items: unknown[], rate = { cost: 1, remaining: 5000, resetAt: '2030-01-01T00:00:00Z' }) => ({ stdout: JSON.stringify({ data: { ...Object.fromEntries(items.map((item, i) => [`r${i}`, { pullRequest: item }])), rateLimit: rate } }), stderr: '', exitCode: 0 });
 
 test('maps head checks, merged and closed without treating no checks as passed', async () => {
-  let calls = 0;
+  let calls = 0, now = 940_000;
   const items = [pr('PENDING'), pr('FAILURE'), pr('ERROR'), pr('EXPECTED'), pr(), pr('SUCCESS', 0), pr('SUCCESS', 1, 'old'), { state: 'CLOSED', merged: false }, { state: 'MERGED', merged: true }];
-  const service = new PullRequestStatusService(() => 1_000_000, async () => { calls++; return reply(items); });
-  const statuses = (await service.get(items.map((_, i) => url(i + 1)))).statuses;
+  const service = new PullRequestStatusService(() => now, async () => { calls++; return reply(items.filter((_, i) => calls === 1 || ![1, 2, 6, 7, 8].includes(i))); });
+  const all = items.map((_, i) => url(i + 1));
+  await service.get(all); now += 60_000;
+  const statuses = (await service.get(all)).statuses;
   assert.deepEqual(statuses.map(s => s.state), ['in_progress', 'failed', 'failed', 'in_progress', 'passed', 'unknown', 'unknown', 'closed', 'merged']);
   assert.equal(statuses[5].reason, 'no_checks'); assert.equal(statuses[6].reason, 'unavailable');
-  await service.get([url(9)]); assert.equal(calls, 1);
+  await service.get([url(9)]); assert.equal(calls, 2);
 });
 
 test('single flight serves each caller and deduplicates canonical URL, with minimum cadence and TTLs', async () => {
@@ -53,11 +55,11 @@ test('enforces rolling 60 per hour and cooldown on failures and reported rate li
 
 test('retains last known result stale on authentication errors and honors low remaining', async () => {
   let now = 1_000_000, calls = 0;
-  const service = new PullRequestStatusService(() => now, async () => { calls++; return calls === 1 ? reply([pr()]) : { stdout: 'HTTP/2 401\r\n\r\n{}', stderr: 'private error', exitCode: 1 }; });
-  await service.get([url(1)]); now += 300_000;
+  const service = new PullRequestStatusService(() => now, async () => { calls++; return calls <= 2 ? reply([pr()]) : { stdout: 'HTTP/2 401\r\n\r\n{}', stderr: 'private error', exitCode: 1 }; });
+  await service.get([url(1)]); now += 60_000; await service.get([url(1)]); now += 300_000;
   const status = (await service.get([url(1)])).statuses[0];
   assert.equal(status.state, 'passed'); assert.equal(status.stale, true); assert.equal(status.reason, 'unauthenticated');
-  now += 60_000; await service.get([url(2)]); assert.equal(calls, 2);
+  now += 60_000; await service.get([url(2)]); assert.equal(calls, 3);
   now = 1_000_000; calls = 0; const reset = new Date(now + 600_000).toISOString();
   const low = new PullRequestStatusService(() => now, async () => { calls++; return reply([pr()], { cost: 1, remaining: 100, resetAt: reset }); });
   const snapshot = await low.get([url(1)]); assert.equal(Date.parse(snapshot.nextRefreshAt), Date.parse(reset));
@@ -69,11 +71,12 @@ test('open results refresh after five minutes, closed after one hour, merged nev
   const values = [pr(), { state: 'CLOSED', merged: false }, { state: 'MERGED', merged: true }];
   const service = new PullRequestStatusService(() => now, async () => { calls++; return reply(values); });
   await service.get([url(1), url(2), url(3)]);
-  now += 299_999; await service.get([url(1)]); assert.equal(calls, 1);
-  now += 1; await service.get([url(1)]); assert.equal(calls, 2);
-  now += 60_000; await service.get([url(2), url(3)]); assert.equal(calls, 2);
-  now = 4_600_000; await service.get([url(2)]); assert.equal(calls, 3);
-  now += 10_000_000; await service.get([url(3)]); assert.equal(calls, 3);
+  now += 60_000; await service.get([url(1)]); assert.equal(calls, 2, 'the second look at a passed result');
+  now += 299_999; await service.get([url(1)]); assert.equal(calls, 2);
+  now += 1; await service.get([url(1)]); assert.equal(calls, 3);
+  now += 60_000; await service.get([url(2), url(3)]); assert.equal(calls, 3);
+  now = 4_600_000; await service.get([url(2)]); assert.equal(calls, 4);
+  now += 10_000_000; await service.get([url(3)]); assert.equal(calls, 4);
 });
 
 test('HTTP 403 exhausted rate headers honor reset without leaking response body', async () => {
@@ -88,28 +91,29 @@ test('partial GraphQL resolver errors preserve last known alias while healthy al
   let now = 1_000_000, calls = 0;
   const service = new PullRequestStatusService(() => now, async () => {
     calls++;
-    if (calls === 1) return reply([pr(), pr()]);
+    if (calls <= 2) return reply([pr(), pr()]);
     const broken = pr(); broken.commits.nodes[0].commit.statusCheckRollup = null as unknown as typeof broken.commits.nodes[0].commit.statusCheckRollup;
     return { stdout: JSON.stringify({ data: { r0: { pullRequest: broken }, r1: { pullRequest: pr('PENDING') }, rateLimit: { remaining: 5000 } },
       errors: [{ message: 'resolver failed', path: ['r0', 'pullRequest', 'commits', 'nodes', 0, 'commit', 'statusCheckRollup'] }] }), stderr: 'GraphQL error', exitCode: 1 };
   });
+  await service.get([url(1), url(2)]); now += 60_000;
   const previous = await service.get([url(1), url(2)]);
   now += 300_000;
   const result = await service.get([url(1), url(2)]);
   assert.equal(result.statuses[0].state, 'passed'); assert.equal(result.statuses[0].checkedAt, previous.statuses[0].checkedAt);
   assert.equal(result.statuses[0].stale, true); assert.equal(result.statuses[0].reason, 'unavailable');
   assert.equal(result.statuses[1].state, 'in_progress'); assert.equal(result.statuses[1].stale, false);
-  now += 60_000; await service.get([url(1)]); assert.equal(calls, 2);
+  now += 60_000; await service.get([url(1)]); assert.equal(calls, 3);
 });
 
 test('unscoped GraphQL errors conservatively preserve all aliases; rateLimit-only errors do not', async () => {
   let now = 1_000_000, call = 0;
   const service = new PullRequestStatusService(() => now, async () => {
     call++;
-    if (call === 1) return reply([pr()]);
-    return { ...reply([pr('FAILURE')]), exitCode: 1, stdout: JSON.stringify({ data: { r0: { pullRequest: pr('FAILURE') } }, errors: [call === 2 ? { message: 'unknown error' } : { message: 'cannot fetch quota', path: ['rateLimit'] }] }) };
+    if (call <= 2) return reply([pr()]);
+    return { ...reply([pr('FAILURE')]), exitCode: 1, stdout: JSON.stringify({ data: { r0: { pullRequest: pr('FAILURE') } }, errors: [call === 3 ? { message: 'unknown error' } : { message: 'cannot fetch quota', path: ['rateLimit'] }] }) };
   });
-  await service.get([url(1)]); now += 300_000;
+  await service.get([url(1)]); now += 60_000; await service.get([url(1)]); now += 300_000;
   let status = (await service.get([url(1)])).statuses[0]; assert.equal(status.state, 'passed'); assert.equal(status.reason, 'unavailable');
   now += 300_000; status = (await service.get([url(1)])).statuses[0]; assert.equal(status.state, 'failed'); assert.equal(status.stale, false);
 });
@@ -160,22 +164,75 @@ test('contradictory merged flag and state never produce a fresh merge fact', asy
 test('getFresh reuses a cache younger than 15s, refetches an older one, and reports unrefreshable status as not fresh', async () => {
   let now = 1_000_000, calls = 0, next = 'SUCCESS';
   const service = new PullRequestStatusService(() => now, async () => { calls++; return reply([pr(next)]); });
-  assert.deepEqual([(await service.getFresh(url(1)))?.status.state, (await service.getFresh(url(1)))?.fresh, calls], ['passed', true, 1]);
+  await service.getFresh(url(1)); now += 60_000;
+  assert.deepEqual([(await service.getFresh(url(1)))?.status.state, (await service.getFresh(url(1)))?.fresh, calls], ['passed', true, 2]);
   // Stale 'passed' (older than 15s but inside the 5 min TTL, past the 1 min spacing) is refetched and becomes failed.
   now += 61_000; next = 'FAILURE';
   const failed = await service.getFresh(url(1));
-  assert.deepEqual([failed?.status.state, failed?.fresh, calls], ['failed', true, 2]);
+  assert.deepEqual([failed?.status.state, failed?.fresh, calls], ['failed', true, 3]);
   // A fixed PR is not kept refused by a stale 'failed'.
   now += 61_000; next = 'SUCCESS';
+  assert.equal((await service.getFresh(url(1)))?.status.state, 'in_progress');
+  now += 61_000;
   assert.equal((await service.getFresh(url(1)))?.status.state, 'passed');
   // Inside the 1 min launch spacing a stale entry cannot be refreshed: not fresh.
   now += 20_000; next = 'FAILURE';
   const blocked = await service.getFresh(url(1));
-  assert.deepEqual([blocked?.fresh, calls], [false, 3]);
+  assert.deepEqual([blocked?.fresh, calls], [false, 5]);
 });
 
 test('getFresh is not fresh when the refresh is rate limited', async () => {
   let now = 1_000_000;
   const limited = new PullRequestStatusService(() => now, async () => ({ stdout: 'HTTP/2 429\r\nRetry-After: 900\r\n\r\n{}', stderr: '', exitCode: 1 }));
   assert.equal((await limited.getFresh(url(1)))?.fresh, false);
+});
+
+type Node = { name: string; suite?: number; conclusion?: string | null };
+const checks = (state: string, nodes: Node[], oid = 'head') => ({ state: 'OPEN', merged: false, headRefOid: oid, commits: { nodes: [{ commit: { oid, statusCheckRollup: { state, contexts: {
+  totalCount: nodes.length, nodes: nodes.map(({ name, suite = 1, conclusion = 'SUCCESS' }) => ({ __typename: 'CheckRun', name, conclusion, checkSuite: { databaseId: suite } })) } } } }] } });
+const unit = { name: 'unit' }, macos = { name: 'macos', suite: 2 };
+/** Looks at one PR a minute apart and returns what each look said; `?` marks a result that is not settled yet. */
+async function looks(...answers: ReturnType<typeof checks>[]): Promise<string[]> {
+  let now = 1_000_000, look = 0;
+  const service = new PullRequestStatusService(() => now, async () => reply([answers[look]]));
+  service.setBackgroundUrls([url(1)]);
+  const said: string[] = [];
+  for (; look < answers.length; look++) {
+    const { observations: [item] } = await service.getObservations([url(1)]);
+    assert.equal((await service.get([url(1)])).statuses[0].state, item.state, 'the dashboard, the board and the mail see the same state');
+    said.push(item.state + (item.unsettled ? '?' : ''));
+    // Settled results are looked at again after five minutes.
+    now += 300_000;
+  }
+  return said;
+}
+
+test('passed counts only after a second look, and not while a check that was there before is missing', async () => {
+  const green = checks('SUCCESS', [unit, macos]), gap = checks('SUCCESS', [unit]);
+  const waiting = checks('PENDING', [unit, { ...macos, conclusion: null }]);
+  assert.deepEqual(await looks(green, green, green), ['in_progress?', 'passed', 'passed']);
+  // GitHub repeats macos: its check is gone for a moment, and all others are green.
+  assert.deepEqual(await looks(waiting, gap, waiting, green, green), ['in_progress', 'in_progress?', 'in_progress', 'in_progress?', 'passed']);
+  // The first look of all falls into that moment.
+  assert.deepEqual(await looks(gap, waiting, green, green), ['in_progress?', 'in_progress', 'in_progress?', 'passed']);
+  // Someone repeats a check of a green pull request.
+  assert.deepEqual(await looks(green, green, gap, waiting), ['in_progress?', 'passed', 'in_progress?', 'in_progress']);
+  // Two checks may share a name; the missing one is still noticed.
+  const twins = [{ name: 'scan', suite: 1 }, { name: 'scan', suite: 2 }];
+  assert.deepEqual(await looks(checks('PENDING', twins), checks('SUCCESS', twins.slice(1))), ['in_progress', 'in_progress?']);
+});
+
+test('another head commit starts over, and a check that stays away does not hold a pull request forever', async () => {
+  const green = checks('SUCCESS', [unit, macos]), fewer = checks('SUCCESS', [unit]);
+  assert.deepEqual(await looks(green, green, checks('SUCCESS', [unit], 'next'), checks('SUCCESS', [unit], 'next')), ['in_progress?', 'passed', 'in_progress?', 'passed']);
+  assert.deepEqual(await looks(green, green, fewer, fewer, fewer, fewer), ['in_progress?', 'passed', 'in_progress?', 'in_progress?', 'in_progress?', 'passed']);
+});
+
+test('the second look comes at least a minute after the first', async () => {
+  let now = 1_000_000, calls = 0;
+  const service = new PullRequestStatusService(() => now, async () => { calls++; return reply([pr()]); });
+  const state = async () => (await service.getFresh(url(1)))!;
+  assert.deepEqual([(await state()).status.state, calls], ['in_progress', 1]);
+  now += 59_000; assert.deepEqual([(await state()).fresh, calls], [false, 1]);
+  now += 1_000; assert.deepEqual([(await state()).status.state, (await state()).fresh, calls], ['passed', true, 2]);
 });

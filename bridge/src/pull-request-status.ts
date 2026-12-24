@@ -4,11 +4,21 @@ import type { PullRequestState, PullRequestStatus, PullRequestStatusReason, Pull
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+/** A check that stays away this long was removed, not repeated. */
+const GONE_FOR_GOOD = 10 * MINUTE;
+const CHECKS_PER_PAGE = 100;
 const MAX_OUTPUT = 1024 * 1024;
 type RunnerResult = { stdout: string; stderr: string; exitCode: number };
 type Runner = (input: string) => Promise<RunnerResult>;
-export interface PullRequestObservation extends PullRequestStatus { headOid?: string; attempt: number }
-type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; attempt: number; lastAttempt: number; nextAttempt: number; used: number };
+export interface PullRequestObservation extends PullRequestStatus {
+  headOid?: string;
+  attempt: number;
+  /** GitHub's answer waits for a second look; no news yet for anyone who reports changes. */
+  unsettled?: boolean;
+}
+/** What earlier looks at the same head commit found. */
+interface History { headOid: string; checks: Set<string>; total: number; missingSince?: number; passingSince?: number }
+type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; attempt: number; lastAttempt: number; nextAttempt: number; used: number };
 
 /** Run a single bounded gh process; credentials stay in gh's environment. */
 export function runGh(input: string): Promise<RunnerResult> {
@@ -45,7 +55,15 @@ function ttl(state: PullRequestState): number {
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
-function stateOf(value: unknown): { state: PullRequestState; reason?: PullRequestStatusReason; headOid?: string } {
+type Reading = { state: PullRequestState; reason?: PullRequestStatusReason; headOid?: string; checks?: string[]; total?: number };
+/** Checks can share a name, for example one workflow for pushes and pull requests. A repeated check keeps its suite. */
+function checkKeys(nodes: unknown): string[] {
+  return (Array.isArray(nodes) ? nodes : []).map(node => {
+    const check = record(node);
+    return JSON.stringify([check?.name ?? check?.context, record(check?.checkSuite)?.databaseId]);
+  });
+}
+function stateOf(value: unknown): Reading {
   const pr = record(value);
   if (!pr) return { state: 'unknown', reason: 'unavailable' };
   if (pr.merged === true || pr.state === 'MERGED') return pr.merged === true && pr.state === 'MERGED' ? { state: 'merged' } : { state: 'unknown', reason: 'unavailable' };
@@ -57,15 +75,34 @@ function stateOf(value: unknown): { state: PullRequestState; reason?: PullReques
   if (!commit || commit.oid !== pr.headRefOid) return { state: 'unknown', reason: 'unavailable' };
   const rollup = record(commit.statusCheckRollup);
   if (!rollup) return { state: 'unknown', reason: 'no_checks' };
-  const count = record(rollup.contexts)?.totalCount;
+  const contexts = record(rollup.contexts), count = contexts?.totalCount;
   if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) return { state: 'unknown', reason: 'unavailable' };
   if (count === 0) return { state: 'unknown', reason: 'no_checks' };
+  const found = { headOid: pr.headRefOid, checks: checkKeys(contexts?.nodes), total: count };
   switch (rollup.state) {
-    case 'FAILURE': case 'ERROR': return { state: 'failed', headOid: pr.headRefOid };
-    case 'PENDING': case 'EXPECTED': return { state: 'in_progress', headOid: pr.headRefOid };
-    case 'SUCCESS': return { state: 'passed', headOid: pr.headRefOid };
+    case 'FAILURE': case 'ERROR': return { state: 'failed', ...found };
+    case 'PENDING': case 'EXPECTED': return { state: 'in_progress', ...found };
+    case 'SUCCESS': return { state: 'passed', ...found };
     default: return { state: 'unknown', reason: 'unavailable' };
   }
+}
+/**
+ * While GitHub repeats a check, that check is missing for a moment, and the rollup of the others says SUCCESS. So `passed` counts
+ * only when no check that was there before is missing and a second look says the same; until then the checks are in progress.
+ */
+function settle(entry: Entry, { state, headOid, checks = [], total = 0 }: Reading, now: number): { state: PullRequestState; unsettled?: boolean } {
+  if (!headOid) { entry.history = undefined; return { state }; }
+  if (entry.history?.headOid !== headOid) entry.history = { headOid, checks: new Set(), total: 0 };
+  const history = entry.history;
+  // Beyond one page the names are not complete, but the number is.
+  const missing = total < history.total || (total <= CHECKS_PER_PAGE && [...history.checks].some(check => !checks.includes(check)));
+  if (!missing || (history.missingSince !== undefined && now - history.missingSince >= GONE_FOR_GOOD)) {
+    history.checks = new Set(checks); history.total = total; history.missingSince = undefined;
+  } else history.missingSince ??= now;
+  if (state !== 'passed') { history.passingSince = undefined; return { state }; }
+  if (history.missingSince !== undefined) { history.passingSince = undefined; return { state: 'in_progress', unsettled: true }; }
+  history.passingSince ??= now;
+  return now - history.passingSince >= MINUTE ? { state } : { state: 'in_progress', unsettled: true };
 }
 function parseGh(raw: string): { headers: string; body: Record<string, unknown> | undefined; status: number | undefined } {
   // gh --include emits HTTP headers followed by JSON. Some test runners return JSON directly.
@@ -93,10 +130,12 @@ function futureReset(headers: string, body: Record<string, unknown> | undefined,
 function query(entries: Entry[]): string {
   const fields = entries.map((entry, index) => {
     const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(entry.url)!;
-    return `r${index}: repository(owner: ${JSON.stringify(match[1])}, name: ${JSON.stringify(match[2])}) { pullRequest(number: ${match[3]}) { state merged headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 1) { totalCount } } } } } } }`;
+    return `r${index}: repository(owner: ${JSON.stringify(match[1])}, name: ${JSON.stringify(match[2])}) { pullRequest(number: ${match[3]}) { state merged headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CHECKS_PER_PAGE}) { totalCount nodes { ... on CheckRun { name checkSuite { databaseId } } ... on StatusContext { context } } } } } } } } }`;
   });
   return JSON.stringify({ query: `query { ${fields.join(' ')} rateLimit { cost remaining resetAt } }` });
 }
+
+const publicStatus = ({ headOid: _headOid, attempt: _attempt, unsettled: _unsettled, ...status }: PullRequestObservation): PullRequestStatus => status;
 
 /** Process-wide, demand-driven PR status cache and quota gate. */
 export class PullRequestStatusService {
@@ -140,7 +179,7 @@ export class PullRequestStatusService {
 
   async get(urls: readonly string[]): Promise<Pick<PullRequestStatusesResponse, 'statuses' | 'nextRefreshAt'>> {
     const { observations, nextRefreshAt } = await this.read(urls, true);
-    return { statuses: observations.map(({ headOid: _headOid, attempt: _attempt, ...status }) => status), nextRefreshAt };
+    return { statuses: observations.map(publicStatus), nextRefreshAt };
   }
 
   async getObservations(urls: readonly string[]): Promise<{ observations: PullRequestObservation[]; nextRefreshAt: string }> {
@@ -160,12 +199,10 @@ export class PullRequestStatusService {
       last = observations[0];
       if (!last) return null;
       if (last.state === 'merged' || (last.checkedAt !== null && Date.parse(last.checkedAt) >= started - maxAgeMs && !(last.reason && last.reason !== 'no_checks'))) {
-        const { headOid: _h, attempt: _a, ...status } = last;
-        return { status, fresh: true };
+        return { status: publicStatus(last), fresh: true };
       }
     }
-    const { headOid: _h, attempt: _a, ...status } = last!;
-    return { status, fresh: false };
+    return { status: publicStatus(last!), fresh: false };
   }
 
   private async read(urls: readonly string[], foreground: boolean, forceFresh = false): Promise<{ observations: PullRequestObservation[]; nextRefreshAt: string }> {
@@ -197,7 +234,7 @@ export class PullRequestStatusService {
     }
     const now = this.now();
     const entries = keys.map(key => this.cache.get(key)).filter((entry): entry is Entry => !!entry);
-    const observations: PullRequestObservation[] = entries.map(entry => ({ url: entry.url, state: entry.state, checkedAt: entry.checkedAt === null ? null : new Date(entry.checkedAt).toISOString(), stale: entry.checkedAt === null || now >= entry.checkedAt + ttl(entry.state) || (entry.reason !== undefined && entry.reason !== 'no_checks'), ...(entry.reason ? { reason: entry.reason } : {}), ...(entry.headOid ? { headOid: entry.headOid } : {}), attempt: entry.attempt }));
+    const observations: PullRequestObservation[] = entries.map(entry => ({ url: entry.url, state: entry.state, checkedAt: entry.checkedAt === null ? null : new Date(entry.checkedAt).toISOString(), stale: entry.checkedAt === null || now >= entry.checkedAt + ttl(entry.state) || (entry.reason !== undefined && entry.reason !== 'no_checks'), ...(entry.reason ? { reason: entry.reason } : {}), ...(entry.headOid ? { headOid: entry.headOid } : {}), ...(entry.unsettled ? { unsettled: true } : {}), attempt: entry.attempt }));
     const nextDue = entries.filter(entry => entry.state !== 'merged').map(entry => Math.max(entry.nextAttempt, entry.checkedAt === null ? 0 : entry.checkedAt + ttl(entry.state)));
     const next = nextDue.length ? Math.max(now + MINUTE, this.cooldown, (this.launches.at(-1) ?? -Infinity) + MINUTE, Math.min(...nextDue), this.launches.length >= 60 ? this.launches[0] + HOUR : 0) : now + HOUR;
     return { observations, nextRefreshAt: new Date(next).toISOString() };
@@ -243,7 +280,8 @@ export class PullRequestStatusService {
         if (mapped.reason === 'unavailable') {
           entry.reason = 'unavailable'; entry.nextAttempt = now + 5 * MINUTE;
         } else {
-          entry.state = mapped.state; entry.reason = mapped.reason; entry.headOid = mapped.headOid; entry.checkedAt = now; entry.nextAttempt = now + ttl(mapped.state);
+          const { state, unsettled } = settle(entry, mapped, now);
+          entry.state = state; entry.unsettled = unsettled; entry.reason = mapped.reason; entry.headOid = mapped.headOid; entry.checkedAt = now; entry.nextAttempt = now + ttl(state);
         }
       });
     } catch {
