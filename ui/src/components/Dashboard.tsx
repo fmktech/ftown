@@ -361,7 +361,10 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
       if (pollers.has(bridgeId)) continue;
       let active = true;
       let pending = false;
+      let missed = 0;
       const refresh = async () => {
+        // An old reading would keep calling a computer busy.
+        if (++missed > 3) setResourcesByBridge(previous => { if (!previous.has(bridgeId)) return previous; const next = new Map(previous); next.delete(bridgeId); return next; });
         if (pending) return;
         pending = true;
         try {
@@ -370,6 +373,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
           if (active && reply.success && data?.bridgeId === bridgeId) {
             const sample = parseResources(data.hostResources);
             if (!sample) return;
+            missed = 0;
             setResourcesByBridge(previous => new Map(previous).set(bridgeId, sample));
           }
         } catch { /* Retry on the next sampling interval. */ }
@@ -1617,9 +1621,10 @@ PY`;
           noDataConnection: !!accountId && activeBridgeIds.has(b.bridgeId) && !directlyReachableBridgeIds.has(b.bridgeId) && !commandReadyIds.has(b.bridgeId),
         };
       })} resources={resourcesByBridge} close={() => setShowBridges(false)}
+        sessions={projectSessions} activity={sessionActivity} openSession={id => { setShowBridges(false); handleSelectSession(id); }}
         connect={onConnectWorkspaceBridge}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}
-        skills={() => setShowSkills(true)} instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
+        skills={() => setShowSkills(true)} instructions={setInstructionBridge} updates={setUpdateBridgeId} security={openSecurity}
         routing={setModelRoutingBridgeId} />}
       <SecurityPanel open={showSecurity} onClose={() => setShowSecurity(false)} bridges={securityBridges}
         currentEndpointId={securityRuntime?.identity.endpoint.id ?? null} currentComputerIds={currentComputerIds} execute={executeSecurity}
