@@ -36,11 +36,8 @@ jobs:
           npm-version: ${{ matrix.npm }}
 
   standalone-client:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The macOS half of this check runs in macos.yml.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

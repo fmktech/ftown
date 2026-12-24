@@ -6,6 +6,7 @@ import { test } from "../helpers/fixtures";
 import { login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer, type BridgePointer } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const FTOWN_CLI = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
 
@@ -20,7 +21,7 @@ interface AttentionEvent {
 interface ChildResult { code: number | null; stdout: string; stderr: string }
 
 function childEnv(sessionId: string): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: sessionId };
+  return isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: sessionId });
 }
 
 function shellQuote(value: string): string {
@@ -106,7 +107,7 @@ async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void>
   await testInfo.attach(name, { path, contentType: "image/png" });
 }
 
-test("parent overview lists a child question, opens it, and the child receives the answer", async ({ page }, testInfo) => {
+test("parent overview opens a child question in the side pane, and the child receives the answer", async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await login(page);
@@ -147,11 +148,9 @@ test("parent overview lists a child question, opens it, and the child receives t
     await selectSession(page, parentName);
     const overview = page.getByRole("region", { name: `Overview: ${parentName}` });
     await expect(overview).toBeVisible({ timeout: 30_000 });
-    const panel = overview.getByRole("region", { name: "Child attention requests" });
-    await expect(panel).toContainText(childName);
-    await expect(panel).toContainText("Waiting on coordinator");
-    await expect(panel).toContainText("Database");
-    await expect(panel.getByRole("button", { name: "Send answer" })).toHaveCount(0);
+    // The question waits with the manager, so the child stays under "active" and its opened row names the question.
+    await expect(overview.getByRole("region", { name: "Active" })).toContainText(childName);
+    await expect(overview.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
 
     await overview.getByRole("button", { name: childName, exact: true }).click();
     const questionButton = overview.locator(`[data-attention-open="${eventId}"]`);
@@ -161,8 +160,14 @@ test("parent overview lists a child question, opens it, and the child receives t
     await expect(questionButton).toContainText("Postgres / SQLite");
     await questionButton.click();
 
+    const panel = page.getByRole("region", { name: `Request from ${childName}` });
     await expect(panel.getByRole("button", { name: "Send answer" })).toBeVisible();
     await expect(panel.getByText(question)).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Open session" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(questionButton).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(panel.getByRole("radio", { name: /^SQLite/ })).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get("session")).toBe(parentId);
     await expect.poll(() => new URL(page.url()).searchParams.get("attention")).toBe(eventId);
@@ -170,17 +175,17 @@ test("parent overview lists a child question, opens it, and the child receives t
 
     await page.setViewportSize({ width: 320, height: 844 });
     await reconnectDashboard(page);
-    const mobileOverview = page.getByRole("region", { name: `Overview: ${parentName}` });
-    await expect(mobileOverview).toBeVisible({ timeout: 30_000 });
-    const mobilePanel = mobileOverview.getByRole("region", { name: "Child attention requests" });
-    await expect(mobilePanel.getByRole("button", { name: "Send answer" })).toBeVisible();
+    const mobilePanel = page.getByRole("region", { name: `Request from ${childName}` });
+    await expect(mobilePanel.getByRole("button", { name: "Send answer" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("tab", { name: "Waiting", exact: true })).toHaveAttribute("aria-selected", "true");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(await mobilePanel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     await shot(page, testInfo, "attention-overview-mobile");
 
     await mobilePanel.getByRole("radio", { name: /^SQLite/ }).check();
     await mobilePanel.getByRole("button", { name: "Send answer" }).click();
-    await expect(mobilePanel.getByRole("button", { name: "Send answer" })).toHaveCount(0);
+    await expect(mobilePanel).toHaveCount(0);
+    await expect(overview.getByRole("status")).toHaveText(`Answer delivered to ${childName}.`);
 
     const result = await finish(waiter);
     expect(result.code, `${result.stderr}\n${result.stdout}`).toBe(0);
@@ -236,14 +241,13 @@ test("a notice and a retired child's item are answered with a typed error, never
     }
     expect(eventId, `notice was not stored within 20s\n${last}`).not.toBe("");
 
-    // The coordinator panel shows the notice without an answer affordance.
+    // The side pane shows the notice without an answer affordance.
     await selectSession(page, parentName);
     const overview = page.getByRole("region", { name: `Overview: ${parentName}` });
     await expect(overview).toBeVisible({ timeout: 30_000 });
-    const panel = overview.getByRole("region", { name: "Child attention requests" });
-    await expect(panel).toContainText(childName, { timeout: 30_000 });
-    const item = panel.locator(`[data-child-attention="${eventId}"]`);
-    await item.getByRole("button").first().click();
+    await overview.getByRole("button", { name: childName, exact: true }).click();
+    await overview.locator(`[data-attention-open="${eventId}"]`).click();
+    const item = page.getByRole("region", { name: `Request from ${childName}` });
     await expect(item.getByRole("button", { name: "Dismiss" })).toBeVisible({ timeout: 30_000 });
     await expect(item.getByRole("button", { name: "Send answer" })).toHaveCount(0);
 
@@ -263,3 +267,69 @@ test("a notice and a retired child's item are answered with a typed error, never
     if (parentId) await bridgeApiFetch("DELETE", `/api/sessions/${parentId}`).catch(() => undefined);
   }
 });
+
+for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", width: 860 }, { name: "phone", width: 390 }]) {
+  test(`a child at a permission prompt needs attention, and a child item left behind never takes over the terminal on ${viewport.name}`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: viewport.width, height: 900 });
+    await login(page);
+    await waitForBridgeOnline(page);
+
+    const suffix = Date.now().toString(36);
+    const parentName = `Stay parent ${suffix}`;
+    const askingName = `Asking child ${suffix}`;
+    const promptName = `Prompt child ${suffix}`;
+    const ids: string[] = [];
+    const hook = async (sessionId: string, event: Record<string, unknown>) => {
+      const sent = await bridgeApiFetch("POST", "/hook", { body: { ftown_session_id: sessionId, ftown_session_source: "env", ...event } });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    };
+    const permission = { hook_event_name: "Notification", notification_type: "permission_prompt", title: "Permission", message: "Allow this command?" };
+
+    try {
+      const parentId = await createSession(parentName, { shellType: "codex", command: runningParentCommand() });
+      ids.unshift(parentId);
+      await expect.poll(() => sessionStatus(parentId), { timeout: 30_000 }).toBe("running");
+      const askingId = await createSession(askingName, { shellType: "shell", parentSessionId: parentId });
+      ids.unshift(askingId);
+      const promptId = await createSession(promptName, { shellType: "shell", parentSessionId: parentId });
+      ids.unshift(promptId);
+      const raised = await finish(startWaiter(askingId, ["--title", "Database", "--message", "Which one?", "--option", "Postgres", "--to", "human"]));
+      expect(raised.code, `${raised.stderr}\n${raised.stdout}`).toBe(0);
+      await hook(promptId, permission);
+      await hook(parentId, permission);
+      await expect(page).toHaveTitle(/^\(3\) /, { timeout: 30_000 });
+
+      await selectSession(page, parentName);
+      const views = viewport.name === "desktop" ? page.getByRole("tablist", { name: "Auxiliary view" }) : viewport.name === "compact" ? page.getByRole("tablist", { name: "Session view" }) : page.getByRole("tablist", { name: "Workspace navigation" });
+      const view = (name: string) => views.getByRole("tab", { name, exact: true });
+      await view("Overview").click();
+      const overview = page.getByRole("region", { name: `Overview: ${parentName}` });
+      const needs = overview.getByRole("region", { name: "Needs attention" });
+      await expect(needs.getByRole("button", { name: `Open session ${promptName}` })).toBeVisible({ timeout: 30_000 });
+      await needs.getByRole("button", { name: `Answer ${askingName}` }).click();
+      const child = page.getByRole("region", { name: `Request from ${askingName}` });
+      await child.getByRole("radio", { name: /^Postgres/ }).check();
+
+      // Put the manager's own prompt in front, move on to another view, and answer that prompt in the terminal.
+      await page.getByRole("tablist", { name: "Side pane view" }).getByRole("tab", { name: "Waiting for you" }).click();
+      await expect(page.getByRole("region", { name: "Waiting for you" })).toBeVisible();
+      const other = viewport.name === "desktop" ? "Overview" : "Terminal";
+      await view(other).click();
+      await hook(parentId, { hook_event_name: "UserPromptSubmit", prompt: "yes" });
+      await expect(page).toHaveTitle(/^\(2\) /, { timeout: 30_000 });
+      await expect(view(other)).toHaveAttribute("aria-selected", "true");
+      await expect(child).toHaveCount(0);
+
+      // The tab still offers the child's item, with the half-filled answer.
+      await view("Waiting").click();
+      await expect(child.getByRole("radio", { name: /^Postgres/ })).toBeChecked();
+
+      await view("Overview").click();
+      await needs.getByRole("button", { name: `Open session ${promptName}` }).click();
+      await expect(page.getByRole("region", { name: `Session workspace: ${promptName}` })).toBeVisible();
+    } finally {
+      for (const id of ids) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined);
+    }
+  });
+}

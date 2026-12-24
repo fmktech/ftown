@@ -517,39 +517,181 @@ describe("coordinator attention", () => {
 
   afterEach(() => { window.history.replaceState(null, "", "/dashboard"); });
 
-  it("lists a parent-routed child question on the Overview and answers it there", async () => {
-    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const childPane = () => screen.queryByRole("region", { name: "Request from Worker" });
+  const overview = () => screen.queryByRole("region", { name: "Overview: Boss" });
+  const openOverview = (layout: Layout) => {
+    enter(/Boss/);
+    if (layout === "mobile") fireEvent.click(phoneTab("Overview"));
+  };
+  /** The question as the bridge stores it after the manager passed it on; `live` makes it the child's inbox item too. */
+  function escalated(live = true) {
     bossSessions();
-    dashboard();
-    fireEvent.click(await screen.findByRole("button", { name: /Boss/ }));
-    const overview = await screen.findByRole("region", { name: "Overview: Boss" });
-    const panel = within(overview).getByRole("region", { name: "Child attention requests" });
-    expect(panel.textContent).toContain("Worker");
-    expect(panel.textContent).toContain("Waiting on coordinator");
-    const row = [...overview.querySelectorAll("[data-overview-row]")].find(node => node.textContent?.includes("Worker"));
-    expect(row).toBeTruthy();
-    fireEvent.click(row!);
-    await waitFor(() => expect(overview.querySelector("[data-attention-open='att-child']")).toBeTruthy());
-    fireEvent.click(overview.querySelector("[data-attention-open='att-child']")!);
-    expect(window.location.search).toContain("attention=att-child");
-    expect(window.location.search).toContain("session=boss");
-    const openPanel = within(overview).getByRole("region", { name: "Child attention requests" });
-    fireEvent.click(within(openPanel).getByLabelText("SQLite"));
-    fireEvent.click(within(openPanel).getByRole("button", { name: "Send answer" }));
-    await waitFor(() => expect(state.answerSessionAttention).toHaveBeenCalledWith("child", childNotice, [{ selected: [1] }]));
+    const notice = { ...childNotice, escalatedAt: "2026-11-15T00:01:00.000Z", receivedAt: Date.parse("2026-11-15T00:00:00.000Z") };
+    state.activity = live ? new Map([["child", { activity: "idle" as const, attention: notice }]]) : new Map();
+    (state.boardSnapshot as { attention: Array<{ event: object }> }).attention[0]!.event = { ...(state.boardSnapshot as { attention: Array<{ event: object }> }).attention[0]!.event, escalatedAt: notice.escalatedAt };
+    return notice;
+  }
+
+  it.each(layouts)("opens a question waiting with the manager from the child row and answers it in the side pane (%s)", async layout => {
+    useLayout(layout);
+    bossSessions();
+    const { refresh } = mountDashboard();
+    openOverview(layout);
+    await waitFor(() => expect(overview()).toBeTruthy());
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+    fireEvent.click(within(overview()!).getByRole("button", { name: /Worker/ }));
+    fireEvent.click(within(overview()!).getByRole("button", { name: /Database · with Boss/ }));
+    expect(new URLSearchParams(window.location.search).get("attention")).toBe("att-child");
+    expect(new URLSearchParams(window.location.search).get("session")).toBe("boss");
+    if (layout === "mobile") expect(selectedPhoneTab()).toEqual(["Waiting"]);
+    if (layout === "compact") expect(selectedCompactTab()).toEqual(["Waiting"]);
+    fireEvent.click(within(childPane()!).getByLabelText("SQLite"));
+    fireEvent.click(within(childPane()!).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(state.answerSessionAttention).toHaveBeenCalledExactlyOnceWith("child", childNotice, [{ selected: [1] }]));
+    expect(state.answerAttentionItem).not.toHaveBeenCalled();
+    await waitFor(() => expect(childPane()).toBeNull());
+    state.activity = new Map();
+    await refresh();
+    expect(within(overview()!).getByRole("status").textContent).toBe("Answer delivered to Worker.");
+    if (layout === "mobile") expect(selectedPhoneTab()).toEqual(["Overview"]);
+    expect(window.location.search).toBe("");
   });
 
-  it("opens a deep-linked child question on the parent Overview", async () => {
-    window.matchMedia = vi.fn().mockReturnValue({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    window.history.replaceState(null, "", "/dashboard?session=boss&attention=att-child");
-    bossSessions();
-    dashboard();
-    const overview = await screen.findByRole("region", { name: "Overview: Boss" });
-    expect(within(overview).getByRole("region", { name: "Child attention requests" }).textContent).toContain("Waiting on coordinator");
-    expect(within(overview).getByRole("button", { name: "Send answer" })).toBeTruthy();
-    expect(window.location.search).toContain("session=boss");
-    expect(window.location.search).toContain("attention=att-child");
-    window.history.replaceState(null, "", "/dashboard");
+  it.each(layouts)("answers and dismisses an item that is not the child's live one by its id (%s)", async layout => {
+    useLayout(layout);
+    escalated(false);
+    mountDashboard();
+    openOverview(layout);
+    fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" }));
+    state.dismissAttentionItem.mockRejectedValueOnce(new Error("Bridge refused the dismiss"));
+    fireEvent.click(within(childPane()!).getByRole("button", { name: "Dismiss" }));
+    expect((await within(childPane()!).findByRole("alert")).textContent).toBe("Bridge refused the dismiss");
+    expect(state.dismissAttentionItem).toHaveBeenCalledExactlyOnceWith("child", "att-child");
+    expect(state.clearSessionAttention).not.toHaveBeenCalled();
+    state.answerAttentionItem.mockResolvedValueOnce({ ok: true, delivery: "failed" });
+    fireEvent.click(within(childPane()!).getByLabelText("SQLite"));
+    fireEvent.click(within(childPane()!).getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(state.answerAttentionItem).toHaveBeenCalledExactlyOnceWith("child", expect.objectContaining({ attentionId: "att-child" }), [{ selected: [1] }]));
+    expect(state.answerSessionAttention).not.toHaveBeenCalled();
+    expect((await within(await screen.findByRole("region", { name: "Overview: Boss" })).findByRole("status")).textContent).toMatch(/^Answer saved, but/);
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+  });
+
+  it.each(layouts)("Close and Escape return to the Overview button that opened the item (%s)", async layout => {
+    useLayout(layout);
+    escalated();
+    mountDashboard();
+    openOverview(layout);
+    const answer = () => screen.getByRole("button", { name: "Answer Worker" });
+    fireEvent.click(answer());
+    expect(document.activeElement).toBe(childPane());
+    fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+    expect(document.activeElement).toBe(answer());
+    fireEvent.click(answer());
+    fireEvent.keyDown(within(childPane()!).getByLabelText("SQLite"), { key: "Escape" });
+    expect(document.activeElement).toBe(answer());
+    expect(state.terminalFocus).not.toHaveBeenCalled();
+    if (layout === "mobile") { expect(selectedPhoneTab()).toEqual(["Overview"]); expect(phoneTabNames()).toEqual(["Workspace", "Overview", "Terminal"]); }
+  });
+
+  it.each(layouts.flatMap(layout => [true, false].map(live => ({ layout, live }))))("a deep link selects the manager and opens the child item in the side pane ($layout, live=$live)", async ({ layout, live }) => {
+    useLayout(layout);
+    window.history.replaceState(null, "", "/dashboard?session=child&attention=att-child");
+    escalated(live);
+    mountDashboard();
+    await waitFor(() => expect(childPane()).toBeTruthy());
+    expect(within(childPane()!).getByRole("button", { name: "Send answer" })).toBeTruthy();
+    expect(screen.getByTestId("terminal").textContent).toBe("boss");
+    if (layout === "mobile") expect(selectedPhoneTab()).toEqual(["Waiting"]);
+    expect(window.location.search).toBe("?session=boss&attention=att-child");
+    fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+    expect(document.activeElement?.getAttribute("data-overview-row")).toBe("child");
+    expect(window.location.search).toBe("");
+  });
+
+  it.each(layouts)("a notification click opens the child item, also when it is already open behind the manager's own item (%s)", async layout => {
+    useLayout(layout);
+    const listeners = new Set<(event: MessageEvent) => void>();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener) } });
+    try {
+      const notice = escalated();
+      state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+      mountDashboard();
+      const notify = () => act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId: "child", attentionId: "att-child" } } as MessageEvent); });
+      await notify();
+      expect(childPane()).toBeTruthy();
+      fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "Waiting for you" }));
+      expect(childPane()).toBeNull();
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+      await notify();
+      expect(childPane()).toBeTruthy();
+      if (layout !== "wide") {
+        if (layout === "mobile") fireEvent.click(phoneTab("Terminal"));
+        else fireEvent.click(within(screen.getByRole("tablist", { name: "Session view" })).getByRole("tab", { name: "Terminal" }));
+        expect(childPane()).toBeNull();
+        await notify();
+        expect(childPane()).toBeTruthy();
+      }
+    } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
+  });
+
+  describe("the header and an opened child item", () => {
+    function openWithBoth(withPreview = false) {
+      useLayout("wide");
+      const notice = escalated();
+      if (withPreview) state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, preview: demoPreview } : item);
+      state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+      mountDashboard();
+      enter(/Boss/);
+    }
+    const openChild = async () => { if (!overview()) fireEvent.click(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "Overview" })); fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" })); expect(childPane()).toBeTruthy(); };
+
+    it("Waiting for you brings the manager's own item in front of it", async () => {
+      openWithBoth();
+      fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
+      await openChild();
+      fireEvent.click(within(screen.getByRole("region", { name: "Terminal session header" })).getByRole("button", { name: "Waiting for you" }));
+      expect(childPane()).toBeNull();
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+    });
+
+    it("Open preview brings the file in front of it", async () => {
+      openWithBoth(true);
+      fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "demo.html" }));
+      fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+      await openChild();
+      fireEvent.click(screen.getByRole("button", { name: "Open preview" }));
+      expect(childPane()).toBeNull();
+      expect(screen.getByRole("tab", { name: "demo.html" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("selecting the manager again closes it", async () => {
+      openWithBoth();
+      await openChild();
+      enter(/^(?!.*Answer).*Boss/);
+      expect(childPane()).toBeNull();
+      expect(window.location.search).toBe("");
+      expect(within(pane()!).getByText("Question own")).toBeTruthy();
+    });
+  });
+
+  it("phone: a child item left behind the manager's own item stays behind when that is resolved, and its tab brings it back", async () => {
+    useLayout("mobile");
+    const notice = escalated();
+    state.activity = new Map([["child", { activity: "idle", attention: notice }], ["boss", { activity: "idle", attention: question("own") }]]);
+    const { refresh } = mountDashboard();
+    enter(/Boss/);
+    fireEvent.click(phoneTab("Overview"));
+    fireEvent.click(await screen.findByRole("button", { name: "Answer Worker" }));
+    fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "Waiting for you" }));
+    fireEvent.click(phoneTab("Terminal"));
+    state.activity = new Map([["child", { activity: "idle", attention: notice }]]);
+    await refresh();
+    expect(selectedPhoneTab()).toEqual(["Terminal"]);
+    expect(childPane()).toBeNull();
+    fireEvent.click(phoneTab("Waiting"));
+    expect(childPane()).toBeTruthy();
+    expect(selectedPhoneTab()).toEqual(["Waiting"]);
   });
 });
 

@@ -6,6 +6,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 export const DEMO_WORKSPACE = "/home/user/demo-workspace";
@@ -65,8 +66,7 @@ export async function provisionCodex(bridgeHome: string, outputDirectory: string
     keyIdentity = { dev: st.dev, ino: st.ino };
     key = await handle.readFile();
   } finally { await handle.close(); }
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: bridgeHome, USERPROFILE: bridgeHome };
-  delete env.CODEX_HOME;
+  const env: NodeJS.ProcessEnv = isolatedEnv(bridgeHome);
   delete env.OPENAI_API_KEY;
   try {
     const piDir = join(bridgeHome, ".pi", "agent");
