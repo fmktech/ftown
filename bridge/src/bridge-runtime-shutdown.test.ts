@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { Command } from 'commander';
+import { BridgeRestart } from './bridge-restart.js';
 import { boundedStartupWait } from './bridge-runtime.js';
+import type { BridgeLifecycle } from './local-api-server.js';
 import { configureUpdateOptions, updateLaunch } from './update-options.js';
 
 test('shutdown does not wait forever on startup work that never settles', async () => {
@@ -61,7 +63,7 @@ test('the running bridge offers updates according to how it was started', { skip
       constructor(readonly deps: { support(): string | null; restart: { background: boolean } }) {}
     }
     const { deps } = runtimeWith(['launch', 'updates'], 'updates', {
-      program, updateLaunch, BridgeUpdateCoordinator, opts: {}, workspaceConfigured: true, networkLocalOnly: false, stopping: false, canonicalLaunch: true,
+      program, updateLaunch, BridgeUpdateCoordinator, opts: {}, workspaceConfigured: true, networkLocalOnly: false, stopping: false, restart: { pending: false }, canonicalLaunch: true,
       process: { env: background ? { FTOWN_BACKGROUND_BRIDGE: '1' } : {}, platform: 'linux', cwd: () => '/' },
       realpathSync: (path: string) => path, join: () => '/', dataDir: '/data', defaultDataDir: '/data', ...known,
     }) as BridgeUpdateCoordinator;
@@ -72,6 +74,35 @@ test('the running bridge offers updates according to how it was started', { skip
   assert.deepEqual(wiring(['--allow-updates'], false), [null, false]);
   assert.deepEqual(wiring(['--no-allow-updates'], true), ['not_enabled', true]);
   assert.deepEqual(wiring([], false, { workspaceConfigured: false }), [null, false]);
-  for (const known of [{ networkLocalOnly: true }, { stopping: true }]) assert.deepEqual(wiring([], true, known), ['not_enabled', true]);
+  for (const known of [{ networkLocalOnly: true }, { stopping: true }, { restart: { pending: true } }]) assert.deepEqual(wiring([], true, known), ['not_enabled', true]);
   for (const known of [{ canonicalLaunch: false }, { opts: { solo: true } }, { dataDir: '/other' }]) assert.deepEqual(wiring([], true, known), ['unsupported_launch', true]);
+});
+
+test('the running bridge does not restart during an update or a shutdown', async t => {
+  t.mock.method(console, 'log', () => {});
+  const refusal = async (known: Record<string, unknown>) => {
+    const { restart } = runtimeWith(['restart', 'launch', 'updateReserved', 'sessionsAtRestart'], '{ restart }', {
+      BridgeRestart, program: configureUpdateOptions(new Command()), updateLaunch, workspaceConfigured: true, commandName: 'ftown start', stopping: false, shutdownRun: undefined,
+      process: { env: { FTOWN_BACKGROUND_BRIDGE: '1' }, argv: ['node', '/missing/ftown-cli.js', 'start'] }, startEnvironment: {}, dataDir: '/data',
+      updates: { inProgress: false }, assertUpdateReservationAllowed() {}, resurrectionComplete: true, watchReattachInFlight: new Set(),
+      store: { listSessions: async () => [] }, runner: { canDetachForUpdate: () => true }, ...known,
+    }) as { restart: BridgeRestart };
+    return (await restart.request({})).body.error;
+  };
+  assert.match(await refusal({}) as string, /is missing/, 'nothing else stands in the way');
+  for (const known of [{ updates: { inProgress: true } }, { assertUpdateReservationAllowed() { throw new Error('Update in progress'); } }])
+    assert.match(await refusal(known) as string, /upgrade is in progress/);
+  for (const known of [{ stopping: true }, { shutdownRun: Promise.resolve() }]) assert.match(await refusal(known) as string, /already stopping/);
+  assert.match(await refusal({ commandName: 'ftown-bridge' }) as string, /foreground/);
+  for (const known of [{ resurrectionComplete: false }, { watchReattachInFlight: new Set(['id']) }, { runner: { canDetachForUpdate: () => false } }])
+    assert.match(await refusal(known) as string, /being restored/);
+  const sessions = [{ id: 'a', status: 'running' }, { id: 'b', status: 'running', runtime: 'direct' }, { id: 'c', status: 'pending' }, { id: 'd', status: 'completed' }];
+  assert.match(await refusal({ store: { listSessions: async () => sessions }, listFtownTmuxSessions: () => ['a', 'b'] }) as string, /^2 direct sessions/);
+});
+
+test('ftown stop is refused while a restart is pending', () => {
+  const stop = (pending: boolean) => (runtimeWith(['lifecycle', 'stopAfterReply', 'updateReserved'], 'lifecycle', {
+    stopping: false, restart: { pending }, updates: { inProgress: false }, assertUpdateReservationAllowed() {}, setImmediate() {},
+  }) as BridgeLifecycle).stop();
+  assert.deepEqual([stop(true), stop(false)], [false, true]);
 });
