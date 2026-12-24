@@ -4,6 +4,8 @@ import { delimiter, join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { claudeConfigDir } from './config-dirs.js';
 
+// Claude ignores a settings file with a hook name it does not know, the user's own settings in it included. Before you add a name here,
+// find the oldest version that knows it. Unless every Claude ftown supports does, write it only after a check like claudeKnowsStopFailure.
 const HOOK_EVENTS = ['Notification', 'Stop', 'SessionEnd', 'PreToolUse', 'PostToolUse', 'UserPromptSubmit'] as const;
 const MAIL_PUMP_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
 

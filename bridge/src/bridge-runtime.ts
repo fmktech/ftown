@@ -1282,7 +1282,7 @@ program
     localApiServer.on('event', (hookEvent: HookEvent) => {
       const { activity } = classifyAttentionHook(hookEvent.eventName, hookEvent.data);
       if (hookEvent.source !== 'workspace' && !hookEvent.turnFailed && (activity === 'thinking' || activity === 'tool_use' || hookEvent.eventName === 'Stop')) {
-        void failureMonitor!.agentWorks(hookEvent.sessionId)
+        void failureMonitor!.agentWorks(hookEvent.sessionId, activity !== 'thinking' || /^postToolUse$/i.test(hookEvent.eventName))
           .catch(err => { console.error(`[Bridge] Failed to update the block of ${hookEvent.sessionId}:`, err instanceof Error ? err.message : err); });
       }
       const receivedAt = Date.now();

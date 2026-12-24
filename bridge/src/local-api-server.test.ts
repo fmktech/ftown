@@ -2048,7 +2048,9 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal((await f.mail.listUndelivered('root-1')).length, 1, 'the mail waits for the manager');
     assert.deepEqual(f.pushes, []);
     await f.store.saveSession({ ...f.root, status: 'pending' });
-    assert.equal(await routeOf('Pending'), 'human', 'as the periodic check decides');
+    assert.equal(await routeOf('Pending'), 'parent');
+    await f.coordination.escalateOrphanedParentItems({ remote: false });
+    assert.equal((await f.attention.waitForItem('child-a', early.id, 0)).route, 'parent', 'the periodic check leaves it with a manager that is starting');
     await f.store.saveSession({ ...f.root, status: 'error' });
     assert.equal(await routeOf('Dead'), 'human', 'a manager that cannot come back is not waited for');
     restored.resolve();

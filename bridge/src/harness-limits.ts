@@ -256,3 +256,22 @@ export function detectLimit(shellType: string | undefined, screen: string, now: 
   const resetAt = parseResetAt(nearby, now);
   return { reason: best.reason, line: best.line, ...(resetAt ? { resetAt } : {}) };
 }
+
+const PROMPT = /^[\s│┃|]*[›❯>](?:\s|$)/;
+const RULE = /^[\s─━═╭╮╰╯│┃|_-]*$/;
+
+/**
+ * A limit that is the last output above the prompt. Claude shows it right below what the user wrote; for the others that last piece of
+ * output must begin with it.
+ */
+export function limitAbovePrompt(shellType: string | undefined, screen: string, now: Date = new Date()): LimitHit | undefined {
+  const lines = stripScreenAnsi(screen).split(/\r\n|\n|\r/);
+  let end = lines.length - 1;
+  while (end > 0 && !PROMPT.test(lines[end])) end--;
+  while (end > 0 && RULE.test(lines[end - 1])) end--;
+  if (end <= 0) return undefined;
+  let start = end;
+  while (start > 0 && !RULE.test(lines[start - 1])) start--;
+  const hit = detectLimit(shellType, lines.slice(start, end).join('\n'), now);
+  return hit && (canonicalHarness(shellType) === 'claude' || hit.line === lines[start].trim()) ? hit : undefined;
+}

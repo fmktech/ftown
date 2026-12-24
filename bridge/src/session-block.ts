@@ -3,7 +3,7 @@
  * without a result, and tells the parent once per transition.
  */
 import { sanitizeAttentionText, type Activity } from './attention-events.js';
-import { detectLimit, stripScreenAnsi, type LimitHit, type LimitReason } from './harness-limits.js';
+import { detectLimit, limitAbovePrompt, stripScreenAnsi, type LimitHit, type LimitReason } from './harness-limits.js';
 import type { BlockReason, Session, SessionBlock, SessionStatus } from './types.js';
 import { AUTOMATION_REMOVED_MESSAGE } from './wire-types.js';
 
@@ -16,8 +16,8 @@ const ATTENTION_CHARS = 2000;
 const BACKOFF_MS = 5000;
 /** A working agent animates its screen. One that counts as working and is silent for this long has stopped without saying so. */
 const SILENT_MS = 15_000;
-/** A limit that ended the turn is among the last lines, above the prompt. */
-const SILENT_LINES = 15;
+/** How a harness marks its own error line. A reply does not start like this. */
+const ERROR_MARK = /^\s*[■✖✗⚠×]/;
 const LATE_HOOK_MS = 1000;
 /** Failure annotations are transient even if a session never emits again. */
 export const BLOCK_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -276,9 +276,13 @@ export class SessionFailureMonitor {
     });
   }
 
-  /** A hook says that the agent works, or that a turn ended well: a limit or an expired login is over. */
-  async agentWorks(sessionId: string): Promise<void> {
+  /**
+   * A hook says that new work began, or, with `answered`, that the model took part in it (a tool ran, a turn ended well). New work
+   * ends a limit. An expired login is over only when the model answered.
+   */
+  async agentWorks(sessionId: string, answered: boolean): Promise<void> {
     const over = (session: Session | null): session is Session => limitReason(session?.block?.reason) && session?.status === 'running'
+      && (answered || session.block!.reason !== 'auth')
       // Hooks of the turn that failed may arrive after its end.
       && this.now().getTime() - Date.parse(session.block!.detectedAt) >= LATE_HOOK_MS;
     if (!over(await this.deps.loadSession(sessionId))) return;
@@ -293,7 +297,10 @@ export class SessionFailureMonitor {
     this.silent.delete(sessionId);
   }
 
-  /** Not every harness says that a limit ended its turn. If the session then still counts as working, its silent screen tells. */
+  /**
+   * Not every harness says that a limit ended its turn. If the session then still waits for its model, its silent screen tells. While
+   * a tool runs, silence means nothing.
+   */
   private awaitSilence(sessionId: string): void {
     if (!this.deps.loadScreen) return;
     this.endSilence(sessionId);
@@ -312,9 +319,10 @@ export class SessionFailureMonitor {
       const session = await this.deps.loadSession(sessionId);
       if (session?.status !== 'running' || session.block) return;
       const activity = await this.deps.loadActivity!(sessionId);
-      if (activity.waiting || !working(activity)) return;
-      const screen = (await this.deps.loadScreen!(sessionId)).split('\n').filter(line => line.trim()).slice(-SILENT_LINES).join('\n');
-      await this.apply(session, classifyFailure({ session, screen, hasResult: false, now: this.now() }));
+      if (activity.waiting || activity.state !== 'thinking') return;
+      const screen = await this.deps.loadScreen!(sessionId);
+      const hit = limitAbovePrompt(session.shellType, screen, this.now());
+      if (hit) await this.apply(session, classifyFailure({ session, screen, hasResult: false, now: this.now(), hit }));
     });
   }
 
@@ -380,9 +388,10 @@ export class SessionFailureMonitor {
         if (activity.state === 'idle') {
           // The prompt is redrawn under a limit too. Only new work ends it (agentWorks).
           if (limitReason(session.block?.reason)) return;
-          // Claude reports a turn that a limit ended, so an idle Claude that shows such a line wrote it.
-          const hit = session.shellType === 'claude' ? detectLimit(session.shellType, screen, this.now()) : undefined;
-          if (hit && hit.reason !== 'auth') return;
+          // The turn ended as usual, so the agent itself may have written such a line. Claude reports a turn that a limit ended. Of the
+          // others only a line marked as an error counts: better to miss a limit than to report one that is not there.
+          const hit = detectLimit(session.shellType, screen, this.now());
+          if (hit && hit.reason !== 'auth' && (session.shellType === 'claude' || !ERROR_MARK.test(hit.line))) return;
         }
       }
       if (event.kind === 'output' && pending && session.status === 'running' && session.block && screenTail(screen) && !detectLimit(session.shellType, screen, this.now())) {
