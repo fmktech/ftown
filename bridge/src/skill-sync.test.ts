@@ -228,7 +228,7 @@ test('settings changed by a computer that was then taken out do not make its nex
 });
 
 test('what a computer is told follows the list of the skill', async t => {
-  const { A, B, rounds } = await network(t, 'A', 'B', 'C');
+  const { A, B, hooks, rounds } = await network(t, 'A', 'B', 'C');
   await A.edit('text');
   await A.share(['B']);
   await rounds();
@@ -239,6 +239,8 @@ test('what a computer is told follows the list of the skill', async t => {
   const stranger = await A.serve('C', { action: 'list' }) as List;
   assert.deepEqual([stranger.skills, stranger.problems], [[], []]);
   await assert.rejects(A.serve('C', { action: 'get', name: 'pdf', hash, offset: 0 }), /not here any more/);
+  const sent: string[] = [];
+  hooks.asked = async (from, body, to) => { if (from === 'A' && body.action === 'tell') sent.push(`${to} ${JSON.stringify(body)}`); };
   await A.share('here');
   // B is told so, even by a computer that only heard of it.
   const told = await A.serve('B', { action: 'list' }) as List;
@@ -246,6 +248,8 @@ test('what a computer is told follows the list of the skill', async t => {
   await assert.rejects(A.serve('B', { action: 'get', name: 'pdf', hash, offset: 0 }), /not here any more/);
   await rounds();
   assert.deepEqual([await B.shared(), await B.has()], [null, 'text']);
+  assert.ok(sent.some(text => text.startsWith('B ') && text.includes('pdf')));
+  assert.deepEqual(sent.filter(text => text.includes(hash) || (text.startsWith('C ') && text.includes('pdf'))), []);
 });
 
 test('a computer that was taken off hears it from any other one', async t => {
@@ -382,7 +386,7 @@ test('a question about the skill of one computer stays when another one answers 
 test('pieces and pages of an exchange have a measure', async t => {
   const { A, B, hooks, rounds } = await network(t, 'A', 'B');
   await A.share('all');
-  let pieces = 0, pages = 0;
+  let pieces = 0, pages = 0, first: object | undefined;
   hooks.answered = (from, body, answer) => {
     if (from !== 'B' || body.action !== 'get') return;
     pieces++;
@@ -393,7 +397,7 @@ test('pieces and pages of an exchange have a measure', async t => {
   assert.ok(pieces > 0 && pieces < 5, `${pieces} pieces`);
   hooks.answered = (from, body, answer) => {
     if (from !== 'B' || body.action !== 'list') return;
-    const [first] = answer.skills.length ? answer.skills : [{}];
+    first ??= answer.skills[0];
     const name = (index: number) => `x${String(pages * 500 + index).padStart(8, '0')}`;
     answer.skills = Array.from({ length: 500 }, (_, index) => ({ ...first, name: name(index) }));
     answer.next = name(499);

@@ -271,9 +271,9 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         await believe(peer, theirs);
         if (byUser) for (const key of refused.keys()) if (theirs.skills.some(skill => key === `${skill.name}\n${skill.hash}`)) refused.delete(key);
         took.push(...await catchUp(peer, check));
-        const after = await saidTo(peer.bridgeId, await mine());
+        const after = await mine(), forIt = await saidTo(peer.bridgeId, after);
         // Nothing to say to a computer while the two sync nothing.
-        if (after.skills.length || after.problems.length || told.has(peer.bridgeId)) await tell(peer, after);
+        if (forIt.skills.length || forIt.problems.length || told.has(peer.bridgeId)) await tell(peer, after);
         done();
         said.delete(peer.bridgeId);
         return { contact: 'ok', took };
