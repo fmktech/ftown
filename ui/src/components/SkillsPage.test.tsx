@@ -97,7 +97,7 @@ it("shows fast answers while a slow computer loads, and names offline, old and f
   const mixed = async (command: Command): Promise<CommandResponse> => {
     switch (bridgeOf(command)) {
       case "slow": return new Promise(resolve => { finish = resolve; });
-      case "old": return refused("permission_denied");
+      case "old": return { ...refused("Encrypted request rejected"), data: { code: "permission_denied" } } as CommandResponse;
       case "odd": return fail ? refused("Command timed out") : ok(page("odd", []));
       default: return ok(page("a", lists.a));
     }

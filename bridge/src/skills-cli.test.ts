@@ -73,6 +73,16 @@ test('--bridge asks that computer only and fails when it does not answer', async
   assert.equal(unknown.err, 'nobody: No bridge named nobody');
 });
 
+test('a computer\'s name and message are printed as plain text, and an answer for another computer is refused', async () => {
+  const { err, out } = await run(['list', '--all-bridges'], async (_method, path, body) => path === '/api/skills' ? { status: 200, body: page('a', []) }
+    : path !== '/api/peers/http' ? { status: 200, body: { peers: [{ bridgeId: 'b', label: 'de\u001b[2Jsk' }, { bridgeId: 'c', label: 'other' }] } }
+      : (body as { bridge: string }).bridge === 'b' ? { status: 500, body: { error: 'bad\u001b]52;c;eA==\u0007 answer' } } : { status: 200, body: page('b', [skill('pdf', '1')]) });
+  assert.doesNotMatch(out + err, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+  assert.match(err, /de \[2Jsk: bad +\]52;c;eA== +answer/);
+  assert.match(err, /other: Invalid skills answer/);
+  assert.doesNotMatch(out, /pdf/);
+});
+
 test('wrong options are explained', async () => {
   const never: SkillsAsk = async () => assert.fail('no request expected');
   for (const [args, expected] of [[['share'], /Unknown skills command/], [['list', '--bridge', 'a', '--all-bridges'], /not both/], [['list', '--harness', 'x'], /Unknown harness/],

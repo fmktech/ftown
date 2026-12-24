@@ -8,8 +8,9 @@ import type { SkillComputer } from "../../../bridge/src/skills-matrix";
 export interface SkillsComputer { id: string; name: string; /** Whether this browser can ask it now. */ ready: boolean; version?: string }
 type Answer = Pick<SkillComputer, "status" | "inventory" | "error">;
 
-/** Bridges refuse a command they do not know. A paired browser may always read, so a refusal means an older bridge. */
-const OLD_BRIDGE = /permission_denied|unknown_command|unknown command/i;
+/** Codes of a bridge that does not know the command. A paired browser may always read, so a refusal means an older bridge. */
+const OLD_BRIDGE: ReadonlySet<unknown> = new Set(["permission_denied", "invalid_command", "unknown_command"]);
+class Outdated extends Error {}
 
 /** Asks each computer on its own: a slow or failed one never holds back the others. */
 export function useSkills(computers: readonly SkillsComputer[], send: (command: Command) => Promise<CommandResponse>) {
@@ -28,11 +29,14 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
     setAnswers(current => new Map(current).set(bridgeId, { status: "loading", inventory: current.get(bridgeId)?.inventory }));
     collectSkills(async cursor => {
       const answer = await sender.current({ type: "list_skills", requestId: crypto.randomUUID(), payload: { bridgeId, ...(cursor && { cursor }) } } as Command);
-      if (!answer.success) throw new Error(answer.error || "Could not list skills.");
+      if (!answer.success) {
+        if (OLD_BRIDGE.has((answer.data as { code?: unknown } | null | undefined)?.code)) throw new Outdated();
+        throw new Error(answer.error || "Could not list skills.");
+      }
       return answer.data;
     }, bridgeId).then(inventory => settle({ status: "ready", inventory }), (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      settle(OLD_BRIDGE.test(message) ? { status: "outdated" } : { status: "error", error: message });
+      settle(error instanceof Outdated ? { status: "outdated" } : { status: "error", error: message });
     });
   }, []);
 

@@ -40,7 +40,7 @@ test('configuration variables move only the folders of the harness that honours 
   assert.deepEqual(readers(roots, 'c/skills'), { claude: ['default'] });
   assert.deepEqual(readers(roots, '.claude/skills'), { opencode: true, grok: true, muse: true, cursor: true });
   assert.deepEqual(readers(roots, 'x/skills'), { codex: ['default'], muse: true });
-  assert.deepEqual(readers(roots, 'o/skills'), { opencode: true });
+  for (const name of ['skills', 'skill']) assert.deepEqual(readers(roots, 'o', name), { opencode: true });
   assert.deepEqual(readers(roots, 'g/muse/skills'), { muse: true });
   assert.deepEqual(readers(roots, 'k/skills'), { grok: true, cursor: true });
 });
@@ -48,10 +48,14 @@ test('configuration variables move only the folders of the harness that honours 
 test('project folders reach up to the repository root and never replace a user folder', async () => {
   const repo = join(home, 'code/app');
   const exists = async (path: string) => path === join(repo, '.git');
-  assert.deepEqual(await projectFolders(join(repo, 'packages/web'), exists), [join(repo, 'packages/web'), join(repo, 'packages'), repo]);
-  assert.deepEqual(await projectFolders(join(home, 'loose/dir'), exists), [join(home, 'loose/dir')]);
+  const { inside, above } = await projectFolders(join(repo, 'packages/web'), exists);
+  assert.deepEqual(inside, [join(repo, 'packages/web'), join(repo, 'packages'), repo]);
+  assert.deepEqual([above[0], above.at(-1)], [join(home, 'code'), resolve('/')]);
+  assert.deepEqual((await projectFolders(join(home, 'loose/dir'), exists)).inside, [join(home, 'loose/dir')]);
   await assert.rejects(projectFolders('relative', exists), /absolute/);
-  const roots = skillRoots(dirs(), [], [repo, home]);
+  const roots = skillRoots(dirs(), [], { inside: [repo], above: [join(home, 'code'), home] });
+  assert.deepEqual(readers(roots, 'code/.claude/skills'), { opencode: true });
+  assert.deepEqual(readers(roots, 'code/app/.opencode/skill'), { opencode: true });
   assert.equal(roots.find(root => root.path === join(repo, '.claude/skills'))?.source, 'project');
   assert.equal(roots.find(root => root.path === join(home, '.claude/skills'))?.source, 'user');
 });

@@ -11,9 +11,9 @@ export const SKILL_DESCRIPTION_CHARS = 1_024;
 export const SKILL_PATH_CHARS = 1_024;
 export const SKILLS_MAX_PAGES = 200;
 
-/** Control characters and direction overrides never reach a terminal or page from a file or another computer. */
+/** Control characters, direction overrides and invisible characters never reach a terminal or page from a file or another computer. */
 export function plainText(value: string, limit: number): string {
-  const clean = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  const clean = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/\p{Cf}+/gu, '').trim();
   const points = Array.from(clean.slice(0, limit * 2));
   return points.length > limit || clean.length > limit * 2 ? points.slice(0, limit - 1).join('') + '…' : clean;
 }

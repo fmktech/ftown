@@ -74,6 +74,15 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
   } catch { return {}; }
 }
 
+/** The same folder can be reached through several accounts or plugins: each reader and account is kept once. */
+function mergeReaders(into: SkillPlace['readers'], more: SkillPlace['readers']): void {
+  for (const reader of more) {
+    const same = into.find(other => other.harness === reader.harness);
+    if (!same) into.push(reader);
+    else if (reader.accounts) same.accounts = [...new Set([...same.accounts ?? [], ...reader.accounts])];
+  }
+}
+
 /** Orders `1.10.0` after `1.9.0`, as Codex does when it picks the installed version it loads. */
 const compareVersions = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
 
@@ -263,7 +272,8 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
       return [];
     }
     if (root.self && entries.some(entry => entry.name === 'SKILL.md' && entry.kind !== 'dir'))
-      return [{ root, path: root.path, name: basename(root.path), depth: 1, real: await realpath(root.path) }];
+      return [{ root, path: root.path, name: basename(root.path), depth: 1, ...await timed(() => realpath(root.path)).then(real => ({ real }),
+        (error): Pick<Found, 'real' | 'state'> => ({ real: null, state: error instanceof TimedOut ? 'timed-out' : 'unreadable' })) }];
     const found: Found[] = [];
     for (const { name, kind } of entries) {
       if ((kind !== 'dir' && kind !== 'link') || name.startsWith('.') || CLUTTER.has(name) || name.toLowerCase() === root.skip) continue;
@@ -290,7 +300,7 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
       if (!inside(real, main)) problems.add('outside-link');
       else head = readFrontMatter((await timed(() => readStart(main, FRONT_MATTER_BYTES))).text);
     } catch (error) { failed = true; problems.add(error instanceof TimedOut ? 'timed-out' : missing(error) ? 'no-skill-file' : 'unreadable'); }
-    if (!failed && !problems.size && !head?.description) problems.add('bad-front-matter');
+    if (!failed && !problems.size && !head) problems.add('bad-front-matter');
 
     const buffer = Buffer.alloc(CHUNK_BYTES);
     const hashFile = async (path: string): Promise<string> => {
@@ -374,11 +384,13 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
       try { accounts = loadAccounts().accounts; }
       catch { accounts = []; issue(join(home, '.ftown', 'accounts.json'), 'unreadable'); }
     }
-    const projects = project === undefined ? [] : await projectFolders(project, path => timed(() => lstat(path)).then(() => true, () => false));
+    // Before the scan, so a scan that runs out of time does not make every program look absent.
+    const programs = await harnesses(accounts);
+    const projects = project === undefined ? undefined : await projectFolders(project, path => timed(() => lstat(path)).then(() => true, () => false));
     const claudeSkills = new Set([...accountDirs('claude', dirs, accounts).map(({ dir }) => resolve(dir, 'skills')), join(home, '.claude', 'skills')]);
     const base = skillRoots(dirs, accounts, projects).filter(root => systemFolders || root.source !== 'system');
     const roots: ScanRoot[] = base.map(root => claudeSkills.has(root.path) ? { ...root, skip: 'synced' } : root);
-    try { roots.push(...await managedRoots(accounts, base, projects)); }
+    try { roots.push(...await managedRoots(accounts, base, projects?.inside ?? [])); }
     catch (error) { if (!(error instanceof TimedOut)) throw error; incomplete = true; }
 
     const skills = new Map<string, Skill & { folder: string }>();
@@ -390,7 +402,9 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
       const key = item.real ?? item.path;
       const known = skills.get(key);
       if (known) {
-        if (known.places.length < MAX_PLACES && !known.places.some(other => other.path === place.path)) known.places.push(place);
+        const same = known.places.find(other => other.path === place.path);
+        if (same) mergeReaders(same.readers, place.readers);
+        else if (known.places.length < MAX_PLACES) known.places.push(place);
         continue;
       }
       if (skills.size >= limits.skills) { issue(root.path, 'too-many'); break; }
@@ -411,7 +425,7 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
     const found = [...skills.values()].map(({ folder, ...skill }): Skill => ({ ...skill,
       name: plainText(skill.name || folder, SKILL_NAME_CHARS) || '(no name)', description: plainText(skill.description ?? '', SKILL_DESCRIPTION_CHARS) }));
     found.sort((a, b) => a.name.localeCompare(b.name, 'en') || a.places[0].path.localeCompare(b.places[0].path, 'en'));
-    return { bridgeId, takenAt, harnesses: await harnesses(accounts), incomplete, issues, skills: found };
+    return { bridgeId, takenAt, harnesses: programs, incomplete, issues, skills: found };
   } finally { clearTimeout(timer); }
 }
 

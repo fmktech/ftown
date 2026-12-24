@@ -40,7 +40,7 @@ function Harnesses({ copies, inventory }: { copies: readonly Skill[]; inventory?
 }
 
 const REASON: Partial<Record<SkillState, string>> = {
-  "broken-link": "link target is gone", "link-loop": "links point at each other", "no-skill-file": "no SKILL.md", "bad-front-matter": "no name or description",
+  "broken-link": "link target is gone", "link-loop": "links point at each other", "no-skill-file": "no SKILL.md", "bad-front-matter": "name or description cannot be read",
   unreadable: "cannot be read", "outside-link": "links to files outside it", "too-large": "too large", "timed-out": "took too long to read",
 };
 

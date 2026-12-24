@@ -71,7 +71,7 @@ export function installedReaders(copies: readonly Skill[], inventory: SkillInven
 
 export const SKILL_STATE_TEXT: Record<SkillState, string> = {
   ok: 'OK', 'broken-link': 'Broken link', 'link-loop': 'Links that point at each other', 'no-skill-file': 'No SKILL.md',
-  'bad-front-matter': 'No readable name and description in SKILL.md', unreadable: 'Cannot be read', 'outside-link': 'Links to files outside the skill; not compared',
+  'bad-front-matter': 'Name or description in SKILL.md cannot be read', unreadable: 'Cannot be read', 'outside-link': 'Links to files outside the skill; not compared',
   'too-large': 'Too large; not compared', 'timed-out': 'Took too long to read; not compared',
 };
 /** The version whose files changed last; undefined when that is not clear. */

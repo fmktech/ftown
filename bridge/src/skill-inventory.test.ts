@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import fsPromises, { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -97,6 +98,7 @@ test('each damaged skill gets its own state and the rest of the list survives', 
   await f.write(at + 'empty/readme.txt', 'no skill file');
   await f.write(at + 'matter/SKILL.md', '# No front matter');
   await f.write(at + 'undescribed/SKILL.md', '---\nname: undescribed\n---\n');
+  await f.write(at + 'unclosed/SKILL.md', '---\nname: unclosed\n');
   await f.write(at + 'dirskill/SKILL.md/x', 'a folder called SKILL.md');
   await f.write('secret.txt', 'TOP SECRET');
   await f.write(at + 'outside/SKILL.md', matter('outside'));
@@ -111,7 +113,7 @@ test('each damaged skill gets its own state and the rest of the list survives', 
   execFileSync('mkfifo', [join(f.home, at, 'good', 'pipe')]);
   const inventory = await f.scan();
   assert.deepEqual(states(inventory), { good: 'ok', broken: 'broken-link', 'loop-a': 'link-loop', 'loop-b': 'link-loop', empty: 'no-skill-file',
-    matter: 'bad-front-matter', undescribed: 'bad-front-matter', dirskill: 'no-skill-file', outside: 'outside-link', outmain: 'outside-link',
+    matter: 'ok', undescribed: 'ok', unclosed: 'bad-front-matter', dirskill: 'no-skill-file', outside: 'outside-link', outmain: 'outside-link',
     inner: 'ok', dangling: 'outside-link' });
   assert.equal(named(inventory, 'outside').hash, null);
   assert.equal(named(inventory, 'outside').description, 'About outside');
@@ -237,7 +239,7 @@ test('project skills are read only for the named folder, up to its repository ro
 
 test('text from a skill cannot carry terminal codes, and long text is cut', async t => {
   const f = await fixture(t);
-  await f.write('.claude/skills/x/SKILL.md', `---\nname: "a\\x1b[31mb\\u202e"\ndescription: ${'long '.repeat(1000)}\n---\n`);
+  await f.write('.claude/skills/x/SKILL.md', `---\nname: "a\\x1b[31mb\\u202e\\u200b\\u061c\\U000E0041"\ndescription: ${'long '.repeat(1000)}\n---\n`);
   const [skill] = (await f.scan()).skills;
   assert.equal(skill.name, 'a [31mb');
   assert.equal(skill.description.length, 1024);
@@ -274,4 +276,79 @@ test('the service pages one consistent scan, shares a running scan and refuses a
   await assert.rejects(service.page({ cursor: 'nonsense' }), /cursor/);
   await assert.rejects(service.page({ project: 'relative' }), /absolute/);
   assert.equal((await service.page({})).total, 0);
+});
+
+/** Replaces one file operation for the code under test. */
+function replace<K extends 'opendir' | 'lstat'>(t: TestContext, name: K, make: (real: (path: string) => Promise<unknown>) => (path: string) => Promise<unknown>) {
+  const real = fsPromises[name] as unknown as (path: string) => Promise<unknown>;
+  t.mock.method(fsPromises, name, make(real) as never);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+}
+
+test('an operation that never ends stops at the time limit, and installed programs stay known', { skip: !posix }, async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/x/SKILL.md', matter('x'));
+  await f.write('bin/claude', '');
+  await chmod(join(f.home, 'bin/claude'), 0o755);
+  replace(t, 'opendir', real => path => String(path) === join(f.home, '.claude/skills') ? new Promise(() => {}) : real(path));
+  // The programs are found before the folder hangs; only the hanging operation waits for the limit.
+  const inventory = await f.scan({ limits: { ms: 1_000 }, env: { PATH: join(f.home, 'bin') } });
+  assert.equal(inventory.incomplete, true);
+  assert.deepEqual(inventory.skills, []);
+  assert.ok(inventory.harnesses.find(harness => harness.id === 'claude')?.installed);
+});
+
+test('a file that grows while it is read stops at the size limit', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/log/SKILL.md', matter('log'));
+  await f.write('.claude/skills/log/out', Buffer.alloc(200_000));
+  // Its size was still small when it was looked up.
+  replace(t, 'lstat', real => async path => { const info = await real(path) as { size: number }; if (String(path).endsWith('out')) info.size = 1; return info; });
+  const skill = named(await f.scan({ limits: { bytes: 100_000 } }), 'log');
+  assert.deepEqual([skill.state, skill.hash], ['too-large', null]);
+});
+
+test('a folder with too many entries is reported as cut off', async t => {
+  const f = await fixture(t);
+  for (let index = 0; index < 6; index++) await f.write(`.claude/skills/s${index}/SKILL.md`, matter(`s${index}`));
+  await f.write('.agents/skills/wide/SKILL.md', matter('wide'));
+  for (let index = 0; index < 6; index++) await f.write(`.agents/skills/wide/f${index}`);
+  const inventory = await f.scan({ limits: { entries: 5 } });
+  assert.deepEqual(inventory.issues.map(issue => issue.problem), ['too-many']);
+  assert.equal(inventory.skills.filter(skill => /^s\d$/.test(skill.name)).length, 5);
+  assert.equal(inventory.skills.find(skill => skill.places[0].path.endsWith('wide'))?.state === 'ok', false);
+});
+
+test('a SKILL.md that leads to a pipe does not wait for a writer, and a link back to its folder adds no places', { skip: !posix }, async t => {
+  const f = await fixture(t);
+  await f.write('.agents/skills/piped/readme', '');
+  execFileSync('mkfifo', [join(f.home, '.agents/skills/piped/pipe')]);
+  await f.link('pipe', '.agents/skills/piped/SKILL.md');
+  await f.write('.agents/skills/team/deploy/SKILL.md', matter('deploy'));
+  await f.link('.', '.agents/skills/team/again');
+  const inventory = await f.scan();
+  assert.equal(named(inventory, 'piped').state, 'unreadable');
+  assert.equal(named(inventory, 'deploy').places.length, 1);
+});
+
+test('a plugin folder shared by two accounts names both', async t => {
+  const f = await fixture(t);
+  const installPath = join(f.home, 'cache/tools');
+  await f.write('cache/tools/skills/review/SKILL.md', matter('review'));
+  for (const dir of ['.claude', '.claude-b']) await f.write(`${dir}/plugins/installed_plugins.json`, JSON.stringify({ plugins: { 'tools@m': [{ scope: 'user', installPath }] } }));
+  const inventory = await f.scan({ accounts: [{ id: 'b', harness: 'claude', configDir: join(f.home, '.claude-b') }] });
+  assert.deepEqual(named(inventory, 'review').places.map(place => place.readers), [[{ harness: 'claude', accounts: ['default', 'b'] }]]);
+});
+
+test('scans for different projects run one after the other', async () => {
+  let running = 0, most = 0;
+  const service = createSkillService({ scan: async () => {
+    most = Math.max(most, ++running);
+    await new Promise(resolve => setImmediate(resolve));
+    running--;
+    return { bridgeId: 'b', takenAt: 1, harnesses: [], incomplete: false, issues: [], skills: [] };
+  } });
+  await Promise.all([service.page({}), service.page({ project: '/a' }), service.page({ project: '/b' })]);
+  assert.equal(most, 1);
 });

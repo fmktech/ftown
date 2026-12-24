@@ -4,7 +4,7 @@ import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
 import { compareSkills, installedReaders, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
-import { collectSkills, SKILLS_PATH, SKILLS_SINCE } from './skills-protocol.js';
+import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
 
@@ -44,10 +44,10 @@ function parse(raw: string[]): Options {
 
 const errorText = (body: unknown, status: number): string => {
   const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
-  return typeof error === 'string' ? error : `HTTP ${status}`;
+  return typeof error === 'string' ? plainText(error, 500) : `HTTP ${status}`;
 };
 
-async function readComputer(ask: SkillsAsk, computer: { id: string; name: string }, bridge: string | null, project?: string): Promise<SkillComputer> {
+async function readComputer(ask: SkillsAsk, computer: { id: string; name: string }, bridge: string | null, project?: string, expected?: string): Promise<SkillComputer> {
   let failure: { status: number; body: unknown } | undefined;
   try {
     const inventory = await collectSkills(async cursor => {
@@ -56,7 +56,7 @@ async function readComputer(ask: SkillsAsk, computer: { id: string; name: string
         : await ask('POST', '/api/peers/http', { bridge, method: 'POST', path: SKILLS_PATH, body, timeoutMs: 40_000 });
       if (answer.status !== 200) { failure = answer; throw new Error(errorText(answer.body, answer.status)); }
       return answer.body;
-    });
+    }, expected);
     return { id: inventory.bridgeId, name: computer.name, status: 'ready', inventory };
   } catch (error) {
     // A bridge refuses a path it does not know, as every ftown before this list does.
@@ -74,8 +74,8 @@ async function readComputers(ask: SkillsAsk, options: Options, here: { name: str
   if (listed.status !== 200) throw new Error(errorText(listed.body, listed.status));
   const peers = (listed.body as { peers?: Array<{ bridgeId: string; label?: string; online?: boolean }> } | null)?.peers ?? [];
   return Promise.all([readComputer(ask, local, null, project), ...peers.map(({ bridgeId, label, online }): Promise<SkillComputer> => {
-    const peer = { id: bridgeId, name: label || bridgeId };
-    return online === false ? Promise.resolve({ ...peer, status: 'offline', error: 'did not answer' }) : readComputer(ask, peer, bridgeId, project);
+    const peer = { id: bridgeId, name: plainText(label || bridgeId, SKILL_NAME_CHARS) };
+    return online === false ? Promise.resolve({ ...peer, status: 'offline', error: 'did not answer' }) : readComputer(ask, peer, bridgeId, project, bridgeId);
   })]);
 }
 

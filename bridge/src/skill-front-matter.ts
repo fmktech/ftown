@@ -43,20 +43,18 @@ function fold(lines: string[]): string {
 
 /**
  * The name and description at the top of a SKILL.md: the YAML scalars skills use (plain, quoted, `|` and `>` blocks, continued
- * lines). Null when there is no closed front matter, or either value cannot be read as text.
+ * lines). Empty without front matter, which harnesses accept. Null when it is not closed, or either value cannot be read as text.
  */
 export function readFrontMatter(source: string): SkillFrontMatter | null {
   const lines = source.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
-  if (lines[0].trimEnd() !== '---') return null;
+  if (lines[0].trimEnd() !== '---') return {};
   const end = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line));
   if (end < 0) return null;
   const result: SkillFrontMatter = {};
   for (let index = 1; index < end; index++) {
     const match = KEY.exec(lines[index]);
-    if (!match) {
-      if (!lines[index].trim() || /^[ \t]*#/.test(lines[index]) || /^(?:[ \t]|-[ \t]|-$)/.test(lines[index])) continue;
-      return null;
-    }
+    // Comments, lists and keys this reader does not know belong to other fields.
+    if (!match) continue;
     const more: string[] = [];
     while (index + 1 < end && (/^[ \t]/.test(lines[index + 1]) || !lines[index + 1].trim())) more.push(lines[++index]);
     const [, key, raw = ''] = match;

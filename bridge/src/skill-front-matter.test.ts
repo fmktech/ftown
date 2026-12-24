@@ -14,8 +14,13 @@ test('reads plain, quoted, folded and literal values and ignores other keys', ()
   assert.deepEqual(read('tools:\n- Bash\n- Read\nname: x\ndescription: Use when: asked'), { name: 'x', description: 'Use when: asked' });
 });
 
-test('refuses missing, unclosed and unreadable front matter', () => {
-  for (const source of ['', '# Title', '---\nname: x\ndescription: y\n', '---\nname: "x\n---\n', '---\nname: [a]\n---\n', '---\nnot yaml at all\n---\n', '---\nname: a\nname: b\n---\n'])
+test('front matter is optional, and fields this reader does not know are skipped', () => {
+  for (const source of ['', '# Title', '---\nnot a field\n---\n']) assert.deepEqual(readFrontMatter(source), {}, JSON.stringify(source));
+  assert.deepEqual(read('x.y: 1\n"q": 2\ntools: [\n  Bash\n]\nname: x\ndescription: y'), { name: 'x', description: 'y' });
+});
+
+test('refuses unclosed and unreadable front matter', () => {
+  for (const source of ['---\nname: x\ndescription: y\n', '---\nname: "x\n---\n', '---\nname: [a]\n---\n', '---\nname: a\nname: b\n---\n'])
     assert.equal(readFrontMatter(source), null, JSON.stringify(source));
   assert.deepEqual(readFrontMatter('---\n---\n'), {});
 });

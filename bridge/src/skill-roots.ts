@@ -21,6 +21,8 @@ interface SkillFolders {
   system?: (dirs: Dirs) => string[];
   /** Below the project folder and each folder above it, up to the repository root. */
   project: string[];
+  /** Searches project folders up to the root of the disk instead. */
+  projectToRoot?: boolean;
 }
 
 const override = (value: string | undefined): string | undefined => value?.trim() ? value : undefined;
@@ -35,7 +37,7 @@ const cursorSkills = ({ home }: Dirs) => join(home, '.cursor', 'skills');
  * source. `null` means nobody confirmed it, and ftown then says so. Checked 2026-12-24:
  *   claude       https://code.claude.com/docs/en/skills (locations, `synced`), /plugins/loading (plugins)
  *   codex        https://learn.chatgpt.com/docs/build-skills; openai/codex codex-rs/ext/skills/src/host_roots.rs ($CODEX_HOME/skills)
- *   opencode     https://opencode.ai/docs/skills; anomalyco/opencode packages/core/src/config/{discovery,plugin/skill-scan}.ts
+ *   opencode     https://opencode.ai/docs/skills; anomalyco/opencode packages/core/src/config/{discovery,plugin/skill,plugin/skill-scan}.ts
  *   grok         https://docs.x.ai/build/features/skills-plugins-marketplaces; xai-org/grok-build user-guide/08-skills.md
  *   muse         https://dev.meta.ai/docs/muse-code/extending
  *   antigravity  https://antigravity.google/docs/skills (Antigravity CLI)
@@ -61,8 +63,8 @@ export const SKILL_FOLDERS: Record<SkillHarness, SkillFolders | null> = {
   },
   opencode: {
     programs: ['opencode'], depth: 6,
-    user: dirs => [join(opencodeConfigDir(dirs.home, dirs.env), 'skills'), claudeDefault(dirs), agents(dirs)],
-    project: ['.opencode/skills', '.claude/skills', '.agents/skills'],
+    user: dirs => [...['skills', 'skill'].map(name => join(opencodeConfigDir(dirs.home, dirs.env), name)), claudeDefault(dirs), agents(dirs)],
+    project: ['.opencode/skills', '.opencode/skill', '.claude/skills', '.agents/skills'], projectToRoot: true,
   },
   grok: {
     programs: ['grok'], depth: 6,
@@ -112,7 +114,7 @@ export function accountDirs(harness: 'claude' | 'codex', dirs: Dirs, accounts: r
 }
 
 /** Every skills folder once, with all the harnesses and accounts that read it. */
-export function skillRoots(dirs: Dirs, accounts: readonly HarnessAccount[], projectFolders: readonly string[] = []): SkillRoot[] {
+export function skillRoots(dirs: Dirs, accounts: readonly HarnessAccount[], project: ProjectFolders = { inside: [], above: [] }): SkillRoot[] {
   const roots = new Map<string, SkillRoot>();
   const add = (path: string, source: SkillSource, harness?: SkillHarness, account?: string) => {
     const key = resolve(path);
@@ -137,20 +139,23 @@ export function skillRoots(dirs: Dirs, accounts: readonly HarnessAccount[], proj
     }
     for (const path of folders.system?.(dirs) ?? []) add(path, 'system', harness);
   }
-  for (const harness of SKILL_HARNESSES) for (const folder of projectFolders) {
+  for (const harness of SKILL_HARNESSES) for (const folder of [...project.inside, ...SKILL_FOLDERS[harness]?.projectToRoot ? project.above : []]) {
     for (const path of SKILL_FOLDERS[harness]?.project ?? []) add(join(folder, path), 'project', harness);
   }
   return [...roots.values()];
 }
 
-/** The project folder and the folders above it up to its repository root; only the folder itself outside a repository. */
-export async function projectFolders(project: string, exists: (path: string) => Promise<boolean>): Promise<string[]> {
+/** `inside`: the project folder up to its repository root, or the folder alone outside a repository. `above`: every folder over those. */
+export interface ProjectFolders { inside: string[]; above: string[] }
+
+export async function projectFolders(project: string, exists: (path: string) => Promise<boolean>): Promise<ProjectFolders> {
   if (!isAbsolute(project)) throw new Error('The project folder must be an absolute path');
   const folders: string[] = [];
+  let end = 1;
   for (let folder = resolve(project); folders.length < 40; folder = dirname(folder)) {
     folders.push(folder);
-    if (await exists(join(folder, '.git'))) return folders;
+    if (end === 1 && await exists(join(folder, '.git'))) end = folders.length;
     if (dirname(folder) === folder) break;
   }
-  return folders.slice(0, 1);
+  return { inside: folders.slice(0, end), above: folders.slice(end) };
 }
