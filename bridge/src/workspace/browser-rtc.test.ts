@@ -5,6 +5,7 @@ import { cleanup, PeerConnection, type DataChannel } from 'node-datachannel';
 import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, validBrowserSdp } from './browser-rtc.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
+import { waitUntil } from '../wait-until.test.js';
 
 // node-datachannel's cleanup() dereferences every DataChannel wrapper whose native close callback has not run; one that
 // was garbage-collected first crashes the process (see browser-rtc.ts). Hold this file's own channels until then.
@@ -12,12 +13,6 @@ const channelsUntilCleanup: DataChannel[][] = [];
 after(() => { cleanup(); channelsUntilCleanup.length = 0; });
 
 const session = (memberId: string): SessionContext => ({ memberId, accountId: 'account', carrier: 'relay', sessionId: 'session' });
-
-async function eventually(condition: () => boolean, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.ok(condition(), 'condition not reached');
-}
 
 // By default libjuice binds a dual-stack [::] socket. macOS lets that share a port with another process's IPv4 UDP
 // socket, which then receives this connection's IPv4 packets, so ICE never completes. An IPv4 loopback bind cannot collide.
@@ -61,7 +56,7 @@ test('offer, answer and a ByteCarrier that round-trips bytes both ways', async t
   dc.onMessage(message => { fromBridge.push(Buffer.from(message as Buffer)); });
   peer.pc.setRemoteDescription(answer.sdp, 'answer');
   await opened;
-  await eventually(() => carriers.length === 1);
+  await waitUntil(() => carriers.length === 1);
   const { carrier, memberId } = carriers[0];
   assert.equal(memberId, 'member-a');
   assert.equal(carrier.kind, 'direct');
@@ -70,12 +65,12 @@ test('offer, answer and a ByteCarrier that round-trips bytes both ways', async t
   carrier.onData(bytes => received.push(bytes));
   const upstream = randomBytes(40_000);
   for (let offset = 0; offset < upstream.length; offset += 16_000) dc.sendMessageBinary(upstream.subarray(offset, offset + 16_000));
-  await eventually(() => received.reduce((sum, bytes) => sum + bytes.length, 0) === upstream.length);
+  await waitUntil(() => received.reduce((sum, bytes) => sum + bytes.length, 0) === upstream.length);
   assert.deepEqual(Buffer.concat(received), upstream);
 
   const big = randomBytes(200 * 1024);
   await carrier.write(big);
-  await eventually(() => fromBridge.reduce((sum, bytes) => sum + bytes.length, 0) === big.length);
+  await waitUntil(() => fromBridge.reduce((sum, bytes) => sum + bytes.length, 0) === big.length);
   assert.ok(fromBridge.every(chunk => chunk.length <= 16 * 1024));
   assert.deepEqual(Buffer.concat(fromBridge), big);
 
@@ -93,7 +88,7 @@ test('an oversized inbound message closes the carrier', async t => {
   const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
   assert.ok(answer);
   peer.pc.setRemoteDescription(answer.sdp, 'answer');
-  await eventually(() => carriers.length === 1);
+  await waitUntil(() => carriers.length === 1);
   const closed = new Promise<void>(resolve => carriers[0].carrier.onClose(() => resolve()));
   peer.dcs[0].sendMessageBinary(randomBytes(64 * 1024 + 1));
   await closed;
@@ -125,14 +120,14 @@ for (const [name, channels] of [
     const states: string[] = [];
     peer.pc.onStateChange(state => states.push(state));
     peer.pc.setRemoteDescription(answer.sdp, 'answer');
-    await eventually(() => rtc.size() === 0);
+    await waitUntil(() => rtc.size() === 0);
     // A carrier, if it was handed out before the second channel arrived, is closed with the connection.
     for (const { carrier } of carriers) await assert.rejects(carrier.write(new Uint8Array(1)));
   });
 }
 
-test('per-member and total limits, the open timeout, closeMember and close', async t => {
-  const { rtc } = answerer(t, { perMember: 2, total: 3, openMs: 300 });
+test('per-member and total limits, closeMember and close', async t => {
+  const { rtc } = answerer(t, { perMember: 2, total: 3 });
   const offers = await Promise.all([1, 2, 3, 4].map(() => device(t)));
   assert.ok(await rtc.acceptOffer(session('member-a'), '1', offers[0].offer));
   assert.ok(await rtc.acceptOffer(session('member-a'), '2', offers[1].offer));
@@ -140,18 +135,22 @@ test('per-member and total limits, the open timeout, closeMember and close', asy
   assert.ok(await rtc.acceptOffer(session('member-b'), '3', offers[2].offer));
   assert.equal(await rtc.acceptOffer(session('member-c'), '4', offers[3].offer), null);
   assert.equal(rtc.size(), 3);
-  // Nobody applied the answers: every connection is closed when the open window ends.
-  await eventually(() => rtc.size() === 0, 5_000);
-
-  const more = await Promise.all([1, 2, 3].map(() => device(t)));
-  assert.ok(await rtc.acceptOffer(session('member-a'), '5', more[0].offer));
-  assert.ok(await rtc.acceptOffer(session('member-b'), '6', more[1].offer));
   rtc.closeMember('member-a');
   assert.equal(rtc.size('member-a'), 0);
   assert.equal(rtc.size('member-b'), 1);
   rtc.close();
   assert.equal(rtc.size(), 0);
-  assert.equal(await rtc.acceptOffer(session('member-c'), '7', more[2].offer), null);
+  assert.equal(await rtc.acceptOffer(session('member-c'), '5', offers[3].offer), null);
+});
+
+// Apart from the limits: the window must not end while other offers are still being accepted.
+test('a connection that never opens is closed when its open window ends, and frees its place', async t => {
+  const { rtc } = answerer(t, { total: 1, openMs: 300 });
+  const offers = await Promise.all([1, 2].map(() => device(t)));
+  assert.ok(await rtc.acceptOffer(session('member-a'), '1', offers[0].offer));
+  // Nobody applied the answer.
+  await waitUntil(() => rtc.size() === 0);
+  assert.ok(await rtc.acceptOffer(session('member-b'), '2', offers[1].offer));
 });
 
 test('close() tears down an open carrier', async t => {
@@ -160,7 +159,7 @@ test('close() tears down an open carrier', async t => {
   const answer = await rtc.acceptOffer(session('member-a'), 'offer', peer.offer);
   assert.ok(answer);
   peer.pc.setRemoteDescription(answer.sdp, 'answer');
-  await eventually(() => carriers.length === 1);
+  await waitUntil(() => carriers.length === 1);
   const closed = new Promise<void>(resolve => carriers[0].carrier.onClose(() => resolve()));
   const remoteClosed = new Promise<void>(resolve => peer.dcs[0].onClosed(resolve));
   rtc.close();

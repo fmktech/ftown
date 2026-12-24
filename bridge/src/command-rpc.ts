@@ -4,6 +4,7 @@ import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-c
 import { ProjectBoardChanged } from './project-board-store.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, PEER_ROUTE_LIMIT, peerRouteChannel } from './protocol/peer-routing.js';
+import { skillsRequest, type SkillService } from './skill-inventory.js';
 import type { PeerControl } from './peer-control.js';
 import type { ApplicationJson, DashboardEventPosition, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
@@ -43,6 +44,8 @@ import type { UpdateEffects } from './update-effects.js';
 import { validFileId, validPreviewId, validRevision } from './session-preview.js';
 import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAIT_MS } from './protocol/session-preview.js';
 import type { DirectAddress } from './direct-transport/contract.js';
+import { SESSION_IMAGE_MAX_PER_PASTE, pastedImagePaths, type BridgeClipboardInfo, type SessionImageErrorCode, type UploadSessionImagePayload } from './protocol/session-images.js';
+import { SessionImageError, type SessionImages } from './session-images.js';
 import type { ModelRoutingService } from './quota/routing-service.js';
 import type { ModelRoutingConfig } from './quota/types.js';
 
@@ -88,6 +91,8 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   dashboardEvents?: (after: number, epoch: string | null) => Promise<ApplicationJson>;
   peerControl?: Pick<PeerControl, 'list' | 'directHttp'>;
   hostResources?: ReturnType<typeof import('./host-resources.js').hostResourceSampler>;
+  /** Lists this computer's agent skills. */
+  skills?: SkillService;
   sessionController: SessionController;
   pullRequestStatuses?: PullRequestStatusService;
   pullRequestReview?: PrReviewService;
@@ -108,6 +113,12 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   listNativeSessions?: (harness: NativeSessionHarness, workingDir: string, home?: string, claudeConfigDir?: string) => Promise<NativeSessionSummary[]>;
   /** Read-only board snapshot for `get_session_board`. Absent → unavailable. */
   sessionBoard?: SessionBoardSource;
+  /** Images pasted in a browser; with `hostClipboard` it is announced in the session list. */
+  sessionImages?: Pick<SessionImages, 'upload' | 'finished'>;
+  /** Whether programs on this computer can read a clipboard here; undefined until that is known. */
+  hostClipboard?: () => boolean | undefined;
+  /** Types into a session's terminal; false when it has none. */
+  writeTerminal?: (sessionId: string, data: string) => boolean;
   /** One-step replacement of a session in its current directory. */
   handoffSession?: (sessionId: string, request: { shellType?: ShellType; model?: string; name?: string }) => Promise<{ session: Session }>;
   publishCommandResponse: (response: CommandResponse, verified?: VerifiedApplication) => Promise<void>;
@@ -169,6 +180,39 @@ async function handleGetSessionBoard(
   return { requestId: command.requestId, success: true, data: cache.store(scope, snapshot) };
 }
 
+const UPLOAD_IMAGE_KEYS = ['bridgeId', 'dataBase64', 'offset', 'sessionId', 'sha256', 'totalBytes', 'uploadId'].join();
+const PASTE_IMAGES_KEYS = ['bracketed', 'bridgeId', 'sessionId', 'uploadIds'].join();
+
+/** Stores a pasted image for a session, or pastes stored images into it. Both need the permission to type into that session. */
+async function handleSessionImage(deps: CommandRpcDeps, command: Command, verified: VerifiedApplication | undefined): Promise<CommandResponse> {
+  if (!deps.security || !verified) throw new BridgeSecurityError('approval_required');
+  await deps.security.policy.revalidate(verified.principal, 'control');
+  const failure = (code: SessionImageErrorCode): CommandResponse =>
+    ({ requestId: command.requestId, success: false, error: new SessionImageError(code).message, data: { code } });
+  const payload = command.payload as Record<string, unknown> | null;
+  const uploading = command.type === 'upload_session_image';
+  if (!payload || typeof payload !== 'object' || Object.keys(payload).sort().join() !== (uploading ? UPLOAD_IMAGE_KEYS : PASTE_IMAGES_KEYS)
+    || payload.bridgeId !== deps.bridgeId || typeof payload.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(payload.sessionId)) return failure('invalid');
+  const { sessionId } = payload;
+  const session = await deps.sessionController.get(sessionId);
+  if (!deps.sessionImages || !session || session.bridgeId !== deps.bridgeId || session.status !== 'running') return failure('session_unavailable');
+  if (uploading) {
+    try {
+      return { requestId: command.requestId, success: true, data: await deps.sessionImages.upload(payload as unknown as UploadSessionImagePayload) };
+    } catch (error) {
+      if (error instanceof SessionImageError) return failure(error.code);
+      throw error;
+    }
+  }
+  const { uploadIds, bracketed } = payload;
+  if (!Array.isArray(uploadIds) || !uploadIds.length || uploadIds.length > SESSION_IMAGE_MAX_PER_PASTE || typeof bracketed !== 'boolean') return failure('invalid');
+  const paths = deps.sessionImages.finished(sessionId, uploadIds);
+  if (!paths) return failure('invalid');
+  const text = pastedImagePaths(paths);
+  return deps.writeTerminal?.(sessionId, bracketed ? `\x1b[200~${text}\x1b[201~` : text)
+    ? { requestId: command.requestId, success: true, data: { sessionId } } : failure('session_unavailable');
+}
+
 /**
  * Centrifugo commands:rpc adapter: a thin wire-marshaling switch around the
  * transport-agnostic session controller. Commands addressed to another
@@ -181,7 +225,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
   const { bridgeId, sessionController } = deps;
 
   return async function handleCommand(command: Command, verified?: VerifiedApplication): Promise<void> {
-    if (command.type !== 'get_dashboard_events') console.log(`[Bridge] Received command: ${command.type} (requestId: ${command.requestId})`);
+    if (command.type !== 'get_dashboard_events' && command.type !== 'upload_session_image') console.log(`[Bridge] Received command: ${command.type} (requestId: ${command.requestId})`);
 
     const payloadBridgeId = command.payload && typeof command.payload === 'object' && !Array.isArray(command.payload)
       ? (command.payload as Record<string, unknown>).bridgeId as string | undefined : undefined;
@@ -225,6 +269,11 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
               : await sessionController.replyPreviewChat(payload.sessionId, { id: String(payload.id), text: String(payload.text) });
           response = result.ok ? { requestId: command.requestId, success: true, data: 'page' in result ? result.page : result.result }
             : { requestId: command.requestId, success: false, error: result.message, data: { code: result.code } };
+          break;
+        }
+        case 'upload_session_image':
+        case 'paste_session_images': {
+          response = await handleSessionImage(deps, command, verified);
           break;
         }
         case 'send_message': {
@@ -363,6 +412,16 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           if (scope !== 'bridge' && scope !== 'global') throw new Error('Invalid instruction scope');
           if (writing && typeof text !== 'string') throw new Error('Expected Markdown text');
           const data = writing ? saveInstructions(scope, text as string) : readRevision(scope);
+          response = { requestId: command.requestId, success: true, data };
+          break;
+        }
+        case 'list_skills': {
+          if (!verified || !deps.security || payloadBridgeId !== bridgeId) throw new BridgeSecurityError('approval_required');
+          await deps.security.policy.revalidate(verified.principal, 'read');
+          if (!deps.skills) throw new Error('Skills unavailable');
+          const { bridgeId: _target, ...query } = command.payload as Record<string, unknown>;
+          const data = await deps.skills.page(skillsRequest(query));
+          await deps.security.policy.revalidate(verified.principal, 'read');
           response = { requestId: command.requestId, success: true, data };
           break;
         }
@@ -635,7 +694,9 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           // Only this bridge's own sessions: a data dir can still hold records of another bridge identity (a shared dir, or one left
           // from before an identity reset), and browsers reject a whole list that names any other bridge.
           const sessions = (await sessionController.list()).filter(session => session.bridgeId === bridgeId);
-          response = { requestId: command.requestId, success: true, data: { bridgeId, sessions: sessions.map(toDashboardWireSession), ...(eventPosition && { eventPosition }) } };
+          const host = deps.hostClipboard?.();
+          const clipboard: BridgeClipboardInfo | undefined = deps.sessionImages && deps.hostClipboard ? { images: true, ...(host !== undefined && { host }) } : undefined;
+          response = { requestId: command.requestId, success: true, data: { bridgeId, sessions: sessions.map(toDashboardWireSession), ...(clipboard && { clipboard }), ...(eventPosition && { eventPosition }) } };
           break;
         }
 

@@ -154,6 +154,8 @@ function ProjectBoard({ project, online, unavailableMessage = "Home bridge offli
   const editable = online && fresh && !busy;
   const currentBlocked = board?.tickets.filter(ticket => ticket.blocked || ticket.sessionIds.some(id => attentionIds.has(id))).map(ticket => ticket.id) ?? [];
   const blocked = online && fresh ? currentBlocked : cached?.blocked ?? [];
+  // A ticket whose session needs attention is in the Blocked column, whatever its own stage is.
+  const shownStage = (ticket: { id: string; stage: string }) => columnNames.has("Blocked") && blocked.includes(ticket.id) ? "Blocked" : ticket.stage;
   const blockedKey = JSON.stringify(blocked);
   useEffect(() => {
     if (!board || !online || !fresh) return;
@@ -252,7 +254,7 @@ function ProjectBoard({ project, online, unavailableMessage = "Home bridge offli
       <div className="ticket-board-scroll">
         <div className="ticket-board-lanes" style={{ "--board-columns": columns.length } as CSSProperties}>
           {columns.map(({ id: stage, label }) => {
-            const tickets = board.tickets.filter(ticket => (columnNames.has("Blocked") && blocked.includes(ticket.id) ? "Blocked" : ticket.stage) === stage);
+            const tickets = board.tickets.filter(ticket => shownStage(ticket) === stage);
             return <section aria-label={label} key={stage} className="ticket-lane" data-stage={stage} data-drop={dropStage === stage}
               onDragOver={event => {
                 if (!editable || !dragTicket) return;
@@ -306,7 +308,8 @@ function ProjectBoard({ project, online, unavailableMessage = "Home bridge offli
                     </span>}
                   </div>
                   <div className="ticket-card-actions">
-                    <select aria-label={'Stage for ' + ticket.title} title="Change stage" className="ticket-select" disabled={!editable} value={ticket.stage}
+                    <select aria-label={'Stage for ' + ticket.title} className="ticket-select" disabled={!editable} value={stage}
+                      title={ticket.stage === stage ? "Change stage" : `Blocked while a session needs attention, then ${columnNames.get(ticket.stage) ?? ticket.stage}`}
                       onChange={event => void change({ action: "update_ticket", ticketId: ticket.id, stage: event.target.value })}>
                       {columns.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
                     </select>

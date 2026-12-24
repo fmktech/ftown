@@ -35,6 +35,7 @@ import type { Command, CommandResponse } from '../../types.js';
 import { saveAccounts } from '../../accounts.js';
 import { PLAN_LIMITS, type BoardSnapshot } from '../../coordination/contract-c.js';
 import { SESSION_BOARD_CHUNK_BYTES, type SessionBoardManifest, type SessionBoardChunk } from '../../session-board-protocol.js';
+import { waitUntil } from '../../wait-until.test.js';
 
 const owner = '7bac2a7f-c58e-4845-856f-8283fb07ad96';
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
@@ -350,7 +351,7 @@ test('held cloud read dispatch does not block an unrelated terminal input or con
   const input = await f.packet({ type: 'application', route: { kind: 'terminal', frameType: 'input', sessionId: 'session', pairId: null },
     data: { kind: 'input', sessionId: 'session', data: 'typed' }, mcp: null }, terminalRoute);
   subscriptions.get(terminalRoute.channel)!.emit('publication', { info: { user: 'owner@example.test' }, data: input });
-  for (let attempt = 0; attempt < 100 && (keys !== 'typed' || controls !== 1); attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+  await waitUntil(() => keys === 'typed' && controls === 1);
   assert.equal(controls, 1); assert.equal(keys, 'typed');
   release(); await f.security.close();
 });
@@ -759,9 +760,8 @@ test('ledger channel to relay to replica: owner filter first, one verification p
   client.joinBridgesChannel(w.accountId, 'studio');
   const channel = `bridges:ledger#${w.accountId}`;
   const sub = subscriptions.get(channel)!;
-  const wait = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 5)); };
   // Subscribed: the paced read ran once, and this bridge announced its head (signed with its auth key, verifiable by any member).
-  await wait(() => published.length === 1 && h.fetches.count === 1);
+  await waitUntil(() => published.length === 1 && h.fetches.count === 1);
   assert.equal(h.fetches.count, 1);
   assert.equal(published.length, 1);
   const mine = published[0].data as HeadAnnouncement;
@@ -785,7 +785,7 @@ test('ledger channel to relay to replica: owner filter first, one verification p
   const forged = await Promise.all(Array.from({ length: 200 }, (_, i) =>
     announceFrom(w.accountId, { ...w.laptop, key: w.outsider.key }, Buffer.alloc(32, i % 256).toString('base64url'), 6 + (i % 100))));
   for (const data of forged) sub.emit('publication', { info: { user: w.accountId }, data });
-  await wait(() => security.ledgerStatus().announcements.dropped === 200);
+  await waitUntil(() => security.ledgerStatus().announcements.dropped === 200);
   assert.deepEqual(security.ledgerStatus().announcements, { accepted: 0, dropped: 200 });
   assert.ok(verifications.count <= 200, `${verifications.count} verifications`);
   await fireAll();
@@ -794,14 +794,14 @@ test('ledger channel to relay to replica: owner filter first, one verification p
   // Revoked member and stale announcement: dropped, no read.
   sub.emit('publication', { info: { user: w.accountId }, data: await announceFrom(w.accountId, w.phone, w.longerHead, 6) });
   sub.emit('publication', { info: { user: w.accountId }, data: await announceFrom(w.accountId, w.laptop, w.longerHead, 6, A_START - HEAD_ANNOUNCE_MAX_AGE_MS - 1) });
-  await wait(() => security.ledgerStatus().announcements.dropped === 202);
+  await waitUntil(() => security.ledgerStatus().announcements.dropped === 202);
   await fireAll();
   assert.equal(h.fetches.count, 0);
 
   // Same and behind from a member: accepted, nothing read.
   sub.emit('publication', { info: { user: w.accountId }, data: await announceFrom(w.accountId, w.laptop, w.baseHeads[5], 5) });
   sub.emit('publication', { info: { user: w.accountId }, data: await announceFrom(w.accountId, w.mini, w.baseHeads[2], 2) });
-  await wait(() => security.ledgerStatus().announcements.accepted === 2);
+  await waitUntil(() => security.ledgerStatus().announcements.accepted === 2);
   await fireAll();
   assert.equal(h.fetches.count, 0);
 
@@ -809,14 +809,14 @@ test('ledger channel to relay to replica: owner filter first, one verification p
   h.serve(w.longer);
   published.length = 0;
   sub.emit('publication', { info: { user: w.accountId }, data: valid });
-  await wait(() => security.ledgerStatus().announcements.accepted === 3);
+  await waitUntil(() => security.ledgerStatus().announcements.accepted === 3);
   // The relay spacing (1 s after the last relay-triggered read) still applies: the read runs when its timer fires.
   await fireAll();
-  await wait(() => h.fetches.count === 1 && security.ledgerStatus().revision === 6);
+  await waitUntil(() => h.fetches.count === 1 && security.ledgerStatus().revision === 6);
   assert.equal(h.fetches.count, 1);
   assert.equal(security.ledgerStatus().revision, 6);
   await fireAll();
-  await wait(() => published.length === 1);
+  await waitUntil(() => published.length === 1);
   assert.equal(h.fetches.count, 1, 'exactly one read');
   assert.deepEqual(published.map(item => [(item.data as HeadAnnouncement).head, (item.data as HeadAnnouncement).revision]), [[w.longerHead, 6]]);
 
@@ -825,7 +825,7 @@ test('ledger channel to relay to replica: owner filter first, one verification p
   verifications.count = 0;
   const spam = await Promise.all(Array.from({ length: 50 }, (_, i) => announceFrom(w.accountId, w.laptop, Buffer.alloc(32, 200 + i).toString('base64url'), 7)));
   for (const data of spam) sub.emit('publication', { info: { user: w.accountId }, data });
-  await wait(() => security.ledgerStatus().announcements.accepted === 2 + 1 + 50);
+  await waitUntil(() => security.ledgerStatus().announcements.accepted === 2 + 1 + 50);
   assert.equal(verifications.count, 50);
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.ok(h.fetches.count <= 1, `${h.fetches.count} reads before the spacing`);

@@ -94,9 +94,9 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
         if (mobile) await page.getByRole("tab", { name: "Overview", exact: true }).click();
         const overview = page.getByRole("region", { name: `Overview: ${parentName}` });
         await expect(overview).toBeVisible();
-        const needs = overview.getByRole("region", { name: "Needs attention" });
-        await expect(needs.getByLabel("Blocked: usage limit")).toBeVisible();
-        await needs.getByRole("button", { name: `Hand off ${childName}` }).click();
+        const active = overview.getByRole("region", { name: "Active" });
+        await expect(active.getByLabel("Blocked: usage limit")).toBeVisible();
+        await active.getByRole("button", { name: `Hand off ${childName}` }).click();
         const dialog = page.getByRole("dialog", { name: "Hand off session" });
         await expect(dialog).toBeVisible();
         await dialog.getByLabel("Harness").selectOption("shell");

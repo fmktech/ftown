@@ -8,6 +8,7 @@ import { CentrifugoClient } from './centrifugo-client.js';
 import { generateEndpoint } from './security/crypto.js';
 import { LOCAL_RECOVERY_AUTHORITY } from './security/bridge/policy.js';
 import type { Session } from './types.js';
+import { waitUntil } from './wait-until.test.js';
 
 function fixture(disabled = false) {
   const client = new CentrifugoClient('ws://127.0.0.1:1/connection/websocket', '', async () => '', { disabled });
@@ -89,7 +90,7 @@ test('cloud publish which never acknowledges cannot stall an already committed l
   } finally {
     clearTimeout(timer);
   }
-  for (let count = 0; count < 100 && !remote.length; count++) await new Promise(resolve => setTimeout(resolve, 5));
+  await waitUntil(() => remote.length > 0);
   assert.equal(remote.length, 1);
   assert.equal((remote[0] as { data: { type: string } }).data.type, 'ftown_encrypted');
   assert.notDeepEqual(remote, local);

@@ -552,9 +552,9 @@ test('waitForItem: immediate cases, deadline, unknown id, and wakes on every res
   await assert.rejects(f.store.waitForItem('s1', 'nope', 0), (e) => e instanceof AttentionError && e.status === 404 && e.code === 'attention_not_found');
   const item = (await f.store.record('s1', 'Notification', needsInput('Q'), { prompt: mailPrompt() }))!;
   assert.equal((await f.store.waitForItem('s1', item.id, 0)).resolvedAt, undefined);
-  const started = Date.now();
+  const started = performance.now();
   assert.equal((await f.store.waitForItem('s1', item.id, 60)).resolvedAt, undefined);
-  assert.ok(Date.now() - started >= 50);
+  assert.ok(performance.now() - started >= 50);
 
   await f.store.mutate('s1', [item.id], 'resolve');
   const wakes: Array<[string, (id: string) => Promise<unknown>]> = [

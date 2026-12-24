@@ -2,8 +2,9 @@
 # Start the UI (production `next start`), the TLS terminator and the two shared
 # test bridges, recording their PIDs so teardown kills ONLY those exact
 # processes (never pkill/killall). Each bridge runs with HOME, data dir and tmux
-# socket directory overridden to scratch paths, with every inherited FTOWN_* and
-# TMUX* variable dropped, so it NEVER touches the real ~/.ftown or tmux server.
+# socket directory overridden to scratch paths, without any inherited variable in
+# scripts/test-env/real-config-env.txt (FTOWN_*, TMUX*, CLAUDE_*, CODEX_*, XDG_*_HOME
+# and others), so it NEVER touches the real ~/.ftown, tmux server or harness settings.
 #
 # The first bridge owns a temporary PQ workspace. The second bridge joins
 # through native enrollment. Playwright enrolls browser installations through
@@ -68,23 +69,10 @@ for i in $(seq 1 60); do
   [ "$i" = 60 ] && { echo "[start] UI failed to start"; tail -30 "$E2E_DIR/ui.log"; exit 1; }
 done
 
-# --- shared bridges: scratch HOME + data dir + private tmux socket dir, inherited FTOWN_*/TMUX* dropped ---
-# Replaces the CURRENT shell with <cmd>: call it only in a subshell — `( run_isolated … )` in the
-# foreground, or `run_isolated … &` (whose subshell becomes the command itself, so `$!` is its PID).
-# OPENCODE_CONFIG_DIR and XDG_CONFIG_HOME are dropped with them. Hosted runners set
-# XDG_CONFIG_HOME to the runner account's ~/.config, and that value does not follow the
-# HOME override. OpenCode's skill link is resolved from those variables, so both scratch
-# bridges would install the same symlink and the second setup would repoint it. The first
-# bridge then fails its readiness check the next time it starts.
-run_isolated() { # <home> <tmux dir> <cmd...>
-  local home="$1" tmuxdir="$2"; shift 2
-  for name in $(compgen -e); do
-    case "$name" in FTOWN_*|TMUX|TMUX_PANE|TMUX_TMPDIR|OPENCODE_CONFIG_DIR|XDG_CONFIG_HOME) unset "$name" ;; esac
-  done
-  cd "$home"
-  export HOME="$home" USERPROFILE="$home" FTOWN_DATA_DIR="$home/.ftown/data" TMUX_TMPDIR="$tmuxdir"
-  exec "$@"
-}
+# --- shared bridges: scratch HOME + data dir + private tmux socket dir ---
+# run_isolated drops every inherited variable that names a real configuration
+# folder. HOME alone is not enough: those variables do not follow it.
+source "$REPO/scripts/test-env/real-config-env.sh"
 # Reserve distinct ephemeral ports before creating the signed LAN addresses.
 # There is a brief handoff between releasing the sockets and starting the bridges.
 workspace_ports=($(node --input-type=module <<'JS'
@@ -96,7 +84,8 @@ await Promise.all(servers.map(async server => {
   await once(server, 'listening');
 }));
 for (const server of servers) {
-  console.log(server.address().port);
+  // A string: with FORCE_COLOR, console.log adds colour codes to a number.
+  console.log(String(server.address().port));
   server.close();
 }
 JS

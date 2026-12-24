@@ -7,12 +7,13 @@ import { test } from "../helpers/fixtures";
 import { login, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 
 async function accounts(...args: string[]): Promise<void> {
   await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), "accounts", ...args], {
-    env: { ...process.env, HOME: BRIDGE_HOME },
+    env: isolatedEnv(BRIDGE_HOME),
     timeout: 10_000,
   });
 }
@@ -44,11 +45,12 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       await expect(page.locator(`[data-bridge-row="${bridgeId}"]`).first()).toBeVisible({ timeout: 30_000 });
       const env = { PATH: `${fakeBin}${delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`, ACCOUNT_TEST_RECEIPT: receipt };
       await page.evaluate(vars => localStorage.setItem("ftown:envVars", JSON.stringify(vars)), env);
-      await page.locator(`[data-bridge-row="${bridgeId}"]`).getByRole("button", { name: "Create session", exact: true }).click();
+      await page.locator(`[data-bridge-row="${bridgeId}"]`).getByRole("button", { name: "New session", exact: true }).click();
       const modal = page.getByRole("dialog", { name: "New Session", exact: true });
       await modal.getByLabel("Project", { exact: true }).fill("E2E");
-      await modal.getByLabel("Shell Type", { exact: true }).selectOption("codex");
-      await expect(modal.locator("#ns-bridge")).toHaveValue(bridgeId);
+      await modal.getByLabel("Agent", { exact: true }).selectOption("codex");
+      await expect(modal.locator(`input[name="ns-computer"][value="${bridgeId}"]`)).toBeChecked();
+      await modal.getByText("More options").click();
       const picker = modal.getByLabel("Account", { exact: true });
       await expect(picker).toBeEnabled();
       await expect(picker.locator("option")).toHaveText(["Default account", `Coding subscription (${accountId})`]);

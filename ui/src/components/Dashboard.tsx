@@ -5,6 +5,7 @@ import { BridgeBadge } from "./BridgeBadge";
 import { usePeerRoutes } from "@/hooks/usePeerRoutes";
 import { useBridgeIdentities } from "@/hooks/useBridgeIdentities";
 import { InstructionsDialog } from "./InstructionsDialog";
+import { SkillsPage } from "./SkillsPage";
 import { ProjectBoardPanel } from "./ProjectBoardPanel";
 import { useProjectDirectory, type HomeProject } from "@/hooks/useProjectDirectory";
 import { BridgesDialog } from "./BridgesDialog";
@@ -19,6 +20,8 @@ import { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { Session, ShellType } from "@/types";
 import { CreateSessionOptions, useSessions } from "@/hooks/useSessions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
+import { useSessionClipboard } from "@/hooks/useSessionClipboard";
+import { CopyModeSetting } from "./TerminalClipboardNotices";
 import { useBridges } from "@/hooks/useBridges";
 import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
@@ -37,7 +40,7 @@ import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 import { queueSessionReply } from "@/lib/session-reply";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
 import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
-import { attentionLinkTarget, parseAttentionDeepLink } from "./ChildrenAttentionPanel";
+import { attentionLinkTarget, parseAttentionDeepLink } from "./child-attention";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionWorkspace } from "./SessionWorkspace";
 import { childSessionsOf } from "./SessionOverview";
@@ -51,6 +54,7 @@ import { CloudConnectionNotice } from "./CloudConnectionNotice";
 import { HeaderTooltip } from "./HeaderTooltip";
 import { SessionHeaderActions } from "./SessionHeaderActions";
 import { SessionConfirmDialog } from "./SessionConfirmDialog";
+import { SessionJump } from "./SessionJump";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
 import { StatusDot } from "@/lib/StatusDot";
 import { usePersistentState } from "@/lib/use-persistent-state";
@@ -153,8 +157,10 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const [usageViewSessionId, setUsageViewSessionId] = useState<string | null>(null);
   const [selectedBoard, setOpenBoard] = useState<HomeProject | null>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
-  /** Child attention item opened in the Overview coordinator panel; mirrored to `?attention=` URL state. */
-  const [openAttentionId, setOpenAttentionId] = useState<string | null>(null);
+  /** Child attention item opened in the manager's side pane; mirrored to `?attention=` URL state. `front` is false while the owner looks at the manager's own item or a file. */
+  const [openAttention, setOpenAttention] = useState<{ id: string; front: boolean } | null>(null);
+  const openAttentionId = openAttention?.id ?? null;
+  const [openAttentionPane, setOpenAttentionPane] = useState<"shown" | "behind" | null>(null);
   /** Deep-linked attention id (plus its session hint) waiting to be opened. Read once so a later URL write cannot drop it. */
   const [pendingAttention, setPendingAttention] = useState<{ attentionId: string; sessionHint: string | null } | null>(() => {
     if (typeof window === "undefined") return null;
@@ -178,6 +184,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNavigation, setShowNavigation] = useState(false);
   const [showSecurity, setShowSecurity] = useState(false);
+  const [showSkills, setShowSkills] = useState(false);
   const [instructionBridge, setInstructionBridge] = useState<string | null>(null);
   const [updateBridgeId, setUpdateBridgeId] = useState<string | null>(null);
   const [modelRoutingBridgeId, setModelRoutingBridgeId] = useState<string | null>(null);
@@ -305,7 +312,8 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   // session management consumes this shared transport.
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
-  const { sessions: rawSessions, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
+  const sessionClipboard = useSessionClipboard(rpc);
+  const { sessions: rawSessions, listed: sessionsListed, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
@@ -352,7 +360,10 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
       if (pollers.has(bridgeId)) continue;
       let active = true;
       let pending = false;
+      let missed = 0;
       const refresh = async () => {
+        // An old reading would keep calling a computer busy.
+        if (++missed > 3) setResourcesByBridge(previous => { if (!previous.has(bridgeId)) return previous; const next = new Map(previous); next.delete(bridgeId); return next; });
         if (pending) return;
         pending = true;
         try {
@@ -361,6 +372,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
           if (active && reply.success && data?.bridgeId === bridgeId) {
             const sample = parseResources(data.hostResources);
             if (!sample) return;
+            missed = 0;
             setResourcesByBridge(previous => new Map(previous).set(bridgeId, sample));
           }
         } catch { /* Retry on the next sampling interval. */ }
@@ -382,6 +394,10 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const upgradedBridges = new Set(updateIds.filter(id => supportsNestedSessionsAndProjectMoves(updates.get(id).status?.currentVersion)));
 
   const hasBridges = readyBridges.length > 0;
+  // Until the computers are known and one has listed its sessions, an empty list does not mean that there are none.
+  const connecting = hasBridges ? !sessionsListed : workspaceComputers
+    ? workspaceComputers.some(computer => computer.connecting || computer.path === "Reconnecting")
+    : connectionStatus === "connecting" || (connectionStatus === "connected" && !presenceLoaded) || bridges.some(bridge => securityRuntime?.state(bridge.bridgeId).status === "connecting");
   const computerCount = workspaceComputers?.length ?? bridges.length;
   const securityBridges = useMemo(() => {
     if (workspaceComputers) return workspaceComputers.map(({ bridgeId, label }) => ({ bridgeId, label,
@@ -502,14 +518,14 @@ PY`;
   }, [rawSessions, sessionOrder]);
 
   const [hiddenProjects, setHiddenProjects] = useState(new Set<string>());
+  const projectOf = useMemo(() => projectLabeler(sessions, projectDirectory.projects), [sessions, projectDirectory.projects]);
   const projectSessions = useMemo(() => {
     const byId = new Map(sessions.map(session => [session.id, session]));
-    const projectOf = projectLabeler(sessions, projectDirectory.projects);
     return sessions.filter(session => {
       const root = sessionLineage(session, byId).chain.at(-1) ?? session;
       return !hiddenProjects.has(projectOf(root));
     });
-  }, [sessions, hiddenProjects, projectDirectory.projects]);
+  }, [sessions, hiddenProjects, projectOf]);
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
   const selectedOffline = !!selectedOfflineBridge;
@@ -561,12 +577,13 @@ PY`;
   const [sessionActivation, setSessionActivation] = useState(0);
   const attentionMarker = selectedSession && selectedWaitingEntry ? `${selectedSession.bridgeId}:${selectedSession.id}|${inboxItemKey(selectedWaitingEntry)}` : null;
   const attentionShown = attentionMarker !== null && !inboxOpen && attentionHidden !== attentionMarker;
-  // The phone's preview tab is the one side-pane tab: it exists for an open preview or a shown item. When the view behind
+  // The phone's preview tab is the one side-pane tab: it exists for an open preview, a shown item or an opened child item. When the view behind
   // the selected tab goes away, SessionWorkspace asks for the fallback tab through onMobileTab; nothing here second-guesses it.
-  const sidePaneOpen = previewOpen || attentionShown;
+  const sidePaneOpen = previewOpen || attentionShown || openAttentionPane !== null;
   // The Overview tab exists while the selected session manages children; it shows the same manager view the desktop does.
   const selectedHasChildren = useMemo(() => !!selectedSession && childSessionsOf(selectedSession, sessions).length > 0, [selectedSession, sessions]);
   const moveFocusAfterHideRef = useRef(false);
+  const setOpenAttentionFront = useCallback((front: boolean) => setOpenAttention(current => current && current.front !== front ? { ...current, front } : current), []);
   const showAttention = useCallback(() => setAttentionHidden(null), []);
   const hideAttention = useCallback((moveFocus: boolean) => {
     if (!attentionMarker) return;
@@ -637,7 +654,7 @@ PY`;
   const selectedTransportMode = selectedSessionId ? transport?.getMode(selectedSessionId) ?? "connecting" : null;
   const sessionHeaderActions = selectedSession ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions hasPreview={Boolean(selectedPreviewDescriptor)} previewOpen={previewOpen}
     running={selectedSession.status === "running"} relaunchLabel={sessionRelaunchLabel ?? null}
-    onPreview={() => { setPreviewOpen(true); if (attentionShown) hideAttention(false); }} onStop={handleStopSession} onRelaunch={handleRelaunchSession} hasReview={!!reviewIdentity} onReview={openReview} hasWaiting={attentionMarker !== null && !inboxOpen && !attentionShown} onWaiting={showAttention} offline={offlineBridges.has(selectedSession.bridgeId)} /></> : null;
+    onPreview={() => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }} onStop={handleStopSession} onRelaunch={handleRelaunchSession} hasReview={!!reviewIdentity} onReview={openReview} hasWaiting={attentionMarker !== null && !inboxOpen && !attentionShown} onWaiting={() => { setOpenAttentionFront(false); showAttention(); }} offline={offlineBridges.has(selectedSession.bridgeId)} /></> : null;
 
   // Claude's Stop hook does not fire on user interrupt, so a lone ESC leaves the
   // dashboard stuck on "thinking"/"tool_use". Optimistically clear it locally.
@@ -681,7 +698,7 @@ PY`;
   const handleSelectSession = useCallback((id: string | null) => {
     setOpenBoard(null);
     setSelectedSessionId(id);
-    setOpenAttentionId(null);
+    setOpenAttention(null);
     setSessionActivation(count => count + 1);
     setAttentionHidden(null);
     setInboxOpen(false);
@@ -746,7 +763,7 @@ PY`;
     const result = await answerSessionAttention(current.id, notice, answers);
     return attentionAnswerSubmitResult(current.name || current.prompt?.slice(0, 36) || "Session", result);
   };
-  /** The panel entry is the session's live inbox item (same guarded path as the inbox). */
+  /** The entry is the session's live inbox item (same guarded path as the inbox). */
   const isLiveEntry = (entry: InboxEntry): boolean => {
     const notice = sessionActivity.get(entry.session.id)?.attention;
     return !!notice && !!entry.notice.attentionId && notice.attentionId === entry.notice.attentionId
@@ -801,8 +818,7 @@ PY`;
   );
 
   const handleOpenAttentionChange = useCallback((id: string | null) => {
-    setOpenAttentionId(id);
-    if (id && !window.matchMedia("(min-width: 768px)").matches) setMobileTab("overview");
+    setOpenAttention(id ? { id, front: true } : null);
   }, []);
 
   useEffect(() => {
@@ -814,8 +830,9 @@ PY`;
     setSessionActivation(count => count + 1);
     setAttentionHidden(null);
     setInboxOpen(false);
-    setOpenAttentionId(target.viaParent ? pendingAttention.attentionId : null);
+    setOpenAttention(target.viaParent ? { id: pendingAttention.attentionId, front: true } : null);
     if (!window.matchMedia("(min-width: 768px)").matches) {
+      // The side pane takes over from the Overview as soon as the item is there.
       if (target.viaParent) setMobileTab("overview");
       else {
         const session = sessions.find(item => item.id === target.selectSessionId);
@@ -877,14 +894,15 @@ PY`;
     }
   }, [scheduleTerminalRenderAdjustment]);
 
-  // A tab SessionWorkspace falls back to because its view went away. The owner tapped nothing, so the Inbox page stays open.
-  const handleMobileTabFallback = useCallback((tab: "terminal" | "preview" | "review") => {
+  // A tab SessionWorkspace moves to because its view went away, or because a child item opened or closed. The owner tapped nothing, so the Inbox page stays open.
+  const handleMobileTabFallback = useCallback((tab: "terminal" | "overview" | "preview" | "review") => {
     setMobileTab(tab);
     if (tab === "terminal") scheduleTerminalRenderAdjustment();
   }, [scheduleTerminalRenderAdjustment]);
 
   const handleCloneSession = useCallback((session: Session) => {
     setSessionDefaults({
+      source: `clone:${session.id}`,
       projectName: session.projectName,
       workingDir: session.workingDir,
       bridgeId: session.bridgeId,
@@ -1102,6 +1120,7 @@ PY`;
               </a>
             </HeaderTooltip>}
             <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
+            <CopyModeSetting clipboard={sessionClipboard} className="min-h-11 md:hidden" />
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"
@@ -1115,6 +1134,9 @@ PY`;
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/>
             </svg>
           </a></HeaderTooltip>
+          {!isDesktop && workspaceComputers && onDisconnect && <button type="button" className="btn-ghost flex min-h-11 items-center gap-2 text-left" onClick={() => { closeNavigation(); onDisconnect(); }}>
+            <NavigationIcon kind="switch" /><span>Return to bridges</span>
+          </button>}
           <div ref={userMenuRef} hidden={!isDesktop} style={{ position: "relative" }}>
             <HeaderTooltip label={`Account: ${userId}`}>
             <button
@@ -1181,6 +1203,7 @@ PY`;
                   {userId}
                 </div>
                 <div style={{ height: 1, background: "var(--border-muted)", margin: "2px 0" }} />
+                <CopyModeSetting clipboard={sessionClipboard} className="px-3 py-1.5" />
                 <button
                   onClick={() => {
                     setShowUserMenu(false);
@@ -1344,7 +1367,7 @@ PY`;
         >
           Terminal
         </button>
-        {sidePaneOpen && <button className={`mobile-tab ${mobileTab === "preview" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "preview" ? 0 : -1} aria-selected={mobileTab === "preview"} aria-controls="session-preview-panel" onClick={() => handleMobileTabSwitch("preview")}>{attentionShown ? "Waiting" : "Preview"}</button>}
+        {sidePaneOpen && <button className={`mobile-tab ${mobileTab === "preview" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "preview" ? 0 : -1} aria-selected={mobileTab === "preview"} aria-controls="session-preview-panel" onClick={() => { if (!previewOpen && !attentionShown) setOpenAttentionFront(true); handleMobileTabSwitch("preview"); }}>{attentionShown || openAttentionPane === "shown" || !previewOpen ? "Waiting" : "Preview"}</button>}
         {reviewOpen && <button className={`mobile-tab ${mobileTab === "review" ? "mobile-tab-active" : ""}`} role="tab" tabIndex={mobileTab === "review" ? 0 : -1} aria-selected={mobileTab === "review"} aria-controls="session-review-panel" onClick={() => handleMobileTabSwitch("review")}>PR review</button>}
       </div>}
 
@@ -1450,7 +1473,7 @@ PY`;
           </section>}
           <div className="flex-1 overflow-y-auto">
             <SessionList
-              offlineBridges={offlineBridges}
+              offlineBridges={offlineBridges} connecting={connecting}
               boards={{ projects: projectDirectory.projects, activeProjectId: openBoard?.id,
                 homes: updateIds.map(id => ({ id, label: bridgeIdentities.get(id)?.name || id })),
                 move: async (project, target) => {
@@ -1527,7 +1550,7 @@ PY`;
             onOpenSession={handleSelectSession}
             onLaunch={ticketId => {
               setLaunchTicket({ project: openBoard, ticketId });
-              setSessionDefaults({ projectName: openBoard.name });
+              setSessionDefaults({ projectName: openBoard.name, source: `ticket:${ticketId}` });
               setShowNewSession(true);
             }}
             send={rpc.sendCommand} sessions={sessions} attentionIds={new Set(openAttentionBySession.keys())}
@@ -1543,7 +1566,7 @@ PY`;
               entries={inbox} waitingCount={waitingCount} openInbox={openInboxFromNotification} />} onClose={() => { restoreInboxFocusRef.current = true; setInboxOpen(false); scheduleTerminalRenderAdjustment(); }}
             onOpenSession={id => { focusOpenedSessionRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }} onDismiss={entry => clearSessionAttention(entry.session.id, entry.notice)} onReply={replyToInbox} onAnswer={answerInbox} />
           <div ref={workspaceFocusRef} role="region" aria-label={`Session workspace: ${selectedSession?.name || selectedSession?.prompt?.slice(0, 48) || "Session"}`} tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" style={{ display: inboxOpen || openBoard ? "none" : "flex" }} aria-hidden={inboxOpen || !!openBoard}>
-          <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && !selectedOffline && commandReadyIds.has(selectedSession.bridgeId)} offlineNotice={selectedOfflineNotice} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} onOpenAttentionChange={handleOpenAttentionChange} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
+          <SessionWorkspace visible={!openBoard && !inboxOpen && (isDesktop || mobileTab !== "sessions")} onUsageVisibilityChange={setUsageViewSessionId} session={selectedSession} sessions={sessions} activity={selectedSessionId ? sessionActivity.get(selectedSessionId) : undefined} activityBySession={sessionActivity} openAttentionBySession={openAttentionBySession} idleSince={idleSince} client={client} userId={userId} readable={!!selectedSession && !selectedOffline && commandReadyIds.has(selectedSession.bridgeId)} offlineNotice={selectedOfflineNotice} securityGeneration={securityGeneration} sendCommand={rpc.sendCommand} open={previewOpen} onClose={() => setPreviewOpen(false)} isDesktop={isDesktop} mobileTab={mobileTab} onMobileTab={handleMobileTabFallback} sessionActivation={sessionActivation} onRefit={refitPreviewTerminal} reviewOpen={reviewOpen} reviewActivation={reviewChoice.activation} onCloseReview={closeReview} onHandoff={handleHandoff} attentionEntries={inbox} openAttentionId={openAttentionId} openAttentionFront={openAttention?.front ?? true} onOpenAttentionChange={handleOpenAttentionChange} onOpenAttentionFront={setOpenAttentionFront} onOpenAttentionPane={setOpenAttentionPane} onDismissAttention={dismissChildAttention} onReplyAttention={replyChildAttention} onAnswerAttention={answerChildAttention} onOpenSessionById={handleSelectSession} attention={selectedWaitingEntry ? { entry: selectedWaitingEntry, shown: attentionShown, onShow: showAttention, onHide: hideAttention, onDismiss: entry => clearSessionAttention(entry.session.id, entry.notice), onReply: replyToInbox, onAnswer: answerInbox } : undefined}>
           <Terminal
             key={selectedComputer ? `${selectedComputer.bridgeId}:${selectedComputer.terminalGeneration}` : undefined}
             workspacePath={workspacePath}
@@ -1562,6 +1585,7 @@ PY`;
             onMobileTap={() => mobileControlRef.current?.focusInput()}
             shellType={selectedSession?.shellType}
             onInterrupt={handleTerminalInterrupt}
+            clipboard={sessionClipboard}
           />
           {selectedSessionId && (
             <MobileControlBar ref={mobileControlRef} onSendInput={(data) => terminalRef.current?.sendInput(data)} onPaste={handleMobilePaste} onHostPaste={hostPasteAvailable ? handleHostPaste : undefined} onSelectText={handleMobileSelectText} />
@@ -1585,14 +1609,18 @@ PY`;
           noDataConnection: !!accountId && activeBridgeIds.has(b.bridgeId) && !directlyReachableBridgeIds.has(b.bridgeId) && !commandReadyIds.has(b.bridgeId),
         };
       })} resources={resourcesByBridge} close={() => setShowBridges(false)}
+        sessions={projectSessions} activity={sessionActivity} openSession={id => { setShowBridges(false); handleSelectSession(id); }}
         connect={onConnectWorkspaceBridge}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}
-        instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
+        skills={() => setShowSkills(true)} instructions={setInstructionBridge} updates={setUpdateBridgeId} security={openSecurity}
         routing={setModelRoutingBridgeId} />}
       <SecurityPanel open={showSecurity} onClose={() => setShowSecurity(false)} bridges={securityBridges}
         currentEndpointId={securityRuntime?.identity.endpoint.id ?? null} currentComputerIds={currentComputerIds} execute={executeSecurity}
         initialBridgeId={securityBridgeId} workspaceDeviceActions={workspaceDeviceActions}
         workspaceAccess={workspaceRoster && workspaceComputers && workspaceEndpointId ? { roster: workspaceRoster, computers: workspaceComputers, currentEndpointId: workspaceEndpointId } : undefined} />
+      {showSkills && <SkillsPage send={rpc.sendCommand} close={() => setShowSkills(false)}
+        computers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, ready: commandReadyIds.has(b.bridgeId),
+          name: workspaceById?.get(b.bridgeId)?.label || bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId, version: updates.get(b.bridgeId)?.status?.currentVersion }))} />}
       {instructionBridge && <InstructionsDialog bridgeId={instructionBridge} name={bridgeIdentities.get(instructionBridge)?.name || instructionBridge}
         send={rpc.sendCommand} close={() => setInstructionBridge(null)} />}
       {updateBridgeId && <BridgeUpdatesDialog open name={bridges.find(bridge => bridge.bridgeId === updateBridgeId)?.hostname ?? updateBridgeId}
@@ -1602,7 +1630,15 @@ PY`;
       {confirming && confirmTarget && confirmOpen && <SessionConfirmDialog key={`${confirming.action}:${confirming.sessionId}`} action={confirming.action} sessionId={confirmTarget.id}
         name={confirmTarget.name || confirmTarget.prompt?.slice(0, 36) || "Session"} running={confirmLive}
         working={["thinking", "tool_use"].includes(sessionActivity.get(confirmTarget.id)?.activity ?? "")}
+        offlineComputer={offlineBridges.has(confirmTarget.bridgeId) ? bridgeIdentities.get(confirmTarget.bridgeId)?.name || confirmTarget.bridgeId : undefined}
         onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
+      <SessionJump sessions={projectSessions} activity={sessionActivity} offlineBridges={offlineBridges} selectedSessionId={openBoard || inboxOpen ? null : selectedSessionId}
+        waitingIds={inbox.filter(entry => !isWithParent(entry.notice)).map(entry => entry.session.id)}
+        projects={projectDirectory.projects} projectOf={projectOf} computerOf={session => bridgeIdentities.get(session.bridgeId)?.name || session.bridgeId}
+        onSelect={id => { moveFocusAfterHideRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }}
+        onNewSession={hasBridges ? () => setShowNewSession(true) : undefined}
+        onOpenInbox={() => { setOpenBoard(null); setInboxOpen(true); }}
+        onOpenBoard={id => { setInboxOpen(false); setOpenBoard(projectDirectory.projects.find(project => project.id === id) ?? null); }} />
       <NewSessionModal
         isOpen={showNewSession}
         onClose={() => { setShowNewSession(false); setSessionDefaults(undefined); setLaunchTicket(null); }}

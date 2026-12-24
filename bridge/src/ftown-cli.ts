@@ -5,7 +5,7 @@ export { isCliEntry } from './cli-entry.js';
 
 export function usage(): string {
   return `Usage: ftown [bridge options]
-       ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|stop|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|forward|instructions|projects|boards|tickets|discuss> [args...]
+       ftown <migrate|init|join|invite|approve|workspace|dashboard|setup|start|stop|restart|sessions|harness|env|accounts|security|quota|status|board|events|attention|brief|worktrees|plan|bridges|transfer|forward|instructions|skills|projects|boards|tickets|discuss> [args...]
 
 With no subcommand, start the bridge. Run setup, then ftown init or ftown join before the first workspace start.
 Add --bridge <name|id> (or set FTOWN_BRIDGE) to run sessions, status, board, events, attention, brief,
@@ -21,6 +21,7 @@ Subcommands:
   setup      Install or upgrade local CLI, hooks, plugins and skill (--repair to recheck)
   start      Start a workspace bridge in the background (--foreground to keep it in this terminal)
   stop       Gracefully stop the local bridge
+  restart    Restart the background bridge with the options and environment it was started with
   dashboard   Open this workspace writer’s local browser dashboard
   client     Join and use a workspace with the trusted native client
   sessions   List, create, read and drive ftown agent sessions
@@ -42,6 +43,7 @@ Subcommands:
   plan       Manager plan list (add, start, done, drop, todo, edit, rm)
   bridges    List the other bridges of this workspace (--probe to check which answer)
   instructions  Read bridge guidance or sync shared global instructions
+  skills     List agent skills per computer, harness and account
   transfer   Copy a folder once between paired bridges
   forward    Open a port of another bridge on this computer`;
 }
@@ -52,7 +54,7 @@ export async function runFtown(argv: string[], start?: (argv: string[]) => Promi
   const startRequested = !group || group.startsWith('-') || group === 'start';
   const workspaceStatus = group === 'workspace' &&
     (rawArgs[0] === 'status' || (rawArgs[0] === 'browser-devices' && rawArgs[1] === 'status'));
-  if ((startRequested || ['setup', 'init', 'join', 'invite', 'approve', 'workspace', 'dashboard', 'client'].includes(group)) && !workspaceStatus) {
+  if ((startRequested || ['restart', 'setup', 'init', 'join', 'invite', 'approve', 'workspace', 'dashboard', 'client'].includes(group)) && !workspaceStatus) {
     if (argv[argv.length - 1] === '--help' || argv[argv.length - 1] === '-h') {
       const runtime = nodeStatus(process.versions.node);
       if (!runtime.ok) { console.log(usage() + '\n\n' + runtime.detail); return 0; }
@@ -67,6 +69,7 @@ export async function runFtown(argv: string[], start?: (argv: string[]) => Promi
     return runBridgeStart(args, launch, group === 'start');
   }
   if (group === 'stop') return (await import('./bridge-lifecycle.js')).stopBridge(rawArgs);
+  if (group === 'restart') return (await import('./bridge-lifecycle.js')).restartBridge(rawArgs, async args => (await import('./start-commands.js')).runStart(args));
   if (['init', 'join', 'invite', 'approve', 'workspace'].includes(group)) {
     const { runWorkspaceCli } = await import('./workspace/cli.js');
     return runWorkspaceCli(argv, standalone);
@@ -75,6 +78,7 @@ export async function runFtown(argv: string[], start?: (argv: string[]) => Promi
   if (group === 'dashboard') return (await import('./workspace/local-dashboard-cli.js')).runLocalDashboard(rawArgs);
   if (group === 'client') return (await import('./workspace/native-client-cli.js')).runNativeClient(rawArgs);
   if (group === 'instructions') return (await import('./instructions-cli.js')).runInstructions(rawArgs);
+  if (group === 'skills') return (await import('./skills-cli.js')).runSkills(rawArgs);
   if (group === 'transfer') return (await import('./transfer-cli.js')).runTransfer(rawArgs);
   if (group === 'forward') return (await import('./forward-cli.js')).runForward(rawArgs);
   const { extractBridgeOption, PEER_GROUPS } = await import('./peers-cli.js');

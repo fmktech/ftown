@@ -9,6 +9,7 @@ import xtermHeadless from '@xterm/headless';
 import { SessionStore } from './session-store.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput, type TerminalOutput, type TerminalOutputDeps } from './terminal-output.js';
+import { waitUntil } from './wait-until.test.js';
 
 type Frame = ['data' | 'screen', string];
 /** RIS: every screen carries its own full reset in-band. */
@@ -95,14 +96,6 @@ function parsed(h: Harness, sessionId = 's1'): Promise<void> {
   return new Promise((resolve) => manager.deps.terminalManager.whenParsed(sessionId, resolve));
 }
 
-async function until(condition: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2000;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error('condition not reached');
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-}
-
 /** What a viewer shows after applying frames: a screen replaces, output appends. */
 function lastScreenAndAfter(frames: Frame[]): { screen: string; after: string; before: string } {
   const last = frames.map(([kind]) => kind).lastIndexOf('screen');
@@ -126,9 +119,9 @@ test('a screen dump requested in the same turn as a PTY chunk contains that chun
   h.remoteWatchers.add('s1');
   h.output.publishScreenDump('s1');
 
-  await until(() => h.channel.some(([kind]) => kind === 'screen'));
+  await waitUntil(() => h.channel.some(([kind]) => kind === 'screen'));
   h.emit(' LATER');
-  await until(() => h.channel.at(-1)?.[1] === ' LATER');
+  await waitUntil(() => h.channel.at(-1)?.[1] === ' LATER');
 
   const view = lastScreenAndAfter(h.channel);
   assert.equal(view.before, 'OLD SAMETICK');
@@ -147,9 +140,9 @@ test('a direct peer attaching in the same turn as a PTY chunk gets it in its scr
   // Still the same turn: this chunk is past the snapshot's cut.
   h.emit(' NEXT');
 
-  await until(() => h.peer.length > 0);
+  await waitUntil(() => h.peer.length > 0);
   h.emit(' LATER');
-  await until(() => h.peer.at(-1)?.[1].endsWith(' LATER') === true);
+  await waitUntil(() => h.peer.at(-1)?.[1].endsWith(' LATER') === true);
 
   assert.equal(h.peer[0][0], 'screen', 'the peer receives nothing before its own snapshot');
   assert.ok(h.peer[0][1].includes('OLD SAMETICK'), `screen lost output: ${JSON.stringify(h.peer[0][1])}`);
@@ -266,7 +259,7 @@ test('a chunk that arrives while a peer waits for its attach screen is not delay
 
   h.attachPeer();
   h.emit('DURING');
-  await until(() => h.peer.some(([kind, data]) => kind === 'data' && data === 'DURING'));
+  await waitUntil(() => h.peer.some(([kind, data]) => kind === 'data' && data === 'DURING'));
   assert.deepStrictEqual(h.peer.map(([kind]) => kind), ['screen', 'data']);
 });
 
@@ -276,7 +269,7 @@ test('a viewer that resets on a screen while earlier output is still queued ends
   h.remoteWatchers.add('s1');
   h.emit('$ echo pasted');
   h.output.publishScreenDump('s1');
-  await until(() => h.channel.some(([kind]) => kind === 'screen'));
+  await waitUntil(() => h.channel.some(([kind]) => kind === 'screen'));
   assert.equal(h.channel[0][0], 'data', 'coalescing output goes out just before the screen');
   for (const [kind, data] of h.channel) if (kind === 'screen') assert.ok(data.startsWith(RESET));
 
