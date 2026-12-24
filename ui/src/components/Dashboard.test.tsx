@@ -127,7 +127,7 @@ it("does not reissue bridge update reads when Dashboard rerenders with a fresh R
   await waitFor(() => expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1));
   fireEvent.click(screen.getByRole("button", { name: "Computers" }));
   const computers = within(screen.getByRole("dialog", { name: "Bridges" }));
-  expect(await computers.findByText("1.2.0")).toBeTruthy();
+  expect(await computers.findByText("ftown 1.2.0")).toBeTruthy();
   expect(computers.queryByText("1.3.0")).toBeNull();
   await act(async () => { await Promise.resolve(); });
   expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1);
@@ -1005,7 +1005,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
     const computer = within(screen.getByRole("region", { name: "alpha" }));
     expect(computer.getByText("Online · no data connection")).toBeTruthy();
-    expect((computer.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((computer.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled).toBe(true);
   });
   it("opens the skills of all computers from Computers and returns there", () => {
     dashboard(false, "paired-account");
@@ -1064,7 +1064,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
     const card = within(await screen.findByRole("region", { name: "MacBook Air" }));
     expect(card.getByText("Online via alpha")).toBeTruthy();
-    expect((card.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((card.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled).toBe(false);
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "bridge-a"]]));
     fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));

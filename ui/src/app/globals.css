@@ -806,19 +806,43 @@ body {
 .computer-status[data-online=true]::before { background:var(--status-running); }
 .computer-version { margin-top:4px; color:var(--text-muted); font-size:12px; overflow-wrap:anywhere; }
 .computer-version strong { color:var(--text-secondary); font-family:var(--font-mono); font-weight:500; }
-.computer-load { display:grid; grid-template-columns:minmax(0,.8fr) minmax(0,1.8fr) minmax(0,1fr); gap:12px; margin:16px 0; }
+.computer-load { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr); gap:12px; margin:4px 0 10px; }
 .computer-load dt { font-size:11px; color:var(--text-muted); }
-.computer-load dd { font:14px/1.7 var(--font-mono); }
-.computer-ram-label { display:flex; align-items:baseline; flex-wrap:wrap; gap:0 6px; }
-.computer-pressure { font-size:10px; white-space:nowrap; color:var(--text-muted); }
-.computer-pressure[data-pressure=warning] { color:var(--status-pending); }
+.computer-load dd { font:12px/1.6 var(--font-mono); }
+.computer-pressure { font-size:11px; color:var(--status-pending); }
 .computer-pressure[data-pressure=critical] { color:var(--status-error); }
-.computer-load meter { display:block; width:100%; height:5px; }
+.computer-meter { height:4px; margin-top:4px; border-radius:2px; overflow:hidden; background:var(--border-strong); }
+.computer-meter span { display:block; height:100%; background:var(--status-running); }
+[data-high=true] > .computer-meter span { background:var(--status-pending); }
+.computer-load [data-high=true] dd { color:var(--status-pending); }
 .computer-load-empty { margin:16px 0; }
-.computer-toolbar { display:flex; gap:4px; border-top:1px solid var(--border-subtle); padding-top:6px; }
-.computer-toolbar button { display:grid; place-items:center; width:44px; height:44px; border-radius:6px; border:1px solid var(--border-muted); background:var(--bg-elevated); color:var(--text-secondary); cursor:pointer; }
-.computer-toolbar button:enabled:hover,.computer-toolbar button:focus-visible { background:var(--bg-elevated); color:var(--text-primary); }
-.computer-toolbar button:disabled { cursor:not-allowed; opacity:.4; }
+.computer-sessions { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:6px; min-height:36px; font-size:13px; color:var(--text-secondary); }
+.computer-sessions[data-needs=true] { color:var(--status-pending); }
+.computer-sessions button { flex:none; min-height:44px; margin:-4px -8px; padding:0 8px; color:var(--accent); cursor:pointer; }
+.computer-sessions button span { display:inline-block; }
+.computer-sessions button span[data-open=true] { transform:rotate(90deg); }
+.computer-session-list { max-height:16rem; overflow:auto; margin:4px 0 8px; border:1px solid var(--border-muted); border-radius:var(--radius-sm); }
+.computer-session-list li + li { border-top:1px solid var(--border-subtle); }
+.computer-session-list button { display:grid; width:100%; min-height:44px; align-content:center; padding:6px 10px; text-align:left; font-size:12px; cursor:pointer; }
+.computer-session-list button:hover { background:var(--bg-hover); }
+.computer-session-list button:focus-visible { box-shadow:inset 0 0 0 2px var(--accent); }
+.computer-session-list button > :not(.sr-only) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.computer-session-list strong { font-weight:500; color:var(--text-primary); }
+.computer-session-list span { font-size:11px; color:var(--text-muted); }
+.computer-session-list [data-needs=true] span { color:var(--status-pending); }
+.computer-toolbar { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+.computer-toolbar > button,.computer-more > button { min-width:44px; min-height:44px; padding-inline:14px; }
+.computer-more { position:relative; }
+.computer-more [role=menu] { position:absolute; right:0; bottom:calc(100% + 4px); z-index:1; min-width:12rem; padding:4px; border:1px solid var(--border-default); border-radius:var(--radius-md); background:var(--bg-elevated); box-shadow:var(--shadow-md); }
+.computer-more [role=menuitem] { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:44px; padding:0 12px; border-radius:var(--radius-sm); font-size:12px; color:var(--text-primary); cursor:pointer; }
+.computer-more [role=menuitem]:hover,.computer-more [role=menuitem]:focus-visible { background:var(--bg-hover); }
+@media (max-width:420px) {
+  .computers-list { padding:0 8px 8px; }
+  .computer-card { padding:12px 10px; }
+  .computer-toolbar { position:relative; gap:5px; }
+  .computer-toolbar > button,.computer-more > button { padding-inline:6px; }
+  .computer-more { position:static; }
+}
 
 /* Skills of every computer (SkillsPage) */
 .skills-page { width:min(76rem,96vw); height:min(56rem,92dvh); max-width:none; max-height:none; margin:auto; padding:0; overflow:hidden; border:1px solid var(--border-muted); border-radius:14px; background:var(--bg-base); color:var(--text-primary); box-shadow:0 22px 76px #0005; }
