@@ -90,7 +90,7 @@ export function SessionBarMenu({ details, ...props }: SessionHeaderActionsProps 
       aria-label="Session details and actions" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `${id}-menu` : undefined} onClick={() => setOpen(value => !value)}>
       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="3" cy="9" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="15" cy="9" r="1.6"/></svg>
     </button>
-    {open && <div className="max-h-[60dvh] w-[min(232px,calc(100vw_-_16px))] overflow-y-auto" style={{ ...contextMenuPanelStyle, position: "absolute", top: "100%", right: 0, zIndex: 40 }} onKeyDown={onKeyDown}>
+    {open && <div className="max-h-[60dvh] w-[min(232px,calc(100vw_-_16px))] overflow-y-auto" style={{ ...contextMenuPanelStyle, position: "absolute", top: "calc(100% + 4px)", right: 8, zIndex: 40 }} onKeyDown={onKeyDown}>
       {details.length > 0 && <div id={`${id}-details`} className="mb-1 flex flex-col gap-1.5 border-b border-[var(--border-muted)] px-3 pb-2 pt-1.5 text-[var(--text-muted)]" style={{ lineHeight: 1.5, overflowWrap: "anywhere" }}>
         {details.map(line => <p key={line}>{line}</p>)}
       </div>}
