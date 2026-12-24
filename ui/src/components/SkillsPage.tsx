@@ -3,8 +3,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
-import { SKILLS_SINCE, type Skill, type SkillInventory } from "../../../bridge/src/skills-protocol";
-import { compareSkills, installedReaders, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
+import { SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
+import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
   type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 
@@ -39,12 +39,19 @@ function Harnesses({ copies, inventory }: { copies: readonly Skill[]; inventory?
   </span>;
 }
 
-function StateLabel({ cell, managed }: { cell: SkillCell; managed: boolean }) {
+const REASON: Partial<Record<SkillState, string>> = {
+  "broken-link": "link target is gone", "link-loop": "links point at each other", "no-skill-file": "no SKILL.md", "bad-front-matter": "no name or description",
+  unreadable: "cannot be read", "outside-link": "links to files outside it", "too-large": "too large", "timed-out": "took too long to read",
+};
+
+function StateLabel({ cell, managed, alone }: { cell: SkillCell; managed: boolean; /** No other computer has it. */ alone: boolean }) {
   const { mark, text } = CELL[cell.state];
-  // Another program keeps these up to date, so one computer lacking a copy is not a problem to solve here.
-  const label = managed && (cell.state === "same" || cell.state === "single") ? "Managed" : text;
-  return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span>{label}
-    {cell.versions.length > 0 && <span className="skills-version">{cell.versions.join(" + ")}</span>}</span>;
+  // Another program looks after these, so a computer without a copy is normal.
+  if (managed && cell.state === "missing") return <span className="skills-state" data-state="missing"><span aria-hidden="true">–</span><span className="sr-only">Not there</span></span>;
+  const label = cell.versions.length ? `Version ${cell.versions.join(" + ")}`
+    : managed && (cell.state === "same" || cell.state === "single") ? "Managed" : cell.state === "single" && !alone ? "OK" : text;
+  const reason = cell.state === "broken" || cell.state === "unchecked" ? cell.copies.map(copy => REASON[copy.state]).find(Boolean) : undefined;
+  return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span><span>{label}{reason && `: ${reason}`}</span></span>;
 }
 
 function ComputerNotice({ computer, version, retry }: { computer: SkillComputer; version?: string; retry: () => void }) {
@@ -82,17 +89,21 @@ function SkillDetails({ row, computers, close }: { row: SkillRow; computers: rea
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
   useEffect(() => { heading.current?.focus(); }, [row.key]);
+  const newest = newestVersion(row);
   const names = (test: (cell: SkillCell) => boolean) => row.cells.filter(test).map(cell => computers.find(computer => computer.id === cell.computerId)?.name ?? cell.computerId);
   const holders = names(cell => cell.copies.some(copy => copy.hash));
   const missing = names(cell => cell.state === "missing");
   return <section className="skills-details" aria-labelledby={id}>
     <header><button type="button" className="btn-ghost skills-back" onClick={close}>← All skills</button>
+      <button type="button" className="btn-ghost skills-details-close" aria-label={`Close ${row.name}`} onClick={close}>×</button>
       <h3 id={id} ref={heading} tabIndex={-1}>{row.name}</h3>
       <p className="skills-source">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}{isManaged(row.source) && " · managed there, not by ftown"}</p></header>
     <p className="skills-description">{row.description || "No description."}</p>
     <h4>Content</h4>
     {row.differs ? <ul className="skills-versions">{row.versions.map(version => <li key={version.hash}><span className="skills-version">{version.letter}</span>
-      {names(cell => cell.copies.some(copy => copy.hash === version.hash)).join(", ")}</li>)}</ul>
+      <span>{names(cell => cell.copies.some(copy => copy.hash === version.hash)).join(", ")}
+        {version.modifiedAt !== null && <span className="skills-changed"> · changed {new Date(version.modifiedAt).toLocaleDateString(undefined, { dateStyle: "medium" })}</span>}
+        {version.letter === newest && <strong> · changed last</strong>}</span></li>)}</ul>
       : <p>{holders.length > 1 ? `The same on ${holders.join(", ")}.` : holders.length ? `Only on ${holders[0]}.` : "Could not be compared."}</p>}
     {missing.length > 0 && <p>Missing on {missing.join(", ")}.</p>}
     <div className="skills-computers">{row.cells.filter(cell => cell.copies.length).map(cell => {
@@ -108,6 +119,7 @@ function SkillDetails({ row, computers, close }: { row: SkillRow; computers: rea
 export function SkillsPage({ computers: known, send, close }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
+  const field = useRef<HTMLInputElement>(null);
   const title = useId();
   const { computers, refresh, retry } = useSkills(known, send);
   const [search, setSearch] = useState("");
@@ -118,6 +130,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
+    // Not on touch devices, where focus would open the keyboard over the list.
+    if (window.matchMedia?.("(hover: hover) and (pointer: fine)").matches) field.current?.focus();
     return () => dialog?.close();
   }, []);
 
@@ -155,7 +169,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
     <div className="skills-body" data-details={!!open}>
       <div className="skills-main">
         <div className="skills-filters" role="search" aria-label="Filter skills">
-          <input type="search" aria-label="Search skills by name" placeholder="Search by name" value={search} onChange={event => setSearch(event.target.value)} />
+          <input ref={field} type="search" aria-label="Search skills by name" placeholder="Search by name" value={search} onChange={event => setSearch(event.target.value)} />
           <select aria-label="Computer" value={only} onChange={event => setOnly(event.target.value)}><option value="">All computers</option>
             {computers.map(computer => <option key={computer.id} value={computer.id}>{computer.name}</option>)}</select>
           <select aria-label="Harness" value={harness} onChange={event => setHarness(event.target.value)}><option value="">All harnesses</option>
@@ -174,16 +188,23 @@ export function SkillsPage({ computers: known, send, close }: Props) {
               <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Skill</th>{shown.map(computer => <th role="columnheader" scope="col" key={computer.id} title={computer.name}>{computer.name}</th>)}</tr></thead>
               {groups.map(group => <tbody role="rowgroup" key={group.name}>
                 <tr role="row" className="skills-group"><th role="columnheader" scope="colgroup" colSpan={shown.length + 1}>{group.name} <span>{group.rows.length}</span></th></tr>
-                {group.rows.map(row => <tr role="row" key={row.key} data-open={row.key === openKey}>
+                {group.rows.map(row => {
+                  const managed = isManaged(row.source);
+                  const alone = shown.length > 1 && !loading && row.cells.filter(cell => cell.copies.length).length === 1;
+                  const absent = managed ? [] : shown.filter(computer => row.cells.some(cell => cell.computerId === computer.id && cell.state === "missing"));
+                  return <tr role="row" key={row.key} data-open={row.key === openKey}>
                   <th role="rowheader" scope="row"><button type="button" aria-expanded={row.key === openKey} onClick={event => { opener.current = event.currentTarget; setOpenKey(row.key); }}>
                     <span className="skills-name">{row.name}</span>{row.source !== "user" && <span className="skills-tag">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}</span>}</button>
                     {row.description && <span className="skills-summary">{row.description}</span>}</th>
                   {shown.map(computer => {
                     const cell = row.cells.find(candidate => candidate.computerId === computer.id)!;
                     return <td role="cell" key={computer.id} data-state={cell.state}><span className="skills-cell-name" aria-hidden="true">{computer.name}</span>
-                      <span className="skills-cell"><StateLabel cell={cell} managed={isManaged(row.source)} /><Harnesses copies={cell.copies} inventory={computer.inventory} /></span></td>;
+                      <span className="skills-cell"><StateLabel cell={cell} managed={managed} alone={alone} /><Harnesses copies={cell.copies} inventory={computer.inventory} /></span></td>;
                   })}
-                </tr>)}
+                  {/* Phones show this line instead of one line per computer. */}
+                  {absent.length > 0 && <td role="cell" className="skills-absent">Missing on {absent.map(computer => computer.name).join(", ")}</td>}
+                </tr>;
+                })}
               </tbody>)}
             </table>}
       </div>

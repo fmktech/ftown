@@ -22,18 +22,19 @@ const bridgeOf = (command: Command) => (command.payload as unknown as { bridgeId
 const computers = [{ id: "a", name: "Laptop", ready: true }, { id: "b", name: "Desk", ready: true }];
 const lists: Record<string, Skill[]> = {
   a: [skill("pdf", "1"), skill("notes", "1"), skill("bad", null, "codex", { state: "broken-link" }), skill("docx", "5", "claude", { source: "claude.ai" })],
-  b: [skill("pdf", "1"), skill("notes", "2", "codex")],
+  b: [skill("pdf", "1"), skill("notes", "2", "codex", { modifiedAt: 1_800_000_000_000 })],
 };
 const send = vi.fn(async (command: Command) => ok(page(bridgeOf(command), lists[bridgeOf(command)])));
-const cells = (name: string) => within(screen.getByRole("button", { name: new RegExp(`^${name}`) }).closest("tr")!).getAllByRole("cell").map(cell => cell.querySelector(".skills-state")!.textContent);
+const cells = (name: string) => within(screen.getByRole("button", { name: new RegExp(`^${name}`) }).closest("tr")!).getAllByRole("cell").flatMap(cell => cell.querySelector(".skills-state")?.textContent ?? []);
 
 it("shows per computer whether a skill is the same, differs, is missing, broken or managed", async () => {
   render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
   await screen.findByText("4 skills on 2 computers · 1 differs");
   expect(cells("pdf")).toEqual(["✓Same", "✓Same"]);
-  expect(cells("notes")).toEqual(["≠DiffersA", "≠DiffersB"]);
-  expect(cells("bad")).toEqual(["!Broken", "–Missing"]);
-  expect(cells("docx")).toEqual(["✓Managed", "–Missing"]);
+  expect(cells("notes")).toEqual(["≠Version A", "≠Version B"]);
+  expect(cells("bad")).toEqual(["!Broken: link target is gone", "–Missing"]);
+  expect(screen.getByText("Missing on Desk")).toBeTruthy();
+  expect(cells("docx")).toEqual(["✓Managed", "–Not there"]);
   expect(send.mock.calls[0][0]).toMatchObject({ type: "list_skills", payload: { bridgeId: "a" } });
   // Nothing on the page changes a skill.
   expect(screen.queryByRole("button", { name: /share|remove|delete|sync|install/i })).toBeNull();
@@ -75,6 +76,11 @@ it("opens a skill with its places, accounts, size and matching computers, and re
   expect(laptop.textContent).toContain("~/.claude/skills/pdf");
   expect(laptop.textContent).toContain("Claude (default, Client work)");
   expect(laptop.textContent).toContain("3 files · 2 KB · changed");
+  fireEvent.click(screen.getByRole("button", { name: /^notes/ }));
+  const versions = within(screen.getByRole("region", { name: "notes" }));
+  expect(versions.getByText("· changed last").closest("li")!.textContent).toMatch(/^BDesk · changed .* · changed last$/);
+  fireEvent.click(versions.getByRole("button", { name: "Close notes" }));
+  fireEvent.click(row);
   // Escape closes the details first, then the page.
   const cancel = () => fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
   cancel();
@@ -102,7 +108,7 @@ it("shows fast answers while a slow computer loads, and names offline, old and f
   const notices = within(screen.getByRole("list", { name: "Computers without a complete list" })).getAllByRole("listitem").map(item => item.textContent);
   expect(notices).toEqual(["SlowLoading skills…", "OldNeeds ftown 0.30.121 or later to list skills (it has 0.30.117). Update it in Computers.",
     "OddCould not list its skills: Command timed outTry again", "OffOffline or not connected. Its skills are not known."]);
-  expect(cells("pdf")).toEqual(["✓Only here", "·Not known"]);
+  expect(cells("pdf")).toEqual(["✓OK", "·Not known"]);
   await act(async () => finish(ok(page("slow", [skill("pdf", "1")]))));
   expect(cells("pdf")).toEqual(["✓Same", "✓Same"]);
   fail = false;
@@ -131,4 +137,14 @@ it("says when a list is incomplete, empty, or a harness's folders are not known"
   unmount();
   render(<SkillsPage computers={[computers[0]]} close={vi.fn()} send={async () => ok(page("a", []))} />);
   await screen.findByText("No skills found.");
+});
+
+it("focuses the search field, but not on a touch device", () => {
+  for (const fine of [true, false]) {
+    vi.stubGlobal("matchMedia", () => ({ matches: fine }));
+    const { unmount } = render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
+    expect(document.activeElement === screen.getByRole("searchbox")).toBe(fine);
+    unmount();
+  }
+  vi.unstubAllGlobals();
 });

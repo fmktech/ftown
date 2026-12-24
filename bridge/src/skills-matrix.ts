@@ -7,13 +7,13 @@ export interface SkillComputer {
   status: 'loading' | 'ready' | 'offline' | 'outdated' | 'error';
   inventory?: SkillInventory; error?: string;
 }
-/** `unknown`: this computer gave no complete list. `unchecked`: found, but not read completely. `single`: no other copy to compare with. */
+/** `unknown`: this computer gave no complete list. `unchecked`: found, but not read completely. `single`: no other computer has a copy to compare with. */
 export type SkillCellState = 'same' | 'single' | 'differs' | 'broken' | 'unchecked' | 'missing' | 'unknown';
 export interface SkillCell { computerId: string; state: SkillCellState; copies: Skill[]; /** Letters of the content versions found here, when versions differ. */ versions: string[] }
 export interface SkillRow {
   key: string; name: string; description: string; source: SkillSource; plugin?: string;
   differs: boolean; cells: SkillCell[];
-  /** Distinct contents, most common first. */ versions: Array<{ letter: string; hash: string }>;
+  /** Distinct contents, most common first. `modifiedAt`: the latest file change in any copy. */ versions: Array<{ letter: string; hash: string; modifiedAt: number | null }>;
 }
 
 const BROKEN: ReadonlySet<SkillState> = new Set(['broken-link', 'link-loop', 'no-skill-file', 'bad-front-matter', 'unreadable']);
@@ -40,16 +40,19 @@ export function compareSkills(computers: readonly SkillComputer[]): SkillRow[] {
     const all = [...group.values()].flat();
     const counts = new Map<string, number>();
     for (const copies of group.values()) for (const hash of new Set(copies.map(copy => copy.hash))) if (hash) counts.set(hash, (counts.get(hash) ?? 0) + 1);
-    const versions = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([hash], index) => ({ hash, letter: letter(index) }));
+    const versions = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([hash], index) => {
+      const times = all.flatMap(copy => copy.hash === hash && copy.modifiedAt !== null ? [copy.modifiedAt] : []);
+      return { hash, letter: letter(index), modifiedAt: times.length ? Math.max(...times) : null };
+    });
     const differs = versions.length > 1;
-    const comparable = all.filter(copy => copy.hash).length;
+    const holders = [...group.values()].filter(copies => copies.some(copy => copy.hash)).length;
     const best = all.find(copy => copy.state === 'ok') ?? all.find(copy => copy.description) ?? all[0];
     const cells = computers.map(({ id, inventory }): SkillCell => {
       const copies = group.get(id) ?? [];
       const state: SkillCellState = !copies.length ? inventory && !inventory.incomplete ? 'missing' : 'unknown'
         : copies.some(copy => isBroken(copy.state)) ? 'broken'
           : copies.some(copy => !copy.hash) ? 'unchecked'
-            : differs ? 'differs' : comparable > 1 ? 'same' : 'single';
+            : differs ? 'differs' : holders > 1 ? 'same' : 'single';
       return { computerId: id, state, copies, versions: differs ? versions.filter(version => copies.some(copy => copy.hash === version.hash)).map(version => version.letter) : [] };
     });
     return { key, name: best.name, description: best.description, source: best.source, ...(best.plugin && { plugin: best.plugin }), differs, versions, cells };
@@ -71,6 +74,12 @@ export const SKILL_STATE_TEXT: Record<SkillState, string> = {
   'bad-front-matter': 'No readable name and description in SKILL.md', unreadable: 'Cannot be read', 'outside-link': 'Links to files outside the skill; not compared',
   'too-large': 'Too large; not compared', 'timed-out': 'Took too long to read; not compared',
 };
+/** The version whose files changed last; undefined when that is not clear. */
+export function newestVersion(row: SkillRow): string | undefined {
+  const [first, second] = [...row.versions].sort((a, b) => (b.modifiedAt ?? -1) - (a.modifiedAt ?? -1));
+  return second && first.modifiedAt !== null && first.modifiedAt !== second.modifiedAt ? first.letter : undefined;
+}
+
 export const SKILL_SOURCE_TEXT: Record<SkillSource, string> = {
   user: 'User folder', ftown: 'ftown', plugin: 'Plugin', 'claude.ai': 'claude.ai', project: 'Project', system: 'Administrator',
 };

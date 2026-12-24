@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareSkills, installedReaders, type SkillComputer } from './skills-matrix.js';
+import { compareSkills, installedReaders, newestVersion, type SkillComputer } from './skills-matrix.js';
 import type { Skill, SkillInventory } from './skills-protocol.js';
 
 const skill = (name: string, hash: string | null, extra: Partial<Skill> = {}): Skill => ({ name, description: `About ${name}`, source: 'user', state: 'ok',
@@ -34,6 +34,12 @@ test('skills of plugins, claude.ai and projects are not compared with the user s
     ready('b', [skill('pdf', '1', { source: 'ftown' })])]);
   assert.equal(rows.length, 3);
   assert.ok(rows.every(row => !row.differs));
+});
+
+test('equal copies on one computer are not the same as another computer, and the version changed last is named', () => {
+  assert.deepEqual(states([ready('a', [skill('x', '1'), skill('x', '1')]), ready('b', [])]), { x: 'single missing' });
+  const newest = (a: number | null, b: number | null) => newestVersion(compareSkills([ready('a', [skill('x', '1', { modifiedAt: a })]), ready('b', [skill('x', '2', { modifiedAt: b })])])[0]);
+  assert.deepEqual([newest(1, 5), newest(5, 1), newest(null, 1), newest(3, 3), newest(null, null)], ['B', 'A', 'B', undefined, undefined]);
 });
 
 test('only harnesses whose program is there count as having the skill', () => {
