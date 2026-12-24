@@ -384,7 +384,12 @@ test('failed attempts in a row give one mail, until a turn ends well or an hour 
       assert.ok(h.sessions.get('child')?.block, 'each attempt leaves the session blocked');
       return h.mail.length;
     };
-    for (let i = 0; i < 5; i++) assert.equal(await attempt(0.5), 1, message);
+    for (let i = 0; i < 5; i++) {
+      assert.equal(await attempt(0.5), 1, message);
+      h.setNow(new Date(now + 500));
+      await h.monitor.agentWorks('child', 'ended');
+      assert.ok(h.sessions.get('child')?.block, 'a late hook of the failed turn is no turn that ended well');
+    }
     now += 60_000; h.setNow(new Date(now));
     await h.monitor.agentWorks('child', 'tool');
     assert.equal(h.sessions.get('child')?.block, undefined);
@@ -519,6 +524,11 @@ test('the notice of a block closes when a turn ends well, and never hides the ne
   await silentLimit();
   const [first] = await open();
   assert.equal(first.title, 'Session blocked');
+  // A hook of the failed turn that comes in late, half a second after the block, ends neither the block nor its notice.
+  h.setNow(new Date(now + 500));
+  await h.monitor.agentWorks('solo', 'ended');
+  assert.equal(blocked(), 'usage_limit');
+  assert.deepEqual((await open()).map(item => item.id), [first.id]);
   await silentLimit();
   assert.deepEqual((await open()).map(item => item.id), [first.id], 'the person still sees the notice after a second failure');
   assert.equal(pushed.length, 1);
