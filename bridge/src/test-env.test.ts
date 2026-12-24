@@ -28,6 +28,8 @@ const HARMLESS = new Set<string>([
   // Provider and shell-type keys: provider credentials, not folders.
   'env-commands.ts: env[provider]', 'env-commands.ts: env[flavor]', 'env-commands.ts: env[source]',
   "create-ftown-session.ts: env[shellType ?? '']",
+  // DISPLAY and WAYLAND_DISPLAY: the address of a screen, not a folder. The check only lists clipboard formats.
+  'host-clipboard.ts: env[tool.display]',
 ]);
 
 /** Names of environment variables that a source file mentions as a read or a name. */
