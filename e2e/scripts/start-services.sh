@@ -162,7 +162,7 @@ fs.writeFileSync(home + '/member-locator', inviteId + '\n' + locator + '\n', { m
 fs.unlinkSync(home + '/member-invitation');
 JS
 { read -r invite_id; read -r locator; } < "$BRIDGE_HOME/member-locator"
-# The loop below may read the log before the background process has opened it.
+# The loop below reads this log before the background process may have created it.
 : > "$BRIDGE_HOME/member-join.log"
 run_isolated "$E2E_SECOND_BRIDGE_HOME" "$(cat "$E2E_DIR/.bridge-2.tmux")" \
   node "$REPO/bridge/dist/ftown-cli.js" join "$locator" \
