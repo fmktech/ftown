@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { isFinishedNotice } from "../../../bridge/src/finished-notice";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import { queueSessionReply } from "@/lib/session-reply";
 import type { Command, Session } from "@/types";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { attentionAnswerSubmitResult, inboxEntries, inboxSections, isFinishedNotice, isWithParent, waitingInboxCount, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
+import { attentionAnswerSubmitResult, inboxEntries, inboxSections, isWithParent, waitingInboxCount, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
 const session = (id: string, extra: Partial<Session> = {}): Session => ({ id, bridgeId: "b", name: id, status: "running", createdAt: "2026-01-01", updatedAt: "2026-01-01", ...extra });
 const entry = (id: string, timestamp = 1): InboxEntry => ({ session: session(id), bridgeName: "Laptop", notice: { type: "agent_needs_input", title: "Review", message: "Full message\n" + "x".repeat(300), receivedAt: timestamp } });
 const base = { onOpenSession: vi.fn(), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn(async (_entry: InboxEntry, _answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => ({ ok: true, message: "Answer sent to first." })) };
@@ -406,6 +407,18 @@ it.each([
   "The migration is ready and tested on a copy of the data. All 214 checks pass. Waiting on your go-ahead to deploy it to production.",
 ])("keeps the reviewed request %j among the questions", message => {
   expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
+});
+/** The second round of the review, and orders at the start of a sentence. */
+it.each([
+  "Postgres or SQLite: both are set up and tested with the data.", "The token has expired, so the last step is not done.", "The tests are red on macOS and I stopped.",
+  "Deploy it with the attached script.", "Open the preview and leave a comment.", "The branch is pushed. Reviewer wanted.",
+  "The deploy failed at the last step.", "The upload doesn't work with the new key.", "The build is stuck and the log is attached.",
+  "All the files are there. Upload them to the store.", "The key is ready.\n- Rotate the old one with the script.", "Next steps are in the file: run the migration.",
+])("keeps %j among the questions", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
+});
+it.each(["Deployed the site and opened the port.", "The open files are closed and the test run is green.", "Added the export. The deploy went through with all checks green."])("still takes %j for finished work", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(true);
 });
 it.each(["Outcome: PR merged. Checks: all green. PR: https://github.com/o/r/pull/1", "Fixed the input field. Help page updated."])("still takes %j for finished work", message => {
   expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(true);

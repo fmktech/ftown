@@ -857,6 +857,92 @@ describe("durable explicit attention restoration", () => {
     expect(reopened.current()?.attention).toBeUndefined();
   });
 
+  describe("an older question behind a finished note", () => {
+    const question = { ...saved, id: "older-question", title: "Upload the key", message: "Upload the key, then reply here." };
+    const finished = { ...saved, id: "finished-note", sequence: 2, title: "Work complete", message: "All the files are in the shared folder." };
+    const dismissFinished = async () => {
+      let current = finished as typeof saved;
+      const h = durableSetup(async command => {
+        if (command.type === "resolve_session_attention") current = question;
+        return reply(current, 2);
+      });
+      await settle();
+      expect(h.current()?.attention?.attentionId).toBe(finished.id);
+      await act(async () => { await h.result.current.clearSessionAttention("agent"); });
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+      return h;
+    };
+
+    it("stays after the note is dismissed and the dashboard reads again", async () => {
+      const h = await dismissFinished();
+      act(() => h.reconnect());
+      await settle(); await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+
+    it("stays when the bridge announces the dismissal", async () => {
+      const h = await dismissFinished();
+      await act(async () => { h.publish("AttentionSnapshot"); });
+      await settle(); await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+
+    it("stays through a replay of both events and a reconnect, and the note does not return", async () => {
+      const h = await dismissFinished();
+      act(() => { h.publishSaved(question); h.publishSaved(finished as typeof saved); });
+      act(() => h.reconnect());
+      await settle(); await settle();
+      act(() => { h.publishSaved(finished as typeof saved); h.publishSaved(question); });
+      await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+
+    it("does not bring the note back from a snapshot that is older than the dismissal", async () => {
+      const h = durableSetup(async command => reply(command.type === "resolve_session_attention" ? null : finished as typeof saved, 2));
+      await settle();
+      await act(async () => { await h.result.current.clearSessionAttention("agent"); });
+      act(() => h.reconnect());
+      await settle(); await settle();
+      expect(h.current()?.attention).toBeUndefined();
+      // The same for a read of this one session, as older bridges answer it.
+      h.rpc.sendCommand.mockImplementation(async command => command.type === "get_attention_summary"
+        ? { requestId: "r", success: false, error: "Unknown command type: get_attention_summary" } : reply(finished as typeof saved, 2));
+      act(() => h.reconnect());
+      await settle(); await settle(); await settle();
+      expect(h.rpc.sendCommand).toHaveBeenCalledWith(expect.objectContaining({ type: "get_session_attention" }));
+      expect(h.current()?.attention).toBeUndefined();
+    });
+
+    it("returns to the slot when the bridge puts it before a new finished note, and the note follows after it", async () => {
+      vi.useFakeTimers();
+      try {
+        let current = question as typeof saved;
+        let sequence = 1;
+        const h = durableSetup(async command => {
+          if (command.type === "resolve_session_attention") current = finished as typeof saved;
+          return reply(current, sequence);
+        });
+        await settle();
+        sequence = 2;
+        act(() => h.publishSaved(finished as typeof saved));
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(h.current()?.attention?.attentionId).toBe(question.id);
+        await act(async () => { await h.result.current.clearSessionAttention("agent"); });
+        expect(h.current()?.attention?.attentionId).toBe(finished.id);
+        act(() => h.reconnect());
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(h.current()?.attention?.attentionId).toBe(finished.id);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("is not replaced by a replay of the dismissed note", async () => {
+      const h = await dismissFinished();
+      act(() => h.publishSaved(finished as typeof saved));
+      await settle();
+      expect(h.current()?.attention?.attentionId).toBe(question.id);
+    });
+  });
+
   it("does not clear a newer request when an earlier dismissal finishes", async () => {
     const write = deferred();
     const h = durableSetup(command => command.type === "resolve_session_attention" ? write.promise : Promise.resolve(reply(saved)));
@@ -1263,6 +1349,31 @@ describe("structured attention questions", () => {
       expect(result).toMatchObject({ ok: false, code: "attention_not_answerable" });
     }
     expect(h.rpc.sendCommand.mock.calls.filter(([c]) => c.type === "answer_session_attention")).toHaveLength(0);
+  });
+
+  it.each([
+    ["an answer", () => respond(null, { delivery: "mail" })],
+    ["an answer the bridge already had", () => ({ requestId: "r", success: false, error: "x", data: { code: "attention_already_resolved" } })],
+  ])("a late read that still names the question does not bring it back after %s", async (_name, answered) => {
+    const h = durableSetup(async command => command.type === "answer_session_attention" ? answered() : respond({ ...saved, prompt: mailPrompt }));
+    await settle();
+    const notice = h.current()!.attention!;
+    await act(async () => { await h.result.current.answerSessionAttention("agent", notice, answers); });
+    act(() => h.reconnect());
+    await settle(); await settle();
+    expect(h.current()?.attention).toBeUndefined();
+  });
+
+  it("another user's dashboard does not inherit the dismissed items", async () => {
+    const h = durableSetup(async command => command.type === "resolve_session_attention" ? respond(null) : respond(saved));
+    await settle();
+    await act(async () => { await h.result.current.clearSessionAttention("agent"); });
+    act(() => h.reconnect());
+    await settle(); await settle();
+    expect(h.current()?.attention).toBeUndefined();
+    h.rerender({ client: durableClient().client, user: "other-user", rows: sessions });
+    await settle(); await settle();
+    expect(h.current()?.attention?.attentionId).toBe(saved.id);
   });
 
   it("returns bridge errors, keeps the notice, and maps old bridges", async () => {
