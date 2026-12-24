@@ -1,0 +1,28 @@
+# Environment variables that can name a person's real configuration, data or
+# cache folder, session or tmux server. Test bridges, `ftown setup` runs and
+# test agents never inherit them. One glob per line (only * is special).
+# Read by real-config-env.sh and real-config-env.mjs; keep the list only here.
+# bridge/src/test-env.test.ts fails when bridge code reads a variable that is
+# neither covered here nor reviewed there as harmless.
+FTOWN_*
+TMUX
+TMUX_PANE
+TMUX_TMPDIR
+XDG_*_HOME
+CLAUDE_*
+CODEX_*
+OPENCODE_*
+PI_*
+OMP_*
+MUSE_*
+GROK_*
+CURSOR_*
+GEMINI_*
+ANTIGRAVITY_*
+NPM_CONFIG_*
+npm_config_*
+GIT_CONFIG_GLOBAL
+GH_CONFIG_DIR
+ZDOTDIR
+HISTFILE
+PLAYWRIGHT_BROWSERS_PATH

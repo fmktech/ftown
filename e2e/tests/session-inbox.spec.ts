@@ -8,6 +8,7 @@ import { login, runMarkerInTerminal, reconnectDashboard, waitForBridgeOnline } f
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 import { createPreviewFixture, previewSimpleHtml } from "../helpers/session-preview";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 const execute = promisify(execFile);
 /** The Inbox trigger while anything waits. Other sessions of the shared account may wait too, so tests that do not own every session assert on their own entry or row, not on the count. */
 const waitingTrigger = (page: Page) => page.getByRole("button", { name: /^Inbox, [1-9]\d* waiting$/ });
@@ -19,7 +20,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name } }); expect(created.status, JSON.stringify(created.body)).toBe(201);
       id = (created.body as { session: { id: string } }).session.id; expect(id).toBeTruthy();
       const message = `Please review this full request.\n${"LongUnbrokenReference".repeat(25)}`;
-      await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), "sessions", "attention", "--title", "Review requested", "--message", message], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+      await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), "sessions", "attention", "--title", "Review requested", "--message", message], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
       if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
       const trigger = page.getByRole("button", { name: /^Inbox, \d+ (waiting|messages?)$/ }); await expect(trigger).toBeVisible(); await expect(trigger).toHaveAccessibleName(/^Inbox, [1-9]\d* waiting$/);
       await trigger.click(); const inbox = page.getByRole("region", { name: "Inbox", exact: true }); await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeFocused(); await expect(page.getByRole("dialog", { name: "Inbox" })).toHaveCount(0); const item = inbox.locator(`[data-inbox-entry="${id}"]`);
@@ -62,7 +63,7 @@ test("mail nudge survives agent mail, highlights the trigger and shows the item 
     expect(createdB.status, JSON.stringify(createdB.body)).toBe(201);
     idB = (createdB.body as { session: { id: string } }).session.id;
     // A raises an attention request via the real CLI.
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Review A", "--message", `Please review A ${stamp}`], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: idA }, timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Review A", "--message", `Please review A ${stamp}`], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: idA }), timeout: 30_000 });
     // Nothing is selected: the highlighted trigger and the title prefix show up, and no side pane yet.
     const trigger = waitingTrigger(page);
     await expect(trigger).toBeVisible();
@@ -77,7 +78,7 @@ test("mail nudge survives agent mail, highlights the trigger and shows the item 
       return /[$%#>]/.test(lines.join("\n"));
     }, { timeout: 30_000 }).toBe(true);
     // B sends ftown mail to A via the real CLI; the bridge nudges A's terminal.
-    await execute(process.execPath, [HARNESS_CLI, "mail", "send", idA, "--type", "message", `Agent mail for A ${stamp}`], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: idB }, timeout: 30_000 });
+    await execute(process.execPath, [HARNESS_CLI, "mail", "send", idA, "--type", "message", `Agent mail for A ${stamp}`], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: idB }), timeout: 30_000 });
     await expect.poll(async () => {
       const screen = await bridgeApiFetch("GET", `/api/sessions/${idA}/screen?limit=200`);
       return JSON.stringify(screen.body).includes("[ftown] 1 new mail (1 message)");
@@ -133,8 +134,8 @@ test("replying to one of two open items clears exactly that one", async ({ page 
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     id = (created.body as { session: { id: string } }).session.id;
     const msg1 = `First ${stamp}`, msg2 = `Second ${stamp}`;
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "First", "--message", msg1], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Second", "--message", msg2], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "First", "--message", msg1], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Second", "--message", msg2], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
     const listed = await bridgeApiFetch("GET", `/api/sessions/${id}/attention`);
     const events = (listed.body as { events: Array<{ id: string; title: string; resolvedAt?: string }> }).events;
     expect(events.filter((event) => !event.resolvedAt)).toHaveLength(2);
@@ -188,7 +189,7 @@ test("a second page sees reply and dismiss without reload", async ({ page, brows
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     id = (created.body as { session: { id: string } }).session.id;
     const msg1 = `First ${stamp}`;
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "First", "--message", msg1], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "First", "--message", msg1], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
     const trigger2 = waitingTrigger(page2);
     await expect(trigger2).toBeVisible();
     await trigger2.click();
@@ -223,7 +224,7 @@ async function pollAttentionOpen(sessionId: string): Promise<boolean> {
   return events.some((event) => !event.resolvedAt);
 }
 async function page1DismissSecond(page: Page, id: string, message: string, FTOWN_CLI: string): Promise<void> {
-  await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Second", "--message", message], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+  await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Second", "--message", message], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
   await expect(page.getByRole("region", { name: "Inbox", exact: true }).locator(`[data-inbox-entry="${id}"]`)).toBeVisible({ timeout: 30_000 });
 }
 async function page1DismissCurrent(page: Page, id: string): Promise<void> {
@@ -254,7 +255,7 @@ test("an item raised while the terminal is focused shows in the side pane and le
     const pane = page.getByRole("region", { name: "Waiting for you" });
     await expect(pane).toHaveCount(0);
     // The pane appears only after the real CLI raises the item; focus must still be in the terminal.
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Focus", "--message", `Please review ${stamp}`], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Focus", "--message", `Please review ${stamp}`], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
     await expect(pane).toBeVisible({ timeout: 30_000 });
     await expect(pane.getByText(`Please review ${stamp}`)).toBeVisible();
     expect(await focusedClass()).toContain("xterm-helper-textarea");
@@ -283,7 +284,7 @@ test("a human prompt typed in the terminal leaves the agent_needs_input item in 
     const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name } });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     id = (created.body as { session: { id: string } }).session.id;
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Typed prompt", "--message", `Please review ${stamp}`], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Typed prompt", "--message", `Please review ${stamp}`], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
     expect(await openItems()).toEqual(["agent_needs_input"]);
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.click();
@@ -322,7 +323,7 @@ test("entering a waiting session from the Workspace list on a phone lands on the
     const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name } });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     id = (created.body as { session: { id: string } }).session.id;
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Phone", "--message", `Please review ${stamp}`], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Phone", "--message", `Please review ${stamp}`], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
     const navigation = page.getByRole("tablist", { name: "Workspace navigation" });
     await navigation.getByRole("tab", { name: "Workspace", exact: true }).click();
     await expect(waitingTrigger(page)).toBeVisible({ timeout: 30_000 });
@@ -357,7 +358,7 @@ test("mobile Workspace tab keeps its name with a waiting description", async ({ 
     const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name } });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     id = (created.body as { session: { id: string } }).session.id;
-    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Mobile", "--message", `Please review ${stamp}`], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+    await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", "--title", "Mobile", "--message", `Please review ${stamp}`], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
     await page.getByRole("tab", { name: "Terminal", exact: true }).click();
     const workspaceTab = page.getByRole("tab", { name: "Workspace", exact: true });
     await expect(workspaceTab).toBeVisible();
@@ -388,7 +389,7 @@ test("preview showing switches to the waiting item, file back, reply returns to 
     const iframe = page.frameLocator('iframe[title="Preview: a.html"]');
     await expect(iframe.getByRole("heading", { name: `Pane ${stamp} version 1` })).toBeVisible({ timeout: 30_000 });
     // Item arrives while the file is showing: the pane switches to the item.
-    await execute(process.execPath, [join(E2E_DIR, "..", "bridge/dist/ftown-cli.js"), "sessions", "attention", "--title", "Pane ask", "--message", `Please review ${stamp}`], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+    await execute(process.execPath, [join(E2E_DIR, "..", "bridge/dist/ftown-cli.js"), "sessions", "attention", "--title", "Pane ask", "--message", `Please review ${stamp}`], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
     const pane = page.getByRole("region", { name: "Waiting for you" });
     await expect(pane).toBeVisible({ timeout: 30_000 });
     await expect(pane.getByText(`Please review ${stamp}`)).toBeVisible();

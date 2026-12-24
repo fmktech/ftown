@@ -32,6 +32,20 @@ Controls:
 - Forwarding makes no broker or STUN request, and with `--local-only` it advertises no public address.
 - `FTOWN_PEER_FORWARD=0` stops a bridge from carrying tunnels. It can still be an end of one.
 
+### Port forwarding
+
+A bridge can open a TCP port of another bridge in the same workspace on its own loopback. The listening side is managed only by the local CLI on that computer. The wire request is accepted only from an enrolled bridge, on a bridge link, with the control permission that enrolled bridges already have. Browsers, native clients and the relay are refused. Each forwarded connection is one request.
+
+Controls:
+
+- The wire path admits a request only on a bridge link, direct or forwarded. The local path admits a request only on the local HTTP listener from the local CLI. A query or another method is refused.
+- A request uses the short replay window that folder transfers use, because every connection is one request. Requests do not use the control plane's cache.
+- The receiving bridge connects only to its own loopback and takes no host from the request. It refuses a port that it uses itself.
+- Each stream is bound to one exact link and closes when that link closes. A forwarded link carries the stream as any other traffic, and the carrying bridge gets no plaintext.
+- Each direction may have 1 MiB or 1024 frames unacknowledged. A bridge holds at most 32 forwards, 128 streams per link and 256 in total.
+- Logs name the bridge, the port and the reason. They never contain content.
+- `FTOWN_PORT_FORWARD=0` stops a bridge from serving forwards. It can still open one.
+
 ## Changes in authority
 
 The enrollment writer publishes relay grants scoped to current members and invitations. It retires spent invitation grants and grants for revoked devices. Bridges enforce their signed roster even during the lifetime of a relay credential. Removing a device closes its live sessions when a bridge learns of the removal. Revoking a credential closes unlock windows opened with that credential. A partitioned bridge can use its last valid lease until expiry. Enrolling new installations and changing the roster require an available writer.

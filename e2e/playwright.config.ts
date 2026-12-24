@@ -4,16 +4,13 @@ import { createHash, X509Certificate } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { E2E_DIR, UI_BASE_URL } from "./helpers/config";
+import { dropRealConfigEnv } from "../scripts/test-env/real-config-env.mjs";
 
-// Defence in depth (env.sh already does this): specs spawn the ftown CLI with
-// `{ ...process.env, HOME: <test bridge home> }`, so an inherited production
-// bridge's FTOWN_* / tmux variables (a run started inside an ftown session) must
-// never reach them. FTOWN_PUBLIC_URL / FTOWN_TRUSTED_PROXY are the harness's own
-// settings and are kept.
-for (const name of Object.keys(process.env)) {
-  if ((name.startsWith("FTOWN_") && !["FTOWN_PUBLIC_URL", "FTOWN_TRUSTED_PROXY"].includes(name))
-    || name === "TMUX" || name === "TMUX_PANE" || name === "TMUX_TMPDIR") delete process.env[name];
-}
+// Defence in depth (env.sh already does this): variables that name a real bridge,
+// tmux server or harness configuration never reach a spec. Kept:
+// FTOWN_PUBLIC_URL / FTOWN_TRUSTED_PROXY are the harness's own settings; Playwright
+// finds its browsers through the other two. Specs give children isolatedEnv.
+dropRealConfigEnv(process.env, ["FTOWN_PUBLIC_URL", "FTOWN_TRUSTED_PROXY", "XDG_CACHE_HOME", "PLAYWRIGHT_BROWSERS_PATH"]);
 
 const expectedBrowserHome = resolve(E2E_DIR, ".browser-home");
 const browserHome = process.env.E2E_BROWSER_HOME ?? expectedBrowserHome;

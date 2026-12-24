@@ -6,6 +6,7 @@ import { test } from "../helpers/fixtures";
 import { login, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 const FTOWN_CLI = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
@@ -17,7 +18,7 @@ interface InboxPage { messages: Array<{ body: string; from: string; threadId?: s
 interface ChildResult { code: number | null; stdout: string; stderr: string }
 
 function childEnv(sessionId: string): NodeJS.ProcessEnv {
-  return { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: sessionId };
+  return isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: sessionId });
 }
 
 /** Real installed-command entry point against the scratch bridge. */

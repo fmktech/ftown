@@ -6,6 +6,7 @@ import { test } from "../helpers/fixtures";
 import { login, reconnectDashboard, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 interface SessionResult { session: { id: string; pullRequestUrl?: string } }
@@ -16,7 +17,7 @@ interface AttentionPage { events: AttentionEvent[] }
 /** Use the real installed-command entry point and the scratch bridge pointer. */
 async function sessionCommand<T>(sessionId: string, args: string[]): Promise<T> {
   const { stdout } = await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), "sessions", ...args], {
-    env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: sessionId },
+    env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: sessionId }),
     timeout: 30_000,
     maxBuffer: 1024 * 1024,
   });

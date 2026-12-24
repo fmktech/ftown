@@ -1,3 +1,4 @@
+import '../../scripts/test-env/isolate-process.mjs';
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { loadOrCreateIdentity } from './security/bridge/identity.js';
@@ -33,7 +34,8 @@ import type { CentrifugoClient } from './centrifugo-client.js';
 import type { CreateFtownSessionDeps } from './create-ftown-session.js';
 import type { ProcessRunner } from './claude-runner.js';
 import type { MailMessage, Session } from './types.js';
-import type { VerifiedApplication } from './security/protocol.js';
+import type { BridgeSecurityInfo, VerifiedApplication } from './security/protocol.js';
+import type { PortForwardReply } from './port-forward-protocol.js';
 import { createCoordination } from './coordination/wiring.js';
 import type { Board, SessionCard, TreeEventPage } from './coordination/contract.js';
 import { PARENT_UNAVAILABLE_NOTE, WorktreeError } from './coordination/contract-b.js';
@@ -2520,5 +2522,77 @@ describe('LocalApiServer shellType alias and validation', () => {
     assert.match(String(res.data.error), /antigravity/);
     assert.match(String(res.data.error), /agy/);
     assert.equal((await store.listSessions()).length, 0);
+  });
+});
+
+describe('LocalApiServer port forwards', () => {
+  type Kind = VerifiedApplication['principal']['endpoint']['kind'];
+  const LOCAL = '/api/forward', WIRE = '/api/peers/port';
+
+  function fixture(attach = true) {
+    const server = new BaseLocalApiServer();
+    const calls: unknown[][] = [];
+    const revalidated: unknown[] = [];
+    const state = { revalidate: async (): Promise<void> => {}, status: 200,
+      reply: { status: 200, body: { forwards: [] } } as PortForwardReply };
+    server.setSecurity({
+      revalidate: async (principal: unknown) => { revalidated.push(principal); await state.revalidate(); },
+      peerBridges: () => [{ bridgeId: 'desk', endpoint: { id: 'ep-desk' } }],
+    } as unknown as BridgeSecurityService, {} as BridgeSecurityInfo, async () => null);
+    if (attach) server.setPortForwarder({
+      local: async body => { calls.push(['local', body]); return state.reply; },
+      handle: async (...call) => { calls.push(['handle', ...call]); return { status: state.status }; },
+    });
+    const send = (kind: Kind, id: string, path: string, body?: unknown) => server.dispatchSecure({
+      principal: { endpoint: { id, kind } }, envelope: { channel: 'in-lan' },
+      application: { route: { kind: 'http', requestId: 'req-1', method: 'POST', path }, data: { body } },
+    } as unknown as VerifiedApplication);
+    return { state, calls, revalidated, send };
+  }
+
+  it('gives the local command line its reply, with the status and body of the forwarder', async () => {
+    const { state, calls, revalidated, send } = fixture();
+    assert.deepEqual(await send('local-cli', 'cli', LOCAL, { action: 'list' }), { status: 200, body: { forwards: [] } });
+    state.reply = { status: 404, body: { error: 'No forward 12345678.' } };
+    assert.deepEqual(await send('local-cli', 'cli', LOCAL, { action: 'stop', id: '12345678' }), { status: 404, body: { error: 'No forward 12345678.' } });
+    assert.deepEqual(calls, [['local', { action: 'list' }], ['local', { action: 'stop', id: '12345678' }]]);
+    assert.equal(revalidated.length, 2);
+  });
+
+  it('gives an open request of a listed bridge to the forwarder with its sender and link', async () => {
+    const { state, calls, revalidated, send } = fixture();
+    const open = { type: 'open', streamId: 's', port: 3000 };
+    assert.deepEqual(await send('bridge', 'ep-desk', WIRE, open), { status: 200, body: { ok: true } });
+    assert.deepEqual(calls, [['handle', 'ep-desk', 'in-lan', open]]);
+    for (const status of [403, 429, 502, 504]) {
+      state.status = status;
+      assert.deepEqual(await send('bridge', 'ep-desk', WIRE, open), { status, body: { error: 'port_forward_refused' } });
+    }
+    assert.equal(revalidated.length, 5);
+  });
+
+  it('refuses every other sender on both paths', async () => {
+    const { calls, send } = fixture();
+    const denied = { status: 403, body: { error: 'permission_denied' } };
+    for (const [kind, id, path] of [
+      ['bridge', 'ep-desk', LOCAL], ['bridge', 'ep-gone', LOCAL], ['browser', 'phone', LOCAL],
+      ['local-cli', 'cli', WIRE], ['bridge', 'ep-gone', WIRE], ['browser', 'phone', WIRE], ['browser', 'ep-desk', WIRE],
+    ] as const) assert.deepEqual(await send(kind, id, path, {}), denied, `${kind} ${id} on ${path}`);
+    assert.deepEqual(calls, []);
+  });
+
+  it('answers 503 until a forwarder is attached', async () => {
+    const { send } = fixture(false);
+    const starting = { status: 503, body: { error: 'Port forwarding is starting' } };
+    assert.deepEqual(await send('local-cli', 'cli', LOCAL, { action: 'list' }), starting);
+    assert.deepEqual(await send('bridge', 'ep-desk', WIRE, {}), starting);
+  });
+
+  it('does not call the forwarder for a sender that lost its access', async () => {
+    const { state, calls, send } = fixture();
+    state.revalidate = async () => { throw new Error('revoked'); };
+    await assert.rejects(send('local-cli', 'cli', LOCAL, { action: 'list' }), /revoked/);
+    await assert.rejects(send('bridge', 'ep-desk', WIRE, {}), /revoked/);
+    assert.deepEqual(calls, []);
   });
 });

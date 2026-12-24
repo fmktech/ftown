@@ -12,6 +12,7 @@ import { WorkspaceBrowserAccess } from './browser-access.js';
 export class WorkspaceRuntime {
   readonly browserAccess: WorkspaceBrowserAccess;
   readonly tls: NonNullable<PeerLinksOptions['hybridTls']>;
+  private listeningPort?: number;
   private constructor(readonly dataDir: string, readonly bridgeId: string, readonly identity: EndpointIdentity,
     readonly authPublicKey: string, browserOrigin: string) {
     this.browserAccess = new WorkspaceBrowserAccess(dataDir, browserOrigin, identity, bridgeId);
@@ -39,9 +40,12 @@ export class WorkspaceRuntime {
       throw new Error('Restore the enrolled workspace identity before starting this bridge.');
     return new WorkspaceRuntime(dataDir, bridgeId, { endpoint: bound.endpoint, keyPair: bound.keyPair }, bound.authPublicKey, origin);
   }
+  /** Where devices enroll, while listen() is active. */
+  get enrollmentPort(): number | undefined { return this.listeningPort; }
   /** The listener is independent from data admission so stale replicas can catch up. */
   async listen(onMembershipChanged: () => void): Promise<() => void> {
     const listener = await startWorkspaceEnrollmentListener(this.dataDir);
+    this.listeningPort = listener.port;
     const ownId = this.identity.endpoint.id;
     let busy = false;
     const stop = new AbortController();
@@ -62,7 +66,7 @@ export class WorkspaceRuntime {
     const timer = setInterval(tick, 1000);
     timer.unref();
     tick();
-    return () => { stop.abort(); clearInterval(timer); listener.close(); };
+    return () => { stop.abort(); clearInterval(timer); listener.close(); this.listeningPort = undefined; };
   }
   get snapshot(): WorkspaceSnapshot {
     const snapshot = readWorkspace(this.dataDir);

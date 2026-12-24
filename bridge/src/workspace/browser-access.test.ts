@@ -18,6 +18,7 @@ import { parseWorkspaceBrowserLink, type WorkspaceBrowserDirectory } from './bro
 import { openWorkspaceMessage, sealWorkspaceMessage } from './browser-exchange.js';
 import { localWorkspaceMember } from './device.js';
 import { WorkspaceRuntime } from './runtime.js';
+import { isolatedEnv } from '../../../scripts/test-env/real-config-env.mjs';
 
 const origin = 'https://workspace.example';
 const rpId = 'workspace.example';
@@ -60,7 +61,7 @@ for (const policy of ['standard', 'strict'] as WorkspacePolicy[]) {
     }
     writeFileSync(join(dir, 'bridge.json'), JSON.stringify({ port, apiUrl: origin }), { mode: 0o600 });
     const cli = fileURLToPath(new URL('../ftown-cli.ts', import.meta.url));
-    const output = execFileSync(process.execPath, ['--import', 'tsx', cli, 'invite', '--role', 'browser', '--data-dir', dir], { encoding: 'utf8' });
+    const output = execFileSync(process.execPath, ['--import', 'tsx', cli, 'invite', '--role', 'browser', '--data-dir', dir], { encoding: 'utf8', env: isolatedEnv(dir) });
     const link = new URL(JSON.parse(output).url);
     assert.equal(link.origin, origin);
     assert.equal(link.pathname + link.search, '/workspace/connect');

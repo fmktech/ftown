@@ -110,8 +110,8 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
   readonly policy: BridgePolicyStore;
   private readonly now: () => number;
   private readonly replay = new Map<string, number>();
-  private readonly transferReplay = new Map<string, number>();
-  private transferReplaySweep = -Infinity;
+  private readonly shortReplay = new Map<string, number>();
+  private shortReplaySweep = -Infinity;
   private readonly revoked = new Set<(endpointId: string) => void>();
   private readonly observedWorkspaceEndpoints = new Set<string>();
   private readonly bridgeRevokedListeners = new Set<() => void>();
@@ -169,13 +169,13 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     }
     if (executable && envelope.receiverEpoch !== this.receiverEpoch) throw new BridgeSecurityError('epoch_changed');
   }
-  private claim(envelope: SecureEnvelope, transfer: boolean): void {
+  private claim(envelope: SecureEnvelope, shortLived: boolean): void {
     const now = this.now();
-    const replay = transfer ? this.transferReplay : this.replay;
-    const capacity = transfer ? 32_000 : 10_000;
-    if (!transfer || now >= this.transferReplaySweep + 1_000 || replay.size >= capacity) {
+    const replay = shortLived ? this.shortReplay : this.replay;
+    const capacity = shortLived ? 32_000 : 10_000;
+    if (!shortLived || now >= this.shortReplaySweep + 1_000 || replay.size >= capacity) {
       for (const [id, expires] of replay) if (expires <= now) replay.delete(id);
-      if (transfer) this.transferReplaySweep = now;
+      if (shortLived) this.shortReplaySweep = now;
     }
     const id = `${envelope.senderId}:${envelope.messageId}`;
     if (replay.has(id)) throw new BridgeSecurityError('replayed');
@@ -287,6 +287,8 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
       if (operation.operation === 'instructions_local' && transport.transport !== 'local-http') throw new BridgeSecurityError('wrong_context');
       if (operation.operation === 'transfer_wire' && transport.transport !== 'bridge-link') throw new BridgeSecurityError('wrong_context');
       if (operation.operation === 'transfer_local' && transport.transport !== 'local-http') throw new BridgeSecurityError('wrong_context');
+      if (operation.operation === 'port_forward_wire' && transport.transport !== 'bridge-link') throw new BridgeSecurityError('wrong_context');
+      if (operation.operation === 'port_forward_local' && transport.transport !== 'local-http') throw new BridgeSecurityError('wrong_context');
       return operation;
     }
     if (route.kind === 'terminal') {
@@ -311,11 +313,13 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
     }
     this.freshness(envelope, true);
     const operation = this.requirement(app, route);
-    const transfer = operation.operation === 'transfer_wire';
-    // Bulk requests have their own short replay window so a large copy cannot fill
-    // the control plane's replay cache.
-    if (transfer && envelope.expiresAt - envelope.createdAt > TRANSFER_REQUEST_TTL_MS) throw new BridgeSecurityError('expired');
-    this.claim(envelope, transfer);
+    // A paired browser may use local HTTP too, but forwards are managed only from this computer's command line.
+    if (operation.operation === 'port_forward_local' && principal.endpoint.kind !== 'local-cli') throw new BridgeSecurityError('permission_denied');
+    const shortLived = operation.operation === 'transfer_wire' || operation.operation === 'port_forward_wire';
+    // Bulk requests have their own short replay window so a large copy, or a request per
+    // forwarded connection, cannot fill the control plane's replay cache.
+    if (shortLived && envelope.expiresAt - envelope.createdAt > TRANSFER_REQUEST_TTL_MS) throw new BridgeSecurityError('expired');
+    this.claim(envelope, shortLived);
     await this.policy.revalidate(principal, operation.permission);
     this.observeWorkspaceEndpoint(principal);
     const message = { principal, envelope, application: app };
@@ -812,7 +816,7 @@ export class BridgeSecurityService implements Omit<BridgeSecurity, 'adoptAccount
   async close(): Promise<void> {
     this.closed = true;
     await this.ledgerTail.catch(() => undefined);
-    this.revoked.clear(); this.bridgeRevokedListeners.clear(); this.approvalListeners.clear(); this.approvalEmitted.clear(); this.replay.clear(); this.transferReplay.clear();
+    this.revoked.clear(); this.bridgeRevokedListeners.clear(); this.approvalListeners.clear(); this.approvalEmitted.clear(); this.replay.clear(); this.shortReplay.clear();
     this.headListeners.clear(); this.gzipRecipients.clear();
     this.observedWorkspaceEndpoints.clear();
     await this.policy.close();

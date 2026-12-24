@@ -5,6 +5,7 @@ import { BridgeBadge } from "./BridgeBadge";
 import { usePeerRoutes } from "@/hooks/usePeerRoutes";
 import { useBridgeIdentities } from "@/hooks/useBridgeIdentities";
 import { InstructionsDialog } from "./InstructionsDialog";
+import { SkillsPage } from "./SkillsPage";
 import { ProjectBoardPanel } from "./ProjectBoardPanel";
 import { useProjectDirectory, type HomeProject } from "@/hooks/useProjectDirectory";
 import { BridgesDialog } from "./BridgesDialog";
@@ -50,6 +51,7 @@ import { NewSessionModal, SessionDefaults } from "./NewSessionModal";
 import { CloudConnectionNotice } from "./CloudConnectionNotice";
 import { HeaderTooltip } from "./HeaderTooltip";
 import { SessionHeaderActions } from "./SessionHeaderActions";
+import { SessionConfirmDialog } from "./SessionConfirmDialog";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
 import { StatusDot } from "@/lib/StatusDot";
 import { usePersistentState } from "@/lib/use-persistent-state";
@@ -179,6 +181,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNavigation, setShowNavigation] = useState(false);
   const [showSecurity, setShowSecurity] = useState(false);
+  const [showSkills, setShowSkills] = useState(false);
   const [instructionBridge, setInstructionBridge] = useState<string | null>(null);
   const [updateBridgeId, setUpdateBridgeId] = useState<string | null>(null);
   const [modelRoutingBridgeId, setModelRoutingBridgeId] = useState<string | null>(null);
@@ -618,9 +621,20 @@ PY`;
     setSessionOrder(orderedIds);
   }, [setSessionOrder]);
 
+  // Stopping a live session and removing any session ask first. A question whose session has ended or left the list goes away.
+  const [confirming, setConfirming] = useState<{ action: "stop" | "remove"; sessionId: string } | null>(null);
+  const confirmTarget = confirming && sessions.find(row => row.id === confirming.sessionId);
+  const confirmLive = confirmTarget?.status === "running" || confirmTarget?.status === "pending";
+  const confirmOpen = !!confirmTarget && (confirming.action === "remove" || confirmLive);
+  useEffect(() => { if (confirming && !confirmOpen) setConfirming(null); }, [confirming, confirmOpen]);
+  const requestStop = useCallback((sessionId: string) => {
+    const status = sessions.find(row => row.id === sessionId)?.status;
+    if (status === "running" || status === "pending") setConfirming({ action: "stop", sessionId }); else stopSession(sessionId);
+  }, [sessions, stopSession]);
+  const requestRemove = useCallback((sessionId: string) => setConfirming({ action: "remove", sessionId }), []);
   const handleStopSession = useCallback(() => {
-    if (selectedSessionId) stopSession(selectedSessionId);
-  }, [selectedSessionId, stopSession]);
+    if (selectedSessionId) requestStop(selectedSessionId);
+  }, [selectedSessionId, requestStop]);
 
   const handleRelaunchSession = useCallback(() => {
     if (selectedSessionId) retrySession(selectedSessionId);
@@ -1485,8 +1499,8 @@ PY`;
               onReviewPullRequest={handleReviewPullRequest}
               onRenameSession={renameSession}
               onMoveSessionToProject={moveSessionToProject}
-              onStopSession={stopSession}
-              onRemoveSession={handleRemoveSession}
+              onStopSession={requestStop}
+              onRemoveSession={requestRemove}
               onCloneSession={handleCloneSession}
               onSetSessionParent={setSessionParent}
               onReorderSessions={handleReorderSessions}
@@ -1587,18 +1601,25 @@ PY`;
       })} resources={resourcesByBridge} close={() => setShowBridges(false)}
         connect={onConnectWorkspaceBridge}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}
-        instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
+        skills={() => setShowSkills(true)} instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
         routing={setModelRoutingBridgeId} />}
       <SecurityPanel open={showSecurity} onClose={() => setShowSecurity(false)} bridges={securityBridges}
         currentEndpointId={securityRuntime?.identity.endpoint.id ?? null} currentComputerIds={currentComputerIds} execute={executeSecurity}
         initialBridgeId={securityBridgeId} workspaceDeviceActions={workspaceDeviceActions}
         workspaceAccess={workspaceRoster && workspaceComputers && workspaceEndpointId ? { roster: workspaceRoster, computers: workspaceComputers, currentEndpointId: workspaceEndpointId } : undefined} />
+      {showSkills && <SkillsPage send={rpc.sendCommand} close={() => setShowSkills(false)}
+        computers={securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => ({ id: b.bridgeId, ready: commandReadyIds.has(b.bridgeId),
+          name: workspaceById?.get(b.bridgeId)?.label || bridgeIdentities.get(b.bridgeId)?.name || b.label || b.bridgeId, version: updates.get(b.bridgeId)?.status?.currentVersion }))} />}
       {instructionBridge && <InstructionsDialog bridgeId={instructionBridge} name={bridgeIdentities.get(instructionBridge)?.name || instructionBridge}
         send={rpc.sendCommand} close={() => setInstructionBridge(null)} />}
       {updateBridgeId && <BridgeUpdatesDialog open name={bridges.find(bridge => bridge.bridgeId === updateBridgeId)?.hostname ?? updateBridgeId}
         view={updates.get(updateBridgeId)} onClose={() => setUpdateBridgeId(null)} onCheck={() => void updates.check(updateBridgeId, true)} onUpdate={() => void updates.update(updateBridgeId)} />}
       {modelRoutingBridgeId && <ModelRoutingDialog open bridgeId={modelRoutingBridgeId} name={bridges.find(bridge => bridge.bridgeId === modelRoutingBridgeId)?.hostname ?? modelRoutingBridgeId}
         send={rpc.sendCommand} onClose={() => setModelRoutingBridgeId(null)} />}
+      {confirming && confirmTarget && confirmOpen && <SessionConfirmDialog key={`${confirming.action}:${confirming.sessionId}`} action={confirming.action} sessionId={confirmTarget.id}
+        name={confirmTarget.name || confirmTarget.prompt?.slice(0, 36) || "Session"} running={confirmLive}
+        working={["thinking", "tool_use"].includes(sessionActivity.get(confirmTarget.id)?.activity ?? "")}
+        onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
       <NewSessionModal
         isOpen={showNewSession}
         onClose={() => { setShowNewSession(false); setSessionDefaults(undefined); setLaunchTicket(null); }}

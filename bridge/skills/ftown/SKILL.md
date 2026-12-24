@@ -18,6 +18,8 @@ description: >-
 
 Setup points Claude and Codex to `~/.ftown/global.md` and `~/.ftown/bridge.md`. Use `ftown instructions show global|bridge --bridge <peer>` to read guidance over a paired direct link. Paired bridges automatically sync global guidance, with the newest edit winning on both machines. Use `ftown instructions sync global --bridge <peer>` for an immediate exchange. Bridge guidance stays local. In Computers, choose Edit agent instructions on the target bridge to edit either file.
 
+`ftown skills list` shows which agent skills a computer has, which harnesses and accounts read each one, and its state. It only reads. Add `--bridge <peer>` for another computer, `--all-bridges` to compare all of them (`!` marks copies that differ), `--harness <name>` to narrow it, `--project <folder>` for a project's skills, and `--json` for paths, accounts, sizes and content hashes. Computers that are offline or too old are named on stderr; do not read them as having no skills.
+
 Use `ftown start`, `ftown sessions`, `ftown harness`, and `ftown env`. Run `ftown --help`
 for command discovery; if it is missing from PATH, use `~/.ftown/ftown`.
 The bridge installs this skill at `~/.ftown/skills/ftown`, linked from
@@ -191,6 +193,8 @@ Use `ftown discuss link <thread-id> <ticket-id>` to connect existing work, `ftow
 The sidebar groups sessions by project, then sessions and their descendants across bridges. Supply `--project <name>` for a new root. A child inherits its root’s project. Use `--parent` for a local child or `--bridge <target> --parent` for a remote child. When the caller is a subsession, `--parent` makes that subsession the immediate manager. Its worker can delegate again on any paired bridge with nesting support. Trees support up to 32 parent links. Use an absolute `--workdir` on the destination. Account choices on a remote child come from its destination bridge. A worker reports results and routes questions to its immediate manager. Use the worker's owning bridge when addressing it by ID. Cross-bridge control requires enrolled bridges in the same workspace.
 
 For a worker that needs a folder from another machine, see **Copy a folder and launch a worker** in `references/sessions.md`. The recipient runs `ftown transfer receive`, the sender runs `ftown transfer send`, and the worker can start once the transfer reports `installed`. When the folder already exists on the destination, go straight to session creation. Use `ftown sessions list --remembered` to inspect last-known peer sessions from the local bridge.
+
+To reach a server that runs on another bridge, run `ftown forward <port> --bridge <target>` on the computer that should reach it, then use `http://localhost:<port>` there. Manage forwards with `ftown forward list` and `ftown forward stop <id>`.
 
 Read `references/sessions.md` for the session, mail and terminal command
 reference. Read `references/orchestrator.md` for practical worker coordination

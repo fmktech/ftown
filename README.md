@@ -185,6 +185,51 @@ recipient after correcting the installation problem, or use
 `ftown transfer discard <receive-id>` to remove the retained copy. The transfer
 creates a one-time snapshot. Stop writes to the source while it is being read.
 
+### Open a port of another bridge
+
+Run this on the computer where you want to reach the port. The other computer
+must be a bridge of the same workspace, and the server there must listen on
+its own localhost.
+
+```sh
+ftown forward 3000 --bridge mac-studio.local
+```
+
+Then open http://localhost:3000 on this computer. If port 3000 is already in
+use here, pick another local port:
+
+```sh
+ftown forward 3000 --bridge mac-studio.local --local-port 3001
+```
+
+The forward stays in place after the command ends and after a bridge restart.
+When a connection arrives, the bridge connects to the other computer again.
+Manage forwards with:
+
+```sh
+ftown forward list
+ftown forward list --json
+ftown forward stop <id>
+```
+
+The bridge listens on 127.0.0.1 and ::1 only. A forward works over the LAN, a
+direct connection, or through a third bridge of the workspace. Traffic is
+encrypted end to end. Forwards carry TCP only, so HTTP, WebSocket, SSH and
+database connections work, but UDP does not. A bridge allows at most 32
+forwards, 128 connections per link and 256 connections in total.
+
+A server that answers and closes the connection while the client is still
+uploading can cut its reply short when the reply is above about 128 KB.
+
+If a computer can only be reached through a third bridge and was away,
+connections to an existing forward can fail for a minute or more after it
+returns. Running `ftown forward` for it again starts a new attempt at once. If
+the first forward still exists, use another `--local-port`.
+
+To refuse forwards on a computer, set `FTOWN_PORT_FORWARD=0` for its bridge.
+A bridge always refuses to forward a port that it uses itself. Forwards are
+not reachable from the hosted browser or from a phone.
+
 ## Prerequisites
 
 - Bridge runtime with native ML-KEM support: Node.js 24.22.1 or later in the 24.x series, or Node.js 26.12.1 and later.
@@ -566,6 +611,19 @@ To sync immediately or inspect a peer’s machine-specific instructions:
 ftown instructions sync global --bridge studio
 ftown instructions show bridge --bridge studio
 ```
+
+### Agent skills on every computer
+
+`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers. Nothing is changed on any computer.
+
+```sh
+ftown skills list                       # this computer, with the skills of the current project folder
+ftown skills list --bridge studio       # another computer
+ftown skills list --all-bridges         # one column per computer; "!" marks copies with different content
+ftown skills list --harness codex --json
+```
+
+Copies are compared by content, so equal skills match whatever their folder, date or computer. Files such as `.DS_Store` and `.git` are ignored. Skills from plugins and claude.ai are listed as managed there. A computer that is offline or has an older ftown (before 0.30.121) is named, not shown as having no skills. Project skills are listed only for a folder you name with `--project`, or for the current folder. A skill with more than 2,000 files or 64 MB, or with links to files outside its folder, is listed but not compared. Which folders Kimi Code reads is not known yet. Only names, descriptions, paths, sizes, dates and content hashes leave a computer.
 
 ### Project workspaces and placement
 

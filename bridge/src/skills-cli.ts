@@ -1,0 +1,141 @@
+import { hostname } from 'node:os';
+import { isAbsolute, resolve } from 'node:path';
+import { apiResponse, loadPointer } from './cli-client.js';
+import { extractBridgeOption } from './peers-cli.js';
+import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
+import { compareSkills, installedReaders, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE } from './skills-protocol.js';
+
+export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
+
+List the agent skills of this computer: where each one is, which harnesses and accounts read it, and its state.
+Read only: nothing is changed.
+
+  --bridge <peer>    Another computer of this account (id, id prefix or name; see ftown bridges)
+  --all-bridges      Compare every computer: one row per skill, one column per computer, "!" where copies differ
+  --harness <name>   Only skills this harness reads (${SKILL_HARNESSES.join(', ')})
+  --project <folder> Include the skills of this project folder. For this computer alone the current folder is the default;
+                     for other computers give an absolute path
+  --json             Machine-readable output with every place, account, size, date and content hash`;
+
+export type SkillsAsk = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
+interface Options { target: string | null; all: boolean; json: boolean; harness?: string; project?: string }
+
+function parse(raw: string[]): Options {
+  const { args, target } = extractBridgeOption(raw);
+  if (args[0] !== 'list') throw new Error(args[0] ? `Unknown skills command "${args[0]}"` : 'Expected: ftown skills list');
+  const options: Options = { target: target ?? null, all: false, json: false };
+  for (let index = 1; index < args.length; index++) {
+    const [name, inline] = args[index].split(/=(.*)/s);
+    if (args[index] === '--all-bridges') options.all = true;
+    else if (args[index] === '--json') options.json = true;
+    else if (name === '--harness' || name === '--project') {
+      const value = inline ?? args[++index];
+      if (!value || value.startsWith('--')) throw new Error(`${name} needs a value`);
+      options[name === '--harness' ? 'harness' : 'project'] = value;
+    } else throw new Error(`Unknown option ${args[index]}`);
+  }
+  if (options.all && options.target) throw new Error('Use --bridge or --all-bridges, not both');
+  if (options.harness && !(options.harness in SKILL_FOLDERS)) throw new Error(`Unknown harness "${options.harness}" (known: ${SKILL_HARNESSES.join(', ')})`);
+  if (options.harness && !SKILL_FOLDERS[options.harness as keyof typeof SKILL_FOLDERS]) throw new Error(`Which folders ${options.harness} reads skills from is not known`);
+  if (options.target && options.project && !isAbsolute(options.project)) throw new Error('--project needs an absolute path for another computer');
+  return options;
+}
+
+const errorText = (body: unknown, status: number): string => {
+  const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  return typeof error === 'string' ? plainText(error, 500) : `HTTP ${status}`;
+};
+
+async function readComputer(ask: SkillsAsk, computer: { id: string; name: string }, bridge: string | null, project?: string, expected?: string): Promise<SkillComputer> {
+  let failure: { status: number; body: unknown } | undefined;
+  try {
+    const inventory = await collectSkills(async cursor => {
+      const body = { ...(cursor ? { cursor } : project && { project }) };
+      const answer = bridge === null ? await ask('POST', SKILLS_PATH, body)
+        : await ask('POST', '/api/peers/http', { bridge, method: 'POST', path: SKILLS_PATH, body, timeoutMs: 40_000 });
+      if (answer.status !== 200) { failure = answer; throw new Error(errorText(answer.body, answer.status)); }
+      return answer.body;
+    }, expected);
+    return { id: inventory.bridgeId, name: computer.name, status: 'ready', inventory };
+  } catch (error) {
+    // A bridge refuses a path it does not know, as every ftown before this list does.
+    const status = !failure ? 'error' : failure.status === 403 ? 'outdated' : failure.status === 503 || failure.status === 504 ? 'offline' : 'error';
+    return { ...computer, status, error: status === 'outdated' ? `its ftown is older than ${SKILLS_SINCE}` : error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function readComputers(ask: SkillsAsk, options: Options, here: { name: string; cwd: string }): Promise<SkillComputer[]> {
+  const local = { id: 'this', name: here.name };
+  if (!options.all && !options.target) return [await readComputer(ask, local, null, resolve(here.cwd, options.project ?? '.'))];
+  if (options.target) return [await readComputer(ask, { id: options.target, name: options.target }, options.target, options.project)];
+  const project = options.project && resolve(here.cwd, options.project);
+  const listed = await ask('GET', '/api/peers?probe=1');
+  if (listed.status !== 200) throw new Error(errorText(listed.body, listed.status));
+  const peers = (listed.body as { peers?: Array<{ bridgeId: string; label?: string; online?: boolean }> } | null)?.peers ?? [];
+  return Promise.all([readComputer(ask, local, null, project), ...peers.map(({ bridgeId, label, online }): Promise<SkillComputer> => {
+    const peer = { id: bridgeId, name: plainText(label || bridgeId, SKILL_NAME_CHARS) };
+    return online === false ? Promise.resolve({ ...peer, status: 'offline', error: 'did not answer' }) : readComputer(ask, peer, bridgeId, project, bridgeId);
+  })]);
+}
+
+function cellText(cell: SkillCell): string {
+  if (cell.state === 'missing') return '-';
+  if (cell.state === 'unknown') return '?';
+  const problem = cell.copies.find(copy => copy.state !== 'ok');
+  if (cell.state === 'broken' || cell.state === 'unchecked') return SKILL_STATE_TEXT[problem?.state ?? 'unreadable'].split(';')[0];
+  return cell.state === 'differs' ? `version ${cell.versions.join('+')}` : 'ok';
+}
+
+function table(rows: string[][]): string {
+  const widths = rows[0].map((_, column) => Math.max(...rows.map(row => row[column].length)));
+  return rows.map(row => row.map((value, column) => column === row.length - 1 ? value : value.padEnd(widths[column])).join('  ').trimEnd()).join('\n');
+}
+
+export async function runSkills(raw: string[], deps: { ask?: SkillsAsk; name?: string; cwd?: string; out?: (text: string) => void; err?: (text: string) => void } = {}): Promise<number> {
+  const out = deps.out ?? console.log;
+  const err = deps.err ?? console.error;
+  if (!raw.length || raw.includes('--help') || raw.includes('-h')) { out(skillsUsage); return 0; }
+  let options: Options;
+  try { options = parse(raw); }
+  catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }
+  try {
+    const pointer = deps.ask ? null : loadPointer();
+    const ask: SkillsAsk = deps.ask ?? ((method, path, body) => apiResponse(pointer!, method, path, body));
+    let computers = await readComputers(ask, options, { name: deps.name ?? hostname(), cwd: deps.cwd ?? process.cwd() });
+    if (options.harness) computers = computers.map(computer => computer.inventory
+      ? { ...computer, inventory: { ...computer.inventory, skills: computer.inventory.skills.filter(skill => readersOf([skill]).includes(options.harness!)) } } : computer);
+    const rows = compareSkills(computers);
+    const ready = computers.filter(computer => computer.status === 'ready');
+    if (options.json) {
+      out(JSON.stringify({ computers, skills: rows.map(({ cells, ...row }) => ({ ...row,
+        computers: cells.map(({ computerId, state, versions, copies }) => ({ id: computerId, state, versions, harnesses: readersOf(copies) })) })) }, null, 2));
+      return ready.length ? 0 : 1;
+    }
+    if (rows.length) {
+      if (options.all) out(table([['', 'SKILL', 'SOURCE', ...computers.map(computer => computer.name)],
+        ...rows.map(row => [row.differs ? '!' : '', row.name, row.plugin ?? SKILL_SOURCE_TEXT[row.source], ...row.cells.map(cellText)])]));
+      else out(table([['', 'SKILL', 'SOURCE', 'STATE', 'READ BY', 'FOLDER'], ...rows.flatMap(row => row.cells[0].copies.map(copy => {
+        const readers = installedReaders([copy], computers[0].inventory);
+        return [row.differs ? '!' : '', copy.name, copy.plugin ?? SKILL_SOURCE_TEXT[copy.source], SKILL_STATE_TEXT[copy.state].split(';')[0],
+          (readers.length ? readers : readersOf([copy]).map(reader => `(${reader})`)).join(', ') || '-', copy.places[0].path];
+      }))]));
+    } else if (ready.length) out('No skills found.');
+    const notes = [
+      ...rows.some(row => row.differs) ? ['"!" marks a skill whose copies have different content.'] : [],
+      ...options.all && rows.some(row => row.cells.some(cell => cell.state === 'missing' || cell.state === 'unknown')) ? ['"-" not there, "?" not known.'] : [],
+      ...!options.all && rows.some(row => row.cells[0].copies.some(copy => readersOf([copy]).length && !installedReaders([copy], computers[0].inventory).length))
+        ? ['(name): reads this folder, but its program was not found on the computer.'] : [],
+      ...rows.some(row => isManaged(row.source)) ? ['Skills from a plugin, claude.ai or an administrator are managed there.'] : [],
+      ...!options.harness ? SKILL_HARNESSES.filter(harness => ready.some(computer => computer.inventory!.harnesses.some(info => info.id === harness && !info.known && info.installed)))
+        .map(harness => `${harness}: which folders it reads skills from is not known.`) : [],
+      ...ready.filter(computer => computer.inventory!.incomplete).map(computer => {
+        const paths = computer.inventory!.issues.map(issue => `${issue.path} (${issue.problem})`);
+        return `${computer.name}: the list is not complete${paths.length ? `: ${paths.join(', ')}` : ''}.`;
+      }),
+    ];
+    if (notes.length) out((rows.length ? '\n' : '') + notes.join('\n'));
+    for (const computer of computers) if (computer.status !== 'ready') err(`${computer.name}: ${computer.status === 'outdated' ? 'update needed; ' : computer.status === 'offline' ? 'offline; ' : ''}${computer.error}`);
+    return ready.length ? 0 : 1;
+  } catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); return 1; }
+}

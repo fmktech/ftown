@@ -8,10 +8,10 @@ import { SessionStateIndicator } from "./SessionStateIndicator";
 afterEach(cleanup);
 
 describe("SessionStateIndicator", () => {
-  it("uses a static yellow dot for idle sessions", () => {
+  it("uses a static grey dot for idle sessions", () => {
     render(createElement(SessionStateIndicator, { status: "running", activity: "idle" }));
     const indicator = screen.getByTitle("Idle");
-    expect(indicator.className).toContain("status-dot-pending");
+    expect(indicator.className).toContain("status-dot-done");
     expect(indicator.className).not.toContain("animate-pending");
   });
 

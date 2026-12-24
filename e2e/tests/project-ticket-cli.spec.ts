@@ -6,12 +6,13 @@ import { expect } from "@playwright/test";
 import { test } from "../helpers/fixtures";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
 import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 
 async function command<T>(home: string, args: string[], sessionId?: string): Promise<T> {
   const { stdout } = await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), ...args, "--json"], {
-    env: { ...process.env, HOME: home, FTOWN_SESSION_ID: sessionId }, timeout: 45_000,
+    env: isolatedEnv(home, { FTOWN_SESSION_ID: sessionId }), timeout: 45_000,
   });
   return JSON.parse(stdout) as T;
 }
@@ -109,7 +110,7 @@ test("sessions manage a project discussion on a paired bridge and receive thread
     const extensionPath = join(E2E_DIR, "..", "bridge", "pi-extension", "ftown.js");
     const { registerFtownPiExtension } = await import(extensionPath);
     registerFtownPiExtension({ registerTool: (tool: Tool) => tools.push(tool), registerCommand() {}, on() {} }, {
-      harness: "omp", env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: workerId }, readBridgePointer: () => readBridgePointer(),
+      harness: "omp", env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: workerId }), readBridgePointer: () => readBridgePointer(),
     });
     const answer = "ARM smoke suite passed.";
     const result = await tools.find(tool => tool.name === "ftown_discuss")!.execute("verify-arm", {

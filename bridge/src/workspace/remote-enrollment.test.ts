@@ -14,6 +14,7 @@ import { initializeWorkspace } from './device.js';
 import { workspaceRendezvousCryptoAvailable } from './rendezvous-crypto.js';
 import { parseRemoteInviteSignal, REMOTE_INVITE_PATH, type RemoteInviteSignal } from './remote-enrollment-signal.js';
 import { rendezvousCapabilityDigest, rendezvousNamespace, type SignalFrame } from './rendezvous-wire.js';
+import { isolatedEnv } from '../../../scripts/test-env/real-config-env.mjs';
 
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL('../ftown-cli.ts', import.meta.url));
@@ -92,7 +93,7 @@ for (const role of ['client', 'bridge'] as const) test(`native ${role} CLI enrol
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'https://127.0.0.1:' + (server.address() as { port: number }).port;
-  const env = { ...process.env, NODE_EXTRA_CA_CERTS: join(base, 'tls.crt') };
+  const env = isolatedEnv(base, { NODE_EXTRA_CA_CERTS: join(base, 'tls.crt') });
   const start = (dir: string, args: string[], preload?: string) => {
     const imports = preload ? ['--import', 'tsx', '--import', preload] : ['--import', 'tsx'];
     const child = spawn(process.execPath, [...imports, cli, ...args], { env: { ...env, FTOWN_DATA_DIR: dir }, timeout: testTimeout });

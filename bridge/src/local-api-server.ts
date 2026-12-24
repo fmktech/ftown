@@ -9,6 +9,8 @@ import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from './ticket-no
 import { boardCommandForPath, PROJECT_DIRECTORY, PROJECT_MOVE, type ProjectDirectoryEntry } from './project-directory-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { mergeGlobal, readRevision } from './instructions.js';
+import { SKILLS_PATH } from './skills-protocol.js';
+import { skillsRequest, type SkillService } from './skill-inventory.js';
 import { peerResources, type HostResources } from './host-resources.js';
 import { sessionBlocksTicket } from './project-board-store.js';
 import { TransferJournal } from './folder-transfer-journal.js';
@@ -27,6 +29,8 @@ import { BridgeSecurityService, applicationJson, type LedgerStatus } from './sec
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH, peerRouteChannel } from './protocol/peer-routing.js';
 import type { PeerForwarder } from './peer-forward.js';
+import type { PortForwarder } from './port-forward.js';
+import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE } from './port-forward-protocol.js';
 import { executeSecurePacket } from './security/bridge/execute.js';
 import type { SecureExecutionObserver } from './security/bridge/execution-observer.js';
 import { observeHttpDelivery, scopedUpdateObserver } from './update-effects.js';
@@ -286,14 +290,17 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   private peerControl: PeerControl | null = null;
   /** Cross-bridge control: forwards the local CLI's requests to other bridges of this account. */
+  private skills?: SkillService;
   private hostResources?: () => Promise<HostResources>;
   private rememberedPeerSessions?: () => Promise<unknown[]>;
   private peerLinks: PeerLinks | null = null;
   private rendezvous?: WorkspaceRendezvous;
   private transfers: FolderTransfers | null = null;
   private peerForwarder?: Pick<PeerForwarder, 'handle'>;
+  private portForwarder?: Pick<PortForwarder, 'local' | 'handle'>;
 
-  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>): void {
+  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>, skills?: SkillService): void {
+    this.skills = skills;
     this.hostResources = hostResources;
     this.rememberedPeerSessions = remembered;
     this.peerControl = peers;
@@ -308,6 +315,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   /** Answers tunnel setup from other bridges; the security service admits it only on a pinned bridge link of its own. */
   setPeerForwarder(forwarder: Pick<PeerForwarder, 'handle'>): void { this.peerForwarder = forwarder; }
+
+  /** Serves `ftown forward` of this computer, and open requests of other bridges. */
+  setPortForwarder(forwarder: Pick<PortForwarder, 'local' | 'handle'>): void { this.portForwarder = forwarder; }
 
   private instructionTimer?: NodeJS.Timeout;
 
@@ -378,6 +388,27 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       return { status: 400, body: { error: transferError(error) } };
     }
   }
+
+  private async dispatchPortForward(message: VerifiedApplication, path: string): Promise<ApplicationJson> {
+    const { endpoint } = message.principal;
+    const wire = path === PORT_FORWARD_WIRE;
+    if (wire
+      ? endpoint.kind !== 'bridge' || !this.security!.peerBridges().some(peer => peer.endpoint.id === endpoint.id)
+      : endpoint.kind !== 'local-cli') {
+      return { status: 403, body: { error: 'permission_denied' } };
+    }
+    if (!this.portForwarder) return { status: 503, body: { error: 'Port forwarding is starting' } };
+    await this.security!.revalidate(message.principal);
+    const body = (message.application.data as { body?: ApplicationJson } | null)?.body;
+    if (!wire) {
+      const reply = await this.portForwarder.local(body);
+      return { status: reply.status, body: applicationJson(reply.body) };
+    }
+    // The stream is bound to the link this request arrived on: its inbound channel.
+    const { status } = await this.portForwarder.handle(endpoint.id, message.envelope.channel, body);
+    return { status, body: status === 200 ? { ok: true } : { error: 'port_forward_refused' } };
+  }
+
   /** GET /api/peers and POST /api/peers/http, for the OS-local CLI only (a browser or a peer bridge never relays through this bridge). */
   private async dispatchPeers(message: VerifiedApplication, method: string, path: string): Promise<ApplicationJson> {
     const url = new URL(path, 'http://localhost');
@@ -730,7 +761,17 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (!this.hostResources) return { status: 503, body: { error: 'Host resources unavailable' } };
       return { status: 200, body: applicationJson({ bridgeId: this.security.bridgeId, nestedSessions: true, resources: await this.hostResources() }) };
     }
+    if (routePath === SKILLS_PATH && route.method === 'POST') {
+      await this.security.revalidate(message.principal);
+      if (!this.skills) return { status: 500, body: { error: 'Skills unavailable' } };
+      let answer: { status: number; body: ApplicationJson };
+      try { answer = { status: 200, body: applicationJson(await this.skills.page(skillsRequest((message.application.data as { body?: unknown } | null)?.body))) }; }
+      catch (error) { answer = { status: 400, body: { error: error instanceof Error ? error.message : 'Skills unavailable' } }; }
+      await this.security.revalidate(message.principal);
+      return answer;
+    }
     if (routePath === TRANSFER_LOCAL || routePath === TRANSFER_WIRE) return this.dispatchTransfer(message, routePath);
+    if (routePath === PORT_FORWARD_LOCAL || routePath === PORT_FORWARD_WIRE) return this.dispatchPortForward(message, routePath);
     if (routePath === '/api/peers' || routePath.startsWith('/api/peers/')) return this.dispatchPeers(message, route.method, route.path);
     if ((route.method === 'PUT' || route.method === 'DELETE') && /^\/api\/sessions\/[A-Za-z0-9_-]{1,200}\/preview$/.test(route.path.split('?')[0])
       && message.principal.endpoint.kind !== 'local-cli') return { status: 403, body: { error: 'permission_denied', code: 'permission_denied' } };
