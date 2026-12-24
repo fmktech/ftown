@@ -1,4 +1,4 @@
-import { isFinishedNotice } from './finished-notice.js';
+import { isFinishedNotice, NOTICE_MESSAGE_MAX } from './finished-notice.js';
 import { legacyDateTimeSchema } from './zod-compat.js';
 import { open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -38,7 +38,7 @@ const answeredBySchema = z.object({
 const itemSchema = z.object({
   id: z.string(), sequence: z.number().int().positive(),
   type: z.enum(['permission_prompt', 'elicitation_dialog', 'agent_needs_input', 'ask_user']),
-  title: z.string().max(200), message: z.string().max(2000),
+  title: z.string().max(200), message: z.string().max(NOTICE_MESSAGE_MAX),
   createdAt: z.string(), lastSeenAt: z.string(), occurrences: z.number().int().positive(),
   acknowledgedAt: z.string().optional(), resolvedAt: z.string().optional(),
   resolution: z.enum(['manual', 'user_prompt', 'elicitation_complete', 'session_end', 'answered', 'tool_complete', 'replied']).optional(),

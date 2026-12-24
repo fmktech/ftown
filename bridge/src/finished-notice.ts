@@ -17,6 +17,9 @@ const ORDER = new RegExp("(^|[.!:;]\\s+|\\n)[\\s*\\d.)-]*(" + [
 const ENGLISH = /\b(the|and|are|were|with|this|that|from|all|have)\b/i;
 const FOREIGN_LETTER = /(?![A-Za-z])\p{L}/u;
 
+/** The bridge cuts a longer message here, so a text of this length may have lost its end, where a request usually stands. */
+export const NOTICE_MESSAGE_MAX = 2000;
+
 export interface NoticeText {
   type: string;
   title: string;
@@ -27,7 +30,7 @@ export interface NoticeText {
 
 /** Only a guess from the text, used because agents do not mark finished work. A marker from the agent should replace this call. */
 function textSaysFinished(title: string, message: string): boolean {
-  return FINISHED_TITLE.test(title.trim())
+  return FINISHED_TITLE.test(title.trim()) && message.length < NOTICE_MESSAGE_MAX
     && !ASKS_SOMETHING.test(message) && !ORDER.test(message) && ENGLISH.test(message) && !FOREIGN_LETTER.test(message);
 }
 

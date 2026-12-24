@@ -712,6 +712,33 @@ test('dismissing a finished note never closes an older open question or request'
   for (const id of [plain.id, asked.id]) assert.equal(events.find(e => e.id === id)?.resolvedAt, undefined);
 });
 
+test('a finished note is shown when nothing else is open', async t => {
+  const f = await fixture(t);
+  const done = (await f.store.record('s1', 'Notification', finishedNote()))!;
+  assert.equal((await f.store.explicitSnapshot('s1')).attention?.id, done.id);
+});
+
+test('an escalated note and a note with options count as questions, whatever their text says', async t => {
+  const f = await fixture(t);
+  const escalated = (await f.store.record('s1', 'Notification', finishedNote('The first part is in the shared folder.')))!;
+  await f.store.setRoute('s1', escalated.id, { escalatedAt: '2026-10-24T10:00:00.000Z' });
+  const asked = (await f.store.record('s1', 'Notification', finishedNote('The second part is in the shared folder.'), { prompt: mailPrompt() }))!;
+  const done = (await f.store.record('s1', 'Notification', finishedNote()))!;
+  assert.equal((await f.store.explicitSnapshot('s1')).attention?.id, asked.id);
+  await f.store.resolveExplicitThrough('s1', done.id);
+  const events = (await f.store.list('s1', { includeResolved: true })).events;
+  for (const id of [escalated.id, asked.id]) assert.equal(events.find(e => e.id === id)?.resolvedAt, undefined);
+});
+
+test('a text that was cut at the limit counts as a question, because its end is unknown', async t => {
+  const f = await fixture(t);
+  const cut = (await f.store.record('s1', 'Notification', finishedNote(`${'All the files are in the shared folder. '.repeat(60)}Which one should I publish?`)))!;
+  assert.equal(cut.message.length, 2000);
+  const done = (await f.store.record('s1', 'Notification', finishedNote()))!;
+  assert.equal((await f.store.explicitSnapshot('s1')).attention?.id, cut.id);
+  assert.equal((await f.store.resolveExplicitThrough('s1', done.id)).attention?.id, cut.id);
+});
+
 test('after a restart a dismissed note stays closed and the older question keeps its id', async t => {
   const f = await fixture(t);
   const asked = (await f.store.record('s1', 'Notification', needsInput('Which one?'), { prompt: mailPrompt() }))!;
