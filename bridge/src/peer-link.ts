@@ -46,6 +46,8 @@ const SEND_POLL_MS = 2;
 /** A link with data to send closes after this long without life. Node reports a TCP batch as sent only when all of it is, which can take most of a minute. */
 const LINK_STALL_MS = 60_000;
 const HELD_CHECK_MS = 5_000;
+/** A check that runs this much too late means that the process did not run: the computer slept. */
+const SLEPT_MS = 10_000;
 export const MAX_LINK_SDP_CHARS = 20_000;
 
 const HYBRID_ATTRIBUTE = 'a=x-ftown-peer-tls';
@@ -446,9 +448,11 @@ class PeerLink {
    *  counts; a buffer that emptied since the last check may have released the request just now, so its period starts again. */
   private watchSilence(pending: Pending, silentMs: number): void {
     const received = this.received, wasEmpty = this.observeSendBuffer() === 0;
+    const dueAt = this.owner.now() + silentMs;
     pending.silentTimer = setTimeout(() => {
       if (this.received !== received) return;
-      if ((this.observeSendBuffer() === 0 && wasEmpty) || this.stalled) this.close('no answer');
+      if (this.slept(dueAt)) this.watchSilence(pending, silentMs);
+      else if ((this.observeSendBuffer() === 0 && wasEmpty) || this.stalled) this.close('no answer');
       else this.watchSilence(pending, silentMs);
     }, silentMs);
   }
@@ -497,7 +501,13 @@ class PeerLink {
   /** Without a waiting frame or request nothing else would notice that written bytes never leave. An empty buffer is life, and a healthy link that
    *  is quiet empties its buffer, also through a tunnel. */
   private watchHeld(): void {
-    this.heldTimer = setInterval(() => { this.observeSendBuffer(); if (this.stalled) this.close('send stalled'); }, HELD_CHECK_MS);
+    let dueAt = this.owner.now() + HELD_CHECK_MS;
+    this.heldTimer = setInterval(() => {
+      this.slept(dueAt);
+      dueAt = this.owner.now() + HELD_CHECK_MS;
+      this.observeSendBuffer();
+      if (this.stalled) this.close('send stalled');
+    }, HELD_CHECK_MS);
     this.heldTimer.unref?.();
   }
 
@@ -553,6 +563,13 @@ class PeerLink {
 
   private get stalled(): boolean { return this.owner.now() - this.lifeAt >= LINK_STALL_MS; }
 
+  /** Whether a check that was due at `dueAt` runs only after a sleep. The stall period then starts again, because the socket had no chance to report yet. */
+  private slept(dueAt: number): boolean {
+    if (this.owner.now() - dueAt <= SLEPT_MS) return false;
+    this.lifeAt = this.owner.now();
+    return true;
+  }
+
   /** Hands the frame over at once when nothing waits and the buffer has room; otherwise it waits behind the frames that came before. */
   async sendBinary(frame: Buffer, signal: AbortSignal): Promise<void> {
     const dc = this.dc;
@@ -567,7 +584,7 @@ class PeerLink {
         abort = () => { this.waiting.delete(entry); reject(signal.reason); };
         signal.addEventListener('abort', abort, { once: true });
         this.waiting.add(entry);
-        this.sendTimer ??= setTimeout(() => this.sendWaiting(), SEND_POLL_MS);
+        this.pollLater();
       });
     } finally { signal.removeEventListener('abort', abort); }
   }
@@ -579,6 +596,12 @@ class PeerLink {
     if (!dc.sendMessageBinary!(frame) && !dc.isOpen()) throw new PeerLinkError('lost');
     this.sendLevel += frame.length;
     this.lastUsed = Date.now();
+  }
+
+  private pollLater(): void {
+    if (this.sendTimer) return;
+    const dueAt = this.owner.now() + SEND_POLL_MS;
+    this.sendTimer = setTimeout(() => { this.slept(dueAt); this.sendWaiting(); }, SEND_POLL_MS);
   }
 
   /** The only poller of a full link. A stall ends the link and not only its frames: the other end must learn that its streams are over. */
@@ -593,7 +616,7 @@ class PeerLink {
     }
     if (this.waiting.size === 0) return;
     if (this.stalled) this.close('send stalled');
-    else this.sendTimer ??= setTimeout(() => this.sendWaiting(), SEND_POLL_MS);
+    else this.pollLater();
   }
 
   private failWaiting(): void {

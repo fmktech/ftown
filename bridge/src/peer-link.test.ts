@@ -1266,11 +1266,13 @@ async function slowLink(t: TestContext, { dc = new SlowChannel(), fill = FULL + 
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const tick = async (ms: number) => { t.mock.timers.tick(ms); await settle(); };
   const advance = async (ms: number) => { for (let left = ms; left > 0; left -= 100) await tick(Math.min(left, 100)); };
+  /** The clock moves on while no timer runs, as when the computer sleeps; then everything that is due runs at once. */
+  const sleep = async (ms: number) => { t.mock.timers.setTime(Date.now() + ms); await tick(1); };
   const seen = async () => { await settle(); return outcomes.splice(0); };
   /** A request that stays unanswered; it rejects when the link closes. */
-  const request = () => { void b.links.exchange('other', envelope(self, other, outbound('lan')), 300_000, false, 15_000).then(() => {}, () => {}); };
+  const request = (timeoutMs = 300_000) => { void b.links.exchange('other', envelope(self, other, outbound('lan')), timeoutMs, false, 15_000).then(() => {}, () => {}); };
   const hold = () => b.links.holdLink(inbound('lan'));
-  return { b, dc, checks, send, hold, track, tick, advance, seen, settle, request, roster: (frame = 'frame') => sendRoster(frame), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
+  return { b, dc, checks, send, hold, track, tick, advance, sleep, seen, settle, request, roster: (frame = 'frame') => sendRoster(frame), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
     reason: () => /, ([^,]+)\)$/.exec(lines.at(-1) ?? '')?.[1], sent: () => dc.sent.splice(0).map(String) };
 }
 
@@ -1696,6 +1698,62 @@ test('a held link through a real third bridge empties its buffer after any traff
   assert.equal(ends[0].open(), true);
   pass(10_000);
   assert.equal(ends[0].open(), false);
+});
+
+for (const [name, fill, begin, checkMs] of [
+  ['a held link', 1_024, link => { link.hold(); }, 5_000],
+  ['a link with a waiting frame', FULL + 100, link => { void link.track('waits'); }, 0],
+  ['a link with an unanswered request', 1_024, link => { link.request(3_600_000); }, 0],
+] as [string, number, (link: Awaited<ReturnType<typeof slowLink>>) => void, number][]) {
+  const start = async (t: TestContext) => { const link = await slowLink(t, { fill }); begin(link); return link; };
+
+  test(`${name} with bytes to send survives a sleep of the computer when they leave after it wakes`, async t => {
+    const { dc, advance, sleep, open } = await start(t);
+    await advance(3_000);
+    await sleep(600_000);
+    assert.equal(open(), true);
+    await advance(1_000);
+    dc.buffered = 0;
+    await advance(19_000);
+    dc.receive(Buffer.of(0));
+    await advance(120_000);
+    assert.equal(open(), true);
+  });
+
+  test(`${name} whose bytes stay closes one period after the computer last woke`, async t => {
+    const { advance, sleep, open } = await start(t);
+    await advance(3_000);
+    await sleep(600_000);
+    await advance(30_000);
+    await sleep(600_000);
+    await advance(59_900);
+    assert.equal(open(), true);
+    await advance(checkMs + 200);
+    assert.equal(open(), false);
+  });
+
+  test(`${name} counts a delay of its check as sleep only above 10 s`, async t => {
+    for (const [delay, survives] of [[9_000, false], [10_200, true]] as const) {
+      t.mock.timers.reset();
+      const { advance, sleep, open } = await start(t);
+      await advance(59_900);
+      await sleep(delay);
+      assert.equal(open(), survives, `${delay} ms`);
+    }
+  });
+}
+
+test('an unanswered request with an empty buffer has a full period for its answer after the computer woke', async t => {
+  const { dc, advance, sleep, request, open, reason } = await slowLink(t, { fill: 1 });
+  dc.buffered = 0;
+  request(3_600_000);
+  dc.buffered = 0;
+  await advance(3_000);
+  await sleep(600_000);
+  await advance(14_900);
+  assert.equal(open(), true);
+  await advance(200);
+  assert.deepEqual([open(), reason()], [false, 'no answer']);
 });
 
 test('having no signaling path does not erase a refusal for 10 minutes, but the outcome of a later dial does', async t => {
