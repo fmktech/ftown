@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyAttentionHook } from './attention-events.js';
+import { freePort } from './free-port.test.js';
 import { hookHarness, installProxyStub } from './hook-stubs.test.js';
 
 const execFileAsync = promisify(execFile);
@@ -334,13 +335,10 @@ describe('muse hook scripts', () => {
 
   it('exits 0 fast when the bridge is unreachable', async () => {
     const stub = await startStubBridge();
-    const closedPort = stub.port;
-    await stub.close();
-    openStubs.pop();
     const result = await runScript(
       STOP_SCRIPT,
       STOP_STDIN,
-      scriptEnv(stub, { FTOWN_HOOK_PORT: String(closedPort) }),
+      scriptEnv(stub, { FTOWN_HOOK_PORT: String(await freePort()) }),
     );
 
     assert.equal(result.exitCode, 0);

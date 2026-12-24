@@ -366,6 +366,22 @@ gracefully, or use `ftown start --foreground` with a service manager or for
 interactive logs. For a custom data directory, use the same `--data-dir` with
 both commands. Its log is under that directory’s `logs/`.
 
+`ftown restart` restarts the background bridge with the options and environment
+it was started with. It runs the version that is now installed, so it also
+completes a manual upgrade. If that version cannot start, for example because it
+needs a newer Node, the running bridge says so and keeps running. Sessions in
+tmux keep running and reattach, and forwarded ports return, but connections that
+are open through them end. A restart would end direct sessions, so it needs
+`--force` while any are running. You can run it inside an ftown session. To
+change other options or environment variables, use `ftown stop`, then `ftown start`. Restart a foreground bridge from its
+terminal or service manager. `ftown restart` does not support Windows. A bridge
+from before 0.30.123 cannot restart itself: once, use `ftown stop`, then
+`ftown start` with your options.
+
+A bridge that was started through `npx` runs from the installed copy after a
+restart. It can then update itself, so automatic updates become active unless you
+started it with `--no-allow-updates` or add that option to `ftown restart`.
+
 `ftown start --solo` and `ftown start --local` remain foreground commands unless
 you pass `--background`. These modes can check npm at startup. Use `--no-update`
 to skip that check, or set `FTOWN_NO_AUTO_UPDATE=1` to also skip periodic
@@ -382,7 +398,7 @@ safely repeat them while preserving customized assets and saved data.
 
 Setup provides:
 
-- `ftown` — `setup`, `start`, `stop`, `sessions`, `harness`, and `env` commands (existing launchers remain compatible)
+- `ftown` — `setup`, `start`, `stop`, `restart`, `sessions`, `harness`, and `env` commands (existing launchers remain compatible)
 - `~/.ftown/harness-agent.md` — short pointer to the authoritative installed ftown skill
 - `~/.ftown/bridge.json` — port + token while bridge is running
 
@@ -555,7 +571,7 @@ instructions. If the latest release requires a newer Node version, upgrade Node
 on that computer before updating the bridge.
 
 `--allow-updates` and `--no-allow-updates` apply when a bridge starts. To change
-this for a running bridge, run `ftown stop` first.
+this for a background bridge, run `ftown restart` with the option.
 
 An update from 0.30.115 or later keeps the bridge's `FTOWN_` settings, its proxy
 variables, `SSH_AUTH_SOCK`, `NODE_EXTRA_CA_CERTS` and the variables that move an

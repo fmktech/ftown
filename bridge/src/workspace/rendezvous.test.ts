@@ -11,6 +11,7 @@ import { sealRendezvousDescription, workspaceRendezvousCryptoAvailable } from '.
 import { BROKER_MAX_GRANT_TTL_MS, newSignalId, parseBrokerRequest, rendezvousAddress, type SignalFrame } from './rendezvous-wire.js';
 import { resetBrokerGates } from './pq/broker-gate.js';
 import { WorkspaceRendezvous, type Introduction } from './rendezvous.js';
+import { waitUntil } from '../wait-until.test.js';
 
 const offerSdp = 'v=0\r\na=candidate:1 1 UDP 1 192.0.2.13 12345 typ host\r\n';
 const answerSdp = 'v=0\r\na=candidate:2 1 UDP 1 192.0.2.14 12345 typ host\r\n';
@@ -130,16 +131,6 @@ test('remote presence stays quiet while all enrolled bridges have direct links a
     workspaceId, generation: 1, revision: 1, head: newSignalId(), policy: 'strict', writerId: writer.id,
     leaseUntil: Date.now() + 60_000, members: [receiving, writer], revoked: [], rendezvousNamespace: newSignalId(),
   };
-  const healthy = Promise.withResolvers<void>();
-  const observedPoll = Promise.withResolvers<void>();
-  const deadline = setTimeout(() => {
-    const error = new Error('Presence loop did not observe both link states');
-    healthy.reject(error);
-    observedPoll.reject(error);
-  }, 15_000);
-  t.after(() => clearTimeout(deadline));
-  // Both deferred promises may be rejected by the deadline while the test waits for the earlier one.
-  void observedPoll.promise.catch(() => undefined);
   const operations: string[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
     const { type, kind } = JSON.parse(String(init.body));
@@ -148,7 +139,6 @@ test('remote presence stays quiet while all enrolled bridges have direct links a
     if (type === 'relay') return Response.json({ error: 'unavailable' }, { status: 503 });
     assert.equal(type, 'poll');
     assert.equal(kind, 'offer');
-    observedPoll.resolve();
     return Response.json({ frames: [] });
   });
   let healthyChecks = 0;
@@ -157,7 +147,7 @@ test('remote presence stays quiet while all enrolled bridges have direct links a
     dataDir, snapshot: () => roster, memberId: receiving.id, signingKey: loadPeerPqIdentity(dataDir)!.key,
     localOnly: false, brokerOrigin: 'https://broker.example', presence: true,
     linked: () => {
-      if (linked && ++healthyChecks === 2) healthy.resolve();
+      if (linked) healthyChecks++;
       return linked ? [writer.id] : [];
     },
     accept: async () => { throw new Error('Unexpected offer'); },
@@ -165,10 +155,10 @@ test('remote presence stays quiet while all enrolled bridges have direct links a
   });
   t.after(() => rendezvous.close());
   rendezvous.start();
-  await healthy.promise;
+  await waitUntil(() => healthyChecks >= 2);
   assert.deepEqual(operations, []);
   linked = false;
-  await observedPoll.promise;
+  await waitUntil(() => operations.includes('poll'));
   // Without a relay channel to the unlinked peer the bridge watches its broker mailbox.
   assert.deepEqual(operations, ['relay', 'credential', 'poll']);
 });

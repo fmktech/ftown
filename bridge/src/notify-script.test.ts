@@ -58,7 +58,6 @@ interface RunResult {
   stdout: string;
   stderr: string;
   stdinError: NodeJS.ErrnoException | undefined;
-  elapsedMs: number;
 }
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -134,7 +133,6 @@ function makeHarnessBin(): { bin: string; harness: string } {
 
 function runNotify(home: string, env: Record<string, string>, stdin: string): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const started = Date.now();
     const { bin, harness } = makeHarnessBin();
     // Environment is built from scratch so a real FTOWN_* bridge in the parent env cannot leak in.
     // PATH contains only the fake harness directory: jq and curl are unreachable.
@@ -157,7 +155,7 @@ function runNotify(home: string, env: Record<string, string>, stdin: string): Pr
     });
     child.on('close', (exitCode) => {
       clearTimeout(killTimer);
-      resolve({ exitCode, stdout, stderr, stdinError, elapsedMs: Date.now() - started });
+      resolve({ exitCode, stdout, stderr, stdinError });
     });
     child.stdin.end(stdin);
   });

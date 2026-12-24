@@ -14,6 +14,7 @@ import {
   connectBrowserSession, connectPairingSession, type BrowserSession, type TlsClientEngine, type TlsEngine,
 } from './pq/session-client.js';
 import { encodeMessage, type PasskeyAssertion, type RpcPath } from './pq/session-protocol.js';
+import { waitUntil } from '../wait-until.test.js';
 
 const wasmDir = new URL('../../../ui/wasm/ftown-tls/', import.meta.url);
 const { loadFtownTls } = await import(new URL('ftown-tls.node.mjs', wasmDir).href);
@@ -23,13 +24,6 @@ const hooks = { sha256: (b: Uint8Array) => lib.sha256(b) };
 const generateMlDsa = generateKeyPairSync as unknown as (type: 'ml-dsa-87') => { publicKey: KeyObject; privateKey: KeyObject };
 const newId = () => randomBytes(32).toString('base64url');
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-async function until(check: () => boolean, ms = 3000) {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error('Condition not reached');
-    await sleep(5);
-  }
-}
 
 const dirs: string[] = [];
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -235,7 +229,7 @@ test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked ros
   socket.onMessage(data => got.push(data));
   await socket.send('one');
   await socket.send('two');
-  await until(() => got.length === 2);
+  await waitUntil(() => got.length === 2);
   assert.deepEqual(got, ['echo:one', 'echo:two']);
   assert.equal(await s.offerDirect('v=0 offer'), 'answer:v=0 offer');
   const roster = await s.fetchRoster();
@@ -245,7 +239,7 @@ test('happy path: handshake, hello, nonce, unlock, rpc, socket echo, chunked ros
   const ended = closed(s);
   s.close();
   await ended;
-  await until(() => f.server.sessions() === 0);
+  await waitUntil(() => f.server.sessions() === 0);
   await assert.rejects(s.rpc('events', {}), /closed/);
   f.server.close();
 });
@@ -262,7 +256,7 @@ test('client pinning: wrong SPKI, wrong certificate hash, other server certifica
   const c = connect(other);
   await assert.rejects(c.session, /TLS failed/);
   assert.equal(c.signs.count, 0);
-  await until(() => f.server.sessions() === 0 && other.server.sessions() === 0);
+  await waitUntil(() => f.server.sessions() === 0 && other.server.sessions() === 0);
   f.server.close(); other.server.close();
 });
 
@@ -450,7 +444,7 @@ test('revocation: removing a member closes only its sessions; removing the unloc
   sb.onLocked(() => { locked = true; });
   f.snap = { ...f.snap, accounts: f.snap.accounts.map(a => a.id === f.account ? { ...a, credentials: a.credentials.filter(c => c.credentialId !== f.pk2.credentialId), revokedCredentials: [f.pk2.credentialId] } : a) };
   f.fire();
-  await until(() => locked);
+  await waitUntil(() => locked);
   await assert.rejects(sb.rpc('events', 2), /locked/);
   assert.equal(f.server.sessions(f.b.id), 1, 'locked, not closed');
   await sb.unlock(unlockWith(f.pk));
@@ -478,7 +472,7 @@ test('limits: fifth session per member, oversized message, slow hello, stalled h
   for (let i = 0; i < 4; i++) sessions.push(await connect(f).session);
   await assert.rejects(connect(f).session, /refused: unknown/);
   for (const s of sessions) s.close();
-  await until(() => f.server.sessions() === 0);
+  await waitUntil(() => f.server.sessions() === 0);
 
   const big = Buffer.alloc(4 + 16); big.writeUInt32BE(262_145);
   const so = await connect(f, { tls: tamperingEngine(bytes => (decode(bytes).t === 'ws-open' ? big : bytes)) }).session;
@@ -490,7 +484,7 @@ test('limits: fifth session per member, oversized message, slow hello, stalled h
   const stalled = connect(f);
   stalled.control.inject('a', 'stall');
   await assert.rejects(stalled.session);
-  await until(() => f.server.sessions() === 0);
+  await waitUntil(() => f.server.sessions() === 0);
   f.server.close();
 });
 
@@ -503,7 +497,7 @@ test('limits: output flood against a stalled carrier hits the queue cap', async 
   c.control.inject('b', 'stall');
   const ended = closed(s);
   await socket.send('flood');
-  await until(() => f.server.sessions() === 0);
+  await waitUntil(() => f.server.sessions() === 0);
   s.close();
   await ended;
   f.server.close();
@@ -566,7 +560,7 @@ for (const fault of ['drop', 'duplicate', 'corrupt'] as const) {
     const error = await ended;
     assert.ok(error instanceof Error);
     await first; await second;
-    await until(() => f.server.sessions() === 0);
+    await waitUntil(() => f.server.sessions() === 0);
     // Only an unaltered, first-delivered record may reach the application: the original copy of a duplicate.
     if (fault === 'duplicate') assert.deepEqual(f.calls.rpc.map(call => call.packet), [{ n: 1 }]);
     else assert.equal(f.calls.rpc.length, 0);
@@ -598,7 +592,7 @@ test('fifth unlock refusal is delivered before the session closes', async () => 
   const ended = closed(s);
   await assert.rejects(s.unlock(unlockWith(f.pkOther)), /Unlock refused/);
   await ended;
-  await until(() => f.server.sessions() === 0);
+  await waitUntil(() => f.server.sessions() === 0);
 });
 
 test('a v1 passkey unlock on an upgraded bridge receives a 12-hour deadline and the v1 response shape', async () => {
