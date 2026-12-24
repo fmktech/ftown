@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
@@ -119,8 +119,19 @@ test('real setup installers write each harness only to its own account directory
       { id: 'codex-work', harness: 'codex', configDir: codexAccount },
     ] });
     const deps = defaultDependencies();
+    // As left by an older version: without the hook for a turn that failed, and with one of the user's own.
+    const own = { matcher: '', hooks: [{ type: 'command', command: '/own/hook.sh' }] };
+    const notify = join(home, '.ftown', 'notify.sh');
+    mkdirSync(claudeAccount);
+    writeFileSync(join(claudeAccount, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ matcher: '', hooks: [{ type: 'command', command: notify, async: true }] }], StopFailure: [own] } }));
     await deps.integrations(packageRoot());
     deps.skillAndPath(packageRoot());
+    for (const dir of [claudeDefault, claudeAccount]) {
+      const { hooks } = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+      const commands = (event: string) => hooks[event].flatMap(entry => entry.hooks.map(hook => hook.command));
+      assert.equal(commands('Stop').filter(command => command === notify).length, 1);
+      assert.deepEqual(commands('StopFailure'), dir === claudeAccount ? ['/own/hook.sh', notify] : [notify]);
+    }
     for (const dir of [claudeDefault, claudeAccount]) assert.ok(existsSync(join(dir, 'settings.json')));
     for (const dir of [codexDefault, codexAccount]) assert.ok(existsSync(join(dir, 'hooks.json')));
     assert.ok(existsSync(join(claudeAccount, 'skills', 'ftown', 'SKILL.md')));

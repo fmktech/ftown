@@ -74,7 +74,8 @@ test('account setup installs hooks and a skill link in only the selected configu
     mkdirSync(other); writeFileSync(join(other, 'settings.json'), '{"untouched":true}');
     const results = await setupAccount({ id: 'selected', harness: 'claude', configDir: selected });
     assert.deepEqual(results.map(result => result.name), ['claude', 'skill']);
-    assert.ok(JSON.parse(readFileSync(join(selected, 'settings.json'), 'utf8')).hooks);
+    const { hooks } = JSON.parse(readFileSync(join(selected, 'settings.json'), 'utf8'));
+    for (const event of ['Stop', 'StopFailure']) assert.equal(hooks[event][0].hooks[0].command, join(home, '.ftown', 'notify.sh'));
     assert.ok(readlinkSync(join(selected, 'skills', 'ftown')));
     assert.equal(readFileSync(join(other, 'settings.json'), 'utf8'), '{"untouched":true}');
     assert.equal(existsSync(join(home, '.claude')), false);
