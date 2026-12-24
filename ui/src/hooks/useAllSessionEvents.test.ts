@@ -913,6 +913,28 @@ describe("durable explicit attention restoration", () => {
       expect(h.current()?.attention).toBeUndefined();
     });
 
+    it("returns to the slot when the bridge puts it before a new finished note, and the note follows after it", async () => {
+      vi.useFakeTimers();
+      try {
+        let current = question as typeof saved;
+        let sequence = 1;
+        const h = durableSetup(async command => {
+          if (command.type === "resolve_session_attention") current = finished as typeof saved;
+          return reply(current, sequence);
+        });
+        await settle();
+        sequence = 2;
+        act(() => h.publishSaved(finished as typeof saved));
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(h.current()?.attention?.attentionId).toBe(question.id);
+        await act(async () => { await h.result.current.clearSessionAttention("agent"); });
+        expect(h.current()?.attention?.attentionId).toBe(finished.id);
+        act(() => h.reconnect());
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+        expect(h.current()?.attention?.attentionId).toBe(finished.id);
+      } finally { vi.useRealTimers(); }
+    });
+
     it("is not replaced by a replay of the dismissed note", async () => {
       const h = await dismissFinished();
       act(() => h.publishSaved(finished as typeof saved));

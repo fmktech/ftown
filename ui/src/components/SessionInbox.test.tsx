@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { isFinishedNotice } from "../../../bridge/src/finished-notice";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import { queueSessionReply } from "@/lib/session-reply";
 import type { Command, Session } from "@/types";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { attentionAnswerSubmitResult, inboxEntries, inboxSections, isFinishedNotice, isWithParent, waitingInboxCount, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
+import { attentionAnswerSubmitResult, inboxEntries, inboxSections, isWithParent, waitingInboxCount, SessionInboxPage, SessionInboxTrigger, type InboxEntry } from "./SessionInbox";
 const session = (id: string, extra: Partial<Session> = {}): Session => ({ id, bridgeId: "b", name: id, status: "running", createdAt: "2026-01-01", updatedAt: "2026-01-01", ...extra });
 const entry = (id: string, timestamp = 1): InboxEntry => ({ session: session(id), bridgeName: "Laptop", notice: { type: "agent_needs_input", title: "Review", message: "Full message\n" + "x".repeat(300), receivedAt: timestamp } });
 const base = { onOpenSession: vi.fn(), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn(async (_entry: InboxEntry, _answers: AttentionAnswerEntry[]): Promise<AttentionAnswerSubmitResult> => ({ ok: true, message: "Answer sent to first." })) };

@@ -8,6 +8,7 @@ import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { BridgeInfo } from "@/hooks/useBridges";
 import type { Session } from "@/types";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
+import { isFinishedNotice } from "../../../bridge/src/finished-notice";
 import type { AnswerSessionAttentionResult } from "@/hooks/useAllSessionEvents";
 import { AttentionAnswerForm, type AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 
@@ -65,34 +66,6 @@ export function waitingInboxCount(entries: readonly InboxEntry[]): number {
 
 /** Titles the hook parser and the bridge fill in themselves. */
 const GENERIC_TITLES = new Set(["Session needs your input", "Session is asking a question"]);
-const FINISHED_TITLE = /^(work|task)\s+(complete|completed|done|finished)[.!]?$/i;
-/** Words that can carry a request or say that something is open, and every address to the reader. */
-const ASKS_SOMETHING = new RegExp("[?\\uFF1F\\u061F]|\\b(" + [
-  "you", "your", "yours", "please", "reply", "respond", "answer", "confirm", "tell me", "let me", "let us", "want me", "should (i|we)", "shall (i|we)", "can (i|we)", "may (i|we)",
-  "need", "needs", "needed", "required", "requires", "wait", "waits", "waiting", "await", "awaits", "awaiting", "pending", "blocked", "missing", "cannot", "can't", "can\u2019t", "unable", "until", "unless", "once",
-  "review", "approve", "approval", "permission", "sign[- ]?off", "go[- ]?ahead", "merge", "ready (to|for)", "choose", "choice", "pick", "decide", "decision", "which", "whether", "question", "questions",
-  "check", "look", "try", "say", "next", "help me", "help us", "input from", "feedback", "wanted", "or", "either",
-  "not", "\\w+n['\u2019]t", "expired", "fail", "fails", "failed", "failing", "failure", "broken", "red", "stopped", "stuck", "aborted", "incomplete", "unfinished", "remaining", "remains", "still", "except",
-].join("|") + ")\\b", "i");
-/** A sentence or a list item that starts with an order: "Deploy it with the script." */
-const ORDER = new RegExp("(^|[.!:;]\\s+|\\n)[\\s*\\d.)-]*(" + [
-  "add", "ask", "call", "change", "click", "close", "compare", "contact", "copy", "create", "delete", "deploy", "disable", "download", "enable", "fix", "give", "go", "grant", "install", "keep", "leave", "log in", "make", "move",
-  "open", "pay", "provide", "publish", "push", "read", "release", "remove", "rename", "restart", "restore", "rotate", "run", "see", "send", "set", "sign in", "start", "stop", "switch", "take", "test", "turn", "update", "upload", "use", "verify", "visit", "write",
-].join("|") + ")\\b", "i");
-/** Common English words, and no letter outside A to Z: the words above say nothing about a text in another language. */
-const ENGLISH = /\b(the|and|are|were|with|this|that|from|all|have)\b/i;
-const FOREIGN_LETTER = /(?![A-Za-z])\p{L}/u;
-/**
- * A note that only reports finished work. The bridge has no marker for it, so this needs the usual title, no question
- * attached and an English text that asks for nothing. Any doubt leaves it among the questions, and the row of a finished
- * note shows its text without a tap, because a list of words cannot recognise every request.
- */
-export function isFinishedNotice(notice: ManualInputNotice): boolean {
-  return notice.type === "agent_needs_input" && !notice.prompt && !notice.escalatedAt
-    && FINISHED_TITLE.test(notice.title.trim())
-    && !ASKS_SOMETHING.test(notice.message) && !ORDER.test(notice.message) && ENGLISH.test(notice.message) && !FOREIGN_LETTER.test(notice.message);
-}
-
 const ROW_TEXT = 600;
 /** The text on a finished row: all of it. A very long one loses its middle, never the end, where a request usually stands. */
 function rowText(message: string): string {
