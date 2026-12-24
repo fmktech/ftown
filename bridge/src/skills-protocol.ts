@@ -64,7 +64,8 @@ export const skillsPageSchema = z.object({
   issues: z.array(z.object({ path: text(SKILL_PATH_CHARS), problem: z.enum(['unreadable', 'too-many', 'timed-out']).catch('unreadable') })).max(50),
   /** A change of a shared skill that did not end; the start of the bridge or the next change finishes or undoes it. */
   interrupted: z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), at: count }).optional(),
-  /** How the last interrupted change ended. */ recovered: z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']), at: count }).optional(),
+  /** How the last interrupted change ended. */ recovered: z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']), at: count, kept: text(SKILL_PATH_CHARS).optional() }).optional(),
+  /** Old folders of a made change that wait for the backup, because it could not be written. */ unfinished: z.array(text(SKILL_PATH_CHARS)).max(500).optional(),
   /** Folder with what changes replaced, when there is one. ftown never empties it. */ backups: text(SKILL_PATH_CHARS).optional(),
   /** ftown's record of shared skills cannot be read. */ sharedUnreadable: z.boolean().optional(),
   total: count, skills: z.array(skillSchema).max(5_000), nextCursor: z.string().max(100).nullable(),
@@ -75,7 +76,8 @@ export const SKILLS_CHANGE_PATH = '/api/skills/change';
 /** First bridge version that answers a change request. */
 export const SKILLS_CHANGE_SINCE = '0.30.125';
 const place = text(SKILL_PATH_CHARS);
-const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']) }).optional();
+const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']),
+  /** Where an edit made meanwhile was put. */ kept: place.optional() }).optional();
 export const skillChangeSchema = z.object({
   bridgeId: z.string().max(200), action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS),
   /** Names exactly this plan. A change is made only for a digest that still fits. */ digest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -84,7 +86,7 @@ export const skillChangeSchema = z.object({
   conflict: z.array(z.object({ paths: z.array(place).max(500), files: count, bytes: count, modifiedAt: count.nullable(), readable: z.boolean(),
     /** Installed harnesses and accounts that use this copy now. */ readers: z.array(readerSchema).max(50) })).max(500),
   files: z.array(z.object({ path: place, bytes: count, script: z.boolean() })).max(500), fileCount: count, bytes: count,
-  steps: z.array(z.object({ path: place, to: z.enum(['link', 'copy', 'nothing']), was: z.enum(['nothing', 'folder', 'link', 'own-link']) })).max(1_000),
+  steps: z.array(z.object({ path: place, to: z.enum(['link', 'copy', 'nothing']), was: z.enum(['nothing', 'folder', 'link', 'own-link']), /** What to know about it before saying yes. */ note: text(200).optional() })).max(1_000),
   /** Places that stay as they are, and why. */ left: z.array(z.object({ path: place, reason: text(500) })).max(1_000),
   /** Harnesses that were not chosen but read one of the folders. */ alsoRead: z.array(id).max(50),
   /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),

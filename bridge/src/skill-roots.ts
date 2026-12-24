@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { HarnessAccount } from './accounts.js';
 import { claudeConfigDir, codexHome, opencodeConfigDir, xdgConfigHome } from './config-dirs.js';
@@ -107,10 +108,16 @@ export const SKILL_HARNESSES = Object.keys(SKILL_FOLDERS) as SkillHarness[];
 export interface RootReader extends SkillReader { depth: number }
 export interface SkillRoot { path: string; source: SkillSource; readers: RootReader[] }
 
-/** Each harness's configuration folders: the default one and every registered account. */
+const realFolder = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
+/**
+ * Each harness's configuration folders: the default one and every registered account. A session of an account names that
+ * account's folder in the environment; the default is then still the standard folder.
+ */
 export function accountDirs(harness: 'claude' | 'codex', dirs: Dirs, accounts: readonly HarnessAccount[]): AccountDir[] {
-  return [{ account: 'default', dir: SKILL_FOLDERS[harness]!.account!.dir(dirs) },
-    ...accounts.filter(account => account.harness === harness).map(({ id, configDir }) => ({ account: id, dir: configDir }))];
+  const own = accounts.filter(account => account.harness === harness).map(({ id, configDir }) => ({ account: id, dir: configDir }));
+  const { dir } = SKILL_FOLDERS[harness]!.account!;
+  const named = dir(dirs);
+  return [{ account: 'default', dir: own.some(account => realFolder(account.dir) === realFolder(named)) ? dir({ ...dirs, env: {} }) : named }, ...own];
 }
 
 /** Every skills folder once, with all the harnesses and accounts that read it. */

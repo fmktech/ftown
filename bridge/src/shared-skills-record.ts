@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, readlink, realpath, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { SKILL_CHANGES, SKILL_NAME_CHARS, type SkillInventory } from './skills-protocol.js';
@@ -8,6 +8,11 @@ import { SKILL_CHANGES, SKILL_NAME_CHARS, type SkillInventory } from './skills-p
 export const sharedFolder = (home: string, name = '') => join(home, '.ftown', 'shared-skills', name);
 export const recordPath = (home: string) => join(home, '.ftown', 'shared-skills.json');
 export const journalPath = (home: string) => join(home, '.ftown', 'shared-skills', '.pending.json');
+/** Changes that are made, but whose old folders could not be moved to the backup yet. */
+export async function unfinishedPaths(home: string): Promise<string[]> {
+  const names = await readdir(sharedFolder(home)).catch(error => { if (absent(error)) return [] as string[]; throw error; });
+  return names.filter(name => /^\.unfinished-[0-9a-f-]+\.json$/.test(name)).map(name => sharedFolder(home, name));
+}
 export const backupFolder = (home: string) => join(home, '.ftown', 'skill-backups');
 
 /** Also a folder name on every system: no separators, no leading dot, nothing a shell or terminal treats specially. */
@@ -27,7 +32,7 @@ const recordSchema = z.looseObject({
   /** The last change that was completed; tells an interrupted one which side of its commit it is on. */ operation: z.string().nullable(),
   skills: z.record(skillNameSchema, entrySchema),
   /** How the last interrupted change ended, until the next change. */
-  recovered: z.looseObject({ action: z.enum(SKILL_CHANGES), name: z.string(), result: z.enum(['finished', 'undone']), at: time }).optional(),
+  recovered: z.looseObject({ action: z.enum(SKILL_CHANGES), name: z.string(), result: z.enum(['finished', 'undone']), at: time, kept: z.string().optional() }).optional(),
   /** Removed on purpose, so another computer does not bring them back. */
   removed: z.record(skillNameSchema, z.looseObject({ hash: z.string(), at: time, by: z.string() })),
 });
@@ -40,6 +45,7 @@ export type SharedRecord = z.infer<typeof recordSchema>;
  */
 const stepSchema = z.object({
   path: z.string(), aside: z.string().optional(), next: z.string().optional(),
+  /** Fingerprint of the folder at `next` before anyone could edit it. */ made: z.string().optional(),
   /** Set for a link ftown makes. */ target: z.string().optional(),
   /** Set for what is moved aside: a link of ftown is dropped, anything else goes to the backup. */
   old: z.union([z.object({ own: z.string() }), z.object({ backup: z.string() })]).optional(),
@@ -63,14 +69,14 @@ export async function readRecord(home: string): Promise<SharedRecord> {
   const version = (value as { version?: unknown } | null)?.version;
   if (typeof version === 'number' && version > 1) throw new Error(`${recordPath(home)} was written by a newer ftown; update ftown on this computer`);
   const parsed = recordSchema.safeParse(value);
-  if (!parsed.success) throw new Error(`${recordPath(home)} is damaged; nothing was changed`);
+  if (!parsed.success) throw new Error(`${recordPath(home)} is damaged; nothing was changed. Restore it, or move it away: links and copies stay, and the skills can be shared again`);
   return parsed.data;
 }
-export async function readJournal(home: string): Promise<Journal | null> {
-  const value = await readJson(journalPath(home));
+export async function readJournal(home: string, path = journalPath(home)): Promise<Journal | null> {
+  const value = await readJson(path);
   if (value === undefined) return null;
   const parsed = journalSchema.safeParse(value);
-  if (!parsed.success) throw new Error(`${journalPath(home)} is damaged; nothing was changed`);
+  if (!parsed.success) throw new Error(`${path} is damaged; nothing was changed. It names the folders of an interrupted change: put the .ftown-old folders back by hand, then move this file away`);
   return parsed.data;
 }
 
@@ -95,15 +101,18 @@ export async function isOwnLink(path: string, target: string): Promise<boolean> 
 
 /** What the list says about sharing. Never throws: a damaged record is a fact to show, not a reason to list nothing. */
 export async function readSharedState(home: string): Promise<{
-  skills: Record<string, SharedEntry & { changed: string[] }>; folder: (name: string) => string; interrupted?: SkillInventory['interrupted']; recovered?: SkillInventory['recovered']; backups: boolean; damaged: boolean;
+  skills: Record<string, SharedEntry & { changed: string[] }>; folder: (name: string) => string; interrupted?: SkillInventory['interrupted']; recovered?: SkillInventory['recovered']; unfinished: string[]; backups: boolean; damaged: boolean;
 }> {
   const base = await realpath(sharedFolder(home)).catch(() => sharedFolder(home));
   let damaged = false;
   const [record, journal] = await Promise.all([readRecord(home), readJournal(home)].map(read => read.catch(() => { damaged = true; return null; }))) as [SharedRecord | null, Journal | null];
+  const unfinished: string[] = [];
+  for (const path of await unfinishedPaths(home).catch(() => [])) for (const { aside } of (await readJournal(home, path).catch(() => null))?.steps ?? [])
+    if (aside && await lstat(aside).then(() => true, () => false)) unfinished.push(aside);
   const skills = Object.fromEntries(await Promise.all(Object.entries(record?.skills ?? {}).map(async ([name, entry]) => {
     const own = await Promise.all(entry.links.map(link => isOwnLink(link.path, link.target)));
     return [name, { ...entry, changed: entry.links.filter((_, index) => !own[index]).map(link => link.path) }] as const;
   })));
-  return { skills, folder: name => join(base, name), damaged, backups: await lstat(backupFolder(home)).then(() => true, () => false),
-    ...(record?.recovered && { recovered: { action: record.recovered.action, name: record.recovered.name, result: record.recovered.result, at: record.recovered.at } }), ...(journal && { interrupted: { action: journal.action, name: journal.name, at: journal.at } }) };
+  return { skills, folder: name => join(base, name), damaged, unfinished, backups: await lstat(backupFolder(home)).then(() => true, () => false),
+    ...(record?.recovered && { recovered: { action: record.recovered.action, name: record.recovered.name, result: record.recovered.result, at: record.recovered.at, ...(record.recovered.kept && { kept: record.recovered.kept }) } }), ...(journal && { interrupted: { action: journal.action, name: journal.name, at: journal.at } }) };
 }

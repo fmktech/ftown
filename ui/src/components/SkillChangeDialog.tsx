@@ -22,8 +22,8 @@ const TITLE: Record<SkillAction["kind"], (name: string, computer: string) => str
 };
 const INTRO: Record<SkillChange, string> = {
   share: "ftown keeps one copy on this computer and links it for the harnesses you choose. An edit then counts for all of them.",
-  unshare: "Every place gets its own copy back, so no harness loses the skill.",
-  remove: "No harness on this computer has the skill afterwards. A backup is kept.",
+  unshare: "Every place with a link gets its own copy of the skill as it is now.",
+  remove: "The shared copy and the links of ftown go. A backup is kept.",
 };
 const BUTTON: Record<SkillChange, string> = { share: "Share", unshare: "Stop sharing", remove: "Remove" };
 const DONE: Record<SkillChange, string> = { share: "Shared", unshare: "No longer shared", remove: "Removed" };
@@ -188,7 +188,8 @@ export function SkillChangeDialog({ action, harnesses: info = [], send, blocked,
     {!done && kind !== "diff" && <p>{INTRO[kind]}</p>}
     {recovered && <p>{recovered}</p>}
     <div role="status">{busy && <p>{busy === "looking" ? "Looking at the folders…" : busy === "comparing" ? "Comparing…" : "Changing…"}</p>}
-      {done && <><p className="skill-done">{skillDoneText(plan)}</p>{plan.unfinished && <p>{SKILL_UNFINISHED_TEXT}</p>}</>}
+      {done && <><p className="skill-done">{skillDoneText(plan)}</p></>}
+      {plan?.unfinished && <p>{SKILL_UNFINISHED_TEXT}</p>}
       {plan?.nothing && <p>It is already shared like this. There is nothing to do.</p>}</div>
     {error && <p role="alert" className="skills-problem">{error.text}</p>}
     {conflict.length > 0 && !done && <fieldset className="skill-pick" disabled={changing}><legend>This computer has {conflict.length} different versions. Which one do you want to keep?</legend>

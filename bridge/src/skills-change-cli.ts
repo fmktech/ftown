@@ -128,13 +128,14 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       }
       return 1;
     }
+    if (plan.unfinished) err(SKILL_UNFINISHED_TEXT);
     if (plan.nothing) { out(json ? JSON.stringify(plan, null, 2) : [`${plan.name} is already shared like this. Nothing to do.`, ...leftText(plan)].join('\n')); return 0; }
     if (!json) out(planText(plan));
     if (options.dryRun) { out(json ? JSON.stringify(plan, null, 2) : '\nNothing was changed (--dry-run).'); return 0; }
     if (!options.yes) {
       const confirm = deps.confirm ?? (!deps.ask && !json && process.stdin.isTTY ? askOnTerminal : undefined);
       if (confirm) { if (!await confirm(`${request.action === 'share' ? 'Share' : request.action === 'unshare' ? 'Stop sharing' : 'Remove'} ${plan.name}?`)) { err('Nothing was changed.'); return 1; } }
-      else if (request.action !== 'unshare') {
+      else {
         if (json) out(JSON.stringify(plan, null, 2));
         err(`Nothing was changed. Look at the files and places${request.action === 'share' ? ', the scripts too' : ''}, then use --yes to ${request.action} it.`);
         return 1;
@@ -144,7 +145,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
     if (!done.done) throw new Error('The skill was not changed; look at it again');
     if (json) out(JSON.stringify(done, null, 2));
     else out(`\n${skillDoneText(done)}`);
-    if (done.unfinished) err(SKILL_UNFINISHED_TEXT);
+    if (done.unfinished && !plan.unfinished) err(SKILL_UNFINISHED_TEXT);
     return 0;
   } catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); return 1; }
 }

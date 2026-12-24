@@ -87,8 +87,8 @@ export async function readTree(path: string, strict: boolean): Promise<SkillTree
   return tree;
 }
 
-/** Exactly what lies at a path, links by their text: the same before and after it is moved, and different after any edit. */
-export async function fingerprint(path: string): Promise<string> {
+/** Exactly what lies at a path, links by their text: the same before and after it is moved, and different after any edit. `everything` includes what the list ignores, such as .git. */
+export async function fingerprint(path: string, everything = false): Promise<string> {
   const info = await lstat(path).catch(error => { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null; throw error; });
   if (!info) return 'nothing';
   if (info.isSymbolicLink()) return `link ${await readlink(path)}`;
@@ -97,7 +97,7 @@ export async function fingerprint(path: string): Promise<string> {
   const pending = [''];
   for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
     for await (const entry of await opendir(join(path, folder))) {
-      if (CLUTTER.has(entry.name)) continue;
+      if (!everything && CLUTTER.has(entry.name)) continue;
       const name = join(folder, entry.name);
       const full = join(path, name);
       if (entry.isDirectory()) { pending.push(name); lines.push(`folder ${JSON.stringify(name)}\n`); }

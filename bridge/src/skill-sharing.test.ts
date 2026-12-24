@@ -409,3 +409,128 @@ test('a list asked for after a change is not answered by a scan that began befor
   await before;
   assert.equal(scans, 2);
 });
+
+test('an edit made while a change is put back is kept and its place is named, also inside .git', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.run({ action: 'share', name: 'pdf' });
+  const shared = await f.state();
+  let placed = 0, edited = false;
+  const failure = await f.run({ action: 'unshare', name: 'pdf' }, { checkpoint: async step => {
+    if (step === 'switched' && ++placed === 2) throw new Error('stop');
+    // Between the decision to move the new folder away and the move itself.
+    if (step === 'moving' && !edited) { edited = true; await f.write('.agents/skills/pdf/late.txt', 'late'); await f.write('.claude/skills/pdf/late.txt', 'late'); }
+  } }).then(() => assert.fail('must stop'), error => error as Error);
+  const folder = /What was edited meanwhile is in ~\/(\S+)$/.exec(failure.message)?.[1];
+  assert.ok(folder, failure.message);
+  assert.deepEqual(await f.state(), shared);
+  const kept = await readdir(join(f.home, folder), { recursive: true });
+  assert.equal(kept.filter(path => path.endsWith('late.txt')).length, 2);
+
+  // A commit after a crash, before the next start.
+  placed = 0;
+  await refused(f.run({ action: 'unshare', name: 'pdf' }, { checkpoint: step => { if ((step === 'switched' && ++placed === 2) || step === 'moving') throw new Error('stop'); } }), /Nothing is lost/);
+  await f.write('.claude/skills/pdf/.git/commit', 'work');
+  const ended = await createSkillSharing(f.options).resume();
+  assert.match(ended!, /unshare pdf was undone; what was edited meanwhile is in ~\/\.ftown\/skill-backups\/pdf\//);
+  assert.deepEqual(await f.state(), shared);
+  const notice = (await f.scan()).recovered!;
+  assert.equal((await readdir(join(f.home, notice.kept!.slice(2)), { recursive: true })).filter(path => path.endsWith('.git/commit')).length, 1);
+});
+
+test('the default account stays the standard folder in a session of another account', async t => {
+  for (const [harness, variable] of [['claude', 'CLAUDE_CONFIG_DIR'], ['codex', 'CODEX_HOME']] as const) {
+    const f = await fixture(t);
+    await f.write('dev/pdf/SKILL.md', matter('pdf'));
+    const accounts: HarnessAccount[] = [{ id: 'work', harness, configDir: join(f.home, 'work') }];
+    await f.run({ action: 'share', name: 'pdf', from: '~/dev/pdf', harnesses: [harness], accounts: ['default'] }, { accounts });
+    await symlink('work', join(f.home, 'alias')); await mkdir(join(f.home, 'work'));
+    for (const dir of ['work', 'alias']) {
+      const env = { ...f.options.env, [variable]: join(f.home, dir) };
+      assert.deepEqual(await createSkillSharing({ ...f.options, env, accounts }).catchUp(), []);
+      assert.equal(await f.missing('work/skills/pdf'), true);
+      assert.equal(await f.missing(`.${harness}/skills/pdf`), false);
+    }
+  }
+});
+
+test('a link the user made to the shared copy becomes a copy too, or is named', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.write('.grok/skills/keep.txt', '');
+  const share = async () => {
+    await f.run({ action: 'share', name: 'pdf' });
+    await symlink('../../.ftown/shared-skills/pdf', join(f.home, '.grok/skills/mine'));
+    await rm(join(f.home, '.agents/skills/pdf'), { recursive: true });
+    await symlink(join(f.home, '.ftown/shared-skills/pdf'), join(f.home, '.agents/skills/pdf'));
+  };
+  await share();
+  const done = await f.run({ action: 'unshare', name: 'pdf' });
+  assert.deepEqual(done.left, []);
+  assert.deepEqual(done.steps.filter(step => step.note).map(step => step.path).sort(), ['~/.agents/skills/pdf', '~/.grok/skills/mine']);
+  for (const path of ['.claude/skills/pdf', '.agents/skills/pdf', '.grok/skills/mine']) {
+    assert.equal((await lstat(join(f.home, path))).isDirectory(), true);
+    assert.equal(await f.read(`${path}/SKILL.md`), matter('pdf'));
+  }
+  await rm(join(f.home, '.grok/skills/mine'), { recursive: true });
+  await share();
+  const removed = await f.run({ action: 'remove', name: 'pdf' });
+  assert.deepEqual(removed.left.map(place => place.path).sort(), ['~/.agents/skills/pdf', '~/.grok/skills/mine']);
+  assert.ok(removed.left.every(place => /points to nothing afterwards/.test(place.reason)));
+});
+
+test('the plan says when other content is replaced, why a link goes, and what remove leaves', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf', 'one'));
+  await f.write('.agents/skills/pdf/SKILL.md', matter('pdf', 'two'));
+  const plan = await f.ask({ action: 'share', name: 'pdf', from: '~/.claude/skills/pdf' });
+  assert.deepEqual(plan.steps.map(step => [step.path, step.note]), [['~/.ftown/shared-skills/pdf', undefined], ['~/.agents/skills/pdf', 'its content is different'], ['~/.claude/skills/pdf', undefined]]);
+  await f.run({ action: 'share', name: 'pdf', from: '~/.claude/skills/pdf' });
+  await rm(join(f.home, 'bin/codex'));
+  const gone = await f.ask({ action: 'share', name: 'pdf' });
+  assert.equal(gone.nothing, true, 'a program that is only missing from PATH costs no link');
+  assert.deepEqual(gone.left, [{ path: '~/.agents/skills/pdf', reason: 'no harness that reads this folder was found; the link stays' }]);
+  await f.write('bin/codex', '#!/bin/sh\n', 0o755);
+  const fewer = await f.ask({ action: 'share', name: 'pdf', harnesses: ['claude'] });
+  assert.deepEqual(fewer.steps.map(step => [step.path, step.to, step.note]), [['~/.agents/skills/pdf', 'nothing', 'not chosen']]);
+  await f.write('.grok/skills/pdf/SKILL.md', matter('pdf', 'three'));
+  assert.deepEqual((await f.ask({ action: 'remove', name: 'pdf' })).left.map(place => place.path), ['~/.grok/skills/pdf']);
+});
+
+test('a backup that cannot be written stops no other change and is tried again', { skip: process.getuid?.() === 0 }, async t => {
+  const f = await fixture(t);
+  for (const name of ['pdf', 'csv']) await f.write(`.claude/skills/${name}/SKILL.md`, matter(name));
+  let folder = '';
+  const done = await f.run({ action: 'share', name: 'pdf' }, { checkpoint: async step => {
+    if (step !== 'committed') return;
+    const parent = join(f.home, '.ftown/skill-backups/pdf');
+    folder = join(parent, (await readdir(parent))[0]);
+    await chmod(folder, 0o555);
+  } });
+  assert.deepEqual([done.done, done.unfinished], [true, true]);
+  const listed = await f.scan();
+  assert.equal(listed.interrupted, undefined);
+  assert.match(listed.unfinished![0], /^~\/\.claude\/\.ftown-old-/);
+  const other = await f.run({ action: 'share', name: 'csv' });
+  assert.deepEqual([other.done, other.unfinished], [true, true]);
+  await chmod(folder, 0o755);
+  assert.equal((await f.ask({ action: 'share', name: 'csv' })).unfinished, undefined);
+  assert.equal((await f.scan()).unfinished, undefined);
+  assert.ok((await readdir(folder, { recursive: true })).some(path => path.endsWith('SKILL.md')));
+});
+
+test('names of object members and names that differ only in case are safe; leftovers of a kill are cleared', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.write('.claude/skills/constructor/SKILL.md', matter('constructor'));
+  await f.write('dev/PDF/SKILL.md', matter('PDF'));
+  await refused(f.ask({ action: 'remove', name: 'constructor' }), /constructor is not shared/);
+  await refused(f.ask({ action: 'share', name: 'pdf', harnesses: ['constructor'] }), /Unknown harness/);
+  await f.run({ action: 'share', name: 'constructor' });
+  await f.run({ action: 'remove', name: 'constructor' });
+  await f.run({ action: 'share', name: 'pdf' });
+  await refused(f.ask({ action: 'share', name: 'PDF', from: '~/dev/PDF' }), /pdf is shared already/);
+  await f.write('.ftown/shared-skills/.pending.json.1234.tmp', '{');
+  await f.ask({ action: 'share', name: 'pdf' });
+  assert.equal(await f.missing('.ftown/shared-skills/.pending.json.1234.tmp'), true);
+});

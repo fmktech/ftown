@@ -449,7 +449,7 @@ export async function locateSkills(options: ScanOptions): Promise<{ inventory: S
     });
     located.sort((a, b) => a.skill.name.localeCompare(b.skill.name, 'en') || a.skill.places[0].path.localeCompare(b.skill.places[0].path, 'en'));
     return { accounts: [...accounts], located, inventory: { bridgeId, takenAt, harnesses: programs, incomplete, issues, skills: located.map(entry => entry.skill),
-      ...(shared.interrupted && !options.changing?.() && { interrupted: shared.interrupted }), ...(shared.recovered && { recovered: shared.recovered }), ...(shared.backups && { backups: shown(backupFolder(home)) }), ...(shared.damaged && { sharedUnreadable: true }) } };
+      ...(shared.interrupted && !options.changing?.() && { interrupted: shared.interrupted }), ...(shared.recovered && { recovered: { ...shared.recovered, ...(shared.recovered.kept && { kept: shown(shared.recovered.kept) }) } }), ...(shared.unfinished.length && { unfinished: shared.unfinished.map(shown) }), ...(shared.backups && { backups: shown(backupFolder(home)) }), ...(shared.damaged && { sharedUnreadable: true }) } };
   } finally { clearTimeout(timer); }
 }
 

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, cp, lstat, mkdir, open, readlink, realpath, rename, rm, rmdir, symlink, unlink } from 'node:fs/promises';
+import { access, cp, lstat, mkdir, open, readlink, realpath, readdir, rename, rm, rmdir, symlink, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +10,7 @@ import { locateSkills, mergeReaders, type LocatedSkill, type ScanOptions } from 
 import { readFrontMatter } from './skill-front-matter.js';
 import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './skill-roots.js';
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
-import { backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, writeJson,
+import { backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, unfinishedPaths, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord } from './shared-skills-record.js';
 import { plainText, SKILL_PATH_CHARS, type SkillChange, type SkillChangeAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
 import { diffSkills } from './skill-diff.js';
@@ -65,6 +65,7 @@ async function lock(home: string, waitMs: number): Promise<DatabaseSync> {
 }
 
 const OWN_DISK = (folder: string) => `${folder} is a disk or mount of its own, so a skill in it cannot be exchanged in one step`;
+const DIFFERENT = 'its content is different';
 const SOURCE_REASON = { ftown: 'is part of ftown, which updates it', plugin: 'comes from a plugin, which manages it', 'claude.ai': 'comes from claude.ai, which manages it',
   project: 'belongs to a project and is shared with that project', system: 'was installed by an administrator' } as const;
 
@@ -104,32 +105,45 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     }
   }
 
-  async function finish(journal: Journal): Promise<void> {
+  async function finish(journal: Journal, file = journalPath(home)): Promise<void> {
     for (const { aside, old, target } of journal.steps) {
       if (!aside || !old || !await exists(aside)) continue;
       if ('own' in old && await isOwnLink(aside, old.own)) await unlink(aside);
       else await toBackup(aside, journal.backup, 'backup' in old ? old.backup : basename(target ?? aside));
       await checkpoint('finishing');
     }
-    await rm(journalPath(home), { force: true });
+    await rm(file, { force: true });
     await syncFolder(sharedFolder(home));
   }
+  /** The change is made. A backup that cannot be written now must not stop other changes: it is tried again with each. */
+  async function finishOrPostpone(journal: Journal): Promise<boolean> {
+    try { await finish(journal); return true; }
+    catch { await rename(journalPath(home), sharedFolder(home, `.unfinished-${journal.id}.json`)).catch(() => undefined); return false; }
+  }
 
-  /** Puts every place back. Works from any point of an interrupted change, also of an interrupted undo. */
-  async function undo(journal: Journal): Promise<void> {
+  /**
+   * Puts every place back. Works from any point of an interrupted change, also of an interrupted undo. A new folder is moved
+   * away first and compared after that, so an edit is either in it or impossible; an edited one is kept. Returns where.
+   */
+  async function undo(journal: Journal): Promise<string | null> {
+    let kept = false;
     if (journal.phase === 'switching') {
       for (const { path, aside, next, target } of [...journal.steps].reverse()) {
-        if (next && !await exists(next) && await exists(path)) {
-          const ours = target !== undefined ? await isOwnLink(path, target)
-            : (await lstat(path)).isDirectory() && (await readTree(path, false)).hash === journal.hash;
-          if (ours) await rename(path, next);
+        // With `aside` gone as well, this place was put back before.
+        if (next && !await exists(next) && await exists(path) && (!aside || await exists(aside)) && (target === undefined || await isOwnLink(path, target))) {
+          await checkpoint('moving');
+          await rename(path, next);
         }
         if (aside && await exists(aside)) {
-          // Someone else put something here meanwhile: it is kept, beside the backup of nothing else.
-          if (await exists(path)) await toBackup(path, journal.backup, 'found-instead');
+          if (await exists(path)) { await toBackup(path, journal.backup, 'found-instead'); kept = true; }
           await rename(aside, path);
         }
         await checkpoint('undoing');
+      }
+      for (const { next, made } of journal.steps) {
+        if (!next || !made || !await exists(next) || await fingerprint(next, true).catch(() => 'unreadable') === made) continue;
+        await toBackup(next, journal.backup, 'edited');
+        kept = true;
       }
       await writeJson(journalPath(home), { ...journal, phase: 'preparing' }).catch(async error => {
         // No room to write: the copies about to be deleted are what fills the disk.
@@ -139,19 +153,35 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     for (const { next } of journal.steps) if (next) await rm(next, { recursive: true, force: true });
     await rm(join(journal.backup, 'backup.json'), { force: true });
     for (const folder of [journal.backup, dirname(journal.backup)]) await rmdir(folder).catch(() => undefined);
+    // Also what an earlier, interrupted undo kept there.
+    kept ||= await exists(journal.backup);
     await rm(journalPath(home), { force: true });
     await syncFolder(sharedFolder(home));
+    return kept ? journal.backup : null;
   }
 
-  async function recover(): Promise<SkillChangeAnswer['recovered']> {
+  async function recover(): Promise<{ recovered?: SkillChangeAnswer['recovered']; unfinished: boolean }> {
+    let unfinished = false;
+    // What a kill left while a file was written.
+    for (const [folder, pattern] of [[sharedFolder(home), /^\.pending\.json\..+\.tmp$/], [dirname(recordPath(home)), /^shared-skills\.json\..+\.tmp$/]] as const)
+      for (const name of await readdir(folder).catch(() => [])) if (pattern.test(name)) await rm(join(folder, name), { force: true });
+    for (const path of await unfinishedPaths(home)) {
+      try { const journal = await readJournal(home, path); if (journal) await finish(journal, path); }
+      catch { unfinished = true; }
+    }
     const journal = await readJournal(home);
-    if (!journal) return undefined;
+    if (!journal) return { unfinished };
     const committed = (await readRecord(home)).operation === journal.id;
-    await (committed ? finish(journal) : undo(journal));
+    let kept: string | null = null;
+    if (committed) unfinished = !await finishOrPostpone(journal) || unfinished;
+    else {
+      try { kept = await undo(journal); }
+      catch (error) { throw new Error(`An interrupted change (${journal.action} ${journal.name}) cannot be undone yet: ${text(error)}. Nothing is lost; the next skills change tries again`); }
+    }
     const recovered = { action: journal.action, name: journal.name, result: committed ? 'finished' as const : 'undone' as const };
     // Only a notice for the list: the work is done without it.
-    await readRecord(home).then(record => writeJson(recordPath(home), { ...record, recovered: { ...recovered, at: Date.now() } })).catch(() => undefined);
-    return recovered;
+    await readRecord(home).then(record => writeJson(recordPath(home), { ...record, recovered: { ...recovered, at: Date.now(), ...(kept && { kept }) } })).catch(() => undefined);
+    return { recovered: { ...recovered, ...(kept && { kept: shown(kept) }) }, unfinished };
   }
 
   async function carryOut(action: SkillChange, name: string, plan: Plan): Promise<{ unfinished: boolean }> {
@@ -181,7 +211,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         await mkdir(dirname(step.path), { recursive: true });
         await mkdir(dirname(step.next), { recursive: true });
         if (step.target !== undefined) await symlink(step.target, step.next);
-        else await copyTree(plan.tree!, step.next);
+        else { await copyTree(plan.tree!, step.next); step.made = await fingerprint(step.next, true); }
         await checkpoint('prepared');
       }
       journal.phase = 'switching';
@@ -206,13 +236,13 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     } catch (error) {
       // The record may have been replaced before the failure: only the record says on which side of the commit this is.
       if ((await readRecord(home)).operation !== id) {
-        try { await undo(journal); }
+        let kept: string | null;
+        try { kept = await undo(journal); }
         catch (second) { throw new Error(`${text(error)}. Not everything could be put back yet (${text(second)}). Nothing is lost; the next skills change tries again`); }
-        throw new Error(`${text(error)}. Everything was put back`);
+        throw new Error(`${text(error)}. Everything was put back${kept ? `. What was edited meanwhile is in ${shown(kept)}` : ''}`);
       }
     }
-    try { await finish(journal); return { unfinished: false }; }
-    catch { return { unfinished: true }; }
+    return { unfinished: !await finishOrPostpone(journal) };
   }
   const text = (error: unknown): string => code(error) === 'ENOSPC' ? 'The disk is full'
     : code(error) === 'EXDEV' ? OWN_DISK(shown(dirname((error as NodeJS.ErrnoException).path ?? home)))
@@ -230,6 +260,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const outermost = (path: string) => roots.filter(root => within(root, path)).sort((a, b) => a.length - b.length)[0] ?? dirname(path);
     return { ...found, record, canonical: name => join(base, name), hold: path => dirname(outermost(path)) };
   }
+
+  const recordedAs = (view: View, name: string): SharedEntry | undefined => Object.hasOwn(view.record.skills, name) ? view.record.skills[name] : undefined;
 
   /** Whether the chosen harnesses and accounts include this reader completely. */
   const chosen = (reader: { harness: string; accounts?: string[] }, harnesses: SkillChoice, accounts: SkillChoice) =>
@@ -264,7 +296,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const found = new Map<string, Place>();
     for (const skill of view.located) for (const { path, root, readers } of skill.places) {
       // The front matter names a skill; a folder with that name takes its place in a harness folder all the same.
-      if (skill.skill.source !== 'user' || (skill.skill.name !== name && basename(path) !== name)) continue;
+      if (skill.skill.source !== 'user' || (skill.skill.name !== name && basename(path) !== name && skill.real !== view.canonical(name))) continue;
       const work = await workPath(path);
       const direct = join(await realpath(root), relative(root, path));
       if (dirname(work) === dirname(view.canonical(name))) continue;
@@ -303,7 +335,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   /** Finds what to share and refuses what is not the user's own skill. */
   async function sourceOf(view: View, name: string, from: string | undefined, copies: readonly Place[]): Promise<{ real: string | null; conflict: SkillChangeAnswer['conflict'] }> {
     const own = view.canonical(name);
-    const isShared = name in view.record.skills && await exists(own);
+    const isShared = Object.hasOwn(view.record.skills, name) && await exists(own);
     if (from !== undefined) {
       const path = resolve(from === '~' || from.startsWith('~/') ? home + from.slice(1) : from);
       if (!isAbsolute(from) && !from.startsWith('~/')) throw new SkillRefused('--from must be a full path or start with ~/');
@@ -337,11 +369,13 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   async function planShare(view: View, request: SkillChangeRequest, later = false): Promise<Plan> {
     const { name } = request;
-    const entry: SharedEntry | undefined = view.record.skills[name];
+    const entry = recordedAs(view, name);
+    const alike = [...Object.keys(view.record.skills), ...await readdir(sharedFolder(home)).catch(() => [])].find(other => other !== name && other.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
+    if (!entry && alike) throw new SkillRefused(`${alike} is shared already, and some disks take ${name} for the same name. Rename one of them first`);
     const harnesses = request.harnesses ?? entry?.harnesses ?? 'all';
     const accounts = request.accounts ?? entry?.accounts ?? 'all';
     for (const id of harnesses === 'all' ? [] : harnesses) {
-      if (!(id in SKILL_FOLDERS)) throw new SkillRefused(`Unknown harness ${id}`);
+      if (!Object.hasOwn(SKILL_FOLDERS, id)) throw new SkillRefused(`Unknown harness ${id}`);
       if (!SKILL_FOLDERS[id as SkillHarness]) throw new SkillRefused(`Which folder ${id} reads skills from is not known, so it cannot get this one`);
     }
     const ids = new Set(view.inventory.harnesses.flatMap(harness => harness.accounts?.map(account => account.id) ?? []));
@@ -374,15 +408,15 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const current = await exists(own) ? view.located.find(item => item.real === own)?.skill.hash ?? (await readTree(own, false)).hash : null;
     if (tree!.root !== own && current !== tree!.hash) {
       steps.push({ path: own, next: view.hold(own), ...(current !== null && { aside: view.hold(own), old: { backup: 'shared' } }) });
-      answer.steps.push({ path: shown(own), to: 'copy', was: current === null ? 'nothing' : 'folder' });
+      answer.steps.push({ path: shown(own), to: 'copy', was: current === null ? 'nothing' : 'folder', ...(current !== null && { note: DIFFERENT }) });
     }
-    const put = async (path: string, work: string) => {
+    const put = async (path: string, work: string, differs = false) => {
       wanted.push(work);
       const target = linkText(work);
       const now = await wasOf(work);
       if (await isOwnLink(work, target)) { links.push({ path: work, target }); return; }
       steps.push({ path: work, next: view.hold(work), target, ...(now !== 'nothing' && { aside: view.hold(work), old: { backup: `${steps.length}-${basename(work)}` } }) });
-      answer.steps.push({ path: shown(path), to: 'link', was: now });
+      answer.steps.push({ path: shown(path), to: 'link', was: now, ...(differs && { note: DIFFERENT }) });
       links.push({ path: work, target });
     };
 
@@ -397,7 +431,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       else if (!inScope) { if (!equal || readers.length) left(copy.path, equal ? 'its harnesses were not chosen' : 'its harnesses were not chosen; its content differs'); }
       else if (later && recorded.has(copy.work)) { links.push(recorded.get(copy.work)!); left(copy.path, 'the link of ftown was changed'); }
       else if (later && !equal) left(copy.path, 'its content differs; share the skill again to pick one');
-      else await put(copy.path, copy.work);
+      else await put(copy.path, copy.work, !equal);
     }
     for (const { root, work: folder } of folders) {
       // A copy under another folder name already serves this folder.
@@ -411,12 +445,25 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       }
       await put(join(root, name), work);
     }
+    const readersAt = async (folder: string): Promise<SkillReader[]> => {
+      const found: SkillReader[] = [];
+      for (const root of skillRoots(dirs, view.accounts)) if (await workPath(join(root.path, 'x')).then(dirname) === folder) mergeReaders(found, structuredClone(root.readers));
+      return found;
+    };
     for (const link of recorded.values()) {
       if (wanted.includes(link.path) || links.some(other => other.path === link.path)) continue;
       if (later) { links.push(link); continue; }
       if (!await isOwnLink(link.path, link.target)) { if (await exists(link.path)) left(link.path, 'the link of ftown was changed'); continue; }
+      const readers = await readersAt(dirname(link.path));
+      const wants = readers.filter(reader => chosen(reader, harnesses, accounts));
+      // Its program may only be missing from the PATH of whoever asks: the harness must not lose the skill for that.
+      if (wants.length && !wants.some(reader => installed.has(reader.harness))) {
+        links.push(link);
+        left(link.path, 'no harness that reads this folder was found; the link stays');
+        continue;
+      }
       steps.push({ path: link.path, aside: view.hold(link.path), old: { own: link.target } });
-      answer.steps.push({ path: shown(link.path), to: 'nothing', was: 'own-link' });
+      answer.steps.push({ path: shown(link.path), to: 'nothing', was: 'own-link', note: wants.length ? `${wants.map(reader => reader.harness).join(', ')} gets it from another folder` : 'not chosen' });
     }
     const reached = new Set([...copies.filter(copy => wanted.includes(copy.work)).flatMap(copy => copy.readers.map(reader => reader.harness)),
       ...folders.flatMap(folder => readersOfFolder(folder.root))]);
@@ -426,7 +473,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
     answer.digest = digestOf([name, harnesses, accounts, tree!.root, tree!.hash, steps, links, seen]);
     return { answer, tree, steps, seen, commit: (record, now) => {
-      const before = record.skills[name];
+      const before = Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
       // Setup only adds links: an edit of the shared copy stays visible as one.
       record.skills[name] = later && before ? { ...before, links } : { ...before, hash: tree!.hash, harnesses, accounts, links, by: bridgeId, sharedAt: before?.sharedAt ?? now, changedAt: now };
       delete record.removed[name];
@@ -443,7 +490,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   }
 
   async function planEnd(view: View, action: 'unshare' | 'remove', name: string): Promise<Plan> {
-    const entry = view.record.skills[name];
+    const entry = recordedAs(view, name);
     if (!entry) throw new SkillRefused(action === 'remove' ? `${name} is not shared. ftown removes only skills it shares; delete the folder yourself, or share it first` : `${name} is not shared`);
     const own = view.canonical(name);
     const there = await exists(own);
@@ -461,6 +508,23 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       steps.push({ path: link.path, aside: hold, old: { own: link.target }, ...(action === 'unshare' && { next: hold }) });
       answer.steps.push({ path: shown(link.path), to: action === 'unshare' ? 'copy' : 'nothing', was: 'own-link' });
     }
+    for (const place of await placesOf(view, name)) {
+      if (steps.some(step => step.path === place.work)) continue;
+      if (place.skill.real !== own) {
+        if (action === 'remove') answer.left.push({ path: shown(place.path), reason: 'it is a copy of its own, not a link of ftown, so it stays' });
+        continue;
+      }
+      // A link the user made to the shared copy would point to nothing.
+      const known = answer.left.findIndex(left => left.path === shown(place.work) || left.path === shown(place.path));
+      if (known >= 0) answer.left.splice(known, 1);
+      if (action === 'remove') answer.left.push({ path: shown(place.path), reason: 'it is your own link to the shared copy; it points to nothing afterwards' });
+      else if (place.through) throw new SkillRefused(`${shown(place.path)} leads to the shared copy through a link you made, and would point to nothing. Nothing was changed. Remove that link first`);
+      else {
+        const hold = view.hold(place.work);
+        steps.push({ path: place.work, aside: hold, next: hold, old: { backup: `${steps.length}-${basename(place.work)}` } });
+        answer.steps.push({ path: shown(place.path), to: 'copy', was: 'link', note: 'a link you made' });
+      }
+    }
     if (there) { steps.push({ path: own, aside: view.hold(own), old: { backup: 'shared' } }); answer.steps.push({ path: shown(own), to: 'nothing', was: 'folder' }); }
     await writable(steps);
     const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
@@ -473,14 +537,14 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   async function change(request: SkillChangeRequest): Promise<SkillChangeAnswer> {
     const action = request.action as SkillChange;
-    const recovered = await recover();
+    const { recovered, unfinished: waiting } = await recover();
     const view = await look();
     const plan = action === 'share' ? await planShare(view, request) : await planEnd(view, action, request.name);
-    const answer = { ...plan.answer, ...(recovered && { recovered }) };
+    const answer = { ...plan.answer, ...(recovered && { recovered }), ...(waiting && { unfinished: true }) };
     if (request.expect === undefined || answer.conflict.length || answer.nothing) return answer;
     if (request.expect !== answer.digest) throw new SkillRefused('Something changed since this was shown. Nothing was done; look at it again');
     const { unfinished } = await carryOut(action, request.name, plan);
-    return { ...answer, done: true, backup: plan.answer.backup, ...(unfinished && { unfinished }) };
+    return { ...answer, done: true, backup: plan.answer.backup, ...((unfinished || waiting) && { unfinished: true }) };
   }
 
   return {
@@ -491,15 +555,16 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     },
     resume: async () => {
       if (!await exists(journalPath(home))) return null;
-      return exclusively(async () => { const ended = await recover(); return ended ? `${ended.action} ${ended.name} was ${ended.result}` : null; });
+      return exclusively(async () => { const { recovered: ended } = await recover(); return ended ? `${ended.action} ${ended.name} was ${ended.result}${ended.kept ? `; what was edited meanwhile is in ${ended.kept}` : ''}` : null; });
     },
     catchUp: async () => {
       // Most computers share nothing: leave no trace there.
       if (!await exists(recordPath(home)) && !await exists(journalPath(home))) return [];
       return exclusively(async () => {
         const notes: string[] = [];
-        const recovered = await recover();
-        if (recovered) notes.push(`${recovered.name}: an interrupted ${recovered.action} was ${recovered.result}`);
+        const { recovered, unfinished } = await recover();
+        if (recovered) notes.push(`${recovered.name}: an interrupted ${recovered.action} was ${recovered.result}${recovered.kept ? `; what was edited meanwhile is in ${recovered.kept}` : ''}`);
+        if (unfinished) notes.push('some old folders could not be moved to the backup yet; see ftown skills list');
         const names = Object.keys((await readRecord(home)).skills);
         if (!names.length) return notes;
         const view = await look();

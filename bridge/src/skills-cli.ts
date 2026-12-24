@@ -8,8 +8,8 @@ import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE }
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
        ftown skills diff <name>
-       ftown skills share <name> [--from <folder>] [--harness a,b] [--account x,y] [--dry-run]
-       ftown skills unshare <name> [--dry-run]
+       ftown skills share <name> [--from <folder>] [--harness a,b] [--account x,y] [--yes] [--dry-run]
+       ftown skills unshare <name> [--yes] [--dry-run]
        ftown skills remove <name> [--yes] [--dry-run]
 
 list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state
@@ -19,7 +19,7 @@ share    Keep one copy in ~/.ftown/shared-skills and link it into the folder of 
 unshare  Put a real copy back in every place that has the link
 remove   Delete a shared skill and its links
 
-Without a terminal to ask on, share and remove show the plan and change nothing unless --yes is given.
+Without a terminal to ask on, a change needs --yes; otherwise the plan is shown and nothing is changed.
 What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it. --bridge and --json work with every command.
 
   --bridge <peer>    Another computer of this account (id, id prefix or name; see ftown bridges)
@@ -153,6 +153,7 @@ export async function runSkills(raw: string[], deps: Deps = {}): Promise<number>
           ...shared.filter(skill => skill.shared!.changed.length).map(skill => `${at}${skill.name}: the link of ftown was changed or removed at ${skill.shared!.changed.join(', ')}.`),
           ...inventory!.interrupted ? [`${at}A change was interrupted (${inventory!.interrupted.action} ${inventory!.interrupted.name}). Nothing is lost; the next start of the bridge or change of a shared skill finishes or undoes it.`] : [],
           ...inventory!.recovered ? [`${at}${skillRecoveredText(inventory!.recovered)}`] : [],
+          ...inventory!.unfinished ? [`${at}Old folders could not be moved to the backup yet: ${inventory!.unfinished.join(', ')}. The next change of a shared skill tries again.`] : [],
           ...inventory!.backups ? [`${at}What changes replaced is kept in ${inventory!.backups} until you delete it.`] : [],
           ...inventory!.sharedUnreadable ? [`${at}ftown cannot read its record of shared skills (~/.ftown/shared-skills.json).`] : [],
         ];

@@ -164,7 +164,9 @@ test('share, diff, unshare and remove from the command line: shown first, asked,
   assert.match((await run(['share', 'pdf'], ask)).out, /already shared like this/);
   const unsure = await run(['remove', 'pdf'], ask);
   assert.deepEqual([unsure.status, unsure.err], [1, 'Nothing was changed. Look at the files and places, then use --yes to remove it.']);
-  assert.match((await run(['unshare', 'pdf'], ask)).out, /every place has its own copy/);
+  assert.match((await run(['unshare', 'pdf'], ask)).err, /use --yes to unshare it/);
+  assert.equal((await lstat(join(home, '.claude/skills/pdf'))).isSymbolicLink(), true);
+  assert.match((await run(['unshare', 'pdf', '--yes'], ask)).out, /every place has its own copy/);
   await run(['share', 'pdf', '--yes'], ask);
   assert.match((await run(['remove', 'pdf', '--yes'], ask)).out, /pdf is removed\. Backup, kept/);
   await assert.rejects(lstat(join(home, '.claude/skills/pdf')), /ENOENT/);

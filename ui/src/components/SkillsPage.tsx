@@ -97,6 +97,7 @@ function ComputerNotice({ computer, version, retry }: { computer: SkillComputer;
   const changes = <>
     {inventory?.interrupted && <li data-status="interrupted"><strong>{name}</strong><span>A change was interrupted ({inventory.interrupted.action} {inventory.interrupted.name}). Nothing is lost; the next start of ftown there or change of a shared skill finishes or undoes it.</span></li>}
     {inventory?.recovered && <li data-status="recovered"><strong>{name}</strong><span>{skillRecoveredText(inventory.recovered)}</span></li>}
+    {inventory?.unfinished && <li data-status="unfinished"><strong>{name}</strong><span>Old folders could not be moved to the backup yet: {inventory.unfinished.join(", ")}. The next change of a shared skill tries again.</span></li>}
     {inventory?.sharedUnreadable && <li data-status="error"><strong>{name}</strong><span>ftown cannot read its record of shared skills (~/.ftown/shared-skills.json).</span></li>}
   </>;
   if (status === "ready" && !inventory?.incomplete) return changes;
@@ -213,7 +214,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const filtered = !!(words || only || harness || differing);
   const closeDetails = () => { setOpenKey(null); requestAnimationFrame(() => opener.current?.focus()); };
   const back = () => { if (open) closeDetails(); else close(); };
-  const notices = computers.filter(computer => computer.status !== "ready" || computer.inventory?.incomplete || computer.inventory?.interrupted || computer.inventory?.recovered || computer.inventory?.sharedUnreadable);
+  const notices = computers.filter(computer => computer.status !== "ready" || computer.inventory?.incomplete || computer.inventory?.interrupted || computer.inventory?.recovered || computer.inventory?.unfinished || computer.inventory?.sharedUnreadable);
 
   return <dialog ref={ref} className="skills-page" aria-labelledby={title} onCancel={event => { event.preventDefault(); back(); }}
     // Chrome closes a dialog on a second Escape in a row without asking it; a handled key does not get that far.
