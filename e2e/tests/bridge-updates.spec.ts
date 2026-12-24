@@ -16,20 +16,21 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await page.getByRole("button", { name: "Computers", exact: true }).click();
     const row = page.locator(`[data-bridge-row="${bridgeId}"]`);
     await expect(row).toBeVisible();
-    const version = row.getByText(/^Bridge version \d+\.\d+\.\d+$/);
+    const version = row.getByText(/^ftown \d+\.\d+\.\d+$/);
     await expect(version).toBeVisible();
     const runningVersion = await version.textContent();
     const report = await bridgeApiFetch("GET", "/api/host-resources");
     expect(report.status).toBe(200);
-    const { resources } = report.body as { resources: { totalRamBytes: number; availableRamBytes?: number; memoryPressure?: string } };
-    const ramLabel = resources.availableRamBytes === undefined ? "RAM free" : "RAM available";
-    const ram = row.locator("dl > div").filter({ has: page.getByText(ramLabel, { exact: true }) });
-    const totalGiB = await page.evaluate(bytes => (bytes / 2 ** 30).toLocaleString(undefined, { maximumFractionDigits: 1 }), resources.totalRamBytes);
-    await expect(ram.locator("dd")).toContainText(` / ${totalGiB} GiB`);
-    await expect(ram.getByRole("meter", { name: "RAM usage" })).toBeVisible();
-    if (resources.memoryPressure) await expect(ram.getByText(/^(normal|warning|critical) pressure$/)).toBeVisible();
+    const { resources } = report.body as { resources: { totalRamBytes: number; memoryPressure?: string } };
+    const ram = row.locator("dl > div").filter({ has: page.getByText("Memory", { exact: true }) });
+    const totalGb = await page.evaluate(bytes => (bytes / 2 ** 30).toLocaleString(undefined, { maximumFractionDigits: bytes < 10 * 2 ** 30 ? 1 : 0 }), resources.totalRamBytes);
+    await expect(ram.locator("dd")).toContainText(` of ${totalGb} GB free`);
+    await expect(ram.getByRole("meter", { name: "Memory usage" })).toBeVisible();
+    if (resources.memoryPressure && resources.memoryPressure !== "normal") await expect(ram.getByText(/^(warning|critical) pressure$/)).toBeVisible();
     else await expect(ram.getByText(/pressure$/)).toHaveCount(0);
-    const actions = row.getByRole("button", { name: "Updates…" });
+    const more = row.getByRole("button", { name: /^More actions for / });
+    await more.click();
+    const actions = row.getByRole("menuitem", { name: "Updates…" });
     const bounds = await actions.boundingBox();
     expect(bounds && bounds.width >= 44 && bounds.height >= 44).toBeTruthy();
     await actions.click();
@@ -44,7 +45,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     const installed = installedText ?? "";
     const latest = latestText ?? "";
     expect(installed).toMatch(stable);
-    expect(runningVersion).toBe(`Bridge version ${installed}`);
+    expect(runningVersion).toBe(`ftown ${installed}`);
     expect(latest === "Unknown" || stable.test(latest)).toBe(true);
     const compare = (a: string, b: string) => {
       const left = a.split(".").map(BigInt), right = b.split(".").map(BigInt);
@@ -62,7 +63,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(dialog.getByText(/^Updates are disabled on this computer/)).toBeVisible();
     await expect(page.getByRole("dialog", { name: "App update available", exact: true })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`bridge-updates-${viewport.width}.png`) });
-    await page.keyboard.press("Escape"); await expect(dialog).toBeHidden(); await expect(actions).toBeFocused();
+    await page.keyboard.press("Escape"); await expect(dialog).toBeHidden(); await expect(more).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
