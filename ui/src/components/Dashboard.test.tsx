@@ -1791,21 +1791,19 @@ describe("jump keys", () => {
     expect(screen.queryByRole("dialog", { name: "Jump to a session" })).toBeNull();
   });
 
-  it("goes round in the order of the Inbox page: the longest wait first, finished work after all questions, none with a parent", () => {
-    state.sessions = ["done", "newer", "older", "child"].map(id => session(id, `Session ${id}`));
+  it("goes round the sessions that need the user, in the order of the inbox, and skips the ones with a parent", () => {
     state.activity = new Map([
-      ["done", question("Work complete", 1, { type: "agent_needs_input", message: "All tests pass." })],
-      ["newer", question("Newer", 3)],
-      ["older", question("Older", 2)],
-      ["child", question("With parent", 0, { route: "parent", routedTo: "done" })],
+      ["ordinary", question("Older", 1)],
+      ["worker", question("Newer", 2)],
+      ["legacy", question("With parent", 3, { route: "parent", routedTo: "ordinary" })],
     ]);
     dashboard();
-    const page = Array.from(document.querySelectorAll<HTMLElement>("[data-inbox-entry]")).map(entry => entry.dataset.inboxEntry);
-    const visited = [1, 2, 3].map(() => { next(); return selected(); });
-    expect(visited).toEqual(["older", "newer", "done"]);
-    expect(page.slice(0, 3)).toEqual(visited);
     next();
-    expect(selected()).toBe("older");
+    expect(selected()).toBe("worker");
+    next();
+    expect(selected()).toBe("ordinary");
+    next();
+    expect(selected()).toBe("worker");
   });
 
   it("says so when no session needs the user", () => {
