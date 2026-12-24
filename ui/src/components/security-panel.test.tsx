@@ -74,7 +74,7 @@ describe("Computer-scoped access map", () => {
     await screen.findByRole("button", { name: "Create secure invitation" });
     expect(screen.getByRole("heading", { name: "Computer access" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Account access" })).toBeNull();
-    expect(screen.getByText(/Approvals apply only to this computer/)).toBeTruthy();
+    expect(screen.getByText(/Approvals apply only to that computer/)).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "Approved devices" })).getAllByRole("button")).toHaveLength(2);
     const otherClients = screen.getByRole("list", { name: "Other approved clients" });
     expect(within(otherClients).getByText("local-cli · read, control, admin")).toBeTruthy();

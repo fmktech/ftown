@@ -12,14 +12,14 @@ export type ModelRoutingView = { status: ModelRoutingStatus; snapshot: ModelRout
 /** `snapshot` is the get that followed a successful save, or null when that get failed or was superseded. */
 export type ModelRoutingSaveOutcome = { saved: true; snapshot: ModelRoutingSnapshot | null } | { saved: false; errors: string[]; invalidFileBlocked?: true };
 export type ModelRoutingSaveOptions = { overwriteInvalid: boolean };
-export const MODEL_ROUTING_INVALID_FILE_MESSAGE = "The routing file on this computer is invalid. Confirm replacing it, then save again.";
+export const MODEL_ROUTING_INVALID_FILE_MESSAGE = "The routing file on that computer is invalid. Confirm replacing it, then save again.";
 
-export const MODEL_ROUTING_UNSUPPORTED_MESSAGE = "ftown on this computer needs an update to support model routing.";
+export const MODEL_ROUTING_UNSUPPORTED_MESSAGE = "ftown on that computer needs an update to support model routing.";
 const empty = (): ModelRoutingView => ({ status: "idle", snapshot: null, error: null, saving: false, invalidFileBlocked: false });
 /** Exact wording of the bridge's generic failure for a command it does not know (bridge/src/command-rpc.ts default case). */
 const unknownCommand = (response: CommandResponse, type: Command["type"]) => !response.success && response.error === `Unknown command type: ${type}`;
 const code = (response: CommandResponse) => response.data && typeof response.data === "object" && "code" in response.data ? (response.data as { code?: unknown }).code : undefined;
-const failure = (response: CommandResponse, fallback: string) => code(response) === "permission_denied" || response.error === "permission_denied" ? "This device does not have control permission for this computer."
+const failure = (response: CommandResponse, fallback: string) => code(response) === "permission_denied" || response.error === "permission_denied" ? "This device does not have control permission for that computer."
   : typeof response.error === "string" && response.error.trim() ? response.error.trim().slice(0, 500) : fallback;
 const thrown = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
 
@@ -44,7 +44,7 @@ export class ModelRoutingController {
       const response = await this.send({ type: "get_model_routing", requestId: this.uuid(), payload });
       if (this.reads.get(bridgeId) !== generation) return null;
       if (unknownCommand(response, "get_model_routing")) { this.put(bridgeId, { status: "unsupported", error: MODEL_ROUTING_UNSUPPORTED_MESSAGE }); return null; }
-      if (!response.success) { this.put(bridgeId, { status: "error", error: failure(response, "Could not read model routing from this computer.") }); return null; }
+      if (!response.success) { this.put(bridgeId, { status: "error", error: failure(response, "Could not read model routing from that computer.") }); return null; }
       const snapshot = parseModelRoutingSnapshot(response.data);
       if (!snapshot) { this.put(bridgeId, { status: "error", error: "The computer sent a model routing reply this dashboard does not understand." }); return null; }
       this.put(bridgeId, {
@@ -55,7 +55,7 @@ export class ModelRoutingController {
       });
       return snapshot;
     } catch (error) {
-      if (this.reads.get(bridgeId) === generation) this.put(bridgeId, { status: "error", error: thrown(error, "Could not read model routing from this computer.") });
+      if (this.reads.get(bridgeId) === generation) this.put(bridgeId, { status: "error", error: thrown(error, "Could not read model routing from that computer.") });
       return null;
     }
   }

@@ -84,7 +84,7 @@ export function ClaudeSessionPicker({ bridgeId, workingDir, account, onSelect, s
       >
         <div className="flex items-start gap-2 text-xs text-[var(--status-error)]">
           <span aria-hidden>⚠</span>
-          <span className="break-words">{error === "upgrade" ? "Update ftown on this computer to load Claude sessions." : "Couldn't load Claude sessions."}</span>
+          <span className="break-words">{error === "upgrade" ? "Update ftown on the selected computer to load Claude sessions." : "Couldn't load Claude sessions."}</span>
         </div>
         {error === "load" && errorCode && <div className="mt-1 text-xs text-[var(--status-error)] break-words">Code: {errorCode}</div>}
         <button

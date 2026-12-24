@@ -160,7 +160,7 @@ describe("model routing controller", () => {
   it("maps save failures, unknown command and malformed results to errors", async () => {
     expect(await make(async () => fail("Unknown command type: set_model_routing")).save("a", config())).toEqual({ saved: false, errors: [MODEL_ROUTING_UNSUPPORTED_MESSAGE] });
     expect(await make(async () => fail("disk full")).save("a", config())).toEqual({ saved: false, errors: ["disk full"] });
-    expect(await make(async () => ({ requestId: "r", success: false, error: "permission_denied", data: { code: "permission_denied" } })).save("a", config())).toEqual({ saved: false, errors: ["This device does not have control permission for this computer."] });
+    expect(await make(async () => ({ requestId: "r", success: false, error: "permission_denied", data: { code: "permission_denied" } })).save("a", config())).toEqual({ saved: false, errors: ["This device does not have control permission for that computer."] });
     expect(await make(async () => ok({ saved: "yes" })).save("a", config())).toMatchObject({ saved: false });
   });
 

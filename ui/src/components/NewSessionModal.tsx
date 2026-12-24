@@ -550,18 +550,18 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
           const unsupported = response.error === "Unknown command type: get_accounts";
           const starting = code === "bridge_starting";
           setAccountsView({ bridgeId: effectiveBridgeId, status: unsupported ? "unsupported" : "error", accounts: [], error: unsupported
-            ? "Update ftown on this computer to choose registered accounts."
-            : starting ? "This computer is still starting. Try again shortly." : "Could not load accounts from this computer." });
+            ? "Update ftown on the selected computer to choose registered accounts."
+            : starting ? "The selected computer is still starting. Try again shortly." : "Could not load accounts from the selected computer." });
           return;
         }
         const accounts = parseAccounts(response.data);
         setAccountsView(accounts === null
-          ? { bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not read the accounts returned by this computer." }
+          ? { bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not read the accounts returned by the selected computer." }
           : { bridgeId: effectiveBridgeId, status: "ready", accounts });
       } catch (error) {
         if (!cancelled) {
           console.warn(`[get_accounts] ${diagnosticContext} send:${error instanceof Error && error.message === "get_accounts timed out" ? "timeout" : "rejected"}`);
-          setAccountsView({ bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not load accounts from this computer." });
+          setAccountsView({ bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not load accounts from the selected computer." });
         }
       }
     })();
@@ -1261,7 +1261,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
               }}
               onFocus={() => setShowSuggestions(true)}
               onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
-              placeholder={localParent?.workingDir ?? "Use the project directory on this computer"}
+              placeholder={localParent?.workingDir ?? "Use the project directory on the selected computer"}
               className={INPUT_CLASS + " text-sm"}
               onKeyDown={handleKeyDown}
             />

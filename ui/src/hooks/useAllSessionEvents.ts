@@ -97,7 +97,7 @@ async function submitAttentionAnswer(
     if (!result?.success) {
       const code = (result?.data as { code?: string } | undefined)?.code;
       if (code === "unknown_command" || code === "unsupported_command" || result?.error === "Unknown command type: get_session_attention_result") {
-        return failure("outcome_unknown", "Update ftown on this computer, then submit again to check whether it received your answer.");
+        return failure("outcome_unknown", "Update ftown on the computer that runs this session, then submit again to check whether it received your answer.");
       }
       return unconfirmed();
     }
@@ -1082,7 +1082,7 @@ export function useAllSessionEvents(
       if (code === "outcome_unknown" || code === "answer_still_open" || code === "no_data_connection") return fail(code, bridgeMessage);
       if (code === "unknown_command" || code === "unsupported_command" || response.error === "Unknown command type: answer_session_attention") {
         hydrate(sessionId, true);
-        return fail(code === "command_failed" ? "unsupported_command" : code, "Update ftown on this computer to answer questions.");
+        return fail(code === "command_failed" ? "unsupported_command" : code, "Update ftown on the computer that runs this session to answer questions.");
       }
       if (displayed && (code === "attention_already_resolved" || code === "attention_not_found")) {
         dismissedThrough.current.set(sessionId, Math.max(dismissedThrough.current.get(sessionId) ?? 0, sequence));

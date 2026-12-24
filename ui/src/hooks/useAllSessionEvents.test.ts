@@ -1276,10 +1276,10 @@ describe("structured attention questions", () => {
     expect(h.current()?.attention?.attentionId).toBe(saved.id);
     failure = { requestId: "r", success: false, error: "Unknown command type: answer_session_attention" };
     await act(async () => { result = await h.result.current.answerSessionAttention("agent", notice, answers); });
-    expect(result).toMatchObject({ ok: false, message: "Update ftown on this computer to answer questions." });
+    expect(result).toMatchObject({ ok: false, message: "Update ftown on the computer that runs this session to answer questions." });
     failure = { requestId: "r", success: false, error: "x", data: { code: "unknown_command" } };
     await act(async () => { result = await h.result.current.answerSessionAttention("agent", notice, answers); });
-    expect(result).toMatchObject({ ok: false, code: "unknown_command", message: "Update ftown on this computer to answer questions." });
+    expect(result).toMatchObject({ ok: false, code: "unknown_command", message: "Update ftown on the computer that runs this session to answer questions." });
   });
 
   it("rejects a success response with an invalid delivery without clearing", async () => {

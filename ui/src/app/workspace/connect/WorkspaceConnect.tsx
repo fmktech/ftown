@@ -13,7 +13,7 @@ const inviteKey = 'ftown.workspace.invitation.v1';
 const button = 'btn-accent inline-flex min-h-11 items-center justify-center px-4';
 function feedback(error: unknown, gateway?: string): string {
   if (gateway && error instanceof TypeError) return 'Cannot reach the workspace computer. Connect to its Wi-Fi or VPN, allow local network access, and check that the gateway certificate is trusted.';
-  if (error instanceof TypeError) return 'Cannot reach ftown on this computer. Start it and allow local network access in your browser.';
+  if (error instanceof TypeError) return 'Cannot reach ftown on the computer this browser runs on. Start ftown there and allow local network access in your browser.';
   if (error instanceof Error && error.message === 'passkey_cancelled') return 'The passkey prompt was cancelled. You can try again.';
   return error instanceof Error ? error.message : 'Could not connect to the workspace.';
 }
@@ -44,7 +44,7 @@ export function WorkspaceConnect() {
       }
       if (fragment && !fragment.startsWith('#pair=')) {
         history.replaceState(history.state, '', location.pathname);
-        throw new Error('This link cannot open a workspace. Request a new browser invitation from your computer.');
+        throw new Error('This link cannot open a workspace. Request a new browser invitation from the computer that runs ftown.');
       }
       const raw = fragment || sessionStorage.getItem(key);
       if (raw) {

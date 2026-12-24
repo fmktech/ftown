@@ -86,7 +86,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       pending.current = null;
       attempt.controller.abort();
       attempt.link?.close();
-      setError(cause instanceof Error ? cause.message : 'Could not connect to this computer.');
+      setError(cause instanceof Error ? cause.message : 'Could not connect to that computer.');
       setLink(undefined); setBusy(false);
     };
     if (workspace && !workspace.reserveConnection(member, attempt.controller)) {
@@ -99,7 +99,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       workspace?.updateRoster(connection.snapshot);
       onRoster?.(connection.snapshot);
       const ended = () => {
-        if (!attempt.attaching) fail(new Error('The connection to this computer ended.'));
+        if (!attempt.attaching) fail(new Error('The connection to that computer ended.'));
       };
       connection.session.onClose(ended);
       connection.session.onLocked(ended);
@@ -132,7 +132,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
         attempt.controller.abort();
         link.close(); setLink(undefined);
       }
-      setError(cause instanceof Error ? cause.message : 'Could not unlock this computer.');
+      setError(cause instanceof Error ? cause.message : 'Could not unlock that computer.');
       setBusy(false);
     }
   };

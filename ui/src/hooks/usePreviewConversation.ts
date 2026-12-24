@@ -102,7 +102,7 @@ export function usePreviewConversation({ client, userId, session, sessions, enab
         do {
           const result = await sendCommand({ type: 'preview_chat_list', requestId: uuidv4(), payload: { bridgeId: session.bridgeId, sessionId: session.id, ...(cursor ? { cursor } : {}) } });
           if (!valid()) return;
-          if (!result.success) { const code = object(result.data) ? result.data.code : undefined; entry.error = (code === 'unknown_command' || result.error === 'Unknown command type: preview_chat_list') ? 'Update ftown on this computer to use conversation.' : 'Conversation unavailable.'; break; }
+          if (!result.success) { const code = object(result.data) ? result.data.code : undefined; entry.error = (code === 'unknown_command' || result.error === 'Unknown command type: preview_chat_list') ? 'Update ftown on the computer that runs this session to use conversation.' : 'Conversation unavailable.'; break; }
           const next = page(result.data, session.id, cursor); if (!next) throw new Error('Invalid conversation history');
           if (next.turns.length && next.turns[0].sequence <= entry.readSequence) throw new Error('Invalid conversation history');
           merge(entry, next.turns); if (next.turns.length) entry.readSequence = next.turns[next.turns.length - 1].sequence; entry.cursor = next.cursor; cursor = next.cursor; if (!entry.pending) entry.error = null;
@@ -131,7 +131,7 @@ export function usePreviewConversation({ client, userId, session, sessions, enab
         const olderBridge = result.error === 'Unknown command type: preview_chat_send';
         const definite = olderBridge || (typeof code === 'string' && definiteSendRejections.has(code));
         if (definite) {
-          entry.error = olderBridge ? 'Update ftown on this computer to use conversation.' : 'Message could not be sent.';
+          entry.error = olderBridge ? 'Update ftown on the computer that runs this session to use conversation.' : 'Message could not be sent.';
           if (entry.pendingByText.get(pending.text) === pending) entry.pendingByText.delete(pending.text);
           if (entry.pending === pending) entry.pending = undefined;
         } else {

@@ -1383,7 +1383,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close computers" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
     const inbox = within(screen.getByRole("region", { name: "Inbox" }));
-    expect(inbox.getByText("Reconnect this computer before replying.")).toBeTruthy();
+    expect(inbox.getByText("Reconnect the computer that runs this session before replying.")).toBeTruthy();
     act(() => reportCommands(["bridge-a"]));
     fireEvent.click(inbox.getByLabelText("At 40%"));
     fireEvent.click(inbox.getByRole("button", { name: "Send answer" }));

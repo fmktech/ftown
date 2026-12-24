@@ -184,16 +184,16 @@ export interface ReviewCopy {
 export const REVIEW_STATE_COPY: Record<Exclude<ReviewNonReadyState["kind"], "unavailable">, ReviewCopy> = {
   loading: { glyph: "", title: "Loading pull request…", detail: "" },
   no_link: { glyph: "∅", title: "No pull request is linked to this session.", detail: "Link a pull request to this session to review it here." },
-  old_bridge: { glyph: "↑", title: "This computer needs an ftown update or the pull request must be relinked before review.", detail: "Update ftown on the computer running this session, then relink the pull request." },
+  old_bridge: { glyph: "↑", title: "The computer that runs this session needs an ftown update or the pull request must be relinked before review.", detail: "Update ftown there, then relink the pull request." },
   offline: { glyph: "⋯", title: "Reconnect and restore read access to load this pull request.", detail: "The review loads automatically once the computer is reachable again." },
   error: { glyph: "!", title: "Could not load pull request.", detail: "Something went wrong while transferring the diff from the computer." },
 };
 
 export const REVIEW_UNAVAILABLE_COPY: Record<PrReviewUnavailableReason, ReviewCopy> = {
   unlinked: { glyph: "∅", title: "No pull request is linked to this session.", detail: "Link a pull request to this session to review it here." },
-  unauthenticated: { glyph: "!", title: "GitHub authentication is unavailable on this computer.", detail: "Run `gh auth login` on that computer, then retry." },
-  rate_limited: { glyph: "!", title: "GitHub rate limit reached. Try again later.", detail: "GitHub is throttling the account signed in on this computer. Retry in a few minutes." },
-  not_found_or_forbidden: { glyph: "!", title: "Pull request not found or access denied.", detail: "The GitHub account signed in on this computer can't see this pull request." },
+  unauthenticated: { glyph: "!", title: "GitHub authentication is unavailable on the computer that runs this session.", detail: "Run `gh auth login` on that computer, then retry." },
+  rate_limited: { glyph: "!", title: "GitHub rate limit reached. Try again later.", detail: "GitHub is throttling the account signed in on the computer that runs this session. Retry in a few minutes." },
+  not_found_or_forbidden: { glyph: "!", title: "Pull request not found or access denied.", detail: "The GitHub account signed in on the computer that runs this session can't see this pull request." },
   timeout: { glyph: "!", title: "Pull request request timed out.", detail: "GitHub took too long to respond. Retry in a moment." },
   too_large: { glyph: "!", title: "Pull request is too large to display.", detail: "Diffs over 1 MB can't be shown here. Open it on GitHub instead." },
   unsupported: { glyph: "!", title: "This pull request cannot be displayed.", detail: "Only github.com pull requests can be reviewed here." },

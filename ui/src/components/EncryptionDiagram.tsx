@@ -30,7 +30,7 @@ export function EncryptionDiagram() {
           <div className="leading-relaxed text-[var(--text-muted)]">Local HTTP / WebSocket · WebRTC P2P · Centrifugo relay</div>
           <div className="rounded border border-dashed border-[var(--border-muted)] p-2 text-[11px] text-[var(--text-faint)]">Relay carries opaque content; routing metadata remains visible.</div>
         </div>
-        <Endpoint title="Your computer" trusted>Encryption key and pinned signed account history stay in its local data directory. It cannot sign account device approvals. Decrypted sessions, terminal history, and mail are processed here.</Endpoint>
+        <Endpoint title="The computer that runs ftown" trusted>Encryption key and pinned signed account history stay in its local data directory. It cannot sign account device approvals. Decrypted sessions, terminal history, and mail are processed here.</Endpoint>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Endpoint title="Account, directory & notifications">HTTPS carries signed public device/computer history. The service orders and delivers updates; a directory alone cannot approve keys. IDs, hostname, online state, sizes and timing remain visible. Push carries a generic notice.</Endpoint>

@@ -29,7 +29,7 @@ function rejection(code: unknown): string | undefined {
     case "no_data_connection": case "bridge_offline": case "unsent": case "expired":
       return "Your reply was not sent. Reconnect to the computer and try again.";
     case "permission_denied": case "approval_required": return "This browser does not have permission to reply to this session.";
-    case "unknown_command": case "unsupported_command": return "This computer needs an ftown upgrade before replies can be sent.";
+    case "unknown_command": case "unsupported_command": return "The computer that runs this session needs an ftown upgrade before replies can be sent.";
     case "invalid_request": return "Check your reply and try again.";
     case "session_unavailable": return "This session is no longer running. Open it to check.";
     case "mail_not_ready": return "Session mail is not ready. Reconnect the computer and try again.";
@@ -37,7 +37,7 @@ function rejection(code: unknown): string | undefined {
   }
 }
 
-const legacyUnknown = "The older ftown version on this computer could not confirm your reply. Open the session to check its inbox before sending another message.";
+const legacyUnknown = "An older ftown runs on the computer of this session and could not confirm your reply. Open the session to check its inbox before sending another message.";
 const keyedUnknown = "The computer could not confirm delivery. Reconnect and send the same reply again to confirm it without creating a duplicate.";
 
 async function submit(send: Send, key: string, entry: Target, message: string): Promise<void> {

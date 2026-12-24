@@ -39,7 +39,7 @@ function InstructionField({ bridgeId, scope, send }: Pick<Props, "bridgeId" | "s
   const label = scope === "global" ? "Global instructions" : "Computer instructions";
   return <section className="mt-4">
     <label className="block font-semibold" htmlFor={scope + "-instructions"}>{label}</label>
-    <p className="mb-2 text-xs">{scope === "global" ? "Shared with paired computers. The newest edit wins." : "Applies only to this computer."}</p>
+    <p className="mb-2 text-xs">{scope === "global" ? "Shared with paired computers. The newest edit wins." : "Applies only to that computer."}</p>
     <textarea id={scope + "-instructions"} rows={6} disabled={saved === null || saving}
       className="w-full rounded border border-[var(--border-muted)] p-2 font-mono text-sm"
       placeholder={saved === null && !message ? "Loading…" : undefined}

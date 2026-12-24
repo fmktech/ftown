@@ -163,7 +163,7 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
       const workspace = bridge.workspaceComputer;
       return <section key={bridge.id} data-bridge-row={bridge.id} aria-label={spokenName} className="computer-card">
         <header><span className="bridge-index">{bridge.number ? bridgeLetter(bridge.number) : "—"}</span><strong title={bridge.label}>{bridge.label}</strong>
-          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{computerStatus(bridge)}</span></header>
+          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to that computer." : undefined}>{computerStatus(bridge)}</span></header>
         <Sessions computer={bridge} spokenName={spokenName} list={byComputer.get(bridge.id) ?? []} open={openSession} />
         {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
         {workspace && !workspace.privateOnly && !workspace.connecting && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>{workspace.needsUnlock ? "Unlock with passkey" : "Connect"}</button>}

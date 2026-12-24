@@ -46,7 +46,7 @@ export function importWorkspaceGateway(device: WorkspaceBrowserDevice, bookmark:
     throw new Error('This gateway bookmark is invalid for your enrolled workspace.');
   if (!validDirectory(device.directory) || device.directory.expiresAt <= Date.now()
     || !device.directory.peers.some(([, id]) => id === bookmark.endpointId))
-    throw new Error('Unlock through a known workspace gateway to verify this computer before importing its address.');
+    throw new Error('Unlock through a known workspace gateway to verify that computer before importing its address.');
   const next = { ...device, bookmark };
   localStorage.setItem(deviceKey, JSON.stringify(next));
   return next;

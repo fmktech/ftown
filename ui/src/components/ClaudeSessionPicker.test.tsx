@@ -23,14 +23,14 @@ it('requests sessions for the selected Claude account', async () => {
 it('explains that the bridge needs an upgrade when the list RPC is unsupported', async () => {
   const sendCommand = vi.fn().mockResolvedValue({ success: false, error: 'Unknown command type: list_native_sessions' });
   render(<ClaudeSessionPicker bridgeId="bridge" workingDir="/work" account="default" sendCommand={sendCommand} onSelect={vi.fn()} />);
-  expect(await screen.findByText("Update ftown on this computer to load Claude sessions.")).toBeTruthy();
+  expect(await screen.findByText("Update ftown on the selected computer to load Claude sessions.")).toBeTruthy();
   expect(screen.queryByText("Couldn't load Claude sessions.")).toBeNull();
 });
 
 it('explains that the bridge needs an upgrade when it rejects account-scoped listing', async () => {
   const sendCommand = vi.fn().mockResolvedValue({ success: false, error: 'Invalid native session list request' });
   render(<ClaudeSessionPicker bridgeId="bridge" workingDir="/work" account="vitalsigns" sendCommand={sendCommand} onSelect={vi.fn()} />);
-  expect(await screen.findByText("Update ftown on this computer to load Claude sessions.")).toBeTruthy();
+  expect(await screen.findByText("Update ftown on the selected computer to load Claude sessions.")).toBeTruthy();
 });
 
 it('shows the normal load error for a native projects-directory failure', async () => {

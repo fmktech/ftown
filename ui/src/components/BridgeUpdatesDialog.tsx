@@ -6,12 +6,12 @@ import type { UpdateView } from "@/hooks/useBridgeUpdates";
 const manual = (value: string | undefined): string => value && /^npx ftown@(?:latest|(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)) setup(?: --repair)?$/.test(value) ? value : "npx ftown@latest setup";
 const reason: Record<string, string> = {
   busy: "Waiting for sessions to be safe to restart. Direct sessions must finish first.",
-  permission_denied: "This device does not have control permission for this computer.",
-  not_enabled: "Updates are disabled on this computer or its ftown version uses an older default. Start with ftown start; older versions may require ftown start --allow-updates.",
+  permission_denied: "This device does not have control permission for that computer.",
+  not_enabled: "Updates are disabled on that computer or its ftown version uses an older default. Start with ftown start; older versions may require ftown start --allow-updates.",
   unsupported_launch: "Automatic updates aren’t available for this installation. Use your service manager or manual setup.",
   in_progress: "Another update is already in progress.",
   release_unavailable: "The latest release could not be checked. Try again later.",
-  node_incompatible: "Upgrade Node on this computer to a version supported by the latest release before updating ftown.",
+  node_incompatible: "Upgrade Node on that computer to a version supported by the latest release before updating ftown.",
 };
 const phaseLabel = { staging: "Preparing", prepared: "Ready to restart", restarting: "Restarting", failed: "Failed" } as const;
 const button = "min-h-11 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-10";
@@ -68,7 +68,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
         <summary className="cursor-pointer rounded-lg px-3 py-2 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Setup &amp; runtime details</summary>
         <div className="space-y-3 border-t border-[var(--border-muted)] p-3 text-xs text-[var(--text-secondary)]">
           {!nodeBlocked && (status?.currentNodeVersion || status?.requiredNodeEngine) && <dl className="space-y-1">{runtime}</dl>}
-          <div><p className="mb-1">Manual setup on this computer:</p><code className="block select-all break-all rounded bg-[var(--bg-base)] p-2 font-[family-name:var(--font-mono)] text-[var(--text-primary)]">{command}</code></div>
+          <div><p className="mb-1">Manual setup on that computer:</p><code className="block select-all break-all rounded bg-[var(--bg-base)] p-2 font-[family-name:var(--font-mono)] text-[var(--text-primary)]">{command}</code></div>
           <div className="flex flex-wrap items-center gap-2"><button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-elevated)]`} onClick={() => { if (!navigator.clipboard?.writeText) { setCopied("Copy unavailable; select the command above."); return; } void navigator.clipboard.writeText(command).then(() => setCopied("Copied."), () => setCopied("Copy unavailable; select the command above.")); }}>Copy command</button>{copied && <span role="status">{copied}</span>}</div>
           <p>For an unsupervised installation on one computer, start with <code className="font-[family-name:var(--font-mono)]">ftown start</code>. For managed installations, use the service manager.</p>
         </div>

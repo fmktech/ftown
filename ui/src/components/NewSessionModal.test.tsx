@@ -149,7 +149,7 @@ it("shows the typed starting message after the picker exhausts its bounded backo
   accountsModal({ sendCommand });
   await act(async () => { await vi.runAllTimersAsync(); });
   expect(sendCommand).toHaveBeenCalledTimes(5);
-  expect(screen.getByRole("status").textContent).toContain("This computer is still starting");
+  expect(screen.getByRole("status").textContent).toContain("The selected computer is still starting");
 });
 
 it("shows the typed bridge startup refusal from session creation", async () => {
@@ -169,7 +169,7 @@ it.each([
   ["duplicate registered ids across harnesses", [...defaultAccounts, { id: "work", harness: "claude", isDefault: false }, { id: "work", harness: "codex", isDefault: false }]],
 ])("rejects malformed account lists: %s", async (_description, rows) => {
   accountsModal({ sendCommand: vi.fn(async () => ({ requestId: "bad", success: true, data: { accounts: rows } })) });
-  expect(await screen.findByText("Could not read the accounts returned by this computer.")).toBeTruthy();
+  expect(await screen.findByText("Could not read the accounts returned by the selected computer.")).toBeTruthy();
   expect(screen.queryByRole("option", { name: "work" })).toBeNull();
 });
 
@@ -350,7 +350,7 @@ it("discards late replies from the previous computer", async () => {
 
 it("keeps default creation available and explains unsupported bridge versions", async () => {
   const { onSubmit } = accountsModal({ sendCommand: vi.fn(async () => ({ requestId: "old", success: false, error: "Unknown command type: get_accounts" })) });
-  await screen.findByText("Update ftown on this computer to choose registered accounts.");
+  await screen.findByText("Update ftown on the selected computer to choose registered accounts.");
   fireEvent.click(screen.getByRole("button", { name: "Create Session" }));
   expect(onSubmit).toHaveBeenCalledWith("", expect.objectContaining({ account: "default" }));
 });

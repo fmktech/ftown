@@ -96,7 +96,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
         member.account !== device.account!.id) throw new InactiveWorkspaceDevice('This workspace enrollment is no longer active');
     if (!bridge?.certFingerprint || bridge.publicKey !== target.publicKey ||
         bridge.certFingerprint !== target.certFingerprint || bridge.endpoint.publicKey !== target.endpoint.publicKey)
-      throw new Error('The enrollment of this computer is no longer active');
+      throw new Error('The enrollment of that computer is no longer active');
     return bridge;
   }
   const bridge = checked(roster);
@@ -113,7 +113,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     signal.throwIfAborted();
     const { snapshot, unlockReceipt, legacyUnlockReceipt } = await acceptRosterUpdate(workspaceId, bundle, wasm);
     checked(snapshot);
-    if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('This computer needs a current workspace roster');
+    if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('That computer needs a current workspace roster');
     signal.throwIfAborted();
     const unlock: typeof session.unlock = async assert => {
       const result = await session.unlock(assert);

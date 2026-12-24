@@ -23,13 +23,13 @@ export function attentionAnswerSubmitResult(name: string, result: AnswerSessionA
     case "attention_already_resolved": return { ok: false, message: "This question was already answered or dismissed." };
     case "attention_not_found": return { ok: false, message: "This question no longer exists." };
     case "attention_not_answerable": return { ok: false, message: "This message has no question to answer. Dismiss it or open the session." };
-    case "answer_waiter_gone": return { ok: false, message: "ftown on this computer needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." };
+    case "answer_waiter_gone": return { ok: false, message: "ftown on the computer that runs this session needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." };
     case "invalid_answer": return { ok: false, message: `The answer was rejected: ${result.message}` };
     case "invalid_attention_request": return { ok: false, message: "The answer request was malformed. Try again." };
     case "permission_denied": case "approval_required": return { ok: false, message: "This browser does not have permission to answer this session." };
     case "session_unavailable": return { ok: false, message: "This session is no longer running. Open it to check." };
     case "wrong_bridge": return { ok: false, message: "This message belongs to another computer. Open it there." };
-    case "attention_not_ready": return { ok: false, message: "This computer is not ready to answer. Try again in a moment." };
+    case "attention_not_ready": return { ok: false, message: "The computer that runs this session is not ready to answer. Try again in a moment." };
     default: return { ok: false, message: result.message };
   }
 }
@@ -44,7 +44,7 @@ export function inboxEntries(sessions: readonly Session[], activity: ReadonlyMap
     const notice = activity.get(session.id)?.attention;
     if (!notice || hiddenSessions.has(session.id) || hiddenBridges.has(session.bridgeId)) return [];
     const bridgeName = bridges.find(bridge => bridge.bridgeId === session.bridgeId)?.hostname || peerRoutes?.get(session.bridgeId)?.label || session.bridgeId;
-    const replyDisabledReason = session.status !== "running" ? "This session is not running." : !ready.has(session.bridgeId) ? "Reconnect this computer before replying." : !canControl(session.bridgeId) ? "This browser does not have control permission for this computer." : undefined;
+    const replyDisabledReason = session.status !== "running" ? "This session is not running." : !ready.has(session.bridgeId) ? "Reconnect the computer that runs this session before replying." : !canControl(session.bridgeId) ? "This browser does not have control permission for the computer that runs this session." : undefined;
     const routedParent = notice.route === "parent" && notice.routedTo ? sessions.find(candidate => candidate.id === notice.routedTo) : undefined;
     const parentName = notice.route === "parent" && notice.routedTo
       ? routedParent ? routedParent.name || routedParent.prompt?.slice(0, 36) || routedParent.id : notice.routedTo
