@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join, sep } from 'node:path';
+import { dirname, join, posix, sep } from 'node:path';
 import { z } from 'zod';
 import { CLUTTER } from './skill-inventory.js';
 import { readTree, SHARE_LIMITS, SkillRefused, type SkillTree } from './skill-tree.js';
@@ -58,6 +58,16 @@ export async function unpackSkill(data: Buffer, to: string, expected: { hash: st
     const parts = path.split('/');
     if (path.includes('\0') || parts.some(part => part === '' || part === '.' || part === '..' || CLUTTER.has(part) || Buffer.byteLength(part) > 255)
       || (sep === '\\' && /[\\:]/.test(path))) throw new SkillRefused('It has a file name that is not allowed');
+  }
+  // Everything is decided before the first file is written. Names are compared as a disk does that knows no upper and lower case.
+  const same = (path: string) => path.normalize('NFC').toLowerCase();
+  const names = new Set(head.data.map(file => same(file.path)));
+  if (names.size !== head.data.length) throw new SkillRefused('Two of its files have the same name on this disk');
+  for (const { path, link } of head.data) {
+    for (let around = posix.dirname(path); around !== '.'; around = posix.dirname(around)) if (names.has(same(around))) throw new SkillRefused('Two of its files have the same name on this disk');
+    if (link === undefined) continue;
+    const target = posix.normalize(posix.join(posix.dirname(path), link));
+    if (link.includes('\0') || link.includes('\\') || posix.isAbsolute(link) || target === '..' || target.startsWith('../')) throw new SkillRefused(`It has a link to something outside the skill: ${path}`);
   }
   if (head.data.reduce((sum, file) => sum + (file.link === undefined ? file.bytes : 0), 0) !== data.length - start) throw damaged();
   await mkdir(dirname(to), { recursive: true, mode: 0o700 });

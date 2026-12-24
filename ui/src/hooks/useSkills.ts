@@ -20,7 +20,11 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
   useEffect(() => { sender.current = send; }, [send]);
 
   /** `quiet`: nobody asked for it, so nothing on screen says that it runs, and a failure leaves what is there. */
+  const visible = useRef(new Map<string, Promise<void>>());
   const load = useCallback((bridgeId: string, quiet = false): Promise<void> => {
+    // One that is on screen already brings the same, and must end what it shows.
+    const running = quiet && visible.current.get(bridgeId);
+    if (running) return running;
     const request = Symbol(bridgeId);
     requests.current.set(bridgeId, request);
     const settle = (answer: Answer) => {
@@ -28,7 +32,7 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
     };
     // A refresh keeps the previous list on screen until the new one is there.
     if (!quiet) setAnswers(current => new Map(current).set(bridgeId, { status: "loading", inventory: current.get(bridgeId)?.inventory }));
-    return collectSkills(async cursor => {
+    const loaded = collectSkills(async cursor => {
       const answer = await sender.current({ type: "list_skills", requestId: crypto.randomUUID(), payload: { bridgeId, ...(cursor && { cursor }) } } as Command);
       if (!answer.success) {
         if (OLD_BRIDGE.has((answer.data as { code?: unknown } | null | undefined)?.code)) throw new Outdated();
@@ -39,7 +43,9 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
       if (quiet) return;
       const message = error instanceof Error ? error.message : String(error);
       settle(error instanceof Outdated ? { status: "outdated" } : { status: "error", error: message });
-    });
+    }).finally(() => { if (visible.current.get(bridgeId) === loaded) visible.current.delete(bridgeId); });
+    if (!quiet) visible.current.set(bridgeId, loaded);
+    return loaded;
   }, []);
 
   const ready = computers.filter(computer => computer.ready).map(computer => computer.id).sort().join("\n");
@@ -50,7 +56,7 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
     for (const id of asked.current) if (!ids.includes(id)) asked.current.delete(id);
     for (const id of ids) if (!asked.current.has(id)) { asked.current.add(id); void load(id); }
   }, [ready, load]);
-  useEffect(() => () => { requests.current.clear(); asked.current.clear(); }, []);
+  useEffect(() => () => { requests.current.clear(); asked.current.clear(); visible.current.clear(); }, []);
 
   return {
     computers: computers.map(({ id, name, ready: online }): SkillComputer => {

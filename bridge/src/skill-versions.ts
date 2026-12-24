@@ -14,17 +14,34 @@ export function compareCounters(a: Counters, b: Counters): 'equal' | 'newer' | '
 }
 export const joinCounters = (...all: Counters[]): Counters =>
   Object.fromEntries([...new Set(all.flatMap(Object.keys))].sort().map(id => [id, Math.max(...all.map(counters => at(counters, id)))]));
-/** A version that is newer than each of these. */
-export const nextCounters = (me: string, ...all: Counters[]): Counters => {
+/** A version that is newer than each of these, counted under `key`. */
+export const nextCounters = (key: string, ...all: Counters[]): Counters => {
   const joined = joinCounters(...all);
-  return joinCounters(joined, { [me]: at(joined, me) + 1 });
+  return joinCounters(joined, { [key]: at(joined, key) + 1 });
 };
+const contains = (a: Counters, b: Counters) => ['equal', 'newer'].includes(compareCounters(a, b));
+/** Whether they know of changes of this computer that its own record does not: it was put back from a backup. */
+export const recordIsOld = (me: string, mine: Counters, theirs: Counters): boolean =>
+  Object.keys(theirs).some(key => key.slice(0, key.lastIndexOf('.')) === me && theirs[key] > at(mine, key));
 
 export const isFor = ({ computers }: Pick<SkillVersion, 'computers'>, id: string): boolean => computers === 'all' || computers.includes(id);
 export const sameChoice = (a: 'all' | readonly string[], b: 'all' | readonly string[]): boolean =>
   a === 'all' || b === 'all' ? a === b : JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
-const both = <T extends string>(a: 'all' | T[], b: 'all' | T[]): 'all' | T[] => a === 'all' || b === 'all' ? 'all' : [...new Set([...a, ...b])].sort();
+export const union = (...lists: Array<'all' | readonly string[]>): 'all' | string[] => lists.includes('all') ? 'all' : [...new Set((lists as string[][]).flat())].sort();
+/** In place of the hash, for a computer the skill is not for. */
+const HIDDEN = '0'.repeat(64);
+export const isHidden = ({ hash }: Pick<SkillVersion, 'hash'>): boolean => hash === HIDDEN;
+/** What a computer may know of a version: nothing when it was never on the list, and only that when it was taken off. `asks`: it wants this computer to have the skill. */
+export function seenBy(version: SkillVersion, id: string, asks = false): SkillVersion | null {
+  const listed = isFor(version, id), former = isFor({ computers: version.former }, id);
+  const away = version.state === 'left' || version.state === 'out';
+  if (listed && !away) return version;
+  return listed || former || (away && asks) ? { ...version, state: away ? version.state : 'shared', hash: HIDDEN, content: HIDDEN, computers: [], former: [], harnesses: 'all', accounts: 'all' } : null;
+}
 const sameSettings = (a: SkillVersion, b: SkillVersion) => sameChoice(a.computers, b.computers) && sameChoice(a.harnesses, b.harnesses) && sameChoice(a.accounts, b.accounts);
+
+/** Whether a computer that was taken off the list with `out` is on it again, and not only in the eyes of one that has not heard of it. */
+const isBack = (out: SkillVersion, shared: SkillVersion) => compareCounters(shared.version, out.version) === 'newer' || !contains(out.version, shared.start);
 
 /**
  * `take`: theirs replaces mine. `join`: nothing would be lost, so the two become one. `behind`: they take mine.
@@ -33,24 +50,47 @@ const sameSettings = (a: SkillVersion, b: SkillVersion) => sameChoice(a.computer
 export type SyncDecision = 'none' | 'same' | 'take' | 'join' | 'behind' | 'conflict';
 export function decide(mine: SkillVersion | undefined, theirs: SkillVersion | undefined, me: string, them: string): SyncDecision {
   if (mine?.state === 'left' || theirs?.state === 'left') return 'none';
-  if (!mine) return theirs?.state === 'shared' && isFor(theirs, me) ? 'take' : 'none';
-  if (!theirs) return mine.state === 'shared' && isFor(mine, them) ? 'behind' : 'none';
+  if (!mine || mine.state === 'out') return theirs?.state === 'shared' && isFor(theirs, me) && (!mine || isBack(mine, theirs)) ? 'take' : 'none';
+  if (!theirs || theirs.state === 'out') return mine.state === 'shared' && isFor(mine, them) && (!theirs || isBack(theirs, mine)) ? 'behind' : 'none';
   const order = compareCounters(mine.version, theirs.version);
-  if (order === 'older') return mine.state !== 'shared' && theirs.state === 'shared' && !isFor(theirs, me) ? 'none' : 'take';
-  if (mine.state === 'shared' && !isFor(mine, them)) return 'none';
-  if (order === 'newer') return 'behind';
-  if (theirs.state === 'shared' && !isFor(theirs, me)) return mine.state === 'shared' ? 'take' : 'none';
-  const ended = mine.state !== 'shared' && theirs.state !== 'shared';
-  // Every computer keeps its files when syncing stops, so an edit made meanwhile is safe.
-  const harmless = mine.state === 'stopped' || theirs.state === 'stopped' || ended || (mine.state === theirs.state && mine.hash === theirs.hash);
-  if (order === 'equal' && mine.state === theirs.state && mine.hash === theirs.hash && sameSettings(mine, theirs)) return 'same';
-  return harmless ? 'join' : 'conflict';
+  const same = mine.state === theirs.state && mine.hash === theirs.hash;
+  if (order === 'older') {
+    if (mine.state !== 'shared' && theirs.state === 'shared' && !isFor(theirs, me)) return 'none';
+    return mine.state === 'shared' && isFor(theirs, me) && !same && recordIsOld(me, mine.version, theirs.version) ? 'conflict' : 'take';
+  }
+  const gives = mine.state !== 'shared' || isFor(mine, them), gets = theirs.state !== 'shared' || isFor(theirs, me);
+  if (order === 'newer') return gives && (gets || mine.state === 'shared') ? 'behind' : 'none';
+  if (!gives || !gets) {
+    if ((!gives && !gets) || mine.state !== 'shared' || theirs.state !== 'shared') return 'none';
+    // A list takes a computer out only of the sharing it belongs to, not of one that a user began apart from it.
+    if (contains(mine.version, theirs.start) && contains(theirs.version, mine.start)) return gives ? 'take' : 'none';
+    return 'conflict';
+  }
+  if (mine.state !== 'shared' || theirs.state !== 'shared') {
+    if (order === 'equal' && same) return 'same';
+    if (mine.state !== 'shared' && theirs.state !== 'shared') return 'join';
+    if (mine.state === 'removed' || theirs.state === 'removed') return 'conflict';
+    // Every computer keeps its files when syncing stops, so an edit made meanwhile is safe. But an end that did not know of this sharing
+    // does not end it. The two are never joined: their files were not, and the version would claim edits it does not have.
+    const [shared, end] = mine.state === 'shared' ? [mine, theirs] : [theirs, mine];
+    return (contains(end.version, shared.start) ? end : shared) === theirs ? 'take' : 'behind';
+  }
+  // Two choices of whom it is for: neither is widened or narrowed without an answer.
+  if (!sameSettings(mine, theirs)) return 'conflict';
+  if (same) return order === 'equal' ? 'same' : 'join';
+  return laterFiles(mine, theirs) ? 'join' : 'conflict';
+}
+/** The one of two whose files came after those of the other; the other one changed something else. */
+function laterFiles(a: SkillVersion, b: SkillVersion): SkillVersion | null {
+  const first = contains(b.version, a.edited), second = contains(a.version, b.edited);
+  return first === second ? null : first ? b : a;
 }
 
 /** One version out of two that `join`; the same on both computers, whichever does it. */
 export function joinVersions(a: SkillVersion, b: SkillVersion): SkillVersion {
   const rank = (one: SkillVersion, other: SkillVersion) => one.at - other.at || (one.by < other.by ? -1 : one.by > other.by ? 1 : one.hash < other.hash ? -1 : 1);
-  const lead = rank(a, b) >= 0 ? a : b;
-  return { ...lead, state: a.state === 'stopped' || b.state === 'stopped' ? 'stopped' : a.state, version: joinCounters(a.version, b.version),
-    computers: both(a.computers, b.computers), harnesses: both(a.harnesses, b.harnesses), accounts: both(a.accounts, b.accounts) };
+  const last = rank(a, b) >= 0 ? a : b;
+  const version = joinCounters(a.version, b.version), start = joinCounters(a.start, b.start), former = union(a.former, b.former);
+  if (a.state === 'shared' && b.state === 'shared') return { ...(a.hash === b.hash ? last : laterFiles(a, b) ?? last), version, start, former };
+  return { ...last, state: a.state === b.state ? a.state : 'stopped', version, start, former };
 }

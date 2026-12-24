@@ -3,7 +3,8 @@ import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm }
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { SKILL_CHANGES, SKILL_NAME_CHARS, type SkillInventory } from './skills-protocol.js';
-import { placeSchema, versionFields } from './skill-sync-protocol.js';
+import { countersSchema, placeSchema, versionFields } from './skill-sync-protocol.js';
+import { SkillRefused } from './skill-tree.js';
 
 /** ftown's record of the skills it keeps once per computer in ~/.ftown/shared-skills and links from the harness folders. */
 export const sharedFolder = (home: string, name = '') => join(home, '.ftown', 'shared-skills', name);
@@ -31,6 +32,9 @@ const entrySchema = z.looseObject({
 /** What syncing between computers needs to know of a skill. Kept beside `skills`, so it outlives the skill and an older ftown. */
 const syncedSchema = z.looseObject({ ...versionFields,
   /** The scripts of this version, by path. */ scripts: z.record(z.string(), z.string()),
+  /** After the end of syncing: the version of the files that stayed here, which need not be those of the version that ended it. */
+  base: z.object({ version: countersSchema, hash: z.string() }).optional(),
+  /** The key each bridge of this home counts under; see `countersSchema`. */ keys: z.record(z.string(), z.string()).optional(),
   /** Scripts that are new or changed since the version this computer had before. */ brought: z.array(z.string()),
 });
 const recordSchema = z.looseObject({
@@ -104,6 +108,19 @@ export async function writeJson(path: string, value: unknown): Promise<void> {
     await rename(temporary, path);
     await syncFolder(dirname(path));
   } catch (error) { await rm(temporary, { force: true }).catch(() => undefined); throw error; }
+}
+/** A record that could not be read again is never written. */
+export async function writeRecord(home: string, record: SharedRecord): Promise<void> {
+  const checked = recordSchema.safeParse(record);
+  if (!checked.success) throw new SkillRefused(`The record of shared skills would not be readable any more (${checked.error.issues[0]?.path.join('.')}); nothing was changed`);
+  await writeJson(recordPath(home), record);
+}
+/** Leaves room for the changes this computer makes later. */
+const MAX_COUNT = 9e11, MAX_KEYS = 900;
+export function fitting<T extends SyncedEntry>(entry: T): T {
+  if (Object.keys(entry.version).length > MAX_KEYS || Object.values(entry.version).some(count => count > MAX_COUNT) || !syncedSchema.safeParse(entry).success)
+    throw new SkillRefused('The other computers count more changes of it than ftown can follow');
+  return entry;
 }
 export async function syncFolder(path: string): Promise<void> {
   const folder = await open(path, 'r');

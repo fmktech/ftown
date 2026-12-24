@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -59,8 +59,16 @@ test('a package that is not what was promised, or reaches outside, is refused', 
   for (const path of ['../x', '/x', 'a//b', './x', '.git/hooks/pre-commit', 'node_modules/x/i.js', 'x\0y']) await assert.rejects(open(made([{ path, bytes: 1 }], 'x')), /not allowed/, path);
   await assert.rejects(open(made([{ path: '.env', bytes: 1 }], 'x')), /passwords or keys/);
   await assert.rejects(open(made([{ path: 'x', bytes: 0, link: '../../a/SKILL.md' }])), /outside the skill/);
+  // Nothing is written before the whole list is checked.
+  const outside = async () => (await readdir(f.root)).filter(name => !/^(a|in\d+)$/.test(name));
+  for (const files of [[{ path: 'd', bytes: 0, link: '..' }, { path: 'd/new/x', bytes: 0, link: 'y' }], [{ path: 'd', bytes: 0, link: '../..' }, { path: 'D/x', bytes: 0, link: 'y' }],
+    [{ path: 'd', bytes: 0, link: 'e' }, { path: 'd/x', bytes: 0, link: 'y' }], [{ path: 'x', bytes: 0, link: '/tmp' }], [{ path: 'x', bytes: 0, link: 'a/../../y' }]]) {
+    await assert.rejects(open(made(files)), /same name|outside the skill/, JSON.stringify(files));
+    await assert.rejects(lstat(join(f.root, `in${count - 1}`)), /ENOENT/);
+  }
+  assert.deepEqual(await outside(), []);
   // Through a link of its own, a file would land outside.
-  await assert.rejects(open(made([{ path: 'd', bytes: 0, link: '..' }, { path: 'd/x', bytes: 1 }], 'x')), /same name/);
+  await assert.rejects(open(made([{ path: 'd', bytes: 0, link: '..' }, { path: 'd/x', bytes: 1 }], 'x')), /same name|outside/);
   await assert.rejects(open(made([{ path: 'x', bytes: 1 }, { path: 'x', bytes: 1 }], 'xy')), /same name/);
 });
 

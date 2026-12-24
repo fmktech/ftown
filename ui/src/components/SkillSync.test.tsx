@@ -147,7 +147,7 @@ it("names the version a computer needs to compare two computers", async () => {
   open({ a: [skill("1", sync([{ id: "b", state: "conflict" }]))], b: [skill("2")] }, {}, true);
   await openSkill();
   press("Compare");
-  expect((await screen.findByRole("alert")).textContent).toBe("Laptop needs ftown 0.30.127 or later for this.");
+  expect((await screen.findByRole("alert")).textContent).toBe("Laptop needs ftown 0.30.128 or later for this.");
 });
 
 it("shows no plan of an earlier choice, and carries out only the one on screen", async () => {
@@ -252,4 +252,50 @@ it("does not say 'choose a version' when one computer removed the skill", async 
   expect(screen.getAllByText(/Your choice needed/).length).toBe(2);
   expect(screen.getByText("Keep it or remove it?")).toBeTruthy();
   expect(screen.queryByText(/Choose a version/)).toBeNull();
+});
+
+it("says so when two computers have the same files and differ in whom they are for", async () => {
+  const text = "The files are the same, but the chosen computers, harnesses or accounts differ";
+  open({ a: [skill("1", sync([{ id: "b", state: "conflict", text }], { computers: ["a", "b"] }))], b: [skill("1", sync([{ id: "a", state: "conflict", text }]))] });
+  await openSkill();
+  const question = within(screen.getByRole("group", { name: "Your choice for pdf" }));
+  expect(question.getByText(`Changed on Laptop and on Desk while they were apart. ${text}.`)).toBeTruthy();
+  expect(question.getByRole("button", { name: "Keep the one of Desk" })).toBeTruthy();
+});
+
+it("lets a computer that is no longer paired be taken off the list, and names it so", async () => {
+  const requests = open({ a: [skill("1", sync([{ id: "b", state: "same" }], { computers: ["a", "b", "gone"] }))], b: [skill("1", sync([{ id: "a", state: "same" }], { computers: ["a", "b", "gone"] }))] });
+  await openSkill();
+  press("Change sharing pdf on Laptop");
+  const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
+  const gone = dialog.getByRole("checkbox", { name: "a computer that is no longer paired" }) as HTMLInputElement;
+  expect(gone.checked).toBe(true);
+  fireEvent.click(gone);
+  await dialog.findByText("Computers: Laptop, Desk.");
+  expect(last(requests).computers).toEqual(["b"]);
+  fireEvent.click(gone);
+  await dialog.findByText("Computers: Laptop, Desk, a computer that is no longer paired.");
+});
+
+it("ends 'refreshing' also when the list is asked for quietly meanwhile", async () => {
+  let release = () => {};
+  let slow = false, asked = 0;
+  open({ a: [skill("1")], b: [] }, {}, false, request => {
+    if (!slow || "action" in request) return undefined;
+    // The two of Refresh come late; any later one fails.
+    if (++asked > 2) return Promise.reject(new Error("lost"));
+    return new Promise<void>(resolve => { const before = release; release = () => { before(); resolve(); }; });
+  });
+  await openSkill();
+  press("Share pdf on Laptop");
+  const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
+  await dialog.findByText("What changes");
+  slow = true;
+  press("Refresh");
+  await waitFor(() => expect(screen.getAllByText("Refreshing…").length).toBe(2));
+  fireEvent.click(dialog.getByRole("button", { name: "Share" }));
+  await dialog.findByRole("button", { name: "Close" });
+  slow = false;
+  await act(async () => release());
+  await waitFor(() => expect(screen.queryByText("Refreshing…")).toBeNull());
 });

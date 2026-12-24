@@ -4,9 +4,9 @@ import { plainText, SKILL_NAME_CHARS } from './skills-protocol.js';
 /** Between two paired bridges over their own link, and from the command line of this computer (`now`, `compare`). */
 export const SKILLS_SYNC_PATH = '/api/skills/sync';
 /** First bridge version that syncs skills. */
-export const SKILLS_SYNC_SINCE = '0.30.127';
+export const SKILLS_SYNC_SINCE = '0.30.128';
 /** Compares the versions of two computers for the dashboard. */
-export const SKILLS_COMPARE_SINCE = '0.30.127';
+export const SKILLS_COMPARE_SINCE = '0.30.128';
 /** Bytes of a skill in one answer: base64 twice, once here and once in the envelope, stays below its 450,000. */
 export const SYNC_PIECE_BYTES = 180_000;
 export const SYNC_PAGE_BYTES = 120_000;
@@ -18,18 +18,26 @@ const name = z.string().min(1).max(SKILL_NAME_CHARS);
 const text = z.string().max(1_001).transform(value => plainText(value, 500));
 const choice = z.union([z.literal('all'), z.array(z.string().regex(/^[a-z0-9-]{1,32}$/)).max(200)]);
 
-/** How often each computer changed a skill. */
-export const countersSchema = z.record(bridgeIdSchema, z.number().int().positive().max(1e12)).refine(value => Object.keys(value).length <= 1_000);
+/**
+ * How often each computer changed a skill. A key is the id of the computer, a dot and random letters: a computer whose record was
+ * lost, or that was taken out and begins anew, counts under a new key, so what it does then never looks like something older.
+ */
+const counterKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/);
+export const countersSchema = z.record(counterKey, z.number().int().positive().max(1e12)).refine(value => Object.keys(value).length <= 1_000);
 export type Counters = z.infer<typeof countersSchema>;
 /**
  * One version of a synced skill. `removed`: deleted everywhere. `stopped`: no longer synced, every computer keeps its copy.
- * `left`: only the computer that says so stopped.
+ * `left`: only the computer that says so stopped. `out`: another computer took this one off the list, with `version`.
  */
 export const versionFields = {
-  state: z.enum(['shared', 'removed', 'stopped', 'left']), version: countersSchema,
+  state: z.enum(['shared', 'removed', 'stopped', 'left', 'out']), version: countersSchema,
+  /** The version in which the files last changed: who has it, has these files or later ones. */ edited: countersSchema,
+  /** The version with which a user shared it, the last time it was not shared: an end that does not contain it was made without knowing. */ start: countersSchema,
   /** Files, their content and which of them are programs. */ hash,
   /** The hash of the skills list, which ignores the last. */ content: hash,
-  computers: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]), harnesses: choice, accounts: choice,
+  computers: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
+  /** Computers it was for before: they are told that they are not on the list any more. */ former: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
+  harnesses: choice, accounts: choice,
   by: bridgeIdSchema, at: time,
 };
 export const versionSchema = z.object({ name, ...versionFields });

@@ -71,16 +71,17 @@ function AudienceField({ known, value, disabled, change }: { known: readonly Ski
   </fieldset>;
 }
 
+const UNPAIRED = "a computer that is no longer paired";
 /** Which computers sync it: only this one, all, or chosen ones. */
 type Reach = "here" | "all" | string[];
-function ReachField({ value, computer, others, canSync, disabled, change }: { value: Reach; computer: string; others: NonNullable<Props["others"]>; canSync: boolean; disabled: boolean; change: (value: Reach) => void }) {
+function ReachField({ value, computer, others, canSync, disabled, change }: { value: Reach; computer: string; others: ReadonlyArray<NonNullable<Props["others"]>[number] & { unpaired?: boolean }>; canSync: boolean; disabled: boolean; change: (value: Reach) => void }) {
   const group = useId();
   const kind = Array.isArray(value) ? "some" : value;
   const choice = (id: typeof kind, label: string, next: Reach) => <label><input type="radio" name={group} checked={kind === id} disabled={id !== "here" && !canSync} onChange={() => change(next)} /> <span>{label}</span></label>;
   return <fieldset className="skill-audience skill-reach" disabled={disabled}><legend>On which computers?</legend>
     {choice("here", `Only ${computer}`, "here")}
     {choice("all", "All computers, also those added later", "all")}
-    {others.length > 0 && choice("some", "Chosen computers", others.map(other => other.id))}
+    {others.length > 0 && choice("some", "Chosen computers", others.filter(other => !other.unpaired).map(other => other.id))}
     {Array.isArray(value) && <div role="group" aria-label="Computers">{others.map(({ id, name, note }) => <label key={id}><input type="checkbox" checked={value.includes(id)}
       onChange={() => change(value.includes(id) ? value.filter(other => other !== id) : [...value, id])} /> <span>{name}{note && <span className="skills-changed"> · {note}</span>}</span></label>)}</div>}
     {!canSync && <p>To sync it with other computers, {computer} needs ftown {SKILLS_SYNC_SINCE} or later.</p>}
@@ -116,7 +117,10 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   /** Keeping one of two versions is a share, or the end of a skill that one of the two removed. */
   const ends = picking && removed === keep;
   const kind = action.kind === "pick" ? ends ? "remove" as const : "share" as const : action.kind;
-  const nameOf = (id: string) => id === computer.id ? computer.name : others.find(item => item.id === id)?.name ?? other?.name ?? id;
+  const nameOf = (id: string) => id === computer.id ? computer.name : others.find(item => item.id === id)?.name ?? (id === other?.id ? other.name : UNPAIRED);
+  /** On the list from before, so that it can be taken off. */
+  const unpaired = Array.isArray(action.synced) ? action.synced.filter(id => id !== computer.id && !others.some(item => item.id === id)).map(id => ({ id, name: UNPAIRED, unpaired: true })) : [];
+  const choices = [...others, ...unpaired];
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const title = useId(), pickName = useId();
@@ -265,7 +269,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
       {!diff && <button type="button" className="btn-ghost" disabled={busy === "looking"} onClick={() => void compare()}>Compare them</button>}</fieldset>}
     {diff && !done && <Comparison diff={diff} listed={conflict.length > 0} />}
     {conflict.length > 0 && !done && <p>The version you do not keep goes to a backup folder, which ftown never empties.</p>}
-    {kind === "share" && !picking && !done && (others.length > 0 || reach !== "here") && <ReachField value={reach} computer={computer.name} others={others} canSync={canSync} disabled={changing} change={chooseReach} />}
+    {kind === "share" && !picking && !done && (choices.length > 0 || reach !== "here") && <ReachField value={reach} computer={computer.name} others={choices} canSync={canSync} disabled={changing} change={chooseReach} />}
     {nowhere && <p>Choose at least one computer.</p>}
     {(kind === "unshare" || kind === "remove") && !picking && !done && action.synced && <EndField everywhere={everywhere} kind={kind} computer={computer.name} disabled={changing} change={chooseEnd} />}
     {kind === "share" && !picking && !done && known.length > 0 && <AudienceField known={known} value={audience} disabled={changing} change={choose} />}

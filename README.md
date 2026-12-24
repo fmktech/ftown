@@ -664,9 +664,11 @@ What a change replaces goes to `~/.ftown/skill-backups`. ftown never deletes the
 
 Nothing leaves a computer until you share a skill with others. With `--all`, a computer you add later gets it too. After that, an edit made on any of these computers reaches the others by itself, **new and changed scripts included**, so a script changed on one computer can then run on all of them. An edit travels when it has been unchanged for about half a minute. `ftown skills list` shows who changed a skill last, which scripts that brought, and how each computer stands. To take back an edit, share again with `--from` and a folder from the backups.
 
-- **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name.
-- **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, you are asked.
-- **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.127; an older one is named and skipped.
+- **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name, and when the chosen computers, harnesses or accounts were changed on both.
+- **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, or shared again without knowing, you are asked.
+- **Taken off the list:** a computer you take off keeps its copy as its own and gets nothing more, until you put it on the list again. A computer that was never on the list hears nothing of the skill.
+- **Lost record:** if a computer loses `~/.ftown/shared-skills.json` or gets an old one back, its files are never replaced without a question. Share the skill again there and pick.
+- **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.128; an older one is named and skipped.
 - **`--bridge` and `--on`:** with `share`, `--bridge` names the computers that get the skill of this one; with `diff`, the computer to compare with. In 0.30.125 both commands ran on that computer instead. To run a change there, use `--on studio`.
 - **What stays:** `.git`, `node_modules` and other ignored files are not sent, and each computer keeps its own. Two computers that use one home folder, for example on a network disk, do not sync with each other.
 

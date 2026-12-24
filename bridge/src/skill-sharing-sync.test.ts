@@ -13,6 +13,9 @@ import type { SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js
 const skill = (body: string) => `---\nname: pdf\ndescription: About pdf\n---\n${body}\n`;
 const own = '.ftown/shared-skills/pdf';
 
+/** Counters by computer: their keys also carry random letters. */
+const counts = (version: Record<string, number>) => Object.fromEntries(Object.entries(version).map(([key, count]) => [key.slice(0, key.lastIndexOf('.')), count]));
+
 async function computer(t: TestContext, id: string, more: Partial<SharingOptions> = {}) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-take-')));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -31,7 +34,7 @@ async function computer(t: TestContext, id: string, more: Partial<SharingOptions
     const theirs = await other.version();
     const first = await sharing.sync.take(other.id, theirs, null);
     if (first !== 'files') return first;
-    const second = await sharing.sync.take(other.id, theirs, await unpackSkill(await other.sharing.sync.pack('pdf', theirs.hash), join(home, 'incoming', randomUUID(), 'pdf'), theirs));
+    const second = await sharing.sync.take(other.id, theirs, await unpackSkill(await other.sharing.sync.pack('pdf', theirs.hash, id), join(home, 'incoming', randomUUID(), 'pdf'), theirs));
     return second === 'done' ? 'fetched' : second;
   };
   const read = (path = `${own}/SKILL.md`) => readFile(join(home, path), 'utf8').then(text => text.replace(/^---[^]*---\n/, '').trim(), () => null);
@@ -63,14 +66,14 @@ test('an edit counts when it rested; dates, permissions and .DS_Store never coun
   b.clock.now += 26_000;
   assert.deepEqual(await b.version('look'), before, 'a list only looks');
   const after = await b.version('settled');
-  assert.deepEqual([after.version, after.by, after.at], [{ A: 1, B: 1 }, 'B', b.clock.now]);
+  assert.deepEqual([counts(after.version), after.by, after.at], [{ A: 1, B: 1 }, 'B', b.clock.now]);
 });
 
 test('a version that only turns a file into a program arrives, and does not come back as an edit', async t => {
   const { a, b } = await pair(t);
   await chmod(join(a.home, own, 'run.sh'), 0o755);
   const sent = await a.version('now');
-  assert.deepEqual(sent.version, { A: 2 });
+  assert.deepEqual(counts(sent.version), { A: 2 });
   assert.equal(await b.take(a), 'fetched');
   assert.equal((await lstat(join(b.home, own, 'run.sh'))).mode & 0o100, 0o100);
   assert.deepEqual(await b.version('now'), sent);
@@ -89,7 +92,7 @@ test('a newer version never replaces an edit that was not looked at, also not on
   during = () => b.edit('mine again');
   await assert.rejects(b.take(a), /changed by someone else meanwhile. Everything was put back/);
   assert.equal(await b.read(), 'mine again');
-  assert.deepEqual((await b.record()).sync.pdf.version, { A: 1 });
+  assert.deepEqual(counts((await b.record()).sync.pdf.version), { A: 1 });
 });
 
 test('what stays on a computer survives an update: .git, a link the user took away and a copy the user made', async t => {
@@ -131,7 +134,7 @@ test('choices travel; harnesses and accounts that are not here are no error', as
   await a.change({ action: 'share', name: 'pdf', computers: 'here' });
   assert.equal(await b.take(a), 'done');
   assert.equal((await lstat(join(b.home, '.claude/skills/pdf'))).isDirectory(), true);
-  assert.deepEqual((await b.record()).sync, {});
+  assert.equal((await b.version()).state, 'out');
 });
 
 test('the end everywhere: unshare leaves every computer its copy, also one with an edit', async t => {
@@ -172,7 +175,7 @@ test('files that never travel do not stop a skill, however many there are', asyn
   const { a, b } = await pair(t);
   for (let index = 0; index < 2_100; index++) await a.write(`${own}/node_modules/m${index}.js`, '');
   await a.edit('two');
-  assert.deepEqual((await a.version('now')).version, { A: 2 });
+  assert.deepEqual(counts((await a.version('now')).version), { A: 2 });
   assert.equal(await b.take(a), 'fetched');
   assert.deepEqual((await readdir(join(b.home, own))).sort(), ['SKILL.md', 'run.sh']);
   await b.edit('three');
@@ -185,9 +188,9 @@ test('a password file added later stops the skill here and is never sent', async
   const { a, b } = await pair(t);
   await a.write(`${own}/.env`, 'KEY=1');
   const { skills, problems } = await a.sharing.sync.current('now');
-  assert.deepEqual(skills[0].version, { A: 1 });
+  assert.deepEqual(counts(skills[0].version), { A: 1 });
   assert.match(problems[0].text, /\.env may hold passwords/);
-  await assert.rejects(a.sharing.sync.pack('pdf', skills[0].hash), /\.env/);
+  await assert.rejects(a.sharing.sync.pack('pdf', skills[0].hash, 'B'), /\.env/);
   assert.equal(await b.take(a), 'nothing');
 });
 
@@ -204,6 +207,19 @@ test('a plan for other computers than the ones that were shown is refused', asyn
   await a.change(unshare);
   await expectRefused(share, { ...share, computers: 'all' });
   await expectRefused({ ...share, computers: 'all' }, share);
+});
+
+test('a version fits into the record, with room for later changes', async t => {
+  const { a, b } = await pair(t);
+  const theirs = await a.version();
+  const many = Object.fromEntries(Array.from({ length: 999 }, (_, index) => [`X${index}.a`, 1]));
+  for (const version of [{ ...theirs.version, 'X.a': 1e12 }, { ...theirs.version, ...many }]) {
+    const taken = await b.sharing.sync.take('A', { ...theirs, version }, null) as { kind: string; text: string };
+    assert.deepEqual([taken.kind, /more changes/.test(taken.text)], ['refused', true]);
+  }
+  await b.edit('two');
+  assert.deepEqual(counts((await b.version('now')).version), { A: 1, B: 1 });
+  assert.equal(await a.take(b), 'fetched');
 });
 
 test('requests about computers are checked', () => {

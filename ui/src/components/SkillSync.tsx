@@ -6,7 +6,7 @@ import type { SkillsComputer } from "@/hooks/useSkills";
 import type { SkillAction } from "./SkillChangeDialog";
 
 /** Two versions that stand against each other. The choice is made on `at`. */
-export interface SkillQuestion { at: string; other: string; kind: "both" | "own"; /** Which of the two removed it. */ removed?: "here" | "there"; /** All computers with the version of `at`, and with that of `other`. */ holders: [string[], string[]] }
+export interface SkillQuestion { at: string; other: string; kind: "both" | "own"; /** Which of the two removed it. */ removed?: "here" | "there"; /** All computers with the version of `at`, and with that of `other`. */ holders: [string[], string[]]; /** Why, when the files are the same. */ text?: string }
 type Sync = NonNullable<Skill["sync"]>;
 
 const syncs = (row: SkillRow): Array<{ id: string; sync: Sync }> => row.cells.flatMap(cell => { const sync = cell.copies.find(copy => copy.sync)?.sync; return sync ? [{ id: cell.computerId, sync }] : []; });
@@ -23,15 +23,18 @@ export function questionsOf(row: SkillRow, usable: (id: string) => boolean = () 
   const tells = (one: string, two: string, state: Sync["states"][number]["state"]) => all.some(({ id, sync }) => [one, two].every(side => side === id || sync.states.some(item => item.id === side && item.state === state)));
   const answered = (one: string, two: string) => tells(one, two, "sending") || (versionOf(one) === versionOf(two) && tells(one, two, "same"));
   const found = new Map<string, SkillQuestion>();
-  for (const { id, sync } of all) for (const { id: other, state, removed } of sync.states) {
+  for (const { id, sync } of all) for (const { id: other, state, removed, text } of sync.states) {
     // `different` is known only by name here: the other computer can see both.
-    const question = state === "conflict" ? { at: id, other, kind: "both" as const, ...(removed && { removed }) } : state === "here" ? { at: id, other, kind: "own" as const }
+    const question = state === "conflict" ? { at: id, other, kind: "both" as const, ...(removed ? { removed } : text && { text }) } : state === "here" ? { at: id, other, kind: "own" as const }
       : state === "different" ? { at: other, other: id, kind: "own" as const } : undefined;
     if (!question || answered(id, other)) continue;
-    const at = versionOf(question.at), against = versionOf(question.other);
-    const key = [at, against].sort().join("\n");
+    // With the same files the two differ in whom the skill is for: then every computer stands for itself.
+    const equal = versionOf(question.at) === versionOf(question.other);
+    const side = (computer: string) => equal ? computer : versionOf(computer);
+    const at = side(question.at);
+    const key = [at, side(question.other)].sort().join("\n");
     const before = found.get(key);
-    const same = before && versionOf(before.at) === at;
+    const same = before && side(before.at) === at;
     const add = (list: string[], computer: string) => list.includes(computer) ? list : [...list, computer];
     const holders: SkillQuestion["holders"] = before ? same ? [add(before.holders[0], question.at), add(before.holders[1], question.other)] : [add(before.holders[1], question.at), add(before.holders[0], question.other)] : [[question.at], [question.other]];
     found.set(key, before && (usable(before.at) || !usable(question.at)) ? { ...before, holders: same ? holders : [holders[1], holders[0]] } : { ...question, holders });
@@ -64,7 +67,7 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
   const problems = all.filter(({ sync }) => sync.problem);
   return <section aria-label={`Sync of ${row.name}`}>
     <h4>Sync</h4>
-    {questions.map(({ at, other, kind, removed, holders }) => {
+    {questions.map(({ at, other, kind, removed, holders, text }) => {
       const reason = blocked(at);
       const go = (keep: "here" | "there") => act({ kind: "pick", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) }, keep, removed });
       const [mine, theirs] = holders.map(ids => ids.map(nameOf).join(" and "));
@@ -72,6 +75,7 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
       return <div key={`${at} ${other}`} className="skill-question" role="group" aria-label={`Your choice for ${row.name}`}>
         <strong>{removed ? "Keep it or remove it?" : "Choose a version"}</strong>
         <p>{removed ? `Removed on ${gone}, but changed on ${changed} meanwhile. The changed one is still there.` : kind === "own" ? `${mine} has another skill of this name than the one on ${theirs}. Nothing was replaced.`
+          : text ? `Changed on ${mine} and on ${theirs} while they were apart. ${text}.`
           : `It was changed on two computers while they were apart: one version is on ${mine}, the other on ${theirs}. Nothing was replaced.`}</p>
         <div>{removed ? <><button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed === "here" ? "there" : "here")}>Keep it</button>
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Remove it everywhere</button></> : <>
