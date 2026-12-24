@@ -840,15 +840,16 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
-  const { action, name, from, harnesses, accounts, computers, everywhere, pick, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const choice = (list: unknown) => list === undefined || list === 'all' || (Array.isArray(list) && list.length > 0 && list.length <= 200 && list.every(id => typeof id === 'string' && /^[a-z0-9-]{1,32}$/.test(id)));
   const computer = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 200;
   if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
     || (everywhere !== undefined && (everywhere !== true || (action !== 'unshare' && action !== 'remove'))) || (action !== 'share' && (computers !== undefined || pick !== undefined))
+    || (against !== undefined && (action !== 'diff' || !computer(against)))
     || (pick !== undefined && (!computer(pick) || [from, harnesses, accounts, computers].some(value => value !== undefined)))) throw new Error('Invalid skills request');
   if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff'].includes(action as string) || typeof name !== 'string'
     || (from !== undefined && (typeof from !== 'string' || !from || from.length > 4_096 || from.includes('\0')))
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
     || (action !== 'share' && (from !== undefined || harnesses !== undefined || accounts !== undefined)) || (action === 'diff' && expect !== undefined)) throw new Error('Invalid skills request');
-  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(pick !== undefined && { pick }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
+  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
 }

@@ -194,5 +194,5 @@ test('a password file added later stops the skill here and is never sent', async
 test('requests about computers are checked', () => {
   assert.deepEqual(skillChangeRequest({ action: 'share', name: 'pdf', computers: ['Studio'] }), { action: 'share', name: 'pdf', computers: ['Studio'] });
   for (const bad of [{ action: 'share', computers: [] }, { action: 'share', computers: 'some' }, { action: 'share', everywhere: true }, { action: 'remove', everywhere: false }, { action: 'remove', computers: 'all' },
-    { action: 'share', pick: 'here', from: '~/x' }, { action: 'unshare', pick: 'here' }, { action: 'diff', everywhere: true }]) assert.throws(() => skillChangeRequest({ name: 'pdf', ...bad }), /Invalid/, JSON.stringify(bad));
+    { action: 'share', pick: 'here', from: '~/x' }, { action: 'unshare', pick: 'here' }, { action: 'diff', everywhere: true }, { action: 'share', against: 'B' }]) assert.throws(() => skillChangeRequest({ name: 'pdf', ...bad }), /Invalid/, JSON.stringify(bad));
 });

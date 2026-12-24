@@ -120,6 +120,7 @@ test('changed on both sides while apart: nothing is replaced until one is picked
   assert.deepEqual([(await a.states())[b.id], (await b.states())[a.id]], ['conflict', 'conflict']);
   const compared = await b.sync.compare('pdf', a.id);
   assert.match(compared.comparisons[0].files[0].text!, /-from b\n\+from a/);
+  assert.deepEqual(await b.sync.request({ action: 'diff', name: 'pdf', against: a.id }), compared, 'the dashboard asks the same');
 
   const done = await b.change({ action: 'share', name: 'pdf', pick: a.id });
   assert.equal(done.sync!.picked, 'there');

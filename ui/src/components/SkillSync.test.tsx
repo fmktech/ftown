@@ -1,0 +1,149 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Command, CommandResponse } from "@/types";
+import type { Skill, SkillChangeAnswer } from "../../../bridge/src/skills-protocol";
+import type { SkillsComputer } from "@/hooks/useSkills";
+import { SkillsPage } from "./SkillsPage";
+
+afterEach(cleanup);
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
+
+type Sync = NonNullable<Skill["sync"]>;
+const NAMES: Record<string, string> = { a: "Laptop", b: "Desk", c: "Server" };
+const sync = (states: Sync["states"], extra: Partial<Sync> = {}): Sync => ({ computers: "all", by: "b", at: 1_700_000_000_000, brought: [], more: 0, states, ...extra });
+const skill = (hash: string, own?: Sync): Skill => ({ name: "pdf", description: "About", source: "user", state: "ok", hash: hash.repeat(64), files: 1, bytes: 10, modifiedAt: 1_700_000_000_000,
+  places: [{ path: "~/.claude/skills/pdf", readers: [{ harness: "claude" }] }], ...(own && { shared: { harnesses: "all", accounts: "all", changed: [] }, sync: own }) });
+const answer = (request: Record<string, unknown>, bridgeId: string): SkillChangeAnswer => ({ bridgeId, action: request.action as "share", name: "pdf", digest: "d".repeat(64), done: !!request.expect, nothing: false, conflict: [], left: [], alsoRead: [], unknown: [],
+  backup: null, files: [], fileCount: 0, bytes: 0, steps: [{ path: "~/.ftown/shared-skills/pdf", to: "copy", was: "nothing" }],
+  sync: { computers: request.action === "share" ? request.computers === "here" ? null : Array.isArray(request.computers) ? [bridgeId, ...request.computers as string[]] : "all" : null, before: "all", everywhere: request.everywhere === true, ...(request.pick !== undefined && { picked: request.pick === "here" ? "here" : "there" }) } } as SkillChangeAnswer);
+
+function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Partial<SkillsComputer>>> = {}, refuse = false) {
+  const requests: Array<Record<string, unknown>> = [];
+  const send = async (command: Command): Promise<CommandResponse> => {
+    const payload = command.payload as unknown as Record<string, unknown>, id = payload.bridgeId as string;
+    if ((command.type as string) !== "list_skills") requests.push(payload);
+    if (refuse && payload.against) return { requestId: "r", success: false, error: "Invalid", data: { code: "invalid_command" } } as CommandResponse;
+    const data = (command.type as string) === "list_skills" ? { bridgeId: id, takenAt: 1, incomplete: false, issues: [], total: skills[id].length, nextCursor: null, skills: skills[id], harnesses: [{ id: "claude", known: true, installed: true }] }
+      : payload.action === "diff" ? { bridgeId: id, name: "pdf", versions: [{ letter: "A", paths: ["here"], shared: true, modifiedAt: null }, { letter: "B", paths: ["on Desk"], shared: true, modifiedAt: null }], unreadable: [], comparisons: [] } : answer(payload, id);
+    return { requestId: "r", success: true, data } as CommandResponse;
+  };
+  render(<SkillsPage computers={Object.keys(skills).map(id => ({ id, name: NAMES[id], ready: true, control: true, version: "9.0.0", ...extra[id] }))} send={send} close={vi.fn()} />);
+  return requests;
+}
+const openSkill = async () => fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+const last = (requests: Array<Record<string, unknown>>) => requests.at(-1)!;
+
+it("shows with whom a skill is synced, who changed it last, and new scripts", async () => {
+  open({ a: [skill("1", sync([{ id: "b", state: "same" }, { id: "c", state: "refused", text: "too large" }], { brought: ["fill.py"], more: 2 }))], b: [skill("1", sync([{ id: "a", state: "same" }]))] });
+  await openSkill();
+  const section = within(screen.getByRole("region", { name: "Sync of pdf" }));
+  expect(section.getByText(/^Last changed on Desk/)).toBeTruthy();
+  expect(section.getByText(/^New or changed scripts/).closest("p")!.textContent).toContain("fill.py and 2 more");
+  expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["✓Deskin sync", "!a computer that is not in this listrefused: too large"]);
+  expect(section.queryByText("Choose a version")).toBeNull();
+});
+
+it("asks once for two versions, however many computers hold them, and sends the choice", async () => {
+  const requests = open({ a: [skill("1", sync([{ id: "b", state: "conflict" }, { id: "c", state: "same" }]))], b: [skill("2", sync([{ id: "a", state: "conflict" }, { id: "c", state: "conflict" }]))],
+    c: [skill("1", sync([{ id: "a", state: "same" }, { id: "b", state: "conflict" }]))] });
+  await openSkill();
+  const question = within(screen.getByRole("group", { name: "Choose a version of pdf" }));
+  expect(question.getByText(/one version is on Laptop and Server, the other on Desk/)).toBeTruthy();
+  fireEvent.click(question.getByRole("button", { name: "Compare" }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "a", action: "diff", against: "b" }));
+  press("Close");
+  fireEvent.click(question.getByRole("button", { name: "Keep the one of Desk" }));
+  await screen.findByText(/^The version of Desk replaces the one of Laptop/);
+  expect(last(requests)).toMatchObject({ bridgeId: "a", action: "share", pick: "b" });
+  expect(last(requests).expect).toBeUndefined();
+  press("Keep this version");
+  await waitFor(() => expect(last(requests)).toMatchObject({ pick: "b", expect: "d".repeat(64) }));
+});
+
+it("does not ask again when one computer already has the answer for both", async () => {
+  open({ a: [skill("3", sync([{ id: "b", state: "sending" }, { id: "c", state: "sending" }]))], b: [skill("2", sync([{ id: "c", state: "conflict" }]))], c: [skill("1", sync([{ id: "b", state: "conflict" }]))] });
+  await openSkill();
+  expect(screen.queryByText("Choose a version")).toBeNull();
+});
+
+it("asks on a computer that can carry it out, and gives the reason when none can", async () => {
+  const skills = { a: [skill("1", sync([{ id: "b", state: "conflict" }]))], b: [skill("2", sync([{ id: "a", state: "conflict" }]))] };
+  const requests = open(skills, { a: { control: false } });
+  await openSkill();
+  press("Keep the one of Desk");
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "here" }));
+  cleanup();
+  open(skills, { a: { control: false }, b: { control: false } });
+  await openSkill();
+  const question = within(screen.getByRole("group", { name: "Choose a version of pdf" }));
+  expect((question.getByRole("button", { name: "Keep the one of Desk" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(question.getByText("This browser may look at Laptop, but not change it.")).toBeTruthy();
+});
+
+it("offers to keep or remove a skill that was removed on one computer and changed on another", async () => {
+  const requests = open({ a: [], b: [skill("2", sync([{ id: "a", state: "conflict", removed: "there" }]))] });
+  await openSkill();
+  expect(screen.getByText(/^Removed on Laptop, but changed on Desk/)).toBeTruthy();
+  press("Keep it");
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "here" }));
+  press("Cancel");
+  press("Remove it everywhere");
+  await screen.findByRole("dialog", { name: "Remove “pdf” everywhere?" });
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "a" }));
+});
+
+it("shares with chosen computers, and never with none", async () => {
+  const requests = open({ a: [skill("1")], b: [], c: [] }, { c: { ready: false } });
+  await openSkill();
+  press("Share pdf on Laptop");
+  const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
+  await dialog.findByText("What changes");
+  expect(last(requests).computers).toBeUndefined();
+  fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
+  await waitFor(() => expect(last(requests).computers).toEqual(["b", "c"]));
+  expect(dialog.getByRole("checkbox", { name: /^Server.*offline, gets it later/ })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Server/ }));
+  await waitFor(() => expect(last(requests).computers).toEqual(["b"]));
+  await dialog.findByText("Computers: Laptop, Desk.");
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^Desk/ }));
+  expect(dialog.getByText("Choose at least one computer.")).toBeTruthy();
+  expect((dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(dialog.getByRole("radio", { name: /^All computers/ }));
+  await dialog.findByText(/reaches the others later without a question/);
+  await waitFor(() => expect(dialog.getByRole("button", { name: "Share" }).getAttribute("aria-disabled")).toBe("false"));
+  fireEvent.click(dialog.getByRole("button", { name: "Share" }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ computers: "all", expect: "d".repeat(64) }));
+});
+
+it("keeps an older computer from syncing, with the version it needs", async () => {
+  open({ a: [skill("1")], b: [] }, { a: { version: "0.30.125" } });
+  await openSkill();
+  press("Share pdf on Laptop");
+  expect(await screen.findByText(/^To sync it with other computers, Laptop needs ftown/)).toBeTruthy();
+  expect((screen.getByRole("radio", { name: /^All computers/ }) as HTMLInputElement).disabled).toBe(true);
+});
+
+it("removes a synced skill only here unless everywhere is chosen", async () => {
+  const requests = open({ a: [skill("1", sync([{ id: "b", state: "same" }]))], b: [skill("1", sync([{ id: "a", state: "same" }]))] });
+  await openSkill();
+  press("Remove pdf on Laptop");
+  await screen.findByText("Only Laptop stops syncing it; the others go on.");
+  expect(last(requests).everywhere).toBeUndefined();
+  fireEvent.click(screen.getByRole("radio", { name: "On every computer that syncs it" }));
+  await screen.findByText(/^This deletes pdf on every computer/);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Remove" }).getAttribute("aria-disabled")).toBe("false"));
+  press("Remove");
+  await waitFor(() => expect(last(requests)).toMatchObject({ action: "remove", everywhere: true, expect: "d".repeat(64) }));
+});
+
+it("names the version a computer needs to compare two computers", async () => {
+  open({ a: [skill("1", sync([{ id: "b", state: "conflict" }]))], b: [skill("2")] }, {}, true);
+  await openSkill();
+  press("Compare");
+  expect((await screen.findByRole("alert")).textContent).toBe("Laptop needs ftown 0.30.128 or later for this.");
+});

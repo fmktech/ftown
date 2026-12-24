@@ -109,12 +109,14 @@ type NameOf = (id: string) => string;
 export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf): string =>
   computers === 'all' ? 'all your computers, also ones you add later' : computers.map(nameOf).join(', ');
 /** What a change means for other computers, before the user says yes. */
-export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf): string[] {
+/** `ends` names both computers where nothing is "here", as on the dashboard. */
+export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
   if (!sync) return [];
   const { computers, before, everywhere, picked } = sync;
+  const here = ends ? `the one of ${ends.here}` : 'the one here', there = ends?.there ?? 'the other computer';
   if (computers) return [
-    ...picked === 'there' ? ['The version of the other computer replaces the one here, on every computer that syncs it. The one here goes to the backup.']
-      : picked === 'here' ? ['The version here replaces the others, on every computer that syncs it. Each of them keeps its own in the backup.'] : [],
+    ...picked === 'there' ? [`The version of ${there} replaces ${here}, on every computer that syncs it. ${here[0].toUpperCase()}${here.slice(1)} goes to the backup.`]
+      : picked === 'here' ? [`The version ${ends ? `of ${ends.here}` : 'here'} replaces the others, on every computer that syncs it. Each of them keeps its own in the backup.`] : [],
     `Computers: ${skillComputersText(computers, nameOf)}.`,
     ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${before.filter(id => !computers.includes(id)).map(nameOf).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],
@@ -122,7 +124,7 @@ export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nam
   ];
   if (everywhere) return [action === 'remove' ? `This deletes ${name} on every computer that syncs it (${skillComputersText(before ?? 'all', nameOf)}). Each keeps a backup; a computer that is off now follows when it is back.`
     : `Every computer stops syncing it and keeps its copy (${skillComputersText(before ?? 'all', nameOf)}).`];
-  return [`Only this computer stops syncing it; the others go on. For all of them use --all.`];
+  return [`Only ${ends?.here ?? 'this computer'} stops syncing it; the others go on.`];
 }
 export const SKILL_SYNC_TEXT: Record<SkillSyncState, string> = {
   same: 'in sync', sending: 'gets this version at the next contact', receiving: 'has a newer version, on its way here', waiting: 'waiting for a direct connection',

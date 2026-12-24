@@ -42,7 +42,8 @@ const computerId = z.string().min(1).max(200);
  */
 export const SKILL_SYNC_STATES = ['same', 'sending', 'receiving', 'waiting', 'conflict', 'different', 'here', 'left', 'refused', 'outdated', 'same-folder'] as const;
 export type SkillSyncState = typeof SKILL_SYNC_STATES[number];
-const syncStates = z.array(z.object({ id: computerId, state: z.enum(SKILL_SYNC_STATES).catch('waiting'), text: text(500).optional() })).max(1_000);
+const syncStates = z.array(z.object({ id: computerId, state: z.enum(SKILL_SYNC_STATES).catch('waiting'), text: text(500).optional(),
+  /** With `conflict`: one of the two removed the skill while the other changed it. */ removed: z.enum(['here', 'there']).optional() })).max(1_000);
 const readerSchema = z.object({ harness: id, accounts: z.array(id).max(200).optional() });
 /** One path a skill was found at. `link` is the folder a link leads to; absent for a real folder. */
 const placeSchema = z.object({ path: text(SKILL_PATH_CHARS), link: text(SKILL_PATH_CHARS).optional(), readers: z.array(readerSchema).max(50) });
@@ -120,6 +121,7 @@ export type SkillDiffAnswer = z.infer<typeof skillDiffSchema>;
 export interface SkillChangeRequest {
   action: SkillChange | 'diff'; name: string; from?: string; harnesses?: SkillChoice; accounts?: SkillChoice;
   /** Computers that sync it: this one alone, all, or these and this one. */ computers?: 'here' | 'all' | string[];
+  /** For `diff`: another computer whose synced version is compared with the one here. */ against?: string;
   /** End it on every computer that syncs it, not only here. */ everywhere?: true;
   /** After changes on both sides: the version that stays, `here` or the id of the computer that has it. */ pick?: string;
   /** Digest of the plan to carry out; without it only the plan is made. */ expect?: string;

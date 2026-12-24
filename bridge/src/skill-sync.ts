@@ -355,6 +355,15 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     return fetchFiles(chosen, theirs, async tree => { await check(); return picked({ tree }); });
   }
 
+  async function compare(name: string, target: string): Promise<SkillDiffAnswer> {
+    const peer = find(target);
+    const check = await peers.allowed(peer);
+    if (!await peers.connect(peer, true)) throw new SkillRefused(`There is no direct connection to ${peer.label} now`);
+    const theirs = (await listOf(peer)).skills.find(skill => skill.name === name && skill.state === 'shared');
+    if (!theirs) throw new SkillRefused(`${peer.label} does not sync ${name}. To compare the copies that computer has: ftown skills diff ${name} --on ${peer.label}`);
+    return fetchFiles(peer, theirs, async tree => { await check(); return sharing.sync.compare(name, tree, `on ${peer.label}`); });
+  }
+
   /** The view of one skill for the list. */
   function statesOf(name: string, own: SkillVersion | undefined, ownProblem: SyncProblem | undefined, all: Map<string, Heard>): NonNullable<Skill['sync']>['states'] {
     return peers.list().flatMap(peer => {
@@ -368,7 +377,10 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       const decision = decide(own, version, bridgeId, peer.bridgeId);
       if (decision === 'none') return [];
       if (decision === 'same') return is('same');
-      if (decision === 'conflict') return is('conflict', own!.state === 'removed' ? 'removed here, changed there' : version!.state === 'removed' ? 'changed here, removed there' : undefined);
+      if (decision === 'conflict') {
+        const removed = own!.state === 'removed' ? 'here' as const : version!.state === 'removed' ? 'there' as const : undefined;
+        return [{ id: peer.bridgeId, state: 'conflict' as const, ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];
+      }
       const problem = decision === 'behind' ? other?.problems.find(item => item.name === name) : ownProblem;
       if (problem?.kind === 'different') return is(decision === 'behind' ? 'different' : 'here');
       if (problem?.kind === 'refused') return is('refused', problem.text);
@@ -397,7 +409,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     },
     /** Every change by the user goes through here: names become ids, and the other computers hear of it at once. */
     async request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer> {
-      if (request.action === 'diff') return sharing.request(request);
+      if (request.action === 'diff') return request.against === undefined ? sharing.request(request) : compare(request.name, request.against);
       const ids = Array.isArray(request.computers) ? request.computers.map(target => target === bridgeId ? bridgeId : find(target).bridgeId) : request.computers;
       const answer = request.pick !== undefined ? await pick(request) : await sharing.request({ ...request, ...(ids !== undefined && { computers: ids }) }) as SkillChangeAnswer;
       if (answer.done) { for (const [key, { problem }] of refused) if (problem.name === request.name) refused.delete(key); void tick(); }
@@ -418,14 +430,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         return { id: peer.bridgeId, name: nameOf(peer.bridgeId), state: contact, ...(text && { text }), took };
       })) };
     },
-    async compare(name: string, target: string): Promise<SkillDiffAnswer> {
-      const peer = find(target);
-      const check = await peers.allowed(peer);
-      if (!await peers.connect(peer, true)) throw new SkillRefused(`There is no direct connection to ${peer.label} now`);
-      const theirs = (await listOf(peer)).skills.find(skill => skill.name === name && skill.state === 'shared');
-      if (!theirs) throw new SkillRefused(`${peer.label} does not sync ${name}. To compare the copies that computer has: ftown skills diff ${name} --on ${peer.label}`);
-      return fetchFiles(peer, theirs, async tree => { await check(); return sharing.sync.compare(name, tree, `on ${peer.label}`); });
-    },
+    compare,
     /** Adds to a list of this computer how each synced skill stands on the others. */
     async annotate(inventory: SkillInventory): Promise<SkillInventory> {
       // A record that cannot be read is shown by the list itself.
