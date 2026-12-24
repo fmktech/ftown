@@ -7,7 +7,6 @@ import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { installedEntry } from './bridge-restart.js';
 import { isTmuxAvailable } from './tmux.js';
 
 // Real bridges in a temporary home with their own tmux socket. They run the built package, like an installed ftown.
@@ -215,10 +214,13 @@ test('a restart runs the installed version, and is refused while that version ca
   await refused(/No usable ftown is installed.*npx ftown setup.*keeps running/);
   writeFileSync(join(root, 'package.json'), manifest);
 
-  const home = process.env.HOME;
-  process.env.HOME = f.env.HOME;
-  try { await assert.rejects(installedEntry(f.env, join(f.root, 'removed-node')), /Node\.js that runs this bridge is gone.*keeps running/); }
-  finally { if (home === undefined) delete process.env.HOME; else process.env.HOME = home; }
+  // In the environment of the bridge: the check depends on more variables than HOME.
+  const check = join(f.root, 'check.mjs');
+  writeFileSync(check, `import { installedEntry } from ${JSON.stringify(new URL('../dist/bridge-restart.js', import.meta.url).href)};
+    await installedEntry(process.env, ${JSON.stringify(join(f.root, 'removed-node'))});`);
+  const gone = await f.cli([], {}, check);
+  assert.equal(gone.code, 1);
+  assert.match(gone.output, /Node\.js that runs this bridge is gone.*keeps running/);
 
   const restarted = await f.cli(['restart']);
   assert.match(restarted.output, /^Bridge restarted \(PID \d+, version 99\.0\.0\)/m);
