@@ -1,7 +1,7 @@
 "use client";
 
 import { sessionLineage } from "@/lib/session-lineage";
-import { formatResources } from "@/lib/host-resources";
+import { formatResources, ramCapacity, type HostResources } from "@/lib/host-resources";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { ShellType, type AccountHarness, type HarnessAccountSummary, type Session } from "@/types";
 import { BridgeInfo } from "@/hooks/useBridges";
@@ -273,6 +273,7 @@ interface LastSessionDefaults {
   shellType?: string;
   workingDir?: string;
   model?: string;
+  projectName?: string;
 }
 
 type TopShell = "claude" | "cursor" | "codex" | "grok" | "muse" | "antigravity" | "pi" | "omp" | "kimi-code" | "opencode" | "shell";
@@ -352,7 +353,34 @@ function ProviderTokenHint({ provider, envVar, flavor }: { provider: string; env
   );
 }
 
+/** A second bridge on the same computer needs more than the computer's name. */
+function computerName(bridge: BridgeInfo, all: BridgeInfo[]): string {
+  if (!bridge.hostname) return bridge.bridgeId;
+  return all.some(other => other.bridgeId !== bridge.bridgeId && other.hostname === bridge.hostname)
+    ? `${bridge.hostname} (${bridge.bridgeId.slice(0, 8)})` : bridge.hostname;
+}
+
+function computerLoad(sample?: HostResources): { text: string; strain?: "busy" | "low memory" } | null {
+  if (!sample) return null;
+  const ram = ramCapacity(sample);
+  return {
+    text: [...(sample.cpuPercent === null ? [] : [`${Math.round(sample.cpuPercent)}% CPU`]), `${Math.round(ram.bytes / 2 ** 30)} GB ${ram.label}`].join(" · "),
+    strain: (sample.cpuPercent ?? 0) >= 85 ? "busy" : sample.memoryPressure === "warning" || sample.memoryPressure === "critical" ? "low memory" : undefined,
+  };
+}
+
+// tmux refuses a launch command of about 16 KB. Agents get the task as a quoted argument, and the shell line around it is
+// quoted again, which turns each ' into 13 characters. The rest is left for the command, model and paths.
+const MAX_TASK_COST = 13_000;
+function taskTooLong(task: string): boolean {
+  return new TextEncoder().encode(task).length + 12 * (task.split("'").length - 1) > MAX_TASK_COST;
+}
+
 export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBridges, hostedProjects, createProjectBoard, projectBridges, resourcesByBridge, defaults, sendCommand, sessions = EMPTY_SESSIONS }: NewSessionModalProps) {
+  const [task, setTask] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [name, setName] = useState("");
   const [workingDir, setWorkingDir] = useState("");
   const [topShell, setTopShell] = useState<TopShell>("claude");
@@ -387,7 +415,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   const [autoCompactWindow, setAutoCompactWindow] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [missingWorkingDir, setMissingWorkingDir] = useState<string | null>(null);
-  const firstFieldRef = useRef<HTMLSelectElement>(null);
+  const firstFieldRef = useRef<HTMLTextAreaElement>(null);
   const initializedForOpenRef = useRef(false);
   const pendingRestoredBridgeIdRef = useRef<string | null>(null);
   const bridgeEditedRef = useRef(false);
@@ -402,6 +430,11 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
   }, [isOpen]);
 
   const sessionsById = useMemo(() => new Map(sessions.map(row => [row.id, row])), [sessions]);
+  const liveCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of sessions) if (!row.lastKnownOnly && (row.status === "running" || row.status === "pending")) counts.set(row.bridgeId, (counts.get(row.bridgeId) ?? 0) + 1);
+    return counts;
+  }, [sessions]);
   const online = useMemo(() => new Set(bridges.map(bridge => bridge.bridgeId)), [bridges]);
   const parents = useMemo(() => isOpen ? sessions.filter(row => !row.lastKnownOnly && online.has(row.bridgeId))
     .map(row => ({ session: row, lineage: sessionLineage(row, sessionsById) })) : [], [isOpen, sessions, sessionsById, online]);
@@ -460,6 +493,11 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     || allowedAccounts.some(id => !policyChoices.some(choice => choice.id === id)));
   const accountBlocked = incompatibleInheritance || parentDisallowsDefault || policyUnavailable
     || (accountHarness !== null && (accountsLoading || choices.length === 0 || needsReplacement));
+
+  // Never leave Create disabled, or an account in doubt, with the reason folded away.
+  const moreNeeded = Boolean(parentProblem || needsReplacement || incompatibleInheritance || parentDisallowsDefault || policyUnavailable
+    || currentAccounts?.status === "error" || (accountHarness !== null && !accountsLoading && choices.length === 0));
+  useEffect(() => { if (isOpen && moreNeeded) setMoreOpen(true); }, [isOpen, moreNeeded]);
 
   useEffect(() => {
     if (!isOpen || !effectiveBridgeId) return;
@@ -578,7 +616,12 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     setClaudeFlavor(flavor);
     setBridgeId(restoredBridgeId);
     setBoardHome("");
-    setProjectName(defaults?.projectName ?? "");
+    // Only a project that still exists: any other name would create a new one.
+    const lastProject = typeof parsed.projectName === "string" ? parsed.projectName : "";
+    const lastProjectExists = !!lastProject && (hostedProjects?.includes(lastProject) || sessions.some(row => row.projectName === lastProject));
+    setProjectName(defaults?.projectName ?? (lastProjectExists ? lastProject : ""));
+    // Show what a clone or a subsession brings along.
+    setMoreOpen(Boolean(defaults?.name || defaults?.workingDir || defaults?.account || defaults?.allowedAccounts || defaults?.parentSessionId));
     setParentSessionId(defaults?.parentSessionId ?? "");
     setAccount(defaults?.account ?? "default");
     setAllowedAccounts(defaults?.allowedAccounts);
@@ -600,7 +643,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     setAutoCompactWindow(getStoredAutoCompactWindow());
     setSubmitError(null);
     setMissingWorkingDir(null);
-  }, [isOpen, defaults, bridges]);
+  }, [isOpen, defaults, bridges, hostedProjects, sessions]);
 
   // Bridge discovery is asynchronous. Restore a saved bridge when it arrives,
   // but never replace a bridge the user selected while the modal was open.
@@ -629,6 +672,14 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
       setSubmitError(accountsLoading ? "Wait for accounts to finish loading." : "This parent does not allow an account for the selected shell.");
       return;
     }
+    const trimmedTask = task.trim();
+    if (shellType !== "shell" && taskTooLong(trimmedTask)) {
+      setSubmitError("The first task is too long to start a session with. Put the text in a file and name the file here, or paste it into the session after it starts.");
+      return;
+    }
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
     if (hostname && workingDir.trim()) {
       storePath(hostname, workingDir.trim());
     }
@@ -677,7 +728,8 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         if (!home) throw Error("Choose a home bridge for the project.");
         await createProjectBoard(projectName.trim(), home);
       }
-      await onSubmit("", {
+      // Agents read a first argument that starts with "-" as an option and refuse to start.
+      await onSubmit(shellType !== "shell" && trimmedTask.startsWith("-") ? `Task:\n${trimmedTask}` : trimmedTask, {
         projectName: inheritedProject || projectName.trim(),
         name: name.trim() || undefined,
         model,
@@ -704,6 +756,9 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
       }
       setSubmitError(err instanceof Error ? err.message : String(err));
       return;
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
 
     try {
@@ -712,12 +767,14 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         bridgeId: effectiveBridgeId || undefined,
         shellType,
         workingDir: workingDir.trim() || undefined,
+        projectName: inheritedProject || projectName.trim(),
       };
       localStorage.setItem(LAST_SESSION_DEFAULTS_KEY, JSON.stringify(lastDefaults));
     } catch {
       // localStorage unavailable (private browsing, quota) — ignore
     }
 
+    setTask("");
     setName("");
     setWorkingDir("");
     setTopShell("claude");
@@ -735,11 +792,12 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     setSelectedCursorSessionId(null);
     setSelectedCursorSummary(null);
     onClose();
-  }, [newBoard, boardHome, createProjectBoard, shellType, topShell, claudeFlavor, name, projectName, inheritedProject, workingDir, effectiveBridgeId, hostname, selectedClaudeSessionId, selectedCursorSessionId, fireworksModels, zaiModels, grokModel, museModel, antigravityModel, piModel, ompModel, kimiCodeModel, opencodeModel, autoCompactWindow, onSubmit, onClose, accountBlocked, accountsLoading, accountHarness, selectedAccount, allowedAccounts, parent, parentProblem, policyChoices]);
+  }, [newBoard, boardHome, createProjectBoard, shellType, topShell, claudeFlavor, task, name, projectName, inheritedProject, workingDir, effectiveBridgeId, hostname, selectedClaudeSessionId, selectedCursorSessionId, fireworksModels, zaiModels, grokModel, museModel, antigravityModel, piModel, ompModel, kimiCodeModel, opencodeModel, autoCompactWindow, onSubmit, onClose, accountBlocked, accountsLoading, accountHarness, selectedAccount, allowedAccounts, parent, parentProblem, policyChoices]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === "Escape") {
+      // Escape while composing (Japanese, Chinese, Korean) belongs to the input method.
+      if (e.key === "Escape" && !e.nativeEvent.isComposing) {
         onClose();
       }
       if (e.key === "Enter" && e[getSubmitModifier()]) {
@@ -763,7 +821,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-session-title"
-        className="w-full max-w-lg lg:max-w-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] rounded-[var(--radius-md)] shadow-[var(--shadow-md)] max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-lg lg:max-w-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] rounded-[var(--radius-md)] shadow-[var(--shadow-md)] max-h-[90dvh] overflow-y-auto new-session-dialog"
         onClick={(e) => e.stopPropagation()}
       >
         <h2
@@ -775,18 +833,40 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
 
         <div className="space-y-4 px-5 py-4">
           <div>
-            <label htmlFor="ns-shell-type" className="block text-sm text-[var(--text-muted)] mb-1">Shell Type</label>
+            <label htmlFor="ns-task" className="block text-sm text-[var(--text-muted)] mb-1">
+              {shellType === "shell" ? "First command" : "First task"}{" "}
+              <span className="text-xs text-[var(--text-faint)] normal-case">(optional)</span>
+            </label>
+            <textarea id="ns-task" ref={firstFieldRef} rows={3} value={task} onChange={event => setTask(event.target.value)}
+              className={INPUT_CLASS + " block resize-y text-sm"} />
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="ns-project" className="block text-sm text-[var(--text-muted)] mb-1">Project</label>
+            <input id="ns-project" className={INPUT_CLASS + " min-h-10 text-sm"} maxLength={256} required value={inheritedProject || projectName}
+              list="hosted-projects" disabled={Boolean(inheritedProject)} onChange={event => setProjectName(event.target.value)} />
+            <datalist id="hosted-projects">{[...new Set(hostedProjects)].map(name => <option key={name} value={name} />)}</datalist>
+            {newBoard && <label className="mt-2 block text-sm">Home bridge for new project
+              <select className={INPUT_CLASS} value={boardHome || effectiveBridgeId || ""} onChange={e => setBoardHome(e.target.value)}>
+                {bridges.map(b => <option key={b.bridgeId} value={b.bridgeId}>{b.hostname || b.bridgeId}</option>)}
+              </select>
+            </label>}
+          </div>
+          <div>
+            <label htmlFor="ns-shell-type" className="block text-sm text-[var(--text-muted)] mb-1">Agent</label>
             <select
               id="ns-shell-type"
-              ref={firstFieldRef}
               value={shellType}
               onChange={(e) => {
                 shellEditedRef.current = true;
                 const { top, flavor } = shellTypeToTop(e.target.value as ShellType);
                 setTopShell(top);
                 setClaudeFlavor(flavor);
+                // Provider models and the token hint live there.
+                if (flavor !== "standard") setMoreOpen(true);
               }}
-              className={INPUT_CLASS + " text-sm"}
+              className={INPUT_CLASS + " min-h-10 text-sm"}
             >
               <optgroup label="Claude Code">
                 <option value="claude">Claude Code</option>
@@ -810,7 +890,47 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
                 <option value="shell">Shell (zsh)</option>
               </optgroup>
             </select>
+          </div>
+          </div>
 
+          <fieldset className="min-w-0">
+            <legend className="mb-1 text-sm text-[var(--text-muted)]">Computer</legend>
+            {eligible.length === 0 ? (
+              <div
+                role="alert"
+                className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-pending)] bg-[rgba(255,170,0,0.08)] text-xs text-[var(--status-pending)] flex items-start gap-2"
+              >
+                <span aria-hidden>⚠</span>
+                <span>{allowed ? "No allowed bridges are connected for this project." : "No bridges connected. Run ftown start on a computer first."}</span>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {eligible.map(b => {
+                  const load = computerLoad(resourcesByBridge?.get(b.bridgeId));
+                  const count = liveCounts.get(b.bridgeId) ?? 0;
+                  return <label key={b.bridgeId} title={formatResources(resourcesByBridge?.get(b.bridgeId)) || undefined} data-computer-choice=""
+                    className="relative flex min-h-11 flex-wrap items-center gap-x-2.5 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-muted)] has-[:checked]:border-[var(--accent)] has-[:checked]:bg-[var(--accent-dim)] has-[:focus-visible]:shadow-[var(--focus-ring)]">
+                    <input type="radio" name="ns-computer" value={b.bridgeId} checked={b.bridgeId === effectiveBridgeId} className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+                      onChange={() => {
+                        bridgeEditedRef.current = true;
+                        pendingRestoredBridgeIdRef.current = null;
+                        setBridgeId(b.bridgeId);
+                      }} />
+                    <span className="min-w-0 break-words text-[13px] font-bold text-[var(--text-primary)]">{computerName(b, bridges)}</span>
+                    {load && <span style={load.strain ? { color: "var(--status-pending)" } : undefined}>{load.text}</span>}
+                    <span className="ml-auto">{count} {count === 1 ? "session" : "sessions"}{load?.strain ? `, ${load.strain}` : ""}</span>
+                  </label>;
+                })}
+              </div>
+            )}
+          </fieldset>
+
+          <details open={moreOpen} onToggle={event => setMoreOpen(event.currentTarget.open)}>
+            <summary className="cursor-pointer rounded-[var(--radius-sm)] py-1.5 text-[13px] text-[var(--text-secondary)] focus-visible:shadow-[var(--focus-ring)] focus-visible:outline-none">
+              More options <span className="text-xs text-[var(--text-muted)]">model, name, folder, parent, account, environment</span>
+            </summary>
+            <div className="mt-2 space-y-4">
+              <div className="empty:hidden">
             {shellType === "zai" && (
               <div className="mt-3 space-y-2">
                 <ProviderTokenHint provider="z.ai" envVar="ZAI_API_TOKEN" flavor="zai" />
@@ -1003,49 +1123,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
                 />
               </div>
             )}
-          </div>
-
-          <div>
-            <label htmlFor="ns-bridge" className="block text-sm text-[var(--text-muted)] mb-1">Bridge</label>
-            {eligible.length === 0 ? (
-              <div
-                role="alert"
-                className="px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--status-pending)] bg-[rgba(255,170,0,0.08)] text-xs text-[var(--status-pending)] flex items-start gap-2"
-              >
-                <span aria-hidden>⚠</span>
-                <span>{allowed ? "No allowed bridges are connected for this project." : "No bridges connected. Run ftown start on a computer first."}</span>
               </div>
-            ) : (
-              <select
-                id="ns-bridge"
-                value={effectiveBridgeId}
-                onChange={(e) => {
-                  bridgeEditedRef.current = true;
-                  pendingRestoredBridgeIdRef.current = null;
-                  setBridgeId(e.target.value);
-                }}
-                className={INPUT_CLASS + " text-sm"}
-              >
-                {eligible.map((b) => (
-                  <option key={b.bridgeId} value={b.bridgeId}>
-                    {b.bridgeId} ({b.hostname}){resourcesByBridge?.has(b.bridgeId) && " · " + formatResources(resourcesByBridge.get(b.bridgeId))}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <div>
-            <label htmlFor="ns-project" className="block text-sm text-[var(--text-muted)] mb-1">Project</label>
-            <input id="ns-project" className={INPUT_CLASS} maxLength={256} required value={inheritedProject || projectName}
-              list="hosted-projects" disabled={Boolean(inheritedProject)} onChange={event => setProjectName(event.target.value)} />
-            <datalist id="hosted-projects">{[...new Set(hostedProjects)].map(name => <option key={name} value={name} />)}</datalist>
-            {newBoard && <label className="mt-2 block text-sm">Home bridge for new project
-              <select className={INPUT_CLASS} value={boardHome || effectiveBridgeId || ""} onChange={e => setBoardHome(e.target.value)}>
-                {bridges.map(b => <option key={b.bridgeId} value={b.bridgeId}>{b.hostname || b.bridgeId}</option>)}
-              </select>
-            </label>}
-          </div>
           {(parents.length > 0 || !!parentSessionId) && <div>
             <label htmlFor="ns-parent" className="block text-sm text-[var(--text-muted)] mb-1">Parent Session <span className="text-xs text-[var(--text-faint)]">(optional)</span></label>
             <select id="ns-parent" className={INPUT_CLASS + " text-sm"} value={parentSessionId} onChange={event => {
@@ -1230,6 +1308,8 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
           )}
 
           <EnvVarsEditor />
+            </div>
+          </details>
 
           {missingWorkingDir && (
             <div
@@ -1274,13 +1354,14 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
         </div>
 
         <div className="sticky bottom-0 z-10 bg-[var(--bg-surface)] px-5 py-4 border-t border-[var(--border-muted)] flex items-center justify-between gap-2">
-          <p className="text-xs text-[var(--text-faint)]">
-            {getSubmitModifier() === "metaKey" ? "Cmd+Enter" : "Ctrl+Enter"} to submit
+          <p className="new-session-shortcut text-xs text-[var(--text-faint)]">
+            {getSubmitModifier() === "metaKey" ? "⌘ Enter" : "Ctrl+Enter"} to start
           </p>
-          <div className="flex gap-2">
+          <div className="ml-auto flex gap-2">
             <button
               type="button"
-              onClick={onClose}
+              // Escape and a click outside keep the typed task for the next opening; Cancel discards it.
+              onClick={() => { setTask(""); onClose(); }}
               className="btn-ghost"
             >
               Cancel
@@ -1288,7 +1369,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
             <button
               type="button"
               onClick={() => void handleSubmit()}
-              disabled={accountBlocked || !!parentProblem || !effectiveBridgeId}
+              disabled={submitting || accountBlocked || !!parentProblem || !effectiveBridgeId}
               className="btn-accent"
             >
               Create Session
