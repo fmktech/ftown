@@ -74,35 +74,35 @@ export function readAndClearExitCode(sessionId: string): number | undefined {
   }
 }
 
+/** Options of the dedicated ftown tmux server. */
+export const TMUX_CONFIG = [
+  'set -g status off',
+  'set -g prefix None',
+  'set -g prefix2 None',
+  'unbind-key -a -T prefix',
+  'unbind-key -a -T root',
+  'set -g mouse off',
+  'set -g history-limit 100000',
+  'set -g remain-on-exit off',
+  'set -g destroy-unattached off',
+  'set -g exit-empty on',
+  'setw -g window-size latest',
+  'setw -g aggressive-resize on',
+  'set -s escape-time 0',
+  'set -g default-terminal "xterm-256color"',
+  // Inline TUIs (Claude Code) ignore PageUp/PageDown, so use them to scroll
+  // tmux history via copy-mode (-e exits at the bottom). Alternate-screen
+  // apps (less, htop) consume the keys themselves — pass through for them.
+  'bind-key -n PPage if-shell -F "#{alternate_on}" "send-keys PPage" "copy-mode -eu"',
+].join('\n') + '\n';
+
 function tmuxConfigPath(): string {
   const dir = join(homedir(), '.ftown');
   mkdirSync(dir, { recursive: true });
   const path = join(dir, 'tmux.conf');
   // Rewritten on every server start so option changes ship with bridge updates.
   // Only applied when the ftown server starts; never touches ~/.tmux.conf.
-  writeFileSync(
-    path,
-    [
-      'set -g status off',
-      'set -g prefix None',
-      'set -g prefix2 None',
-      'unbind-key -a -T prefix',
-      'unbind-key -a -T root',
-      'set -g mouse off',
-      'set -g history-limit 100000',
-      'set -g remain-on-exit off',
-      'set -g destroy-unattached off',
-      'set -g exit-empty on',
-      'setw -g window-size latest',
-      'setw -g aggressive-resize on',
-      'set -s escape-time 0',
-      'set -g default-terminal "xterm-256color"',
-      // Inline TUIs (Claude Code) ignore PageUp/PageDown, so use them to scroll
-      // tmux history via copy-mode (-e exits at the bottom). Alternate-screen
-      // apps (less, htop) consume the keys themselves — pass through for them.
-      'bind-key -n PPage if-shell -F "#{alternate_on}" "send-keys PPage" "copy-mode -eu"',
-    ].join('\n') + '\n',
-  );
+  writeFileSync(path, TMUX_CONFIG);
   return path;
 }
 

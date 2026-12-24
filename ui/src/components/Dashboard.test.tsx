@@ -55,7 +55,7 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
     if (command.type === "get_session_board" && state.boardSnapshot) return { success: true, data: state.boardSnapshot };
     return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
   }),
-  onSubscribed: () => () => {},
+  onSubscribed: () => () => {}, onResponse: () => () => {},
 }) }));
 vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridges, hasBridges: true, presenceLoaded: state.presenceLoaded, lastSeen: new Map(), prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
@@ -1695,7 +1695,8 @@ describe("jump keys", () => {
   const search = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
   const next = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true });
   const field = () => screen.getByRole("combobox", { name: "Search sessions and actions" });
-  const options = () => screen.getAllByRole("option").map(option => option.textContent);
+  const optionElements = () => within(screen.getByRole("dialog", { name: "Jump to a session" })).getAllByRole("option");
+  const options = () => optionElements().map(option => option.textContent);
   const question = (title: string, receivedAt: number, extra = {}) => ({ activity: "idle", attention: { type: "ask_user", title, message: "", receivedAt, ...extra } }) as SessionActivity;
   const selected = () => screen.getByTestId("terminal").textContent;
 
@@ -1707,7 +1708,7 @@ describe("jump keys", () => {
     fireEvent.change(field(), { target: { value: "web alpha" } });
     expect(options()[0]).toContain("Login page");
     expect(options().join()).not.toContain("Invoice export");
-    expect(field().getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0].id);
+    expect(field().getAttribute("aria-activedescendant")).toBe(optionElements()[0].id);
     fireEvent.keyDown(field(), { key: "Enter" });
     expect(screen.queryByRole("combobox", { name: "Search sessions and actions" })).toBeNull();
     expect(selected()).toBe("two");

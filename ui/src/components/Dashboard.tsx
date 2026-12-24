@@ -20,6 +20,8 @@ import { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { Session, ShellType } from "@/types";
 import { CreateSessionOptions, useSessions } from "@/hooks/useSessions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
+import { useSessionClipboard } from "@/hooks/useSessionClipboard";
+import { CopyModeSetting } from "./TerminalClipboardNotices";
 import { useBridges } from "@/hooks/useBridges";
 import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
@@ -310,6 +312,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   // session management consumes this shared transport.
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
+  const sessionClipboard = useSessionClipboard(rpc);
   const { sessions: rawSessions, listed: sessionsListed, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
@@ -1117,6 +1120,7 @@ PY`;
               </a>
             </HeaderTooltip>}
             <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
+            <CopyModeSetting clipboard={sessionClipboard} className="min-h-11 md:hidden" />
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"
@@ -1199,6 +1203,7 @@ PY`;
                   {userId}
                 </div>
                 <div style={{ height: 1, background: "var(--border-muted)", margin: "2px 0" }} />
+                <CopyModeSetting clipboard={sessionClipboard} className="px-3 py-1.5" />
                 <button
                   onClick={() => {
                     setShowUserMenu(false);
@@ -1579,6 +1584,7 @@ PY`;
             onMobileTap={() => mobileControlRef.current?.focusInput()}
             shellType={selectedSession?.shellType}
             onInterrupt={handleTerminalInterrupt}
+            clipboard={sessionClipboard}
           />
           {selectedSessionId && (
             <MobileControlBar ref={mobileControlRef} onSendInput={(data) => terminalRef.current?.sendInput(data)} onPaste={handleMobilePaste} onHostPaste={hostPasteAvailable ? handleHostPaste : undefined} onSelectText={handleMobileSelectText} />
