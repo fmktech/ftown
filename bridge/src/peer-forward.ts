@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { LinkDataChannel } from './peer-link.js';
+import { encodeFrame, Fifo, FRAME_HEADER, frameId, Window } from './stream-window.js';
 
 export { PEER_FORWARD_PATH } from './protocol/peer-routing.js';
 /** Unacknowledged DATA payload bytes allowed per direction. */
@@ -12,7 +13,6 @@ export const PEER_FORWARD_MAX_FRAME = 60 * 1024;
 export const PEER_FORWARD_CREDIT_BATCH = 256 * 1024;
 export const PEER_FORWARD_CREDIT_FRAMES = 256;
 
-const HEADER = 17;
 const DATA = 0, CREDIT = 1, CLOSE = 2;
 /**
  * Unsettled CLOSE sends per outer link for tunnels that never became active; further ones are dropped, as the other
@@ -65,51 +65,6 @@ interface Options {
   timings?: Partial<PeerForwardTimings>;
   limits?: Partial<PeerForwardLimits>;
   now?: () => number;
-}
-
-/** FIFO whose head operations are O(1) amortised: no Array.shift(). */
-class Fifo<T> {
-  private items: (T | undefined)[] = [];
-  private head = 0;
-  get length(): number { return this.items.length - this.head; }
-  push(value: T): void { this.items.push(value); }
-  peek(): T | undefined { return this.items[this.head]; }
-  shift(): T | undefined {
-    if (this.head >= this.items.length) return undefined;
-    const value = this.items[this.head];
-    this.items[this.head++] = undefined;
-    if (this.head === this.items.length) this.clear();
-    else if (this.head >= 1024 && this.head * 2 >= this.items.length) {
-      this.items = this.items.slice(this.head);
-      this.head = 0;
-    }
-    return value;
-  }
-  clear(): void { this.items = []; this.head = 0; }
-}
-
-/** Bytes and frames of one direction not yet covered by cumulative CREDIT. */
-class Window {
-  private readonly ends = new Fifo<number>();
-  private total = 0;
-  private covered = 0;
-  get bytes(): number { return this.total - this.covered; }
-  get frames(): number { return this.ends.length; }
-  get credited(): number { return this.covered; }
-  fits(size: number): boolean {
-    return this.bytes + size <= PEER_FORWARD_WINDOW && this.frames < PEER_FORWARD_MAX_UNCREDITED_FRAMES;
-  }
-  add(size: number): void {
-    this.total += size;
-    this.ends.push(this.total);
-  }
-  /** Retires every frame the cumulative CREDIT now covers; false if n exceeds the uncredited bytes. */
-  credit(n: number): boolean {
-    if (n <= 0 || n > this.bytes) return false;
-    this.covered += n;
-    for (let end = this.ends.peek(); end !== undefined && end <= this.covered; end = this.ends.peek()) this.ends.shift();
-    return true;
-  }
 }
 
 interface Leg {
@@ -167,15 +122,6 @@ const timer = (cb: () => void, ms: number) => {
 };
 const defaultLimits: PeerForwardLimits = { carried: 8, perPair: 2, perSource: 4, ends: 8 };
 
-function encode(id: string, kind: number, payload: Buffer = Buffer.alloc(0)): Buffer {
-  return Buffer.concat([Buffer.from(id.replaceAll('-', ''), 'hex'), Buffer.from([kind]), payload]);
-}
-
-function idOf(b: Buffer): string {
-  const s = b.subarray(0, 16).toString('hex');
-  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
-}
-
 export class PeerForwarder {
   private readonly ts = new Map<string, Tunnel>();
   /** Tunnels whose setup request has not settled, by id; their ids stay taken. */
@@ -191,7 +137,8 @@ export class PeerForwarder {
 
   constructor(private readonly o: Options) {
     this.timing = {
-      setupMs: 5000, sendMs: 20000, tlsOpenMs: 10000, idleMs: 15 * 60 * 1000, creditIdleMs: 0, setTimer: timer, ...o.timings,
+      // Tunnel frames wait their turn on a shared link, which itself closes after 60 s without life.
+      setupMs: 5000, sendMs: 120_000, tlsOpenMs: 10000, idleMs: 15 * 60 * 1000, creditIdleMs: 0, setTimer: timer, ...o.timings,
     };
     this.limit = { ...defaultLimits, ...o.limits };
     for (const k of ['carried', 'perPair', 'perSource', 'ends'] as const) {
@@ -255,7 +202,7 @@ export class PeerForwarder {
 
   receive(sourceEndpointId: string, channel: string, b: Buffer): boolean {
     if (!Buffer.isBuffer(b) || b.length < 16) return false;
-    const t = this.ts.get(idOf(b));
+    const t = this.ts.get(frameId(b));
     if (!t) return false;
     const i = t.legs.findIndex(l => l.id === sourceEndpointId && l.channel === channel);
     if (i < 0) return true;
@@ -263,11 +210,11 @@ export class PeerForwarder {
       this.destroy(t, 'link changed');
       return true;
     }
-    if (b.length < HEADER || b.length > PEER_FORWARD_MAX_FRAME) {
+    if (b.length < FRAME_HEADER || b.length > PEER_FORWARD_MAX_FRAME) {
       this.destroy(t, 'invalid frame');
       return true;
     }
-    const kind = b[16], p = b.subarray(HEADER);
+    const kind = b[16], p = b.subarray(FRAME_HEADER);
     if (kind === CLOSE && !p.length) {
       this.destroy(t, 'remote closed', t.legs[i]);
       return true;
@@ -419,7 +366,7 @@ export class PeerForwarder {
     let doneResolve!: () => void;
     const done = new Promise<void>(resolve => { doneResolve = resolve; });
     const t: Tunnel = {
-      id, a, b, legs, carried, active: false, closed: false, windows: [new Window(), new Window()], handed: [0, 0],
+      id, a, b, legs, carried, active: false, closed: false, windows: [new Window(PEER_FORWARD_WINDOW, PEER_FORWARD_MAX_UNCREDITED_FRAMES), new Window(PEER_FORWARD_WINDOW, PEER_FORWARD_MAX_UNCREDITED_FRAMES)], handed: [0, 0],
       abort: new AbortController(), setupSettled: false, last: this.now(), opened: false, done, doneResolve,
     };
     this.ts.set(id, t);
@@ -513,7 +460,7 @@ export class PeerForwarder {
             leg.credit = 0;
             const payload = Buffer.allocUnsafe(4);
             payload.writeUInt32BE(amount);
-            frame = encode(t.id, CREDIT, payload);
+            frame = encodeFrame(t.id, CREDIT, payload);
             leg.creditHanded?.(amount);
           } else {
             const item = leg.queue.peek();
@@ -574,7 +521,7 @@ export class PeerForwarder {
       finish();
     }, this.timing.sendMs);
     try {
-      void Promise.resolve(this.o.links.send(leg.id, leg.channel, encode(id, CLOSE), controller.signal)).then(finish, finish);
+      void Promise.resolve(this.o.links.send(leg.id, leg.channel, encodeFrame(id, CLOSE), controller.signal)).then(finish, finish);
     } catch {
       finish();
     }
@@ -667,7 +614,7 @@ export class PeerForwarder {
       sendMessage: () => false,
       sendMessageBinary: data => {
         if (closed || t.closed) return false;
-        if (!Buffer.isBuffer(data) || !data.length || data.length > PEER_FORWARD_MAX_FRAME - HEADER) {
+        if (!Buffer.isBuffer(data) || !data.length || data.length > PEER_FORWARD_MAX_FRAME - FRAME_HEADER) {
           this.destroy(t, 'invalid message');
           return false;
         }
@@ -676,7 +623,7 @@ export class PeerForwarder {
           return false;
         }
         queued += data.length;
-        this.sendData(t, leg, encode(t.id, DATA, data), data.length);
+        this.sendData(t, leg, encodeFrame(t.id, DATA, data), data.length);
         return queued === 0;
       },
       bufferedAmount: () => queued + out.bytes,

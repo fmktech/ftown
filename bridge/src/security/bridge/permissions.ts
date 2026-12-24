@@ -3,6 +3,7 @@ import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from '../../ticke
 import { PROJECT_MOVE, PROJECT_DIRECTORY, boardCommandForPath } from '../../project-directory-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from '../../instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE } from '../../folder-transfer-protocol.js';
+import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE } from '../../port-forward-protocol.js';
 import type { ApplicationJson, EndpointPermission } from '../protocol.js';
 import { BridgeSecurityError } from './errors.js';
 import { SESSION_BOARD_CHUNK_BYTES } from '../../session-board-protocol.js';
@@ -45,6 +46,9 @@ export function classifyHttp(method: string, path: string): OperationPermission 
   }
   if (url.pathname === TRANSFER_LOCAL || url.pathname === TRANSFER_WIRE) {
     return method === 'POST' && !url.search ? result('control', url.pathname === TRANSFER_LOCAL ? 'transfer_local' : 'transfer_wire') : deny();
+  }
+  if (url.pathname === PORT_FORWARD_LOCAL || url.pathname === PORT_FORWARD_WIRE) {
+    return method === 'POST' && !url.search ? result('control', url.pathname === PORT_FORWARD_LOCAL ? 'port_forward_local' : 'port_forward_wire') : deny();
   }
   if (url.pathname === '/api/team-questions') return method === 'GET' && queryAllows(url, ['parent']) ? result('read', 'team_questions') : deny();
   if (url.pathname === '/api/team-event') return method === 'POST' && !url.search ? result('control', 'team_event') : deny();

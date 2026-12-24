@@ -130,6 +130,9 @@ describe('private update reservation and receipt', () => {
     assert.deepEqual(selected, { PATH: '/bin', FTOWN_ALLOW_INSECURE_API: '1', LANG: 'en_US' });
     assert.deepEqual(selectUpdateLaunchEnvironment({ FTOWN_ALLOW_INSECURE_API: '0' }), {});
   });
+  it('keeps a port forwarding refusal across an update restart', () => {
+    assert.deepEqual(selectUpdateLaunchEnvironment({ PATH: '/bin', FTOWN_PORT_FORWARD: '0', FTOWN_TOKEN: 'secret' }), { PATH: '/bin', FTOWN_PORT_FORWARD: '0' });
+  });
   it('keeps the settings of the user and drops keys and what belongs to one process', () => {
     const settings = Object.fromEntries([
       'FTOWN_DIRECT_ADDRESS', 'FTOWN_DISABLE_BRIDGE_EXEC', 'FTOWN_MAX_TERMINAL_LOG_BYTES', 'FTOWN_NO_AUTO_UPDATE', 'FTOWN_NO_COLOR',

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
+import { bridgeListenerPorts } from './bridge-runtime.js';
 
 const indexSource = readFileSync(new URL('./bridge-runtime.ts', import.meta.url), 'utf8');
 const indexTree = ts.createSourceFile('index.ts', indexSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -26,6 +27,7 @@ const pointerPublished = statements.find(node => ts.isVariableStatement(node)
 const ready = declaration('ready');
 const dispatch = declaration('dispatchCommand');
 const finishRestart = one(node => ts.isFunctionDeclaration(node) && node.name?.text === 'finishUpdateRestartAdmission');
+const restorePortForwards = declaration('restorePortForwards');
 const advice = one(node => ts.isExpressionStatement(node)
   && ts.isCallExpression(node.expression) && node.expression.expression.getText(indexTree) === 'console.log'
   && node.expression.arguments.some(arg => ts.isStringLiteral(arg) && arg.text.includes('Run ftown security invite')));
@@ -37,7 +39,7 @@ assert.ok(command);
 
 /** Execute the real composition-root gate/timer and CLI against inert dependencies.
  * No native process, listener, database, credentials or network request is created. */
-async function startup(pointerFails = false, restart: 'none' | 'success' | 'failed' = 'none'): Promise<{
+async function startup(pointerFails = false, restart: 'none' | 'success' | 'failed' = 'none', forwardsFail = false): Promise<{
   before: { response: { success: boolean; error?: string } };
   after: { response: { success: boolean } };
   adviceResults: { ok: boolean; error?: string }[];
@@ -45,6 +47,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
   handled: string[];
   pointerWarnings: string[];
   startupSteps: string[];
+  forwardSteps: string[];
   during: { response: { success: boolean } } | null;
   frozenDuring: boolean;
   frozenAfter: boolean;
@@ -94,6 +97,13 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const security = { revalidate: async () => {}, endpoint: { id: 'inert' } };
     const updates = {}; const updateEffects = {};
     const retryPeerDeliveries = () => {};
+    const forwardSteps: string[] = [];
+    const forwardsRestored = Promise.withResolvers<void>();
+    const portForwarder = {
+      restore() { forwardSteps.push(ready ? 'restore' : 'restore before ready'); return forwardsRestored.promise; },
+      rosterChanged() { forwardSteps.push('roster'); },
+    };
+    ${restorePortForwards.getText(indexTree)}
     const sessionController = {};
     const peerControl = {};
     const hostResources = async () => ({});
@@ -145,6 +155,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
         }
       },
       error(message: string) { pointerWarnings.push(message); },
+      warn(message: string, error: Error) { forwardSteps.push(message + ' ' + error.message); },
     };
     ${pointerWrite.getText(indexTree)}
     const probe = { type: 'application', route: { kind: 'command', command: 'security_invite', requestId: 'isolated-command', sessionId: null }, data: { type: 'security_invite' }, mcp: null };
@@ -162,9 +173,12 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     }
     if (!startupWork) throw new Error('Startup callback did not schedule work');
     await waitBounded(startupWork);
+    forwardSteps.push('started');
+    if (${forwardsFail}) forwardsRestored.reject(new Error('unreadable')); else forwardsRestored.resolve();
+    await new Promise<void>(next => { realSetTimeout(next, 0); });
     const adviceResults = await Promise.all(advicePromises);
     const after = await dispatchCommand(messageFor(probe) as never);
-    return { before, after, adviceResults, timerMs, handled, pointerWarnings, startupSteps, during, frozenDuring, frozenAfter: updateAdmission.frozen };
+    return { before, after, adviceResults, timerMs, handled, pointerWarnings, startupSteps, forwardSteps, during, frozenDuring, frozenAfter: updateAdmission.frozen };
   `;
   const js = ts.transpileModule(harness, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
@@ -214,4 +228,100 @@ test('failed private readiness leaves the command gate and admission closed', as
   assert.equal(result.frozenAfter, true);
   assert.deepEqual(result.adviceResults, []);
   assert.deepEqual(result.pointerWarnings, ['[Bridge] Startup readiness failed:']);
+});
+
+for (const restart of ['none', 'success'] as const) {
+  test(`saved port forwards return once the bridge is ready, without delaying it (${restart === 'none' ? 'normal start' : 'update restart'})`, async () => {
+    const result = await startup(false, restart);
+    assert.deepEqual(result.forwardSteps, ['restore', 'started', 'roster']);
+  });
+}
+
+test('a bridge that never becomes ready restores no port forwards', async () => {
+  assert.deepEqual((await startup(false, 'failed')).forwardSteps, ['started']);
+});
+
+test('port forwards that cannot be restored are logged and do not affect the start', async () => {
+  const result = await startup(false, 'none', true);
+  assert.deepEqual(result.forwardSteps, ['restore', 'started', '[Bridge] Could not restore the port forwards: unreadable']);
+  assert.equal(result.after.response.success, true);
+});
+
+/** Runs one piece of the bridge's own source with `known` in scope. */
+function evaluate(source: string, known: Record<string, unknown>): unknown {
+  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText.replace(/^"use strict";/, '');
+  return new Function(...Object.keys(known), js)(...Object.values(known));
+}
+
+const listeners = {
+  hookPort: 1, peerLan: { port: 2 }, workspaceRuntime: { enrollmentPort: 3 }, nativeControl: { port: 4 }, workspaceBrowserGateway: { port: 5 },
+  solo: { front: { port: 6 }, config: { hubPort: 7, panelPort: 8 } },
+};
+
+test('the ports of a bridge are those of all its listeners, without the ones that do not exist', () => {
+  assert.deepEqual(bridgeListenerPorts({ localApiPort: 1, peerLan: listeners.peerLan, workspace: listeners.workspaceRuntime,
+    nativeControl: listeners.nativeControl, browserGateway: listeners.workspaceBrowserGateway, solo: listeners.solo }), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(bridgeListenerPorts({ localApiPort: 1, workspace: { enrollmentPort: undefined } }), [1]);
+});
+
+/** The bridge's own attachPortForwarding() call and roster rule, over a workspace in `state` or, without one, a ledger in `own`. */
+function attached(state?: { leaseUntil?: number; revoked?: string[] }, own = 'active') {
+  const names = { dataDir: '/data', peerLinks: {}, peerControl: {}, localApiServer: {},
+    security: { endpoint: { id: 'self' }, peerBridges: () => ['peer'], ledgerStatus: () => ({ own }) } };
+  const workspaceRuntime = state && { enrollmentPort: 3, get snapshot() {
+    if (!state.revoked) throw new Error('Workspace trust unavailable');
+    return { leaseUntil: state.leaseUntil, revoked: state.revoked };
+  } };
+  const call = one(node => ts.isExpressionStatement(node) && node.getText(indexTree).startsWith('portForwarder = attachPortForwarding('));
+  const cleanup = one(node => ts.isExpressionStatement(node) && /^partialStartup\.push\(.*portForwarder/s.test(node.getText(indexTree)));
+  const source = `let nativeControl, solo, portForwarder; const partialStartup = [];
+    ${declaration('authoritativeRoster').getText(indexTree)}
+    ${declaration('rosterCurrent').getText(indexTree)}
+    ${call.getText(indexTree)}
+    ${cleanup.getText(indexTree)}
+    ({ nativeControl, solo } = later);
+    return [portForwarder, partialStartup];`;
+  const closed: string[] = [];
+  const [options, cleanups] = evaluate(source, { ...names, later: { nativeControl: listeners.nativeControl, solo: listeners.solo }, workspaceRuntime, hookPort: 1, peerLan: listeners.peerLan,
+    workspaceBrowserGateway: listeners.workspaceBrowserGateway, bridgeListenerPorts, join: (...parts: string[]) => parts.join('/'),
+    process: { env: { FTOWN_PORT_FORWARD: '0' } }, attachPortForwarding: (given: object) => ({ ...given, close: () => closed.push('closed') }) }) as
+    [{ links: unknown; control: unknown; api: unknown; roster: { peers(): string[]; current(): boolean }; file: string; ownPorts(): Iterable<number>; env: unknown }, (() => void)[]];
+  return { options, names, cleanups, closed };
+}
+
+test('the bridge attaches port forwarding to its own links, file and environment, and reads its ports at every open', () => {
+  const { options, names } = attached({ leaseUntil: Date.now() + 60_000, revoked: [] });
+  assert.equal(options.links, names.peerLinks);
+  assert.equal(options.control, names.peerControl);
+  assert.equal(options.api, names.localApiServer);
+  assert.equal(options.file, '/data/port-forwards-self.json');
+  assert.deepEqual(options.env, { FTOWN_PORT_FORWARD: '0' });
+  assert.deepEqual(options.roster.peers(), ['peer']);
+  // The native client listener and Solo appeared only after the call.
+  assert.deepEqual([...options.ownPorts()], [1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test('the roster is current only with a valid lease or a known own state', () => {
+  const current = (...given: Parameters<typeof attached>) => attached(...given).options.roster.current();
+  assert.equal(current({ leaseUntil: Date.now() + 60_000, revoked: [] }), true);
+  assert.equal(current({ leaseUntil: 1, revoked: [] }), false);
+  assert.equal(current({ leaseUntil: 1, revoked: ['self'] }), true);
+  assert.equal(current({}), false, 'an unreadable workspace');
+  assert.equal(current(undefined, 'active'), true);
+  assert.equal(current(undefined, 'revoked'), true);
+  assert.equal(current(undefined, 'unknown'), false);
+});
+
+test('every workspace check tells the port forwarder, also when no grants are due', () => {
+  const steps: string[] = [];
+  const source = `let publishedGrantState, publishingGrants = false; ${declaration('workspaceChanged').getText(indexTree)}; workspaceChanged(); portForwarder = later; workspaceChanged();`;
+  evaluate(source, { browserRelay: undefined, workspaceRuntime: undefined, workspaceRendezvous: undefined, portForwarder: undefined,
+    security: { workspaceChanged: () => steps.push('security') }, later: { rosterChanged: () => steps.push('forwards') } });
+  assert.deepEqual(steps, ['security', 'security', 'forwards'], 'the first check runs before there is a forwarder');
+});
+
+test('a start that fails after port forwarding was attached closes it', () => {
+  const { cleanups, closed } = attached();
+  for (const close of cleanups) close();
+  assert.deepEqual(closed, ['closed']);
 });
