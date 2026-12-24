@@ -4,13 +4,11 @@ import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, ty
 import type { Session, SessionBlock, SessionCard, SessionStatus } from "@/types";
 import { HandoffDialog, SessionBlockBadge, type HandoffInput } from "./SessionBlockBadge";
 import { markdownPreviewDocument } from "@/lib/session-preview";
+import { isWithParentNotice } from "@/lib/hook-events";
 import { relativeTime } from "@/lib/relative-time";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
-import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
-import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import type { InboxEntry } from "./SessionInbox";
-import { ChildrenAttentionPanel, type ChildAttentionItem } from "./ChildrenAttentionPanel";
+import type { ChildAttentionItem } from "./child-attention";
 import { SessionCardChip, cardStateLabel, cardStateStyle } from "./SessionCardChip";
 import { PullRequestLink } from "./PullRequestLink";
 
@@ -93,16 +91,10 @@ export interface SessionOverviewProps {
   now?: number;
   /** Continue a blocked child in a new session. Blank fields let the bridge pick. */
   onHandoff?: (sessionId: string, input: HandoffInput) => Promise<void>;
-  /** Children's open attention items with the inbox answer/dismiss/reply handlers; renders the coordinator panel. */
-  childAttention?: {
-    items: ReadonlyArray<ChildAttentionItem>;
-    openId: string | null;
-    onOpenChange: (id: string | null) => void;
-    onOpenSession: (id: string) => void;
-    onDismiss: (entry: InboxEntry) => Promise<void>;
-    onReply: (entry: InboxEntry, message: string) => Promise<void>;
-    onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>;
-  };
+  /** Children's open attention items; `onOpen` shows one in the side pane and gets the element that asked for it. */
+  childAttention?: { items: ReadonlyArray<ChildAttentionItem>; onOpen: (eventId: string, opener: HTMLElement) => void };
+  /** Outcome of the item answered last, shown here because its pane has closed. */
+  notice?: { message: string; warn: boolean } | null;
 }
 
 /** Children of `session`, oldest first (the order the tree was built in). */
@@ -159,7 +151,7 @@ export interface OverviewEntry {
   block?: SessionBlock;
 }
 
-export interface PartitionedChildren<T> { attention: T[]; active: T[]; done: T[] }
+export interface PartitionedChildren<T> { attention: T[]; active: T[] }
 
 const CARD_STALE_MS = 10 * 60_000;
 
@@ -168,25 +160,26 @@ function isDone(entry: OverviewEntry): boolean {
 }
 
 /**
- * Splits children into needs-attention (failed | blocked | escalated question; `attention` maps id → owner),
- * active and done (done/archived). `you` rows sort first in attention; active is waiting review → working
- * (newest first) → no card; done keeps the input order.
+ * Splits children into needs-attention (only what the user must act on; `attention` maps id → owner) and
+ * active: waiting review → card (newest first) → no card. Children that are done or retired are left out,
+ * except a done child the user still has to answer, or one the bridge reports as blocked.
  */
 export function partitionChildren<T extends OverviewEntry>(children: ReadonlyArray<T>, attention: ReadonlyMap<string, AttentionOwner>): PartitionedChildren<T> {
   const needs: T[] = [];
   const active: T[] = [];
-  const done: T[] = [];
   for (const child of children) {
-    if (attention.has(child.id) && !child.archived) needs.push(child);
-    else if (isDone(child)) done.push(child);
-    else active.push(child);
+    if (attention.get(child.id) === "you" && !child.archived) needs.push(child);
+    else if (!isDone(child) || (child.block && !child.archived)) active.push(child);
   }
-  const owner = (child: T) => (attention.get(child.id) === "you" ? 0 : 1);
   const rank = (child: T) => (child.card?.state === "waiting_review" ? 0 : child.card ? 1 : 2);
   const updated = (child: T) => child.card?.updatedAt ?? "";
-  needs.sort((a, b) => owner(a) - owner(b));
   active.sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? byTime(updated(b), updated(a)) : 0));
-  return { attention: needs, active, done };
+  return { attention: needs, active };
+}
+
+/** Waiting with the manager: routed to it and not passed on to the user. */
+function withManager(event: Pick<SnapshotAttentionEvent, "route" | "escalatedAt">): boolean {
+  return event.route === "parent" && !event.escalatedAt;
 }
 
 function agentLabel(shellType?: string, model?: string): string {
@@ -194,9 +187,11 @@ function agentLabel(shellType?: string, model?: string): string {
 }
 
 function buildEntries(children: ReadonlyArray<Session>, props: SessionOverviewProps): OverviewEntry[] {
-  const { snapshot, activityBySession, openAttentionBySession, idleSince, now = Date.now() } = props;
+  const { snapshot, activityBySession, openAttentionBySession, idleSince, childAttention, now = Date.now() } = props;
   const byId = new Map(children.map(child => [child.id, child]));
-  const humanItems = (id: string) => snapshot?.attention.filter(item => item.sessionId === id && !item.event.resolvedAt && item.event.route !== "parent") ?? [];
+  const humanQuestions = (id: string): number | undefined => childAttention
+    ? childAttention.items.filter(item => item.entry.session.id === id && !isWithParentNotice(item.entry.notice)).length
+    : snapshot?.attention.filter(item => item.sessionId === id && !item.event.resolvedAt && !withManager(item.event)).length;
   const shared = (id: string, card: SessionCard | undefined, derivedActivity: OverviewEntry["activity"], derivedIdle: string | undefined, openFallback: number) => {
     const live = activityBySession?.get(id);
     const counts = openAttentionBySession?.get(id);
@@ -207,7 +202,7 @@ function buildEntries(children: ReadonlyArray<Session>, props: SessionOverviewPr
       statusText: live?.statusText,
       idleSince: idleSince?.[id] ?? derivedIdle,
       openAttention: open,
-      humanQuestions: snapshot ? humanItems(id).length : Math.max(0, open - (counts?.withParent ?? 0)),
+      humanQuestions: humanQuestions(id) ?? Math.max(0, open - (counts?.withParent ?? 0)),
       stale: card?.state === "working" && now - Date.parse(card.updatedAt) > CARD_STALE_MS,
     };
   };
@@ -293,25 +288,8 @@ function activityText(entry: OverviewEntry, now: number): string | null {
   return null;
 }
 
-interface EventLine { key: string; time: string; name: string; summary: string; full: string; count: number }
-
 function firstSegment(summary: string): string {
   return summary.includes(" | ") ? summary.split(" | ")[0]! : summary;
-}
-
-/** Newest first; identical consecutive events collapse to ×n; the time is printed once per minute. */
-function eventLines(events: ReadonlyArray<SnapshotEvent>): EventLine[] {
-  const lines: EventLine[] = [];
-  let previousMinute = "";
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index]!;
-    const last = lines[lines.length - 1];
-    if (last && last.name === event.sessionName && last.full === event.summary) { last.count += 1; continue; }
-    const minute = clock(event.ts);
-    lines.push({ key: String(event.seq), time: minute === previousMinute ? "" : minute, name: event.sessionName, summary: firstSegment(event.summary), full: event.summary, count: 1 });
-    previousMinute = minute;
-  }
-  return lines;
 }
 
 // ───────────────── Styles ─────────────────
@@ -338,14 +316,27 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** One open question of a child as its row shows it. */
+interface RowQuestion { id: string; title: string; withManager: boolean; escalationNote?: string; prompt?: AttentionPrompt }
+
 interface RowContext {
   now: number;
   managerName: string;
   events: ReadonlyArray<SnapshotEvent>;
-  items: SnapshotOverviewItems;
-  onOpenAttention?: (eventId: string) => void;
+  questions: ReadonlyMap<string, RowQuestion[]>;
+  onOpenAttention?: (eventId: string, opener: HTMLElement) => void;
 }
-type SnapshotOverviewItems = OverviewSnapshot["attention"];
+
+/** Open questions per child: the merged items the side pane can open, else the snapshot's. */
+function questionsByChild(props: SessionOverviewProps): Map<string, RowQuestion[]> {
+  const all: Array<[string, RowQuestion]> = props.childAttention
+    ? props.childAttention.items.map(({ eventId, entry: { session, notice } }) => [session.id, { id: eventId, title: notice.title, withManager: isWithParentNotice(notice), escalationNote: notice.escalationNote, prompt: notice.prompt }])
+    : (props.snapshot?.attention ?? []).filter(item => !item.event.resolvedAt)
+      .map(({ sessionId, event }) => [sessionId, { id: event.id, title: event.title, withManager: withManager(event), escalationNote: event.escalationNote, prompt: event.prompt }]);
+  const questions = new Map<string, RowQuestion[]>();
+  for (const [id, question] of all) questions.set(id, [...(questions.get(id) ?? []), question]);
+  return questions;
+}
 
 function prRequirementBadge(entry: OverviewEntry): { label: string; color: string } | null {
   if (!entry.requireGreenPr) return null;
@@ -358,52 +349,54 @@ function prRequirementBadge(entry: OverviewEntry): { label: string; color: strin
   return { label: "PR ◷", color: entry.prState === "in_progress" || entry.prUrl ? "var(--status-pending)" : "var(--text-faint)" };
 }
 
-function OverviewRow({ entry, owner, open, onToggle, context, faint = false, onHandoff }: {
+function OverviewRow({ entry, owner, open, onToggle, context, onHandoff }: {
   entry: OverviewEntry;
   owner?: AttentionOwner;
   open: boolean;
   onToggle: () => void;
   context: RowContext;
-  faint?: boolean;
   onHandoff?: () => void;
 }) {
   const { now, managerName } = context;
   const card = entry.card;
-  const retired = entry.archived;
-  const glyph = retired ? { icon: "⌀", color: "var(--text-faint)" } : card ? cardStateStyle(card.state) : { icon: "○", color: "var(--text-faint)" };
-  const glyphColor = retired || entry.stale || (faint && card?.state === "done") ? "var(--text-faint)" : glyph.color;
+  const glyph = card ? cardStateStyle(card.state) : { icon: "○", color: "var(--text-faint)" };
+  const glyphColor = entry.stale ? "var(--text-faint)" : glyph.color;
   const headline = card?.headline || card?.blockedOn?.text || "";
   const loud = owner !== undefined;
   const activity = activityText(entry, now);
-  const questions = context.items.filter(item => item.sessionId === entry.id && !item.event.resolvedAt);
+  const questions = context.questions.get(entry.id) ?? [];
+  const { onOpenAttention } = context;
+  const forUser = onOpenAttention && questions.find(question => !question.withManager);
   const recent = context.events.filter(event => event.sessionId === entry.id).slice(-3).reverse();
   const prBadge = prRequirementBadge(entry);
-  const stateLabel = retired
-    ? "retired"
-    : card
-      ? `${card.state === "blocked" && card.blockedOn ? `blocked on ${card.blockedOn.kind}` : cardStateLabel(card.state)}${card.progress && card.progress.total > 0 && card.state !== "done" ? ` ${card.progress.done}/${card.progress.total}` : ""} · updated ${relativeTime(card.updatedAt, now)}${entry.stale ? " · stale" : ""}`
-      : null;
+  const stateLabel = card
+    ? `${card.state === "blocked" && card.blockedOn ? `blocked on ${card.blockedOn.kind}` : cardStateLabel(card.state)}${card.progress && card.progress.total > 0 && card.state !== "done" ? ` ${card.progress.done}/${card.progress.total}` : ""} · updated ${relativeTime(card.updatedAt, now)}${entry.stale ? " · stale" : ""}`
+    : null;
 
   return (
     <li className="ov-row" data-open={open} style={{ listStyle: "none" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
       <button
         type="button"
-        data-overview-row=""
+        data-overview-row={entry.id}
         aria-expanded={open}
         onClick={onToggle}
         onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); onToggle(); } }}
         style={{ ...resetButton, display: "flex", alignItems: "baseline", gap: 8, width: "100%", minWidth: 0, padding: "5px 4px", fontSize: 13, lineHeight: 1.4 }}
       >
         <span aria-hidden style={{ color: glyphColor, width: 12, flexShrink: 0 }}>{glyph.icon}</span>
-        {retired && <span style={{ ...MONO, color: "var(--text-faint)", flexShrink: 0 }}>retired</span>}
-        <span style={{ color: faint ? "var(--text-faint)" : "var(--text-primary)", fontWeight: loud ? 600 : 500, flexShrink: 0 }}>{entry.name}</span>
-        <span title={headline} style={{ color: faint ? "var(--text-faint)" : loud ? "var(--text-primary)" : "var(--text-muted)", flex: 1, minWidth: 0, ...(open ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{headline}</span>
+        <span style={{ color: "var(--text-primary)", fontWeight: loud ? 600 : 500, flexShrink: 0 }}>{entry.name}</span>
+        <span title={headline} style={{ color: loud ? "var(--text-primary)" : "var(--text-muted)", flex: 1, minWidth: 0, ...(open ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{headline}</span>
         {entry.block && <SessionBlockBadge block={entry.block} />}
         {prBadge && <span style={{ ...MONO, color: prBadge.color, flexShrink: 0 }}>{prBadge.label}</span>}
         {card && <span className="ov-age" style={{ ...MONO, color: "var(--text-faint)", flexShrink: 0 }}>{relativeTime(card.updatedAt, now)}</span>}
         {owner && <span style={{ ...MONO, color: owner === "you" ? "var(--status-pending)" : "var(--text-faint)", flexShrink: 0 }}>{owner === "you" ? "you" : managerName}</span>}
       </button>
+      {forUser && (
+        <button type="button" aria-label={`${forUser.prompt ? "Answer" : "View"} ${entry.name}`} onClick={event => onOpenAttention(forUser.id, event.currentTarget)} style={{ ...resetButton, flexShrink: 0, minHeight: 36, padding: "4px 8px", fontSize: 12, color: "var(--accent)" }}>
+          {forUser.prompt ? "Answer" : "View"}
+        </button>
+      )}
       {entry.block && onHandoff && (
         <button type="button" aria-label={`Hand off ${entry.name}`} onClick={onHandoff} style={{ ...resetButton, flexShrink: 0, minHeight: 36, padding: "4px 8px", fontSize: 12, color: "var(--status-pending)" }}>
           Hand off
@@ -416,12 +409,12 @@ function OverviewRow({ entry, owner, open, onToggle, context, faint = false, onH
           {stateLabel && <Detail label="state">{stateLabel}</Detail>}
           {card?.state === "blocked" && card.blockedOn && <Detail label="blocked">{card.blockedOn.text}</Detail>}
           {questions.length > 0
-            ? questions.map(({ event }) => {
-                const label = `${event.title} · ${event.route === "parent" && !event.escalatedAt ? `with ${managerName}` : "you"}${event.escalationNote ? ` · ${event.escalationNote}` : ""}${event.prompt?.questions[0]?.options.length ? ` · ${event.prompt.questions[0].options.map(option => option.label).join(" / ")}` : ""}`;
+            ? questions.map(question => {
+                const label = `${question.title} · ${question.withManager ? `with ${managerName}` : "you"}${question.escalationNote ? ` · ${question.escalationNote}` : ""}${question.prompt?.questions[0]?.options.length ? ` · ${question.prompt.questions[0].options.map(option => option.label).join(" / ")}` : ""}`;
                 return (
-                  <Detail key={event.id} label="question">
-                    {context.onOpenAttention ? (
-                      <button type="button" data-attention-open={event.id} onClick={() => context.onOpenAttention!(event.id)} style={{ ...resetButton, color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</button>
+                  <Detail key={question.id} label="question">
+                    {onOpenAttention ? (
+                      <button type="button" data-attention-open={question.id} onClick={event => onOpenAttention(question.id, event.currentTarget)} style={{ ...resetButton, color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: 2 }}>{label}</button>
                     ) : label}
                   </Detail>
                 );
@@ -459,7 +452,6 @@ function OverviewFold({ label, peek, open, onToggle, children }: { label: string
 }
 
 const PLAN_MARKS = { ready: "→", waiting: "·", started: "▸", done: "✓", dropped: "✗" } as const;
-const EVENTS_PAGE = 12;
 
 const ROW_SELECTOR = "[data-overview-row]";
 /** Elements that consume keys themselves: text entry plus the terminal's xterm region. */
@@ -475,11 +467,6 @@ function isDisplayed(element: HTMLElement): boolean {
   return true;
 }
 
-function cssEscape(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
-  return value.replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`);
-}
-
 /** j/ArrowDown focuses the next row (the first when none is focused yet); k/ArrowUp the previous. */
 function moveRowFocus(rows: ReadonlyArray<HTMLElement>, target: HTMLElement | null, key: string): void {
   const index = target ? rows.indexOf(target) : -1;
@@ -487,14 +474,12 @@ function moveRowFocus(rows: ReadonlyArray<HTMLElement>, target: HTMLElement | nu
   else rows[Math.max(0, index - 1)]?.focus();
 }
 
-/** Manager view for a session with children: one line per child, folded groups for the rest. */
+/** Manager view for a session with children: what needs the user first, then the children at work, then plan and brief. */
 export function SessionOverview(props: SessionOverviewProps) {
   const { session, sessions, snapshot, now = Date.now() } = props;
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const [allOpen, setAllOpen] = useState(false);
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(new Set());
-  const [eventLimit, setEventLimit] = useState(EVENTS_PAGE);
-  const [unwrapped, setUnwrapped] = useState<ReadonlySet<string>>(new Set());
   const [handoffEntry, setHandoffEntry] = useState<OverviewEntry | null>(null);
   const rootRef = useRef<HTMLElement>(null);
 
@@ -525,25 +510,9 @@ export function SessionOverview(props: SessionOverviewProps) {
   const owners = attentionOwners(entries);
   const groups = partitionChildren(entries, owners);
   const managerName = session.name || session.id;
-  const events = snapshot?.events ?? [];
   const plan = props.plan ?? snapshot?.board.plan ?? (session.plan?.items.length ? orderPlan(session.plan.items) : undefined);
-  const childAttention = props.childAttention;
-  const openAttention = (eventId: string) => {
-    childAttention?.onOpenChange(eventId);
-    requestAnimationFrame(() => {
-      const target = rootRef.current?.querySelector<HTMLElement>(`#child-attention-${cssEscape(eventId)}`);
-      target?.scrollIntoView?.({ block: "nearest" });
-    });
-  };
-  const context: RowContext = { now, managerName, events, items: snapshot?.attention ?? [], ...(childAttention ? { onOpenAttention: openAttention } : {}) };
+  const context: RowContext = { now, managerName, events: snapshot?.events ?? [], questions: questionsByChild(props), onOpenAttention: props.childAttention?.onOpen };
   const brief = session.brief;
-
-  useEffect(() => {
-    const openId = childAttention?.openId;
-    if (!openId) return;
-    const target = rootRef.current?.querySelector<HTMLElement>(`#child-attention-${cssEscape(openId)}`);
-    target?.scrollIntoView?.({ block: "nearest" });
-  }, [childAttention?.openId, childAttention?.items]);
 
   const flip = (set: ReadonlySet<string>, key: string): Set<string> => {
     const next = new Set(set);
@@ -552,9 +521,9 @@ export function SessionOverview(props: SessionOverviewProps) {
   };
   const isOpen = (id: string) => allOpen !== toggled.has(id);
   const toggleFold = (key: string) => setOpenFolds(current => flip(current, key));
-  const rows = (list: OverviewEntry[], faint = false) => (
+  const rows = (list: OverviewEntry[]) => (
     <ul style={{ margin: 0, padding: 0 }}>
-      {list.map(entry => <OverviewRow key={entry.id} entry={entry} owner={faint ? undefined : owners.get(entry.id)} open={isOpen(entry.id)} onToggle={() => setToggled(current => flip(current, entry.id))} context={context} faint={faint} onHandoff={props.onHandoff && entry.block ? () => setHandoffEntry(entry) : undefined} />)}
+      {list.map(entry => <OverviewRow key={entry.id} entry={entry} owner={owners.get(entry.id)} open={isOpen(entry.id)} onToggle={() => setToggled(current => flip(current, entry.id))} context={context} onHandoff={props.onHandoff && entry.block ? () => setHandoffEntry(entry) : undefined} />)}
     </ul>
   );
 
@@ -568,8 +537,6 @@ export function SessionOverview(props: SessionOverviewProps) {
     } else if (event.key === "d") {
       setAllOpen(current => !current);
       setToggled(new Set());
-    } else if (event.key === "e") {
-      toggleFold("events");
     } else if (event.key === "Escape") {
       setAllOpen(false);
       setToggled(new Set());
@@ -577,9 +544,6 @@ export function SessionOverview(props: SessionOverviewProps) {
     }
   };
 
-  const doneNames = groups.done.slice(0, 3).map(entry => entry.name).join(", ") + (groups.done.length > 3 ? ` +${groups.done.length - 3}` : "");
-  const lines = eventLines(events);
-  const lastEvent = events[events.length - 1];
   const activePlan = plan?.items.filter(item => item.state === "todo" || item.state === "started").length ?? 0;
   const nextItem = plan?.items.find(item => plan.ready.includes(item.id));
   const childName = (id?: string) => entries.find(entry => entry.id === id)?.name ?? id;
@@ -597,9 +561,7 @@ export function SessionOverview(props: SessionOverviewProps) {
           <SessionCardChip card={session.card} />
         </div>
 
-        {childAttention && childAttention.items.length > 0 && (
-          <ChildrenAttentionPanel items={childAttention.items} openId={childAttention.openId} onOpenChange={childAttention.onOpenChange} onOpenSession={childAttention.onOpenSession} onDismiss={childAttention.onDismiss} onReply={childAttention.onReply} onAnswer={childAttention.onAnswer} now={now} />
-        )}
+        {props.notice && <p role="status" className={`rounded-md border border-[var(--border-muted)] p-2 text-sm ${props.notice.warn ? "text-[var(--status-pending)]" : "text-[var(--text-primary)]"}`}>{props.notice.message}</p>}
 
         {groups.attention.length > 0 && (
           <section aria-label="Needs attention" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -615,7 +577,7 @@ export function SessionOverview(props: SessionOverviewProps) {
           </section>
         )}
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        {(!!plan?.items.length || brief?.text) && <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           {plan && plan.items.length > 0 && (
             <OverviewFold label={`planned · ${activePlan}`} peek={nextItem ? `next: ${nextItem.title}` : undefined} open={openFolds.has("planned")} onToggle={() => toggleFold("planned")}>
               <ol style={{ margin: 0, padding: 0 }}>
@@ -648,40 +610,13 @@ export function SessionOverview(props: SessionOverviewProps) {
             </OverviewFold>
           )}
 
-          {groups.done.length > 0 && (
-            <OverviewFold label={`done · ${groups.done.length}`} peek={doneNames} open={openFolds.has("done")} onToggle={() => toggleFold("done")}>
-              {rows(groups.done, true)}
-            </OverviewFold>
-          )}
-
-          {snapshot && (
-            <OverviewFold label={`events · ${events.length}`} peek={lastEvent ? `last ${clock(lastEvent.ts)} ${lastEvent.sessionName} ${firstSegment(lastEvent.summary)}` : undefined} open={openFolds.has("events")} onToggle={() => toggleFold("events")}>
-              <div style={{ ...MONO, display: "flex", flexDirection: "column", gap: 2 }}>
-                {lines.slice(0, eventLimit).map(line => {
-                  const wide = unwrapped.has(line.key);
-                  return (
-                    <button key={line.key} type="button" aria-expanded={wide} onClick={() => setUnwrapped(current => flip(current, line.key))}
-                      style={{ ...resetButton, display: "flex", gap: 8, color: "var(--text-secondary)", ...(wide ? { overflowWrap: "anywhere" } : { overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }) }}>
-                      <span style={{ color: "var(--text-faint)", width: 34, flexShrink: 0 }}>{line.time}</span>
-                      <span style={{ flexShrink: 0 }}>{line.name}</span>
-                      <span style={{ minWidth: 0 }}>{wide ? line.full : line.summary}{line.count > 1 ? ` ×${line.count}` : ""}</span>
-                    </button>
-                  );
-                })}
-                {lines.length > eventLimit && (
-                  <button type="button" onClick={() => setEventLimit(limit => limit + EVENTS_PAGE)} style={{ ...resetButton, color: "var(--text-faint)" }}>show {lines.length - eventLimit} older</button>
-                )}
-              </div>
-            </OverviewFold>
-          )}
-
           {brief?.text && (
             <OverviewFold label="brief" peek={`updated ${relativeTime(brief.updatedAt, now)}`} open={openFolds.has("brief")} onToggle={() => toggleFold("brief")}>
               <iframe title={`Brief: ${managerName}`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={markdownPreviewDocument(brief.text, `${managerName} brief`)}
                 style={{ width: "100%", height: 360, border: "none", borderRadius: 8, background: "var(--bg-surface)" }} />
             </OverviewFold>
           )}
-        </div>
+        </div>}
       </div>
     </section>
   );

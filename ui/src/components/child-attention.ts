@@ -1,37 +1,15 @@
-"use client";
-
-import { useEffect, useState } from "react";
 import type { Session } from "@/types";
 import type { ManualInputNotice } from "@/lib/hook-events";
-import { isWithParentNotice } from "@/lib/hook-events";
-import { relativeTime } from "@/lib/relative-time";
-import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
-import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
-import { InboxItemBody, type InboxEntry } from "./SessionInbox";
+import type { InboxEntry } from "./SessionInbox";
 import type { OverviewSnapshot } from "./SessionOverview";
 
-export type ChildAttentionState = "coordinator" | "escalated" | "answered";
-
-/** One open child attention item in the coordinator panel; `live` when it is the session's inbox slot item. */
-export interface ChildAttentionItem { entry: InboxEntry; eventId: string; live: boolean }
-
-/** Waiting on the coordinator while parent-routed; escalated (or direct) human items wait on you; answered keeps its provenance. */
-export function childAttentionState(notice: Pick<ManualInputNotice, "route" | "escalatedAt" | "answeredBy">): ChildAttentionState {
-  if (notice.answeredBy) return "answered";
-  if (isWithParentNotice(notice)) return "coordinator";
-  return "escalated";
-}
-
-export function childAttentionStateLabel(state: ChildAttentionState): string {
-  if (state === "coordinator") return "Waiting on coordinator";
-  if (state === "answered") return "Answered";
-  return "Escalated to you";
-}
+/** One open attention item of a manager's child; the side pane opens it. */
+export interface ChildAttentionItem { entry: InboxEntry; eventId: string }
 
 const DURABLE_TYPES = new Set(["agent_needs_input", "ask_user"]);
 
 /**
- * Panel items for one coordinator: the live inbox entries of its children first
+ * Open items of one manager's children: the live inbox entries of its children first
  * (they answer through the slot-guarded inbox path), then any other open items
  * from the board snapshot. Resolved items and other sessions' items are dropped.
  * Newest first; event id breaks ties so the order is deterministic.
@@ -41,7 +19,7 @@ export function mergeChildAttentionItems(input: {
   liveEntries: ReadonlyArray<InboxEntry>;
   snapshotAttention?: OverviewSnapshot["attention"];
   sessionsById: ReadonlyMap<string, Session>;
-  /** Items resolved through the panel whose board snapshot has not caught up yet. */
+  /** Items resolved in the side pane that the board snapshot or the live entries still list. */
   excludeIds?: ReadonlySet<string>;
 }): ChildAttentionItem[] {
   const items: ChildAttentionItem[] = [];
@@ -50,7 +28,7 @@ export function mergeChildAttentionItems(input: {
     const eventId = entry.notice.attentionId;
     if (!eventId || !input.childIds.has(entry.session.id) || seen.has(eventId) || input.excludeIds?.has(eventId)) continue;
     seen.add(eventId);
-    items.push({ entry, eventId, live: true });
+    items.push({ entry, eventId });
   }
   for (const { sessionId, event } of input.snapshotAttention ?? []) {
     if (!input.childIds.has(sessionId) || event.resolvedAt || seen.has(event.id) || input.excludeIds?.has(event.id)) continue;
@@ -86,7 +64,6 @@ export function mergeChildAttentionItems(input: {
         ...(session.status !== "running" ? { replyDisabledReason: "This session is not running." } : {}),
       },
       eventId: event.id,
-      live: false,
     });
   }
   return items.sort((a, b) => b.entry.notice.receivedAt - a.entry.notice.receivedAt || a.eventId.localeCompare(b.eventId));
@@ -100,8 +77,8 @@ export function parseAttentionDeepLink(search: string): { sessionId: string | nu
 }
 
 /**
- * Where a deep-linked item opens: in its parent's coordinator view when it has
- * one (the Overview panel), otherwise in its own session's waiting pane.
+ * Where a deep-linked item opens: in its parent's side pane when it has a
+ * parent, otherwise in its own session's side pane.
  */
 export function resolveAttentionTarget(input: {
   attentionId: string;
@@ -139,54 +116,4 @@ export function attentionLinkTarget(input: {
     return { selectSessionId: hinted.id, viaParent: true };
   }
   return { selectSessionId: hinted.id, viaParent: false };
-}
-
-export function ChildrenAttentionPanel({ items, openId, onOpenChange, onOpenSession, onDismiss, onReply, onAnswer, now = Date.now() }: {
-  items: ReadonlyArray<ChildAttentionItem>;
-  openId: string | null;
-  onOpenChange: (id: string | null) => void;
-  onOpenSession: (id: string) => void;
-  onDismiss: (entry: InboxEntry) => Promise<void>;
-  onReply: (entry: InboxEntry, message: string) => Promise<void>;
-  onAnswer: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>;
-  now?: number;
-}) {
-  const [answerNotice, setAnswerNotice] = useState<{ message: string; warn: boolean } | null>(null);
-  useEffect(() => { if (!answerNotice) return; const timer = setTimeout(() => setAnswerNotice(null), 6000); return () => clearTimeout(timer); }, [answerNotice]);
-  if (items.length === 0) return null;
-  const answer = async (entry: InboxEntry, answers: AttentionAnswerEntry[]) => {
-    const result = await onAnswer(entry, answers);
-    if (result.ok) setAnswerNotice({ message: result.message, warn: result.message.startsWith("Answer saved, but") });
-    return result;
-  };
-  return (
-    <section aria-label="Child attention requests" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <h3 style={{ fontFamily: "var(--font-mono)", fontSize: 11, margin: 0, fontWeight: 500, color: "var(--status-pending)" }}>
-        child attention · {items.length}
-      </h3>
-      {answerNotice && <p role="status" className={`rounded-md border border-[var(--border-muted)] p-2 text-sm ${answerNotice.warn ? "text-[var(--status-pending)]" : "text-[var(--text-primary)]"}`}>{answerNotice.message}</p>}
-      <div className="space-y-3">
-        {items.map(({ entry, eventId }) => {
-          const open = openId === eventId;
-          const state = childAttentionState(entry.notice);
-          const childName = entry.session.name || entry.session.prompt?.slice(0, 36) || entry.session.id;
-          return (
-            <article key={eventId} id={`child-attention-${eventId}`} data-child-attention={eventId} className="min-w-0 rounded-md border border-[var(--border-muted)] bg-[var(--bg-base)]">
-              <button type="button" aria-expanded={open} aria-controls={`child-attention-body-${eventId}`} className="flex min-h-11 w-full min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 p-3 text-left" onClick={() => onOpenChange(open ? null : eventId)}>
-                <span className="max-w-full break-words text-sm font-semibold [overflow-wrap:anywhere]">{childName}</span>
-                <span className="max-w-full break-words text-sm [overflow-wrap:anywhere]">{entry.notice.title}</span>
-                <span className="text-xs text-[var(--text-muted)]">{relativeTime(entry.notice.receivedAt, now)}</span>
-                <span data-attention-state={state} className={`text-xs ${state === "coordinator" ? "text-[var(--text-muted)]" : state === "answered" ? "text-[var(--text-muted)]" : "text-[var(--status-pending)]"}`}>{childAttentionStateLabel(state)}</span>
-              </button>
-              {open && (
-                <div id={`child-attention-body-${eventId}`} className="min-w-0 space-y-2 px-3 pb-3">
-                  <InboxItemBody entry={entry} onOpenSession={onOpenSession} onDismiss={onDismiss} onReply={onReply} onAnswer={answer} initiallyExpanded />
-                </div>
-              )}
-            </article>
-          );
-        })}
-      </div>
-    </section>
-  );
 }

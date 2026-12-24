@@ -106,7 +106,7 @@ async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void>
   await testInfo.attach(name, { path, contentType: "image/png" });
 }
 
-test("parent overview lists a child question, opens it, and the child receives the answer", async ({ page }, testInfo) => {
+test("parent overview opens a child question in the side pane, and the child receives the answer", async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await login(page);
@@ -147,11 +147,9 @@ test("parent overview lists a child question, opens it, and the child receives t
     await selectSession(page, parentName);
     const overview = page.getByRole("region", { name: `Overview: ${parentName}` });
     await expect(overview).toBeVisible({ timeout: 30_000 });
-    const panel = overview.getByRole("region", { name: "Child attention requests" });
-    await expect(panel).toContainText(childName);
-    await expect(panel).toContainText("Waiting on coordinator");
-    await expect(panel).toContainText("Database");
-    await expect(panel.getByRole("button", { name: "Send answer" })).toHaveCount(0);
+    // The question waits with the manager, so the child stays under "active" and its opened row names the question.
+    await expect(overview.getByRole("region", { name: "Active" })).toContainText(childName);
+    await expect(overview.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
 
     await overview.getByRole("button", { name: childName, exact: true }).click();
     const questionButton = overview.locator(`[data-attention-open="${eventId}"]`);
@@ -161,8 +159,14 @@ test("parent overview lists a child question, opens it, and the child receives t
     await expect(questionButton).toContainText("Postgres / SQLite");
     await questionButton.click();
 
+    const panel = page.getByRole("region", { name: `Request from ${childName}` });
     await expect(panel.getByRole("button", { name: "Send answer" })).toBeVisible();
     await expect(panel.getByText(question)).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Open session" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(questionButton).toBeFocused();
+    await page.keyboard.press("Enter");
     await expect(panel.getByRole("radio", { name: /^SQLite/ })).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get("session")).toBe(parentId);
     await expect.poll(() => new URL(page.url()).searchParams.get("attention")).toBe(eventId);
@@ -170,17 +174,17 @@ test("parent overview lists a child question, opens it, and the child receives t
 
     await page.setViewportSize({ width: 320, height: 844 });
     await reconnectDashboard(page);
-    const mobileOverview = page.getByRole("region", { name: `Overview: ${parentName}` });
-    await expect(mobileOverview).toBeVisible({ timeout: 30_000 });
-    const mobilePanel = mobileOverview.getByRole("region", { name: "Child attention requests" });
-    await expect(mobilePanel.getByRole("button", { name: "Send answer" })).toBeVisible();
+    const mobilePanel = page.getByRole("region", { name: `Request from ${childName}` });
+    await expect(mobilePanel.getByRole("button", { name: "Send answer" })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole("tab", { name: "Waiting", exact: true })).toHaveAttribute("aria-selected", "true");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(await mobilePanel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     await shot(page, testInfo, "attention-overview-mobile");
 
     await mobilePanel.getByRole("radio", { name: /^SQLite/ }).check();
     await mobilePanel.getByRole("button", { name: "Send answer" }).click();
-    await expect(mobilePanel.getByRole("button", { name: "Send answer" })).toHaveCount(0);
+    await expect(mobilePanel).toHaveCount(0);
+    await expect(overview.getByRole("status")).toHaveText(`Answer delivered to ${childName}.`);
 
     const result = await finish(waiter);
     expect(result.code, `${result.stderr}\n${result.stdout}`).toBe(0);
@@ -236,14 +240,13 @@ test("a notice and a retired child's item are answered with a typed error, never
     }
     expect(eventId, `notice was not stored within 20s\n${last}`).not.toBe("");
 
-    // The coordinator panel shows the notice without an answer affordance.
+    // The side pane shows the notice without an answer affordance.
     await selectSession(page, parentName);
     const overview = page.getByRole("region", { name: `Overview: ${parentName}` });
     await expect(overview).toBeVisible({ timeout: 30_000 });
-    const panel = overview.getByRole("region", { name: "Child attention requests" });
-    await expect(panel).toContainText(childName, { timeout: 30_000 });
-    const item = panel.locator(`[data-child-attention="${eventId}"]`);
-    await item.getByRole("button").first().click();
+    await overview.getByRole("button", { name: childName, exact: true }).click();
+    await overview.locator(`[data-attention-open="${eventId}"]`).click();
+    const item = page.getByRole("region", { name: `Request from ${childName}` });
     await expect(item.getByRole("button", { name: "Dismiss" })).toBeVisible({ timeout: 30_000 });
     await expect(item.getByRole("button", { name: "Send answer" })).toHaveCount(0);
 

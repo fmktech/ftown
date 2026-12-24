@@ -209,7 +209,7 @@ export interface AllSessionEvents {
   markSessionIdle: (sessionId: string) => void;
   clearSessionAttention: (sessionId: string, expected?: ManualInputNotice) => Promise<void>;
   answerSessionAttention: (sessionId: string, expected: ManualInputNotice, answers: AttentionAnswerEntry[]) => Promise<AnswerSessionAttentionResult>;
-  /** Answer one durable item by id, even when it is not the session's displayed slot item (coordinator panel). Same answer RPC. */
+  /** Answer one durable item by id, even when it is not the session's displayed slot item (a manager answering for a child). Same answer RPC. */
   answerAttentionItem: (sessionId: string, expected: ManualInputNotice, answers: AttentionAnswerEntry[]) => Promise<AnswerSessionAttentionResult>;
   /** Dismiss one durable item by id, even when it is not the displayed slot item. Same resolve RPC. */
   dismissAttentionItem: (sessionId: string, eventId: string) => Promise<void>;

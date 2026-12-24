@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useLayoutEffect, useState, type ReactNode } from 'react';
 import type { Command, CommandResponse, Session } from '@/types';
 import type { MessageClient, MessageEvents, MessageSubscription } from '@/lib/message-client';
 import { SessionWorkspace } from './SessionWorkspace';
+import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
 import type { InboxEntry } from './SessionInbox';
 import { PREVIEW_CSP } from '@/lib/session-preview';
 
@@ -1468,7 +1469,6 @@ it('fetches the board snapshot while the Overview is visible and passes it throu
   rerender(workspace(updatedManager, [updatedManager, updatedChild]));
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
   expect(boardCalls).toHaveLength(5);
-  expect(within(screen.getByRole('region', { name: 'events' })).getByText('events · 2')).toBeTruthy();
   // A session without children never fetches (its overview does not exist).
   const plain: Session = { id: 'plain', bridgeId: 'bridge', name: 'plain', status: 'running', createdAt: '', updatedAt: '' };
   rerender(workspace(plain, [plain]));
@@ -1515,7 +1515,7 @@ it.each((['answer', 'reply', 'dismiss'] as const).flatMap(action =>
     attentionEntries={[entry]} openAttentionId="request" onOpenAttentionChange={vi.fn()} onDismissAttention={onDismiss}
     onReplyAttention={onReply} onAnswerAttention={onAnswer} onOpenSessionById={vi.fn()}><div>Terminal</div></SessionWorkspace>);
   await act(async () => {});
-  const panel = screen.getByRole('region', { name: 'Child attention requests' });
+  const panel = screen.getByRole('region', { name: 'Request from Child' });
   if (action === 'answer') {
     fireEvent.click(within(panel).getByLabelText('Safe'));
     fireEvent.click(within(panel).getByRole('button', { name: 'Send answer' }));
@@ -1534,4 +1534,183 @@ it.each((['answer', 'reply', 'dismiss'] as const).flatMap(action =>
   await act(async () => { complete(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
   expect(send).toHaveBeenCalledTimes(delivery === 'legacy' ? 2 : 1);
+});
+
+describe('a child item in the side pane', () => {
+  const boss: Session = { ...plainSession, id: 'boss', name: 'Boss' };
+  const kid = (id: string, name: string): Session => ({ ...plainSession, id, name, parentSessionId: 'boss' });
+  const worker = kid('worker', 'Worker'), helper = kid('helper', 'Helper');
+  const childEntry = (owner: Session, id: string, message = `Message ${id}`): InboxEntry => ({ ...itemFor(id, message), session: owner });
+  type Props = { entries?: InboxEntry[]; own?: InboxEntry | null; session?: Session; open?: boolean; width?: number };
+  function Harness({ entries = [], own = null, session = boss, open = false, spies }: Props & { spies: { onAnswer: () => Promise<AttentionAnswerSubmitResult>; onOpenSession: (id: string) => void } }) {
+    const [item, setItem] = useState<{ id: string; front: boolean } | null>(null);
+    const [hidden, setHidden] = useState<string | null>(null);
+    return <SessionWorkspace session={session} sessions={[session, worker, helper]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={open} onClose={vi.fn()}
+      isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()} attentionEntries={entries}
+      openAttentionId={item?.id ?? null} openAttentionFront={item?.front ?? true} onOpenAttentionChange={id => setItem(id ? { id, front: true } : null)} onOpenAttentionFront={front => setItem(current => current && { ...current, front })}
+      onDismissAttention={vi.fn(async () => {})} onReplyAttention={vi.fn(async () => {})} onAnswerAttention={spies.onAnswer} onOpenSessionById={spies.onOpenSession}
+      attention={own ? { entry: own, shown: hidden !== own.notice.attentionId, onShow: () => setHidden(null), onHide: () => setHidden(own.notice.attentionId ?? ''), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn() } : undefined}>
+      <div data-testid="terminal-node" tabIndex={-1}>Terminal</div>
+    </SessionWorkspace>;
+  }
+  function mount(initial: Props) {
+    resizeTo(initial.width ?? 900);
+    const spies = { onAnswer: vi.fn<() => Promise<AttentionAnswerSubmitResult>>(), onOpenSession: vi.fn<(id: string) => void>() };
+    const view = render(<Harness spies={spies} {...initial} />);
+    return { spies, set: (next: Props) => view.rerender(<Harness spies={spies} {...next} />) };
+  }
+  const childPane = (name: string) => screen.queryByRole('region', { name: `Request from ${name}` });
+  const overview = () => screen.queryByRole('region', { name: 'Overview: Boss' });
+  const openFrom = (name: string) => fireEvent.click(within(overview()!).getByRole('button', { name: `View ${name}` }));
+  const reply = (name: string) => within(childPane(name)!).getByLabelText(`Reply to ${name}`) as HTMLTextAreaElement;
+  const selector = () => within(screen.getByRole('tablist', { name: 'Side pane view' }));
+  const viewTab = (name: string) => screen.getAllByRole('tab', { name }).at(-1)!;
+
+  it.each(layouts)('$layout: opens in the one pane, names the child, opens its session, and Close returns focus to the button that opened it', ({ width }) => {
+    const { spies } = mount({ entries: [childEntry(worker, 'a')], width });
+    openFrom('Worker');
+    expect(overview()).toBeNull();
+    expect(within(childPane('Worker')!).getByText('Message a')).toBeTruthy();
+    expect(document.querySelectorAll('#session-preview-panel')).toHaveLength(1);
+    expect(document.activeElement).toBe(childPane('Worker'));
+    fireEvent.click(within(childPane('Worker')!).getByRole('button', { name: 'Open session' }));
+    expect(spies.onOpenSession).toHaveBeenCalledExactlyOnceWith('worker');
+    fireEvent.click(screen.getByRole('button', { name: 'Close waiting' }));
+    expect(childPane('Worker')).toBeNull();
+    expect(document.activeElement).toBe(within(overview()!).getByRole('button', { name: 'View Worker' }));
+  });
+
+  it.each(layouts)('$layout: Escape returns to the question in the still opened row', ({ width }) => {
+    mount({ entries: [childEntry(worker, 'a')], width });
+    fireEvent.click(within(overview()!).getByRole('button', { name: /^○?Worker/ }));
+    fireEvent.click(within(overview()!).getByRole('button', { name: 'Review · you' }));
+    fireEvent.keyDown(reply('Worker'), { key: 'Escape' });
+    expect(document.activeElement).toBe(within(overview()!).getByRole('button', { name: 'Review · you' }));
+  });
+
+  it.each(layouts)('$layout: the own item and a child item are both reachable and each keeps its own draft', ({ width }) => {
+    const own = { ...itemFor('own'), session: boss };
+    mount({ entries: [childEntry(worker, 'a'), childEntry(helper, 'b')], own, width });
+    expect(waitingRegion()).toBeTruthy();
+    fireEvent.change(within(waitingRegion()!).getByLabelText('Reply to Boss'), { target: { value: 'for boss' } });
+    fireEvent.click(viewTab('Overview'));
+    openFrom('Worker');
+    expect(waitingRegion()).toBeNull();
+    fireEvent.change(reply('Worker'), { target: { value: 'for worker' } });
+    fireEvent.click(selector().getByRole('tab', { name: 'Waiting for you' }));
+    expect(childPane('Worker')).toBeNull();
+    expect((within(waitingRegion()!).getByLabelText('Reply to Boss') as HTMLTextAreaElement).value).toBe('for boss');
+    fireEvent.click(selector().getByRole('tab', { name: 'Worker' }));
+    expect(reply('Worker').value).toBe('for worker');
+    fireEvent.click(viewTab('Overview'));
+    openFrom('Helper');
+    expect(reply('Helper').value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Close waiting' }));
+    openFrom('Worker');
+    expect(reply('Worker').value).toBe('for worker');
+  });
+
+  it('a new own item does not cover the child item being answered, but is shown when the child item was left behind', () => {
+    const entries = [childEntry(worker, 'a')];
+    const { set } = mount({ entries });
+    openFrom('Worker');
+    set({ entries, own: { ...itemFor('own'), session: boss } });
+    expect(childPane('Worker')).toBeTruthy();
+    fireEvent.click(viewTab('Overview'));
+    set({ entries, own: { ...itemFor('own-2'), session: boss } });
+    expect(within(waitingRegion()!).getByText('Message own-2')).toBeTruthy();
+    expect(selector().getByRole('tab', { name: 'Worker' }).getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('keeps a half-filled answer when the item stops being the live one of its child', () => {
+    const prompt = { channel: 'mail' as const, questions: [{ question: 'Which path?', options: [{ label: 'Fast' }, { label: 'Safe' }], multiSelect: false, allowText: false }] };
+    const entry = childEntry(worker, 'a');
+    const ask = (extra: object): InboxEntry => ({ ...entry, notice: { ...entry.notice, prompt, ...extra } });
+    const { set } = mount({ entries: [ask({})] });
+    fireEvent.click(within(overview()!).getByRole('button', { name: 'Answer Worker' }));
+    fireEvent.click(within(childPane('Worker')!).getByLabelText('Safe'));
+    set({ entries: [ask({ receivedAt: 99, attentionSequence: 5 })] });
+    expect((within(childPane('Worker')!).getByLabelText('Safe') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it.each(layouts)('$layout: an item answered elsewhere closes the pane onto the Overview and focuses the child row', ({ width }) => {
+    const { set } = mount({ entries: [childEntry(worker, 'a')], width });
+    openFrom('Worker');
+    reply('Worker').focus();
+    set({ entries: [], width });
+    expect(childPane('Worker')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-overview-row')).toBe('worker');
+    // The next item of the same child waits in the list; it does not take over the pane.
+    set({ entries: [childEntry(worker, 'b')], width });
+    expect(childPane('Worker')).toBeNull();
+    expect(within(overview()!).getByRole('button', { name: 'View Worker' })).toBeTruthy();
+  });
+
+  it('keeps reading the board behind the pane, so an item known only from the board closes when it is answered elsewhere', async () => {
+    resizeTo(900);
+    vi.useFakeTimers();
+    const item = { sessionId: 'worker', event: { id: 'old', title: 'Older question', route: 'human', type: 'agent_needs_input' } };
+    let attention = [item];
+    const send = vi.fn(async (command: Command): Promise<CommandResponse> => ({ requestId: command.requestId, success: true, data: { board: { rootId: 'boss', cards: [] }, events: [], attention } }));
+    function Board({ updatedAt }: { updatedAt: string }) {
+      const [openId, setOpenId] = useState<string | null>(null);
+      return <SessionWorkspace session={boss} sessions={[boss, { ...worker, updatedAt }]} client={null} userId="user" readable sendCommand={send} securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()}
+        attentionEntries={[]} openAttentionId={openId} onOpenAttentionChange={setOpenId} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}><div>Terminal</div></SessionWorkspace>;
+    }
+    const { rerender } = render(<Board updatedAt="1" />);
+    await act(async () => {});
+    openFrom('Worker');
+    expect(childPane('Worker')).toBeTruthy();
+    attention = [];
+    rerender(<Board updatedAt="2" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(childPane('Worker')).toBeNull();
+    expect(overview()).toBeTruthy();
+  });
+
+  it('an item answered elsewhere while the owner is in the terminal leaves the view and the focus alone', () => {
+    const { set } = mount({ entries: [childEntry(worker, 'a')], width: 500 });
+    openFrom('Worker');
+    fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }));
+    screen.getByTestId('terminal-node').focus();
+    set({ entries: [], width: 500 });
+    expect(screen.getByRole('tab', { name: 'Terminal' }).getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(screen.getByTestId('terminal-node'));
+  });
+
+  it('offers the child item before the files, in the tabs and in the select', () => {
+    const files = (count: number) => ({ ...boss, preview: previewOf(...Array.from({ length: count }, (_, i) => `f${i}.html`)).preview });
+    const entries = [childEntry(worker, 'a')];
+    const { set } = mount({ entries, session: files(1), open: true });
+    fireEvent.click(viewTab('Overview'));
+    openFrom('Worker');
+    expect(selector().getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Worker', 'f0.html']);
+    fireEvent.click(selector().getByRole('tab', { name: 'f0.html' }));
+    expect(childPane('Worker')).toBeNull();
+    expect(screen.getByRole('region', { name: 'Session preview' })).toBeTruthy();
+    set({ entries, session: files(5), open: true });
+    const select = screen.getByRole('combobox', { name: 'Side pane view' }) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: Array.from(select.options).find(option => option.textContent === 'Worker')!.value } });
+    expect(childPane('Worker')).toBeTruthy();
+  });
+
+  it('shows the outcome on the Overview after the pane closed, and drops it after 6 seconds on screen', async () => {
+    vi.useFakeTimers();
+    const prompt = { channel: 'mail' as const, questions: [{ question: 'Which path?', options: [{ label: 'Safe' }], multiSelect: false, allowText: false }] };
+    const entry = childEntry(worker, 'a');
+    const { spies } = mount({ entries: [{ ...entry, notice: { ...entry.notice, prompt } }] });
+    spies.onAnswer.mockResolvedValueOnce({ ok: false, message: 'Reconnect this computer before replying.' });
+    fireEvent.click(within(overview()!).getByRole('button', { name: 'Answer Worker' }));
+    fireEvent.click(within(childPane('Worker')!).getByLabelText('Safe'));
+    await act(async () => { fireEvent.click(within(childPane('Worker')!).getByRole('button', { name: 'Send answer' })); });
+    expect(within(childPane('Worker')!).getByRole('alert').textContent).toBe('Reconnect this computer before replying.');
+    const saved = 'Answer saved, but mail delivery failed. The agent can read it with ftown sessions attention-status.';
+    spies.onAnswer.mockResolvedValueOnce({ ok: true, message: saved });
+    await act(async () => { fireEvent.click(within(childPane('Worker')!).getByRole('button', { name: 'Send answer' })); });
+    expect(childPane('Worker')).toBeNull();
+    expect(within(overview()!).getByRole('status').textContent).toBe(saved);
+    expect(within(overview()!).queryByRole('region', { name: 'Needs attention' })).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    expect(within(overview()!).queryByRole('status')).toBeNull();
+  });
 });
