@@ -18,7 +18,9 @@ const ATTEMPTS = 3;
 const REASONS: Partial<Record<string, ImagePasteFailure>> = {
   session_unavailable: "gone", permission_denied: "denied", approval_required: "denied", busy: "busy",
   no_data_connection: "unreachable", outcome_unknown: "unreachable",
-} satisfies Partial<Record<SessionImageErrorCode | "permission_denied" | "approval_required" | "no_data_connection" | "outcome_unknown", ImagePasteFailure>>;
+  // The bridge restarted, or the command waited too long on the way.
+  epoch_changed: "unreachable", expired: "unreachable",
+} satisfies Partial<Record<SessionImageErrorCode | "permission_denied" | "approval_required" | "no_data_connection" | "outcome_unknown" | "epoch_changed" | "expired", ImagePasteFailure>>;
 
 /** Reads the files, or throws one sentence for the person when any of them cannot be pasted. */
 export async function readImages(files: readonly File[]): Promise<Uint8Array[]> {
@@ -73,7 +75,11 @@ export async function uploadImage(send: SendCommand, target: ImageTarget, bytes:
     }
   };
   await Promise.all(Array.from({ length: PARALLEL_CHUNKS }, worker));
-  // Every chunk was accepted but the file is not complete: the bridge restarted in between.
+  if (path === undefined) {
+    // Every chunk was accepted but the file is not complete: the bridge restarted and lost the first ones. Send them all once more.
+    next = 0;
+    await Promise.all(Array.from({ length: PARALLEL_CHUNKS }, worker));
+  }
   if (path === undefined) throw new ImagePasteError("failed");
   return { uploadId, path };
 }

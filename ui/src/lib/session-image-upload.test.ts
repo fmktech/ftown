@@ -21,7 +21,7 @@ function bridge(answer?: (payload: UploadSessionImagePayload, call: number) => C
     const received = [...chunks.values()].reduce((sum, chunk) => sum + chunk.length, 0);
     return { requestId: command.requestId, success: true, data: received === payload.totalBytes ? { state: "complete", path: "/data/image-1.png" } : { state: "partial" } };
   };
-  return { send, calls, bytes: () => Buffer.concat([...chunks].sort(([a], [b]) => a - b).map(([, chunk]) => chunk)) };
+  return { send, calls, forget: () => chunks.clear(), bytes: () => Buffer.concat([...chunks].sort(([a], [b]) => a - b).map(([, chunk]) => chunk)) };
 }
 
 describe("readImages", () => {
@@ -53,6 +53,15 @@ describe("uploadImage", () => {
     const owner = bridge((_payload, call) => call === 1 ? fail("outcome_unknown") : call === 2 ? new Error("upload_session_image timed out") : undefined);
     expect((await uploadImage(owner.send, target, png(50), 0)).path).toBe("/data/image-1.png");
     expect(owner.calls).toHaveLength(3);
+  });
+  it.each(["epoch_changed", "expired"])("goes on after the bridge restarted (%s) and lost the first chunks", async code => {
+    const bytes = png(SESSION_IMAGE_CHUNK_BYTES * 5); let restarted = false;
+    const owner = bridge(({ offset }) => {
+      if (offset !== SESSION_IMAGE_CHUNK_BYTES * 3 || restarted) return undefined;
+      restarted = true; owner.forget(); return fail(code);
+    });
+    expect((await uploadImage(owner.send, target, bytes, 0)).path).toBe("/data/image-1.png");
+    expect(owner.bytes().equals(Buffer.from(bytes))).toBe(true);
   });
   it.each([["session_unavailable", "gone"], ["permission_denied", "denied"], ["no_data_connection", "unreachable"], ["busy", "busy"], ["storage", "failed"]])("reports %s as %s", async (code, reason) => {
     const owner = bridge(() => fail(code));

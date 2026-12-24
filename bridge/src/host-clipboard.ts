@@ -26,7 +26,7 @@ export function hostClipboard(options: { platform?: NodeJS.Platform; env?: NodeJ
   const { platform = osPlatform(), env = process.env, run = runTool, wsl = detectWsl2, now = Date.now } = options;
   if (platform !== 'linux' || wsl()) return async () => true;
   let checkedAt = -Infinity;
-  let answer = Promise.resolve(false);
+  let answer: Promise<boolean> | undefined;
   const check = async () => {
     for (const tool of LINUX_TOOLS) {
       if (!env[tool.display]) continue;
@@ -36,7 +36,12 @@ export function hostClipboard(options: { platform?: NodeJS.Platform; env?: NodeJ
     return false;
   };
   return () => {
-    if (now() - checkedAt >= RECHECK_MS) { checkedAt = now(); answer = check().catch(() => false); }
+    if (answer && now() - checkedAt < RECHECK_MS) return answer;
+    checkedAt = now();
+    const next = check().catch(() => false);
+    // Only the first answer is worth waiting for. Later ones replace it when they are there, so a hanging tool delays no one.
+    if (!answer) return answer = next;
+    void next.then(() => { answer = next; });
     return answer;
   };
 }

@@ -244,7 +244,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     const insert = insertInto(sessionId);
     const paste = { sessionId, bridgeId, insert, bracketed: term.modes.bracketedPasteMode, session: sessionName || "The session", computer: bridgeIdentity?.name || "The session's computer", offline: !!offlineNotice };
     const start = (value: PasteChoice) => {
-      if (value.kind === "text") insert(value.text);
+      if (value.kind === "text") {
+        if (!insert(value.text)) clipboard.showPasteNotice({ tone: "error", text: sessionIdRef.current === sessionId
+          ? `${paste.session} cannot take input now. The text was not pasted.` : `${paste.session} is no longer shown. The text was not pasted.` });
+      }
       else if (value.kind === "files") clipboard.pasteImages({ ...paste, files: value.files });
     };
     if (choice instanceof Promise) {
@@ -424,8 +427,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     container.addEventListener("keydown", onUse, { capture: true });
     container.addEventListener("paste", onPaste, { capture: true });
     term.attachCustomKeyEventHandler((event) => {
+      // The letter decides. The key's position counts only on layouts without Latin letters: on Dvorak it types K.
       const ctrlV = event.type === "keydown" && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
-        && (event.key.toLowerCase() === "v" || event.code === "KeyV");
+        && (event.key.toLowerCase() === "v" || (event.code === "KeyV" && !/^[a-z]$/i.test(event.key)));
       if (!ctrlV || !ctrlVPastesHereRef.current()) return true;
       // Elsewhere Ctrl+V is the browser's paste key, and its paste event follows.
       if (isApplePlatform()) {

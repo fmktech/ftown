@@ -58,7 +58,8 @@ export function useSessionClipboard(rpc: Pick<BridgeRpc, "sendCommand" | "onResp
   const [pasteNotice, showPasteNotice] = useState<PasteNotice | null>(null);
   /** What each bridge said in its last session list; null when it cannot receive images. */
   const bridges = useRef(new Map<string, BridgeClipboardInfo | null>());
-  const queue = useRef<Promise<void>>(Promise.resolve());
+  /** The last paste of each session that has one on its way. */
+  const queues = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => onResponse(response => {
     const data = response.data as { bridgeId?: unknown; sessions?: unknown; clipboard?: Partial<BridgeClipboardInfo> } | undefined;
@@ -85,8 +86,11 @@ export function useSessionClipboard(rpc: Pick<BridgeRpc, "sendCommand" | "onResp
       if (!here) await pasteUploadedImages(sendCommand, target, uploads.map(upload => upload.uploadId), bracketed);
       showPasteNotice({ tone: "done", text: `${images.length > 1 ? `${images.length} images` : "Image"} pasted${here ? "" : ` into ${session}`}` });
     };
-    // One paste after another, so paths arrive in the order the person pasted.
-    queue.current = queue.current.then(run).catch(error => { showPasteNotice({ tone: "error", text: failureText(error, paste) }); });
+    // One paste after another in a session, so paths arrive in the order the person pasted. Other sessions do not wait for it.
+    const last = (queues.current.get(sessionId) ?? Promise.resolve()).then(run)
+      .catch(error => { showPasteNotice({ tone: "error", text: failureText(error, paste) }); })
+      .finally(() => { if (queues.current.get(sessionId) === last) queues.current.delete(sessionId); });
+    queues.current.set(sessionId, last);
   }, [sendCommand, retryDelayMs]);
 
   return useMemo(() => ({ copyMode, setCopyMode, hostClipboard, pasteImages, pasteNotice, showPasteNotice }),

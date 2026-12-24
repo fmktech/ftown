@@ -85,8 +85,8 @@ function setup(options: Options = {}) {
     act(() => { term.textarea!.dispatchEvent(event); });
     return event;
   };
-  const ctrlV = () => {
-    const event = new KeyboardEvent("keydown", { key: "v", code: "KeyV", keyCode: 86, ctrlKey: true, bubbles: true, cancelable: true });
+  const ctrlV = (key = "v", code = "KeyV", keyCode = key.toUpperCase().charCodeAt(0)) => {
+    const event = new KeyboardEvent("keydown", { key, code, keyCode, ctrlKey: true, bubbles: true, cancelable: true });
     act(() => { term.textarea!.dispatchEvent(event); });
     return event;
   };
@@ -156,6 +156,22 @@ describe("paste", () => {
     expect(t.commands.at(-1)).toMatchObject({ type: "paste_session_images", payload: { bridgeId: "b1", sessionId: "s1", bracketed: true, uploadIds: [(t.commands[0].payload as { uploadId: string }).uploadId] } });
   });
 
+  it("keeps the order of pastes in one session, and does not let one session hold up another", async () => {
+    const held: Record<string, () => void> = {};
+    const t = setup({ handler: async command => {
+      const { sessionId, totalBytes } = command.payload as { sessionId: string; totalBytes: number };
+      if (sessionId === "s1" && totalBytes === PNG.length) await new Promise<void>(resolve => { held.s1 = resolve; });
+      return { requestId: command.requestId, success: true, data: { state: "complete", path: `/data/${sessionId}-${totalBytes}.png` } };
+    } });
+    t.paste("", [picture()]);
+    t.paste("", [new File([PNG, "more"], "b.png")]);
+    await waitFor(() => expect(held.s1).toBeTypeOf("function"));
+    t.select("s2"); t.paste("", [picture()]);
+    await waitFor(() => expect(t.bytes()).toEqual([`/data/s2-${PNG.length}.png`]));
+    t.select("s1"); held.s1();
+    await waitFor(() => expect(t.bytes().slice(1)).toEqual([`/data/s1-${PNG.length}.png`, `/data/s1-${PNG.length + 4}.png`]));
+  });
+
   it.each([
     ["session_unavailable", "Session s1 is no longer running. The image was not pasted."],
     ["no_data_connection", "linux-box cannot be reached. The image was not pasted."],
@@ -219,6 +235,23 @@ describe("Ctrl+V", () => {
     await waitFor(() => expect(t.bytes().at(-1)).toBe("hello"));
   });
 
+  it("follows the letter on the key, and its position only where the layout has no Latin letters", async () => {
+    onMac(); const t = setup(); read.mockResolvedValue(items({ "text/plain": new Blob(["hello"]) }));
+    t.ctrlV("k", "KeyV");
+    expect(t.bytes()).toEqual(["\x0b"]); expect(read).not.toHaveBeenCalled();
+    t.ctrlV("v", "Period"); expect(read).toHaveBeenCalledTimes(1);
+    t.ctrlV("м", "KeyV", 86); expect(read).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(t.bytes()).toEqual(["\x0b", "hello", "hello"]));
+  });
+
+  it("says so when the text arrives after a switch to another session", async () => {
+    onMac(); const t = setup(); let deliver!: (value: unknown) => void;
+    read.mockReturnValue(new Promise(resolve => { deliver = resolve; }));
+    t.ctrlV(); t.select("s2"); deliver(items({ "text/plain": new Blob(["hello"]) }));
+    await notice("Session s1 is no longer shown. The text was not pasted.");
+    expect(t.bytes()).toEqual([]);
+  });
+
   it("points to Cmd+V when the browser refuses", async () => {
     onMac(); const t = setup();
     read.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
@@ -252,6 +285,7 @@ describe("copy", () => {
 
   it.each<[string, (t: ReturnType<typeof setup>) => void]>([
     ["the page has no focus", t => { t.use(); focused = false; }],
+    ["the page is in the background", t => { t.use(); vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden"); }],
     ["the terminal was not used", () => {}],
     ["the terminal was used a while ago", t => { t.use(); const later = Date.now() + 6_000; vi.spyOn(Date, "now").mockReturnValue(later); }],
     ["the terminal is hidden", t => { t.use(); (t.term.element!.parentElement as unknown as { checkVisibility: () => boolean }).checkVisibility = () => false; }],
