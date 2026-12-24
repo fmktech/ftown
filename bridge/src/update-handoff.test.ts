@@ -133,6 +133,23 @@ describe('private update reservation and receipt', () => {
   it('keeps a port forwarding refusal across an update restart', () => {
     assert.deepEqual(selectUpdateLaunchEnvironment({ PATH: '/bin', FTOWN_PORT_FORWARD: '0', FTOWN_TOKEN: 'secret' }), { PATH: '/bin', FTOWN_PORT_FORWARD: '0' });
   });
+  it('keeps the settings of the user and drops keys and what belongs to one process', () => {
+    const settings = Object.fromEntries([
+      'FTOWN_DIRECT_ADDRESS', 'FTOWN_DISABLE_BRIDGE_EXEC', 'FTOWN_MAX_TERMINAL_LOG_BYTES', 'FTOWN_NO_AUTO_UPDATE', 'FTOWN_NO_COLOR',
+      'FTOWN_PEER_FORWARD', 'FTOWN_PEER_HYBRID_TLS', 'FTOWN_PEER_LAN_ADDRESSES', 'FTOWN_PEER_LAN_PORT', 'FTOWN_PROJECT_DIR',
+      'FTOWN_QUOTA_GROK_NO_REFRESH', 'FTOWN_QUOTA_OPENCODE_PROVIDERS', 'FTOWN_SKIP_PATH_SETUP', 'FTOWN_WORKSPACE_BROWSER_BIND',
+      'FTOWN_WORKSPACE_BROWSER_CERT', 'FTOWN_WORKSPACE_BROWSER_KEY', 'FTOWN_WORKSPACE_BROWSER_ORIGIN', 'FTOWN_WORKSPACE_ENROLLMENT_PORT',
+      'FTOWN_WORKSPACE_NATIVE_PORT', 'FTOWN_WORKSPACE_PRESENCE', 'SSH_AUTH_SOCK', 'NODE_EXTRA_CA_CERTS',
+      'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+      'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
+    ].map(name => [name, 'value']));
+    const dropped = Object.fromEntries([
+      'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'ZAI_API_TOKEN', 'FTOWN_BACKGROUND_BRIDGE', 'FTOWN_BRIDGE_POINTER', 'FTOWN_DATA_DIR',
+      'FTOWN_HOOK_PORT', 'FTOWN_HOOK_TOKEN', 'FTOWN_PARENT_SESSION_ID', 'FTOWN_SESSION_ID', 'FTOWN_UPDATE_CAPABILITY', 'FTOWN_UPDATE_CONTEXT',
+      'FTOWN_UPGRADE_DONE', 'FTOWN_VERSION',
+    ].map(name => [name, 'value']));
+    assert.deepEqual(selectUpdateLaunchEnvironment({ ...settings, ...dropped }), settings);
+  });
   it('writes and reads a private atomic receipt with exact operation identity', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'ftown-receipt-'))); const root = join(home, '.ftown', 'updates');
     try {

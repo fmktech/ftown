@@ -50,7 +50,7 @@ function openLog(file: string) {
   throw new Error('Bridge log must be a private regular file');
 }
 
-export async function runBridgeStart(argv: string[], launch: (args: string[]) => Promise<number>, explicit: boolean): Promise<number> {
+export async function runBridgeStart(argv: string[], launch: (args: string[]) => Promise<number>, explicit: boolean, start = spawn): Promise<number> {
   const args = argv.filter(arg => arg !== '--foreground' && arg !== '--background');
   const foreground = argv.includes('--foreground');
   const background = argv.includes('--background');
@@ -68,6 +68,8 @@ export async function runBridgeStart(argv: string[], launch: (args: string[]) =>
   const existing = pointer(paths);
   if (existing && await running(existing)) {
     console.log(`Bridge already running (PID ${existing.pid}).`);
+    const option = args.filter(arg => arg === '--allow-updates' || arg === '--no-allow-updates').at(-1);
+    if (option) console.log(`${option} was not applied. Run ftown stop first, then start the bridge with it.`);
     return 0;
   }
   const fd = openLog(paths.logPath);
@@ -75,7 +77,7 @@ export async function runBridgeStart(argv: string[], launch: (args: string[]) =>
   const entry = fileURLToPath(new URL('./ftown-cli.js', import.meta.url));
   const child = (() => {
     try {
-      return spawn(process.execPath, [entry, 'start', '--foreground', ...args], {
+      return start(process.execPath, [entry, 'start', '--foreground', ...args], {
         detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, FTOWN_BACKGROUND_BRIDGE: '1' },
       });
     } finally { closeSync(fd); }

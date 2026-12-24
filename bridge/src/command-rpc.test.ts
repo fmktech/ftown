@@ -1261,3 +1261,17 @@ test('dismiss_session_block persists only the incident identified by the caller'
   assert.equal((await store.loadSession('child'))?.lastError, undefined);
   assert.equal(published.length, 1);
 });
+
+test('a command run on the bridge does not see that the bridge runs in the background', { skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'bridge-exec-env-'));
+  const before = { HOME: process.env.HOME, FTOWN_BACKGROUND_BRIDGE: process.env.FTOWN_BACKGROUND_BRIDGE };
+  Object.assign(process.env, { HOME: home, FTOWN_BACKGROUND_BRIDGE: '1' });
+  t.after(async () => {
+    for (const [name, value] of Object.entries(before)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    await rm(home, { recursive: true, force: true });
+  });
+  const responses: CommandResponse[] = [];
+  await createCommandHandler({ bridgeId: 'bridge', publishCommandResponse: async (response: CommandResponse) => { responses.push(response); } } as unknown as CommandRpcDeps)(
+    { type: 'bridge_exec', requestId: 'exec', payload: { bridgeId: 'bridge', command: 'echo "$HOME [$FTOWN_BACKGROUND_BRIDGE]"' } } as unknown as Command);
+  assert.equal((responses[0]?.data as { stdout: string } | undefined)?.stdout, `${home} []\n`);
+});

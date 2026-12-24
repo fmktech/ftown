@@ -196,12 +196,19 @@ function awaitMessage(child: ChildProcess, type: string, op: string, token: stri
     child.on('message', onMessage); child.once('exit', onExit); child.once('error', onError); signal.addEventListener('abort', onAbort, { once: true }); if (signal.aborted) onAbort();
   });
 }
-/** Forward only ordinary runtime settings and the explicit trusted-LAN opt-in. */
+/**
+ * What an updated bridge keeps: every setting a user can give the bridge, where the agents keep their files, how to reach the network and the
+ * SSH agent, and the explicit trusted-LAN opt-in. A new FTOWN_ setting belongs here. Provider keys and what belongs to one process do not. A proxy URL can hold a
+ * password: pass this environment from process to process only, never through a file.
+ */
 const restartEnvironment = new Set([
-  'FTOWN_DIRECT_ADDRESS', 'FTOWN_NO_AUTO_UPDATE', 'FTOWN_PEER_HYBRID_TLS', 'FTOWN_PEER_LAN_ADDRESSES',
-  'FTOWN_PEER_LAN_PORT', 'FTOWN_PORT_FORWARD', 'FTOWN_WORKSPACE_BROWSER_BIND', 'FTOWN_WORKSPACE_BROWSER_CERT',
+  'FTOWN_DIRECT_ADDRESS', 'FTOWN_DISABLE_BRIDGE_EXEC', 'FTOWN_MAX_TERMINAL_LOG_BYTES', 'FTOWN_NO_AUTO_UPDATE', 'FTOWN_NO_COLOR',
+  'FTOWN_PEER_FORWARD', 'FTOWN_PEER_HYBRID_TLS', 'FTOWN_PEER_LAN_ADDRESSES', 'FTOWN_PEER_LAN_PORT', 'FTOWN_PORT_FORWARD', 'FTOWN_PROJECT_DIR',
+  'FTOWN_QUOTA_GROK_NO_REFRESH', 'FTOWN_QUOTA_OPENCODE_PROVIDERS', 'FTOWN_SKIP_PATH_SETUP', 'FTOWN_WORKSPACE_BROWSER_BIND', 'FTOWN_WORKSPACE_BROWSER_CERT',
   'FTOWN_WORKSPACE_BROWSER_KEY', 'FTOWN_WORKSPACE_BROWSER_ORIGIN', 'FTOWN_WORKSPACE_ENROLLMENT_PORT',
   'FTOWN_WORKSPACE_NATIVE_PORT', 'FTOWN_WORKSPACE_PRESENCE',
+  'SSH_AUTH_SOCK', 'NODE_EXTRA_CA_CERTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+  'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
 ]);
 
 export function selectUpdateLaunchEnvironment(source: Record<string, unknown>): Record<string, string> {

@@ -37,7 +37,7 @@ test('only supported live harness UUIDs reach the subprocess boundary', async ()
 test('Codex wake uses target home/XDG/cwd and excludes the bridge agent transport and sender identities', async () => {
   const calls:Parameters<Run>[]=[];
   const wake=createNativeMailWaker({env:{PATH:'/bridge/bin',HOME:'/bridge/home',CODEX_HOME:'/bridge/codex',
-    CODEX_APP_SERVER_WS_URL:'ws://wrong-owner',CODEX_THREAD_ID:'wrong-thread',MUSE_SESSION_ID:'wrong-muse',MUSE_THREAD_ID:'wrong-child'},
+    FTOWN_BACKGROUND_BRIDGE:'1',CODEX_APP_SERVER_WS_URL:'ws://wrong-owner',CODEX_THREAD_ID:'wrong-thread',MUSE_SESSION_ID:'wrong-muse',MUSE_THREAD_ID:'wrong-child'},
     run:async(...args)=>{calls.push(args);return args[1].includes('--help')?help():accepted();}});
   await wake({...session,env:{PATH:'/target/bin',HOME:'/target/home',USERPROFILE:'/target/home',CODEX_HOME:'/target/codex',
     XDG_CONFIG_HOME:'/target/config',XDG_DATA_HOME:'/target/data',CODEX_SESSION_ID:'must-not-leak',MUSE_THREAD_ID:'must-not-leak'}},pointer);
@@ -45,7 +45,7 @@ test('Codex wake uses target home/XDG/cwd and excludes the bridge agent transpor
   assert.equal(options.env.HOME,'/target/home');assert.equal(options.env.USERPROFILE,'/target/home');
   assert.equal(options.env.CODEX_HOME,'/target/codex');assert.equal(options.env.PATH,'/target/bin');
   assert.equal(options.env.XDG_CONFIG_HOME,'/target/config');assert.equal(options.env.XDG_DATA_HOME,'/target/data');
-  for(const key of ['CODEX_APP_SERVER_WS_URL','CODEX_THREAD_ID','CODEX_SESSION_ID','MUSE_SESSION_ID','MUSE_THREAD_ID'])assert.equal(options.env[key],undefined,key);
+  for(const key of ['FTOWN_BACKGROUND_BRIDGE','CODEX_APP_SERVER_WS_URL','CODEX_THREAD_ID','CODEX_SESSION_ID','MUSE_SESSION_ID','MUSE_THREAD_ID'])assert.equal(options.env[key],undefined,key);
   assert.equal(options.env.MUSE_NO_AUTO_UPDATE,'1');
 });
 test('capability probes cache bounded support by runtime context and expire', async () => {
