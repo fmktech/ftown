@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { CLAUDE_MOD_FILES, claudeModLaunchPath, createClaudeModLaunchPath, installClaudeMod, supportsClaudeMods } from './claude-mod-installer.js';
+import { CLAUDE_MOD_FILES, claudeModLaunchPath, claudeModProbe, createClaudeModLaunchPath, installClaudeMod, readClaudeVersion, supportsClaudeMods } from './claude-mod-installer.js';
 
 test('Claude Mod assets install independently of the original package and repair in place', () => {
   const temporary = mkdtempSync(join(tmpdir(), 'ftown-claude-mod-'));
@@ -47,6 +47,28 @@ test('Claude Mod version gate rejects unknown and prerelease versions', () => {
   for (const version of ['', 'unknown', '2.1.286', '2.0.999', '1.99.999', '2.1.287-beta.1', 'bad 2.1.302']) assert.equal(supportsClaudeMods(version), false, version);
 });
 
+test('a claude that hangs is cut off at the limit and launches without the Mod', { skip: process.platform === 'win32' ? 'POSIX #! claude shim' : false }, t => {
+  const temporary = mkdtempSync(join(tmpdir(), 'ftown-claude-hang-'));
+  const path = process.env.PATH; const { timeoutMs } = claudeModProbe;
+  t.after(() => {
+    claudeModProbe.timeoutMs = timeoutMs;
+    if (path === undefined) delete process.env.PATH; else process.env.PATH = path;
+    rmSync(temporary, { recursive: true, force: true });
+  });
+  assert.equal(timeoutMs, 1500);
+  for (const file of CLAUDE_MOD_FILES) {
+    const target = join(temporary, '.ftown/claude-plugin', file);
+    mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, 'asset');
+  }
+  // It ignores SIGTERM and would answer with a compatible version, but only long after the limit; a slow machine only
+  // makes it later. The probe blocks the bridge, so nothing less than SIGKILL keeps the limit.
+  writeFileSync(join(temporary, 'claude'), `#!${process.execPath}\nprocess.on('SIGTERM', () => {});\nsetTimeout(() => console.log('2.1.302 (Claude Code)'), 20_000);\n`);
+  chmodSync(join(temporary, 'claude'), 0o755);
+  process.env.PATH = temporary;
+  claudeModProbe.timeoutMs = 50;
+  assert.throws(readClaudeVersion, { code: 'ETIMEDOUT', signal: 'SIGKILL' });
+  assert.equal(claudeModLaunchPath({ home: temporary }), undefined);
+});
 
 test('default compatibility cache ignores wall steps at its exact expiry', () => {
   const temporary = mkdtempSync(join(tmpdir(), 'ftown-claude-cache-'));
