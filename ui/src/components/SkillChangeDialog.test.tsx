@@ -28,7 +28,7 @@ function open(state: { skills: Skill[]; answer: (request: Record<string, unknown
   let scans = 0;
   const send = async (command: Command): Promise<CommandResponse> => {
     if ((command.type as string) === "list_skills") return ok({ bridgeId: "a", takenAt: ++scans, incomplete: false, issues: [], total: state.skills.length, nextCursor: null, skills: state.skills,
-      harnesses: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }] }] });
+      harnesses: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "work", label: "Client work" }] }, { id: "codex", known: true, installed: true }, { id: "grok", known: true, installed: false }] });
     const { bridgeId, ...request } = command.payload as unknown as Record<string, unknown>;
     expect([command.type, bridgeId]).toEqual(["change_skill", "a"]);
     requests.push(request);
@@ -71,7 +71,8 @@ it("shows the files, scripts and places first, changes only what was shown, and 
 });
 
 it("lets the user pick between different copies and compare them; nothing is chosen for them", async () => {
-  const conflict = ["~/.agents/skills/pdf", "~/.claude/skills/pdf"].map(path => ({ paths: [path], files: 1, bytes: 1, modifiedAt: null, readable: true }));
+  const conflict = ["~/.agents/skills/pdf", "~/.claude/skills/pdf"].map(path => ({ paths: [path], files: 1, bytes: 1, modifiedAt: path.includes("claude") ? 1_700_000_000_000 : 1_700_000_060_000, readable: true,
+    readers: path.includes("claude") ? [{ harness: "claude", accounts: ["default"] }] : [{ harness: "codex" }] }));
   const { requests } = open({ skills: [skill("pdf"), skill("pdf", { hash: "2".repeat(64), places: [{ path: "~/.agents/skills/pdf", readers: [] }] })], answer: request => request.action === "diff"
     ? ok({ bridgeId: "a", name: "pdf", unreadable: [], versions: conflict.map(({ paths }, index) => ({ letter: "AB"[index], paths, shared: false, files: 1, modifiedAt: null })),
       comparisons: [{ from: "A", to: "B", more: false, files: [{ path: "SKILL.md", status: "changed", text: "@@ -1 +1 @@\n-two\n+one\n" }, { path: "x.png", status: "removed" }] }] })
@@ -83,11 +84,17 @@ it("lets the user pick between different copies and compare them; nothing is cho
   const choices = await dialog.findAllByRole("radio");
   expect(choices.map(choice => (choice as HTMLInputElement).checked)).toEqual([false, false]);
   expect((dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(true);
+  // Who uses each one, which is newer, and the time, because both changed on one day.
+  const labels = choices.map(choice => choice.closest("label")!.textContent);
+  expect(labels[0]).toMatch(/\d:\d\d.* · newer.*Used by .*Codex$/);
+  expect(labels[1]).toMatch(/\d:\d\d.*Used by .*Claude \(default\)$/);
+  expect(labels[1]).not.toContain("newer");
   fireEvent.click(dialog.getByRole("button", { name: "Compare them" }));
   expect((await dialog.findByText("+one")).dataset.line).toBe("+");
   expect(dialog.getByText("only in A")).toBeTruthy();
   fireEvent.click(choices[1]);
   await waitFor(() => expect((dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(false));
+  expect(dialog.getByText("+one").compareDocumentPosition(dialog.getByText("What changes"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   fireEvent.click(dialog.getByRole("button", { name: "Share" }));
   await waitFor(() => expect(requests.at(-1)).toEqual({ action: "share", name: "pdf", from: "~/.claude/skills/pdf", expect: digest }));
 });
@@ -117,7 +124,7 @@ it("shows a refusal, can ask again, and cannot be closed while the computer chan
   fireEvent.click(screen.getByRole("button", { name: "Share pdf on Laptop" }));
   const element = await question(/^Share “pdf”/);
   const dialog = within(element);
-  expect((await dialog.findByRole("alert")).textContent).toContain(".env may hold passwords or keys");
+  expect((await dialog.findByRole("alert")).textContent).toBe("pdf cannot be shared: .env may hold passwords or keys.");
   refuse = false;
   fireEvent.click(dialog.getByRole("button", { name: "Try again" }));
   await dialog.findByText("run.sh");
@@ -129,10 +136,46 @@ it("shows a refusal, can ask again, and cannot be closed while the computer chan
   cancel();
   expect(screen.queryByRole("dialog", { name: /^Share/ })).toBeTruthy();
   await act(async () => finish({ requestId: "r", success: false, error: "The disk is full. Everything was put back" }));
-  expect(dialog.getByRole("alert").textContent).toContain("Everything was put back");
+  expect(dialog.getByRole("alert").textContent).toContain("Everything was put back.");
+  // The plan is out of date now: it is asked for again before anything is changed.
+  expect(dialog.queryByRole("button", { name: "Share" })).toBeNull();
+  expect(dialog.getByRole("button", { name: "Try again" })).toBeTruthy();
   cancel();
   expect(screen.queryByRole("dialog", { name: /^Share/ })).toBeNull();
   expect(close).not.toHaveBeenCalled();
+});
+
+it("shares with chosen harnesses and accounts only, says who reads it all the same, and wants at least one", async () => {
+  const { requests } = open({ skills: [skill("pdf")], answer: request => ok(plan({ alsoRead: Array.isArray(request.harnesses) && !request.harnesses.includes("codex") ? ["codex"] : [], done: !!request.expect })) });
+  await openSkill();
+  fireEvent.click(screen.getByRole("button", { name: "Share pdf on Laptop" }));
+  const dialog = within(await question(/^Share “pdf”/));
+  await dialog.findByText("run.sh");
+  const box = (name: string | RegExp) => dialog.getByRole("checkbox", { name }) as HTMLInputElement;
+  expect(box(/^All harnesses/).checked).toBe(true);
+  fireEvent.click(box(/^All harnesses/));
+  expect([box("Claude").checked, box("Codex").checked, box("Default account").checked, box("Client work").checked]).toEqual([true, true, true, true]);
+  fireEvent.click(box("Codex"));
+  fireEvent.click(box("Client work"));
+  await dialog.findByText(/^Not chosen, but also gets the skill: Codex/);
+  await waitFor(() => expect(dialog.getByRole("button", { name: "Share" }).getAttribute("aria-disabled")).toBe("false"));
+  fireEvent.click(dialog.getByRole("button", { name: "Share" }));
+  await waitFor(() => expect(requests.at(-1)).toEqual({ action: "share", name: "pdf", harnesses: ["claude"], accounts: ["default"], expect: digest }));
+});
+
+it("does not share with nobody, and offers no second try where it cannot help", async () => {
+  const { requests } = open({ skills: [skill("pdf")], answer: request => request.harnesses ? { requestId: "r", success: false, error: "Encrypted request rejected", data: { code: "permission_denied" } } as CommandResponse : ok(plan()) });
+  await openSkill();
+  fireEvent.click(screen.getByRole("button", { name: "Share pdf on Laptop" }));
+  const dialog = within(await question(/^Share “pdf”/));
+  await dialog.findByText("run.sh");
+  fireEvent.click(dialog.getByRole("checkbox", { name: /^All harnesses/ }));
+  await dialog.findByRole("alert");
+  expect(dialog.queryByRole("button", { name: "Try again" })).toBeNull();
+  const asked = requests.length;
+  for (const name of ["Claude", "Codex"]) fireEvent.click(dialog.getByRole("checkbox", { name }));
+  expect(dialog.getByText("Choose at least one harness and account.")).toBeTruthy();
+  expect(requests.length).toBe(asked + 1);
 });
 
 it("disables the actions with the reason for an older, read-only or lost computer", async () => {

@@ -94,3 +94,9 @@ export const skillDoneText = ({ action, name, backup }: SkillChangeAnswer): stri
   `${action === 'share' ? `${name} is shared.` : action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is removed.`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
 export const SKILL_UNFINISHED_TEXT = 'Some old folders are not in the backup yet. They are kept beside the new ones; the next change of a shared skill moves them.';
 export const skillRecoveredText = ({ action, name, result }: NonNullable<SkillChangeAnswer['recovered']>): string => `An interrupted change was ${result}: ${action} ${name}.`;
+/** The copy that was changed last, when that is known for certain. */
+export function newestCopy<T extends { modifiedAt: number | null }>(copies: readonly T[]): T | undefined {
+  if (copies.length < 2 || copies.some(copy => copy.modifiedAt === null)) return undefined;
+  const [first, second] = [...copies].sort((a, b) => b.modifiedAt! - a.modifiedAt!);
+  return first.modifiedAt === second.modifiedAt ? undefined : first;
+}

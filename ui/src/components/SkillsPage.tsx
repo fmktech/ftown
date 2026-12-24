@@ -77,14 +77,14 @@ function SkillActions({ cell, computer, name, act }: { cell: SkillCell; computer
   if (!own.length) return null;
   const differing = new Set(own.map(copy => copy.hash ?? copy.places[0].path)).size > 1;
   const button = (kind: SkillAction["kind"], label: string) => <button type="button" className="btn-ghost" disabled={!!blocked} aria-describedby={blocked && reason}
-    aria-label={`${label} ${name} on ${computer.name}`} onClick={() => act({ kind, name, computer })}>{label}</button>;
+    aria-label={`${label} ${name} on ${computer.name}`} onClick={() => act({ kind, name, computer, shared })}>{label}</button>;
   return <div className="skill-actions">
     {shared && <p>Shared by ftown for {shared.harnesses === "all" ? "all harnesses" : shared.harnesses.map(harnessName).join(", ")}{shared.accounts === "all" ? " and accounts" : ` (accounts: ${shared.accounts.join(", ")})`}.
       {shared.changed.length > 0 && <> Its link was changed or removed at {shared.changed.join(", ")}.</>}</p>}
     <div role="group" aria-label={`Change ${name} on ${computer.name}`}>
       {/* One button that changes its word keeps the focus when the list is refreshed. */}
       {button(shared ? "unshare" : "share", shared ? "Stop sharing" : "Share")}
-      {differing && shared && button("share", "Share again")}
+      {shared && button("share", "Change sharing")}
       {differing && button("diff", "Compare")}
       {shared && button("remove", "Remove")}
     </div>
@@ -268,7 +268,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
       </div>
       {open && <SkillDetails row={open} computers={computers} known={known} act={setAction} close={closeDetails} />}
     </div>
-    {action && <SkillChangeDialog key={`${action.kind} ${action.computer.id} ${action.name}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
+    {action && <SkillChangeDialog harnesses={computers.find(computer => computer.id === action.computer.id)?.inventory?.harnesses} key={`${action.kind} ${action.computer.id} ${action.name}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
       changed={() => retry(action.computer.id)} close={() => setAction(null)} />}
   </dialog>;
 }

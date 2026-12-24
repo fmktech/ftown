@@ -81,7 +81,8 @@ export const skillChangeSchema = z.object({
   /** Names exactly this plan. A change is made only for a digest that still fits. */ digest: z.string().regex(/^[a-f0-9]{64}$/),
   done: z.boolean(), /** Everything is already as asked. */ nothing: z.boolean(),
   /** Copies with different content: nothing happens until one is picked with `from`. */
-  conflict: z.array(z.object({ paths: z.array(place).max(500), files: count, bytes: count, modifiedAt: count.nullable(), readable: z.boolean() })).max(500),
+  conflict: z.array(z.object({ paths: z.array(place).max(500), files: count, bytes: count, modifiedAt: count.nullable(), readable: z.boolean(),
+    /** Installed harnesses and accounts that use this copy now. */ readers: z.array(readerSchema).max(50) })).max(500),
   files: z.array(z.object({ path: place, bytes: count, script: z.boolean() })).max(500), fileCount: count, bytes: count,
   steps: z.array(z.object({ path: place, to: z.enum(['link', 'copy', 'nothing']), was: z.enum(['nothing', 'folder', 'link', 'own-link']) })).max(1_000),
   /** Places that stay as they are, and why. */ left: z.array(z.object({ path: place, reason: text(500) })).max(1_000),

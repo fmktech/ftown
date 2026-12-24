@@ -78,7 +78,7 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
 }
 
 /** The same folder can be reached through several accounts or plugins: each reader and account is kept once. */
-function mergeReaders(into: SkillPlace['readers'], more: SkillPlace['readers']): void {
+export function mergeReaders(into: SkillPlace['readers'], more: SkillPlace['readers']): void {
   for (const reader of more) {
     const same = into.find(other => other.harness === reader.harness);
     if (!same) into.push(reader);

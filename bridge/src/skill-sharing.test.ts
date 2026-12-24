@@ -103,6 +103,7 @@ test('copies that differ change nothing until one is picked; the others go to th
   const before = await f.state();
   const plan = await f.run({ action: 'share', name: 'pdf' });
   assert.equal(plan.done, false);
+  assert.deepEqual(plan.conflict.map(copy => copy.readers), [[{ harness: 'codex', accounts: ['default'] }], [{ harness: 'claude', accounts: ['default'] }]]);
   assert.deepEqual(plan.conflict.map(copy => [copy.paths, copy.files]), [[['~/.agents/skills/pdf'], 2], [['~/.claude/skills/pdf'], 1]]);
   assert.deepEqual(await f.state(), before);
 

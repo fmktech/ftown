@@ -6,13 +6,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { HarnessAccount } from './accounts.js';
-import { locateSkills, type LocatedSkill, type ScanOptions } from './skill-inventory.js';
+import { locateSkills, mergeReaders, type LocatedSkill, type ScanOptions } from './skill-inventory.js';
 import { readFrontMatter } from './skill-front-matter.js';
 import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './skill-roots.js';
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
 import { backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord } from './shared-skills-record.js';
-import { plainText, SKILL_PATH_CHARS, type SkillChange, type SkillChangeAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory } from './skills-protocol.js';
+import { plainText, SKILL_PATH_CHARS, type SkillChange, type SkillChangeAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
 import { diffSkills } from './skill-diff.js';
 
 export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'> {
@@ -314,17 +314,19 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       if (!known && /[\\/]\.[a-z-]+[\\/]skills?[\\/]/i.test(real) && !within(backupFolder(home), real)) throw new SkillRefused(`${name} ${SOURCE_REASON.project}`);
       return { real, conflict: [] };
     }
-    const groups = new Map<string, { paths: string[]; files: number; bytes: number; modifiedAt: number | null; readable: boolean; real: string | null }>();
-    const add = (entry: LocatedSkill, paths: string[]) => {
+    const groups = new Map<string, { paths: string[]; files: number; bytes: number; modifiedAt: number | null; readable: boolean; readers: SkillReader[]; real: string | null }>();
+    const installed = new Set(present(view).map(harness => harness.id));
+    const add = (entry: LocatedSkill, paths: string[], from: readonly SkillReader[]) => {
+      const readers = structuredClone(from.filter(reader => installed.has(reader.harness)));
       // Two copies that could not be read are never taken for equal.
       const key = entry.skill.hash ?? `unread ${entry.real ?? paths[0]}`;
       const group = groups.get(key);
-      if (group) { group.paths.push(...paths); return; }
-      groups.set(key, { paths, files: entry.skill.files, bytes: entry.skill.bytes, modifiedAt: entry.skill.modifiedAt, readable: !!entry.skill.hash, real: entry.real });
+      if (group) { group.paths.push(...paths); mergeReaders(group.readers, readers); return; }
+      groups.set(key, { paths, files: entry.skill.files, bytes: entry.skill.bytes, modifiedAt: entry.skill.modifiedAt, readable: !!entry.skill.hash, readers, real: entry.real });
     };
     const shared = isShared && view.located.find(entry => entry.real === own);
-    if (shared) add(shared, [shown(own)]);
-    for (const copy of copies) if (copy.skill.real !== own || !isShared) add(copy.skill, [shown(copy.path)]);
+    if (shared) add(shared, [shown(own)], shared.places.flatMap(place => place.readers));
+    for (const copy of copies) if (copy.skill.real !== own || !isShared) add(copy.skill, [shown(copy.path)], copy.readers);
     if (groups.size > 1) return { real: null, conflict: [...groups.values()].map(({ real: _real, ...group }) => group) };
     const [only] = groups.values();
     if (only) return { real: only.real, conflict: [] };

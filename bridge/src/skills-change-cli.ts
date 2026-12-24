@@ -2,7 +2,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
-import { SKILL_UNFINISHED_TEXT, skillDoneText, skillRecoveredText, skillStepText } from './skills-matrix.js';
+import { newestCopy, SKILL_UNFINISHED_TEXT, skillDoneText, skillRecoveredText, skillStepText } from './skills-matrix.js';
 import { errorText, skillsUsage, type SkillsAsk } from './skills-cli.js';
 import { skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
@@ -43,7 +43,12 @@ function parse(raw: string[], cwd: string): Options {
 }
 
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-const day = (time: number | null) => time === null ? '' : `, changed ${new Date(time).toISOString().slice(0, 10)}`;
+const two = (value: number) => String(value).padStart(2, '0');
+function day(time: number | null): string {
+  if (time === null) return '';
+  const at = new Date(time);
+  return `, changed ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
 
 function planText(plan: SkillChangeAnswer): string {
   const lines = [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
@@ -112,7 +117,11 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       if (json) out(JSON.stringify(plan, null, 2));
       else {
         err(`${plan.name} has ${plan.conflict.length} different versions here. Nothing was changed.`);
-        for (const copy of plan.conflict) err(`  ${copy.paths.join(', ')} (${copy.readable ? `${copy.files} files, ${size(copy.bytes)}${day(copy.modifiedAt)}` : 'cannot be read'})`);
+        const newest = newestCopy(plan.conflict);
+        for (const copy of plan.conflict) {
+          err(`  ${copy.paths.join(', ')} (${copy.readable ? `${copy.files} files, ${size(copy.bytes)}${day(copy.modifiedAt)}${copy === newest ? `, ${plan.conflict.length === 2 ? 'newer' : 'newest'}` : ''}` : 'cannot be read'})`);
+          err(`    used by ${copy.readers.map(reader => `${reader.harness}${reader.accounts ? ` (${reader.accounts.join(', ')})` : ''}`).join(', ') || 'no installed harness'}`);
+        }
         const pick = plan.conflict.find(copy => copy.readable)?.paths[0];
         err(`Compare them: ftown skills diff ${plan.name}`);
         if (pick) err(`Pick the one to keep, the others go to the backup: ftown skills share ${plan.name} --from ${pick}`);

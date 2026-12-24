@@ -144,6 +144,7 @@ test('share, diff, unshare and remove from the command line: shown first, asked,
   const conflict = await run(['share', 'pdf'], ask);
   assert.equal(conflict.status, 1);
   assert.match(conflict.err, /2 different versions here\. Nothing was changed/);
+  assert.match(conflict.err, /~\/\.agents\/skills\/pdf \(2 files, .*, changed \d{4}-\d\d-\d\d \d\d:\d\d.*\)\n {4}used by codex \(default\)/);
   assert.match(conflict.err, /ftown skills share pdf --from ~\/\.agents\/skills\/pdf/);
   const diff = await run(['diff', 'pdf'], ask);
   assert.match(diff.out, /A {2}~\/\.agents\/skills\/pdf[^]*A → B\n {2}SKILL\.md: differs\n[^]*-two\n[^]*\+one[^]*go\.sh: only in A/);
