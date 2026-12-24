@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   dismissAttentionItem: vi.fn(),
   refreshSessionAttention: vi.fn(),
   boardSnapshot: null as unknown,
+  projects: null as unknown,
   rpcCommands: [] as string[],
   terminalGetText: vi.fn(() => "terminal output"),
   terminalPaste: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
     state.rpcCommands.push(command.type);
     if (command.type === "get_bridge_update") return { success: true, data: { schema: 1, bridgeId: command.payload.bridgeId,
       currentVersion: "1.2.0", latestVersion: "1.3.0", checkedAt: null, availability: "available", canUpdate: false, blockedReason: "unsupported_launch", operation: null, manualCommand: "npx ftown@1.3.0 setup" } };
+    if (command.type === "list_projects" && state.projects) return { success: true, data: { projects: state.projects } };
     if (command.type === "get_session_board" && state.boardSnapshot) return { success: true, data: state.boardSnapshot };
     return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
   }),
@@ -115,6 +117,7 @@ beforeEach(() => {
   state.dismissAttentionItem.mockResolvedValue(undefined);
   state.refreshSessionAttention.mockResolvedValue(undefined);
   state.boardSnapshot = null;
+  state.projects = null;
   state.sessions = [
     session("ordinary", "Regular shell"),
     session("legacy", "Preserved run", { loopId: "retired-loop", status: "error" }),
@@ -1892,6 +1895,25 @@ describe("jump keys, further cases", () => {
     expect(field()).toBeNull();
     expect(screen.getByRole("dialog", { name: "Hand off session" })).toBeTruthy();
     expect(screen.getByTestId("terminal").textContent).not.toBe("worker");
+  });
+
+  it("shows the board or the inbox, never both", async () => {
+    state.projects = [{ id: "00000000-0000-4000-8000-0000000000aa", name: "Web", bridgeId: "bridge-a", homeRevision: 1 }];
+    dashboard();
+    const go = async (text: string, option: string) => {
+      press("K");
+      fireEvent.change(field()!, { target: { value: text } });
+      await screen.findByRole("option", { name: option });
+      fireEvent.keyDown(field()!, { key: "Enter" });
+    };
+    const inboxOpen = () => screen.queryByRole("region", { name: "Inbox" }) !== null;
+    const boardOpen = () => screen.queryByRole("heading", { name: /^Web\s*board$/ }) !== null;
+    await go("open inbox", "Open inbox");
+    expect([inboxOpen(), boardOpen()]).toEqual([true, false]);
+    await go("board web", "Board: Web");
+    expect([inboxOpen(), boardOpen()]).toEqual([false, true]);
+    await go("open inbox", "Open inbox");
+    expect([inboxOpen(), boardOpen()]).toEqual([true, false]);
   });
 
   it("does not offer a new session without a computer", () => {
