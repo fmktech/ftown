@@ -28,7 +28,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(ram.getByRole("meter", { name: "Memory usage" })).toBeVisible();
     if (resources.memoryPressure && resources.memoryPressure !== "normal") await expect(ram.getByText(/^(warning|critical) pressure$/)).toBeVisible();
     else await expect(ram.getByText(/pressure$/)).toHaveCount(0);
-    await row.getByRole("button", { name: /^More actions for / }).click();
+    const more = row.getByRole("button", { name: /^More actions for / });
+    await more.click();
     const actions = row.getByRole("menuitem", { name: "Updates…" });
     const bounds = await actions.boundingBox();
     expect(bounds && bounds.width >= 44 && bounds.height >= 44).toBeTruthy();
@@ -62,7 +63,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(dialog.getByText(/^Updates are disabled on this computer/)).toBeVisible();
     await expect(page.getByRole("dialog", { name: "App update available", exact: true })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`bridge-updates-${viewport.width}.png`) });
-    await page.keyboard.press("Escape"); await expect(dialog).toBeHidden(); await expect(actions).toBeFocused();
+    await page.keyboard.press("Escape"); await expect(dialog).toBeHidden(); await expect(more).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
