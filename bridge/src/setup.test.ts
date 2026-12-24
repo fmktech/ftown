@@ -14,16 +14,21 @@ async function fixture(run: (home: string, root: string) => Promise<void>): Prom
   const previous = process.env.HOME;
   const savedOpen = process.env.OPENCODE_CONFIG_DIR;
   const savedXdg = process.env.XDG_CONFIG_HOME;
+  const { CLAUDE_CONFIG_DIR: savedClaude, CODEX_HOME: savedCodex } = process.env;
   const temporary = mkdtempSync(join(tmpdir(), 'ftown-setup-'));
   const home = join(temporary, 'home'); const root = join(temporary, 'package'); mkdirSync(home); mkdirSync(root);
   writeFileSync(join(root, 'package.json'), '{"version":"1.2.3"}');
   process.env.HOME = home;
   delete process.env.OPENCODE_CONFIG_DIR;
   delete process.env.XDG_CONFIG_HOME;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CODEX_HOME;
   try { await run(home, root); } finally {
     if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous;
     if (savedOpen === undefined) delete process.env.OPENCODE_CONFIG_DIR; else process.env.OPENCODE_CONFIG_DIR = savedOpen;
     if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = savedXdg;
+    if (savedClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = savedClaude;
+    if (savedCodex === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedCodex;
     rmSync(temporary, { recursive: true, force: true });
   }
 }
