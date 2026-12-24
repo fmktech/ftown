@@ -188,8 +188,8 @@ interface UseSessionsResult {
   setSessionParent: (sessionId: string, parentSessionId: string | null) => Promise<void>;
   removeSession: (sessionId: string, onlyIfFinished?: boolean, ownerOnline?: boolean) => void;
   refreshSessions: (bridgeId?: string) => void;
-  /** A computer has answered with its sessions, or refused to. Before that an empty list means nothing. */
-  listed: boolean;
+  /** "waiting" until a computer has answered with its sessions or refused to: before that an empty list means nothing. "silent" after two requests without any answer. */
+  listing: "waiting" | "done" | "silent";
 }
 
 /**
@@ -205,7 +205,7 @@ export function useSessions(
   usageViewSessionId: string | null = null,
 ): UseSessionsResult {
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [listed, setListed] = useState(false);
+  const [listing, setListing] = useState<UseSessionsResult["listing"]>("waiting");
   const sessionsSubRef = useRef<MessageSubscription | null>(null);
   const sessionsRef = useRef<Session[]>([]);
   const usageRequestsRef = useRef(new Map<string, { dirty: boolean }>());
@@ -270,7 +270,7 @@ export function useSessions(
     usageRequestsRef.current.clear();
     sessionPositionRef.current = { offset: 0, epoch: "" };
     sessionNeedsSnapshotRef.current = true;
-    setListed(false);
+    setListing("waiting");
     updateSessions(() => []);
     const runtime = client?.securityRuntime;
     if (!userId || !runtime?.identity?.endpoint.id || !runtime.pinnedBridges) return;
@@ -375,8 +375,14 @@ export function useSessions(
         expiry: Date.now() + listReplyWindowMs, applied: new Set<string>(), failed: false, readinessRevision: readinessRevisionRef.current,
         position: sessionsSubRef.current?.streamPosition?.() ?? streamPosition(sessionPositionRef.current) };
       requests.set(requestId, request);
-      if (!appliedByBridge.size) setListed(false);
-      if (!retry) {
+      if (!appliedByBridge.size) setListing("waiting");
+      if (retry) {
+        const timer = setTimeout(() => {
+          retryTimers.delete(timer);
+          if (active && request.generation === generation) setListing(current => current === "waiting" ? "silent" : current);
+        }, listReplyWindowMs);
+        retryTimers.add(timer);
+      } else {
         // A reply lost across a mobile suspension leaves the list empty until a
         // reload. Re-request once when the reply window lapses unanswered.
         const timer = setTimeout(() => {
@@ -471,7 +477,7 @@ export function useSessions(
           if (request.readinessRevision < readinessRevisionRef.current && document.visibilityState !== "hidden") {
             sessionNeedsSnapshotRef.current = false;
             requestList(true, request.bridgeId);
-          } else setListed(true);
+          } else setListing("done");
         }
         return;
       }
@@ -495,7 +501,7 @@ export function useSessions(
         appliedByBridge.set(bridgeId, request.generation);
         if (request.position) snapshotPositions.set(bridgeId, request.position);
       }
-      setListed(true);
+      setListing("done");
       const cutoff = request?.cutoff;
       const newer = (id: string) => cutoff !== undefined && (observationsRef.current.get(id) ?? 0) > cutoff;
       updateSessions(prev => {
@@ -927,6 +933,6 @@ export function useSessions(
     setSessionParent,
     removeSession,
     refreshSessions,
-    listed,
+    listing,
   };
 }

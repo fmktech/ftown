@@ -64,8 +64,8 @@ interface SessionListProps {
   onDismissBlock?: (session: Session) => Promise<void>;
   /** Computers that are currently unreachable, by bridgeId. Their sessions are greyed and their actions disabled. */
   offlineBridges?: ReadonlyMap<string, OfflineBridge>;
-  /** The sessions are not known yet, so an empty list says nothing. */
-  connecting?: boolean;
+  /** Why the list is empty, when that is not because there are no sessions. */
+  emptyText?: string;
 }
 
 type ContextMenuState = { kind: "session"; session: Session; x: number; y: number };
@@ -451,7 +451,7 @@ export function SessionList({
   onHandoff,
   onDismissBlock,
   offlineBridges,
-  connecting,
+  emptyText,
 }: SessionListProps) {
   const [handoffTarget, setHandoffTarget] = useState<Session | null>(null);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -1273,7 +1273,7 @@ export function SessionList({
         {Array.from(projects.keys()).filter(project => hiddenProjects.has(project)).map(project =>
           <button type="button" className="btn-ghost block text-xs" key={project} onClick={() => toggleProject(project)}>Show {project || "No project"}</button>)}
       </details>}
-      {!projects.size && !collapsed && <p className="p-4 text-xs text-[var(--text-muted)]">{connecting ? "Connecting…" : "No sessions yet"}</p>}
+      {!projects.size && !collapsed && <p className="p-4 text-xs text-[var(--text-muted)]">{emptyText ?? "No sessions yet"}</p>}
       {!collapsed && <button type="button" className="btn-ghost m-2 text-left text-sm" onClick={() => {
         setAdopting(null); setNewProject(""); setMoveError(null);
       }}>+ Create project</button>}

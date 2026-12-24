@@ -310,7 +310,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   // session management consumes this shared transport.
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
-  const { sessions: rawSessions, listed: sessionsListed, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
+  const { sessions: rawSessions, listing, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
@@ -388,7 +388,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
 
   const hasBridges = readyBridges.length > 0;
   // Until the computers are known and one has listed its sessions, an empty list does not mean that there are none.
-  const connecting = hasBridges ? !sessionsListed : workspaceComputers
+  const connecting = hasBridges ? listing === "waiting" : workspaceComputers
     ? workspaceComputers.some(computer => computer.connecting || computer.path === "Reconnecting")
     : connectionStatus === "connecting" || (connectionStatus === "connected" && !presenceLoaded) || bridges.some(bridge => securityRuntime?.state(bridge.bridgeId).status === "connecting");
   const computerCount = workspaceComputers?.length ?? bridges.length;
@@ -1464,7 +1464,7 @@ PY`;
           </section>}
           <div className="flex-1 overflow-y-auto">
             <SessionList
-              offlineBridges={offlineBridges} connecting={connecting}
+              offlineBridges={offlineBridges} emptyText={connecting ? "Connecting…" : hasBridges && listing === "silent" ? "The computers did not answer. Reconnect to try again." : undefined}
               boards={{ projects: projectDirectory.projects, activeProjectId: openBoard?.id,
                 homes: updateIds.map(id => ({ id, label: bridgeIdentities.get(id)?.name || id })),
                 move: async (project, target) => {

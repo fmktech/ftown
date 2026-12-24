@@ -104,6 +104,7 @@ export function HandoffDialog({
     >
       <form
         role="dialog"
+        aria-modal="true"
         aria-label="Hand off session"
         onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => { void submit(event); }}

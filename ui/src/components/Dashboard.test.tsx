@@ -34,13 +34,13 @@ const state = vi.hoisted(() => ({
   terminalFocus: vi.fn(),
   usageTarget: null as string | null,
   presenceLoaded: true,
-  listed: true,
+  listing: "done" as "waiting" | "done" | "silent",
 }));
 
 vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usageTarget: string | null) => {
   state.usageTarget = usageTarget;
   return {
-  sessions: state.sessions, listed: state.listed, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
+  sessions: state.sessions, listing: state.listing, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
   renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn(),
   };
@@ -106,7 +106,7 @@ beforeEach(() => {
   state.activity = new Map();
   state.usageTarget = null;
   state.presenceLoaded = true;
-  state.listed = true;
+  state.listing = "done";
   state.rpcCommands = [];
   state.createSession.mockResolvedValue(undefined);
   state.clearSessionAttention.mockResolvedValue(undefined);
@@ -1736,9 +1736,74 @@ describe("jump keys", () => {
   });
 });
 
+describe("jump keys, further cases", () => {
+  const press = (key: "J" | "K", extra = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key, ctrlKey: true, shiftKey: true, ...extra });
+  const field = () => screen.queryByRole("combobox", { name: "Search sessions and actions" });
+
+  it("does not take the Enter that ends a word of an input method", () => {
+    dashboard();
+    press("K");
+    fireEvent.keyDown(field()!, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(field()!, { key: "Enter", isComposing: true });
+    expect(field()).toBeTruthy();
+    fireEvent.keyDown(field()!, { key: "Enter", keyCode: 13 });
+    expect(field()).toBeNull();
+  });
+
+  it("chooses nothing when nothing matches, until an arrow key picks an action", () => {
+    dashboard();
+    press("K");
+    fireEvent.change(field()!, { target: { value: "zzz" } });
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    expect(field()!.hasAttribute("aria-activedescendant")).toBe(false);
+    fireEvent.keyDown(field()!, { key: "Enter" });
+    expect(field()).toBeTruthy();
+    fireEvent.keyDown(field()!, { key: "ArrowDown" });
+    expect(screen.getByRole("option", { selected: true }).textContent).toBe("New session");
+  });
+
+  it("acts once while the key is held", () => {
+    dashboard();
+    press("K");
+    press("K", { repeat: true });
+    expect(field()).toBeTruthy();
+  });
+
+  it("does nothing while a row menu is open", () => {
+    dashboard();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Regular shell/ }));
+    press("K");
+    expect(field()).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Remove" })).toBeTruthy();
+  });
+
+  it("does nothing while the Hand off window is open", () => {
+    state.activity = new Map([["worker", { activity: "idle", attention: { type: "ask_user", title: "Which?", message: "", receivedAt: 1 } } as SessionActivity]]);
+    state.sessions = [session("ordinary", "Regular shell", { block: { reason: "usage_limit", detectedAt: "2026-10-16T00:00:00Z" } as Session["block"] }), session("worker", "Worker")];
+    dashboard();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Regular shell/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Hand off" }));
+    press("J");
+    press("K");
+    expect(field()).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Hand off session" })).toBeTruthy();
+    expect(screen.getByTestId("terminal").textContent).not.toBe("worker");
+  });
+
+  it("does not offer a new session without a computer", () => {
+    const bridges = state.bridges;
+    state.bridges = [];
+    try {
+      dashboard();
+      press("K");
+      expect(screen.queryByRole("option", { name: "New session" })).toBeNull();
+    } finally { state.bridges = bridges; }
+  });
+});
+
 describe("while the dashboard is connecting", () => {
   it("says Connecting until the computers and their sessions are known", () => {
-    state.sessions = []; state.presenceLoaded = false; state.listed = false;
+    state.sessions = []; state.presenceLoaded = false; state.listing = "waiting";
     const view = dashboard();
     expect(screen.getByText("Connecting…")).toBeTruthy();
     expect(screen.queryByText("No sessions yet")).toBeNull();
@@ -1747,13 +1812,17 @@ describe("while the dashboard is connecting", () => {
     const second = dashboard();
     expect(screen.getByText("Connecting…")).toBeTruthy();
     second.unmount();
-    state.listed = true;
+    state.listing = "silent";
+    const third = dashboard();
+    expect(screen.getByText("The computers did not answer. Reconnect to try again.")).toBeTruthy();
+    third.unmount();
+    state.listing = "done";
     dashboard();
     expect(screen.getByText("No sessions yet")).toBeTruthy();
   });
 
   it("does not say Connecting for ever when no computer is on", () => {
-    state.sessions = []; state.listed = false;
+    state.sessions = []; state.listing = "waiting";
     const bridges = state.bridges;
     state.bridges = [];
     try {
