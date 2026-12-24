@@ -195,7 +195,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                   return <tr role="row" key={row.key} data-open={row.key === openKey}>
                   <th role="rowheader" scope="row"><button type="button" aria-expanded={row.key === openKey} onClick={event => { opener.current = event.currentTarget; setOpenKey(row.key); }}>
                     <span className="skills-name">{row.name}</span>{row.source !== "user" && <span className="skills-tag">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}</span>}</button>
-                    {row.description && <span className="skills-summary">{row.description}</span>}</th>
+                    {(row.description || row.cells.some(cell => cell.copies.some(copy => copy.state === "ok"))) && <span className="skills-summary">{row.description || "No description"}</span>}</th>
                   {shown.map(computer => {
                     const cell = row.cells.find(candidate => candidate.computerId === computer.id)!;
                     return <td role="cell" key={computer.id} data-state={cell.state}><span className="skills-cell-name" aria-hidden="true">{computer.name}</span>

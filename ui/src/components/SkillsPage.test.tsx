@@ -139,6 +139,12 @@ it("says when a list is incomplete, empty, or a harness's folders are not known"
   await screen.findByText("No skills found.");
 });
 
+it("lists a skill without a description as working", async () => {
+  render(<SkillsPage computers={[computers[0]]} close={vi.fn()} send={async () => ok(page("a", [skill("plain", "1", "claude", { description: "" })]))} />);
+  await screen.findByText("No description");
+  expect(cells("plain")).toEqual(["✓OK"]);
+});
+
 it("focuses the search field, but not on a touch device", () => {
   for (const fine of [true, false]) {
     vi.stubGlobal("matchMedia", () => ({ matches: fine }));
