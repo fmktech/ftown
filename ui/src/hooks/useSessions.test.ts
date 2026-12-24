@@ -871,3 +871,18 @@ it("addresses session actions to the observed owner and ignores sessions with no
   ]);
   expect(vi.mocked(h.rpc.sendCommand).mock.calls.map(([cmd]) => cmd.payload)).toEqual([{ sessionId: "target", bridgeId: "studio" }]);
 });
+
+it("says whether any computer has answered with its sessions, and starts again for another account", () => {
+  const h = setup(true);
+  expect(h.result.current.listed).toBe(false);
+  h.reply(h.request(), [], "a");
+  expect(h.result.current.sessions).toEqual([]);
+  expect(h.result.current.listed).toBe(true);
+  h.rerender({ userId: "someone-else", selectedUsageView: null });
+  expect(h.result.current.listed).toBe(false);
+});
+it("does not wait for ever when a computer refuses to list its sessions", () => {
+  const h = setup(true);
+  h.reply(h.request(), [], "a", false);
+  expect(h.result.current.listed).toBe(true);
+});

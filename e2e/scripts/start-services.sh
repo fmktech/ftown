@@ -84,7 +84,8 @@ await Promise.all(servers.map(async server => {
   await once(server, 'listening');
 }));
 for (const server of servers) {
-  console.log(server.address().port);
+  // A string: with FORCE_COLOR, console.log adds colour codes to a number.
+  console.log(String(server.address().port));
   server.close();
 }
 JS
