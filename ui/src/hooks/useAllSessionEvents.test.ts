@@ -1665,4 +1665,19 @@ describe("last activity", () => {
     act(() => publishAt(h, "Stop", noon - 3_600_000));
     expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon + 7_200_000, offset: 7_200_000 });
   });
+
+  it("uses each session's own computer when two clocks differ", async () => {
+    vi.useFakeTimers({ now: noon, toFake: ["Date"] });
+    const clock: Record<string, number> = { bridge: noon + 3_600_000, other: noon - 7_200_000 };
+    const h = durableSetup(async command => {
+      const { bridgeId, sessionIds } = command.payload as { bridgeId: string; sessionIds: string[] };
+      return { requestId: "r", success: true, data: { summary: {}, now: iso(clock[bridgeId]),
+        lastActivity: Object.fromEntries(sessionIds.map(id => [id, iso(clock[bridgeId] - 60_000)])) } };
+    }, [...sessions, { ...sessions[0], id: "elsewhere", bridgeId: "other" }]);
+    await settle(); await settle();
+    expect(Object.fromEntries(h.result.current.lastActivity)).toEqual({
+      agent: { at: noon + 3_600_000 - 60_000, offset: 3_600_000 },
+      elsewhere: { at: noon - 7_200_000 - 60_000, offset: -7_200_000 },
+    });
+  });
 });
