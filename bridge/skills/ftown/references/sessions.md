@@ -68,6 +68,7 @@ card wakes nobody. The target defaults to `FTOWN_SESSION_ID`; `--session-id
 ftown status [--json] [--session-id <id>]
 
 # Update my card (omitted fields unchanged; first write needs --state and --headline)
+# Green means two looks a minute apart, so done can be refused for a minute after the last check.
 # --force bypasses --require-green-pr only when called by the session's parent (exits 5 on 409).
 # The gate is advisory: any local process can present the parent's id (local CLI trust model);
 # it stops honest mistakes, not malicious agents. PR status is fetched fresh (<=15s) at the gate.
