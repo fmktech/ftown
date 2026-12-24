@@ -1007,6 +1007,17 @@ describe("inbox answers", () => {
     expect(computer.getByText("Online · no data connection")).toBeTruthy();
     expect((computer.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
   });
+  it("opens the skills of all computers from Computers and returns there", () => {
+    dashboard(false, "paired-account");
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Bridges" })).getByRole("button", { name: "Skills" }));
+    const skills = within(screen.getByRole("dialog", { name: "Skills" }));
+    expect(skills.getByRole("option", { name: "alpha" })).toBeTruthy();
+    expect(skills.getAllByText("Offline or not connected. Its skills are not known.").length).toBeGreaterThan(0);
+    fireEvent.click(skills.getByRole("button", { name: "Close skills" }));
+    expect(screen.queryByRole("dialog", { name: "Skills" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Bridges" })).toBeTruthy();
+  });
   it("shows a directly reachable computer online and enables its pending answer when direct commands become available", async () => {
     const notice = { type: "agent_needs_input" as const, title: "Codex quota", message: "Choose a budget", receivedAt: 10, attentionId: "quota-1",
       prompt: { channel: "mail" as const, questions: [{ question: "When should I pause?", options: [{ label: "At 40%" }], multiSelect: false, allowText: false }] } };
