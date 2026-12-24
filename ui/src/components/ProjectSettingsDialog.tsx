@@ -59,7 +59,7 @@ export function ProjectSettingsDialog({ project, computers, allowed, storageHome
         </label> : <p className="text-sm">Home computer · {storage?.home}</p>}
         {storage && (storage.available && storage.destinations.length ? <div className="flex flex-wrap items-end gap-2">
           <label className="flex min-w-0 flex-1 flex-col gap-1">New home computer
-            <select value={target} onChange={e => setTarget(e.target.value)}><option value="">Choose a computer…</option>
+            <select value={target} onChange={e => setTarget(e.target.value)}><option value="">Choose…</option>
               {storage.destinations.map(bridge => <option value={bridge.id} key={bridge.id}>{bridge.label}</option>)}
             </select>
           </label>
