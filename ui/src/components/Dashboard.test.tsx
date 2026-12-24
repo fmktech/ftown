@@ -673,6 +673,21 @@ describe("coordinator attention", () => {
       expect(window.location.search).toBe("?session=boss&attention=att-child");
     });
 
+    it("phone: a notification without a loaded item stays on the preview of a session without children", async () => {
+      useLayout("mobile");
+      withoutItem();
+      state.sessions = state.sessions.filter(item => item.id === "boss").map(item => ({ ...item, preview: demoPreview }));
+      const listeners = new Set<(event: MessageEvent) => void>();
+      Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener), removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener) } });
+      try {
+        mountDashboard();
+        enter(/Boss/);
+        fireEvent.click(phoneTab("Preview"));
+        await act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId: "boss", attentionId: "att-child" } } as MessageEvent); });
+        expect(selectedPhoneTab()).toEqual(["Preview"]);
+      } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
+    });
+
     it("forgets the link when the item turns out to be the session's own", async () => {
       useLayout("wide");
       window.history.replaceState(null, "", "/dashboard?session=boss&attention=att-own");
@@ -1315,6 +1330,7 @@ describe("inbox answers", () => {
     state.activity = new Map([["ordinary", { activity: "idle", attention: notice }]]);
     fireEvent.click(await screen.findByRole("button", { name: /Regular shell/ }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Reply" }));
     fireEvent.change(within(screen.getByRole("region", { name: "Inbox" })).getByLabelText("Reply to Regular shell"), { target: { value: "hello" } });
     fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Send reply" }));
     await waitFor(() => expect(state.refreshSessionAttention).toHaveBeenCalledWith("ordinary"));
@@ -1326,6 +1342,7 @@ describe("inbox answers", () => {
     state.activity = new Map([["ordinary", { activity: "idle", attention: notice }]]);
     fireEvent.click(await screen.findByRole("button", { name: /Regular shell/ }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Reply" }));
     fireEvent.change(within(screen.getByRole("region", { name: "Inbox" })).getByLabelText("Reply to Regular shell"), { target: { value: "hello" } });
     fireEvent.click(within(screen.getByRole("region", { name: "Inbox" })).getByRole("button", { name: "Send reply" }));
     await waitFor(() => expect(state.rpcCommands).toContain("send_message"));

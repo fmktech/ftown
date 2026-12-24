@@ -30,7 +30,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       await trigger.click(); await expect(item).toBeVisible();
       expect(await inbox.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath(`session-inbox-${viewport.name}.png`), fullPage: true });
-      const reply = `Queued browser reply ${Date.now().toString(36)}`; await item.getByLabel(`Reply to ${name}`).fill(reply); await item.getByRole("button", { name: "Send reply" }).click();
+      const reply = `Queued browser reply ${Date.now().toString(36)}`; await item.getByRole("button", { name: "Reply", exact: true }).click(); await item.getByLabel(`Reply to ${name}`).fill(reply); await item.getByRole("button", { name: "Send reply" }).click();
       await expect.poll(async () => { const result = await bridgeApiFetch("GET", `/api/sessions/${id}/inbox?peek=1&all=1`); return JSON.stringify(result.body).includes(reply); }).toBe(true);
       const mail = await bridgeApiFetch("GET", `/api/sessions/${id}/inbox?peek=1&all=1`); expect(mail.status).toBe(200);
       const messages = (mail.body as { messages: Array<{ body: string; from: string; fromName?: string }> }).messages;
@@ -152,6 +152,7 @@ test("replying to one of two open items clears exactly that one", async ({ page 
     await expect(article).toHaveCount(1);
     await expect(article.getByText(msg2, { exact: true })).toBeVisible();
     await expect(article.getByText(msg1, { exact: true })).toHaveCount(0);
+    await article.getByRole("button", { name: "Reply", exact: true }).click();
     await article.getByLabel(`Reply to ${name}`).fill(`Answer to newest ${stamp}`);
     await article.getByRole("button", { name: "Send reply" }).click();
     await expect.poll(async () => {
@@ -199,6 +200,7 @@ test("a second page sees reply and dismiss without reload", async ({ page, brows
     const inbox1 = page.getByRole("region", { name: "Inbox", exact: true });
     const item1 = inbox1.locator(`[data-inbox-entry="${id}"]`);
     await expect(item1).toBeVisible();
+    await item1.getByRole("button", { name: "Reply", exact: true }).click();
     await item1.getByLabel(`Reply to ${name}`).fill(`Cross tab reply ${stamp}`);
     await item1.getByRole("button", { name: "Send reply" }).click();
     await expect.poll(() => pollAttentionOpen(id), { timeout: 30_000 }).toBe(false);
@@ -419,3 +421,54 @@ test("preview showing switches to the waiting item, file back, reply returns to 
     await fixture.cleanup().catch(() => undefined);
   }
 });
+
+for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", width: 860 }, { name: "phone", width: 390 }]) {
+  test(`the inbox puts the longest-waiting question first and finished work in one row on ${viewport.name}`, async ({ page }, info) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: viewport.width, height: 844 });
+    await login(page); await waitForBridgeOnline(page);
+    const stamp = Date.now().toString(36);
+    const FTOWN_CLI = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
+    const ids: string[] = [];
+    const raise = async (name: string, ...args: string[]) => {
+      const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name: `${name} ${stamp}` } });
+      expect(created.status, JSON.stringify(created.body)).toBe(201);
+      const id = (created.body as { session: { id: string } }).session.id;
+      ids.push(id);
+      await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", ...args], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+      return id;
+    };
+    try {
+      const key = await raise("Android signing key rotation", "--title", "Upload the key", "--message", "Upload the new Android key to the shared vault, then reply here.");
+      const tax = await raise("Tax rules for EU countries, including reverse charge", "--title", "Rounding", "--message", "Should VAT be rounded per line or per invoice?", "--option", "Per line", "--option", "Per invoice");
+      const done = await raise("App store screenshots in six languages", "--title", "Work complete", "--message", "All 36 screenshots are ready and stored in the shared drive, one folder per language.");
+      if (viewport.name === "phone") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
+      await waitingTrigger(page).click();
+      const inbox = page.getByRole("region", { name: "Inbox", exact: true });
+      const item = (id: string) => inbox.locator(`[data-inbox-entry="${id}"]`);
+      for (const id of ids) await expect(item(id)).toBeVisible({ timeout: 30_000 });
+      const order = await inbox.locator("[data-inbox-entry]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-inbox-entry")));
+      expect(order.filter(id => ids.includes(id!))).toEqual([key, tax, done]);
+      await expect(inbox.getByRole("heading", { name: /^Waiting for your answer/ })).toBeVisible();
+      await expect(item(done).getByRole("button", { name: "Dismiss" })).toBeInViewport();
+      await page.screenshot({ path: info.outputPath(`inbox-questions-first-${viewport.name}.png`) });
+
+      await item(key).getByRole("button", { name: "Reply", exact: true }).click();
+      await expect(item(key).getByRole("textbox")).toBeFocused();
+      await item(tax).getByText("Per invoice", { exact: true }).click();
+      await item(tax).getByRole("button", { name: "Other\u2026" }).click();
+      await item(done).getByRole("button", { expanded: false }).focus();
+      await page.keyboard.press("Enter");
+      await expect(item(done).getByRole("button", { name: "Open session" })).toBeVisible();
+      expect(await inbox.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await page.screenshot({ path: info.outputPath(`inbox-opened-${viewport.name}.png`), fullPage: true });
+
+      await item(tax).getByRole("button", { name: "Send answer" }).click();
+      await expect(item(tax)).toHaveCount(0);
+      await expect(inbox.getByRole("status").first()).toHaveText(/^Answer /);
+      await item(done).getByRole("button", { name: "Dismiss" }).click();
+      await expect(item(done)).toHaveCount(0);
+      await expect(inbox.getByRole("heading", { name: "Inbox", exact: true })).toBeFocused();
+    } finally { for (const id of ids) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }
+  });
+}
