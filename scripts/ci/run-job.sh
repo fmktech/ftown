@@ -59,7 +59,15 @@ case "$job" in
     docker rm "$centrifugo_container" >/dev/null
     "$centrifugo_dir/centrifugo" version
     export FTOWN_TEST_CENTRIFUGO_BIN="$centrifugo_dir/centrifugo"
-    (cd bridge && npm ci && npm run build && npm test && node --test ../scripts/release/*.test.mjs)
+    (cd bridge && npm ci && npm run build)
+    # The suite runs with a marked fake HOME and configuration folders. A test
+    # that writes there would change the real ones of a person who runs it.
+    marked=$(mktemp -d)
+    fake=$(node scripts/test-env/marked-config.mjs prepare "$marked")
+    mapfile -t fake <<<"$fake"
+    (cd bridge && env "${fake[@]}" HOME="$marked/marked" npm_config_cache="$HOME/.npm" npm test)
+    node scripts/test-env/marked-config.mjs verify "$marked"
+    (cd bridge && node --test ../scripts/release/*.test.mjs)
     npm --prefix e2e run test:workspace-local
     node bridge/scripts/structured-launch-smoke.mjs
     ;;
@@ -96,13 +104,21 @@ Promise.all([5432,8000,3000,8444].map(port => new Promise((ok, fail) => {
   server.listen(port, '127.0.0.1', () => server.close(error => error ? fail(error) : ok()));
 }))).catch(() => { process.exitCode = 1; });
 JS
+    # The services and specs inherit marked fake configuration folders, which
+    # must be unchanged after the services stop.
+    marked=$(mktemp -d)
+    fake=$(node scripts/test-env/marked-config.mjs prepare "$marked")
+    mapfile -t fake <<<"$fake"
+    export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
     infra_started=0; trust_started=0; services_started=0
     cleanup() {
       status=$?; trap - EXIT
       if (( status != 0 && infra_started )); then
         { docker compose -f "$E2E_DIR/docker-compose.yml" ps -a || true; docker inspect --format '{{json .State.Health}}' e2e-centrifugo-1 || true; docker compose -f "$E2E_DIR/docker-compose.yml" logs centrifugo neon-http-shim postgres || true; } > "$E2E_DIR/ci-infra.log" 2>&1
       fi
-      if (( services_started )); then bash "$E2E_DIR/scripts/stop-services.sh" || { ((status != 0)) || status=1; }
+      if (( services_started )); then
+        env "${fake[@]}" bash "$E2E_DIR/scripts/stop-services.sh" || { ((status != 0)) || status=1; }
+        node scripts/test-env/marked-config.mjs verify "$marked" || { ((status != 0)) || status=1; }
       elif (( trust_started )); then node "$E2E_DIR/scripts/setup-browser-trust.mjs" --cleanup || { ((status != 0)) || status=1; }; fi
       if (( infra_started )); then (cd "$E2E_DIR" && docker compose down -v) || { ((status != 0)) || status=1; }; fi
       exit "$status"
@@ -121,7 +137,7 @@ JS
     MIGRATION_DATABASE_URL="$DATABASE_URL" timeout 120s node e2e/scripts/rate-limit-db.ts
     timeout 120s node bridge/scripts/centrifugo-security-smoke.mjs
     (cd "$E2E_DIR" && npx playwright install --with-deps --no-shell chromium)
-    services_started=1; bash "$E2E_DIR/scripts/start-services.sh"
-    (cd "$E2E_DIR" && npx playwright test ${shard:+--shard="$shard"})
+    services_started=1; env "${fake[@]}" bash "$E2E_DIR/scripts/start-services.sh"
+    (cd "$E2E_DIR" && env "${fake[@]}" npx playwright test ${shard:+--shard="$shard"})
     ;;
 esac

@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { runFtown } from './ftown-cli.js';
 import { acquireReadyWorkspaceBridgeInstance } from './workspace/cutover.js';
 import { SessionStore } from './session-store.js';
+import { isolatedEnv } from '../../scripts/test-env/real-config-env.mjs';
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'ftown-import-test-'));
@@ -132,7 +133,7 @@ test('after a process exits during publication, startup waits for the same impor
     syncBuiltinESMExports();
     const { runFtown } = await import(entry);
     await runFtown(['migrate', '--from', old, '--data-dir', target]);
-  `, old, destination, new URL('./ftown-cli.ts', import.meta.url).href], { encoding: 'utf8' });
+  `, old, destination, new URL('./ftown-cli.ts', import.meta.url).href], { encoding: 'utf8', env: isolatedEnv(destination) });
   assert.equal(worker.status, 79, worker.stderr);
   assert.equal(existsSync(join(destination, 'sessions/first/session.json')), true);
   await assert.rejects(acquireReadyWorkspaceBridgeInstance(destination), /migration is interrupted/);

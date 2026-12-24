@@ -1,3 +1,5 @@
+import '../../scripts/test-env/isolate-process.mjs';
+import { isolatedEnv } from '../../scripts/test-env/real-config-env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -53,7 +55,7 @@ test('unsupported Node runtimes fail before loading the bridge or changing enrol
     ['index', ['--help'], true],
   ] as const) {
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--import', preload, 'src/' + entry + '.ts', ...args],
-      { cwd: bridgeRoot, encoding: 'utf8', env: { ...process.env, HOME: dir, MISSING_KEM: missingKem ? '1' : '0' } });
+      { cwd: bridgeRoot, encoding: 'utf8', env: isolatedEnv(dir, { MISSING_KEM: missingKem ? '1' : '0' }) });
     const help = (args as readonly string[]).includes('--help');
     assert.equal(result.status, help ? 0 : 1, result.stderr);
     assert.match(help ? result.stdout : result.stderr, missingKem ? /could not perform ML-KEM-1024/ : /Unsupported Node.js v22.23.4/);
