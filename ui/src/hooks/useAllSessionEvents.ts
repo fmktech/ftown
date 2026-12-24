@@ -7,6 +7,7 @@ import { Session } from "@/types";
 import { clearsManualInputNotice, isAskUserQuestionTool, parseLenientPrompt, hookEventToActivity, extractManualInputNotice, extractToolLabel, isDurableNotice, isWithParentNotice, type ManualInputNotice } from "@/lib/hook-events";
 import type { AnswerSessionAttentionPayload, AttentionAnswerDelivery, AttentionAnswerEntry, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
 import { validateAttentionAnswer } from "../../../bridge/src/attention-prompt";
+import { eventTime, mergeActivityTime, offsetAfterEvent, readActivityReport, type LastActivity } from "@/lib/last-activity";
 import { TokenUsage } from "./useSessionEvents";
 import type { BridgeRpc } from "./useBridgeRpc";
 import type { CommandResponse, PersistedSessionAttention, SessionAttentionResponse } from "@/types";
@@ -205,6 +206,8 @@ interface AttentionReadiness {
 
 export interface AllSessionEvents {
   sessionActivity: Map<string, SessionActivity>;
+  /** When each agent last did something. A session is missing while that is not known. */
+  lastActivity: ReadonlyMap<string, LastActivity>;
   /** Optimistically clear a session's activity (e.g. on a local ESC interrupt). */
   markSessionIdle: (sessionId: string) => void;
   clearSessionAttention: (sessionId: string, expected?: ManualInputNotice) => Promise<void>;
@@ -243,6 +246,11 @@ export function useAllSessionEvents(
   directOnlyBridgeIds?: ReadonlySet<string>,
 ): AllSessionEvents {
   const [activityMap, setActivityMap] = useState<Map<string, SessionActivity>>(new Map());
+  const [activityTimes, setActivityTimes] = useState<ReadonlyMap<string, { at: number; bridgeId: string }>>(new Map());
+  // Per computer, not per session: it also places the events of sessions that no summary has covered.
+  const [clockOffsets, setClockOffsets] = useState<ReadonlyMap<string, number>>(new Map());
+  const lastActivity = useMemo(() => new Map([...activityTimes].map(([id, { at, bridgeId }]): [string, LastActivity] =>
+    [id, { at, offset: clockOffsets.get(bridgeId) }])), [activityTimes, clockOffsets]);
   const subsRef = useRef(new Map<string, AttentionSubscription>());
   const clientRef = useRef(client);
   const userIdRef = useRef(userId);
@@ -375,6 +383,15 @@ export function useAllSessionEvents(
         if (!data || (data.bridgeId !== undefined && data.bridgeId !== bridgeId) || !data.summary
           || typeof data.summary !== "object" || Array.isArray(data.summary)) return null;
         const requested = new Set(batch.map(session => session.id));
+        const report = readActivityReport(data, requested, Date.now());
+        if (report) {
+          setClockOffsets(prev => prev.get(bridgeId) === report.offset ? prev : new Map(prev).set(bridgeId, report.offset));
+          setActivityTimes(prev => {
+            const next = new Map(prev);
+            for (const [id, at] of report.times) next.set(id, { at: mergeActivityTime(prev.get(id)?.at, at, report.now), bridgeId });
+            return next;
+          });
+        }
         for (const [id, value] of Object.entries(data.summary)) {
           if (!requested.has(id) || !value || typeof value !== "object" || Array.isArray(value)) return null;
           const row = value as Record<string, unknown>;
@@ -699,6 +716,19 @@ export function useAllSessionEvents(
 
       const attention = extractManualInputNotice(msg.eventName, msg.data);
       const activity = hookEventToActivity(msg.eventName, msg.data);
+      const at = activity ? eventTime(msg) : null;
+      if (at !== null) {
+        const receivedAt = Date.now();
+        setClockOffsets(prev => {
+          const offset = offsetAfterEvent(prev.get(bridgeId), at, receivedAt);
+          return offset === undefined || offset === prev.get(bridgeId) ? prev : new Map(prev).set(bridgeId, offset);
+        });
+        setActivityTimes(prev => {
+          const known = prev.get(sessionId)?.at;
+          const merged = mergeActivityTime(known, at);
+          return merged === known ? prev : new Map(prev).set(sessionId, { at: merged, bridgeId });
+        });
+      }
       if ((attention && !attention.attentionId) || msg.eventName === "UserPromptSubmit" || msg.eventName === "beforeSubmitPrompt") {
         observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
       }
@@ -868,6 +898,8 @@ export function useAllSessionEvents(
     subscriptionReadiness.current.clear();
     activityOwner.current = { client, user: userId };
     setActivityMap(new Map());
+    setActivityTimes(new Map());
+    setClockOffsets(new Map());
   }, [client, userId, unsubscribe]);
 
   const reconcileBridge = useCallback((bridgeId: string) => {
@@ -1120,5 +1152,5 @@ export function useAllSessionEvents(
     await readSnapshot(sessionId, true);
   }, [readSnapshot]);
 
-  return { sessionActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention };
+  return { sessionActivity, lastActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention };
 }
