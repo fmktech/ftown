@@ -143,7 +143,7 @@ export async function createTmuxSession(options: CreateTmuxSessionOptions): Prom
   // own exit code is unrelated. An EXIT trap fires even on explicit `exit`.
   const inner = [
     // buildEnv strips these, but the tmux server env may still carry them.
-    'unset NO_COLOR FORCE_COLOR',
+    'unset NO_COLOR FORCE_COLOR FTOWN_BACKGROUND_BRIDGE',
     `. ${shellQuote(envFile)}`,
     `command rm -f ${shellQuote(envFile)}`,
     `__ftown_exit_file=${shellQuote(exitFilePath(options.sessionId))}`,

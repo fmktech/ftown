@@ -15,6 +15,30 @@ function fakePty() {
   return { process, handlersReady: () => dataInstalled && exitInstalled };
 }
 
+describe('ProcessRunner session environment', () => {
+  it('does not tell a session that it is the background bridge', async t => {
+    const before = process.env.FTOWN_BACKGROUND_BRIDGE;
+    process.env.FTOWN_BACKGROUND_BRIDGE = '1';
+    t.after(() => { if (before === undefined) delete process.env.FTOWN_BACKGROUND_BRIDGE; else process.env.FTOWN_BACKGROUND_BRIDGE = before; });
+    const seen: Array<NodeJS.ProcessEnv | undefined> = [];
+    const runner = new ProcessRunner({
+      createTmuxSession: async ({ env }) => { seen.push(env); },
+      spawn: (_file, _args, { env }) => { seen.push(env as NodeJS.ProcessEnv); return fakePty().process; },
+    });
+    runner.getPreferredRuntime = () => 'direct';
+    runner.run('direct', 'harmless fake command');
+    runner.getPreferredRuntime = () => 'tmux';
+    runner.run('tmux', 'harmless fake command');
+    await new Promise<void>(resolve => { setImmediate(resolve); });
+    assert.equal(seen.length, 3, 'one direct session, one tmux session and its client');
+    for (const env of seen) {
+      assert.equal(env!.PATH, process.env.PATH);
+      assert.equal('FTOWN_BACKGROUND_BRIDGE' in env!, false);
+    }
+    assert.equal(process.env.FTOWN_BACKGROUND_BRIDGE, '1', 'the bridge itself still needs it');
+  });
+});
+
 describe('ProcessRunner attachment readiness', () => {
   it('signals direct readiness after registration and both handlers, never for spawn failure', () => {
     const fake = fakePty();
