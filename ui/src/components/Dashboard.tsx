@@ -52,6 +52,7 @@ import { CloudConnectionNotice } from "./CloudConnectionNotice";
 import { HeaderTooltip } from "./HeaderTooltip";
 import { SessionHeaderActions } from "./SessionHeaderActions";
 import { SessionConfirmDialog } from "./SessionConfirmDialog";
+import { SessionJump } from "./SessionJump";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
 import { StatusDot } from "@/lib/StatusDot";
 import { usePersistentState } from "@/lib/use-persistent-state";
@@ -307,7 +308,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   // session management consumes this shared transport.
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
-  const { sessions: rawSessions, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
+  const { sessions: rawSessions, listed: sessionsListed, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
@@ -384,6 +385,10 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const upgradedBridges = new Set(updateIds.filter(id => supportsNestedSessionsAndProjectMoves(updates.get(id).status?.currentVersion)));
 
   const hasBridges = readyBridges.length > 0;
+  // Until the computers are known and one has listed its sessions, an empty list does not mean that there are none.
+  const connecting = hasBridges ? !sessionsListed : workspaceComputers
+    ? workspaceComputers.some(computer => computer.connecting || computer.path === "Reconnecting")
+    : connectionStatus === "connecting" || (connectionStatus === "connected" && !presenceLoaded) || bridges.some(bridge => securityRuntime?.state(bridge.bridgeId).status === "connecting");
   const computerCount = workspaceComputers?.length ?? bridges.length;
   const securityBridges = useMemo(() => {
     if (workspaceComputers) return workspaceComputers.map(({ bridgeId, label }) => ({ bridgeId, label,
@@ -504,14 +509,14 @@ PY`;
   }, [rawSessions, sessionOrder]);
 
   const [hiddenProjects, setHiddenProjects] = useState(new Set<string>());
+  const projectOf = useMemo(() => projectLabeler(sessions, projectDirectory.projects), [sessions, projectDirectory.projects]);
   const projectSessions = useMemo(() => {
     const byId = new Map(sessions.map(session => [session.id, session]));
-    const projectOf = projectLabeler(sessions, projectDirectory.projects);
     return sessions.filter(session => {
       const root = sessionLineage(session, byId).chain.at(-1) ?? session;
       return !hiddenProjects.has(projectOf(root));
     });
-  }, [sessions, hiddenProjects, projectDirectory.projects]);
+  }, [sessions, hiddenProjects, projectOf]);
   const selectedSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedOfflineBridge = selectedSession ? offlineBridges.get(selectedSession.bridgeId) : undefined;
   const selectedOffline = !!selectedOfflineBridge;
@@ -1117,6 +1122,9 @@ PY`;
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/>
             </svg>
           </a></HeaderTooltip>
+          {!isDesktop && workspaceComputers && onDisconnect && <button type="button" className="btn-ghost flex min-h-11 items-center gap-2 text-left" onClick={() => { closeNavigation(); onDisconnect(); }}>
+            <NavigationIcon kind="switch" /><span>Return to bridges</span>
+          </button>}
           <div ref={userMenuRef} hidden={!isDesktop} style={{ position: "relative" }}>
             <HeaderTooltip label={`Account: ${userId}`}>
             <button
@@ -1452,7 +1460,7 @@ PY`;
           </section>}
           <div className="flex-1 overflow-y-auto">
             <SessionList
-              offlineBridges={offlineBridges}
+              offlineBridges={offlineBridges} connecting={connecting}
               boards={{ projects: projectDirectory.projects, activeProjectId: openBoard?.id,
                 homes: updateIds.map(id => ({ id, label: bridgeIdentities.get(id)?.name || id })),
                 move: async (project, target) => {
@@ -1606,7 +1614,15 @@ PY`;
       {confirming && confirmTarget && confirmOpen && <SessionConfirmDialog key={`${confirming.action}:${confirming.sessionId}`} action={confirming.action} sessionId={confirmTarget.id}
         name={confirmTarget.name || confirmTarget.prompt?.slice(0, 36) || "Session"} running={confirmLive}
         working={["thinking", "tool_use"].includes(sessionActivity.get(confirmTarget.id)?.activity ?? "")}
+        offlineComputer={offlineBridges.has(confirmTarget.bridgeId) ? bridgeIdentities.get(confirmTarget.bridgeId)?.name || confirmTarget.bridgeId : undefined}
         onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
+      <SessionJump sessions={projectSessions} activity={sessionActivity} offlineBridges={offlineBridges} selectedSessionId={openBoard || inboxOpen ? null : selectedSessionId}
+        waitingIds={inbox.filter(entry => !isWithParent(entry.notice)).map(entry => entry.session.id)}
+        projects={projectDirectory.projects} projectOf={projectOf} computerOf={session => bridgeIdentities.get(session.bridgeId)?.name || session.bridgeId}
+        onSelect={id => { moveFocusAfterHideRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }}
+        onNewSession={hasBridges ? () => setShowNewSession(true) : undefined}
+        onOpenInbox={() => { setOpenBoard(null); setInboxOpen(true); }}
+        onOpenBoard={id => { setInboxOpen(false); setOpenBoard(projectDirectory.projects.find(project => project.id === id) ?? null); }} />
       <NewSessionModal
         isOpen={showNewSession}
         onClose={() => { setShowNewSession(false); setSessionDefaults(undefined); setLaunchTicket(null); }}

@@ -22,7 +22,8 @@ it("retains an attention-blocked ticket in the offline, read-only board after re
   const offlineColumn = screen.getByRole("region", { name: "Blocked" });
   expect(within(offlineColumn).getByText("Ship picker")).toBeTruthy();
   const stage = within(offlineColumn).getByRole("combobox", { name: "Stage for Ship picker" }) as HTMLSelectElement;
-  expect(stage.value).toBe("Review");
+  expect(stage.value).toBe("Blocked");
+  expect(stage.title).toContain("Review");
   expect(stage.disabled).toBe(true);
 });
 
@@ -243,4 +244,19 @@ it("keeps the saved tickets visible and directs a database version error to the 
   await act(async () => reply({ requestId: "refresh", success: true, data: board }));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByText("Ship release")).toBeTruthy();
+});
+
+it("names the column a card is in as its stage, and still moves the ticket", async () => {
+  const project = { id: "p", bridgeId: "home", name: "Tooling" };
+  const send = vi.fn(async (_command: { type: string; payload?: unknown }) => ({ success: true, requestId: "board", data: { project, tickets: [
+    { id: "a", title: "Waiting ticket", stage: "In progress", sessionIds: ["worker"] },
+    { id: "b", title: "Other ticket", stage: "In progress", sessionIds: [] },
+  ] } }));
+  render(<ProjectBoardPanel project={project} online attentionIds={new Set(["worker"])} send={send} cacheKey="stages" sessions={[]} close={vi.fn()} />);
+  const blocked = await screen.findByRole("region", { name: "Blocked" });
+  const stage = within(blocked).getByRole("combobox", { name: "Stage for Waiting ticket" }) as HTMLSelectElement;
+  expect(stage.value).toBe("Blocked");
+  expect((screen.getByRole("combobox", { name: "Stage for Other ticket" }) as HTMLSelectElement).value).toBe("In progress");
+  await act(async () => { fireEvent.change(stage, { target: { value: "Review" } }); });
+  expect(JSON.stringify(send.mock.calls.map(call => call[0]))).toContain('"stage":"Review"');
 });
