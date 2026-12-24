@@ -39,6 +39,7 @@ import { PreviewChatStore } from './preview-chat.js';
 import { LocalApiServer } from './local-api-server.js';
 import { parsePeerSessions, startPeerSessionCache, startPeerProjectDirectory } from './peer-session-cache.js';
 import { hostResourceSampler } from './host-resources.js';
+import { createSkillService, scanSkills } from './skill-inventory.js';
 import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHierarchyWrites } from './session-parent.js';
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
@@ -1406,6 +1407,7 @@ program
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
     const hostResources = hostResourceSampler(dataDir);
+    const skills = createSkillService({ scan: project => scanSkills({ bridgeId, project }) });
     const dispatchCommand = async (message: VerifiedApplication): Promise<ApplicationJson> => {
       if (!ready) return { type: 'command_response', response: { requestId: message.envelope.messageId, success: false, error: 'bridge_offline' } };
       const route = message.application.route;
@@ -1417,7 +1419,7 @@ program
         return { type: 'command_response', response: { requestId: route.requestId, success: true } };
       }
       let result: CommandResponse | undefined;
-      await createCommandHandler({ bridgeId, peerControl, hostResources, dashboardEventPosition: () => localApiServer.dashboardEventPosition(), dashboardEvents: (after, epoch) => localApiServer.dashboardEvents(after, epoch), projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
+      await createCommandHandler({ bridgeId, peerControl, hostResources, skills, dashboardEventPosition: () => localApiServer.dashboardEventPosition(), dashboardEvents: (after, epoch) => localApiServer.dashboardEvents(after, epoch), projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
         discussionSession: findDiscussionSession, observeProject, security, sessionController, attentionStore, updates, updateEffects, pullRequestStatuses,
         directAddress: () => addressed?.address() ?? null, loopbackPort: hookPort, pullRequestReview,
         modelRouting: () => modelRouting,
@@ -1438,7 +1440,7 @@ program
     };
     localApiServer.setSecurity(security, { protocolVersion: 1, ownerId: auth.ownerId, bridgeId, endpoint: security.endpoint,
       relayUserId: userId }, dispatchCommand, updateEffects);
-    localApiServer.setPeerControl(peerControl, peerLinks, join(dataDir, 'folder-transfers'), peerCache.list, hostResources);
+    localApiServer.setPeerControl(peerControl, peerLinks, join(dataDir, 'folder-transfers'), peerCache.list, hostResources, skills);
     localApiServer.startInstructionSync(security.bridgeId);
     if (workspaceRuntime) {
       workspaceBrowserGateway = await startWorkspaceBrowserGateway(workspaceRuntime, hookPort, loopbackServer);

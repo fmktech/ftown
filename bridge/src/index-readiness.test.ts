@@ -107,6 +107,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const sessionController = {};
     const peerControl = {};
     const hostResources = async () => ({});
+    const skills = {};
     const projectBoards = {}; const storageMoves = {};
     const findDiscussionSession = async () => null;
     const observeProject = async () => ({});

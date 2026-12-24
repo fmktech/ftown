@@ -4,6 +4,7 @@ import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-c
 import { ProjectBoardChanged } from './project-board-store.js';
 import { parseSecureEnvelope } from './security/crypto.js';
 import { PEER_BROWSER_PACKET, PEER_ROUTE_LIMIT, peerRouteChannel } from './protocol/peer-routing.js';
+import { skillsRequest, type SkillService } from './skill-inventory.js';
 import type { PeerControl } from './peer-control.js';
 import type { ApplicationJson, DashboardEventPosition, VerifiedApplication } from './security/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
@@ -90,6 +91,8 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   dashboardEvents?: (after: number, epoch: string | null) => Promise<ApplicationJson>;
   peerControl?: Pick<PeerControl, 'list' | 'directHttp'>;
   hostResources?: ReturnType<typeof import('./host-resources.js').hostResourceSampler>;
+  /** Lists this computer's agent skills. */
+  skills?: SkillService;
   sessionController: SessionController;
   pullRequestStatuses?: PullRequestStatusService;
   pullRequestReview?: PrReviewService;
@@ -409,6 +412,16 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           if (scope !== 'bridge' && scope !== 'global') throw new Error('Invalid instruction scope');
           if (writing && typeof text !== 'string') throw new Error('Expected Markdown text');
           const data = writing ? saveInstructions(scope, text as string) : readRevision(scope);
+          response = { requestId: command.requestId, success: true, data };
+          break;
+        }
+        case 'list_skills': {
+          if (!verified || !deps.security || payloadBridgeId !== bridgeId) throw new BridgeSecurityError('approval_required');
+          await deps.security.policy.revalidate(verified.principal, 'read');
+          if (!deps.skills) throw new Error('Skills unavailable');
+          const { bridgeId: _target, ...query } = command.payload as Record<string, unknown>;
+          const data = await deps.skills.page(skillsRequest(query));
+          await deps.security.policy.revalidate(verified.principal, 'read');
           response = { requestId: command.requestId, success: true, data };
           break;
         }
