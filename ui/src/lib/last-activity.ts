@@ -17,6 +17,14 @@ export function mergeActivityTime(known: number | undefined, incoming: number, c
   return Math.max(known, incoming);
 }
 
+/**
+ * The offset after an event. An event cannot come from the computer's future, so a time ahead of its clock means that clock was
+ * set forward. A clock set back looks the same as replayed history and waits for the next summary.
+ */
+export function offsetAfterEvent(offset: number | undefined, at: number, receivedAt: number): number | undefined {
+  return offset !== undefined && at - receivedAt > offset + FUTURE_TOLERANCE_MS ? at - receivedAt : offset;
+}
+
 function parseTime(value: unknown): number | null {
   const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
   return Number.isFinite(time) ? time : null;

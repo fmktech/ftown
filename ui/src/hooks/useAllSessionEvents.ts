@@ -7,7 +7,7 @@ import { Session } from "@/types";
 import { clearsManualInputNotice, isAskUserQuestionTool, parseLenientPrompt, hookEventToActivity, extractManualInputNotice, extractToolLabel, isDurableNotice, isWithParentNotice, type ManualInputNotice } from "@/lib/hook-events";
 import type { AnswerSessionAttentionPayload, AttentionAnswerDelivery, AttentionAnswerEntry, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
 import { validateAttentionAnswer } from "../../../bridge/src/attention-prompt";
-import { eventTime, mergeActivityTime, readActivityReport, type LastActivity } from "@/lib/last-activity";
+import { eventTime, mergeActivityTime, offsetAfterEvent, readActivityReport, type LastActivity } from "@/lib/last-activity";
 import { TokenUsage } from "./useSessionEvents";
 import type { BridgeRpc } from "./useBridgeRpc";
 import type { CommandResponse, PersistedSessionAttention, SessionAttentionResponse } from "@/types";
@@ -717,11 +717,18 @@ export function useAllSessionEvents(
       const attention = extractManualInputNotice(msg.eventName, msg.data);
       const activity = hookEventToActivity(msg.eventName, msg.data);
       const at = activity ? eventTime(msg) : null;
-      if (at !== null) setActivityTimes(prev => {
-        const known = prev.get(sessionId)?.at;
-        const merged = mergeActivityTime(known, at);
-        return merged === known ? prev : new Map(prev).set(sessionId, { at: merged, bridgeId });
-      });
+      if (at !== null) {
+        const receivedAt = Date.now();
+        setClockOffsets(prev => {
+          const offset = offsetAfterEvent(prev.get(bridgeId), at, receivedAt);
+          return offset === undefined || offset === prev.get(bridgeId) ? prev : new Map(prev).set(bridgeId, offset);
+        });
+        setActivityTimes(prev => {
+          const known = prev.get(sessionId)?.at;
+          const merged = mergeActivityTime(known, at);
+          return merged === known ? prev : new Map(prev).set(sessionId, { at: merged, bridgeId });
+        });
+      }
       if ((attention && !attention.attentionId) || msg.eventName === "UserPromptSubmit" || msg.eventName === "beforeSubmitPrompt") {
         observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
       }

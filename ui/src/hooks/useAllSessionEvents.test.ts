@@ -1654,4 +1654,15 @@ describe("last activity", () => {
     await settle();
     expect(h.result.current.lastActivity.size).toBe(0);
   });
+
+  it("follows a computer's clock that is set forward while the dashboard is open", async () => {
+    vi.useFakeTimers({ now: noon, toFake: ["Date"] });
+    const h = durableSetup(async () => report(noon - 60_000, noon));
+    await settle(); await settle();
+    act(() => publishAt(h, "UserPromptSubmit", noon + 7_200_000));
+    expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon + 7_200_000, offset: 7_200_000 });
+    // Replayed history says nothing about the clock.
+    act(() => publishAt(h, "Stop", noon - 3_600_000));
+    expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon + 7_200_000, offset: 7_200_000 });
+  });
 });
