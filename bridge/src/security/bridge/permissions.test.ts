@@ -216,3 +216,11 @@ test('peer forward tunnel setup is a read-class POST with no query and no other 
   }
   assert.throws(() => classifyHttp('POST', '/api/peers/forward?x=1'), { code: 'permission_denied' });
 });
+
+test('pasting an image needs the same permission as typing into that session', () => {
+  const typing = classifyTerminal('input').permission;
+  for (const command of ['upload_session_image', 'paste_session_images']) {
+    assert.deepEqual(classifyCommand(command, { bridgeId: 'bridge', sessionId: 'session' }), { permission: typing, mutating: true, operation: command, sessionId: 'session' });
+    for (const payload of [undefined, {}, { sessionId: '../other' }, { sessionId: 'a'.repeat(201) }]) assert.throws(() => classifyCommand(command, payload), { code: 'permission_denied' });
+  }
+});

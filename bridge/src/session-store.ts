@@ -140,6 +140,24 @@ export class SessionStore {
     }
   }
 
+  /**
+   * Runs a write inside an existing session folder, in order with the store's own writes. Answers null when the session was removed,
+   * so a late write can never bring its folder back.
+   */
+  async inSessionDir<T>(sessionId: string, task: (dir: string) => Promise<T>): Promise<T | null> {
+    let result: T | null = null;
+    await this.withSessionWrite(sessionId, async () => {
+      if (this.retiredSessionIds.has(sessionId) || !existsSync(this.sessionFilePath(sessionId))) return;
+      result = await task(this.sessionDir(sessionId));
+    });
+    return result;
+  }
+
+  /** The IDs that have a session folder. */
+  async sessionIds(): Promise<string[]> {
+    try { return await readdir(this.sessionsDir); } catch { return []; }
+  }
+
   isRetired(sessionId: string): boolean {
     return this.retiredSessionIds.has(sessionId);
   }
