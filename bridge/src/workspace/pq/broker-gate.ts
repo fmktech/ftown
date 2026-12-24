@@ -14,11 +14,19 @@ export class BrokerCooldownError extends Error {
   constructor(readonly retryAt: number) { super('The relay broker is unavailable; waiting before the next request'); this.name = 'BrokerCooldownError'; }
 }
 
-interface Gate { failures: number; until: number; round: number }
+const RATE_WINDOW_MS = 60_000;
+
+interface Gate { failures: number; until: number; round: number; sent: number[] }
 const gates = new Map<string, Gate>();
 
 /** Tests share one process and often one broker origin. */
 export function resetBrokerGates(): void { gates.clear(); }
+
+/** How many requests this process or page sent to the broker within the last minute, of any kind. */
+export function recentBrokerRequests(endpoint: string | URL): number {
+  const since = performance.now() - RATE_WINDOW_MS;
+  return gates.get(new URL(String(endpoint)).origin)?.sent.filter(at => at > since).length ?? 0;
+}
 
 export async function brokerFetch(
   endpoint: string | URL, init: RequestInit, fetcher: (input: string, init: RequestInit) => Promise<Response>,
@@ -26,7 +34,7 @@ export async function brokerFetch(
   const url = String(endpoint);
   const { origin } = new URL(url);
   let gate = gates.get(origin);
-  if (!gate) { gate = { failures: 0, until: 0, round: 0 }; gates.set(origin, gate); }
+  if (!gate) { gate = { failures: 0, until: 0, round: 0, sent: [] }; gates.set(origin, gate); }
   const current = gate;
   const now = Date.now();
   // A cool-down longer than the maximum means the clock moved back.
@@ -40,6 +48,8 @@ export async function brokerFetch(
     const wait = Math.max(minimum, Math.min(MAX_BROKER_COOLDOWN_MS, FIRST_COOLDOWN_MS * 2 ** Math.min(current.failures++, 10)));
     current.until = Date.now() + Math.round(wait * (0.8 + Math.random() * 0.4));
   };
+  const sentAt = performance.now();
+  current.sent = [...current.sent.filter(at => at > sentAt - RATE_WINDOW_MS), sentAt];
   let response: Response;
   try { response = await fetcher(url, init); }
   catch (error) {

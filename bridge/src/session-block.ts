@@ -66,6 +66,8 @@ export interface SessionFailureDeps {
   listMail?(sessionId: string): Promise<Array<{ from: string; type: string }>>;
   acceptMail(parent: Session, body: { from: string; fromName?: string; type: 'escalation'; idempotencyKey: string; body: string }): Promise<{ ok: boolean; queued?: boolean; error?: string }>;
   recordAttention(sessionId: string, input: { title: string; message: string; notificationId: string }): Promise<boolean>;
+  /** Closes the notices made by recordAttention. */
+  closeBlockNotices?(sessionId: string): Promise<void>;
   now?: () => Date;
   debounceMs?: number;
 }
@@ -243,6 +245,8 @@ export class SessionFailureMonitor {
   private readonly observed = new Set<string>();
   /** When each limit without a reset time was last reported, by session and transition key. */
   private readonly reported = new Map<string, Map<string, number>>();
+  /** When a turn last failed on a limit. A login block that is met again keeps the time of its first failure. */
+  private readonly failedAt = new Map<string, number>();
   private readonly debounceMs: number;
 
   constructor(private readonly deps: SessionFailureDeps) {
@@ -276,6 +280,7 @@ export class SessionFailureMonitor {
       const reason = TURN_ERRORS[error];
       const line = message.split('\n')[0].trim() || error;
       const hit = detectLimit(session.shellType, message, this.now()) ?? (reason && { reason, line });
+      if (hit) this.failedAt.set(sessionId, this.now().getTime());
       if (hit) await this.apply(session, classifyFailure({ session, screen: message, hasResult: false, now: this.now(), hit }));
     });
   }
@@ -285,15 +290,19 @@ export class SessionFailureMonitor {
    * model answered, which a prompt does not show.
    */
   async agentWorks(sessionId: string, sign: 'prompt' | 'tool' | 'ended'): Promise<void> {
-    if (sign === 'ended') this.reported.delete(sessionId);
     const over = (session: Session | null): session is Session => limitReason(session?.block?.reason) && session?.status === 'running'
       && (sign !== 'prompt' || session.block!.reason !== 'auth')
       // Hooks of the turn that failed may arrive after its end.
-      && this.now().getTime() - Date.parse(session.block!.detectedAt) >= LATE_HOOK_MS;
-    if (!over(await this.deps.loadSession(sessionId))) return;
+      && this.now().getTime() - Math.max(Date.parse(session.block!.detectedAt), this.failedAt.get(sessionId) ?? 0) >= LATE_HOOK_MS;
+    if (sign !== 'ended' && !over(await this.deps.loadSession(sessionId))) return;
     await this.deps.withSessionWrite(sessionId, async () => {
       const session = await this.deps.loadSession(sessionId);
       if (over(session)) await this.clear(session);
+      // A block that is still there means that this is a late hook of the turn that failed.
+      if (sign !== 'ended' || session?.status !== 'running' || session.block) return;
+      this.reported.delete(sessionId);
+      // Not already when a prompt lifts the mark: if the turn fails again, that is not reported anew, so the person needs the first notice.
+      await this.deps.closeBlockNotices?.(sessionId);
     });
   }
 

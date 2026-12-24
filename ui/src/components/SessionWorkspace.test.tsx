@@ -1648,6 +1648,39 @@ describe('a child item in the side pane', () => {
     expect(within(overview()!).getByRole('button', { name: 'View Worker' })).toBeTruthy();
   });
 
+  it.each(layouts)('$layout: a child item closed with typed text stays, is the way back after its pane was left, and goes when it is closed', ({ width }) => {
+    const { set } = mount({ entries: [childEntry(worker, 'a'), childEntry(helper, 'b')], width });
+    openFrom('Worker');
+    fireEvent.change(reply('Worker'), { target: { value: 'half' } });
+    reply('Worker').focus();
+    set({ entries: [childEntry(helper, 'b')], width });
+    expect(document.activeElement).toBe(reply('Worker'));
+    expect(within(childPane('Worker')!).getByRole('status').textContent).toContain('This item is closed.');
+    fireEvent.keyDown(reply('Worker'), { key: 'Escape' });
+    expect(childPane('Worker')).toBeNull();
+    expect(within(overview()!).queryByRole('button', { name: 'View Worker' })).toBeNull();
+    openFrom('Helper');
+    expect(reply('Helper').value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Close waiting' }));
+    fireEvent.click(viewTab('Waiting'));
+    expect(reply('Worker').value).toBe('half');
+    fireEvent.click(within(childPane('Worker')!).getByRole('button', { name: 'Close' }));
+    expect(childPane('Worker')).toBeNull();
+    expect(overview()).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Waiting' })).toBeNull();
+  });
+
+  it('a closed child item with typed text does not follow to another manager', () => {
+    const { set } = mount({ entries: [childEntry(worker, 'a')] });
+    openFrom('Worker');
+    fireEvent.change(reply('Worker'), { target: { value: 'half' } });
+    set({ entries: [] });
+    expect(childPane('Worker')).toBeTruthy();
+    set({ entries: [], session: { ...boss, id: 'other', name: 'Other' } });
+    expect(childPane('Worker')).toBeNull();
+    expect(document.querySelector('[data-child-item]')).toBeNull();
+  });
+
   it('keeps reading the board behind the pane, so an item known only from the board closes when it is answered elsewhere', async () => {
     resizeTo(900);
     vi.useFakeTimers();
