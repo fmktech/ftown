@@ -136,10 +136,14 @@ printf "%s\n" "$PROJECT" > "$LOCK/project"
 printf "%s\n" "$$" > "$LOCK/pid"
 if [[ ! -d "$FTOWN_CAPTURE_DIR" ]]; then mkdir -- "$FTOWN_CAPTURE_DIR"; fi
 
+# env.sh drops every inherited FTOWN_* variable; the capture spec needs these three.
+capture_env=("FTOWN_CAPTURE_DIR=$FTOWN_CAPTURE_DIR" "FTOWN_CAPTURE_OPENAI_KEY_FILE=$FTOWN_CAPTURE_OPENAI_KEY_FILE"
+  "FTOWN_CAPTURE_CLAUDE_TOKEN_FILE=$FTOWN_CAPTURE_CLAUDE_TOKEN_FILE")
 set -a
 # shellcheck source=e2e/env.sh
 source "$E2E_DIR/env.sh"
 set +a
+export "${capture_env[@]}"
 export BRIDGE_HOME="$E2E_DIR/.bridge-home"
 node <<'JS' || fail "generated local selectors or scratch homes differ from the capture contract"
 const assert=require("node:assert/strict"),path=require("node:path"),fs=require("node:fs"),e=process.env,d=e.E2E_DIR;
