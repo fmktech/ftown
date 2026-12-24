@@ -26,6 +26,7 @@ import {
   stopPanel,
 } from './panel-manager.js';
 
+import { freePort } from '../free-port.test.js';
 import type { ChildProcess } from 'node:child_process';
 
 const execFileP = promisify(execFile);
@@ -199,16 +200,6 @@ function fakeSpawn(
 }
 
 // ---------- misc helpers ----------
-
-async function freePort(): Promise<number> {
-  const server = http.createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address !== null && typeof address === 'object');
-  const port = address.port;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
 
 function pidDead(pid: number): boolean {
   try {

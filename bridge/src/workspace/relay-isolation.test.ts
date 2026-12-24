@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import jwt from 'jsonwebtoken';
 import WebSocket from 'ws';
+import { freePort } from '../free-port.test.js';
 import { RelayClient, type RelayChannel } from './pq/relay-client.js';
 import { RelayStreamMux, type RelayStream } from './pq/relay-stream.js';
 import {
@@ -32,14 +32,6 @@ const sign = (sub: string, extra: Record<string, unknown> = {}, ttlSeconds = 300
   return jwt.sign({ ...extra, sub, iat, exp: iat + ttlSeconds }, secret, { algorithm: 'HS256', ...(audience ? { audience } : {}) });
 };
 const channelOf = (a: Party, b: Party) => relayPairChannel(a.namespace, a.address, b.address);
-
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as { port: number }).port;
-  await new Promise(resolve => server.close(resolve));
-  return port;
-}
 
 /** Raw Centrifugo JSON protocol client, so exact error codes can be asserted. */
 class Raw {

@@ -14,6 +14,7 @@ import { HEAD_ANNOUNCE_MAX_AGE_MS, verifyHeadAnnouncement, type HeadAnnouncement
 import type { LedgerCheckpoint } from './security/ledger/protocol.js';
 import type { ServerLedgerRead } from './security/bridge/security.js';
 import type { EndpointPublic } from './security/protocol.js';
+import { waitUntil } from './wait-until.test.js';
 
 const API = 'https://ftown.example';
 const ACCOUNT = 'A'.repeat(43);
@@ -549,10 +550,6 @@ describe('createAccountRelay: head announcements (CONTRACT §13)', () => {
       revokedDeviceIds: [], revokedBridgeIds: [] } satisfies LedgerCheckpoint;
     return { r, sec, timers, logs, published, fetcher, checkpoint };
   }
-  /** Signing is real WebCrypto work: wait until `done` holds (bounded). */
-  async function until(done: () => boolean): Promise<void> {
-    for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 1));
-  }
   /** A received announcement (shape only: the fake security judges it). */
   const received = (keyId: string, n: number, kind: 'device' | 'bridge' = 'device'): { type: 'head_announcement'; announcement: HeadAnnouncement } => ({
     type: 'head_announcement',
@@ -562,7 +559,7 @@ describe('createAccountRelay: head announcements (CONTRACT §13)', () => {
   it('announces a signed head when the ledger channel subscribes; callers never wait for it', async () => {
     const { r, published, timers, checkpoint } = await announcing();
     assert.equal(r.onLedgerSubscribed(), undefined);
-    await until(() => published.length === 1);
+    await waitUntil(() => published.length === 1);
     assert.equal(published.length, 1);
     const [announcement] = published;
     assert.deepEqual({ ...announcement, signature: '' }, {
@@ -575,7 +572,7 @@ describe('createAccountRelay: head announcements (CONTRACT §13)', () => {
   it('announces after every adopt, at most once per 5 s, coalescing to the latest head', async () => {
     const { r, sec, published, timers } = await announcing();
     r.onLedgerSubscribed();
-    await until(() => published.length === 1);
+    await waitUntil(() => published.length === 1);
     sec.adopt(head(2), 4);
     sec.adopt(head(3), 5);
     sec.adopt(head(4), 6);
@@ -584,12 +581,12 @@ describe('createAccountRelay: head announcements (CONTRACT §13)', () => {
     const announceTimers = timers.live().filter(timer => timer.at - timers.clock.t === HEAD_ANNOUNCE_SPACING_MS);
     assert.equal(announceTimers.length, 1, 'one pending announcement, not three');
     while (timers.live().length > 0) { timers.fire(); await settle(); }
-    await until(() => published.length === 2);
+    await waitUntil(() => published.length === 2);
     assert.deepEqual(published.map(item => [item.head, item.revision]), [[head(1), 3], [head(4), 6]]);
     // A quiet 5 s later the next adopt is announced at once.
     timers.clock.t += HEAD_ANNOUNCE_SPACING_MS;
     sec.adopt(head(5), 7);
-    await until(() => published.length === 3);
+    await waitUntil(() => published.length === 3);
     assert.deepEqual(published.map(item => item.revision), [3, 6, 7]);
   });
 
@@ -619,33 +616,33 @@ describe('createAccountRelay: head announcements (CONTRACT §13)', () => {
     assert.deepEqual(logs, []);
     r.setLedgerPublisher(async announcement => { published.push(announcement); });
     sec.adopt(head(3), 5);
-    await until(() => published.length === 1);
+    await waitUntil(() => published.length === 1);
     assert.deepEqual(published.map(item => item.revision), [5]);
   });
 
   it('a failed publish is ignored (best effort) and logged at most once a minute', async () => {
     const { r, sec, published, timers, logs } = await announcing('fail');
     r.onLedgerSubscribed();
-    await until(() => logs.length === 1);
+    await waitUntil(() => logs.length === 1);
     assert.equal(logs.length, 1);
     assert.match(logs[0], /Could not announce the ledger head: Ledger channel not subscribed/);
     for (let i = 0; i < 5; i++) {
       timers.clock.t += HEAD_ANNOUNCE_SPACING_MS;
       sec.adopt(head(10 + i), 10 + i);
-      await until(() => published.length === 2 + i);
+      await waitUntil(() => published.length === 2 + i);
     }
     assert.equal(published.length, 6);
     assert.equal(logs.length, 1, 'no second line within the minute');
     timers.clock.t += HEAD_ANNOUNCE_WARN_SPACING_MS;
     sec.adopt(head(20), 20);
-    await until(() => logs.length === 2);
+    await waitUntil(() => logs.length === 2);
     assert.equal(logs.length, 2);
   });
 
   it('stop cancels a pending announcement and unsubscribes from the head signal', async () => {
     const { r, sec, published, timers } = await announcing();
     r.onLedgerSubscribed();
-    await until(() => published.length === 1);
+    await waitUntil(() => published.length === 1);
     sec.adopt(head(2), 4);
     r.stop();
     assert.deepEqual(timers.live(), []);

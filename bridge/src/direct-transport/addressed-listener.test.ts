@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { createSocket } from 'node:dgram';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +7,7 @@ import { PeerConnection, cleanup } from 'node-datachannel';
 import { ADDRESSED_CHANNEL_ID, ADDRESSED_UFRAG_PREFIX } from './contract.js';
 import { loadOrCreateDtlsIdentity } from './dtls-identity.js';
 import { AddressedListener, addressedPairId, inferredOffer, parseAddressedRequest, type AddressedConnection, type AddressedConnectionConfig, type AddressedMux, type UnhandledStunRequest } from './addressed-listener.js';
+import { freePort } from '../free-port.test.js';
 import type { DirectDataChannel } from './peer-manager.js';
 
 // The library keeps worker threads alive until told to stop; without this the test process never exits.
@@ -127,14 +127,6 @@ test('stopping the listener stops the port and ignores later requests', () => {
 });
 
 /** A UDP port that was free a moment ago. */
-async function freePort(): Promise<number> {
-  const socket = createSocket('udp4');
-  await new Promise<void>(resolve => socket.bind(0, '127.0.0.1', resolve));
-  const { port } = socket.address();
-  await new Promise<void>(resolve => socket.close(() => resolve()));
-  return port;
-}
-
 test('a real connection opens with no signaling: the client knows only the address, port and fingerprint', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ftown-addressed-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
