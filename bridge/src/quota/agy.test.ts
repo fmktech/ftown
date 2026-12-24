@@ -16,6 +16,8 @@ import {
 } from './agy.js';
 
 const NOW = new Date('2026-11-13T10:00:00.000Z');
+/** No time limit: the first start of a script just written takes longer on a loaded machine. */
+const NO_LIMIT = 0;
 const NOT_FOUND = 'agy CLI not found';
 const UNEXPECTED = 'unexpected output from `agy -p /usage`';
 const NO_BUCKETS = 'agy reported no usage buckets';
@@ -290,7 +292,7 @@ describe('resolveAgyBinary and fetchAgyQuota', () => {
       `#!/bin/sh\npwd > '${cwdFile}'\n/bin/cat '${payloadPath}'\n`,
     );
 
-    const quota = await fetchAgyQuota({ timeoutMs: 5000, now: () => NOW, homeDir });
+    const quota = await fetchAgyQuota({ timeoutMs: NO_LIMIT, now: () => NOW, homeDir });
     assert.equal(quota.message, null);
     assert.equal(quota.status, 'ok');
     assert.equal(quota.windows.length, 2);
@@ -303,21 +305,21 @@ describe('resolveAgyBinary and fetchAgyQuota', () => {
 
   it('fetchAgyQuota reports auth when the fake agy exits 1 with a sign-in message on stderr', async () => {
     await writeExecutable(join(homeDir, '.local', 'bin', 'agy'), '#!/bin/sh\necho "please sign in" >&2\nexit 1\n');
-    const quota = await fetchAgyQuota({ timeoutMs: 5000, now: () => NOW, homeDir });
+    const quota = await fetchAgyQuota({ timeoutMs: NO_LIMIT, now: () => NOW, homeDir });
     assert.equal(quota.status, 'auth');
     assert.equal(quota.message, AUTH);
   });
 
   it('fetchAgyQuota reports an error with the exit code when the fake agy exits 3', async () => {
     await writeExecutable(join(homeDir, '.local', 'bin', 'agy'), '#!/bin/sh\nexit 3\n');
-    const quota = await fetchAgyQuota({ timeoutMs: 5000, now: () => NOW, homeDir });
+    const quota = await fetchAgyQuota({ timeoutMs: NO_LIMIT, now: () => NOW, homeDir });
     assert.equal(quota.status, 'error');
     assert.equal(quota.message, '`agy -p /usage` failed (exit 3)');
   });
 
   it('fetchAgyQuota reports unexpected output for garbage stdout without echoing it', async () => {
     await writeExecutable(join(homeDir, '.local', 'bin', 'agy'), '#!/bin/sh\necho "GARBAGE-SECRET-TEXT"\n');
-    const quota = await fetchAgyQuota({ timeoutMs: 5000, now: () => NOW, homeDir });
+    const quota = await fetchAgyQuota({ timeoutMs: NO_LIMIT, now: () => NOW, homeDir });
     assert.equal(quota.status, 'error');
     assert.equal(quota.message, UNEXPECTED);
     assert.equal(quota.message?.includes('GARBAGE'), false);

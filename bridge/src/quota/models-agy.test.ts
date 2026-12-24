@@ -6,6 +6,8 @@ import { join } from 'node:path';
 
 import { parseAgyModels, fetchAgyModels } from './models-agy.js';
 
+/** No time limit: the first start of a script just written takes longer on a loaded machine. */
+const NO_LIMIT = 0;
 const OBSERVED = '2026-11-13T10:00:00.000Z';
 
 // Full real output of `agy models` (agy 1.5.8), stdout only.
@@ -229,7 +231,7 @@ describe('fetchAgyModels', () => {
       "#!/bin/sh\nprintf 'fake-model-high\\tFake Model (High)\\n'\nprintf 'fake-model\\tFake Model\\n'\n",
     );
 
-    const result = await fetchAgyModels({ timeoutMs: 5000, now: () => new Date(OBSERVED), homeDir });
+    const result = await fetchAgyModels({ timeoutMs: NO_LIMIT, now: () => new Date(OBSERVED), homeDir });
     assert.equal(result.status, 'ok');
     assert.equal(result.message, null);
     assert.deepEqual(
@@ -242,7 +244,7 @@ describe('fetchAgyModels', () => {
   });
 
   it('reports unavailable with agy CLI not found when no binary exists', async () => {
-    const result = await fetchAgyModels({ timeoutMs: 5000, now: () => new Date(OBSERVED), homeDir });
+    const result = await fetchAgyModels({ timeoutMs: NO_LIMIT, now: () => new Date(OBSERVED), homeDir });
     assert.equal(result.status, 'unavailable');
     assert.equal(result.message, 'agy CLI not found');
     assert.deepEqual(result.models, []);

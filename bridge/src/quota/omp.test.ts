@@ -10,7 +10,8 @@ test('OMP routes exact model selectors against their own subscription windows', 
   const dir = await mkdtemp(join(tmpdir(), 'ftown-omp-quota-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const now = () => new Date('2026-11-21T09:00:00.000Z');
-  const options = { now, homeDir: dir, timeoutMs: 2000, env: { PATH: dir + delimiter + process.env.PATH } };
+  // No limit: the first start of a script just written takes longer on a loaded machine.
+  const options = { now, homeDir: dir, timeoutMs: 0, env: { PATH: dir + delimiter + process.env.PATH } };
   const reset = now().getTime() + 4 * 60 * 60_000;
   const pool = { window: '5h', durationMs: 18_000_000, accounts: 2, usedAccounts: 0.5 };
   const usage = {

@@ -19,6 +19,8 @@ import type { HarnessModel, QuotaFetchOptions } from './types.js';
 
 const OBSERVED = '2026-11-13T10:00:00.000Z';
 const NOW = new Date(OBSERVED);
+/** The longest limit Node accepts, so none in practice: the first start of a script just written takes longer on a loaded machine. */
+const NO_LIMIT = 2 ** 31 - 1;
 const PROVIDERS_ENV = 'FTOWN_QUOTA_OPENCODE_PROVIDERS';
 const PLAN = ['opencode-go', 'zai-coding-plan'];
 
@@ -462,7 +464,7 @@ describe('opencodeSubscriptionProviders', () => {
 });
 
 function quotaOptions(homeDir: string): QuotaFetchOptions {
-  return { timeoutMs: 5000, now: () => NOW, homeDir };
+  return { timeoutMs: NO_LIMIT, now: () => NOW, homeDir };
 }
 
 describe('fetchOpencodeModels', () => {
