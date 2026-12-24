@@ -167,7 +167,7 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
         {workspace && !workspace.privateOnly && !workspace.connecting && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>{workspace.needsUnlock ? "Unlock with passkey" : "Connect"}</button>}
         {(!workspace || workspace.online) && <>
           {sample ? <Load sample={sample} /> : <p className="computer-load-empty">Load unavailable</p>}
-          <p className="computer-version">{workspace?.online && workspace.path && `${workspace.path} · `}<span>{version ? `ftown ${version}` : "ftown version unknown"}</span>{version && !runningVersion && " (last reported)"}</p>
+          <p className="computer-version">{workspace?.online && workspace.path && <><span>{workspace.path}</span> · </>}<span>{version ? `ftown ${version}` : "ftown version unknown"}</span>{version && !runningVersion && " (last reported)"}</p>
           <div role="toolbar" aria-label={`Actions for ${bridge.label}`} className="computer-toolbar"
             onKeyDown={event => {
               if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;

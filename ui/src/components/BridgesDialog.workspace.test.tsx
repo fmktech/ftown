@@ -16,6 +16,7 @@ it('shows the private computer in the total and reserves Connect for browser-rea
   render(<BridgesDialog computers={computers} resources={new Map()} connect={action} create={action}
     updates={action} security={action} routing={action} instructions={action} close={action} />);
   expect(screen.getByText('1 online · 4 total')).toBeTruthy();
+  expect(screen.getByText('Encrypted relay')).toBeTruthy();
   const privateComputer = within(screen.getByRole('region', { name: 'Mac Studio' }));
   expect(privateComputer.getByText('Private network only')).toBeTruthy();
   expect(privateComputer.queryByRole('button', { name: 'Connect' })).toBeNull();
