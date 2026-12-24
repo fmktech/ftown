@@ -246,7 +246,11 @@ export function useAllSessionEvents(
   directOnlyBridgeIds?: ReadonlySet<string>,
 ): AllSessionEvents {
   const [activityMap, setActivityMap] = useState<Map<string, SessionActivity>>(new Map());
-  const [lastActivity, setLastActivity] = useState<ReadonlyMap<string, LastActivity>>(new Map());
+  const [activityTimes, setActivityTimes] = useState<ReadonlyMap<string, { at: number; bridgeId: string }>>(new Map());
+  // Per computer, not per session: it also places the events of sessions that no summary has covered.
+  const [clockOffsets, setClockOffsets] = useState<ReadonlyMap<string, number>>(new Map());
+  const lastActivity = useMemo(() => new Map([...activityTimes].map(([id, { at, bridgeId }]): [string, LastActivity] =>
+    [id, { at, offset: clockOffsets.get(bridgeId) }])), [activityTimes, clockOffsets]);
   const subsRef = useRef(new Map<string, AttentionSubscription>());
   const clientRef = useRef(client);
   const userIdRef = useRef(userId);
@@ -380,14 +384,14 @@ export function useAllSessionEvents(
           || typeof data.summary !== "object" || Array.isArray(data.summary)) return null;
         const requested = new Set(batch.map(session => session.id));
         const report = readActivityReport(data, requested, Date.now());
-        if (report) setLastActivity(prev => {
-          const next = new Map(prev);
-          for (const id of requested) {
-            const at = report.times.get(id) ?? prev.get(id)?.at;
-            if (at !== undefined) next.set(id, { at: mergeActivityTime(prev.get(id)?.at, at, report.now), offset: report.offset });
-          }
-          return next;
-        });
+        if (report) {
+          setClockOffsets(prev => prev.get(bridgeId) === report.offset ? prev : new Map(prev).set(bridgeId, report.offset));
+          setActivityTimes(prev => {
+            const next = new Map(prev);
+            for (const [id, at] of report.times) next.set(id, { at: mergeActivityTime(prev.get(id)?.at, at, report.now), bridgeId });
+            return next;
+          });
+        }
         for (const [id, value] of Object.entries(data.summary)) {
           if (!requested.has(id) || !value || typeof value !== "object" || Array.isArray(value)) return null;
           const row = value as Record<string, unknown>;
@@ -713,10 +717,10 @@ export function useAllSessionEvents(
       const attention = extractManualInputNotice(msg.eventName, msg.data);
       const activity = hookEventToActivity(msg.eventName, msg.data);
       const at = activity ? eventTime(msg) : null;
-      if (at !== null) setLastActivity(prev => {
-        const known = prev.get(sessionId);
-        const merged = mergeActivityTime(known?.at, at);
-        return merged === known?.at ? prev : new Map(prev).set(sessionId, { ...known, at: merged });
+      if (at !== null) setActivityTimes(prev => {
+        const known = prev.get(sessionId)?.at;
+        const merged = mergeActivityTime(known, at);
+        return merged === known ? prev : new Map(prev).set(sessionId, { at: merged, bridgeId });
       });
       if ((attention && !attention.attentionId) || msg.eventName === "UserPromptSubmit" || msg.eventName === "beforeSubmitPrompt") {
         observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
@@ -887,7 +891,8 @@ export function useAllSessionEvents(
     subscriptionReadiness.current.clear();
     activityOwner.current = { client, user: userId };
     setActivityMap(new Map());
-    setLastActivity(new Map());
+    setActivityTimes(new Map());
+    setClockOffsets(new Map());
   }, [client, userId, unsubscribe]);
 
   const reconcileBridge = useCallback((bridgeId: string) => {

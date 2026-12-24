@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   sessions: [] as Session[],
   bridges: [{ clientId: "client-a", bridgeId: "bridge-a", hostname: "alpha", connectedAt: "2026-10-16T00:00:00Z" }],
   activity: new Map<string, SessionActivity>(),
+  lastActivity: new Map<string, { at: number; offset?: number }>(),
   createSession: vi.fn().mockResolvedValue(undefined),
   handoffSession: vi.fn(),
   stopSession: vi.fn(),
@@ -55,7 +56,7 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
 }) }));
 vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridges, hasBridges: true, prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
-  sessionActivity: state.activity, markSessionIdle: vi.fn(), clearSessionAttention: state.clearSessionAttention, answerSessionAttention: state.answerSessionAttention, answerAttentionItem: state.answerAttentionItem, dismissAttentionItem: state.dismissAttentionItem, refreshSessionAttention: state.refreshSessionAttention,
+  sessionActivity: state.activity, lastActivity: state.lastActivity, markSessionIdle: vi.fn(), clearSessionAttention: state.clearSessionAttention, answerSessionAttention: state.answerSessionAttention, answerAttentionItem: state.answerAttentionItem, dismissAttentionItem: state.dismissAttentionItem, refreshSessionAttention: state.refreshSessionAttention,
 }) }));
 vi.mock("./Terminal", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
@@ -102,6 +103,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value: function(this: HTMLDialogElement) { this.open = false; } });
   vi.clearAllMocks();
   state.activity = new Map();
+  state.lastActivity = new Map();
   state.usageTarget = null;
   state.rpcCommands = [];
   state.createSession.mockResolvedValue(undefined);
@@ -1483,4 +1485,10 @@ it("offers to unlock the bridge that requires a fresh passkey", () => {
   expect(screen.getByText("Mac Studio requires a fresh passkey confirmation.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Unlock with passkey" }));
   expect(connect).toHaveBeenCalledExactlyOnceWith("locked");
+});
+
+it("shows the time since a session's last activity in the list", () => {
+  state.lastActivity = new Map([["ordinary", { at: Date.now() - 12 * 60_000, offset: 0 }]]);
+  dashboard();
+  expect(screen.getByLabelText("Last active 12m ago")).toBeTruthy();
 });

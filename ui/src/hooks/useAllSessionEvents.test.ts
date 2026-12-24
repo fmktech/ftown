@@ -1623,4 +1623,35 @@ describe("last activity", () => {
     act(() => publishAt(h, "AttentionSnapshot", noon + 7_200_000));
     expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon + 3_600_000, offset: 7_200_000 });
   });
+
+  it.each(["a session that appears later", "a session without activity at the first summary"])("knows the time of %s, from its computer's clock", async which => {
+    vi.useFakeTimers({ now: noon, toFake: ["Date"] });
+    const second = { ...sessions[0], id: "later" };
+    const start = which.includes("later") ? sessions : [...sessions, second];
+    const h = durableSetup(async () => ({ requestId: "r", success: true, data: { summary: {}, lastActivity: {}, now: iso(noon + 3_600_000) } }), start);
+    await settle(); await settle();
+    h.rerender({ client: h.client, user: "user", rows: [...sessions, second] });
+    await settle();
+    act(() => publishAt(h, "UserPromptSubmit", noon + 3_600_000 - 1_000));
+    expect(h.result.current.lastActivity.get("later")).toEqual({ at: noon + 3_600_000 - 1_000, offset: 3_600_000 });
+  });
+
+  it("takes a new clock from every summary, drops a time that clock has not reached, and forgets all for another user", async () => {
+    vi.useFakeTimers({ now: noon, toFake: ["Date"] });
+    let answer = report(noon + 7_200_000, noon + 7_200_000);
+    const h = durableSetup(async () => answer);
+    await settle(); await settle();
+    expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon + 7_200_000, offset: 7_200_000 });
+    // The computer's clock was two hours ahead and has been corrected.
+    answer = report(noon - 60_000, noon);
+    await act(async () => { h.reconnect(); }); await settle(); await settle();
+    expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon - 60_000, offset: 0 });
+    // A summary without a time for the session still corrects the clock.
+    answer = { requestId: "r", success: true, data: { summary: {}, lastActivity: {}, now: iso(noon + 5_000) } };
+    await act(async () => { h.reconnect(); }); await settle(); await settle();
+    expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon - 60_000, offset: 5_000 });
+    h.rerender({ client: h.client, user: "someone-else", rows: [] });
+    await settle();
+    expect(h.result.current.lastActivity.size).toBe(0);
+  });
 });
