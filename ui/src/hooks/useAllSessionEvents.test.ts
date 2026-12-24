@@ -1587,3 +1587,40 @@ describe("parent routing applies live (phase B smoke)", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe("last activity", () => {
+  const noon = Date.parse("2026-12-24T12:00:00Z");
+  const iso = (time: number) => new Date(time).toISOString();
+  const report = (time: number, now: number): CommandResponse => ({ requestId: "r", success: true, data: { summary: {}, lastActivity: { agent: iso(time) }, now: iso(now) } });
+  const publishAt = (h: ReturnType<typeof durableSetup>, eventName: string, at?: number) =>
+    h.publications.at(-1)!({ data: { type: "hook_event", eventName, data: {}, ...(at !== undefined && { at: iso(at) }) } });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("replayed history never counts as new activity, and a live event does", async () => {
+    vi.useFakeTimers({ now: noon, toFake: ["Date"] });
+    const h = durableSetup(async () => report(noon - 3 * 3_600_000, noon));
+    await settle(); await settle();
+    const last = () => h.result.current.lastActivity.get("agent");
+    expect(last()).toEqual({ at: noon - 3 * 3_600_000, offset: 0 });
+    act(() => { publishAt(h, "PreToolUse", noon - 4 * 3_600_000); publishAt(h, "Stop", noon - 3 * 3_600_000); });
+    expect(last()?.at).toBe(noon - 3 * 3_600_000);
+    act(() => publishAt(h, "UserPromptSubmit", noon - 1_000));
+    expect(last()).toEqual({ at: noon - 1_000, offset: 0 });
+  });
+
+  it("knows nothing from an older bridge, whose events carry no time", async () => {
+    const h = durableSetup(async () => ({ requestId: "r", success: true, data: { summary: {} } }));
+    await settle(); await settle();
+    act(() => { publishAt(h, "PreToolUse"); publishAt(h, "Stop"); });
+    expect(h.current()?.activity).toBe("idle");
+    expect(h.result.current.lastActivity.size).toBe(0);
+  });
+
+  it("keeps how far the computer's clock is ahead, and ignores events that are not activity", async () => {
+    vi.useFakeTimers({ now: noon, toFake: ["Date"] });
+    const h = durableSetup(async () => report(noon + 3_600_000, noon + 7_200_000));
+    await settle(); await settle();
+    act(() => publishAt(h, "AttentionSnapshot", noon + 7_200_000));
+    expect(h.result.current.lastActivity.get("agent")).toEqual({ at: noon + 3_600_000, offset: 7_200_000 });
+  });
+});

@@ -1,3 +1,4 @@
+import { hookPublication } from './hook-publication.js';
 import { startBrowserRelay, browserRelayAvailable } from './workspace/browser-relay.js';
 import { createBrowserSessionApplication } from './workspace/browser-application.js';
 import { createBrowserRtcAnswerer } from './workspace/browser-rtc.js';
@@ -1243,17 +1244,13 @@ program
     }
 
     localApiServer.on('event', (hookEvent: HookEvent) => {
+      const receivedAt = Date.now();
       let release: () => void;
       try { release = updateAdmission.enter(); } catch { return; }
       pump.withSessionWrite(hookEvent.sessionId, async () => {
         await agentIdPersister.persist(hookEvent);
         const usage = await hookUsagePersister.persist(hookEvent);
-        await centrifugo.publishHookEvent(userId, hookEvent.sessionId, {
-          type: 'hook_event',
-          eventName: hookEvent.eventName,
-          data: hookEvent.data,
-          ...(usage ? { usage } : {}),
-        });
+        await centrifugo.publishHookEvent(userId, hookEvent.sessionId, hookPublication(hookEvent, receivedAt, usage));
       }).catch((err) => {
         console.error(`[Bridge] Failed to handle hook event for ${hookEvent.sessionId}:`, err);
       }).finally(release);

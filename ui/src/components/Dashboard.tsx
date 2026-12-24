@@ -410,7 +410,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   }, [showNavigation, closeNavigation]);
   useEffect(() => { if (isDesktop) setShowNavigation(false); }, [isDesktop]);
 
-  const { sessionActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention } = useAllSessionEvents(client, rawSessions, userId, rpc, directOnlyCommandIds);
+  const { sessionActivity, lastActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention } = useAllSessionEvents(client, rawSessions, userId, rpc, directOnlyCommandIds);
   // When each session's activity became idle: stamped from the live activity map
   // (hook events and optimistic interrupts) and kept for the Overview's `idle <n>m`.
   const [idleSince, setIdleSince] = useState<Record<string, string>>({});
@@ -1490,6 +1490,7 @@ PY`;
               onSetSessionParent={setSessionParent}
               onReorderSessions={handleReorderSessions}
               sessionActivity={sessionActivity}
+              lastActivity={lastActivity}
               collapsed={isDesktop && sidebarCollapsed}
               onHandoff={handleHandoff}
               onDismissBlock={dismissSessionBlock}

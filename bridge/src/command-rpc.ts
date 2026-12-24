@@ -541,15 +541,18 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           if (!deps.attentionStore) throw new AttentionError('attention_not_ready', 'Attention store is not ready', 503);
           await revalidateAttentionRead(deps, verified);
           const summary: Record<string, { attention: AttentionItem; sequence: number }> = {};
+          const lastActivity: Record<string, string> = {};
           for (const sessionId of Array.from(new Set(payload.sessionIds as string[]))) {
             const session = await sessionController.get(sessionId);
             if (!session || session.bridgeId !== bridgeId) continue;
             if (session.status !== 'running' && session.status !== 'pending') continue;
-            const snapshot = await deps.attentionStore.explicitSnapshot(sessionId);
+            const snapshot = await deps.attentionStore.summarySnapshot(sessionId);
+            if (snapshot.lastActivityAt) lastActivity[sessionId] = snapshot.lastActivityAt;
             if (snapshot.attention) summary[sessionId] = { attention: snapshot.attention, sequence: snapshot.sequence };
           }
           await revalidateAttentionRead(deps, verified);
-          response = { requestId: command.requestId, success: true, data: { summary } };
+          response = { requestId: command.requestId, success: true, // `now` lets a reader place these times without trusting that the two clocks agree.
+            data: { summary, lastActivity, now: new Date().toISOString() } };
           if (Buffer.byteLength(JSON.stringify({ type: 'command_response', response }), 'utf8') > ATTENTION_SUMMARY_MAX_BYTES) {
             throw new AttentionError(ATTENTION_SUMMARY_TOO_LARGE, 'Attention summary is too large; request fewer sessions.', 413);
           }

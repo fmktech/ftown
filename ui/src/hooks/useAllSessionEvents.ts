@@ -7,6 +7,7 @@ import { Session } from "@/types";
 import { clearsManualInputNotice, isAskUserQuestionTool, parseLenientPrompt, hookEventToActivity, extractManualInputNotice, extractToolLabel, isDurableNotice, isWithParentNotice, type ManualInputNotice } from "@/lib/hook-events";
 import type { AnswerSessionAttentionPayload, AttentionAnswerDelivery, AttentionAnswerEntry, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
 import { validateAttentionAnswer } from "../../../bridge/src/attention-prompt";
+import { eventTime, mergeActivityTime, readActivityReport, type LastActivity } from "@/lib/last-activity";
 import { TokenUsage } from "./useSessionEvents";
 import type { BridgeRpc } from "./useBridgeRpc";
 import type { CommandResponse, PersistedSessionAttention, SessionAttentionResponse } from "@/types";
@@ -205,6 +206,8 @@ interface AttentionReadiness {
 
 export interface AllSessionEvents {
   sessionActivity: Map<string, SessionActivity>;
+  /** When each agent last did something. A session is missing while that is not known. */
+  lastActivity: ReadonlyMap<string, LastActivity>;
   /** Optimistically clear a session's activity (e.g. on a local ESC interrupt). */
   markSessionIdle: (sessionId: string) => void;
   clearSessionAttention: (sessionId: string, expected?: ManualInputNotice) => Promise<void>;
@@ -243,6 +246,7 @@ export function useAllSessionEvents(
   directOnlyBridgeIds?: ReadonlySet<string>,
 ): AllSessionEvents {
   const [activityMap, setActivityMap] = useState<Map<string, SessionActivity>>(new Map());
+  const [lastActivity, setLastActivity] = useState<ReadonlyMap<string, LastActivity>>(new Map());
   const subsRef = useRef(new Map<string, AttentionSubscription>());
   const clientRef = useRef(client);
   const userIdRef = useRef(userId);
@@ -375,6 +379,15 @@ export function useAllSessionEvents(
         if (!data || (data.bridgeId !== undefined && data.bridgeId !== bridgeId) || !data.summary
           || typeof data.summary !== "object" || Array.isArray(data.summary)) return null;
         const requested = new Set(batch.map(session => session.id));
+        const report = readActivityReport(data, requested, Date.now());
+        if (report) setLastActivity(prev => {
+          const next = new Map(prev);
+          for (const id of requested) {
+            const at = report.times.get(id) ?? prev.get(id)?.at;
+            if (at !== undefined) next.set(id, { at: mergeActivityTime(prev.get(id)?.at, at, report.now), offset: report.offset });
+          }
+          return next;
+        });
         for (const [id, value] of Object.entries(data.summary)) {
           if (!requested.has(id) || !value || typeof value !== "object" || Array.isArray(value)) return null;
           const row = value as Record<string, unknown>;
@@ -699,6 +712,12 @@ export function useAllSessionEvents(
 
       const attention = extractManualInputNotice(msg.eventName, msg.data);
       const activity = hookEventToActivity(msg.eventName, msg.data);
+      const at = activity ? eventTime(msg) : null;
+      if (at !== null) setLastActivity(prev => {
+        const known = prev.get(sessionId);
+        const merged = mergeActivityTime(known?.at, at);
+        return merged === known?.at ? prev : new Map(prev).set(sessionId, { ...known, at: merged });
+      });
       if ((attention && !attention.attentionId) || msg.eventName === "UserPromptSubmit" || msg.eventName === "beforeSubmitPrompt") {
         observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1);
       }
@@ -868,6 +887,7 @@ export function useAllSessionEvents(
     subscriptionReadiness.current.clear();
     activityOwner.current = { client, user: userId };
     setActivityMap(new Map());
+    setLastActivity(new Map());
   }, [client, userId, unsubscribe]);
 
   const reconcileBridge = useCallback((bridgeId: string) => {
@@ -1120,5 +1140,5 @@ export function useAllSessionEvents(
     await readSnapshot(sessionId, true);
   }, [readSnapshot]);
 
-  return { sessionActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention };
+  return { sessionActivity, lastActivity, markSessionIdle, clearSessionAttention, answerSessionAttention, answerAttentionItem, dismissAttentionItem, refreshSessionAttention };
 }

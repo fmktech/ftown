@@ -14,6 +14,8 @@ import { getSessionDropZone, resolveSessionDrop, type SessionDropZone } from "@/
 import { usePersistentState, stringSetCodec } from "@/lib/use-persistent-state";
 import { parsePullRequestUrl } from "@/lib/pull-request-url";
 import { HarnessIcon } from "./HarnessIcon";
+import { LastActivityAge } from "./LastActivityAge";
+import type { LastActivity } from "@/lib/last-activity";
 import { SessionRowStatus, sessionRowStatus } from "./SessionRowStatus";
 import type { OfflineBridge } from "@/lib/session-reachability";
 import { HandoffDialog } from "./SessionBlockBadge";
@@ -59,6 +61,7 @@ interface SessionListProps {
   onAddSession?: (project: string, parent?: Session) => void;
   onHiddenProjectsChange?: (projects: Set<string>) => void;
   sessionActivity?: Map<string, SessionActivity>;
+  lastActivity?: ReadonlyMap<string, LastActivity>;
   collapsed?: boolean;
   onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void>;
   onDismissBlock?: (session: Session) => Promise<void>;
@@ -71,19 +74,6 @@ type ContextMenuState = { kind: "session"; session: Session; x: number; y: numbe
 type DragState =
   | { kind: "project"; id: string }
   | { kind: "session"; id: string; bridgeId: string };
-
-function formatTimestamp(timestamp: string): string {
-  const date = new Date(timestamp);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-
-  if (diffMins < 1) return "now";
-  if (diffMins < 60) return `${diffMins}m`;
-  const diffHours = Math.floor(diffMins / 60);
-  if (diffHours < 24) return `${diffHours}h`;
-  return `${Math.floor(diffHours / 24)}d`;
-}
 
 interface SessionTreeNode {
   session: Session;
@@ -445,6 +435,7 @@ export function SessionList({
   onSetSessionParent,
   onReorderSessions,
   sessionActivity,
+  lastActivity,
   collapsed,
   onHandoff,
   onDismissBlock,
@@ -805,6 +796,9 @@ export function SessionList({
     }
 
     const hasPullRequest = Boolean(parsePullRequestUrl(session.pullRequestUrl));
+    const activity = sessionActivity?.get(session.id)?.activity;
+    // The spinner already says "now".
+    const working = session.status === "running" && (activity === "thinking" || activity === "tool_use");
     const rowStatus = sessionRowStatus(session, sessionActivity?.get(session.id), offline);
     const indent = 10 + Math.min(depth, 5) * 16;
     // Lines below the name start under it: past the harness icon, and past the fold arrow when there is one.
@@ -927,7 +921,7 @@ export function SessionList({
                 e.stopPropagation();
                 if (!offline) startEditing(session);
               }}
-              title={session.prompt || displayName}
+              title={[session.prompt || displayName, ...(Number.isNaN(Date.parse(session.createdAt)) ? [] : [`Created ${new Date(session.createdAt).toLocaleString()}`])].join("\n")}
               style={{
                 fontWeight: isSelected ? 600 : 400,
                 color: "var(--text-primary)",
@@ -968,8 +962,7 @@ export function SessionList({
             <PullRequestBadgePlaceholder url={session.pullRequestUrl} />
           </span>
           <span className="flex items-center gap-1.5" style={{ gridColumn: 3, paddingLeft: 6 }}>
-            <span title={`Created ${new Date(session.createdAt).toLocaleString()}`} aria-label={`Created ${formatTimestamp(session.createdAt)} ago`.replace("now ago", "just now")}
-              className="tabular-nums text-[var(--text-faint)]">{formatTimestamp(session.createdAt)}</span>
+            {!offline && !working && <LastActivityAge activity={lastActivity?.get(session.id)} />}
             <SessionAccountBadge narrow account={session.account} />
             <BridgeBadge responsive bridge={bridgeIdentities?.get(session.bridgeId)} />
           </span>
