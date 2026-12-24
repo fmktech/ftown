@@ -12,8 +12,8 @@ import { beginBrowserEnrollment, checkBrowserPolicy, checkWorkspaceApproval, cre
 const inviteKey = 'ftown.workspace.invitation.v1';
 const button = 'btn-accent inline-flex min-h-11 items-center justify-center px-4';
 function feedback(error: unknown, gateway?: string): string {
-  if (gateway && error instanceof TypeError) return 'Cannot reach the workspace bridge. Connect to its Wi-Fi or VPN, allow local network access, and check that the gateway certificate is trusted.';
-  if (error instanceof TypeError) return 'Cannot reach the bridge on this computer. Start it and allow local network access in your browser.';
+  if (gateway && error instanceof TypeError) return 'Cannot reach the workspace computer. Connect to its Wi-Fi or VPN, allow local network access, and check that the gateway certificate is trusted.';
+  if (error instanceof TypeError) return 'Cannot reach ftown on this computer. Start it and allow local network access in your browser.';
   if (error instanceof Error && error.message === 'passkey_cancelled') return 'The passkey prompt was cancelled. You can try again.';
   return error instanceof Error ? error.message : 'Could not connect to the workspace.';
 }
@@ -44,7 +44,7 @@ export function WorkspaceConnect() {
       }
       if (fragment && !fragment.startsWith('#pair=')) {
         history.replaceState(history.state, '', location.pathname);
-        throw new Error('This link cannot open a workspace. Request a new browser invitation from your bridge.');
+        throw new Error('This link cannot open a workspace. Request a new browser invitation from your computer.');
       }
       const raw = fragment || sessionStorage.getItem(key);
       if (raw) {
@@ -253,28 +253,28 @@ function PrivateWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: st
       <h1 className="text-xl font-semibold">{strict ? 'Open the installed FTown client' : device ? 'Unlock your workspace' : 'Connect to a workspace'}</h1>
       {error && <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>}
       {strict ? <>
-        <p>On the enrollment bridge, run <code>ftown dashboard</code> and open the private browser link it prints.</p>
+        <p>On the enrollment computer, run <code>ftown dashboard</code> and open the private browser link it prints.</p>
         <p>On another computer, enroll the installed client first, then launch its dashboard.</p>
         <code className="block rounded border border-[var(--border-muted)] bg-[var(--bg-base)] p-3">ftown client dashboard</code>
       </> : device ? <>
         {expired && <p role="status">Your workspace unlock expired. Confirm your passkey to resume.</p>}
-        <p>Use the passkey for <strong>{device.label}</strong>{selection ? ` to connect to ${selection.peer.gatewayOrigin ? new URL(selection.peer.gatewayOrigin).host : 'the workspace bridge on this computer'}` : ' to connect to your workspace'}.</p>
+        <p>Use the passkey for <strong>{device.label}</strong>{selection ? ` to connect to ${selection.peer.gatewayOrigin ? new URL(selection.peer.gatewayOrigin).host : 'ftown on this computer'}` : ' to connect to your workspace'}.</p>
         <button className={button} disabled={busy || !selection} onClick={() => void unlock()}>{busy ? 'Unlocking…' : 'Unlock with passkey'}</button>
         {error && !busy && !selection && <button className="btn-ghost min-h-11" onClick={() => { setError(''); setRetry(value => value + 1); }}>Check gateways again</button>}
         <div className="border-t border-[var(--border-muted)] pt-4">
           {offline === 'on' ? <>
-            <p className="text-sm text-[var(--text-muted)]" role="status">Saved for offline use. Bookmark this page to reopen it while the bridge is reachable.</p>
+            <p className="text-sm text-[var(--text-muted)]" role="status">Saved for offline use. Bookmark this page to reopen it while the computer is reachable.</p>
             <button className="btn-ghost mt-2 min-h-11" onClick={() => { void removeWorkspaceShell().then(() => setOffline('off')).catch(failure => setError(feedback(failure))); }}>Remove offline copy</button>
           </>
             : <button className="btn-ghost min-h-11" disabled={offline === 'saving'} onClick={() => void saveOffline()}>{offline === 'saving' ? 'Saving workspace…' : 'Save for offline use'}</button>}
         </div>
       </> : invite ? <>
         {checking && attempt?.pending ? <>
-          <p>Compare this code with the request on the enrollment bridge. Approve it there if the device and code match.</p>
+          <p>Compare this code with the request on the enrollment computer. Approve it there if the device and code match.</p>
           <output aria-label="Confirmation code" className="block font-mono text-2xl tracking-widest">{attempt.pending.comparison}</output>
-          <p role="status" className="text-sm text-[var(--text-muted)]">Waiting for bridge approval…</p>
+          <p role="status" className="text-sm text-[var(--text-muted)]">Waiting for approval on the computer…</p>
         </> : <form className="space-y-4" onSubmit={event => { event.preventDefault(); void join(); }}>
-          <p className="text-sm">Create a passkey to connect this browser to {invite.gatewayOrigin ? new URL(invite.gatewayOrigin).host : 'the workspace bridge on this computer'}.</p>
+          <p className="text-sm">Create a passkey to connect this browser to {invite.gatewayOrigin ? new URL(invite.gatewayOrigin).host : 'ftown on this computer'}.</p>
           <label className="block text-sm">Browser name<input value={label} onChange={event => setLabel(event.target.value)}
             disabled={busy || !!attempt} required maxLength={100} autoComplete="off"
             className="mt-1 min-h-11 w-full rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-3" /></label>
@@ -284,11 +284,11 @@ function PrivateWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: st
           sessionStorage.removeItem(enrollmentKey); sessionStorage.removeItem(inviteKey); setChecking(false); setInvite(null); setAttempt(null); setDevice(rememberedWorkspace()); setError('');
         }}>Close invitation</button>
       </> : <>
-        <p className="text-sm">Open the private invitation from your enrollment bridge. To pair an installed app, paste the device invitation here.</p>
+        <p className="text-sm">Open the private invitation from your enrollment computer. To pair an installed app, paste the device invitation here.</p>
         <PasteInvitation open={onInvitation} />
         <button className="btn-ghost min-h-11" onClick={() => setStrict(true)}>Use the installed client</button>
       </>}
-      {!strict && (device || invite) && !prepared && !checking && <button className="btn-ghost min-h-11" onClick={() => { setError(''); setRetry(value => value + 1); }}>Reconnect to bridge</button>}
+      {!strict && (device || invite) && !prepared && !checking && <button className="btn-ghost min-h-11" onClick={() => { setError(''); setRetry(value => value + 1); }}>Reconnect to the computer</button>}
     </section>
   </main>;
 }

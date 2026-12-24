@@ -14,7 +14,7 @@ it("loads both files and saves only the chosen scope on the selected bridge", as
   render(<InstructionsDialog bridgeId="desk" name="Desktop" send={send} close={vi.fn()} />);
   await screen.findByDisplayValue("global guidance");
   fireEvent.change(await screen.findByDisplayValue("bridge guidance"), { target: { value: "updated" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save bridge instructions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save computer instructions" }));
   await screen.findByText("Saved");
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "set_instructions", payload: { bridgeId: "desk", scope: "bridge", text: "updated" } }));
   expect(screen.getByDisplayValue("global guidance")).toBeTruthy();

@@ -74,7 +74,7 @@ describe("ReviewStatusView state copy", () => {
     const detail = container.querySelector(".pr-review-empty-detail");
     const code = detail?.querySelector("code");
     expect(code?.textContent).toBe("gh auth login");
-    expect(detail?.textContent).toBe("Run gh auth login on the bridge machine, then retry.");
+    expect(detail?.textContent).toBe("Run gh auth login on that computer, then retry.");
   });
 
   it("renders plain text without <code> when no backticks are present", () => {

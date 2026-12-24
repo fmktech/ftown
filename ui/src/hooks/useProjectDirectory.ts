@@ -134,7 +134,7 @@ export function useProjectDirectory(account: string | null, targets: string[], s
       next = data?.project;
     } while (poll);
     if (!isProject(next) || next.id !== project.id || next.bridgeId !== targetBridgeId ||
-      (next.homeRevision ?? 0) <= (project.homeRevision ?? 0)) throw Error("The new home bridge could not be confirmed. Refresh the project directory.");
+      (next.homeRevision ?? 0) <= (project.homeRevision ?? 0)) throw Error("The new home computer could not be confirmed. Refresh the project directory.");
     generation.current++;
     update(rows => latestHomes([...rows, next]));
     return next;
@@ -152,7 +152,7 @@ export function useProjectDirectory(account: string | null, targets: string[], s
     // A session may be created before this browser receives the project directory.
     const reply = await send({ type: "list_projects", requestId: crypto.randomUUID(), payload: {bridgeId} });
     const entries = (reply.data as { projects?: unknown } | undefined)?.projects;
-    if (!reply.success || !Array.isArray(entries)) throw Error(reply.error || "Could not read the home bridge’s projects.");
+    if (!reply.success || !Array.isArray(entries)) throw Error(reply.error || "Could not read the home computer’s projects.");
     if (!entries.some(row => isProject(row) && row.name === name)) await create(name, bridgeId);
   }
   return { ensureForSession, projects: directory.key === key ? directory.rows : [], create, mutate, move };

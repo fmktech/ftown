@@ -752,7 +752,7 @@ export function useSessions(
         }
         const created = acceptSessionRow((resp.data as { session?: unknown } | undefined)?.session);
         if (!created || (options?.bridgeId && created.bridgeId !== options.bridgeId)) {
-          throw new Error("Bridge returned an invalid created session; refresh before retrying.");
+          throw new Error("Computer returned an invalid created session; refresh before retrying.");
         }
         if (isRemoved(created.id, created.bridgeId)
           || (optimisticRef.current.get(created.id)?.expiry ?? 0) > Date.now()) {
@@ -807,7 +807,7 @@ export function useSessions(
         if (!resp.success) throw new Error(resp.error ?? "handoff_session failed");
         if (requestGeneration !== usageGenerationRef.current) throw new Error("Session handoff context changed.");
         const created = acceptSessionRow((resp.data as { session?: unknown } | undefined)?.session);
-        if (!created || created.bridgeId !== bridgeId) throw new Error("Bridge returned an invalid session");
+        if (!created || created.bridgeId !== bridgeId) throw new Error("Computer returned an invalid session");
         if (isRemoved(created.id, created.bridgeId) || (optimisticRef.current.get(created.id)?.expiry ?? 0) > Date.now()) {
           throw new Error("Handoff session is no longer available.");
         }
@@ -864,7 +864,7 @@ export function useSessions(
 
     const updated = acceptSessionRow((response.data as { session?: unknown } | undefined)?.session);
     if (!updated || updated.id !== session.id || updated.bridgeId !== session.bridgeId || (updated.projectName || "") !== projectName) {
-      throw new Error("Bridge returned an invalid project assignment");
+      throw new Error("Computer returned an invalid project assignment");
     }
     const current = sessionsRef.current.find(row => row.id === updated.id && row.bridgeId === updated.bridgeId);
     if (!current || current.updatedAt > updated.updatedAt) return;

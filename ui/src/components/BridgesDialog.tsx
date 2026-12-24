@@ -149,11 +149,11 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  return <dialog ref={ref} aria-label="Bridges" onCancel={event => { event.preventDefault(); if (menu) setMenu(null); else close(); }} className="computers-dialog">
+  return <dialog ref={ref} aria-label="Computers" onCancel={event => { event.preventDefault(); if (menu) setMenu(null); else close(); }} className="computers-dialog">
     <header className="computers-heading"><div><h2>Computers</h2><p>{computers.filter(b => b.online).length} online · {computers.length} total</p></div>
       {skills && computers.length > 0 && <button type="button" className="btn-ghost ml-auto min-h-11" onClick={skills}>Skills</button>}
-      <button className="btn-ghost min-h-11 min-w-11" aria-label="Close bridges" onClick={close}>×</button></header>
-    {!computers.length && <p className="p-5">No known bridges.</p>}
+      <button className="btn-ghost min-h-11 min-w-11" aria-label="Close computers" onClick={close}>×</button></header>
+    {!computers.length && <p className="p-5">No known computers.</p>}
     <div className="computers-list">{computers.map(bridge => {
       // Two computers can have one name: the letter on the card tells them apart.
       const spokenName = bridge.number && computers.some(other => other !== bridge && other.label === bridge.label) ? `${bridge.label}, ${bridgeLetter(bridge.number)}` : bridge.label;

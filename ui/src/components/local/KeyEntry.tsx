@@ -70,7 +70,7 @@ export function KeyEntry({ onSubmit, submitting, error }: KeyEntryProps) {
       <style>{SHAKE_STYLE}</style>
       <h1 className="text-xl font-bold text-[var(--accent)] mb-2">ftown Solo</h1>
       <p className="text-[var(--text-secondary)] text-sm mb-8 font-[family-name:var(--font-sans)]">
-        Connect this device to your bridge.
+        Connect this device to your computer.
       </p>
 
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>

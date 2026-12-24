@@ -237,7 +237,7 @@ it("keeps the saved tickets visible and directs a database version error to the 
   expect(screen.queryByText("Loading board…")).toBeNull();
   await act(async () => reply({ requestId: "refresh", success: false, error: "Unsupported project database version" }));
   expect(screen.getByRole("alert").textContent).toContain("Build Mac");
-  fireEvent.click(screen.getByRole("button", { name: "Bridge updates" }));
+  fireEvent.click(screen.getByRole("button", { name: "ftown updates" }));
   expect(openUpdates).toHaveBeenCalledOnce();
   fireEvent(document, new Event("visibilitychange"));
   expect(screen.getByRole("alert")).toBeTruthy();

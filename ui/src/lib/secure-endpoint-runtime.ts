@@ -85,7 +85,7 @@ export class SecureEndpointRuntime {
       return;
     }
     for (const pin of trust) {
-      if (pin.endpoint.ownerId !== identity.endpoint.ownerId || pin.endpoint.kind !== "bridge") throw new SecurityError("wrong_context", "Bridge approval belongs to another identity");
+      if (pin.endpoint.ownerId !== identity.endpoint.ownerId || pin.endpoint.kind !== "bridge") throw new SecurityError("wrong_context", "Computer approval belongs to another identity");
       this.bridges.set(pin.bridgeId, pin); this.setState(pin.bridgeId, "offline", pin.endpoint);
     }
   }
@@ -213,10 +213,10 @@ export class SecureEndpointRuntime {
     if (this.closed) throw new SecurityError("endpoint_revoked", "Encrypted connection is closed");
     this.requireLedgerMember();
     const state = this.state(bridgeId);
-    if (state.status === "revoked") throw new SecurityError("endpoint_revoked", "Bridge access was revoked");
-    if (state.status === "key_changed") throw new SecurityError("key_changed", "Verify the changed bridge key");
+    if (state.status === "revoked") throw new SecurityError("endpoint_revoked", "Computer access was revoked");
+    if (state.status === "key_changed") throw new SecurityError("key_changed", "Verify the changed computer key");
     const peer = this.bridges.get(bridgeId)?.endpoint;
-    if (!peer) throw new SecurityError("approval_required", this.ledger ? "Pair this computer with your account" : "Approve this browser with a bridge invitation");
+    if (!peer) throw new SecurityError("approval_required", this.ledger ? "Pair this computer with your account" : "Approve this browser with an invitation from the computer");
     this.requireLedgerBridge(bridgeId, peer.id);
     return peer;
   }
@@ -227,7 +227,7 @@ export class SecureEndpointRuntime {
   }
   private pending<T>(map: Map<string, Pending<T>>, key: string, bridgeId: string, channel: string, timeout = 30_000): Promise<T> {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { map.delete(key); reject(new SecurityError("bridge_offline", "Encrypted bridge response timed out", true)); }, timeout);
+      const timer = setTimeout(() => { map.delete(key); reject(new SecurityError("bridge_offline", "The encrypted reply from the computer timed out", true)); }, timeout);
       map.set(key, { resolve, reject, timer, bridgeId, channel });
     });
   }
@@ -279,7 +279,7 @@ export class SecureEndpointRuntime {
     if (this.ledger) throw new SecurityError("wrong_context", "Pair computers to your account from their pairing link");
     if (invitation.ownerId !== this.ownerId || invitation.bridge.ownerId !== this.ownerId) throw new SecurityError("wrong_context", "Sign in to the account named by this invitation");
     await validatePublicEndpoint(invitation.bridge);
-    if (Date.parse(invitation.expiresAt) <= Date.now()) throw new SecurityError("invitation_expired", "Create a fresh bridge invitation");
+    if (Date.parse(invitation.expiresAt) <= Date.now()) throw new SecurityError("invitation_expired", "Create a fresh invitation");
     this.candidates.set(invitation.bridgeId, invitation.bridge);
     const waiting = this.pending(this.enrollments, invitation.invitationId, invitation.bridgeId, channel);
     const message = { type: "enroll", candidate: this.identity.endpoint, invitationId: invitation.invitationId, invitationSecret: invitation.secret, label: label.slice(0, 80) };
@@ -289,7 +289,7 @@ export class SecureEndpointRuntime {
     try {
       const receipt = await waiting;
       if (receipt.approved.endpoint.id !== this.identity.endpoint.id || receipt.approved.endpoint.ownerId !== this.ownerId || !receipt.approved.permissions.includes("admin")) {
-        throw new SecurityError("authentication_failed", "Bridge approval did not match this browser");
+        throw new SecurityError("authentication_failed", "Computer approval did not match this browser");
       }
       const pin: ApprovedBridge = { bridgeId: invitation.bridgeId, endpoint: invitation.bridge, permissions: receipt.approved.permissions };
       await pinApprovedBridge(this.ownerId, pin, true);
@@ -299,7 +299,7 @@ export class SecureEndpointRuntime {
   }
   async sealApplication(bridgeId: string, channel: string, value: SecureApplication): Promise<SecureEnvelope> {
     const peer = this.usable(bridgeId); const epoch = this.epochs.get(bridgeId);
-    if (!epoch) throw new SecurityError("approval_required", "Establish an encrypted bridge handshake first");
+    if (!epoch) throw new SecurityError("approval_required", "Establish an encrypted handshake with the computer first");
     const header = this.header(bridgeId, peer, channel, "application", epoch);
     if (value.route.kind === "command" || value.route.kind === "http") header.messageId = value.route.requestId;
     const bytes = await encodeApplicationBytes(encoder.encode(JSON.stringify(value)), acceptsApplicationGzip(epoch));

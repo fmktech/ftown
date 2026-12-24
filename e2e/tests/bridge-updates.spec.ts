@@ -34,7 +34,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     const bounds = await actions.boundingBox();
     expect(bounds && bounds.width >= 44 && bounds.height >= 44).toBeTruthy();
     await actions.click();
-    const dialog = page.getByRole("dialog", { name: "Bridge updates" });
+    const dialog = page.getByRole("dialog", { name: "ftown updates" });
     await expect(dialog).toBeVisible();
     const installedRow = dialog.locator("dl > div").filter({ has: page.getByText("Installed", { exact: true }) });
     const latestRow = dialog.locator("dl > div").filter({ has: page.getByText("Latest", { exact: true }) });

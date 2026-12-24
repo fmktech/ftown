@@ -42,7 +42,7 @@ function AvailabilityBadge({ availability, title }: { availability: QuotaAvailab
 }
 
 export function Subscriptions({ report }: { report: QuotaReport }) {
-  if (report.providers.length === 0) return <p className="text-xs text-[var(--text-muted)]">No subscriptions reported by this bridge.</p>;
+  if (report.providers.length === 0) return <p className="text-xs text-[var(--text-muted)]">No subscriptions reported by this computer.</p>;
   const rows = report.providers.slice().sort((a, b) => {
     const left = a.account ?? "default";
     const right = b.account ?? "default";
@@ -133,7 +133,7 @@ function InvalidFileWarning({ configState, blocked, replace, disabled, onReplace
   const listed = errors.slice(0, MAX_LISTED_FILE_ERRORS);
   const hidden = errors.length - listed.length;
   return <div role={blocked ? "alert" : undefined} className="rounded-lg border border-[var(--status-pending)] bg-[var(--bg-elevated)] p-3 text-xs">
-    <p className="font-medium text-[var(--status-pending)]">{blocked ? "Not saved: the" : "The"} routing file stored on this bridge is invalid.</p>
+    <p className="font-medium text-[var(--status-pending)]">{blocked ? "Not saved: the" : "The"} routing file stored on this computer is invalid.</p>
     <p className="mt-1 text-[var(--text-secondary)]">The editor starts from the starter tiers. Saving will replace the stored file with what is below.</p>
     {listed.length > 0 && <ul className="mt-1 list-disc pl-5 text-[var(--text-secondary)]">
       {listed.map((error, i) => <li key={i}>{error}</li>)}
@@ -233,7 +233,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
           </div>
           : <div role="status" aria-live="polite" className="flex items-center gap-2 py-6 text-[var(--text-secondary)]">
             <span aria-hidden="true" className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
-            Reading subscriptions and model lists from this bridge. This can take several seconds.
+            Reading subscriptions and model lists from this computer. This can take several seconds.
           </div>)}
 
         {report && (view.status === "error" || view.status === "unsupported") && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--status-error)] bg-[var(--bg-elevated)] p-3 text-xs">
@@ -249,7 +249,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
             <Subscriptions report={report} />
           </section>
 
-          {configState?.status === "missing" && <p className="text-xs text-[var(--text-secondary)]">No routing is saved on this bridge yet. The starter tiers are below: add picks to each, then save.</p>}
+          {configState?.status === "missing" && <p className="text-xs text-[var(--text-secondary)]">No routing is saved on this computer yet. The starter tiers are below: add picks to each, then save.</p>}
 
           <section aria-labelledby={`${title}-tiers`} className="space-y-3">
             <h3 id={`${title}-tiers`} className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">Tiers</h3>
@@ -280,7 +280,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <button type="button" className={`${button} border border-[var(--border-muted)] text-xs hover:bg-[var(--bg-hover)]`} disabled={locked || !newPick || atPickLimit}
                     onClick={() => { if (newPick) edit({ type: "add_pick", tier: tierIndex, pick: newPick }); }}>Add pick</button>
-                  {!newPick && <span className="text-[11px] text-[var(--text-muted)]">No CLI on this bridge reports models right now.</span>}
+                  {!newPick && <span className="text-[11px] text-[var(--text-muted)]">No CLI on this computer reports models right now.</span>}
                   {newPick && atPickLimit && <span className="text-[11px] text-[var(--text-muted)]">At most {MODEL_ROUTING_LIMITS.maxPicksPerTier} picks per tier.</span>}
                 </div>
                 <div className="mt-3">

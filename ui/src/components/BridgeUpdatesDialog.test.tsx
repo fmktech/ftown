@@ -78,7 +78,7 @@ it("requires confirmation, cancels, and guards a change to ineligible before upd
   const update = vi.fn(); const { rerender } = render(<BridgeUpdatesDialog {...props} onUpdate={update} />);
   fireEvent.click(screen.getByRole("button", { name: "Update and restart" }));
   expect(screen.getByText(/Running tmux sessions stay active/)).toBeTruthy(); expect(update).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Cancel" })); expect(screen.queryByRole("group", { name: "Confirm bridge update" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" })); expect(screen.queryByRole("group", { name: "Confirm ftown update" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Update and restart" }));
   rerender(<BridgeUpdatesDialog {...props} onUpdate={update} view={{ ...view, status: { ...view.status!, canUpdate: false, blockedReason: "busy" } }} />);
   expect((screen.getByRole("button", { name: "Confirm update and restart" }) as HTMLButtonElement).disabled).toBe(true);
@@ -112,6 +112,6 @@ it("resets confirmation on reopen and forwards close and check", () => {
   fireEvent(screen.getByRole("dialog"), new Event("cancel", { bubbles: false, cancelable: true })); expect(close).toHaveBeenCalledOnce();
   rerender(<BridgeUpdatesDialog {...props} open={false} onClose={close} />);
   rerender(<BridgeUpdatesDialog {...props} onClose={close} />);
-  expect(screen.queryByRole("group", { name: "Confirm bridge update" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Close bridge updates" })); expect(close).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("group", { name: "Confirm ftown update" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close ftown updates" })); expect(close).toHaveBeenCalledTimes(2);
 });

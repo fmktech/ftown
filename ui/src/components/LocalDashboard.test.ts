@@ -42,8 +42,8 @@ it('requires the approved identity handshake and remembers only session-scoped p
   cryptoState.handshake.mockImplementationOnce(() => new Promise<void>(resolve => { approve = resolve; }));
   const fetcher = vi.fn().mockResolvedValue(json(boot)); vi.stubGlobal('fetch', fetcher);
   render(React.createElement(LocalDashboard));
-  fireEvent.change(screen.getByLabelText('Local bridge port'), { target: { value: '40123' } });
-  fireEvent.click(screen.getByLabelText("Remember this bridge's port"));
+  fireEvent.change(screen.getByLabelText('Local port'), { target: { value: '40123' } });
+  fireEvent.click(screen.getByLabelText("Remember this computer's port"));
   fireEvent.click(screen.getByRole('button', { name: 'Connect locally' }));
   await waitFor(() => expect(cryptoState.handshake).toHaveBeenCalledOnce());
   expect(screen.queryByText('Local dashboard true')).toBeNull(); expect(readDevice()).toBeNull();
@@ -55,7 +55,7 @@ it('requires the approved identity handshake and remembers only session-scoped p
   expect(fetcher.mock.calls[0][1].headers.Authorization).toBeUndefined();
   fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
   expect(cryptoState.dispose).toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Forget saved bridge port' })); expect(readDevice()).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Forget saved port' })); expect(readDevice()).toBeNull();
 });
 
 it('restores remembered discovery metadata and unlocks through the pinned identity without login or legacy pairing', async () => {
@@ -91,23 +91,23 @@ it('an account bridge is never sent through invitations: /local points to the ac
   vi.stubEnv('NEXT_PUBLIC_FTOWN_PUBLIC_URL', 'https://ftown.example');
   const fetcher = vi.fn().mockResolvedValue(json(accountBoot)); vi.stubGlobal('fetch', fetcher);
   render(React.createElement(LocalDashboard));
-  fireEvent.change(screen.getByLabelText('Local bridge port'), { target: { value: '40123' } });
+  fireEvent.change(screen.getByLabelText('Local port'), { target: { value: '40123' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect locally' }));
-  expect(await screen.findByRole('heading', { name: 'This computer uses an older account bridge' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'This computer uses an older account setup' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Open workspaces' }).getAttribute('href')).toBe('https://ftown.example/workspace/connect');
   expect(screen.queryByText(/ftown security invite/)).toBeNull(); expect(screen.queryByText('Local dashboard true')).toBeNull();
   expect(cryptoState.handshake).not.toHaveBeenCalled(); expect(cryptoState.loadIdentity).not.toHaveBeenCalled(); expect(cryptoState.readPins).not.toHaveBeenCalled();
   expect(readDevice()).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Use another port' }));
-  expect(screen.getByLabelText('Local bridge port')).toBeTruthy(); expect(screen.getByText(/ftown security invite/)).toBeTruthy();
+  expect(screen.getByLabelText('Local port')).toBeTruthy(); expect(screen.getByText(/ftown security invite/)).toBeTruthy();
 });
 
 it('a Solo/--local bridge keeps the invitation instructions and never shows the account message', async () => {
   const fetcher = vi.fn().mockResolvedValue(json(boot)); vi.stubGlobal('fetch', fetcher);
   render(React.createElement(LocalDashboard));
   expect(screen.getByText(/ftown security invite/)).toBeTruthy();
-  fireEvent.change(screen.getByLabelText('Local bridge port'), { target: { value: '40123' } });
+  fireEvent.change(screen.getByLabelText('Local port'), { target: { value: '40123' } });
   fireEvent.click(screen.getByRole('button', { name: 'Connect locally' }));
   await screen.findByText('Local dashboard true');
-  expect(screen.queryByText('This computer uses an older account bridge')).toBeNull(); expect(cryptoState.handshake).toHaveBeenCalledOnce();
+  expect(screen.queryByText('This computer uses an older account setup')).toBeNull(); expect(cryptoState.handshake).toHaveBeenCalledOnce();
 });

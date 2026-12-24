@@ -12,9 +12,9 @@ export type ModelRoutingView = { status: ModelRoutingStatus; snapshot: ModelRout
 /** `snapshot` is the get that followed a successful save, or null when that get failed or was superseded. */
 export type ModelRoutingSaveOutcome = { saved: true; snapshot: ModelRoutingSnapshot | null } | { saved: false; errors: string[]; invalidFileBlocked?: true };
 export type ModelRoutingSaveOptions = { overwriteInvalid: boolean };
-export const MODEL_ROUTING_INVALID_FILE_MESSAGE = "The routing file on this bridge is invalid. Confirm replacing it, then save again.";
+export const MODEL_ROUTING_INVALID_FILE_MESSAGE = "The routing file on this computer is invalid. Confirm replacing it, then save again.";
 
-export const MODEL_ROUTING_UNSUPPORTED_MESSAGE = "This bridge needs to be updated to support model routing.";
+export const MODEL_ROUTING_UNSUPPORTED_MESSAGE = "ftown on this computer needs an update to support model routing.";
 const empty = (): ModelRoutingView => ({ status: "idle", snapshot: null, error: null, saving: false, invalidFileBlocked: false });
 /** Exact wording of the bridge's generic failure for a command it does not know (bridge/src/command-rpc.ts default case). */
 const unknownCommand = (response: CommandResponse, type: Command["type"]) => !response.success && response.error === `Unknown command type: ${type}`;
@@ -44,9 +44,9 @@ export class ModelRoutingController {
       const response = await this.send({ type: "get_model_routing", requestId: this.uuid(), payload });
       if (this.reads.get(bridgeId) !== generation) return null;
       if (unknownCommand(response, "get_model_routing")) { this.put(bridgeId, { status: "unsupported", error: MODEL_ROUTING_UNSUPPORTED_MESSAGE }); return null; }
-      if (!response.success) { this.put(bridgeId, { status: "error", error: failure(response, "Could not read model routing from this bridge.") }); return null; }
+      if (!response.success) { this.put(bridgeId, { status: "error", error: failure(response, "Could not read model routing from this computer.") }); return null; }
       const snapshot = parseModelRoutingSnapshot(response.data);
-      if (!snapshot) { this.put(bridgeId, { status: "error", error: "The bridge sent a model routing reply this dashboard does not understand." }); return null; }
+      if (!snapshot) { this.put(bridgeId, { status: "error", error: "The computer sent a model routing reply this dashboard does not understand." }); return null; }
       this.put(bridgeId, {
         status: "ready",
         snapshot,
@@ -55,7 +55,7 @@ export class ModelRoutingController {
       });
       return snapshot;
     } catch (error) {
-      if (this.reads.get(bridgeId) === generation) this.put(bridgeId, { status: "error", error: thrown(error, "Could not read model routing from this bridge.") });
+      if (this.reads.get(bridgeId) === generation) this.put(bridgeId, { status: "error", error: thrown(error, "Could not read model routing from this computer.") });
       return null;
     }
   }
@@ -70,18 +70,18 @@ export class ModelRoutingController {
     try {
       const response = await this.send({ type: "set_model_routing", requestId: this.uuid(), payload });
       if (unknownCommand(response, "set_model_routing")) rejected = { saved: false, errors: [MODEL_ROUTING_UNSUPPORTED_MESSAGE] };
-      else if (!response.success) rejected = { saved: false, errors: [failure(response, "The bridge could not save model routing.")] };
+      else if (!response.success) rejected = { saved: false, errors: [failure(response, "The computer could not save model routing.")] };
       else {
         const result = parseSetModelRoutingResult(response.data);
-        if (!result) rejected = { saved: false, errors: ["The bridge sent a save reply this dashboard does not understand."] };
+        if (!result) rejected = { saved: false, errors: ["The computer sent a save reply this dashboard does not understand."] };
         else if (!result.saved) {
           rejected = result.invalidFileBlocked
             ? { saved: false, errors: result.errors.length ? result.errors : [MODEL_ROUTING_INVALID_FILE_MESSAGE], invalidFileBlocked: true }
-            : { saved: false, errors: result.errors.length ? result.errors : ["The bridge rejected the routing config."] };
+            : { saved: false, errors: result.errors.length ? result.errors : ["The computer rejected the routing config."] };
         }
       }
     } catch (error) {
-      rejected = { saved: false, errors: [thrown(error, "The bridge could not save model routing.")] };
+      rejected = { saved: false, errors: [thrown(error, "The computer could not save model routing.")] };
     }
     if (rejected) {
       this.put(bridgeId, { saving: false, invalidFileBlocked: rejected.invalidFileBlocked === true });

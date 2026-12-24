@@ -46,7 +46,7 @@ export function importWorkspaceGateway(device: WorkspaceBrowserDevice, bookmark:
     throw new Error('This gateway bookmark is invalid for your enrolled workspace.');
   if (!validDirectory(device.directory) || device.directory.expiresAt <= Date.now()
     || !device.directory.peers.some(([, id]) => id === bookmark.endpointId))
-    throw new Error('Unlock through a known workspace gateway to verify this bridge before importing its address.');
+    throw new Error('Unlock through a known workspace gateway to verify this computer before importing its address.');
   const next = { ...device, bookmark };
   localStorage.setItem(deviceKey, JSON.stringify(next));
   return next;
@@ -84,11 +84,11 @@ async function exchange<T>(identity: EndpointIdentity, peer: WorkspaceBrowserPee
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: identity.endpoint, envelope }),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new Error('Could not reach the workspace bridge. Check the bridge and its allowed browser origin.');
+  if (!response.ok) throw new Error('Could not reach the workspace computer. Check the computer and its allowed browser origin.');
   const { body } = await openWorkspaceMessage(identity, peer.endpoint, peer.bridgeId, 'enrolled', await response.json(), requestId);
   const result = body as { error?: string; result?: T };
   if (result.error === 'strict') throw new Error('strict');
-  if (result.error === 'denied' || !Object.hasOwn(result, 'result')) throw new Error('The bridge declined the request. Check membership, invitation expiry and approval.');
+  if (result.error === 'denied' || !Object.hasOwn(result, 'result')) throw new Error('The computer declined the request. Check membership, invitation expiry and approval.');
   return result.result as T;
 }
 
@@ -180,7 +180,7 @@ export async function getWorkspaceUnlockChallenge(device: WorkspaceBrowserDevice
     } finally { controller.abort(); }
   }
   signal.throwIfAborted();
-  throw new Error('Could not reach a verified workspace gateway. Check the bridges, private network, and gateway certificates.');
+  throw new Error('Could not reach a verified workspace gateway. Check the computers, private network, and gateway certificates.');
 }
 export async function unlockWorkspace(device: WorkspaceBrowserDevice, { peer, challenge }: WorkspaceBrowserUnlock): Promise<{ until: number; device: WorkspaceBrowserDevice }> {
   if (!gatewayCandidates(device).some(candidate => candidate.workspaceId === peer.workspaceId && candidate.bridgeId === peer.bridgeId

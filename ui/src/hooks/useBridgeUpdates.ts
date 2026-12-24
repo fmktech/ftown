@@ -99,7 +99,7 @@ export class BridgeUpdatesController {
         const response = await this.send({ type: "get_bridge_update", requestId: this.uuid(), payload });
         if (this.disposed || !this.active.has(bridgeId) || this.epochs.get(bridgeId) !== epoch) return;
         const status = response.success ? parseBridgeUpdateStatus(response.data, bridgeId) : null;
-        if (!status) { this.put(bridgeId, { ...this.get(bridgeId), status: null, loading: false, message: responseCode(response) === "permission_denied" ? "This device cannot read update information for this computer." : "Update information unavailable. This bridge may need a manual upgrade." }); return; }
+        if (!status) { this.put(bridgeId, { ...this.get(bridgeId), status: null, loading: false, message: responseCode(response) === "permission_denied" ? "This device cannot read update information for this computer." : "Update information unavailable. This computer may need a manual ftown upgrade." }); return; }
         this.answeredAt.set(bridgeId, this.now());
         const prior = this.get(bridgeId);
         const op = prior.operation;
@@ -109,7 +109,7 @@ export class BridgeUpdatesController {
         this.put(bridgeId, { status, lastKnownVersion: status.currentVersion, loading: false, operation: complete || failed ? null : op, complete,
           message: complete ? "Update completed and the computer reconnected." : failed ? "Update failed. Follow the manual setup instructions below." : op ? "Checking the update and reconnection." : null });
       } catch {
-        if (!this.disposed && this.active.has(bridgeId) && this.epochs.get(bridgeId) === epoch) this.put(bridgeId, { ...this.get(bridgeId), status: null, loading: false, message: "Update information unavailable. This bridge may need a manual upgrade." });
+        if (!this.disposed && this.active.has(bridgeId) && this.epochs.get(bridgeId) === epoch) this.put(bridgeId, { ...this.get(bridgeId), status: null, loading: false, message: "Update information unavailable. This computer may need a manual ftown upgrade." });
       }
     })();
     this.reads.set(bridgeId, request);
@@ -128,7 +128,7 @@ export class BridgeUpdatesController {
       if (response.success && accepted(response.data, bridgeId, operation.id, operation.target)) {
         this.put(bridgeId, { ...this.get(bridgeId), operation, message: "Update requested. Waiting for the computer to reconnect." });
       } else if (!response.success && rejected.has(responseCode(response))) {
-        this.put(bridgeId, { ...this.get(bridgeId), operation: null, message: responseCode(response) === "permission_denied" ? "This device does not have control permission for this computer." : responseCode(response) === "node_incompatible" ? "Upgrade Node on this computer before updating the bridge." : "Update could not be started. Check the status and manual instructions." });
+        this.put(bridgeId, { ...this.get(bridgeId), operation: null, message: responseCode(response) === "permission_denied" ? "This device does not have control permission for this computer." : responseCode(response) === "node_incompatible" ? "Upgrade Node on this computer before updating ftown." : "Update could not be started. Check the status and manual instructions." });
       } else this.put(bridgeId, { ...this.get(bridgeId), operation, message: "Update outcome is uncertain. Checking status before any retry." });
     } catch {
       if (!this.disposed && this.epochs.get(bridgeId) === epoch) this.put(bridgeId, { ...this.get(bridgeId), operation, message: "Update outcome is uncertain. Checking status before any retry." });

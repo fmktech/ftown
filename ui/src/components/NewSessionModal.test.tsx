@@ -234,7 +234,7 @@ it("inherits the immediate parent's account and intersects account policies at e
 
 it.each([
   { sessions: [{ ...parent, id: "child", parentSessionId: "child" }], error: /invalid parent link/ },
-  { sessions: [parent, { ...parent, id: "child", parentSessionId: parent.id }], error: /Update the destination bridge/ },
+  { sessions: [parent, { ...parent, id: "child", parentSessionId: parent.id }], error: /Update the destination computer/ },
 ])("keeps an unverifiable or unsupported nested parent from being silently flattened", async ({sessions, error}) => {
   const { onSubmit } = accountsModal({ sessions, upgradedBridges: new Set() });
   await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).disabled).toBe(false));
@@ -350,7 +350,7 @@ it("discards late replies from the previous computer", async () => {
 
 it("keeps default creation available and explains unsupported bridge versions", async () => {
   const { onSubmit } = accountsModal({ sendCommand: vi.fn(async () => ({ requestId: "old", success: false, error: "Unknown command type: get_accounts" })) });
-  await screen.findByText("Update this computer's bridge to choose registered accounts.");
+  await screen.findByText("Update ftown on this computer to choose registered accounts.");
   fireEvent.click(screen.getByRole("button", { name: "Create Session" }));
   expect(onSubmit).toHaveBeenCalledWith("", expect.objectContaining({ account: "default" }));
 });

@@ -7,7 +7,7 @@ export interface MessagePublishOptions { deadline?: number; signal?: AbortSignal
 
 export function commandTimeoutMessage(command: string, delivery: CommandDelivery): string {
   if (delivery.phase === "queued") return `${command} timed out before it was sent. Reconnect a data path and try again.`;
-  if (delivery.phase === "attempted") return `${command} timed out after transmission. The bridge did not confirm delivery. Refresh before retrying.`;
+  if (delivery.phase === "attempted") return `${command} timed out after transmission. The computer did not confirm delivery. Refresh before retrying.`;
   return `${command} timed out`;
 }
 export function commandTimeoutError(command: string, delivery: CommandDelivery): Error {
