@@ -14,6 +14,8 @@ test('shutdown does not wait forever on startup work that never settles', async 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(over, false);
   t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(over, true);
   await wait;
 });
 

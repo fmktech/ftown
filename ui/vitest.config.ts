@@ -15,7 +15,7 @@ export default defineConfig({
     setupFiles: ["src/test-setup.ts"],
     // Only ends a test that hangs. The slowest test needs about 2 s on an idle machine and over 5 s, the default limit,
     // on a busy one, where the whole suite took ten times longer.
-    testTimeout: 60_000,
+    testTimeout: 20_000,
   },
   resolve: {
     alias: {

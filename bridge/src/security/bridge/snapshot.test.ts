@@ -20,7 +20,7 @@ describe('AtomicSnapshot identity cache', () => {
   const sync = (value: State) => writeFileSync(file, JSON.stringify(value));
   // Moves the clock past the 50 ms racy-timestamp window, so a following read may be cached. Waiting that long is not enough: the
   // system clock may be set back meanwhile.
-  const settle = () => { aheadMs += 60_000; };
+  const settle = () => { aheadMs += 1_000; };
   const PINNED = new Date('2020-01-01T00:00:00.000Z');
   const pin = (path: string) => utimesSync(path, PINNED, PINNED);
 

@@ -14,6 +14,7 @@ import { createCommandHandler, type CommandRpcDeps } from './command-rpc.js';
 import type { Command, CommandResponse } from './types.js';
 import { runSessions } from './sessions-commands.js';
 import { secureFixture } from './security/bridge/fixtures.test.js';
+import { waitUntil } from './wait-until.test.js';
 
 function makeFakeStore(initial: Session[] = []): SessionStoreLike & { sessions: Map<string, Session>; saved: Session[] } {
   const sessions = new Map(initial.map((s) => [s.id, s]));
@@ -643,8 +644,8 @@ test('CLI preview supports replace, --add, --remove, --clear with mutual exclusi
 });
 
 /** Resolves once `count` requests are held, instead of guessing how long a busy machine takes to get there. */
-async function held(controller: object, count: number): Promise<void> {
-  while ((controller as { previewWaiters: number }).previewWaiters < count) await new Promise(resolve => setTimeout(resolve, 1));
+function held(controller: object, count: number): Promise<void> {
+  return waitUntil(() => (controller as { previewWaiters: number }).previewWaiters >= count);
 }
 
 /** A registered single-file preview and the revision a browser would already hold. */
