@@ -4,8 +4,8 @@ import ts from "typescript";
 import { expect, it } from "vitest";
 
 const SRC = join(__dirname, "..");
-/** Text that says "bridge" and is not read by the user: logs, SQL, scripts, and an error that is compared with the bridge's own. */
-const NOT_SHOWN = [/^Bridge is starting$/, /^\[ledger\]/, /^INSERT INTO /, /notify\.sh/, /bridge-owner/];
+/** Text that says "bridge" and is not read by the user: logs (also the source of a learnt chain), SQL, scripts, and an error that is compared with the bridge's own. */
+const NOT_SHOWN = [/^Bridge is starting$/, /^\[ledger\]/, /^INSERT INTO /, /notify\.sh/, /bridge-owner/, /^bridge $/];
 
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
   entry.isDirectory() ? files(join(dir, entry.name)) : /\.tsx?$/.test(entry.name) && !/\.test\.|test-fixtures/.test(entry.name) ? [join(dir, entry.name)] : []);

@@ -1058,7 +1058,7 @@ PY`;
 
           <span style={{ width: 1, height: 16, background: "var(--border-muted)" }} />
 
-          <HeaderTooltip label={hasBridges ? "Create a new session" : "No computers connected — start a bridge first"} focusable={!hasBridges}>
+          <HeaderTooltip label={hasBridges ? "Create a new session" : "No computers connected — start ftown on one first"} focusable={!hasBridges}>
           <button
             className="btn-accent"
             aria-label="Create a new session"
@@ -1093,7 +1093,7 @@ PY`;
             onClick={() => setShowToken(!showToken)}
             style={showToken ? { color: "var(--accent)", borderColor: "var(--accent-dim)" } : {}}
           >
-            Connect a bridge
+            Connect a computer
           </button>}
 
         </div>
@@ -1101,7 +1101,7 @@ PY`;
         <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
           <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] ${workspaceStatus ? "min-w-0" : "shrink-0"}`}>
             <HeaderTooltip label={workspaceComputers ? `Computers: ${workspaceComputers.filter(b => b.online).length} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
-              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span></button>
+              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} computers; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span></button>
             </HeaderTooltip>
             {workspaceStatus ? <span role="status" className="min-w-0 truncate">{workspaceStatus}</span> : <>
             <HeaderTooltip label={selectedTransportMode === "local" ? "Local: this computer" : localMode && connectionStatus === "connected" ? "Local: controller connected" : "Local: not in use"} focusable className={`${selectedTransportMode === "local" || localMode ? "flex" : "hidden md:flex"} items-center`}>
@@ -1149,7 +1149,7 @@ PY`;
             </svg>
           </a></HeaderTooltip>
           {!isDesktop && workspaceComputers && onDisconnect && <button type="button" className="btn-ghost flex min-h-11 items-center gap-2 text-left" onClick={() => { closeNavigation(); onDisconnect(); }}>
-            <NavigationIcon kind="switch" /><span>Return to bridges</span>
+            <NavigationIcon kind="switch" /><span>Return to computers</span>
           </button>}
           <div ref={userMenuRef} hidden={!isDesktop} style={{ position: "relative" }}>
             <HeaderTooltip label={`Account: ${userId}`}>
@@ -1245,7 +1245,7 @@ PY`;
                     e.currentTarget.style.background = "none";
                   }}
                 >
-                  {workspaceComputers ? "Return to bridges" : localMode ? "Forget this browser" : "Disconnect"}
+                  {workspaceComputers ? "Return to computers" : localMode ? "Forget this browser" : "Disconnect"}
                 </button>
               </div>
             )}
@@ -1272,7 +1272,7 @@ PY`;
           }}
         >
           <div className="mb-2" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            Connect a bridge:
+            Connect a computer:
           </div>
           <div className="flex items-center justify-between mb-2">
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -1334,7 +1334,7 @@ PY`;
             {startCommand}
           </code>
           <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
-            Use this instead of npx — the installed copy is what lets the bridge install updates from this dashboard. Open a new terminal if ftown isn't found.
+            Use this instead of npx — the installed copy is what lets ftown install updates from this dashboard. Open a new terminal if ftown isn't found.
           </div>
           <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
             After the first start, approve the computer here:{" "}
@@ -1557,7 +1557,7 @@ PY`;
         {/* Terminal area */}
         <main aria-hidden={!isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 flex-col min-h-0 min-w-0 ${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}>
           {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
-            unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home bridge online · no data connection" : "Waiting for a secure connection to the home bridge") : "Home bridge offline"}
+            unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home computer online · no data connection" : "Waiting for a secure connection to the home computer") : "Home computer offline"}
             online={updateIds.includes(openBoard.bridgeId)}
             bridgeNames={new Map(securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => [b.bridgeId, bridgeIdentities.get(b.bridgeId)?.name ?? (b.label || b.bridgeId)]))}
             onOpenSession={handleSelectSession}

@@ -90,7 +90,7 @@ const TRANSPORT_MODE_BADGES: Record<TerminalTransportMode, TransportModeBadgeCon
   },
   unavailable: {
     label: "No terminal connection",
-    title: "Waiting for a direct connection to the session’s bridge. Terminal input is paused.",
+    title: "Waiting for a direct connection to the session’s computer. Terminal input is paused.",
     color: "var(--status-pending)",
   },
   connecting: {

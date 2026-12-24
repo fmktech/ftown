@@ -131,7 +131,7 @@ it("never converts an unconfirmed keyed send into a legacy send after an owner d
 it("distinguishes a missing route, permission denial, an old bridge and an invalid receipt", async () => {
   const call = (code: string) => vi.fn(async () => ({ requestId: "r", success: false, data: { code } }));
   const item = entry("errors");
-  for (const [code, expected] of [["no_data_connection", "was not sent"], ["permission_denied", "permission"], ["unknown_command", "bridge upgrade"]]) {
+  for (const [code, expected] of [["no_data_connection", "was not sent"], ["permission_denied", "permission"], ["unknown_command", "ftown upgrade"]]) {
     const send = call(code);
     await expect(queueSessionReply(send, "account", item, code)).rejects.toThrow(expected);
     expect(send).toHaveBeenCalledTimes(1);
@@ -194,7 +194,7 @@ it("maps answer outcomes to user messages", () => {
   expect(map({ ok: true, delivery: "mail_failed" })).toEqual({ ok: true, message: "Answer saved, but mail delivery failed. The agent can read it with ftown sessions attention-status." });
   expect(map({ ok: false, code: "attention_already_resolved", message: "x" })).toEqual({ ok: false, message: "This question was already answered or dismissed." });
   expect(map({ ok: false, code: "attention_not_found", message: "x" })).toEqual({ ok: false, message: "This question no longer exists." });
-  expect(map({ ok: false, code: "answer_waiter_gone", message: "x" })).toEqual({ ok: false, message: "This bridge needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." });
+  expect(map({ ok: false, code: "answer_waiter_gone", message: "x" })).toEqual({ ok: false, message: "ftown on this computer needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." });
   expect(map({ ok: false, code: "invalid_answer", message: "too long" })).toEqual({ ok: false, message: "The answer was rejected: too long" });
   expect(map({ ok: false, code: "permission_denied", message: "x" }).message).toContain("permission");
   expect(map({ ok: false, code: "weird", message: "Bridge said no" })).toEqual({ ok: false, message: "Bridge said no" });

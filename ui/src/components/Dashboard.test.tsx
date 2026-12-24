@@ -136,7 +136,7 @@ it("does not reissue bridge update reads when Dashboard rerenders with a fresh R
   dashboard();
   await waitFor(() => expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1));
   fireEvent.click(screen.getByRole("button", { name: "Computers" }));
-  const computers = within(screen.getByRole("dialog", { name: "Bridges" }));
+  const computers = within(screen.getByRole("dialog", { name: "Computers" }));
   expect(await computers.findByText("ftown 1.2.0")).toBeTruthy();
   expect(computers.queryByText("1.3.0")).toBeNull();
   await act(async () => { await Promise.resolve(); });
@@ -152,7 +152,7 @@ it("shows in Computers what runs there and who needs the user, and opens a sessi
   expect(card.getByText("3 sessions · 2 need you")).toBeTruthy();
   fireEvent.click(card.getByRole("button", { name: "Show sessions on alpha" }));
   fireEvent.click(card.getByRole("button", { name: /Which port/ }));
-  expect(screen.queryByRole("dialog", { name: "Bridges" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Computers" })).toBeNull();
   expect(screen.getByTestId("terminal").textContent).toBe("ordinary");
 });
 
@@ -164,7 +164,7 @@ it("returns the focus to the computer's menu button after its security log", () 
   fireEvent.click(screen.getByRole("menuitem", { name: "Security log" }));
   const dialogs = screen.getAllByRole("dialog");
   expect(dialogs).toHaveLength(2);
-  fireEvent(dialogs.find(dialog => dialog.getAttribute("aria-label") !== "Bridges")!, new Event("cancel", { cancelable: true }));
+  fireEvent(dialogs.find(dialog => dialog.getAttribute("aria-label") !== "Computers")!, new Event("cancel", { cancelable: true }));
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(document.activeElement).toBe(more);
 });
@@ -293,7 +293,7 @@ describe("dashboard after recurring automation retirement", () => {
 describe("bridge connection command", () => {
   const setupCommand = () => buildBridgeCommand({ apiUrl: window.location.origin });
   const startCommand = () => buildBridgeStartCommand({ apiUrl: window.location.origin });
-  const openPanel = () => fireEvent.click(screen.getByRole("button", { name: "Connect a bridge" }));
+  const openPanel = () => fireEvent.click(screen.getByRole("button", { name: "Connect a computer" }));
 
   it("shows the setup and start commands as separate code blocks", () => {
     dashboard();
@@ -309,11 +309,11 @@ describe("bridge connection command", () => {
   it("labels both steps, the npx hint and the approval footer", () => {
     dashboard();
     openPanel();
-    expect(screen.getByText("Connect a bridge:")).toBeTruthy();
+    expect(screen.getByText("Connect a computer:")).toBeTruthy();
     expect(screen.getByText("1. First time on this computer — install and start")).toBeTruthy();
     expect(screen.getByText("Setup copies ftown into ~/.ftown and adds the ftown command to your PATH.")).toBeTruthy();
     expect(screen.getByText("2. Every start after that")).toBeTruthy();
-    expect(screen.getByText("Use this instead of npx — the installed copy is what lets the bridge install updates from this dashboard. Open a new terminal if ftown isn't found.")).toBeTruthy();
+    expect(screen.getByText("Use this instead of npx — the installed copy is what lets ftown install updates from this dashboard. Open a new terminal if ftown isn't found.")).toBeTruthy();
     expect(screen.getByText(/After the first start, approve the computer here:/)).toBeTruthy();
     expect(screen.queryByText(/Run this on the machine/)).toBeNull();
     expect(screen.getByRole("link", { name: "Approve a device" }).getAttribute("href")).toBe("/pair");
@@ -1355,13 +1355,13 @@ describe("inbox answers", () => {
   it("opens the skills of all computers from Computers and returns there", () => {
     dashboard(false, "paired-account");
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "Bridges" })).getByRole("button", { name: "Skills" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Computers" })).getByRole("button", { name: "Skills" }));
     const skills = within(screen.getByRole("dialog", { name: "Skills" }));
     expect(skills.getByRole("option", { name: "alpha" })).toBeTruthy();
     expect(skills.getAllByText("Offline or not connected. Its skills are not known.").length).toBeGreaterThan(0);
     fireEvent.click(skills.getByRole("button", { name: "Close skills" }));
     expect(screen.queryByRole("dialog", { name: "Skills" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Bridges" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Computers" })).toBeTruthy();
   });
   it("shows a directly reachable computer online and enables its pending answer when direct commands become available", async () => {
     const notice = { type: "agent_needs_input" as const, title: "Codex quota", message: "Choose a budget", receivedAt: 10, attentionId: "quota-1",
@@ -1377,8 +1377,8 @@ describe("inbox answers", () => {
     render(<Dashboard client={client} connectionStatus="disconnected" connectionError={null} userId="user" token="test"
       centrifugoUrl="ws://localhost" transport={transport} onDisconnect={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
-    expect(within(screen.getByRole("dialog", { name: "Bridges" })).getByText("Online")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
+    expect(within(screen.getByRole("dialog", { name: "Computers" })).getByText("Online")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close computers" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
     const inbox = within(screen.getByRole("region", { name: "Inbox" }));
     expect(inbox.getByText("Reconnect this computer before replying.")).toBeTruthy();
@@ -1411,7 +1411,7 @@ describe("inbox answers", () => {
     expect(card.getByText("Online via alpha")).toBeTruthy();
     expect((card.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled).toBe(false);
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "bridge-a"]]));
-    fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close computers" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
     const inbox = within(screen.getByRole("region", { name: "Inbox" }));
     fireEvent.click(inbox.getByLabelText("40%")); fireEvent.click(inbox.getByRole("button", { name: "Send answer" }));
@@ -2046,11 +2046,11 @@ describe("while the dashboard is connecting", () => {
   });
 });
 
-it("has Return to bridges in the menu of a phone", () => {
+it("has Return to computers in the menu of a phone", () => {
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
   dashboard(true, null, [{ bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, terminalGeneration: 0 }]);
   fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
-  expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to bridges" })).toBeTruthy();
+  expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to computers" })).toBeTruthy();
 });
 
 describe("the Stop and Remove question", () => {
