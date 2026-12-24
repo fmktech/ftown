@@ -33,12 +33,14 @@ const state = vi.hoisted(() => ({
   terminalSendInput: vi.fn(),
   terminalFocus: vi.fn(),
   usageTarget: null as string | null,
+  presenceLoaded: true,
+  listed: true,
 }));
 
 vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usageTarget: string | null) => {
   state.usageTarget = usageTarget;
   return {
-  sessions: state.sessions, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
+  sessions: state.sessions, listed: state.listed, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
   renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn(),
   };
@@ -53,7 +55,7 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
   }),
   onSubscribed: () => () => {},
 }) }));
-vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridges, hasBridges: true, prepareLocalAccess: vi.fn() }) }));
+vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridges, hasBridges: true, presenceLoaded: state.presenceLoaded, lastSeen: new Map(), prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
   sessionActivity: state.activity, markSessionIdle: vi.fn(), clearSessionAttention: state.clearSessionAttention, answerSessionAttention: state.answerSessionAttention, answerAttentionItem: state.answerAttentionItem, dismissAttentionItem: state.dismissAttentionItem, refreshSessionAttention: state.refreshSessionAttention,
 }) }));
@@ -103,6 +105,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.activity = new Map();
   state.usageTarget = null;
+  state.presenceLoaded = true;
+  state.listed = true;
   state.rpcCommands = [];
   state.createSession.mockResolvedValue(undefined);
   state.clearSessionAttention.mockResolvedValue(undefined);
@@ -1636,4 +1640,199 @@ it("offers to unlock the bridge that requires a fresh passkey", () => {
   expect(screen.getByText("Mac Studio requires a fresh passkey confirmation.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Unlock with passkey" }));
   expect(connect).toHaveBeenCalledExactlyOnceWith("locked");
+});
+
+describe("jump keys", () => {
+  const search = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
+  const next = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true });
+  const field = () => screen.getByRole("combobox", { name: "Search sessions and actions" });
+  const options = () => screen.getAllByRole("option").map(option => option.textContent);
+  const question = (title: string, receivedAt: number, extra = {}) => ({ activity: "idle", attention: { type: "ask_user", title, message: "", receivedAt, ...extra } }) as SessionActivity;
+  const selected = () => screen.getByTestId("terminal").textContent;
+
+  it("finds a session by its name, project or computer and opens it with Enter", () => {
+    state.sessions = [session("one", "Invoice export", { projectName: "billing" }), session("two", "Login page", { projectName: "web" })];
+    dashboard();
+    search();
+    expect(document.activeElement).toBe(field());
+    fireEvent.change(field(), { target: { value: "web alpha" } });
+    expect(options()[0]).toContain("Login page");
+    expect(options().join()).not.toContain("Invoice export");
+    expect(field().getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0].id);
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(screen.queryByRole("combobox", { name: "Search sessions and actions" })).toBeNull();
+    expect(selected()).toBe("two");
+    expect(state.terminalFocus).toHaveBeenCalled();
+  });
+
+  it("works while the terminal has the focus, and the terminal does not get the key", () => {
+    dashboard();
+    fireEvent.click(screen.getByText("Regular shell", { exact: true }));
+    const terminal = screen.getByTestId("terminal");
+    const typed = vi.fn();
+    terminal.addEventListener("keydown", typed);
+    terminal.focus();
+    search();
+    expect(field()).toBeTruthy();
+    expect(typed).not.toHaveBeenCalled();
+    search();
+    expect(screen.queryByRole("dialog", { name: "Jump to a session" })).toBeNull();
+    for (const key of ["k", "j"]) {
+      const event = new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true });
+      terminal.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(typed).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog", { name: "Jump to a session" })).toBeNull();
+  });
+
+  it("goes round the sessions that need the user, in the order of the inbox, and skips the ones with a parent", () => {
+    state.activity = new Map([
+      ["ordinary", question("Older", 1)],
+      ["worker", question("Newer", 2)],
+      ["legacy", question("With parent", 3, { route: "parent", routedTo: "ordinary" })],
+    ]);
+    dashboard();
+    next();
+    expect(selected()).toBe("worker");
+    next();
+    expect(selected()).toBe("ordinary");
+    next();
+    expect(selected()).toBe("worker");
+  });
+
+  it("says so when no session needs the user", () => {
+    dashboard();
+    next();
+    expect(screen.getByText("No session needs you")).toBeTruthy();
+  });
+
+  it("does nothing while another window is open", () => {
+    state.activity = new Map([["worker", question("Newer", 2)]]);
+    dashboard();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Regular shell/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+    search();
+    next();
+    expect(screen.queryByRole("combobox", { name: "Search sessions and actions" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Remove “Regular shell”?" })).toBeTruthy();
+    expect(selected()).not.toBe("worker");
+  });
+
+  it("offers the common actions", () => {
+    dashboard();
+    search();
+    expect(options().slice(-3).map(text => text?.replace("Ctrl+Shift+J", ""))).toEqual(["New session", "Next session that needs me", "Open inbox"]);
+    fireEvent.click(screen.getByRole("option", { name: "New session" }));
+    expect(screen.getByText("New Session")).toBeTruthy();
+  });
+
+  it("opens the inbox by typing its name", () => {
+    dashboard();
+    search();
+    fireEvent.change(field(), { target: { value: "inbox" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Back to workspace" })).toBeTruthy();
+  });
+});
+
+describe("while the dashboard is connecting", () => {
+  it("says Connecting until the computers and their sessions are known", () => {
+    state.sessions = []; state.presenceLoaded = false; state.listed = false;
+    const view = dashboard();
+    expect(screen.getByText("Connecting…")).toBeTruthy();
+    expect(screen.queryByText("No sessions yet")).toBeNull();
+    view.unmount();
+    state.presenceLoaded = true;
+    const second = dashboard();
+    expect(screen.getByText("Connecting…")).toBeTruthy();
+    second.unmount();
+    state.listed = true;
+    dashboard();
+    expect(screen.getByText("No sessions yet")).toBeTruthy();
+  });
+
+  it("does not say Connecting for ever when no computer is on", () => {
+    state.sessions = []; state.listed = false;
+    const bridges = state.bridges;
+    state.bridges = [];
+    try {
+      dashboard();
+      expect(screen.getByText("No sessions yet")).toBeTruthy();
+      cleanup();
+      const computer = { bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: false, terminalGeneration: 0 };
+      const view = dashboard(true, null, [computer]);
+      expect(screen.getByText("No sessions yet")).toBeTruthy();
+      view.unmount();
+      dashboard(true, null, [{ ...computer, connecting: true }]);
+      expect(screen.getByText("Connecting…")).toBeTruthy();
+    } finally { state.bridges = bridges; }
+  });
+});
+
+it("has Return to bridges in the menu of a phone", () => {
+  window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  dashboard(true, null, [{ bridgeId: "bridge-a", label: "alpha", privateOnly: false, online: true, terminalGeneration: 0 }]);
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation menu" }));
+  expect(within(screen.getByRole("navigation", { name: "Dashboard actions" })).getByRole("button", { name: "Return to bridges" })).toBeTruthy();
+});
+
+describe("the Stop and Remove question", () => {
+  const ask = (item: "Stop" | "Remove", name = /Regular shell/) => {
+    fireEvent.contextMenu(screen.getByRole("button", { name }));
+    fireEvent.click(screen.getByRole("menuitem", { name: item }));
+  };
+
+  it.each(["Stop", "Remove"] as const)("%s sends nothing once the computer is offline, and says so", item => {
+    const bridges = state.bridges;
+    const client = { securityRuntime: { ownerId: "o", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
+      snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "e" } } } } as unknown as MessageClient;
+    const view = () => <Dashboard client={client} connectionStatus="connected" connectionError={null} userId="user" token="t" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={false} accountId={null} />;
+    try {
+      const page = render(view());
+      ask(item);
+      state.bridges = [];
+      page.rerender(view());
+      const dialog = within(screen.getByRole("dialog", { name: `${item} “Regular shell”?` }));
+      expect(dialog.getByText(/is offline/)).toBeTruthy();
+      fireEvent.click(dialog.getByRole("button", { name: `${item} session` }));
+      expect(state.stopSession).not.toHaveBeenCalled();
+      expect(state.removeSession).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog", { name: `${item} “Regular shell”?` })).toBeTruthy();
+      state.bridges = bridges;
+      page.rerender(view());
+      fireEvent.click(dialog.getByRole("button", { name: `${item} session` }));
+      expect(item === "Stop" ? state.stopSession : state.removeSession).toHaveBeenCalledTimes(1);
+    } finally { state.bridges = bridges; }
+  });
+
+  it("also asks for a session that is still starting", () => {
+    state.sessions = [session("starting", "Starting up", { status: "pending" })];
+    dashboard();
+    ask("Stop", /Starting up/);
+    expect(state.stopSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
+    expect(state.stopSession).toHaveBeenCalledWith("starting");
+  });
+
+  it("takes a click outside as no", () => {
+    dashboard();
+    ask("Remove");
+    fireEvent.click(screen.getByRole("dialog", { name: "Remove “Regular shell”?" }));
+    expect(screen.queryByRole("dialog", { name: "Remove “Regular shell”?" })).toBeNull();
+    expect(state.removeSession).not.toHaveBeenCalled();
+  });
+
+  it("moves the focus to the next row after a removal, or to the one before at the end", () => {
+    dashboard();
+    const focused = () => document.activeElement?.closest<HTMLElement>("[data-session-row]")?.dataset.sessionRow;
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-session-row]")).map(row => row.dataset.sessionRow!);
+    const names: Record<string, RegExp> = { ordinary: /Regular shell/, legacy: /Preserved run/, worker: /project-t42-implement/ };
+    ask("Remove", names[rows[0]]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove session" }));
+    expect(focused()).toBe(rows[1]);
+    ask("Remove", names[rows[2]]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove session" }));
+    expect(focused()).toBe(rows[1]);
+  });
 });

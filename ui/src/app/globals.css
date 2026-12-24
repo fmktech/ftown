@@ -932,3 +932,22 @@ body {
   .skills-cell { display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; }
   .skills-harnesses > span:last-child { padding-left:0; }
 }
+
+/* Jump to a session (SessionJump) */
+.jump-dialog { width:min(37rem,calc(100vw - 1.5rem)); max-height:min(34rem,80dvh); margin:12dvh auto auto; padding:0; overflow:hidden; border:1px solid var(--border-strong); border-radius:8px; background:var(--bg-elevated); color:var(--text-primary); box-shadow:var(--shadow-md); font-family:var(--font-mono); }
+.jump-dialog[open] { display:flex; flex-direction:column; }
+.jump-dialog::backdrop { background:#0008; }
+.jump-dialog kbd { flex-shrink:0; font:inherit; font-size:11px; color:var(--text-muted); }
+.jump-field { display:flex; flex-shrink:0; align-items:center; gap:12px; padding:0 16px; border-bottom:1px solid var(--border-muted); }
+.jump-field input { flex:1; min-width:0; height:50px; border:0; outline:0; background:none; color:inherit; font:inherit; font-size:16px; }
+.jump-field input:focus-visible { outline:none; box-shadow:none; }
+.jump-field input::placeholder { color:var(--text-muted); }
+.jump-list { min-height:0; overflow-y:auto; padding-bottom:6px; }
+.jump-option { display:flex; min-height:36px; align-items:center; justify-content:space-between; gap:10px; padding:7px 16px 7px 14px; border-left:2px solid transparent; color:var(--text-secondary); font-size:13px; cursor:pointer; }
+.jump-option[aria-selected=true] { border-left-color:var(--accent); background:var(--bg-hover); color:var(--text-primary); }
+.jump-session { display:flex; min-width:0; flex:1; flex-direction:column; color:var(--text-primary); }
+.jump-option small { font-size:11px; color:var(--text-muted); }
+.jump-status { max-width:40%; flex-shrink:0; }
+.jump-note { padding:10px 16px 4px; font-size:11px; color:var(--text-muted); }
+.jump-notice { position:fixed; z-index:60; right:0; bottom:calc(24px + env(safe-area-inset-bottom)); left:0; display:flex; justify-content:center; pointer-events:none; }
+.jump-notice span { padding:8px 14px; border:1px solid var(--border-strong); border-radius:6px; background:var(--bg-elevated); color:var(--text-primary); font-family:var(--font-mono); font-size:12px; box-shadow:var(--shadow-md); }

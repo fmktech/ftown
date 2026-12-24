@@ -592,3 +592,27 @@ it("opens More options for a remembered provider, and says that a timed-out star
   await act(async () => { fireEvent.click(create()); });
   expect(screen.getByText(/may have started anyway/).textContent).toContain("Check the session list");
 });
+
+it("does not carry the computer of a dropped task into a window for something else", async () => {
+  const h = reopenable({ projectName: "storefront" });
+  fireEvent.click(screen.getByRole("radio", { name: /second/ }));
+  fireEvent.change(task(), { target: { value: "Deploy the storefront" } });
+  fireEvent.keyDown(task(), { key: "Escape" });
+  h.close();
+  h.open({ projectName: "infra" });
+  expect(task().value).toBe("");
+  expect((screen.getByRole("radio", { name: /first/ }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.change(task(), { target: { value: "Plan the work" } });
+  await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).disabled).toBe(false));
+  await act(async () => { fireEvent.click(create()); });
+  expect(h.onSubmit).toHaveBeenCalledWith("Plan the work", expect.objectContaining({ projectName: "infra", bridgeId: "a" }));
+});
+
+it("gives the focus back to the task after a failed start", async () => {
+  const onSubmit = vi.fn(async () => { throw new Error("create_session timed out"); });
+  render(<NewSessionModal isOpen onClose={vi.fn()} onSubmit={onSubmit} defaults={{ projectName: "P", shellType: "shell" }} bridges={bridges} sendCommand={vi.fn(async () => ({ requestId: "r", success: true }))} />);
+  fireEvent.change(task(), { target: { value: "npm test" } });
+  create().focus();
+  await act(async () => { fireEvent.click(create()); });
+  expect(document.activeElement).toBe(task());
+});
