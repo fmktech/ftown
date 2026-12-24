@@ -166,9 +166,11 @@ test.describe("session lifecycle", () => {
       const header = page.getByTestId("terminal-header");
       await expect(header.getByText("1.2M in · 456.8K out · sonnet-4-5-20250929", { exact: true })).toBeVisible();
       await checkTerminalHeaderGeometry(page, testInfo, "Rerun", true);
+      await page.setViewportSize({ width: 1280, height: 900 });
       await header.getByRole("button", { name: "Rerun", exact: true }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("running");
       await checkTerminalHeaderGeometry(page, testInfo, "Stop", true);
+      await page.setViewportSize({ width: 1280, height: 900 });
       await header.getByRole("button", { name: "Stop", exact: true }).click();
       await page.getByRole("dialog", { name: `Stop “${name}”?` }).getByRole("button", { name: "Stop session" }).click();
       await expect.poll(() => statusOf(sid!), { timeout: 30_000 }).toBe("completed");
