@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile, utimes } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -253,8 +253,6 @@ test('bounded chunks and digest follow changes; missing and empty files behave',
   assert.deepEqual(previewChunk(prepared.preview.id, fileId, snapshot, 'a'.repeat(64), 0), { state: 'stale_revision' });
   // content changes produce a new revision
   await writeFile(path, Buffer.from(`<p>${'x'.repeat(bytes.length - 7)}</p>`));
-  // Two writes within one tick of the file system clock share a timestamp, and the size is the same here.
-  await utimes(path, new Date(0), new Date(0));
   const changed = await reader.read(session, source, fileId);
   assert.notEqual(changed.revision, snapshot.revision);
   // a missing file reports reason 'missing'
@@ -267,6 +265,26 @@ test('bounded chunks and digest follow changes; missing and empty files behave',
   assert.deepEqual(previewChunk(prepared.preview.id, fileId, empty, empty.revision, 0), {
     state: 'chunk', previewId: prepared.preview.id, fileId, revision: empty.revision, totalBytes: 0, offset: 0, dataBase64: '', done: true,
   });
+});
+
+test('a rewrite of the same size right after a read is never missed', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'ftown-preview-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'page.html'), asset = join(root, 'style.css');
+  await writeFile(path, '<link rel="stylesheet" href="style.css"><p>000</p>');
+  await writeFile(asset, 'p{top:000px}');
+  const session = makeSession(root);
+  Object.assign(session, await preparePreview(session, [path, asset]));
+  const reader = new SessionPreviewReader(), source = currentPreview(session, session.preview!.id)!, fileId = session.preview!.files[0].id;
+  // Many of these writes share a tick of the file system clock with the one before.
+  for (const write of [(text: string) => writeFile(path, `<link rel="stylesheet" href="style.css"><p>${text}</p>`), (text: string) => writeFile(asset, `p{top:${text}px}`)]) {
+    const seen = new Set<string>();
+    for (let i = 1; i <= 200; i++) {
+      await write(String(i).padStart(3, '0'));
+      seen.add((await reader.readStatus(session, source, fileId)).revision);
+    }
+    assert.equal(seen.size, 200);
+  }
 });
 
 test('content reads reject invalid UTF-8, oversize and symlink swaps; oversize registration is too_large', async t => {

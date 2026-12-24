@@ -7,7 +7,7 @@ import { classifyCommand, classifyHttp } from './security/bridge/permissions.js'
 import type { VerifiedApplication } from './security/protocol.js';
 import { createSkillService } from './skill-inventory.js';
 import { runSkills, type SkillsAsk } from './skills-cli.js';
-import type { Skill, SkillInventory } from './skills-protocol.js';
+import { plainText, type Skill, type SkillInventory } from './skills-protocol.js';
 
 const skill = (name: string, hash: string, harness = 'claude', extra: Partial<Skill> = {}): Skill => ({ name, description: `About ${name}`, source: 'user', state: 'ok',
   hash: hash.repeat(64), files: 1, bytes: 10, modifiedAt: 1, places: [{ path: `~/.${harness}/skills/${name}`, readers: [{ harness }] }], ...extra });
@@ -114,4 +114,11 @@ test('the route answers one page and refuses fields it does not know', async () 
   assert.equal((await ask()).body.total, 1);
   assert.deepEqual(await ask({ path: '/etc' }), { status: 400, body: { error: 'Invalid skills request' } });
   assert.equal((await ask({ cursor: 'x' })).status, 400);
+});
+
+test('plain text keeps the joiners that scripts and emoji need, and nothing else that is invisible', () => {
+  for (const text of ['\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u0915\u094d\u200d\u0937', '\u{1f469}\u200d\u{1f4bb}']) assert.equal(plainText(text, 100), text);
+  assert.equal(plainText('a\u202eb\u200bc\u2060d\ufeff\u001b[1m', 100), 'abcd [1m');
+  assert.equal(plainText(' \u200d\u200c ', 100), '');
+  assert.equal(plainText('\u200dname\u200c', 100), 'name');
 });
