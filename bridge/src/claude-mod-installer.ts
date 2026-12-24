@@ -57,7 +57,8 @@ export function createClaudeModLaunchPath(defaultProbe: () => string): (options?
 export const claudeModProbe = { timeoutMs: 1500 };
 
 export const readClaudeVersion = (): string => execFileSync('claude', ['--version'], {
-  encoding: 'utf8', timeout: claudeModProbe.timeoutMs, maxBuffer: 8192, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+  encoding: 'utf8', timeout: claudeModProbe.timeoutMs, killSignal: 'SIGKILL', maxBuffer: 8192,
+  stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
 });
 
 /** Read-only, bounded compatibility probe; a missing/old CLI retains classic hooks. */
