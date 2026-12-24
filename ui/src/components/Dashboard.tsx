@@ -851,7 +851,8 @@ PY`;
   useEffect(() => {
     if (pendingAttention) return;
     const url = new URL(window.location.href);
-    if (openAttentionId && selectedSessionId) {
+    // Without children there is no pane for the item: it may be answered long ago, and a reload must not come back here for it.
+    if (openAttentionId && selectedSessionId && selectedHasChildren) {
       if (url.searchParams.get("session") === selectedSessionId && url.searchParams.get("attention") === openAttentionId) return;
       url.searchParams.set("session", selectedSessionId);
       url.searchParams.set("attention", openAttentionId);
@@ -862,7 +863,7 @@ PY`;
     url.searchParams.delete("attention");
     url.searchParams.delete("session");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [openAttentionId, selectedSessionId, pendingAttention]);
+  }, [openAttentionId, selectedSessionId, selectedHasChildren, pendingAttention]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);

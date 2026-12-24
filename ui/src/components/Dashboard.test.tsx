@@ -719,7 +719,24 @@ describe("coordinator attention", () => {
         fireEvent.click(phoneTab("Preview"));
         await act(async () => { for (const listener of [...listeners]) listener({ data: { type: "ftown-open-session", sessionId: "boss", attentionId: "att-child" } } as MessageEvent); });
         expect(selectedPhoneTab()).toEqual(["Preview"]);
+        // The item may be answered long ago: a reload must not jump back to this session.
+        expect(window.location.search).toBe("");
       } finally { Reflect.deleteProperty(navigator, "serviceWorker"); }
+    });
+
+    it("only offers it after the owner opened the PR review from the header", async () => {
+      useLayout("wide");
+      link("child");
+      const arrive = withoutItem();
+      state.sessions = state.sessions.map(item => item.id === "boss" ? { ...item, pullRequestUrl: "https://github.com/fmktech/ftown/pull/1" } : item);
+      const { refresh } = mountDashboard();
+      await waitFor(() => expect(screen.getByTestId("terminal").textContent).toBe("boss"));
+      fireEvent.click(within(screen.getByRole("region", { name: "Terminal session header" })).getByRole("button", { name: "Review pull request" }));
+      arrive();
+      await refresh();
+      expect(childPane()).toBeNull();
+      expect(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "PR review" }).getAttribute("aria-selected")).toBe("true");
+      expect(within(screen.getByRole("tablist", { name: "Auxiliary view" })).getByRole("tab", { name: "Waiting" })).toBeTruthy();
     });
 
     it("forgets the link when the item turns out to be the session's own", async () => {

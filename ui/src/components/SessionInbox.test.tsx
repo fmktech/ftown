@@ -351,7 +351,7 @@ const openInbox = () => fireEvent.click(screen.getByRole("button", { name: /^Inb
 const card = (id: string) => within(document.querySelector(`[data-inbox-entry='${id}']`) as HTMLElement);
 
 it.each(["Work complete", "work completed.", "Task done", "Task finished!", "  Work   complete "])("takes %j for finished work", title => {
-  expect(isFinishedNotice(note("a", title, "All 36 screenshots are ready. PR #12 is confirmed green.").notice)).toBe(true);
+  expect(isFinishedNotice(note("a", title, "All 36 screenshots are ready. PR #12 is merged and the checks are green.").notice)).toBe(true);
 });
 it.each<[string, string, string, Partial<InboxEntry["notice"]>]>([
   ["another title", "Review requested", "All done.", {}],
@@ -371,23 +371,47 @@ it.each<[string, string, string, Partial<InboxEntry["notice"]>]>([
   expect(isFinishedNotice(note("a", title, message, 1, extra).notice)).toBe(false);
 });
 
+it.each([
+  "PR #398 is ready for your review.", "The PR is ready for review.", "All checks pass. Waiting on your go-ahead to deploy.", "The build is done. Awaiting approval for the production deploy.",
+  "I need the API token before I can continue.", "Blocked: the vault password is missing.", "Should I deploy to production", "The branch is green and can be merged; merge when ready.",
+  "The tests pass. Let us know which name fits.", "All done. Want me to delete the old files", "The draft is up, take a look.", "The script is written but I cannot run it without access.",
+  "Both designs are in the folder. Pick one.", "The release is pending sign-off.", "The migration is ready to run.",
+  "Preciso da sua aprovacao para publicar.", "Preciso da sua aprova\u00e7\u00e3o. All the checks pass.", "Alles fertig, warte auf Freigabe.", "Pret a publier, en attente de validation.", "\u51c6\u5907\u597d\u4e86\uff0c\u7b49\u5f85\u6279\u51c6\u3002", "All the tests pass. \u627f\u8a8d\u3092\u304a\u9858\u3044\u3057\u307e\u3059",
+])("keeps the request %j among the questions", message => {
+  expect(isFinishedNotice(note("a", "Work complete", message).notice)).toBe(false);
+});
+
+it("shows the whole text of a finished note without a tap, and the start and the end of a long one", () => {
+  const short = "The export is finished. The three files are in the shared folder. " + "Every step of it is described there. ".repeat(10).trim();
+  const long = `The start of it. ${"All the middle parts are here. ".repeat(40)}The very last words.`;
+  render(<Fixture entries={[note("short", "Work complete", short, 2), note("long", "Work complete", long, 1)]}/>); openInbox();
+  expect(card("short").getByRole("button", { expanded: false }).textContent).toContain(short);
+  const row = card("long").getByRole("button", { expanded: false });
+  expect(row.textContent).toContain("The start of it."); expect(row.textContent).toContain(" \u2026 "); expect(row.textContent).toContain("The very last words.");
+  expect(row.textContent!.length).toBeLessThan(700);
+  expect(row.querySelector(".truncate")).toBeNull();
+  fireEvent.click(row); fireEvent.click(card("short").getByRole("button", { expanded: false }));
+  expect(card("long").getByText(long.trim())).toBeTruthy();
+  expect(card("short").getAllByText(new RegExp(short))).toHaveLength(1);
+});
+
 it("sorts questions by the longest wait, finished work by the newest, and sets aside what waits with a parent", () => {
-  const sections = inboxSections([note("new", "Q", "Which?", 30), note("done-old", "Work complete", "a", 5), note("old", "Q", "Which?", 10), note("done-new", "Work complete", "b", 40), note("theirs", "Work complete", "c", 1, { route: "parent" }), note("passed-on", "Q", "Which?", 20, { route: "parent", escalatedAt: "2026-01-01T00:00:00.000Z" })]);
+  const sections = inboxSections([note("new", "Q", "Which?", 30), note("done-old", "Work complete", "All done.", 5), note("old", "Q", "Which?", 10), note("done-new", "Work complete", "All done.", 40), note("theirs", "Work complete", "All done.", 1, { route: "parent" }), note("passed-on", "Q", "Which?", 20, { route: "parent", escalatedAt: "2026-01-01T00:00:00.000Z" })]);
   expect(Object.fromEntries(Object.entries(sections).map(([key, items]) => [key, items.map(item => item.session.id)]))).toEqual({ waiting: ["old", "passed-on", "new"], finished: ["done-new", "done-old"], withParent: ["theirs"] });
 });
 
 it("shows headings with counts in order, and only for what there is", () => {
-  const view = render(<Fixture entries={[note("done", "Work complete", "Ready", 9), note("ask", "Upload the key", "Then tell me", 3)]}/>); openInbox();
+  const view = render(<Fixture entries={[note("done", "Work complete", "All done.", 9), note("ask", "Upload the key", "Then tell me", 3)]}/>); openInbox();
   expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(["Waiting for your answer \u00b7 1", "Finished \u00b7 1"]);
   expect(screen.getAllByRole("article").map(node => node.getAttribute("data-inbox-entry"))).toEqual(["ask", "done"]);
-  view.rerender(<Fixture entries={[note("done", "Work complete", "Ready", 9)]}/>);
+  view.rerender(<Fixture entries={[note("done", "Work complete", "All done.", 9)]}/>);
   expect(screen.getAllByRole("heading", { level: 2 }).map(node => node.textContent)).toEqual(["Finished \u00b7 1"]);
 });
 
 it("says how long an item waits, with the full date in the title, and keeps it current", () => {
   vi.useFakeTimers({ now: 100 * HOUR });
   try {
-    render(<Fixture entries={[note("h", "Q", "a", 97 * HOUR), note("m", "Q", "b", 100 * HOUR - 26 * 60_000), note("s", "Q", "c", 100 * HOUR - 20_000), note("ahead", "Q", "d", 101 * HOUR), note("done", "Work complete", "Ready", 100 * HOUR - 8 * 60_000)]}/>); openInbox();
+    render(<Fixture entries={[note("h", "Q", "a", 97 * HOUR), note("m", "Q", "b", 100 * HOUR - 26 * 60_000), note("s", "Q", "c", 100 * HOUR - 20_000), note("ahead", "Q", "d", 101 * HOUR), note("done", "Work complete", "All done.", 100 * HOUR - 8 * 60_000)]}/>); openInbox();
     expect(card("h").getByText("waiting 3h").getAttribute("title")).toBe(new Date(97 * HOUR).toLocaleString());
     expect(card("m").getByText("waiting 26m")).toBeTruthy();
     expect(card("s").getByText("just now")).toBeTruthy();
@@ -427,7 +451,7 @@ it("offers no reply while the session cannot receive one, and says why", () => {
 });
 
 it("shows finished work as one row that opens on tap and is dismissed without opening it", async () => {
-  const message = "All 36 screenshots are ready in the drive";
+  const message = "All 36 screenshots are in the drive";
   const item = note("done", "Work complete", message, 9);
   render(<Fixture entries={[item]}/>); openInbox();
   expect(card("done").getAllByRole("button").map(node => node.getAttribute("aria-expanded") ?? node.textContent)).toEqual(["false", "Dismiss"]);
@@ -442,7 +466,7 @@ it("shows finished work as one row that opens on tap and is dismissed without op
   expect(base.onDismiss).toHaveBeenCalledExactlyOnceWith(item);
 });
 it("shows on the closed row that dismissing it failed", async () => {
-  render(<Fixture entries={[note("done", "Work complete", "Ready", 9)]} actions={{ ...base, onDismiss: vi.fn(async () => { throw new Error("Bridge refused"); }) }}/>); openInbox();
+  render(<Fixture entries={[note("done", "Work complete", "All done.", 9)]} actions={{ ...base, onDismiss: vi.fn(async () => { throw new Error("Bridge refused"); }) }}/>); openInbox();
   fireEvent.click(card("done").getByRole("button", { name: "Dismiss" }));
   expect((await card("done").findByRole("alert")).textContent).toBe("Bridge refused");
 });
@@ -481,6 +505,16 @@ it("keeps what waits with a parent closed, and a half-filled answer when the par
   fireEvent.click(screen.getByLabelText("Safe"));
   view.rerender(<Fixture entries={[{ ...item, notice: { ...item.notice, escalatedAt: "2026-01-01T00:00:00.000Z" } }]}/>);
   expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Waiting for your answer \u00b7 1");
+  expect((screen.getByLabelText("Safe") as HTMLInputElement).checked).toBe(true);
+});
+
+it("keeps a half-filled answer when the parent group is closed and opened again", () => {
+  render(<Fixture entries={[routedEntry({}, { parentName: "Boss" })]}/>); openInbox(); openWithParent();
+  fireEvent.click(screen.getByRole("button", { name: "Answer now" }));
+  fireEvent.click(screen.getByLabelText("Safe"));
+  openWithParent();
+  expect(screen.queryByRole("article")).toBeNull();
+  openWithParent();
   expect((screen.getByLabelText("Safe") as HTMLInputElement).checked).toBe(true);
 });
 
