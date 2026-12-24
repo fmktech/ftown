@@ -3,7 +3,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
-import { isApplePlatform, jumpKey, jumpKeyLabel } from "@/lib/jump-keys";
+import { jumpKey, jumpKeyLabel } from "@/lib/jump-keys";
+import { isApplePlatform } from "@/lib/terminal-clipboard";
 import type { OfflineBridge } from "@/lib/session-reachability";
 import type { Session } from "@/types";
 import { HarnessIcon } from "./HarnessIcon";
@@ -18,7 +19,7 @@ export interface SessionJumpProps {
   sessions: readonly Session[];
   activity: ReadonlyMap<string, SessionActivity>;
   offlineBridges: ReadonlyMap<string, OfflineBridge>;
-  /** The sessions that need the user, in the order of the inbox. */
+  /** The sessions the jump key goes through, in the order of the inbox. */
   waitingIds: readonly string[];
   selectedSessionId: string | null;
   projects: readonly { id: string; name: string }[];

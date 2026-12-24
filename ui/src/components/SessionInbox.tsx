@@ -66,14 +66,32 @@ export function waitingInboxCount(entries: readonly InboxEntry[]): number {
 /** Titles the hook parser and the bridge fill in themselves. */
 const GENERIC_TITLES = new Set(["Session needs your input", "Session is asking a question"]);
 const FINISHED_TITLE = /^(work|task)\s+(complete|completed|done|finished)[.!]?$/i;
-const ASKS_SOMETHING = /[?\uFF1F\u061F]|\b(please|reply|respond|answer|confirm|approve|choose|pick|decide|decision|let me know|tell me|need you|needs you|you need|you must|you should|waiting for you|your (approval|input|help))\b/i;
+/** Words that can carry a request or say that something is open, and every address to the reader. */
+const ASKS_SOMETHING = new RegExp("[?\\uFF1F\\u061F]|\\b(" + [
+  "you", "your", "yours", "please", "reply", "respond", "answer", "confirm", "tell me", "let me", "let us", "want me", "should (i|we)", "shall (i|we)", "can (i|we)", "may (i|we)",
+  "need", "needs", "needed", "required", "requires", "wait", "waits", "waiting", "await", "awaits", "awaiting", "pending", "blocked", "missing", "cannot", "can't", "can\u2019t", "unable", "until", "unless", "once",
+  "review", "approve", "approval", "permission", "sign[- ]?off", "go[- ]?ahead", "merge", "ready (to|for)", "choose", "choice", "pick", "decide", "decision", "which", "whether", "question", "questions",
+  "check", "look", "try", "say", "next", "help me", "help us", "input from", "feedback",
+].join("|") + ")\\b", "i");
+/** Common English words, and no letter outside A to Z: the words above say nothing about a text in another language. */
+const ENGLISH = /\b(the|and|are|were|with|this|that|from|all|have)\b/i;
+const FOREIGN_LETTER = /(?![A-Za-z])\p{L}/u;
 /**
  * A note that only reports finished work. The bridge has no marker for it, so this needs the usual title, no question
- * attached and a text that asks for nothing. Any doubt leaves it among the questions.
+ * attached and an English text that asks for nothing. Any doubt leaves it among the questions, and the row of a finished
+ * note shows its text without a tap, because a list of words cannot recognise every request.
  */
 export function isFinishedNotice(notice: ManualInputNotice): boolean {
   return notice.type === "agent_needs_input" && !notice.prompt && !notice.escalatedAt
-    && FINISHED_TITLE.test(notice.title.trim()) && !ASKS_SOMETHING.test(notice.message);
+    && FINISHED_TITLE.test(notice.title.trim())
+    && !ASKS_SOMETHING.test(notice.message) && ENGLISH.test(notice.message) && !FOREIGN_LETTER.test(notice.message);
+}
+
+const ROW_TEXT = 600;
+/** The text on a finished row: all of it. A very long one loses its middle, never the end, where a request usually stands. */
+function rowText(message: string): string {
+  const text = message.trim();
+  return text.length <= ROW_TEXT ? text : `${text.slice(0, 150).trimEnd()} … ${text.slice(150 - ROW_TEXT).trimStart()}`;
 }
 
 /** The Inbox page's groups: questions with the longest wait first, finished work with the newest first, and what a parent session still handles. */
@@ -139,6 +157,7 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
   // On a card the title is worth a line only when it says something the text below does not.
   const showTitle = layout === "pane" || !(GENERIC_TITLES.has(entry.notice.title) || [entry.notice.message, prompt?.questions[0]?.question].some(text => normalizeText(text) === normalizeText(entry.notice.title)));
   const row = layout === "row";
+  const rowSaysAll = row && rowText(entry.notice.message) === entry.notice.message.trim() && !entry.notice.message.trim().includes("\n");
   const showReplyBox = layout === "pane" || replying;
   const canReply = !prompt && !trackedWithoutQuestion;
   const dismissButton = <button type="button" className="btn-ghost min-h-11 shrink-0" disabled={dismissing} onClick={() => void dismiss()}>{dismissing ? "Dismissing…" : "Dismiss"}</button>;
@@ -147,13 +166,13 @@ export function InboxItemBody({ entry, onOpenSession, onDismiss, onReply, onAnsw
     {row ? <div className="flex items-center gap-3">
       <h3 className="min-w-0 flex-1"><button type="button" aria-expanded={rowOpen} aria-controls={detailsId} className="block min-h-11 w-full min-w-0 text-left" onClick={() => setRowOpen(value => !value)}>
         <span className={`block ${nameClass}`}>{name}</span>
-        <span className="block truncate text-xs text-[var(--text-muted)]"><ItemTime at={entry.notice.receivedAt} finished /> · {entry.notice.message}</span>
+        <span className="block break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]"><ItemTime at={entry.notice.receivedAt} finished /> · {rowText(entry.notice.message)}</span>
       </button></h3>
       {dismissButton}
     </div> : <div className="min-w-0"><h3 className={nameClass}>{name}</h3><p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">{entry.bridgeName} · <ItemTime at={entry.notice.receivedAt} /></p></div>}
     <div id={detailsId} hidden={row && !rowOpen} className={`space-y-2 ${row ? "pt-2" : ""}`}>
     {row ? <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">{entry.bridgeName}</p> : showTitle && <p className={`break-words font-semibold [overflow-wrap:anywhere] ${layout === "pane" ? "text-sm" : "text-xs text-[var(--text-secondary)]"}`}>{entry.notice.title}</p>}
-    {!messageDuplicatesQuestion && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{entry.notice.message}</p>}
+    {!messageDuplicatesQuestion && !rowSaysAll && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{entry.notice.message}</p>}
     {withParent && <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">With parent {entry.parentName ?? "the parent session"}</p>}
     {entry.notice.escalatedAt && <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">Escalated by parent{entry.notice.escalationNote ? `: ${entry.notice.escalationNote}` : ""}</p>}
     {answeredByLabel && <p className="break-words text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">Answered by {answeredByLabel}</p>}

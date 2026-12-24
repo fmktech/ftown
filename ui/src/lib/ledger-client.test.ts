@@ -2103,7 +2103,8 @@ describe("LedgerClient re-offer", () => {
       for (const later of sent.slice(index + 1)) if (later.head === item.head) expect(later.at - item.at).toBeGreaterThanOrEqual(30_000);
     }
     expect(page.replica.raw()?.checkpoint.revision).toBe(3);
-  });
+    // 300 steps with signature checks: up to 3 s in CI.
+  }, 60_000);
 
   it("L2: the pair window holds for the head the fresh read returns, not only for the one that triggered the attempt", async () => {
     const { server, authenticator, a, accountId, full } = await revokedBridge();

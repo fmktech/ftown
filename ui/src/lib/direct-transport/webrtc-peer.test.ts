@@ -10,7 +10,12 @@ class Channel {
   readyState = 'connecting'; onopen: (() => void) | null = null; onclose: (() => void) | null = null; onerror: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   sent: unknown[] = []; wire: ((packet: SecureEnvelope) => Promise<void>) | null = null;
-  send(raw: string) { const packet = JSON.parse(raw) as SecureEnvelope; this.sent.push(packet); void this.wire?.(packet); }
+  /** Like the bridge, opens one packet after the other: opening two at once may finish in either order. */
+  private delivered = Promise.resolve();
+  send(raw: string) {
+    const packet = JSON.parse(raw) as SecureEnvelope; this.sent.push(packet);
+    this.delivered = this.delivered.then(() => this.wire?.(packet));
+  }
   close() { this.readyState = 'closed'; this.onclose?.(); }
   open() { this.readyState = 'open'; this.onopen?.(); }
   receive(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }

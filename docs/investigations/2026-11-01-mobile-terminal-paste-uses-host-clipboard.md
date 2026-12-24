@@ -316,6 +316,8 @@ The user-visible fix is mostly on the **copy** side, which belongs to the other 
 
    Contract exception: the key bar's **Host** key (Claude Code sessions only) deliberately sends Ctrl+V (`\x16`), so the user can choose to paste the host clipboard, image or text, into Claude Code. **Paste** remains the viewer's clipboard, and the empty-paste guard is unchanged: an empty paste still sends nothing.
 
+   Contract update (24 December 2026): the clipboard is the one of the computer the user sits at, for paste and for copy. An image in it is uploaded to the session's bridge and its path is pasted; an empty bracketed paste is never sent. Ctrl+V stays the "host clipboard" key, except in Claude Code sessions on a host that reports no usable clipboard, where it pastes the viewer's clipboard. A program's copy request (OSC 52) writes the viewer's clipboard by itself only while the user is working in that terminal, and otherwise shows a Copy button. Requests to read the clipboard are never answered.
+
 **Regression tests** (each fails on 67efb45 and passes after the fix):
 - `ui/src/components/MobileControlBar.test.tsx` (new, jsdom):
   - (a) Stub `readText` to return `"a\nb"`, tap Paste, then Send. Expect `onPaste("a\nb")` once, and `onSendInput` never receives `"a\nb"` or `"\x16"`. *Before*: `onSendInput("a\nb")` raw, with no sheet and no `onPaste` (P1).

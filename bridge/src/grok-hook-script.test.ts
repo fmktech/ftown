@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { freePort } from './free-port.test.js';
 import { installProxyStub, sharedExecutable } from './hook-stubs.test.js';
 
 const HOOK_SCRIPT = fileURLToPath(new URL('../hooks/ftown-grok-hook.sh', import.meta.url));
@@ -102,7 +103,6 @@ interface ScriptResult {
   exitCode: number | null;
   stdout: string;
   stderr: string;
-  elapsedMs: number;
   /** What the hook sent to the stubbed `ftown security proxy` (absent when never invoked). */
   proxyRequest?: { method: string; path: string; timeoutMs: number };
 }
@@ -112,7 +112,6 @@ function runScript(stdin: string, env: Record<string, string | undefined>): Prom
   for (const [key, value] of Object.entries({ ...env, PATH: env.PATH ?? '/usr/bin:/bin' })) {
     if (value !== undefined) cleanEnv[key] = value;
   }
-  const started = Date.now();
   return new Promise((resolve, reject) => {
     const child = spawn('/bin/bash', [HOOK_SCRIPT], { env: cleanEnv, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
@@ -131,7 +130,6 @@ function runScript(stdin: string, env: Record<string, string | undefined>): Prom
         exitCode,
         stdout,
         stderr,
-        elapsedMs: Date.now() - started,
         ...(proxyFile && existsSync(proxyFile)
           ? { proxyRequest: JSON.parse(readFileSync(proxyFile, 'utf8')) as ScriptResult['proxyRequest'] }
           : {}),
@@ -409,8 +407,7 @@ describe('grok hook script', () => {
 
   it('exits 0 quickly with no output when the bridge is unreachable', async () => {
     const stub = await startStubBridge();
-    const env = scriptEnv(stub);
-    await stub.close();
+    const env = scriptEnv(stub, { FTOWN_HOOK_PORT: String(await freePort()) });
 
     const result = await runScript(payload('SessionStart'), env);
 
@@ -441,14 +438,11 @@ describe('grok hook script', () => {
   });
 
   it('delivers via the pointer file when the env port refuses connections', async () => {
-    const dead = await startStubBridge();
-    const deadPort = dead.port;
-    await dead.close();
     const stub = await startStubBridge();
     const home = tempDir('ftown-grok-home-');
     mkdirSync(join(home, '.ftown'), { recursive: true });
     writeFileSync(join(home, '.ftown', 'bridge.json'), JSON.stringify({ port: stub.port, token: 'file-token' }));
-    const env = scriptEnv(stub, { HOME: home, FTOWN_HOOK_PORT: String(deadPort), FTOWN_HOOK_TOKEN: 'stale-token' });
+    const env = scriptEnv(stub, { HOME: home, FTOWN_HOOK_PORT: String(await freePort()), FTOWN_HOOK_TOKEN: 'stale-token' });
 
     const result = await runScript(payload('UserPromptSubmit'), env);
 

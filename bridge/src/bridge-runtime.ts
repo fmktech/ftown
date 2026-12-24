@@ -36,7 +36,7 @@ import { MailStore } from './mail-store.js';
 import { AttentionStore } from './attention-store.js';
 import type { AttentionItem } from './attention-events.js';
 import { PreviewChatStore } from './preview-chat.js';
-import { LocalApiServer } from './local-api-server.js';
+import { LocalApiServer, type BridgeLifecycle } from './local-api-server.js';
 import { parsePeerSessions, startPeerSessionCache, startPeerProjectDirectory } from './peer-session-cache.js';
 import { hostResourceSampler } from './host-resources.js';
 import { createSkillService, scanSkills } from './skill-inventory.js';
@@ -83,8 +83,11 @@ import { collectSessionUsage } from './usage-collector.js';
 import { AgentSessionIdPersister } from './session-ids.js';
 import { HookUsagePersister } from './hook-usage.js';
 import { completePendingIdentityReset } from './identity-reset.js';
+import { BridgeRestart, clearRestart, recordRestart } from './bridge-restart.js';
 import { resolveDefaultDataDir, resolveFtownHome } from './ftown-home.js';
 import { SessionController } from './session-controller.js';
+import { SessionImages } from './session-images.js';
+import { hostClipboard } from './host-clipboard.js';
 import { createServer } from 'node:http';
 import { generateAccessKey, mintHubJwt } from './solo/solo-auth.js';
 import { DEFAULT_SOLO_PORT, SOLO_USER_ID, type SoloConfig } from './solo/contract.js';
@@ -307,6 +310,7 @@ program
       if (updateRestart && (updateRestart.targetVersion !== BRIDGE_VERSION || opts.solo))
         throw new Error('Invalid update restart context');
     }
+    const startEnvironment = { ...process.env };
     // Every child/local CLI must resolve this exact instance, including custom --data-dir bridges.
     process.env.FTOWN_DATA_DIR = dataDir;
     // Instance-scoped ".ftown home" for pointer and registry files. The DEFAULT
@@ -1168,19 +1172,33 @@ program
     })();
     let stopping = false;
     const launch = updateLaunch(program, workspaceConfigured, process.env);
+    // `direct` sessions end with this process. Unless `settled`, another one is not safely detached or attached yet.
+    const sessionsAtRestart = async () => {
+      if (!resurrectionComplete || watchReattachInFlight.size) return { direct: 0, settled: false };
+      const live = (await store.listSessions()).filter(session => session.status === 'running' || session.status === 'pending');
+      const tmuxIds = new Set(live.length ? listFtownTmuxSessions() : []);
+      return { direct: live.filter(session => !tmuxIds.has(session.id) || session.runtime === 'direct').length,
+        settled: runner.canDetachForUpdate(new Set(live.map(session => session.id))) };
+    };
+    const updateReserved = () => {
+      try { assertUpdateReservationAllowed(homedir()); return false; } catch { return true; }
+    };
+    const restart: BridgeRestart = new BridgeRestart({
+      background: launch.background && commandName === 'ftown start', argv: process.argv.slice(2), env: startEnvironment, dataDir,
+      blocked: () => stopping || shutdownRun ? 'The bridge is already stopping.'
+        : updates.inProgress || updateReserved() ? 'A bridge upgrade is in progress. Restart again after it finishes.' : undefined,
+      sessions: sessionsAtRestart, record: pid => recordRestart(ftownHome, pid), stop: () => stopAfterReply(),
+    });
     const updates = new BridgeUpdateCoordinator({
       bridgeId, currentVersion: BRIDGE_VERSION, stagingRoot, resuming: !!updateRestart,
       restart: { mode: workspaceConfigured ? 'workspace' : opts.local ? 'local' : 'cloud',
         background: launch.background, home: updateHome, dataDir: join(updateHome, '.ftown', 'data'), cwd: process.cwd(),
         apiUrl: opts.apiUrl, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id },
-      support: () => launch.support({ declined: networkLocalOnly || stopping, supported: () => process.platform !== 'win32' && !opts.solo &&
+      support: () => launch.support({ declined: networkLocalOnly || stopping || restart.pending, supported: () => process.platform !== 'win32' && !opts.solo &&
         canonicalLaunch && realpathSync(dataDir) === realpathSync(defaultDataDir) }),
       busy: async () => {
-        if (!resurrectionComplete || watchReattachInFlight.size) return true;
-        const live = (await store.listSessions()).filter(session => session.status === 'running' || session.status === 'pending');
-        const tmuxIds = new Set(live.length ? listFtownTmuxSessions() : []);
-        return live.some(session => !tmuxIds.has(session.id) || session.runtime === 'direct') ||
-          !runner.canDetachForUpdate(new Set(live.map(session => session.id)));
+        const { direct, settled } = await sessionsAtRestart();
+        return direct > 0 || !settled;
       },
       authorize: async (principal, permission) => { await security.policy.revalidate(principal, permission); },
       resolve: resolveStableRelease,
@@ -1387,9 +1405,15 @@ program
         void deliverProject(id, true);
       }));
     }
+    const sessionImages = new SessionImages(store);
+    partialStartup.push(() => sessionImages.close());
+    const readHostClipboard = hostClipboard();
+    // Ask now, so the first session list usually has the answer.
+    readHostClipboard();
     const maintenance = maintenanceTasks({
       'refresh project boards': refreshProjects,
       'check waiting questions': () => coordination.escalateOrphanedParentItems(),
+      'delete old pasted images': () => sessionImages.sweep(),
     });
     const ticketTimer = setInterval(() => {
       if (!ready || updateAdmission.isFrozen) return;
@@ -1415,6 +1439,7 @@ program
         discussionSession: findDiscussionSession, observeProject, security, sessionController, attentionStore, updates, updateEffects, pullRequestStatuses,
         directAddress: () => addressed?.address() ?? null, loopbackPort: hookPort, pullRequestReview,
         modelRouting: () => modelRouting,
+        sessionImages, hostClipboard: readHostClipboard, writeTerminal: (id, data) => runner.write(id, data),
         // Commands may arrive during bootstrap; only board reads resolve this late-bound source.
         get sessionBoard() { return sessionBoard; },
         enqueueSessionMessage: (...args) => localApiServer.enqueueSessionMessage(...args),
@@ -1595,18 +1620,27 @@ program
     };
     releaseForRestart = shutdown;
 
-    localApiServer.setLifecycle({
+    const stopAfterReply = (): void => {
+      stopping = true;
+      // Let the accepted response flush before closing local listeners.
+      setImmediate(() => void shutdownAndExit());
+    };
+    const lifecycle: BridgeLifecycle = {
+      version: BRIDGE_VERSION,
       ready: () => ready && !stopping,
       stop: () => {
+        // The next bridge is already waiting, so an accepted stop would not last.
+        if (restart.pending) return false;
         if (stopping) return true;
-        if (updates.inProgress) return false;
-        try { assertUpdateReservationAllowed(homedir()); } catch { return false; }
-        stopping = true;
-        // Let the accepted response flush before closing local listeners.
-        setImmediate(() => void shutdownAndExit());
+        if (updates.inProgress || updateReserved()) return false;
+        stopAfterReply();
         return true;
       },
-    });
+      restart: options => restart.request(options),
+    };
+    localApiServer.setLifecycle(lifecycle);
+    // From here on this bridge answers for itself.
+    clearRestart(ftownHome);
     let receivedStopSignal = false;
     const onStopSignal = (signal: NodeJS.Signals): void => {
       if (receivedStopSignal) {

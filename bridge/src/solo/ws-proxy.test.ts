@@ -4,6 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 
 import { WebSocket, WebSocketServer } from 'ws';
+import { freePort } from '../free-port.test.js';
 
 import {
   HOP_BY_HOP_HEADERS,
@@ -227,10 +228,7 @@ before(async () => {
   stubPort = await listen(stub);
   serversToClose.push(stub);
 
-  // Grab an ephemeral port and free it → guaranteed-refused "dead" upstream.
-  const probe = http.createServer(() => {});
-  deadPort = await listen(probe);
-  await closeServer(probe);
+  deadPort = await freePort();
 
   const frontLive = http.createServer((req, res) => proxyHttpRequest(req, res, stubPort, 'http'));
   frontLive.on('upgrade', (req, socket, head) => handleHubUpgrade(req, socket, head, stubPort, 'http'));

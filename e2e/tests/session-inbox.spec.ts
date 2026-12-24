@@ -451,7 +451,10 @@ for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", wid
       const order = await inbox.locator("[data-inbox-entry]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-inbox-entry")));
       expect(order.filter(id => ids.includes(id!))).toEqual([key, tax, done]);
       await expect(inbox.getByRole("heading", { name: /^Waiting for your answer/ })).toBeVisible();
-      await expect(item(done).getByRole("button", { name: "Dismiss" })).toBeInViewport();
+      // The row says all of it without a tap, not cut off.
+      const rowText = item(done).getByText(/one folder per language\.$/);
+      await expect(rowText).toBeVisible();
+      expect(await rowText.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
       await page.screenshot({ path: info.outputPath(`inbox-questions-first-${viewport.name}.png`) });
 
       await item(key).getByRole("button", { name: "Reply", exact: true }).click();

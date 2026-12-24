@@ -39,6 +39,7 @@ import type { PortForwardReply } from './port-forward-protocol.js';
 import { createCoordination } from './coordination/wiring.js';
 import type { Board, SessionCard, TreeEventPage } from './coordination/contract.js';
 import { PARENT_UNAVAILABLE_NOTE, WorktreeError } from './coordination/contract-b.js';
+import { waitUntil } from './wait-until.test.js';
 
 // Tests exercise the real encrypted adapter. Raw requests remain raw in explicit boundary tests.
 const secureFixtures = new Map<number, { pointer: BridgePointer; token: string }>();
@@ -737,7 +738,7 @@ describe('LocalApiServer explicit session attention and PR metadata', () => {
     inner.handleApiRoute = (...args: unknown[]) => original(...args).catch((error: unknown) => { rejections.push(error); throw error; });
     const controller = new AbortController();
     const pending = apiResponse(secure.pointer, 'GET', `${path}/${event.id}?waitSeconds=10`, undefined, undefined, controller.signal).then(() => undefined, (error: unknown) => error);
-    for (let i = 0; i < 50 && !f.attention.hasLiveWaiter(event.id); i++) await new Promise(resolve => setTimeout(resolve, 20));
+    await waitUntil(() => f.attention.hasLiveWaiter(event.id));
     assert.equal(f.attention.hasLiveWaiter(event.id), true, 'an in-flight long-poll counts as a live waiter');
     controller.abort();
     await pending;

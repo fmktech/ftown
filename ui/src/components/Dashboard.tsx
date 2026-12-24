@@ -20,6 +20,8 @@ import { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { Session, ShellType } from "@/types";
 import { CreateSessionOptions, useSessions } from "@/hooks/useSessions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
+import { useSessionClipboard } from "@/hooks/useSessionClipboard";
+import { CopyModeSetting } from "./TerminalClipboardNotices";
 import { useBridges } from "@/hooks/useBridges";
 import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
@@ -37,7 +39,7 @@ import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
 import { queueSessionReply } from "@/lib/session-reply";
 import { WorkspaceNotifications } from "./WorkspaceNotifications";
-import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
+import { SessionInboxPage, SessionInboxTrigger, inboxEntries, inboxItemKey, inboxSections, isWithParent, waitingInboxCount, noticeKey, attentionAnswerSubmitResult, type InboxEntry } from "./SessionInbox";
 import { attentionLinkTarget, parseAttentionDeepLink } from "./child-attention";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
 import { SessionWorkspace } from "./SessionWorkspace";
@@ -310,6 +312,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   // session management consumes this shared transport.
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
+  const sessionClipboard = useSessionClipboard(rpc);
   const { sessions: rawSessions, listing, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
@@ -357,7 +360,10 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
       if (pollers.has(bridgeId)) continue;
       let active = true;
       let pending = false;
+      let missed = 0;
       const refresh = async () => {
+        // An old reading would keep calling a computer busy.
+        if (++missed > 3) setResourcesByBridge(previous => { if (!previous.has(bridgeId)) return previous; const next = new Map(previous); next.delete(bridgeId); return next; });
         if (pending) return;
         pending = true;
         try {
@@ -366,6 +372,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
           if (active && reply.success && data?.bridgeId === bridgeId) {
             const sample = parseResources(data.hostResources);
             if (!sample) return;
+            missed = 0;
             setResourcesByBridge(previous => new Map(previous).set(bridgeId, sample));
           }
         } catch { /* Retry on the next sampling interval. */ }
@@ -554,6 +561,9 @@ PY`;
     }
     return counts;
   }, [inbox]);
+  // The jump key follows the Inbox page. Finished work only counts once no question is left: the key goes on from the selected session, so it would come before an older question.
+  const inboxGroups = inboxSections(inbox);
+  const jumpIds = (inboxGroups.waiting.length ? inboxGroups.waiting : inboxGroups.finished).map(entry => entry.session.id);
   const selectedWaitingEntry = selectedSession ? inbox.find(e => e.session.id === selectedSession.id && !isWithParent(e.notice)) ?? null : null;
   // A preview is shown unless the owner closed this exact revision; a new or changed preview shows again.
   const { isDismissed, setPreviewDismissed } = usePreviewDismissal();
@@ -848,7 +858,8 @@ PY`;
   useEffect(() => {
     if (pendingAttention) return;
     const url = new URL(window.location.href);
-    if (openAttentionId && selectedSessionId) {
+    // Without children there is no pane for the item: it may be answered long ago, and a reload must not come back here for it.
+    if (openAttentionId && selectedSessionId && selectedHasChildren) {
       if (url.searchParams.get("session") === selectedSessionId && url.searchParams.get("attention") === openAttentionId) return;
       url.searchParams.set("session", selectedSessionId);
       url.searchParams.set("attention", openAttentionId);
@@ -859,7 +870,7 @@ PY`;
     url.searchParams.delete("attention");
     url.searchParams.delete("session");
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [openAttentionId, selectedSessionId, pendingAttention]);
+  }, [openAttentionId, selectedSessionId, selectedHasChildren, pendingAttention]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1123,6 +1134,7 @@ PY`;
               </a>
             </HeaderTooltip>}
             <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
+            <CopyModeSetting clipboard={sessionClipboard} className="min-h-11 md:hidden" />
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"
@@ -1205,6 +1217,7 @@ PY`;
                   {userId}
                 </div>
                 <div style={{ height: 1, background: "var(--border-muted)", margin: "2px 0" }} />
+                <CopyModeSetting clipboard={sessionClipboard} className="px-3 py-1.5" />
                 <button
                   onClick={() => {
                     setShowUserMenu(false);
@@ -1585,6 +1598,7 @@ PY`;
             onMobileTap={() => mobileControlRef.current?.focusInput()}
             shellType={selectedSession?.shellType}
             onInterrupt={handleTerminalInterrupt}
+            clipboard={sessionClipboard}
           />
           {selectedSessionId && (
             <MobileControlBar ref={mobileControlRef} onSendInput={(data) => terminalRef.current?.sendInput(data)} onPaste={handleMobilePaste} onHostPaste={hostPasteAvailable ? handleHostPaste : undefined} onSelectText={handleMobileSelectText} />
@@ -1608,9 +1622,10 @@ PY`;
           noDataConnection: !!accountId && activeBridgeIds.has(b.bridgeId) && !directlyReachableBridgeIds.has(b.bridgeId) && !commandReadyIds.has(b.bridgeId),
         };
       })} resources={resourcesByBridge} close={() => setShowBridges(false)}
+        sessions={projectSessions} activity={sessionActivity} openSession={id => { setShowBridges(false); handleSelectSession(id); }}
         connect={onConnectWorkspaceBridge}
         create={id => { setShowBridges(false); handleCreateSessionOnBridge(id); }}
-        skills={() => setShowSkills(true)} instructions={setInstructionBridge} updates={setUpdateBridgeId} security={id => { setShowBridges(false); openSecurity(id); }}
+        skills={() => setShowSkills(true)} instructions={setInstructionBridge} updates={setUpdateBridgeId} security={openSecurity}
         routing={setModelRoutingBridgeId} />}
       <SecurityPanel open={showSecurity} onClose={() => setShowSecurity(false)} bridges={securityBridges}
         currentEndpointId={securityRuntime?.identity.endpoint.id ?? null} currentComputerIds={currentComputerIds} execute={executeSecurity}
@@ -1631,7 +1646,7 @@ PY`;
         offlineComputer={offlineBridges.has(confirmTarget.bridgeId) ? bridgeIdentities.get(confirmTarget.bridgeId)?.name || confirmTarget.bridgeId : undefined}
         onConfirm={() => (confirming.action === "stop" ? stopSession : handleRemoveSession)(confirmTarget.id)} onClose={() => setConfirming(null)} />}
       <SessionJump sessions={projectSessions} activity={sessionActivity} offlineBridges={offlineBridges} selectedSessionId={openBoard || inboxOpen ? null : selectedSessionId}
-        waitingIds={inbox.filter(entry => !isWithParent(entry.notice)).map(entry => entry.session.id)}
+        waitingIds={jumpIds}
         projects={projectDirectory.projects} projectOf={projectOf} computerOf={session => bridgeIdentities.get(session.bridgeId)?.name || session.bridgeId}
         onSelect={id => { moveFocusAfterHideRef.current = true; handleSelectSession(id); scheduleTerminalRenderAdjustment(); }}
         onNewSession={hasBridges ? () => setShowNewSession(true) : undefined}

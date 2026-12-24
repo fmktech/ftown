@@ -1,8 +1,6 @@
 export type JumpKey = "search" | "next";
 type Press = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "isComposing">;
 
-export const isApplePlatform = () => /Mac|iPhone|iPad|iPod/.test(navigator.platform);
-
 /**
  * ⌘K and ⌘J on a Mac; Ctrl+Shift+K and Ctrl+Shift+J elsewhere. Ctrl+K, Ctrl+J and Alt+letter belong to the programs in
  * the terminal. Ctrl+Shift+letter does not: like copy and paste, it is where a terminal window keeps its own keys.

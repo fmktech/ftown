@@ -74,7 +74,8 @@ it("passes actual sidebar state independently of bridge presence and preserves t
   const data = { instructions: vi.fn(), resources: new Map(), create: vi.fn(), security: open, updates: vi.fn(), routing: vi.fn(), close: vi.fn() };
   const computer = { id: "bridge", label: "alpha", ready: false, online: true };
   const view = render(<BridgesDialog {...data} computers={[computer]} />);
-  const button = screen.getByRole("button", { name: "Security log for alpha" });
+  fireEvent.click(screen.getByRole("button", { name: "More actions for alpha" }));
+  const button = screen.getByRole("menuitem", { name: "Security log" });
   expect(button.title).toContain("Connection status unknown");
   expect(button.querySelector("svg")?.getAttribute("data-lock-state")).toBe("unknown");
   view.rerender(<BridgesDialog {...data} computers={[{ ...computer, connection: "unpaired" }]} />);

@@ -10,6 +10,12 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["src/**/*.test.{ts,tsx}"],
+    // Node 25 and later define their own localStorage, without a file an empty one, and vitest then leaves out jsdom's.
+    execArgv: ["--no-experimental-webstorage"],
+    setupFiles: ["src/test-setup.ts"],
+    // Only ends a test that hangs. The slowest test needs about 2 s on an idle machine and over 5 s, the default limit,
+    // on a busy one, where the whole suite took ten times longer.
+    testTimeout: 20_000,
   },
   resolve: {
     alias: {
