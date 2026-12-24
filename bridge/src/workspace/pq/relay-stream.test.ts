@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import {
   decodeBase64Url, encodeBase64Url, MAX_RELAY_PAYLOAD_BYTES, RELAY_SEND_WINDOW, RelayConfirmationLate, RelayStreamMux, type RelayFrame, type RelayStream,
 } from './relay-stream.js';
@@ -232,26 +232,73 @@ test('any other failure to publish still closes the stream at once', async () =>
   }
 });
 
-test('a relay that confirms nothing any more ends the stream, and the window stays bounded until then', async () => {
-  const due: (() => void)[] = [];
-  const link = await pair(frame => frame.t === 'close' ? Promise.resolve() : new Promise((_, reject) => due.push(() => reject(new RelayConfirmationLate()))));
-  const write = link.stream.write(new Uint8Array(200 * MAX_RELAY_PAYLOAD_BYTES));
-  for (let round = 1; round <= 6; round++) {
-    await tick();
-    assert.equal(link.end(), undefined, `closed before round ${round}`);
-    assert.equal(due.length, RELAY_SEND_WINDOW);
-    for (const late of due.splice(0)) late();
-  }
-  await assert.rejects(write);
+/** A party whose frames all stay unanswered until the test says otherwise. Confirmations are late after 5 s, as in the client. */
+async function silentRelay(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent: RelayFrame[] = [];
+  const confirm = new Map<number, () => void>();
+  const mux = new RelayStreamMux({ publish: frame => {
+    if (frame.t !== 'data') return Promise.resolve();
+    sent.push(frame);
+    return new Promise<void>((resolve, reject) => { confirm.set(frame.n, resolve); setTimeout(() => reject(new RelayConfirmationLate()), 5_000); });
+  } });
+  const stream = mux.open();
+  mux.receive({ v: 1, s: stream.id, d: 1, n: 0, t: 'open' });
+  let end: { error?: Error } | undefined;
+  stream.onClose(error => { end = { error }; });
+  const pass = async (seconds: number) => { for (let i = 0; i < seconds; i++) { t.mock.timers.tick(1_000); await tick(); } };
+  await tick();
+  return { mux, stream, sent, confirm, pass, end: () => end, write: (frames: number) => stream.write(new Uint8Array(frames * MAX_RELAY_PAYLOAD_BYTES)) };
+}
+
+test('late frames keep their place in the window; a relay that proves nothing for 30 s ends the stream', async t => {
+  const link = await silentRelay(t);
+  const write = assert.rejects(link.write(200));
+  await tick();
+  await link.pass(29);
+  assert.equal(link.end(), undefined);
+  assert.equal(link.sent.length, RELAY_SEND_WINDOW);
+  await link.pass(1);
+  assert.match(String(link.end()?.error), /no longer confirms/);
+  await write;
+});
+
+test('a returned frame frees its place and those before it, once', async t => {
+  const link = await silentRelay(t);
+  void link.write(200).catch(() => {});
+  await link.pass(6);
+  link.mux.receive(link.sent[2]);
+  await tick();
+  assert.equal(link.sent.length, RELAY_SEND_WINDOW + 3);
+  // The same frames again, by echo and by confirmation, free nothing more.
+  link.mux.receive(link.sent[1]);
+  link.mux.receiveEcho(link.sent[2]);
+  await tick();
+  assert.equal(link.sent.length, RELAY_SEND_WINDOW + 3);
+  link.confirm.get(link.sent[8].n)!();
+  await tick();
+  assert.equal(link.sent.length, RELAY_SEND_WINDOW + 9);
+});
+
+test('any proof of delivery starts the 30 s again, and silence after it still ends the stream', async t => {
+  const link = await silentRelay(t);
+  void link.write(200).catch(() => {});
+  for (let i = 0; i < 10; i++) { await link.pass(20); link.mux.receive(link.sent[i]); await tick(); }
+  assert.equal(link.end(), undefined);
+  await link.pass(31);
   assert.ok(link.end()?.error);
 });
 
-test('late frames of one moment count once, and one confirmation starts the count again', async () => {
-  let round = 0;
-  const link = await pair(async () => { await tick(); if (++round % 6) throw new RelayConfirmationLate(); });
-  for (let i = 0; i < 30; i++) { await link.stream.write(new Uint8Array([i])); await tick(); await tick(); }
-  assert.equal(round, 30);
+test('one single late frame with nothing after it is watched too, and settled by its echo', async t => {
+  const link = await silentRelay(t);
+  await link.write(1);
+  await link.pass(20);
+  link.mux.receive(link.sent[0]);
+  await link.pass(120);
   assert.equal(link.end(), undefined);
+  await link.write(1);
+  await link.pass(30);
+  assert.ok(link.end()?.error);
 });
 
 test('a relay that is slow but still returns the frames does not end the stream', async () => {
