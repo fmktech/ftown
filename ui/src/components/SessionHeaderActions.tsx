@@ -60,6 +60,7 @@ export function SessionBarMenu({ details, ...props }: SessionHeaderActionsProps 
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState({ top: 0, right: 0, maxHeight: 0 });
   const id = useId();
   const items = () => Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
   const close = () => { setOpen(false); button.current?.focus(); };
@@ -72,6 +73,36 @@ export function SessionBarMenu({ details, ...props }: SessionHeaderActionsProps 
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
+
+  // Fixed to the screen: the terminal pane cuts off what sticks out, and is low on a phone held sideways.
+  const measure = () => {
+    const rect = button.current!.getBoundingClientRect();
+    const view = window.visualViewport;
+    const first = (view?.offsetTop ?? 0) + 8;
+    const last = (view ? view.offsetTop + view.height : window.innerHeight) - 8;
+    // With an on-screen keyboard there may be no room under the button: move up then, to keep a few entries in view.
+    const top = Math.max(first, Math.min(rect.bottom + 4, last - 160));
+    setPlace({ top, right: Math.max(8, window.innerWidth - rect.right + 8), maxHeight: Math.max(0, last - top) });
+  };
+  useEffect(() => {
+    if (!open) return;
+    const view = window.visualViewport;
+    window.addEventListener("resize", measure);
+    view?.addEventListener("resize", measure);
+    view?.addEventListener("scroll", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      view?.removeEventListener("resize", measure);
+      view?.removeEventListener("scroll", measure);
+    };
+  }, [open]);
+
+  // The focused entry can go away or be disabled when the session ends or its computer goes offline.
+  useEffect(() => {
+    if (!open) return;
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || (root.current?.contains(focused) && (focused as HTMLButtonElement).disabled)) (items()[0] ?? menu.current)?.focus();
+  });
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.key === "Tab") { close(); return; }
@@ -87,12 +118,12 @@ export function SessionBarMenu({ details, ...props }: SessionHeaderActionsProps 
 
   return <div ref={root} className="relative shrink-0">
     <button ref={button} type="button" className="flex h-11 w-11 items-center justify-center rounded text-[var(--text-secondary)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)]"
-      aria-label="Session details and actions" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `${id}-menu` : undefined} onClick={() => setOpen(value => !value)}>
+      aria-label="Session details and actions" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? `${id}-menu` : undefined} onClick={() => { measure(); setOpen(value => !value); }}>
       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="currentColor"><circle cx="3" cy="9" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="15" cy="9" r="1.6"/></svg>
     </button>
-    {open && <div className="max-h-[60dvh] w-[min(232px,calc(100vw_-_16px))] overflow-y-auto" style={{ ...contextMenuPanelStyle, position: "absolute", top: "calc(100% + 4px)", right: 8, zIndex: 40 }} onKeyDown={onKeyDown}>
+    {open && <div className="w-[min(232px,calc(100vw_-_16px))] overflow-y-auto overscroll-contain" style={{ ...contextMenuPanelStyle, position: "fixed", ...place, zIndex: 40 }} onKeyDown={onKeyDown}>
       {details.length > 0 && <div id={`${id}-details`} className="mb-1 flex flex-col gap-1.5 border-b border-[var(--border-muted)] px-3 pb-2 pt-1.5 text-[var(--text-muted)]" style={{ lineHeight: 1.5, overflowWrap: "anywhere" }}>
-        {details.map(line => <p key={line}>{line}</p>)}
+        {details.map((line, index) => <p key={index}>{line}</p>)}
       </div>}
       <div ref={menu} id={`${id}-menu`} role="menu" tabIndex={-1} aria-label="Session actions" aria-describedby={details.length ? `${id}-details` : undefined} style={{ outline: "none" }}>
         {sessionActions(props).map(action => <button key={action.name} type="button" role="menuitem" tabIndex={-1} disabled={action.disabled}

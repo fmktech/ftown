@@ -1931,6 +1931,33 @@ describe("room for the terminal on a phone", () => {
     expect(state.stopSession).toHaveBeenLastCalledWith("one");
   });
 
+  it("shows in the bar that the session's computer is offline", () => {
+    layout(false);
+    const bridges = state.bridges;
+    try {
+      state.bridges = [];
+      state.sessions = [session("one", "Flaky test")];
+      dashboard();
+      fireEvent.click(screen.getByRole("button", { name: /Flaky test/ }));
+      const bar = within(screen.getByRole("region", { name: "Terminal session header" }));
+      expect(bar.getByRole("status", { name: /offline/i })).toBeTruthy();
+      fireEvent.click(bar.getByRole("button", { name: "Session details and actions" }));
+      expect((bar.getByRole("menuitem", { name: "Stop session…" }) as HTMLButtonElement).disabled).toBe(true);
+    } finally { state.bridges = bridges; }
+  });
+
+  it("closes the menu when another session is selected", () => {
+    layout(false);
+    state.sessions = [session("one", "Flaky test"), session("two", "Login page")];
+    dashboard();
+    fireEvent.click(screen.getByRole("button", { name: /Flaky test/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Session details and actions" }));
+    expect(screen.getByRole("menuitem", { name: "Stop session…" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Login page/, hidden: true }));
+    expect(screen.getByTestId("terminal").textContent).toBe("two");
+    expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+
   it("says in the top bar how many computers are online instead of the connection type", () => {
     layout(false); dashboard(true, null, computers);
     const button = screen.getByRole("button", { name: "Computers" });

@@ -77,3 +77,51 @@ it('offers a relaunch for an ended session, and neither stop nor relaunch while 
   rerender(<SessionBarMenu running={false} relaunchLabel="Rerun" hasPreview={false} previewOpen={false} offline details={[]} {...props} />);
   expect((screen.getByRole('menuitem', { name: 'Rerun session' }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('keeps the keyboard in the menu when the focused entry goes away', () => {
+  const props = { hasPreview: true, previewOpen: false, details: [], ...menuProps() };
+  const { rerender } = render(<SessionBarMenu running relaunchLabel={null} {...props} />);
+  fireEvent.click(trigger());
+  fireEvent.keyDown(document.activeElement!, { key: 'End' });
+  expect(document.activeElement?.textContent).toBe('Stop session…');
+  rerender(<SessionBarMenu running={false} relaunchLabel="Rerun" {...props} />);
+  expect(document.activeElement?.textContent).toBe('Open preview');
+  // Offline disables the entry instead: a disabled button gets no key events in a browser.
+  fireEvent.keyDown(document.activeElement!, { key: 'End' });
+  rerender(<SessionBarMenu running={false} relaunchLabel="Rerun" offline {...props} />);
+  expect(document.activeElement?.textContent).toBe('Open preview');
+  rerender(<SessionBarMenu running={false} relaunchLabel="Rerun" offline {...props} hasPreview={false} />);
+  expect(document.activeElement).toBe(screen.getByRole('menu'));
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(document.activeElement).toBe(trigger());
+});
+
+it('ends at the bottom of the screen, also when the phone is turned', () => {
+  const height = window.innerHeight;
+  const at = (innerHeight: number) => { Object.defineProperty(window, 'innerHeight', { configurable: true, value: innerHeight }); };
+  try {
+    at(375);
+    render(<SessionBarMenu running relaunchLabel={null} hasPreview previewOpen={false} details={[]} {...menuProps()} />);
+    vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue({ bottom: 133, right: 667 } as DOMRect);
+    fireEvent.click(trigger());
+    const panel = screen.getByRole('menu').parentElement!;
+    expect(panel.style.position).toBe('fixed');
+    expect(panel.style.top).toBe('137px'); expect(panel.style.maxHeight).toBe('230px');
+    at(667); fireEvent(window, new Event('resize'));
+    expect(panel.style.maxHeight).toBe('522px');
+  } finally { at(height); }
+});
+
+it('moves up when the on-screen keyboard leaves no room under the button', () => {
+  const view = Object.assign(new EventTarget(), { offsetTop: 0, height: 375 });
+  vi.stubGlobal('visualViewport', view);
+  try {
+    render(<SessionBarMenu running relaunchLabel={null} hasPreview previewOpen={false} details={[]} {...menuProps()} />);
+    vi.spyOn(trigger(), 'getBoundingClientRect').mockReturnValue({ bottom: 133, right: 667 } as DOMRect);
+    fireEvent.click(trigger());
+    const panel = screen.getByRole('menu').parentElement!;
+    expect([panel.style.top, panel.style.maxHeight]).toEqual(['137px', '230px']);
+    view.height = 190; fireEvent(view as unknown as Window, new Event('resize'));
+    expect([panel.style.top, panel.style.maxHeight]).toEqual(['22px', '160px']);
+  } finally { vi.unstubAllGlobals(); }
+});

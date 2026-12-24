@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 /** The session bar on a phone is one line: status, name, pull request, menu. Everything else is in the menu. */
 import { cleanup, render, screen, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Terminal } from "@/components/Terminal";
+import type { SessionUsage } from "@/types";
 import type { TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 
 beforeAll(() => {
@@ -11,27 +13,39 @@ beforeAll(() => {
 });
 afterEach(cleanup);
 
-function show(phone: boolean, mode: TerminalTransportMode = "local") {
+function show(phone: boolean, mode: TerminalTransportMode = "local", props: Partial<ComponentProps<typeof Terminal>> = {}) {
   const transport = { subscribeTerminal: () => () => {}, sendInput: vi.fn(), sendResize: vi.fn(), getMode: () => mode, onModeChange: () => () => {},
     getDirectlyReachableBridgeIds: () => [], onDirectCommandBridgesChange: () => () => {}, onBridgeReachabilityChange: () => () => {}, getFallbackReason: () => null, dispose: vi.fn() } as unknown as TerminalTransportApi;
   render(<Terminal transport={transport} workspacePath="Encrypted relay" sessionId="s1" bridgeId="b1" isRunning shellType="claude" sessionName="Investigate flaky product search test"
     bridgeIdentity={{ number: 1, name: "linux-builder" }} pullRequestUrl="https://github.com/acme/shop/pull/818" usage={{ inputTokens: 184_000, outputTokens: 21_400 }}
-    headerActions={<button>Desktop actions</button>} phoneBar={phone ? { status: <i>state</i>, menu: details => <ul>{details.map(line => <li key={line}>{line}</li>)}</ul> } : undefined} />);
+    headerActions={<button>Desktop actions</button>} phoneBar={phone ? { status: <i>state</i>, menu: details => <ul>{details.map(line => <li key={line}>{line}</li>)}</ul> } : undefined} {...props} />);
   return within(screen.getByTestId("terminal-header"));
 }
 
 it("shows status, name and pull request, and hands the rest to the menu", () => {
   const bar = show(true);
   expect(bar.getByText("state")).toBeTruthy();
-  expect(bar.getByText("Investigate flaky product search test")).toBeTruthy();
+  const name = "Investigate flaky product search test";
+  expect(bar.getAllByText(name)).toHaveLength(2);
   expect(bar.getByRole("link", { name: /818/ })).toBeTruthy();
-  expect(bar.getAllByRole("listitem").map(item => item.textContent)).toEqual(["linux-builder · Encrypted relay", "184.0K in · 21.4K out"]);
+  expect(bar.getAllByRole("listitem").map(item => item.textContent)).toEqual([name, "linux-builder · Encrypted relay", "184.0K in · 21.4K out"]);
   expect(bar.queryByText("Desktop actions")).toBeNull(); expect(bar.queryByText("running")).toBeNull();
   expect(bar.queryByText("Encrypted relay")).toBeNull();
 });
 
 it("keeps a lost connection in sight, as typing is paused then", () => {
   expect(show(true, "unavailable").getByText("Not connected")).toBeTruthy();
+});
+
+it("leaves an offline computer to its own notice", () => {
+  const bar = show(true, "unavailable", { offlineNotice: "linux-builder is offline" });
+  expect(screen.getByText("linux-builder is offline")).toBeTruthy();
+  expect(bar.queryByText("Not connected")).toBeNull();
+});
+
+it("shows the saved token usage in the menu when there is no live one", () => {
+  const bar = show(true, "local", { usage: undefined, persistedUsage: { inputTokens: 1_200_000, outputTokens: 456_800, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1_656_800, models: ["claude-sonnet-4-5"] } as SessionUsage });
+  expect(bar.getByText(/^1\.2M in · 456\.8K out/)).toBeTruthy();
 });
 
 it("leaves the bar on a larger screen as it was", () => {

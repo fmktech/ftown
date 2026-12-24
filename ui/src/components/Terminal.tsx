@@ -596,12 +596,13 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       style={{ background: "var(--bg-void)", position: "relative" }}
     >
       {sessionId && phoneBar && (
-        <div data-testid="terminal-header" className="flex h-11 shrink-0 items-center gap-2 pl-3" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
+        // Above the scroll button, which reaches the bar on a very low screen; with its menu open also above the top bar.
+        <div data-testid="terminal-header" className="relative z-20 flex h-11 shrink-0 items-center gap-2 pl-3 has-[[aria-expanded=true]]:z-[45]" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
           <span className="inline-flex shrink-0 items-center justify-center" style={{ minWidth: 14 }}>{phoneBar.status}</span>
           <span className="min-w-0 flex-1 truncate" style={{ fontSize: 13, color: "var(--text-primary)" }}>{sessionName}</span>
-          {mode === "unavailable" && !offlineNotice && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>Not connected</span>}
+          {mode === "unavailable" && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>Not connected</span>}
           <PullRequestLink url={pullRequestUrl} />
-          {phoneBar.menu([[bridgeIdentity?.name, connection].filter(Boolean).join(" · "), tokens].filter(line => !!line) as string[])}
+          {phoneBar.menu([sessionName, [bridgeIdentity?.name, connection].filter(Boolean).join(" · "), tokens].filter(line => !!line) as string[])}
         </div>
       )}
       {sessionId && !phoneBar && (

@@ -442,6 +442,13 @@ test.describe("session lifecycle", () => {
     const headerMenu = page.getByRole("menu", { name: "Session actions" });
     const stop = headerMenu.getByRole("menuitem", { name: "Stop session…" });
     const rerun = headerMenu.getByRole("menuitem", { name: "Rerun session" });
+    // A small phone held sideways: the terminal pane is lower than the menu, and must not cut it off.
+    await page.setViewportSize({ width: 667, height: 375 });
+    await details.click();
+    await expect(stop).toBeInViewport({ ratio: 1 });
+    await stop.click({ trial: true });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 390, height: 844 });
     await details.focus();
     await details.press("Enter");
     await expect(stop).toBeFocused();
