@@ -1541,12 +1541,12 @@ describe('a child item in the side pane', () => {
   const kid = (id: string, name: string): Session => ({ ...plainSession, id, name, parentSessionId: 'boss' });
   const worker = kid('worker', 'Worker'), helper = kid('helper', 'Helper');
   const childEntry = (owner: Session, id: string, message = `Message ${id}`): InboxEntry => ({ ...itemFor(id, message), session: owner });
-  type Props = { entries?: InboxEntry[]; own?: InboxEntry | null; session?: Session; open?: boolean; width?: number };
-  function Harness({ entries = [], own = null, session = boss, open = false, spies }: Props & { spies: { onAnswer: () => Promise<AttentionAnswerSubmitResult>; onOpenSession: (id: string) => void } }) {
+  type Props = { entries?: InboxEntry[]; own?: InboxEntry | null; session?: Session; open?: boolean; width?: number; isDesktop?: boolean };
+  function Harness({ entries = [], own = null, session = boss, open = false, isDesktop = true, spies }: Props & { spies: { onAnswer: () => Promise<AttentionAnswerSubmitResult>; onOpenSession: (id: string) => void } }) {
     const [item, setItem] = useState<{ id: string; front: boolean } | null>(null);
     const [hidden, setHidden] = useState<string | null>(null);
     return <SessionWorkspace session={session} sessions={[session, worker, helper]} client={null} userId="user" readable={false} sendCommand={vi.fn()} securityGeneration={0} open={open} onClose={vi.fn()}
-      isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()} attentionEntries={entries}
+      isDesktop={isDesktop} mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()} attentionEntries={entries}
       openAttentionId={item?.id ?? null} openAttentionFront={item?.front ?? true} onOpenAttentionChange={id => setItem(id ? { id, front: true } : null)} onOpenAttentionFront={front => setItem(current => current && { ...current, front })}
       onDismissAttention={vi.fn(async () => {})} onReplyAttention={vi.fn(async () => {})} onAnswerAttention={spies.onAnswer} onOpenSessionById={spies.onOpenSession}
       attention={own ? { entry: own, shown: hidden !== own.notice.attentionId, onShow: () => setHidden(null), onHide: () => setHidden(own.notice.attentionId ?? ''), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}), onAnswer: vi.fn() } : undefined}>
@@ -1666,6 +1666,19 @@ describe('a child item in the side pane', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(100); });
     expect(childPane('Worker')).toBeNull();
     expect(overview()).toBeTruthy();
+  });
+
+  it('an own item that arrives at phone width is in front when the window becomes wide', () => {
+    resizeTo(900);
+    const entries = [childEntry(worker, 'a')];
+    const { set } = mount({ entries });
+    openFrom('Worker');
+    fireEvent.click(screen.getByRole('button', { name: 'Close waiting' }));
+    const own = { ...itemFor('own'), session: boss };
+    set({ entries, isDesktop: false });
+    set({ entries, own, isDesktop: false });
+    set({ entries, own });
+    expect(within(waitingRegion()!).getByText('Message own')).toBeTruthy();
   });
 
   it('an item answered elsewhere while the owner is in the terminal leaves the view and the focus alone', () => {

@@ -292,7 +292,7 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   }, [slotOpen, reviewOpen, isDesktop, mobileTab, hasChildSessions, fallbackView, onMobileTab, openAttentionId]);
   // A newly shown item (session entered, item arrived, item re-shown) brings the slot forward on desktop without moving focus.
   // Keyed by the item, so a new item is brought forward even when the previous one was still shown behind another tab.
-  // The mobile tab belongs to Dashboard, which applies its own rule.
+  // The mobile tab belongs to Dashboard, which applies its own rule; the desktop tabs set here are used once the window widens.
   const shownKey = attention?.shown ? `${sessionKey}|${inboxItemKey(attention.entry)}` : null;
   const previousShownKey = useRef<string | null>(null);
   useEffect(() => {
@@ -302,8 +302,8 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     // An opened child item keeps the pane while it is on screen; one left behind another tab gives way to the new item.
     const childPane = lastChildPane.current;
     if (childPane.present && !childPane.visible && childPane.sessionKey === sessionKey && childPane.openId === openAttentionId) onOpenAttentionFront?.(false);
-    if (isDesktop && !reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); }
-  }, [shownKey, isDesktop, reviewOpen, sessionKey, openAttentionId, onOpenAttentionFront]);
+    if (!reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); }
+  }, [shownKey, reviewOpen, sessionKey, openAttentionId, onOpenAttentionFront]);
   // Selecting the session again brings its shown item forward too, as entering it does.
   useEffect(() => {
     if (sessionActivation && isDesktop && ownShown && !reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); }
