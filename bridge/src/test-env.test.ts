@@ -3,7 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join, relative } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -28,17 +28,35 @@ const HARMLESS = new Set<string>([
   // Provider and shell-type keys: provider credentials, not folders.
   'env-commands.ts: env[provider]', 'env-commands.ts: env[flavor]', 'env-commands.ts: env[source]',
   "create-ftown-session.ts: env[shellType ?? '']",
+  // The folder of the running plugin itself, set by its harness.
+  'PLUGIN_ROOT',
 ]);
 
 /** Names of environment variables that a source file mentions as a read or a name. */
 function environmentNames(file: string): Set<string> {
   const names = new Set<string>();
   const tree = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  const isEnvType = (node: ts.TypeNode | undefined) => /\bProcessEnv\b/.test(node?.getText() ?? '');
+  // Other names under which the file keeps an environment: `source = process.env`, `source: NodeJS.ProcessEnv`.
+  const aliases = new Set<string>();
   const isEnv = (node: ts.Node): boolean => {
     while (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAsExpression(node)) node = node.expression;
     if (ts.isBinaryExpression(node)) return isEnv(node.left) || isEnv(node.right);
-    return /env$/i.test(ts.isPropertyAccessExpression(node) ? node.name.text : ts.isIdentifier(node) ? node.text : '');
+    const name = ts.isPropertyAccessExpression(node) ? node.name.text : ts.isIdentifier(node) ? node.text : '';
+    return /env(ironment)?$/i.test(name) || aliases.has(name);
   };
+  const collectAliases = (node: ts.Node): void => {
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isPropertySignature(node))
+      && ts.isIdentifier(node.name) && (isEnvType(node.type) || ('initializer' in node && node.initializer && isEnv(node.initializer)))) aliases.add(node.name.text);
+    if (ts.isPropertyAssignment(node) && isEnv(node.initializer)) aliases.add(node.name.getText());
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isEnv(node.right)) {
+      if (ts.isIdentifier(node.left)) aliases.add(node.left.text);
+      if (ts.isPropertyAccessExpression(node.left)) aliases.add(node.left.name.text);
+    }
+    ts.forEachChild(node, collectAliases);
+  };
+  // Repeat until an alias of an alias adds nothing.
+  for (let size = -1; size !== aliases.size;) { size = aliases.size; collectAliases(tree); }
   const constants = new Map<string, string>();
   for (const statement of tree.statements) if (ts.isVariableStatement(statement)) for (const { name, initializer } of statement.declarationList.declarations) {
     if (initializer && ts.isStringLiteralLike(initializer)) constants.set(name.getText(), initializer.text);
@@ -46,9 +64,17 @@ function environmentNames(file: string): Set<string> {
   const visit = (node: ts.Node): void => {
     // env.NAME, process.env.NAME, options.env?.NAME
     if (ts.isPropertyAccessExpression(node) && isEnv(node.expression) && /^[A-Z][A-Z0-9_]*$/.test(node.name.text)) names.add(node.name.text);
-    // const { NAME } = process.env
-    if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name) && node.initializer && isEnv(node.initializer)) {
-      for (const element of node.name.elements) if (!element.dotDotDotToken) names.add((element.propertyName ?? element.name).getText());
+    // const { NAME } = process.env, ({ NAME } = process.env) => ..., ({ NAME }: NodeJS.ProcessEnv) => ..., { env: { NAME } }
+    if (ts.isObjectBindingPattern(node)) {
+      const parent = node.parent;
+      if ((parent.initializer && isEnv(parent.initializer)) || (!ts.isBindingElement(parent) && isEnvType(parent.type))
+        || (ts.isBindingElement(parent) && parent.propertyName && isEnv(parent.propertyName))) {
+        for (const element of node.elements) if (!element.dotDotDotToken) names.add((element.propertyName ?? element.name).getText());
+      }
+    }
+    // ({ NAME, OTHER: variable } = process.env)
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(node.left) && isEnv(node.right)) {
+      for (const property of node.left.properties) if (property.name) names.add(property.name.getText());
     }
     // env[CONSTANT] with the constant in the same file; any other computed name needs a review.
     if (ts.isElementAccessExpression(node) && isEnv(node.expression) && !ts.isStringLiteralLike(node.argumentExpression)) {
@@ -69,6 +95,11 @@ function environmentNames(file: string): Set<string> {
   return names;
 }
 
+/** Names in a script that look like a folder variable. */
+function folderNames(text: string): Set<string> {
+  return new Set(text.match(/\b[A-Z][A-Z0-9_]*_(HOME|DIR|CONFIG|ROOT)\b/g) ?? []);
+}
+
 test('the test environment covers every variable that bridge code reads', () => {
   const files = readdirSync(source, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'));
   const unknown: string[] = [];
@@ -80,6 +111,15 @@ test('the test environment covers every variable that bridge code reads', () => 
   // Guard the scanner itself: these are read in four different ways.
   for (const name of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'PI_CODING_AGENT_DIR', 'FTOWN_DATA_DIR']) {
     assert.ok(seen.has(name), `the scanner no longer finds ${name}`);
+  }
+  // Shipped plugins and hook scripts, in JavaScript and shell: any name that looks like a folder variable.
+  const { files: shipped } = JSON.parse(readFileSync(join(bridge, 'package.json'), 'utf8')) as { files: string[] };
+  const assets = shipped.filter(dir => dir !== 'dist').flatMap(dir => readdirSync(join(bridge, dir), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && /(\.[cm]?js|\.sh|^[^.]+)$/.test(entry.name)).map(entry => join(entry.parentPath, entry.name)));
+  for (const file of ['pi-extension/ftown.js', 'hooks/notify.sh', 'skills/ftown/scripts/ftown']) assert.ok(assets.includes(join(bridge, file)), file);
+  for (const file of assets) for (const name of folderNames(readFileSync(file, 'utf8'))) {
+    seen.add(name);
+    if (!namesRealConfig(name) && !HARMLESS.has(name)) unknown.push(`${name} (${relative(bridge, file)})`);
   }
   assert.deepEqual(unknown, [], 'Add each variable to scripts/test-env/real-config-env.txt, or to HARMLESS here after review');
   assert.deepEqual([...HARMLESS].filter(name => !seen.has(name)), [], 'HARMLESS names that bridge code no longer reads');
@@ -93,8 +133,13 @@ test('the variable scanner finds each way to read a new variable', t => {
     const { NEW_E, NEW_F: renamed } = process.env; const table = ['NEW_G_HOME'];
     env[NAME]; env[other()];
     const NAME = 'NEW_H';
+    function a({ NEW_I } = process.env) {} function b({ NEW_J }: NodeJS.ProcessEnv) {} function c({ env: { NEW_K } }) {}
+    let NEW_L; ({ NEW_L, NEW_M: other } = process.env);
+    const source = process.env; source.NEW_N; const again = source; again.NEW_O; again['NEW_P'];
+    function d(environment, values: NodeJS.ProcessEnv) { environment.NEW_Q; values.NEW_R; }
+    const options = { variables: process.env }; options.variables.NEW_S;
   `);
-  assert.deepEqual([...environmentNames(file)].sort(), ['NEW_A', 'NEW_B', 'NEW_C', 'NEW_D', 'NEW_E', 'NEW_F', 'NEW_G_HOME', 'NEW_H', 'installer.ts: env[other()]']);
+  assert.deepEqual([...environmentNames(file)].sort(), ['NEW_A', 'NEW_B', 'NEW_C', 'NEW_D', 'NEW_E', 'NEW_F', 'NEW_G_HOME', 'NEW_H', ...'IJKLMNOPQRS'.split('').map(letter => `NEW_${letter}`), 'installer.ts: env[other()]']);
 });
 
 function scratch(t: TestContext): string {
