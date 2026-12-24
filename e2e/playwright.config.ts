@@ -10,7 +10,9 @@ import { dropRealConfigEnv } from "../scripts/test-env/real-config-env.mjs";
 // tmux server or harness configuration never reach a spec. Kept:
 // FTOWN_PUBLIC_URL / FTOWN_TRUSTED_PROXY are the harness's own settings; Playwright
 // finds its browsers through the other two. Specs give children isolatedEnv.
-dropRealConfigEnv(process.env, ["FTOWN_PUBLIC_URL", "FTOWN_TRUSTED_PROXY", "XDG_CACHE_HOME", "PLAYWRIGHT_BROWSERS_PATH"]);
+// The capture spec (capture/run.sh) reads its three FTOWN_CAPTURE_* settings here.
+dropRealConfigEnv(process.env, ["FTOWN_PUBLIC_URL", "FTOWN_TRUSTED_PROXY", "XDG_CACHE_HOME", "PLAYWRIGHT_BROWSERS_PATH",
+  "FTOWN_CAPTURE_DIR", "FTOWN_CAPTURE_OPENAI_KEY_FILE", "FTOWN_CAPTURE_CLAUDE_TOKEN_FILE"]);
 
 const expectedBrowserHome = resolve(E2E_DIR, ".browser-home");
 const browserHome = process.env.E2E_BROWSER_HOME ?? expectedBrowserHome;

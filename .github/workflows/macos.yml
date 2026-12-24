@@ -1,0 +1,65 @@
+name: macos
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the waiting or running Mac. Every
+# commit on main keeps its own run.
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # One job for everything that needs a Mac: GitHub is short of arm64 Macs, so
+  # every further job is one more chance to get none. macos-rerun.yml repeats
+  # this run when it got none. Intel runners are no way out: Homebrew has no
+  # finished packages for them any more, and compiling tmux takes the whole job.
+  # Both can go once GitHub has enough Macs:
+  # https://github.com/orgs/community/discussions/211885
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      # The bridge suite fails under CI when tmux is missing (opencode launch
+      # proof); macOS runners do not preinstall it.
+      - name: Install tmux
+        run: command -v tmux >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install tmux
+      - name: Bridge unit tests
+        working-directory: bridge
+        run: |
+          npm ci
+          npm run build
+          npm test
+      # The steps below check other things, so they also run after a failure.
+      - name: UI unit tests
+        if: ${{ !cancelled() }}
+        working-directory: ui
+        run: |
+          npm ci
+          npm test
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '26.13.1'
+      - name: Compile the signed native client inputs
+        if: ${{ !cancelled() }}
+        working-directory: bridge
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Build twice, sign, install, enroll and open the dashboard
+        if: ${{ !cancelled() }}
+        run: node --test scripts/release/smoke-native-client.mjs scripts/release/install-native-client.test.mjs

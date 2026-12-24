@@ -236,8 +236,14 @@ function PrivateWorkspaceConnect({ onInvitation }: { onInvitation: (fragment: st
   }
   useEffect(() => {
     if (!until) return;
-    const relock = () => { if (Date.now() >= until) { lock(); setExpired(true); } };
-    const timer = setTimeout(relock, Math.max(0, until - Date.now()));
+    let timer: ReturnType<typeof setTimeout>;
+    const relock = () => {
+      clearTimeout(timer);
+      if (Date.now() >= until) { lock(); setExpired(true); }
+      // The clock may have been set back since the timer was set.
+      else timer = setTimeout(relock, until - Date.now());
+    };
+    timer = setTimeout(relock, Math.max(0, until - Date.now()));
     document.addEventListener('visibilitychange', relock);
     return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', relock); };
   }, [until, lock]);

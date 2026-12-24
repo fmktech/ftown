@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Command, CommandResponse, Session, SessionCard } from "@/types";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { PullRequestStatusProvider } from "./PullRequestStatusProvider";
-import { SessionOverview, childSessionsOf, orderPlan, partitionChildren, type AttentionOwner, type OpenAttentionCount, type OverviewEntry, type OverviewSnapshot, type PlanItem, type PlanView, type SnapshotCard } from "./SessionOverview";
+import { SessionOverview, childSessionsOf, orderPlan, partitionChildren, type AttentionOwner, type OpenAttentionCount, type OverviewEntry, type OverviewSnapshot, type PlanItem, type PlanView, type SessionOverviewProps, type SnapshotCard } from "./SessionOverview";
 import { SessionWorkspace } from "./SessionWorkspace";
 
 afterEach(cleanup);
@@ -29,10 +29,10 @@ function send(): Promise<CommandResponse> {
   return Promise.resolve({ requestId: "r", success: true });
 }
 
-function renderOverview(manager: Session, sessions: Session[], options: { activityBySession?: Map<string, SessionActivity>; openAttentionBySession?: Map<string, OpenAttentionCount>; snapshot?: OverviewSnapshot; onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void> } = {}) {
+function renderOverview(manager: Session, sessions: Session[], options: { activityBySession?: Map<string, SessionActivity>; openAttentionBySession?: Map<string, OpenAttentionCount>; snapshot?: OverviewSnapshot; childAttention?: SessionOverviewProps["childAttention"]; onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void> } = {}) {
   return render(
     <PullRequestStatusProvider send={send} sessions={sessions} readyBridgeIds={["bridge"]} connected={false}>
-      <SessionOverview session={manager} sessions={sessions} now={NOW} activityBySession={options.activityBySession} openAttentionBySession={options.openAttentionBySession} snapshot={options.snapshot} onHandoff={options.onHandoff} />
+      <SessionOverview session={manager} sessions={sessions} now={NOW} activityBySession={options.activityBySession} openAttentionBySession={options.openAttentionBySession} snapshot={options.snapshot} childAttention={options.childAttention} onHandoff={options.onHandoff} />
     </PullRequestStatusProvider>,
   );
 }
@@ -85,10 +85,11 @@ describe("SessionOverview", () => {
     expect(order.every(index => index >= 0)).toBe(true);
   });
 
-  it("lists failed, blocked and human-question children under needs attention with owners, you first", () => {
+  it("lists only what the user must act on under needs attention; failed children and children waiting with the manager stay active", () => {
     const manager = managerSession({ brief: undefined });
     const children = [
       session("failed", { name: "Failed", parentSessionId: "manager", card: card("failed", { headline: "tests red" }) }),
+      session("stuck", { name: "Stuck", parentSessionId: "manager", card: card("blocked", { headline: "need contract", blockedOn: { kind: "parent", text: "the contract" } }) }),
       session("human", { name: "Human", parentSessionId: "manager", card: card("blocked", { headline: "need call", blockedOn: { kind: "human", text: "pick one" } }) }),
       session("asker", { name: "Asker", parentSessionId: "manager", card: card("working") }),
       session("quiet", { name: "Quiet", parentSessionId: "manager", card: card("working") }),
@@ -96,31 +97,67 @@ describe("SessionOverview", () => {
     const openAttentionBySession = new Map<string, OpenAttentionCount>([["asker", { open: 1, withParent: 0 }], ["quiet", { open: 1, withParent: 1 }]]);
     renderOverview(manager, [manager, ...children], { openAttentionBySession });
     const group = screen.getByRole("region", { name: "Needs attention" });
-    expect(group.textContent).toContain("needs attention · 3");
+    expect(group.textContent).toContain("needs attention · 2");
     const rows = within(group).getAllByRole("button").map(button => button.textContent ?? "");
-    expect(rows[0]).toContain("you");
-    expect(rows[1]).toContain("you");
-    expect(rows[2]).toContain("Failed");
-    expect(rows[2]).toContain("Manager");
-    expect(screen.getByRole("region", { name: "Active" }).textContent).toContain("Quiet");
-    expect(group.textContent).not.toContain("Quiet");
+    expect(rows).toHaveLength(2);
+    expect(rows.every(text => text.endsWith("you"))).toBe(true);
+    const active = screen.getByRole("region", { name: "Active" }).textContent;
+    expect(active).toContain("active · 3");
+    for (const name of ["Failed", "Stuck", "Quiet"]) { expect(active).toContain(name); expect(group.textContent).not.toContain(name); }
   });
 
-  it("puts done and archived children in a folded done group with a peek", () => {
+  it.each([
+    { label: "with the manager", event: { route: "parent" }, needsYou: false },
+    { label: "escalated by the manager", event: { route: "parent", escalatedAt: minutesAgo(1) }, needsYou: true },
+    { label: "asked to the user", event: { route: "human" }, needsYou: true },
+  ])("puts a child whose question is $label in the right group", ({ event, needsYou }) => {
     const manager = managerSession({ brief: undefined });
+    const child = session("child-1", { name: "Child one", parentSessionId: "manager", card: card("working") });
+    const snapshot: OverviewSnapshot = {
+      board: { rootId: "manager", cards: [snapCard("child-1", "Child one", child.card)] }, events: [],
+      attention: [{ sessionId: "child-1", event: { id: "e1", title: "Which DB?", ...event } }],
+    };
+    renderOverview(manager, [manager, child], { snapshot });
+    expect(!!screen.queryByRole("region", { name: "Needs attention" })).toBe(needsYou);
+    expect(!!screen.queryByRole("region", { name: "Active" })).toBe(!needsYou);
+  });
+
+  it("drops done, exited and retired children, and keeps the status line, the plan and the brief", () => {
+    const manager = managerSession({ card: card("working", { headline: "wrapping up" }) });
     const children = [
       session("a", { name: "Alpha", parentSessionId: "manager", card: card("done", { headline: "shipped" }) }),
       session("b", { name: "Beta", parentSessionId: "manager", status: "completed" }),
-      session("c", { name: "Gamma", parentSessionId: "manager", card: card("working") }),
     ];
-    renderOverview(manager, [manager, ...children]);
-    const fold = screen.getByRole("button", { name: /done · 2/ });
-    expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toContain("Alpha, Beta");
-    expect(screen.queryByText("shipped")).toBeNull();
-    fireEvent.click(fold);
-    expect(fold.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByText("shipped")).toBeTruthy();
+    const plan: PlanView = { items: [{ id: "p1", title: "release", after: [], priority: 2, state: "todo", createdAt: minutesAgo(5), updatedAt: minutesAgo(5) }], ready: ["p1"] };
+    const snapshot: OverviewSnapshot = {
+      board: { rootId: "manager", cards: [snapCard("a", "Alpha", children[0]!.card), snapCard("b", "Beta", undefined, { derived: { status: "completed", activity: "unknown", openAttention: 0, unreadMail: 0, previews: [] } }), snapCard("old", "Retired", card("working"), { archived: true })], plan },
+      events: [], attention: [],
+    };
+    renderOverview(manager, [manager, ...children], { snapshot });
+    const overview = screen.getByRole("region", { name: "Overview: Manager" });
+    for (const name of ["Alpha", "Beta", "Retired", "shipped"]) expect(overview.textContent).not.toContain(name);
+    expect(within(overview).getAllByRole("region").map(region => region.getAttribute("aria-label"))).toEqual(["planned", "brief"]);
+    expect(screen.getByRole("img", { name: "working: wrapping up" })).toBeTruthy();
+  });
+
+  it("keeps a done child the bridge reports as blocked, and never lists an archived child with an open question", () => {
+    const manager = managerSession({ brief: undefined });
+    const block = { reason: "usage_limit" as const, screenTail: "", detectedAt: minutesAgo(1), transitionKey: "k" };
+    const child = session("a", { name: "Alpha", parentSessionId: "manager", card: card("done"), block });
+    const snapshot: OverviewSnapshot = { board: { rootId: "manager", cards: [snapCard("a", "Alpha", child.card), snapCard("old", "Retired", card("working"), { archived: true })] }, events: [],
+      attention: [{ sessionId: "old", event: { id: "e1", title: "Still open", route: "human" } }] };
+    const retired = session("old", { name: "Retired", parentSessionId: "manager", block });
+    renderOverview(manager, [manager, child, retired], { snapshot });
+    expect(within(screen.getByRole("region", { name: "Active" })).getByLabelText("Blocked: usage limit")).toBeTruthy();
+    expect(screen.queryByText("Retired")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+  });
+
+  it("shows the status line alone, with no empty block under it, when every child is done and there is no plan or brief", () => {
+    const manager = managerSession({ brief: undefined });
+    renderOverview(manager, [manager, session("a", { name: "Alpha", parentSessionId: "manager", card: card("done") })]);
+    expect(screen.getByTestId("manager-line").textContent).toContain("Manager");
+    expect(screen.getByTestId("manager-line").parentElement!.children).toHaveLength(1);
   });
 
   it("expands a row to details: state, blocked, next, activity with idle duration, pr, worktree, agent", () => {
@@ -170,38 +207,16 @@ describe("SessionOverview", () => {
     expect(screen.getByText(/Which DB\? · you · manager unsure · pg \/ sqlite/)).toBeTruthy();
   });
 
-  it("uses the snapshot for retired children, the planned fold, and the events fold", () => {
+  it("shows planned as one closed line and lists the items once opened", () => {
     const manager = managerSession({ brief: undefined });
     const live = session("live", { name: "Live", parentSessionId: "manager", card: card("working", { headline: "going" }) });
-    const planItem = (id: string, title: string, state: PlanItem["state"], after: string[] = [], extra: Partial<PlanItem> = {}): PlanItem => ({ id, title, after, priority: 2, state, createdAt: minutesAgo(50), updatedAt: minutesAgo(40), ...extra });
+    const planItem = (id: string, title: string, state: PlanItem["state"], after: string[] = []): PlanItem => ({ id, title, after, priority: 2, state, createdAt: minutesAgo(50), updatedAt: minutesAgo(40) });
     const plan: PlanView = { items: [planItem("p2", "write tests", "todo"), planItem("p3", "ship", "todo", ["p2"]), planItem("p1", "scaffold", "done")], ready: ["p2"] };
-    const snapshot: OverviewSnapshot = {
-      board: { rootId: "manager", cards: [snapCard("live", "Live", live.card), snapCard("old", "Retired", card("working", { headline: "merged" }), { archived: true })], plan },
-      events: [
-        { seq: 1, ts: minutesAgo(20), sessionId: "live", sessionName: "Live", kind: "status", summary: "working | extra" },
-        { seq: 2, ts: minutesAgo(10), sessionId: "live", sessionName: "Live", kind: "pr", summary: "PR opened" },
-        { seq: 3, ts: minutesAgo(10), sessionId: "live", sessionName: "Live", kind: "pr", summary: "PR opened" },
-      ],
-      attention: [],
-    };
-    renderOverview(manager, [manager, live], { snapshot });
-    const doneFold = screen.getByRole("button", { name: /done · 1/ });
-    expect(doneFold.textContent).toContain("Retired");
-    fireEvent.click(doneFold);
-    const retiredRow = within(screen.getByRole("region", { name: "done" })).getByRole("button", { name: /Retired/ });
-    expect(retiredRow.textContent).toContain("⌀");
-    expect(retiredRow.textContent).toContain("retired");
-    expect(retiredRow.textContent).not.toContain("working");
-    expect(retiredRow.textContent).not.toContain("▸");
-    const glyph = retiredRow.querySelector("span[aria-hidden]");
-    expect(glyph?.textContent).toBe("⌀");
-    expect((glyph as HTMLElement).style.color).toBe("var(--text-faint)");
-    fireEvent.click(retiredRow);
-    expect(within(screen.getByRole("region", { name: "done" })).getAllByText("retired").length).toBeGreaterThan(0);
-    expect(within(screen.getByRole("region", { name: "done" })).queryByText(/^working/)).toBeNull();
-
+    renderOverview(manager, [manager, live], { snapshot: { board: { rootId: "manager", cards: [snapCard("live", "Live", live.card)], plan }, events: [], attention: [] } });
     const planned = screen.getByRole("button", { name: /planned · 2/ });
-    expect(planned.textContent).toContain("next: write tests");
+    expect(planned.getAttribute("aria-expanded")).toBe("false");
+    expect(planned.textContent).toBe("▸planned · 2next: write tests");
+    expect(screen.getByRole("region", { name: "planned" }).textContent).not.toContain("ship");
     fireEvent.click(planned);
     const items = within(screen.getByRole("region", { name: "planned" })).getAllByRole("listitem");
     expect(items.map(item => item.textContent ?? "")).toEqual([
@@ -213,16 +228,29 @@ describe("SessionOverview", () => {
     expect(screen.getByText("after write tests")).toBeTruthy();
     fireEvent.click(within(items[0]!).getByRole("button"));
     expect(screen.getByText("ready to start")).toBeTruthy();
+  });
 
-    const events = screen.getByRole("button", { name: /events · 3/ });
-    expect(events.textContent).toContain("last");
-    fireEvent.click(events);
-    const lines = within(screen.getByRole("region", { name: "events" })).getAllByRole("button").slice(1).map(button => button.textContent ?? "");
-    expect(lines[0]).toContain("PR opened ×2");
-    expect(lines[1]).toContain("working");
-    expect(lines[1]).not.toContain("extra");
-    fireEvent.click(within(screen.getByRole("region", { name: "events" })).getAllByRole("button")[2]!);
-    expect(within(screen.getByRole("region", { name: "events" })).getByText(/working \| extra/)).toBeTruthy();
+  it("says nothing after the planned count when no item is ready", () => {
+    const manager = managerSession({ brief: undefined });
+    const plan: PlanView = { items: [{ id: "p1", title: "running", after: [], priority: 2, state: "started", createdAt: minutesAgo(5), updatedAt: minutesAgo(5) }], ready: [] };
+    renderOverview(manager, [manager, session("live", { parentSessionId: "manager" })], { snapshot: { board: { rootId: "manager", cards: [], plan }, events: [], attention: [] } });
+    expect(screen.getByRole("button", { name: /planned/ }).textContent).toBe("▸planned · 1");
+  });
+
+  it("has no events section and keeps a child's recent events in its opened row", () => {
+    const manager = managerSession({ brief: undefined });
+    const live = session("live", { name: "Live", parentSessionId: "manager", card: card("working") });
+    renderOverview(manager, [manager, live], { snapshot: { board: { rootId: "manager", cards: [snapCard("live", "Live", live.card)] }, attention: [], events: [
+      { seq: 1, ts: minutesAgo(20), sessionId: "live", sessionName: "Live", kind: "status", summary: "working | extra" },
+      { seq: 2, ts: minutesAgo(10), sessionId: "live", sessionName: "Live", kind: "pr", summary: "PR opened" },
+    ] } });
+    const overview = screen.getByRole("region", { name: "Overview: Manager" });
+    expect(overview.textContent).not.toContain("events");
+    fireEvent.keyDown(overview, { key: "e" });
+    expect(overview.textContent).not.toContain("PR opened");
+    fireEvent.click(screen.getByRole("button", { name: /Live/ }));
+    expect(screen.getByText(/PR opened/)).toBeTruthy();
+    expect(screen.getByText(/ working$/)).toBeTruthy();
   });
 
   it("keeps the brief in a closed fold holding the sandboxed iframe", () => {
@@ -254,14 +282,13 @@ describe("SessionOverview", () => {
     expect(srcDoc).toContain("img-src data:");
   });
 
-  it("supports j/k/enter/d/e/esc from the keyboard", () => {
+  it("supports j/k/enter/d/esc from the keyboard", () => {
     const manager = managerSession({ brief: undefined });
     const children = [
       session("a", { name: "Alpha", parentSessionId: "manager", card: card("working", { headline: "first", next: "n-a", updatedAt: minutesAgo(1) }) }),
       session("b", { name: "Beta", parentSessionId: "manager", card: card("working", { headline: "second", next: "n-b", updatedAt: minutesAgo(9) }) }),
     ];
-    const snapshot: OverviewSnapshot = { board: { rootId: "manager", cards: [] }, events: [{ seq: 1, ts: minutesAgo(1), sessionId: "a", sessionName: "Alpha", kind: "status", summary: "go" }], attention: [] };
-    renderOverview(manager, [manager, ...children], { snapshot });
+    renderOverview(manager, [manager, ...children]);
     const section = screen.getByRole("region", { name: "Overview: Manager" });
     const [alpha, beta] = screen.getAllByRole("button").filter(button => button.hasAttribute("data-overview-row"));
     alpha!.focus();
@@ -274,12 +301,9 @@ describe("SessionOverview", () => {
     expect(screen.getByText("n-a")).toBeTruthy();
     fireEvent.keyDown(section, { key: "d" });
     expect(screen.getByText("n-b")).toBeTruthy();
-    fireEvent.keyDown(section, { key: "e" });
-    expect(screen.getByRole("button", { name: /events · 1/ }).getAttribute("aria-expanded")).toBe("true");
     fireEvent.keyDown(section, { key: "Escape" });
     expect(alpha!.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("n-b")).toBeNull();
-    expect(screen.getByRole("button", { name: /events · 1/ }).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("focuses rows with j/k before any row has focus, one row at a time, without taking keys from inputs or the terminal", () => {
@@ -409,14 +433,13 @@ describe("partitionChildren and orderPlan", () => {
     id, name: id, archived: false, createdAt: "", card: state ? card(state) : undefined, stale: false, humanQuestions: 0, openAttention: 0, unreadMail: 0, previews: [], agent: "", ...extra,
   });
 
-  it("splits attention, active and done without repeating rows", () => {
+  it("puts the user's rows in attention, open work in active, and drops done and archived rows", () => {
     const result = partitionChildren(
-      [entry("w", "working"), entry("f", "failed"), entry("d", "done"), entry("r", "archived" as never, { archived: true }), entry("h", "working")],
-      new Map<string, AttentionOwner>([["f", "manager"], ["h", "you"]]),
+      [entry("w", "working"), entry("f", "failed"), entry("d", "done"), entry("r", "archived" as never, { archived: true }), entry("h", "working"), entry("late", "done")],
+      new Map<string, AttentionOwner>([["f", "manager"], ["h", "you"], ["late", "you"]]),
     );
-    expect(result.attention.map(item => item.id)).toEqual(["h", "f"]);
-    expect(result.active.map(item => item.id)).toEqual(["w"]);
-    expect(result.done.map(item => item.id)).toEqual(["d", "r"]);
+    expect(result.attention.map(item => item.id)).toEqual(["h", "late"]);
+    expect(result.active.map(item => item.id)).toEqual(["w", "f"]);
   });
 
   it("orders plan items ready, waiting, started, done, dropped", () => {
@@ -534,7 +557,7 @@ describe("SessionWorkspace overview toggle", () => {
     expect(screen.getByRole("button", { name: /PlainPR/ }).textContent).not.toContain("PR ");
   });
 
-  it("shows a blocked badge in needs attention and hands the session off", async () => {
+  it("shows a blocked badge in active and hands the session off", async () => {
     const manager = managerSession();
     const child = session("child", {
       name: "Limited",
@@ -549,51 +572,37 @@ describe("SessionWorkspace overview toggle", () => {
     });
     const onHandoff = vi.fn(async () => {});
     renderOverview(manager, [manager, child], { onHandoff });
-    const needs = screen.getByRole("region", { name: "Needs attention" });
-    expect(within(needs).getByLabelText("Blocked: usage limit")).toBeTruthy();
-    fireEvent.click(within(needs).getByRole("button", { name: "Hand off Limited" }));
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+    const active = screen.getByRole("region", { name: "Active" });
+    expect(within(active).getByLabelText("Blocked: usage limit")).toBeTruthy();
+    fireEvent.click(within(active).getByRole("button", { name: "Hand off Limited" }));
     const dialog = screen.getByRole("dialog", { name: "Hand off session" });
     fireEvent.change(within(dialog).getByLabelText("Harness"), { target: { value: "shell" } });
     fireEvent.click(within(dialog).getByRole("button", { name: /^Hand off$/ }));
     await waitFor(() => expect(onHandoff).toHaveBeenCalledWith("child", { shellType: "shell" }));
   });
 
-  it("opens a child's question into the coordinator answer panel", () => {
+  it("opens a question from its row or from the opened row, and never answers inside the Overview", () => {
     const manager = managerSession({ brief: undefined });
     const child = session("asker", { name: "Asker", parentSessionId: "manager", card: card("working") });
+    const helper = session("helper", { name: "Helper", parentSessionId: "manager", card: card("working") });
     const prompt = { channel: "mail" as const, questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }], multiSelect: false, allowText: false }] };
-    const receivedAt = NOW - 60_000;
-    const notice = { type: "agent_needs_input" as const, title: "Database", message: "Which database?", receivedAt, attentionId: "evt-1", attentionSequence: 1, route: "parent" as const, routedTo: "manager", prompt };
-    const snapshot: OverviewSnapshot = {
-      board: { rootId: "manager", cards: [snapCard("asker", "Asker", child.card)] },
-      events: [],
-      attention: [{ sessionId: "asker", event: { id: "evt-1", title: "Database", message: "Which database?", route: "parent", prompt, createdAt: new Date(receivedAt).toISOString() } }],
-    };
-    const onOpenChange = vi.fn();
-    const childAttention = {
-      items: [{ entry: { session: child, notice, bridgeName: "bridge" }, eventId: "evt-1", live: true }],
-      openId: null as string | null,
-      onOpenChange, onOpenSession: vi.fn(), onDismiss: vi.fn(async () => {}), onReply: vi.fn(async () => {}),
-      onAnswer: vi.fn(async () => ({ ok: true as const, message: "Answer delivered to Asker." })),
-    };
-    const view = (openId: string | null) => (
-      <PullRequestStatusProvider send={send} sessions={[manager, child]} readyBridgeIds={["bridge"]} connected={false}>
-        <SessionOverview session={manager} sessions={[manager, child]} now={NOW} snapshot={snapshot} childAttention={{ ...childAttention, openId }} />
-      </PullRequestStatusProvider>
-    );
-    const { rerender } = render(view(null));
-    const overview = screen.getByRole("region", { name: "Overview: Manager" });
-    expect(within(overview).getByRole("region", { name: "Child attention requests" }).textContent).toContain("Waiting on coordinator");
-    expect(within(overview).queryByRole("button", { name: "Send answer" })).toBeNull();
-    const row = [...overview.querySelectorAll("[data-overview-row]")].find(node => node.textContent?.includes("Asker"));
-    expect(row).toBeTruthy();
-    fireEvent.click(row!);
-    const question = overview.querySelector("[data-attention-open='evt-1']");
-    expect(question).toBeTruthy();
-    fireEvent.click(question!);
-    expect(onOpenChange).toHaveBeenCalledWith("evt-1");
-    rerender(view("evt-1"));
-    expect(within(screen.getByRole("region", { name: "Child attention requests" })).getByRole("button", { name: "Send answer" })).toBeTruthy();
-    expect(screen.getByLabelText("SQLite")).toBeTruthy();
+    const item = (owner: Session, id: string, route: "human" | "parent") => ({ eventId: id, entry: { session: owner, bridgeName: "bridge",
+      notice: { type: "agent_needs_input" as const, title: `Database ${id}`, message: "Which database?", receivedAt: NOW - 60_000, attentionId: id, attentionSequence: 1, route, prompt } } });
+    const onOpen = vi.fn();
+    renderOverview(manager, [manager, child, helper], { childAttention: { items: [item(child, "evt-1", "human"), item(helper, "evt-2", "parent")], sessionPrompts: [], onOpen, onOpenSession: vi.fn() } });
+    const needs = screen.getByRole("region", { name: "Needs attention" });
+    expect(needs.textContent).toContain("needs attention · 1");
+    const answer = within(needs).getByRole("button", { name: "Answer Asker" });
+    fireEvent.click(answer);
+    expect(onOpen).toHaveBeenLastCalledWith("evt-1", answer);
+    const active = screen.getByRole("region", { name: "Active" });
+    expect(within(active).queryByRole("button", { name: /^Answer/ })).toBeNull();
+    fireEvent.click(within(active).getByRole("button", { name: /Helper/ }));
+    const question = within(active).getByRole("button", { name: /Database evt-2 · with Manager · Postgres \/ SQLite/ });
+    fireEvent.click(question);
+    expect(onOpen).toHaveBeenLastCalledWith("evt-2", question);
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Child attention requests" })).toBeNull();
   });
 });

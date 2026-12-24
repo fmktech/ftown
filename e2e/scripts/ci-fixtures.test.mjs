@@ -1,7 +1,8 @@
-// Pure fixture-boundary checks: no server, database, browser or child process.
+// Fixture-boundary checks: no service, database or browser. Two tests run a script fragment.
 // (The old registration-fixture tests are gone: there is no registerUser/register route any more.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import * as nodeCrypto from 'node:crypto';
 import * as path from 'node:path';
@@ -135,6 +136,34 @@ test('no e2e file hands an unfiltered process.env to a child', () => {
   for (const file of files.filter(file => !allowed.has(file))) {
     assert.doesNotMatch(readFileSync(path.join(repo, 'e2e', file), 'utf8'), /\.\.\.process\.env|\benv: process\.env/, `${file}: use isolatedEnv or isolatedBridgeEnv`);
   }
+});
+
+/** The part of a script from one text up to and including another. */
+function fragment(file, from, to) {
+  const script = readFileSync(path.join(repo, file), 'utf8');
+  const start = script.indexOf(from), end = script.indexOf(to, start);
+  assert.ok(start >= 0 && end >= 0, `${file} no longer contains the tested fragment`);
+  return script.slice(start, end + to.length);
+}
+
+test('start-services reads plain port numbers when the caller forces colour', () => {
+  const ports = fragment('e2e/scripts/start-services.sh', 'workspace_ports=(', '\nJS\n))');
+  const output = execFileSync('bash', ['-c', `set -euo pipefail\n${ports}\nprintf '%s\\n' "\${workspace_ports[@]}"`],
+    { encoding: 'utf8', env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, FORCE_COLOR: '1' } });
+  assert.match(output, /^(\d+\n){6}$/);
+});
+
+test('capture settings survive env.sh and the Playwright config', () => {
+  const settings = { FTOWN_CAPTURE_DIR: '/staging dir', FTOWN_CAPTURE_OPENAI_KEY_FILE: '/key', FTOWN_CAPTURE_CLAUDE_TOKEN_FILE: '/token' };
+  const load = fragment('e2e/capture/run.sh', 'capture_env=(', 'export "${capture_env[@]}"');
+  const env = JSON.parse(execFileSync('bash', ['-c', `set -euo pipefail\n${load}\nexec "$0" -p 'JSON.stringify(process.env)'`, process.execPath],
+    { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', E2E_DIR: path.join(repo, 'e2e'), ...settings, FTOWN_DATA_DIR: '/unowned' } }));
+  assert.equal(env.FTOWN_DATA_DIR, undefined);
+  realConfigEnv.dropRealConfigEnv(env, [...readFileSync(path.join(repo, 'e2e/playwright.config.ts'), 'utf8')
+    .match(/dropRealConfigEnv\(process\.env, \[([^\]]*)\]/)[1].matchAll(/"(\w+)"/g)].map(match => match[1]));
+  for (const [name, value] of Object.entries(settings)) assert.equal(env[name], value, name);
+  // The keys' locations never reach a test bridge.
+  assert.equal(Object.keys(realConfigEnv.isolatedEnv('/h', {}, env)).some(name => name.startsWith('FTOWN_')), false);
 });
 
 test('tmuxSocket accepts only /tmp/ftpk-XXXXXX directories', () => {

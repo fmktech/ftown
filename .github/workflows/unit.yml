@@ -66,33 +66,3 @@ jobs:
         run: |
           npm ci
           npm test
-
-  # macOS is the primary development platform and had no CI coverage.
-  # `scripts/ci/run-job.sh` and its setup helper pin Linux x86_64, so this job
-  # runs the suites directly on the runner.
-  unit-macos:
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.22.1'
-      # The bridge suite fails under CI when tmux is missing (opencode launch
-      # proof); macOS runners do not preinstall it.
-      - name: Install tmux
-        run: command -v tmux >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install tmux
-      - name: Bridge unit tests
-        working-directory: bridge
-        run: |
-          npm ci
-          npm run build
-          npm test
-      - name: UI unit tests
-        working-directory: ui
-        run: |
-          npm ci
-          npm test

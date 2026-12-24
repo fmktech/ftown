@@ -14,7 +14,7 @@ import type { AttentionAnswerEntry } from '../../../bridge/src/attention-prompt-
 import type { AttentionAnswerSubmitResult } from './AttentionAnswerForm';
 import { InboxItemBody, inboxItemKey, type InboxEntry } from './SessionInbox';
 import { SessionOverview, childSessionsOf, type OpenAttentionCount } from './SessionOverview';
-import { mergeChildAttentionItems } from './ChildrenAttentionPanel';
+import { childSessionPrompts, mergeChildAttentionItems, type ChildAttentionItem } from './child-attention';
 import { useSessionBoard } from "@/hooks/useSessionBoard";
 import { clampPreviewRatio, isPreviewDescriptor, markdownPreviewDocument, previewDocument, previewRatioBounds } from '@/lib/session-preview';
 import { previewScrollOwnerKey } from '@/lib/preview-scroll-protocol';
@@ -30,7 +30,7 @@ interface Props {
   visible?: boolean;
   onUsageVisibilityChange?: (sessionId: string | null) => void;
   sendCommand: BridgeRpc['sendCommand']; subscribeAuthority?: SessionPreviewAuthoritySubscriber; securityGeneration: number; open: boolean; onClose: () => void;
-  isDesktop: boolean; mobileTab: 'sessions' | WorkspaceTab; onMobileTab: (tab: 'terminal' | 'preview' | 'review') => void;
+  isDesktop: boolean; mobileTab: 'sessions' | WorkspaceTab; onMobileTab: (tab: WorkspaceTab) => void;
   reviewOpen?: boolean; reviewActivation?: number; onCloseReview?: () => void;
   /** Bumped every time the owner selects the session, including the one already open. */
   sessionActivation?: number;
@@ -52,11 +52,16 @@ interface Props {
   /** ISO timestamp at which each session's activity became idle, tracked by the dashboard. */
   idleSince?: Readonly<Record<string, string>>;
   onHandoff?: (sessionId: string, input: { shellType?: string; model?: string; name?: string }) => Promise<void>;
-  /** Live inbox entries (all sessions); the Overview's coordinator panel filters them to this session's children. */
+  /** Live inbox entries (all sessions); a manager's Overview and side pane take its children's items from them. */
   attentionEntries?: ReadonlyArray<InboxEntry>;
-  /** Deep-linked / opened child attention item id in the Overview panel. */
+  /** The child item opened in the side pane (from the Overview, a deep link or a notification); it may not have loaded yet. */
   openAttentionId?: string | null;
+  /** False while the owner looks at the session's own item or a file instead; the opened child item stays in the pane's selector. */
+  openAttentionFront?: boolean;
   onOpenAttentionChange?: (id: string | null) => void;
+  onOpenAttentionFront?: (front: boolean) => void;
+  /** Reports what the pane does with the opened child item, for the phone's tab bar: shown, behind another view, or not there. */
+  onOpenAttentionPane?: (state: 'shown' | 'behind' | null) => void;
   onDismissAttention?: (entry: InboxEntry) => Promise<void>;
   onReplyAttention?: (entry: InboxEntry, message: string) => Promise<void>;
   onAnswerAttention?: (entry: InboxEntry, answers: AttentionAnswerEntry[]) => Promise<AttentionAnswerSubmitResult>;
@@ -72,7 +77,17 @@ function previewErrorMessage(reason: PreviewErrorReason, fileName: string): stri
     case 'unavailable': return `${fileName} is unavailable`;
   }
 }
-export function SessionWorkspace({ session, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, openAttentionId = null, onOpenAttentionChange, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
+/** Selector value of the opened child item; preview file names never start with a slash. */
+const CHILD_ITEM_OPTION = '//child-item';
+function childItemName({ entry: { session } }: ChildAttentionItem): string {
+  return session.name || session.prompt?.slice(0, 36) || session.id;
+}
+/** Nothing on screen holds focus: the document has it, or it is left on a hidden element or in the Overview being covered. */
+function focusIsIdle(): boolean {
+  const active = document.activeElement;
+  return !active || active === document.body || !!active.closest('#session-overview-panel');
+}
+export function SessionWorkspace({ session, client, userId, readable, offlineNotice, visible = true, onUsageVisibilityChange, sendCommand, subscribeAuthority, securityGeneration, open, onClose, isDesktop, mobileTab, onMobileTab, onRefit, children, sessions = [], activity, activityBySession, openAttentionBySession, idleSince, reviewOpen = false, reviewActivation = 0, onCloseReview = () => {}, sessionActivation = 0, attention, onHandoff, attentionEntries, openAttentionId = null, openAttentionFront = true, onOpenAttentionChange, onOpenAttentionFront, onOpenAttentionPane, onDismissAttention, onReplyAttention, onAnswerAttention, onOpenSessionById }: Props) {
   const mainRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [ratio, setRatio] = useState(50);
@@ -137,9 +152,6 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
 
   const compact = !isDesktop || width < 640;
   const showPreview = !!target && open;
-  // The "preview" tab is one slot: it shows the waiting item while attention.shown, otherwise the selected preview file.
-  const attentionShown = !!attention?.shown;
-  const slotOpen = showPreview || attentionShown;
   // Manager sessions (≥1 child) open on the Overview instead of the terminal; the terminal stays one click away.
   const childSessions = useMemo(() => session ? childSessionsOf(session, sessions) : [], [session, sessions]);
   const hasChildSessions = childSessions.length > 0;
@@ -147,8 +159,54 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   // On a phone the tab belongs to Dashboard, whose fallback rule stays terminal.
   const fallbackView: WorkspaceTab = compact && !isDesktop ? (reviewOpen ? 'review' : 'terminal') : hasChildSessions ? 'overview' : 'terminal';
   const rawView = compact ? (isDesktop ? compactTab : mobileTab) : auxTab;
-  const view = rawView === 'preview' && !slotOpen ? (reviewOpen ? 'review' : fallbackView) : rawView === 'review' && !reviewOpen ? (slotOpen ? 'preview' : fallbackView) : rawView;
+  const viewWith = (slot: boolean) => rawView === 'preview' && !slot ? (reviewOpen ? 'review' : fallbackView) : rawView === 'review' && !reviewOpen ? (slot ? 'preview' : fallbackView) : rawView;
+  // What the slot holds apart from an opened child item, whose data comes from the board read below.
+  const ownSlotOpen = showPreview || !!attention?.shown;
+  const childWanted = !!openAttentionId && openAttentionFront;
+  const boardOnScreen = viewWith(ownSlotOpen) === 'overview' || (rawView === 'preview' && childWanted);
+  // Dashboard data for the board v3 Overview: one get_session_board snapshot of
+  // this manager's tree, fetched only while the Overview or an opened child item is on screen.
+  const boardTreeChangeKey = useMemo(() => JSON.stringify((session ? [session, ...childSessions] : [])
+    .filter(item => item.bridgeId === session?.bridgeId)
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map(item => [item.bridgeId, item.id, item.parentSessionId, item.name, item.status, item.updatedAt,
+      item.card?.updatedAt, item.brief?.updatedAt, item.plan?.seq, item.preview, item.model, item.shellType,
+      item.pullRequestUrl, item.pullRequestReviewGeneration, item.requireGreenPr, item.block?.transitionKey])), [session, childSessions]);
+  const { snapshot: boardSnapshot, refreshIfUnsupported: refreshLegacyBoard } = useSessionBoard(sendCommand, session?.bridgeId ?? null, session?.id ?? null, visible && readable && boardOnScreen, client, userId, boardTreeChangeKey);
+  const sessionsById = useMemo(() => new Map(sessions.map(item => [item.id, item])), [sessions]);
+  const childIds = useMemo(() => new Set(childSessions.map(item => item.id)), [childSessions]);
+  // Items resolved in the pane stay hidden until the board snapshot and the live entries have dropped them.
+  const [resolvedAttentionIds, setResolvedAttentionIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!boardSnapshot || resolvedAttentionIds.size === 0) return;
+    const open = new Set<string | undefined>([...boardSnapshot.attention.map(item => item.event.id), ...(attentionEntries ?? []).map(entry => entry.notice.attentionId)]);
+    setResolvedAttentionIds(current => {
+      const next = new Set([...current].filter(id => open.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [boardSnapshot, attentionEntries, resolvedAttentionIds]);
+  const markAttentionResolved = useCallback((entry: InboxEntry) => {
+    refreshLegacyBoard();
+    const eventId = entry.notice.attentionId;
+    if (!eventId) return;
+    setResolvedAttentionIds(current => new Set(current).add(eventId));
+  }, [refreshLegacyBoard]);
+  const childAttentionItems = useMemo(() => mergeChildAttentionItems({ childIds, liveEntries: attentionEntries ?? [], snapshotAttention: boardSnapshot?.attention, sessionsById, excludeIds: resolvedAttentionIds }), [childIds, attentionEntries, boardSnapshot, sessionsById, resolvedAttentionIds]);
+  const sessionPrompts = useMemo(() => childSessionPrompts({ childIds, liveEntries: attentionEntries ?? [], snapshotAttention: boardSnapshot?.attention }), [childIds, attentionEntries, boardSnapshot]);
+  // The "preview" tab is one slot with one item in front: the opened child item, else the session's own waiting item while
+  // attention.shown, else the selected preview file. The selector reaches the others. A child item the owner left behind
+  // never fills the slot by itself: when nothing else is in it the tab stays on offer, and choosing it is the way back.
+  const childItem = openAttentionId ? childAttentionItems.find(item => item.eventId === openAttentionId) ?? null : null;
+  const childShown = !!childItem && childWanted;
+  const ownShown = !!attention?.shown && !childShown;
+  const attentionShown = ownShown || childShown;
+  const slotOpen = showPreview || attentionShown;
+  const slotOffered = slotOpen || !!childItem;
+  const view = viewWith(slotOpen);
+  const childVisible = childShown && view === 'preview';
   const attentionVisible = attentionShown && view === 'preview';
+  /** The opened child item as of the previous commit. */
+  const lastChildPane = useRef<{ sessionKey: string; openId: string | null; activation: number; present: boolean; shown: boolean; visible: boolean; childId: string | null }>({ sessionKey: '', openId: null, activation: 0, present: false, shown: false, visible: false, childId: null });
   const previousView = useRef({ showPreview, view });
   const previewDisappeared = previousView.current.showPreview && !showPreview && previousView.current.view === 'preview';
   const activeExpanded = expanded && rawView === view && view !== 'terminal' && view !== 'overview' && !attentionVisible && !previewDisappeared;
@@ -159,43 +217,34 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     onUsageVisibilityChange?.(visible && readable && terminalUsageVisible ? session?.id ?? null : null);
   }, [visible, readable, terminalUsageVisible, session?.id, onUsageVisibilityChange]);
   useEffect(() => () => { onUsageVisibilityChange?.(null); }, [onUsageVisibilityChange]);
-  // Dashboard data for the board v3 Overview: one get_session_board snapshot of
-  // this manager's tree, fetched only while the Overview tab is on screen.
-  const boardTreeChangeKey = useMemo(() => JSON.stringify((session ? [session, ...childSessions] : [])
-    .filter(item => item.bridgeId === session?.bridgeId)
-    .sort((left, right) => left.id.localeCompare(right.id))
-    .map(item => [item.bridgeId, item.id, item.parentSessionId, item.name, item.status, item.updatedAt,
-      item.card?.updatedAt, item.brief?.updatedAt, item.plan?.seq, item.preview, item.model, item.shellType,
-      item.pullRequestUrl, item.pullRequestReviewGeneration, item.requireGreenPr, item.block?.transitionKey])), [session, childSessions]);
-  const { snapshot: boardSnapshot, refreshIfUnsupported: refreshLegacyBoard } = useSessionBoard(sendCommand, session?.bridgeId ?? null, session?.id ?? null, visible && readable && view === 'overview', client, userId, boardTreeChangeKey);
-  const sessionsById = useMemo(() => new Map(sessions.map(item => [item.id, item])), [sessions]);
-  const childIds = useMemo(() => new Set(childSessions.map(item => item.id)), [childSessions]);
-  // Items resolved through the panel stay hidden until the board snapshot catches up.
-  const [resolvedAttentionIds, setResolvedAttentionIds] = useState<ReadonlySet<string>>(new Set());
+  // The outcome of an answered child item. Its pane closes with it, so the Overview shows it, for 6 seconds once on screen.
+  const [childNotice, setChildNotice] = useState<{ sessionKey: string; message: string; warn: boolean } | null>(null);
+  const overviewVisible = visible && view === 'overview';
   useEffect(() => {
-    if (!boardSnapshot || resolvedAttentionIds.size === 0) return;
-    const open = new Set(boardSnapshot.attention.map(item => item.event.id));
-    setResolvedAttentionIds(current => {
-      const next = new Set([...current].filter(id => open.has(id)));
-      return next.size === current.size ? current : next;
-    });
-  }, [boardSnapshot, resolvedAttentionIds]);
-  const markAttentionResolved = useCallback((entry: InboxEntry) => {
-    refreshLegacyBoard();
-    const eventId = entry.notice.attentionId;
-    if (!eventId) return;
-    setResolvedAttentionIds(current => new Set(current).add(eventId));
-    if (openAttentionId === eventId) onOpenAttentionChange?.(null);
-  }, [openAttentionId, onOpenAttentionChange, refreshLegacyBoard]);
-  const childAttentionItems = useMemo(() => mergeChildAttentionItems({ childIds, liveEntries: attentionEntries ?? [], snapshotAttention: boardSnapshot?.attention, sessionsById, excludeIds: resolvedAttentionIds }), [childIds, attentionEntries, boardSnapshot, sessionsById, resolvedAttentionIds]);
-  const childAttention = onOpenAttentionChange && onDismissAttention && onReplyAttention && onAnswerAttention && onOpenSessionById
+    if (!childNotice || !overviewVisible) return;
+    const timer = setTimeout(() => setChildNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [childNotice, overviewVisible]);
+  const childActions = onOpenAttentionChange && onDismissAttention && onReplyAttention && onAnswerAttention && onOpenSessionById
     ? {
-        items: childAttentionItems, openId: openAttentionId, onOpenChange: onOpenAttentionChange, onOpenSession: onOpenSessionById,
+        onOpenSession: onOpenSessionById,
         onDismiss: async (entry: InboxEntry) => { await onDismissAttention(entry); markAttentionResolved(entry); },
         onReply: async (entry: InboxEntry, message: string) => { await onReplyAttention(entry, message); markAttentionResolved(entry); },
-        onAnswer: async (entry: InboxEntry, answers: AttentionAnswerEntry[]) => { const result = await onAnswerAttention(entry, answers); if (result.ok) markAttentionResolved(entry); return result; },
+        onAnswer: async (entry: InboxEntry, answers: AttentionAnswerEntry[]) => {
+          const result = await onAnswerAttention(entry, answers);
+          if (result.ok) { markAttentionResolved(entry); setChildNotice({ sessionKey, message: result.message, warn: result.message.startsWith('Answer saved, but') }); }
+          return result;
+        },
       }
     : undefined;
+  // Every child item opened during this visit keeps its body mounted, hidden, while the item is open: a half-typed answer
+  // survives closing the pane, looking at another item, and coming back.
+  const [visitedChildItems, setVisitedChildItems] = useState<ReadonlySet<string>>(new Set());
+  const childItemId = childItem?.eventId;
+  useEffect(() => { if (childItemId) setVisitedChildItems(current => current.has(childItemId) ? current : new Set(current).add(childItemId)); }, [childItemId]);
+  const mountedChildItems = childActions
+    ? childAttentionItems.filter(item => item === childItem || visitedChildItems.has(item.eventId)).sort((a, b) => a.eventId.localeCompare(b.eventId))
+    : [];
   const { state, refresh, getHardEpoch } = useSessionPreview({ client, userId, target, visible: previewVisible, readable, securityGeneration, sendCommand, subscribeAuthority });
   const owner = target ? previewScrollOwnerKey({ userId, bridgeId: target.bridgeId, sessionId: target.sessionId, previewId: target.preview.id, fileId: target.file.id }) : '';
 
@@ -224,12 +273,6 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     observer.observe(node); return () => observer.disconnect();
   }, []);
   useEffect(() => { setCompactTab('preview'); setAuxTab('preview'); setExpanded(false); setConversationOpen(false); }, [session?.bridgeId, session?.id]);
-  // A deep link or an Overview question opens the coordinator panel, which lives on the Overview tab.
-  useEffect(() => {
-    if (!openAttentionId) return;
-    setCompactTab('overview');
-    setAuxTab('overview');
-  }, [openAttentionId, session?.bridgeId, session?.id]);
   const previewId = descriptor?.id;
   const previousPreviewId = useRef(previewId);
   useEffect(() => {
@@ -243,26 +286,93 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   useEffect(() => {
     setCompactTab(current => current === 'preview' && !slotOpen ? (reviewOpen ? 'review' : fallbackView) : current === 'review' && !reviewOpen ? (slotOpen ? 'preview' : fallbackView) : current);
     setAuxTab(current => current === 'preview' && !slotOpen && reviewOpen ? 'review' : current === 'review' && !reviewOpen ? 'preview' : current);
-    if (!isDesktop && mobileTab === 'preview' && !slotOpen) onMobileTab(reviewOpen ? 'review' : 'terminal');
+    // The pane of a child item that was just resolved returns to the Overview instead (below).
+    const childPane = lastChildPane.current;
+    const childResolved = childPane.visible && !!openAttentionId && childPane.openId === openAttentionId;
+    if (!isDesktop && mobileTab === 'preview' && !slotOpen) { if (!childResolved) onMobileTab(reviewOpen ? 'review' : 'terminal'); }
     else if (!isDesktop && mobileTab === 'review' && !reviewOpen) onMobileTab(slotOpen ? 'preview' : 'terminal');
     else if (!isDesktop && mobileTab === 'overview' && !hasChildSessions) onMobileTab('terminal');
-  }, [slotOpen, reviewOpen, isDesktop, mobileTab, hasChildSessions, fallbackView, onMobileTab]);
+  }, [slotOpen, reviewOpen, isDesktop, mobileTab, hasChildSessions, fallbackView, onMobileTab, openAttentionId]);
   // A newly shown item (session entered, item arrived, item re-shown) brings the slot forward on desktop without moving focus.
   // Keyed by the item, so a new item is brought forward even when the previous one was still shown behind another tab.
-  // The mobile tab belongs to Dashboard, which applies its own rule.
+  // The mobile tab belongs to Dashboard, which applies its own rule; the desktop tabs set here are used once the window widens.
   const shownKey = attention?.shown ? `${sessionKey}|${inboxItemKey(attention.entry)}` : null;
   const previousShownKey = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousShownKey.current;
     previousShownKey.current = shownKey;
-    if (shownKey && shownKey !== previous && isDesktop && !reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); }
-  }, [shownKey, isDesktop, reviewOpen]);
+    if (!shownKey || shownKey === previous) return;
+    // An opened child item keeps the pane while it is on screen; one left behind another tab gives way to the new item.
+    const childPane = lastChildPane.current;
+    if (childPane.present && !childPane.visible && childPane.sessionKey === sessionKey && childPane.openId === openAttentionId) onOpenAttentionFront?.(false);
+    if (!reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); }
+  }, [shownKey, reviewOpen, sessionKey, openAttentionId, onOpenAttentionFront]);
   // Selecting the session again brings its shown item forward too, as entering it does.
   useEffect(() => {
-    if (sessionActivation && isDesktop && attentionShown && !reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); }
+    if (sessionActivation && isDesktop && ownShown && !reviewOpen) { setCompactTab('preview'); setAuxTab('preview'); }
     // Only a new selection triggers this; the item and layout are read as they are at that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionActivation]);
+  // The opened child item. Opening it (from the Overview, a deep link or a notification) brings the slot forward on every
+  // layout; a link whose item has not loaded waits on the Overview; an item resolved while on screen returns there.
+  const showSlot = () => { setCompactTab('preview'); setAuxTab('preview'); if (!isDesktop && mobileTab !== 'sessions') onMobileTab('preview'); };
+  const showOverview = () => { setCompactTab('overview'); setAuxTab('overview'); if (!isDesktop && mobileTab !== 'sessions') onMobileTab('overview'); };
+  const childOpener = useRef<HTMLElement | null>(null);
+  const focusChildPane = useRef<'always' | 'if-idle' | null>(null);
+  const focusOverviewRow = useRef<{ childId: string; eventId: string } | null>(null);
+  const childPaneSessionId = childItem?.entry.session.id ?? null;
+  useEffect(() => {
+    const previous = lastChildPane.current;
+    lastChildPane.current = { sessionKey, openId: openAttentionId, activation: sessionActivation, present: !!childItem, shown: childShown, visible: childVisible, childId: childPaneSessionId };
+    if (!openAttentionId) return;
+    const sameOpening = previous.sessionKey === sessionKey && previous.openId === openAttentionId && previous.activation === sessionActivation;
+    if (childShown) {
+      if (sameOpening && previous.shown) return;
+      // The item of a link loaded after the owner moved on to another view: offer it there instead of pulling them out.
+      if (sameOpening && !previous.present && (rawView === 'terminal' || rawView === 'review')) { onOpenAttentionFront?.(false); return; }
+      focusChildPane.current ??= 'if-idle';
+      showSlot();
+    } else if (childItem) {
+      return;
+    } else if (sameOpening && previous.present) {
+      onOpenAttentionChange?.(null);
+      if (!previous.visible) return;
+      if (focusIsIdle() && previous.childId) focusOverviewRow.current = { childId: previous.childId, eventId: openAttentionId };
+      showOverview();
+    } else if (!sameOpening) showOverview();
+  });
+  // Focus follows the owner into the pane and back to the row that opened it, once the view it moves to is on screen.
+  useEffect(() => {
+    if (childVisible && focusChildPane.current) {
+      const always = focusChildPane.current === 'always';
+      focusChildPane.current = null;
+      if (always || focusIsIdle()) mainRef.current?.querySelector<HTMLElement>('[data-child-item]:not([hidden])')?.focus();
+    }
+    if (view === 'overview' && focusOverviewRow.current) {
+      const { childId, eventId } = focusOverviewRow.current;
+      const opener = childOpener.current;
+      focusOverviewRow.current = null;
+      childOpener.current = null;
+      const panel = mainRef.current?.querySelector<HTMLElement>('#session-overview-panel');
+      const row = (attribute: string, value: string) => Array.from(panel?.querySelectorAll<HTMLElement>(`[${attribute}]`) ?? []).find(element => element.getAttribute(attribute) === value);
+      const target = (opener && panel?.contains(opener) ? opener : null) ?? row('data-attention-open', eventId) ?? row('data-overview-row', childId)
+        ?? panel?.querySelector<HTMLElement>('[data-overview-row]') ?? panel;
+      target?.focus();
+    }
+  });
+  const openChildItem = (eventId: string, opener: HTMLElement) => {
+    childOpener.current = opener;
+    focusChildPane.current = 'always';
+    onOpenAttentionChange?.(eventId);
+    showSlot();
+  };
+  const closeChildItem = () => {
+    if (childItem) focusOverviewRow.current = { childId: childItem.entry.session.id, eventId: childItem.eventId };
+    onOpenAttentionChange?.(null);
+    showOverview();
+  };
+  const childPaneState = childShown ? 'shown' : childItem ? 'behind' : null;
+  useEffect(() => { onOpenAttentionPane?.(childPaneState); }, [childPaneState, onOpenAttentionPane]);
   useEffect(() => {
     if (expanded && (previewDisappeared || rawView !== view || view === 'terminal' || view === 'overview' || attentionVisible)) setExpanded(false);
     previousView.current = { showPreview, view };
@@ -303,13 +413,13 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
   // The switcher's slots: manager sessions switch between Overview and Terminal, the side-pane slots follow.
   const tabs: WorkspaceTab[] = [
     ...(hasChildSessions ? (['overview', 'terminal'] as const) : compact ? (['terminal'] as const) : []),
-    ...(slotOpen ? (['preview'] as const) : []),
+    ...(slotOffered ? (['preview'] as const) : []),
     ...(reviewOpen ? (['review'] as const) : []),
   ];
   // The desktop aux column never lists Terminal: the terminal is already the centre pane.
   const auxTabs = tabs.filter(tab => tab !== 'terminal');
-  const tabLabel = (tab: WorkspaceTab) => tab === 'terminal' ? 'Terminal' : tab === 'overview' ? 'Overview' : tab === 'preview' ? (attentionShown ? 'Waiting' : 'Preview') : 'PR review';
-  const choose = (tab: WorkspaceTab) => { setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab); };
+  const tabLabel = (tab: WorkspaceTab) => tab === 'terminal' ? 'Terminal' : tab === 'overview' ? 'Overview' : tab === 'preview' ? (attentionShown || !showPreview ? 'Waiting' : 'Preview') : 'PR review';
+  const choose = (tab: WorkspaceTab) => { if (tab === 'preview' && !slotOpen) onOpenAttentionFront?.(true); setAuxTab(tab); setCompactTab(tab); if (compact && !isDesktop && (tab === 'preview' || tab === 'review')) onMobileTab(tab); };
   const tabKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); const index = Math.max(0, tabs.indexOf(view as WorkspaceTab));
@@ -332,20 +442,26 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
       buttons[nextIndex]?.click();
     }
   };
-  // One selector for the slot on every layout: the waiting item first, then the open preview's files.
-  // Leaving the item for a file is a hide of that item, so the next item (a different key) is shown again.
+  // One selector for the slot on every layout: the session's own waiting item first, then the opened child item, then the
+  // open preview's files. Leaving the own item for a file is a hide of that item, so the next item (a different key) is shown again.
   const slotFiles = showPreview ? files : [];
-  const selectFileEntry = (fileName: string) => { if (attentionShown) attention?.onHide(false); handleSelectFile(fileName); };
-  const entryCount = slotFiles.length + (attention ? 1 : 0);
-  const selectorName = attention ? 'Side pane view' : 'Preview file';
+  const selectFileEntry = (fileName: string) => { if (childItem) onOpenAttentionFront?.(false); if (attention?.shown) attention.onHide(false); handleSelectFile(fileName); };
+  const selectOwnItem = () => { if (childItem) onOpenAttentionFront?.(false); attention?.onShow(); };
+  const selectChildItem = () => onOpenAttentionFront?.(true);
+  const entryCount = slotFiles.length + (attention ? 1 : 0) + (childItem ? 1 : 0);
+  const selectorName = attention || childItem ? 'Side pane view' : 'Preview file';
   const attentionLabel = <><span aria-hidden="true" className="session-attention-dot" />Waiting for you</>;
+  const childName = childItem ? childItemName(childItem) : '';
+  const childLabel = <><span aria-hidden="true" className="session-attention-dot" />{childName}</>;
   const viewSelector = (
     entryCount < 2 ? (
-      attention && slotFiles.length === 0 ? <span className="session-preview-filename">{attentionLabel}</span>
+      childItem ? <span className="session-preview-filename" title={childName}>{childLabel}</span>
+      : attention && slotFiles.length === 0 ? <span className="session-preview-filename">{attentionLabel}</span>
       : selectedFile ? <span className="session-preview-filename" title={selectedFile.fileName}>{selectedFile.fileName}</span> : null
     ) : entryCount <= 5 ? (
       <div role="tablist" aria-label={selectorName} className="session-preview-file-tablist" onKeyDown={fileTabKeys}>
-        {attention && <button key="attention" role="tab" aria-selected={attentionShown} title="Waiting for you" tabIndex={attentionShown ? 0 : -1} onClick={() => attention.onShow()} className={`session-preview-file-tab ${attentionShown ? 'is-selected' : ''}`}>{attentionLabel}</button>}
+        {attention && <button key="attention" role="tab" aria-selected={ownShown} title="Waiting for you" tabIndex={ownShown ? 0 : -1} onClick={selectOwnItem} className={`session-preview-file-tab ${ownShown ? 'is-selected' : ''}`}>{attentionLabel}</button>}
+        {childItem && <button key="child-attention" role="tab" aria-selected={childShown} title={childName} tabIndex={childShown ? 0 : -1} onClick={selectChildItem} className={`session-preview-file-tab ${childShown ? 'is-selected' : ''}`}>{childLabel}</button>}
         {slotFiles.map(file => (
           <button
             key={file.id}
@@ -364,14 +480,17 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
       <select
         aria-label={selectorName}
         className="session-preview-file-select"
-        value={attentionShown ? '' : effectiveFileName ?? ''}
-        onChange={e => { if (e.target.value === '') attention?.onShow(); else selectFileEntry(e.target.value); }}
+        value={childShown ? CHILD_ITEM_OPTION : ownShown ? '' : effectiveFileName ?? ''}
+        onChange={e => { if (e.target.value === '') selectOwnItem(); else if (e.target.value === CHILD_ITEM_OPTION) selectChildItem(); else selectFileEntry(e.target.value); }}
       >
         {attention && <option value="">Waiting for you</option>}
+        {childItem && <option value={CHILD_ITEM_OPTION}>{childName}</option>}
         {slotFiles.map(file => <option key={file.id} value={file.fileName}>{file.fileName}</option>)}
       </select>
     )
   );
+  const overviewMounted = !!session && (view === 'overview' || (hasChildSessions && !!childItem));
+  const overview = session && <SessionOverview session={session} sessions={sessions} activityBySession={activityBySession} openAttentionBySession={openAttentionBySession} snapshot={boardSnapshot ?? undefined} idleSince={idleSince} onHandoff={onHandoff} childAttention={childActions ? { items: childAttentionItems, sessionPrompts, onOpen: openChildItem, onOpenSession: childActions.onOpenSession } : undefined} notice={childNotice?.sessionKey === sessionKey ? childNotice : null} />;
   const tabbed = compact || reviewOpen;
   const terminalVisible = !activeExpanded && (!hasAux || !compact || view === 'terminal' || view === 'overview');
   const reviewVisible = reviewOpen && view === 'review';
@@ -384,19 +503,20 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
     <div className="session-workspace-panes">
       <div id="session-terminal-panel" role={compact && (hasAux || hasChildSessions) ? 'tabpanel' : undefined} aria-label="Terminal" hidden={!terminalVisible} className="session-terminal-pane" style={{ position: 'relative', ...((hasAux || switcherColumn) && !compact && !activeExpanded ? { flex: `0 0 calc((100% - 8px) * ${actualRatio / 100})` } : {}) }}>
         {children}
-        {/* Compact layouts cover the still-mounted terminal with the Overview; on a desktop the Overview has its own column beside it. */}
-        {compact && view === 'overview' && session && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" style={{ position: 'absolute', inset: 0, zIndex: 5, display: 'flex', background: 'var(--bg-base)' }}>
-          <SessionOverview session={session} sessions={sessions} activityBySession={activityBySession} openAttentionBySession={openAttentionBySession} snapshot={boardSnapshot ?? undefined} idleSince={idleSince} onHandoff={onHandoff} childAttention={childAttention} />
+        {/* Compact layouts cover the still-mounted terminal with the Overview; on a desktop the Overview has its own column beside it.
+            Behind an opened child item the Overview stays mounted, so its open rows are as they were when the pane closes. */}
+        {compact && overviewMounted && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ position: 'absolute', inset: 0, zIndex: 5, display: view === 'overview' ? 'flex' : 'none', background: 'var(--bg-base)' }}>
+          {overview}
         </div>}
       </div>
       {(hasAux || switcherColumn) && !compact && !activeExpanded && <div role="separator" aria-label="Resize terminal and preview" aria-orientation="vertical" aria-valuemin={Number(min.toFixed(1))} aria-valuemax={Number(max.toFixed(1))} aria-valuenow={Number(actualRatio.toFixed(1))} tabIndex={0} className="session-preview-separator" onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={keyDown} onDoubleClick={() => setSplit(50)} />}
-      {(hasAux || attention || switcherColumn) && <div className="session-aux-pane" hidden={(!hasAux && !switcherColumn) || (compact && (view === 'terminal' || view === 'overview'))}>
+      {(hasAux || attention || mountedChildItems.length > 0 || switcherColumn) && <div className="session-aux-pane" hidden={(!hasAux && !switcherColumn) || (compact && (view === 'terminal' || view === 'overview'))}>
       {!compact && auxTabs.length > 1 && <div role="tablist" aria-label="Auxiliary view" onKeyDown={tabKeys} className="session-preview-tabs">{auxTabs.map(tab => <button key={tab} data-preview-tab={tab} role="tab" aria-selected={view === tab} aria-controls={`session-${tab}-panel`} tabIndex={view === tab ? 0 : -1} onClick={() => choose(tab)} className={`mobile-tab ${view === tab ? 'mobile-tab-active' : ''}`}>{tabLabel(tab)}</button>)}</div>}
       {!compact && auxTabs.length === 1 && auxTabs[0] === 'overview' && <div className="session-preview-tabs" style={{ padding: '6px 12px', fontWeight: 600 }}>Overview</div>}
-      {(slotOpen || attention) && <section id="session-preview-panel" role={!slotOpen ? undefined : tabbed ? 'tabpanel' : attentionShown ? undefined : 'region'} aria-label={!slotOpen ? undefined : attentionShown ? (tabbed ? 'Waiting' : undefined) : 'Session preview'} hidden={!slotOpen || view !== 'preview'} className="session-preview-pane">
+      {(slotOpen || attention || mountedChildItems.length > 0) && <section id="session-preview-panel" role={!slotOpen ? undefined : tabbed ? 'tabpanel' : attentionShown ? undefined : 'region'} aria-label={!slotOpen ? undefined : attentionShown ? (tabbed ? 'Waiting' : undefined) : 'Session preview'} hidden={!slotOpen || view !== 'preview'} className="session-preview-pane">
         <div className="session-preview-toolbar">
           {viewSelector}
-          {attention && attentionShown ? <button type="button" className="btn-ghost session-preview-icon" aria-label="Close waiting" title="Close waiting" onClick={() => attention.onHide(true)}>
+          {attentionShown ? <button type="button" className="btn-ghost session-preview-icon" aria-label="Close waiting" title="Close waiting" onClick={() => childShown ? closeChildItem() : attention?.onHide(true)}>
             <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M5 5l14 14M19 5 5 19" /></svg>
           </button> : <>
           <span className="session-preview-auto" role="img" aria-label="Auto-refresh enabled" title="Auto-refresh enabled" />
@@ -414,11 +534,19 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
           </>}
         </div>
         {/* The item body stays mounted, hidden, while its item exists, so a reply draft or half-filled answer survives a peek at a file. It is keyed by the item: nothing typed for one item can reach another. */}
-        {attention && <div key={inboxItemKey(attention.entry)} hidden={!attentionShown} role={attentionShown ? 'region' : undefined} aria-label={attentionShown ? 'Waiting for you' : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); attention.onHide(true); } }}>
+        {attention && <div key={inboxItemKey(attention.entry)} hidden={!ownShown} role={ownShown ? 'region' : undefined} aria-label={ownShown ? 'Waiting for you' : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); attention.onHide(true); } }}>
           <div className="min-w-0 space-y-2">
             <InboxItemBody entry={attention.entry} onOpenSession={() => {}} onDismiss={attention.onDismiss} onReply={attention.onReply} onAnswer={attention.onAnswer} hideOpenSession />
           </div>
         </div>}
+        {childActions && mountedChildItems.map(item => {
+          const shown = childShown && item === childItem;
+          return <div key={inboxItemKey(item.entry)} data-child-item={item.eventId} tabIndex={-1} hidden={!shown} role={shown ? 'region' : undefined} aria-label={shown ? `Request from ${childItemName(item)}` : undefined} className="session-preview-content p-3" style={{ overflowY: 'auto', outline: 'none' }} onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeChildItem(); } }}>
+            <div className="min-w-0 space-y-2">
+              <InboxItemBody entry={item.entry} {...childActions} initiallyExpanded />
+            </div>
+          </div>;
+        })}
         {showPreview && !attentionShown && <div className="session-preview-content">
           {state.kind === 'ready' && scroll.display ? (() => {
             const docId = scroll.display.documentId;
@@ -434,8 +562,8 @@ export function SessionWorkspace({ session, client, userId, readable, offlineNot
           {dragging && <div className="session-preview-drag-shield" />}
         </div>}
       </section>}
-      {switcherColumn && view === 'overview' && session && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <SessionOverview session={session} sessions={sessions} activityBySession={activityBySession} openAttentionBySession={openAttentionBySession} snapshot={boardSnapshot ?? undefined} idleSince={idleSince} onHandoff={onHandoff} childAttention={childAttention} />
+      {switcherColumn && overviewMounted && <div id="session-overview-panel" role="tabpanel" aria-label="Overview" tabIndex={-1} style={{ flex: 1, minHeight: 0, display: view === 'overview' ? 'flex' : 'none' }}>
+        {overview}
       </div>}
       {reviewOpen && <PullRequestReview session={session} client={client} userId={userId} visible={reviewVisible} readable={readable} securityGeneration={securityGeneration} sendCommand={sendCommand} subscribeAuthority={subscribeAuthority} onClose={onCloseReview} expanded={activeExpanded} onExpand={() => setExpanded(value => !value)} />}
       </div>}
