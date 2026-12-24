@@ -64,9 +64,9 @@ vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
 }) }));
 vi.mock("./Terminal", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
-  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions }: { sessionId: string | null; headerActions?: ReactNode }, ref) {
+  return { Terminal: forwardRef(function Terminal({ sessionId, headerActions, phoneBar }: { sessionId: string | null; headerActions?: ReactNode; phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode } }, ref) {
     useImperativeHandle(ref, () => ({ sendInput: state.terminalSendInput, focus: state.terminalFocus, refit: vi.fn(), getText: state.terminalGetText, paste: state.terminalPaste }));
-    return <section aria-label="Terminal session header"><div data-testid="terminal" tabIndex={-1}>{sessionId}</div>{headerActions}</section>;
+    return <section aria-label="Terminal session header"><div data-testid="terminal" tabIndex={-1}>{sessionId}</div>{phoneBar ? <>{phoneBar.status}{phoneBar.menu(["linux-builder · P2P"])}</> : headerActions}</section>;
   }) };
 });
 vi.mock("./MobileControlBar", async () => {
@@ -909,6 +909,21 @@ function mountDashboard() {
   return { refresh: async () => { view.rerender(element()); await act(async () => {}); } };
 }
 const enter = (name: RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+/** An action of the selected session: an icon button in its header, or an entry of the menu that a phone has instead. */
+function headerAction(name: string): HTMLElement | null {
+  const menu = document.querySelector<HTMLElement>('button[aria-label="Session details and actions"]');
+  if (!menu) return document.querySelector<HTMLElement>(`[role="group"][aria-label="Selected session actions"] button[aria-label="${name}"]`);
+  if (menu.getAttribute("aria-expanded") !== "true") fireEvent.click(menu);
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent === name) ?? null;
+}
+/** Whether that action is offered. Leaves the menu closed and the focus where it was. */
+function hasHeaderAction(name: string): boolean {
+  const focused = document.activeElement as HTMLElement | null;
+  const found = headerAction(name) !== null;
+  const menu = document.querySelector<HTMLElement>('button[aria-label="Session details and actions"][aria-expanded="true"]');
+  if (menu) { fireEvent.click(menu); focused?.focus(); }
+  return found;
+}
 const pane = () => screen.queryByRole("region", { name: "Waiting for you" });
 const paneInDom = () => document.querySelector('[role="region"][aria-label="Waiting for you"]');
 const phoneTabs = () => within(screen.getByRole("tablist", { name: "Workspace navigation" })).getAllByRole("tab");
@@ -949,7 +964,7 @@ function lookAway(layout: Layout, withPreview: boolean) {
 /** Shows a closed item again: from the terminal header, or from the selector when a narrow layout has the preview in front. */
 function showAgain(layout: Layout, withPreview: boolean) {
   if (withPreview && layout !== "wide") fireEvent.click(within(screen.getByRole("tablist", { name: "Side pane view" })).getByRole("tab", { name: "Waiting for you" }));
-  else fireEvent.click(screen.getAllByRole("button", { name: "Waiting for you" })[0]);
+  else fireEvent.click(headerAction("Waiting for you")!);
 }
 const cases = layouts.flatMap(layout => [false, true].map(withPreview => ({ layout, withPreview, label: `${layout}, ${withPreview ? "with" : "without"} preview` })));
 
@@ -963,7 +978,7 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     enter(/Regular shell/);
     expectShown(layout, "a");
     expect(screen.queryByText(/Waiting \(/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Waiting for you" })).toBeNull();
+    expect(hasHeaderAction("Waiting for you")).toBe(false);
   });
 
   it("shows each session's own item when switching between two sessions that both wait", () => {
@@ -1051,13 +1066,13 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     waiting({ ordinary: question("a"), worker: question("b") });
     mountDashboard();
     enter(/Regular shell/);
-    expect(screen.queryByRole("button", { name: "Waiting for you" })).toBeNull();
+    expect(hasHeaderAction("Waiting for you")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
     expectFallback(layout, withPreview);
-    expect(document.querySelectorAll('button[aria-label="Waiting for you"]').length).toBeGreaterThan(0);
+    expect(hasHeaderAction("Waiting for you")).toBe(true);
     showAgain(layout, withPreview);
     expectShown(layout, "a");
-    expect(document.querySelector('button[aria-label="Waiting for you"]')).toBeNull();
+    expect(hasHeaderAction("Waiting for you")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Close waiting" }));
     if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
     enter(/project-t42-implement/);
@@ -1126,7 +1141,7 @@ describe.each(cases)("waiting item in the side pane ($label)", ({ layout, withPr
     if (layout === "mobile") fireEvent.click(phoneTab(/^Workspace/));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
     expect(paneInDom()).toBeNull();
-    expect(screen.queryByRole("button", { name: "Waiting for you" })).toBeNull();
+    expect(hasHeaderAction("Waiting for you")).toBe(false);
     waiting({ ordinary: question("b") });
     await refresh();
     expect(paneInDom()).toBeNull();
@@ -1216,11 +1231,11 @@ describe.each(["wide", "mobile"] as const)("header Open preview over a shown ite
     await refresh();
     expectShown(layout, "a");
     if (layout === "mobile") fireEvent.click(phoneTab("Terminal"));
-    fireEvent.click(screen.getAllByRole("button", { name: "Open preview" })[0]);
+    fireEvent.click(headerAction("Open preview")!);
     expectFallback(layout, true);
     expect(state.terminalFocus).not.toHaveBeenCalled();
-    expect(document.querySelectorAll('button[aria-label="Waiting for you"]').length).toBeGreaterThan(0);
-    expect(document.querySelector('button[aria-label="Open preview"]')).toBeNull();
+    expect(hasHeaderAction("Waiting for you")).toBe(true);
+    expect(hasHeaderAction("Open preview")).toBe(false);
   });
 });
 
@@ -1276,7 +1291,7 @@ describe("waiting item on a phone", () => {
     fixtures(false, { pullRequestUrl: "https://github.com/Org/repo/pull/123", pullRequestReviewGeneration: "generation" });
     const { refresh } = mountDashboard();
     enter(/Regular shell/);
-    fireEvent.click(screen.getAllByRole("button", { name: "Review pull request" })[0]);
+    fireEvent.click(headerAction("Review pull request")!);
     expect(selectedPhoneTab()).toEqual(["PR review"]);
     waiting({ ordinary: question("a") });
     await refresh();
@@ -1299,7 +1314,7 @@ describe("waiting item on a phone", () => {
     mountDashboard();
     enter(/Regular shell/);
     fireEvent.click(phoneTab("Terminal"));
-    fireEvent.click(screen.getAllByRole("button", { name: "Review pull request" })[0]);
+    fireEvent.click(headerAction("Review pull request")!);
     expect(selectedPhoneTab()).toEqual(["PR review"]);
     fireEvent.click(screen.getByRole("button", { name: "Close PR review" }));
     if (item) expectShown("mobile", "a");
@@ -1560,9 +1575,15 @@ describe("navigation and selected-session actions", () => {
     dashboard();
     for (const [name, id, action] of [["Regular shell", "ordinary", "Stop"], ["Completed session", "completed", "Rerun"], ["Failed session", "failed", "Retry"]]) {
       fireEvent.click(await screen.findByRole("button", { name: new RegExp(name) }));
-      const header = screen.getByRole("group", { name: "Selected session actions" });
-      expect(within(header).getAllByRole("button")).toHaveLength(1);
-      fireEvent.click(within(header).getByRole("button", { name: action }));
+      if (desktop) {
+        const header = screen.getByRole("group", { name: "Selected session actions" });
+        expect(within(header).getAllByRole("button")).toHaveLength(1);
+        fireEvent.click(within(header).getByRole("button", { name: action }));
+      } else {
+        const item = headerAction(action === "Stop" ? "Stop session…" : `${action} session`)!;
+        expect(screen.getAllByRole("menuitem")).toEqual([item]);
+        fireEvent.click(item);
+      }
       if (action === "Stop") fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
       expect(action === "Stop" ? state.stopSession : state.retrySession).toHaveBeenLastCalledWith(id);
       if (!desktop) {
@@ -2025,5 +2046,70 @@ describe("the Stop and Remove question", () => {
     ask("Remove", names[rows[2]]);
     fireEvent.click(screen.getByRole("button", { name: "Remove session" }));
     expect(focused()).toBe(rows[1]);
+  });
+});
+
+describe("room for the terminal on a phone", () => {
+  const computers = [
+    { bridgeId: "bridge-a", label: "Linux builder", privateOnly: false, online: true, path: "Encrypted relay" as const, terminalGeneration: 0 },
+    { bridgeId: "bridge-b", label: "Old laptop", privateOnly: false, online: false, terminalGeneration: 0 },
+  ];
+  const layout = (desktop: boolean) => { window.matchMedia = vi.fn().mockReturnValue({ matches: desktop, addEventListener: vi.fn(), removeEventListener: vi.fn() }); };
+
+  it("moves the session's details and actions into the menu, with its live state in the bar", () => {
+    layout(false);
+    state.sessions = [session("one", "Flaky test", { account: "work" })];
+    state.activity = new Map([["one", { activity: "thinking" } as SessionActivity]]);
+    dashboard();
+    fireEvent.click(screen.getByRole("button", { name: /Flaky test/ }));
+    const bar = within(screen.getByRole("region", { name: "Terminal session header" }));
+    expect(bar.getByRole("status", { name: "Thinking" })).toBeTruthy();
+    expect(bar.queryByRole("button", { name: "Stop" })).toBeNull();
+    fireEvent.click(bar.getByRole("button", { name: "Session details and actions" }));
+    expect(bar.getByText("linux-builder · P2P")).toBeTruthy(); expect(bar.getByText("Account: work")).toBeTruthy();
+    fireEvent.click(bar.getByRole("menuitem", { name: "Stop session…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
+    expect(state.stopSession).toHaveBeenLastCalledWith("one");
+  });
+
+  it("shows in the bar that the session's computer is offline", () => {
+    layout(false);
+    const bridges = state.bridges;
+    try {
+      state.bridges = [];
+      state.sessions = [session("one", "Flaky test")];
+      dashboard();
+      fireEvent.click(screen.getByRole("button", { name: /Flaky test/ }));
+      const bar = within(screen.getByRole("region", { name: "Terminal session header" }));
+      expect(bar.getByRole("status", { name: /offline/i })).toBeTruthy();
+      fireEvent.click(bar.getByRole("button", { name: "Session details and actions" }));
+      expect((bar.getByRole("menuitem", { name: "Stop session…" }) as HTMLButtonElement).disabled).toBe(true);
+    } finally { state.bridges = bridges; }
+  });
+
+  it("closes the menu when another session is selected", () => {
+    layout(false);
+    state.sessions = [session("one", "Flaky test"), session("two", "Login page")];
+    dashboard();
+    fireEvent.click(screen.getByRole("button", { name: /Flaky test/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Session details and actions" }));
+    expect(screen.getByRole("menuitem", { name: "Stop session…" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Login page/, hidden: true }));
+    expect(screen.getByTestId("terminal").textContent).toBe("two");
+    expect(screen.queryByRole("menuitem")).toBeNull();
+  });
+
+  it("says in the top bar how many computers are online instead of the connection type", () => {
+    layout(false); dashboard(true, null, computers);
+    const button = screen.getByRole("button", { name: "Computers" });
+    expect(button.textContent).toContain("1 of 2 computers");
+    expect(within(screen.getByRole("group", { name: "Connection overview" })).getByRole("status").className).toContain("max-md:sr-only");
+  });
+
+  it("shows the connection type on a larger screen in the size of the text around it", () => {
+    layout(true); dashboard(true, null, computers);
+    const overview = within(screen.getByRole("group", { name: "Connection overview" }));
+    expect(overview.getByRole("status").textContent).toBe("Encrypted relay");
+    expect(overview.getByRole("status").className).toContain("text-[11px]");
   });
 });
