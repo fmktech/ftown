@@ -119,13 +119,12 @@ test('stored bytes per session stay under the limit: the oldest files make room'
   assert.deepEqual(paths.map(existsSync), [false, true, true]);
 });
 
-test('the limit per session keeps an image from the last hour too: many pasted in a row all stay', async t => {
-  const clock = Date.now();
-  const { send } = await setup(t, { sessionBytes: 250 }, () => clock);
-  const old = await send(png(100)); await utimes(old.path, clock / 1000 - 3_601, clock / 1000 - 3_601);
-  const row = [];
-  for (let n = 0; n < 4; n++) row.push(await send(png(100)));
-  assert.deepEqual([old, ...row].map(file => existsSync(file.path)), [false, true, true, true, true]);
+test('the limit per session keeps images from the last hour too: eleven of 10 MB in a row all stay, an older one goes', async t => {
+  const { send } = await setup(t);
+  const old = await send(png(100)); const before = Date.now() / 1000 - 3_700; await utimes(old.path, before, before);
+  const bytes = png(SESSION_IMAGE_MAX_BYTES); const row = [];
+  for (let n = 0; n < 11; n++) row.push(await send(bytes));
+  assert.deepEqual([old, ...row].map(file => existsSync(file.path)), [false, ...row.map(() => true)]);
 });
 
 test('stored bytes of all sessions stay under the limit of the computer: the oldest go first, whatever their session', async t => {
