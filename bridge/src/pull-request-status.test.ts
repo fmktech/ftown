@@ -222,6 +222,38 @@ test('passed counts only after a second look, and not while a check that was the
   assert.deepEqual(await looks(checks('PENDING', twins), checks('SUCCESS', twins.slice(1))), ['in_progress', 'in_progress?']);
 });
 
+test('a cancelled check that GitHub may repeat is no failure until the second look, and a real failure is one at once', async () => {
+  const cancelled = { ...macos, conclusion: 'CANCELLED' }, failed = { ...macos, conclusion: 'FAILURE' };
+  const noMac = checks('FAILURE', [unit, cancelled]), gap = checks('SUCCESS', [unit]), green = checks('SUCCESS', [unit, macos]);
+  const waiting = checks('PENDING', [unit, { ...macos, conclusion: null }]), broken = checks('FAILURE', [unit, failed]);
+  assert.deepEqual(await looks(waiting, noMac, gap, waiting, green, green), ['in_progress', 'in_progress?', 'in_progress?', 'in_progress', 'in_progress?', 'passed']);
+  assert.deepEqual(await looks(noMac, noMac, noMac), ['in_progress?', 'failed', 'failed'], 'nobody repeats it');
+  assert.deepEqual(await looks(noMac, waiting, noMac, noMac), ['in_progress?', 'in_progress', 'in_progress?', 'failed'], 'every attempt gets its second look');
+  assert.deepEqual(await looks(broken), ['failed']);
+  assert.deepEqual(await looks(checks('FAILURE', [{ ...unit, conclusion: 'TIMED_OUT' }, cancelled])), ['failed'], 'one real failure is enough');
+  // The second look finds the check at work again, and then it fails for real.
+  for (const first of [noMac, gap, green]) assert.deepEqual(await looks(first, waiting, broken), ['in_progress?', 'in_progress', 'failed']);
+});
+
+test('a status of another service that failed is a failure at once, and so is one among more checks than one page names', async () => {
+  const nodes = [{ name: 'macos', conclusion: 'CANCELLED', checkSuite: { databaseId: 1 } }];
+  for (const contexts of [{ totalCount: 2, nodes: [...nodes, { context: 'Vercel', state: 'ERROR' }] }, { totalCount: 101, nodes }]) {
+    const answer = pr('FAILURE'); Object.assign(answer.commits.nodes[0].commit.statusCheckRollup.contexts, contexts);
+    const service = new PullRequestStatusService(() => 1_000_000, async () => reply([answer]));
+    assert.equal((await service.get([url(1)])).statuses[0].state, 'failed');
+  }
+});
+
+test('a push during the wait starts over without a result of the old commit', async () => {
+  const green = checks('SUCCESS', [unit, macos]), noMac = checks('FAILURE', [unit, { ...macos, conclusion: 'CANCELLED' }]);
+  for (const [old, settledAs] of [[green, 'passed'], [noMac, 'failed']] as const) {
+    const pushed = checks(old === green ? 'SUCCESS' : 'FAILURE', old.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.map(({ name, conclusion, checkSuite }) => ({ name, conclusion, suite: checkSuite.databaseId + 10 })), 'next');
+    assert.deepEqual(await looks(old, pushed, pushed), ['in_progress?', 'in_progress?', settledAs]);
+    // Fewer checks on the new commit are not missing ones.
+    assert.deepEqual(await looks(old, checks('PENDING', [{ ...unit, conclusion: null }], 'next'), checks('FAILURE', [{ ...unit, conclusion: 'FAILURE' }], 'next')), ['in_progress?', 'in_progress', 'failed']);
+  }
+});
+
 test('another head commit starts over, and a check that stays away does not hold a pull request forever', async () => {
   const green = checks('SUCCESS', [unit, macos]), fewer = checks('SUCCESS', [unit]);
   assert.deepEqual(await looks(green, green, checks('SUCCESS', [unit], 'next'), checks('SUCCESS', [unit], 'next')), ['in_progress?', 'passed', 'in_progress?', 'passed']);

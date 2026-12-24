@@ -17,7 +17,7 @@ export interface PullRequestObservation extends PullRequestStatus {
   unsettled?: boolean;
 }
 /** What earlier looks at the same head commit found. */
-interface History { headOid: string; checks: Set<string>; total: number; missingSince?: number; passingSince?: number }
+interface History { headOid: string; checks: Set<string>; total: number; missingSince?: number; result?: { state: PullRequestState; since: number } }
 type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; attempt: number; lastAttempt: number; nextAttempt: number; used: number };
 
 /** Run a single bounded gh process; credentials stay in gh's environment. */
@@ -55,13 +55,20 @@ function ttl(state: PullRequestState): number {
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
-type Reading = { state: PullRequestState; reason?: PullRequestStatusReason; headOid?: string; checks?: string[]; total?: number };
+type Reading = { state: PullRequestState; reason?: PullRequestStatusReason; headOid?: string; checks?: string[]; total?: number; onlyCancelled?: boolean };
 /** Checks can share a name, for example one workflow for pushes and pull requests. A repeated check keeps its suite. */
 function checkKeys(nodes: unknown): string[] {
   return (Array.isArray(nodes) ? nodes : []).map(node => {
     const check = record(node);
     return JSON.stringify([check?.name ?? check?.context, record(check?.checkSuite)?.databaseId]);
   });
+}
+/** Whether every check that did not succeed was cancelled, as GitHub does when it finds no machine for a job. */
+function onlyCancelled(nodes: unknown, total: number): boolean {
+  if (!Array.isArray(nodes) || nodes.length < total) return false;
+  const bad = nodes.map(record).map(check => check?.conclusion ?? check?.state)
+    .filter(result => result && !['SUCCESS', 'NEUTRAL', 'SKIPPED', 'PENDING', 'EXPECTED'].includes(String(result)));
+  return bad.length > 0 && bad.every(result => result === 'CANCELLED');
 }
 function stateOf(value: unknown): Reading {
   const pr = record(value);
@@ -80,17 +87,18 @@ function stateOf(value: unknown): Reading {
   if (count === 0) return { state: 'unknown', reason: 'no_checks' };
   const found = { headOid: pr.headRefOid, checks: checkKeys(contexts?.nodes), total: count };
   switch (rollup.state) {
-    case 'FAILURE': case 'ERROR': return { state: 'failed', ...found };
+    case 'FAILURE': case 'ERROR': return { state: 'failed', ...found, onlyCancelled: onlyCancelled(contexts?.nodes, count) };
     case 'PENDING': case 'EXPECTED': return { state: 'in_progress', ...found };
     case 'SUCCESS': return { state: 'passed', ...found };
     default: return { state: 'unknown', reason: 'unavailable' };
   }
 }
 /**
- * While GitHub repeats a check, that check is missing for a moment, and the rollup of the others says SUCCESS. So `passed` counts
- * only when no check that was there before is missing and a second look says the same; until then the checks are in progress.
+ * While GitHub repeats a check, that check is cancelled first and then missing for a moment, and the rollup of the others says
+ * SUCCESS. So `passed`, and `failed` because of nothing but cancelled checks, count only when no check that was there before is
+ * missing and a second look says the same; until then the checks are in progress. Any other failure counts at once.
  */
-function settle(entry: Entry, { state, headOid, checks = [], total = 0 }: Reading, now: number): { state: PullRequestState; unsettled?: boolean } {
+function settle(entry: Entry, { state, headOid, checks = [], total = 0, onlyCancelled }: Reading, now: number): { state: PullRequestState; unsettled?: boolean } {
   if (!headOid) { entry.history = undefined; return { state }; }
   if (entry.history?.headOid !== headOid) entry.history = { headOid, checks: new Set(), total: 0 };
   const history = entry.history;
@@ -99,10 +107,10 @@ function settle(entry: Entry, { state, headOid, checks = [], total = 0 }: Readin
   if (!missing || (history.missingSince !== undefined && now - history.missingSince >= GONE_FOR_GOOD)) {
     history.checks = new Set(checks); history.total = total; history.missingSince = undefined;
   } else history.missingSince ??= now;
-  if (state !== 'passed') { history.passingSince = undefined; return { state }; }
-  if (history.missingSince !== undefined) { history.passingSince = undefined; return { state: 'in_progress', unsettled: true }; }
-  history.passingSince ??= now;
-  return now - history.passingSince >= MINUTE ? { state } : { state: 'in_progress', unsettled: true };
+  if (state !== 'passed' && !onlyCancelled) { history.result = undefined; return { state }; }
+  if (history.missingSince !== undefined) { history.result = undefined; return { state: 'in_progress', unsettled: true }; }
+  if (history.result?.state !== state) history.result = { state, since: now };
+  return now - history.result.since >= MINUTE ? { state } : { state: 'in_progress', unsettled: true };
 }
 function parseGh(raw: string): { headers: string; body: Record<string, unknown> | undefined; status: number | undefined } {
   // gh --include emits HTTP headers followed by JSON. Some test runners return JSON directly.
@@ -130,7 +138,7 @@ function futureReset(headers: string, body: Record<string, unknown> | undefined,
 function query(entries: Entry[]): string {
   const fields = entries.map((entry, index) => {
     const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(entry.url)!;
-    return `r${index}: repository(owner: ${JSON.stringify(match[1])}, name: ${JSON.stringify(match[2])}) { pullRequest(number: ${match[3]}) { state merged headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CHECKS_PER_PAGE}) { totalCount nodes { ... on CheckRun { name checkSuite { databaseId } } ... on StatusContext { context } } } } } } } } }`;
+    return `r${index}: repository(owner: ${JSON.stringify(match[1])}, name: ${JSON.stringify(match[2])}) { pullRequest(number: ${match[3]}) { state merged headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CHECKS_PER_PAGE}) { totalCount nodes { ... on CheckRun { name conclusion checkSuite { databaseId } } ... on StatusContext { context state } } } } } } } } }`;
   });
   return JSON.stringify({ query: `query { ${fields.join(' ')} rateLimit { cost remaining resetAt } }` });
 }
