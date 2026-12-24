@@ -476,3 +476,37 @@ for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", wid
     } finally { for (const id of ids) await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }
   });
 }
+
+test("an older question stays in the inbox after a finished note is dismissed", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.addInitScript(() => localStorage.setItem("ftown:debug-attention", "1"));
+  await login(page); await waitForBridgeOnline(page);
+  const created = await bridgeApiFetch("POST", "/api/sessions", { body: { projectName: "E2E", shellType: "shell", name: `Older question ${Date.now().toString(36)}` } });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const id = (created.body as { session: { id: string } }).session.id;
+  const cli = join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js");
+  const raise = (...args: string[]) => execute(process.execPath, [cli, "sessions", "attention", ...args], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
+  try {
+    await raise("--title", "Database", "--message", "Which database should the app use?", "--option", "Postgres", "--option", "SQLite");
+    await raise("--title", "Work complete", "--message", "All the files are stored in the shared folder.");
+    await waitingTrigger(page).click();
+    const item = page.getByRole("region", { name: "Inbox", exact: true }).locator(`[data-inbox-entry="${id}"]`);
+    await expect(item.getByText(/stored in the shared folder/)).toBeVisible({ timeout: 30_000 });
+    await item.getByRole("button", { name: "Dismiss" }).click();
+    await expect(item.getByText("Which database should the app use?")).toBeVisible();
+    // A prompt in the session makes the dashboard read its open items again. The question must survive the answer to that read.
+    let prompted = false;
+    const read = page.waitForEvent("console", { timeout: 30_000, predicate: message => {
+      const text = message.text();
+      if (text.startsWith(`[attention] event ${id} UserPromptSubmit`)) prompted = true;
+      return prompted && text.startsWith(`[attention] read ok ${id}`);
+    } });
+    const hook = await bridgeApiFetch("POST", "/hook", { body: { ftown_session_id: id, ftown_session_source: "env", hook_event_name: "UserPromptSubmit", prompt: "go on" } });
+    expect(hook.status).toBeLessThan(300);
+    await read;
+    await expect(item.getByText("Which database should the app use?")).toBeVisible();
+    await item.getByText("SQLite", { exact: true }).click();
+    await item.getByRole("button", { name: "Send answer" }).click();
+    await expect(item).toHaveCount(0);
+  } finally { await bridgeApiFetch("DELETE", `/api/sessions/${id}`).catch(() => undefined); }
+});
