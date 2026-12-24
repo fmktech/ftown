@@ -89,22 +89,22 @@ function Load({ sample }: { sample: HostResources }) {
   </dl>;
 }
 
-function Sessions({ computer, list, open }: { computer: Computer; list: readonly ComputerSession[]; open?: (id: string) => void }) {
+function Sessions({ computer, spokenName, list, open }: { computer: Computer; spokenName: string; list: readonly ComputerSession[]; open?: (id: string) => void }) {
   const [shown, setShown] = useState(false);
   // Nobody can answer a session while its computer is away.
   const needing = computer.online ? list.filter(item => item.needsYou).length : 0;
   if (!list.length) return computer.ready ? <p className="computer-sessions">No sessions</p> : null;
   return <>
     <div className="computer-sessions" data-needs={needing > 0}><span>{list.length} {list.length === 1 ? "session" : "sessions"}{needing > 0 && ` · ${needing} ${needing === 1 ? "needs" : "need"} you`}</span>
-      {open && <button type="button" aria-expanded={shown} aria-label={`${shown ? "Hide" : "Show"} sessions on ${computer.label}`} onClick={() => setShown(value => !value)}>{shown ? "Hide" : "Show"} <span aria-hidden="true" data-open={shown}>›</span></button>}</div>
-    {shown && open && <ul className="computer-session-list" aria-label={`Sessions on ${computer.label}`}>{list.map(({ session, needsYou, note }) => <li key={session.id}>
+      {open && <button type="button" aria-expanded={shown} aria-label={`${shown ? "Hide" : "Show"} sessions on ${spokenName}`} onClick={() => setShown(value => !value)}>{shown ? "Hide" : "Show"} <span aria-hidden="true" data-open={shown}>›</span></button>}</div>
+    {shown && open && <ul className="computer-session-list" aria-label={`Sessions on ${spokenName}`}>{list.map(({ session, needsYou, note }) => <li key={session.id}>
       <button type="button" data-needs={needsYou && needing > 0} onClick={() => open(session.id)}><strong>{session.name || session.prompt?.slice(0, 48) || "Session"}</strong>
         {needsYou && needing > 0 && <span className="sr-only">Needs you:</span>}{note && <span>{note}</span>}</button></li>)}</ul>}
   </>;
 }
 
 /** Actions a computer needs less often. It opens inside the dialog, because a modal dialog covers menus placed on the page. */
-function MoreMenu({ computer, updates, security, open, setOpen }: { computer: Computer; updates: () => void; security: () => void; open: boolean; setOpen: (open: boolean) => void }) {
+function MoreMenu({ computer, spokenName, updates, security, open, setOpen }: { computer: Computer; spokenName: string; updates: () => void; security: () => void; open: boolean; setOpen: (open: boolean) => void }) {
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const lock = bridgeConnectionLock(computer.connection);
@@ -132,8 +132,8 @@ function MoreMenu({ computer, updates, security, open, setOpen }: { computer: Co
   };
   const choose = (action: () => void) => () => { close(); action(); };
   return <div ref={root} className="computer-more" onKeyDown={onKeyDown}>
-    <button ref={trigger} type="button" className="btn-ghost" aria-label={`More actions for ${computer.label}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>⋯</button>
-    {open && <div role="menu" aria-label={`More actions for ${computer.label}`}>
+    <button ref={trigger} type="button" className="btn-ghost" aria-label={`More actions for ${spokenName}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>⋯</button>
+    {open && <div role="menu" aria-label={`More actions for ${spokenName}`}>
       <button type="button" role="menuitem" tabIndex={-1} onClick={choose(updates)}>Updates…</button>
       <button type="button" role="menuitem" tabIndex={-1} title={lock.title} onClick={choose(security)}>Security log <SecurityLockIcon state={lock.state} /></button>
     </div>}
@@ -155,20 +155,22 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
       <button className="btn-ghost min-h-11 min-w-11" aria-label="Close bridges" onClick={close}>×</button></header>
     {!computers.length && <p className="p-5">No known bridges.</p>}
     <div className="computers-list">{computers.map(bridge => {
+      // Two computers can have one name: the letter on the card tells them apart.
+      const spokenName = bridge.number && computers.some(other => other !== bridge && other.label === bridge.label) ? `${bridge.label}, ${bridgeLetter(bridge.number)}` : bridge.label;
       const sample = bridge.online ? resources.get(bridge.id) : undefined;
       const runningVersion = bridge.online ? bridge.update?.status?.currentVersion : undefined;
       const version = runningVersion ?? bridge.update?.lastKnownVersion;
       const workspace = bridge.workspaceComputer;
-      return <section key={bridge.id} data-bridge-row={bridge.id} aria-label={bridge.label} className="computer-card">
+      return <section key={bridge.id} data-bridge-row={bridge.id} aria-label={spokenName} className="computer-card">
         <header><span className="bridge-index">{bridge.number ? bridgeLetter(bridge.number) : "—"}</span><strong title={bridge.label}>{bridge.label}</strong>
           <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{computerStatus(bridge)}</span></header>
-        <Sessions computer={bridge} list={byComputer.get(bridge.id) ?? []} open={openSession} />
+        <Sessions computer={bridge} spokenName={spokenName} list={byComputer.get(bridge.id) ?? []} open={openSession} />
         {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
         {workspace && !workspace.privateOnly && !workspace.connecting && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>{workspace.needsUnlock ? "Unlock with passkey" : "Connect"}</button>}
         {(!workspace || workspace.online) && <>
           {sample ? <Load sample={sample} /> : <p className="computer-load-empty">Load unavailable</p>}
           <p className="computer-version">{workspace?.online && workspace.path && <><span>{workspace.path}</span> · </>}<span>{version ? `ftown ${version}` : "ftown version unknown"}</span>{version && !runningVersion && " (last reported)"}</p>
-          <div role="toolbar" aria-label={`Actions for ${bridge.label}`} className="computer-toolbar"
+          <div role="toolbar" aria-label={`Actions for ${spokenName}`} className="computer-toolbar"
             onKeyDown={event => {
               if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
               const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
@@ -180,7 +182,7 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
             <button type="button" className="btn-accent" disabled={!bridge.ready} onClick={() => create(bridge.id)}>New session</button>
             <button type="button" className="btn-ghost" disabled={!bridge.ready} title="Edit agent instructions" onClick={() => instructions(bridge.id)}>Instructions</button>
             <button type="button" className="btn-ghost" title="Model routing" onClick={() => routing(bridge.id)}>Models</button>
-            <MoreMenu computer={bridge} updates={() => updates(bridge.id)} security={() => security(bridge.id)} open={menu === bridge.id} setOpen={open => setMenu(open ? bridge.id : null)} />
+            <MoreMenu computer={bridge} spokenName={spokenName} updates={() => updates(bridge.id)} security={() => security(bridge.id)} open={menu === bridge.id} setOpen={open => setMenu(open ? bridge.id : null)} />
           </div>
         </>}
       </section>;

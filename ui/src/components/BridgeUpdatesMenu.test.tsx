@@ -52,12 +52,12 @@ it("opens updates for the chosen computer and shows its load", () => {
 
 it("marks high load with a word and a colour, and trusts macOS pressure over free memory", () => {
   const GiB = 2 ** 30;
-  const load = (cpuPercent: number, free: number, memoryPressure?: "normal" | "critical") => ({ sampledAt: 1, cpuPercent, freeRamBytes: free * GiB, totalRamBytes: 32 * GiB, freeDiskBytes: null, ...(memoryPressure && { memoryPressure }) });
-  const computers = ["busy", "calm", "mac", "full"].map(id => ({ id, label: id, ready: true, online: true }));
-  render(<BridgesDialog computers={computers} resources={new Map([["busy", load(91, 2)], ["calm", load(84, 20)], ["mac", load(5, 1, "normal")], ["full", load(5, 20, "critical")]])}
+  const load = (cpuPercent: number, free: number, memoryPressure?: "normal" | "warning" | "critical") => ({ sampledAt: 1, cpuPercent, freeRamBytes: free * GiB, totalRamBytes: 32 * GiB, freeDiskBytes: null, ...(memoryPressure && { memoryPressure }) });
+  const computers = ["busy", "calm", "limit", "warned", "mac", "full", "away"].map(id => ({ id, label: id, ready: true, online: id !== "away" }));
+  render(<BridgesDialog computers={computers} resources={new Map([["busy", load(91, 2)], ["calm", load(84, 20)], ["limit", load(85, 20)], ["warned", load(5, 20, "warning")], ["mac", load(5, 1, "normal")], ["full", load(5, 20, "critical")], ["away", load(91, 2)]])}
     instructions={vi.fn()} create={vi.fn()} updates={vi.fn()} security={vi.fn()} routing={vi.fn()} close={vi.fn()} />);
   const high = (name: string) => [...screen.getByRole("region", { name }).querySelectorAll('[data-high="true"] dt')].map(node => node.textContent);
-  expect(["busy", "calm", "mac", "full"].map(high)).toEqual([["CPU", "Memory"], [], [], ["Memory"]]);
+  expect(["busy", "calm", "limit", "warned", "mac", "full", "away"].map(high)).toEqual([["CPU", "Memory"], [], ["CPU"], ["Memory"], [], ["Memory"], []]);
   expect(screen.getByText("91% busy")).toBeTruthy();
   expect(screen.getByText("critical pressure")).toBeTruthy();
 });
@@ -82,6 +82,21 @@ it("shows how many sessions each computer has, who needs the user, and opens one
   expect(openSession).toHaveBeenCalledWith("signing");
   fireEvent.click(desk.getByRole("button", { name: "Hide sessions on Desk" }));
   expect(desk.queryByRole("list")).toBeNull();
+});
+
+it("acts on the computer whose card is used, and tells two with one name apart", () => {
+  const action = { create: vi.fn(), instructions: vi.fn(), routing: vi.fn(), updates: vi.fn(), security: vi.fn() };
+  render(<BridgesDialog computers={[{ id: "a", label: "Desk", number: 1, ready: true, online: true }, { id: "b", label: "Desk", number: 2, ready: true, online: true }]}
+    resources={new Map()} {...action} close={vi.fn()} />);
+  expect(screen.getByRole("region", { name: "Desk, A" })).toBeTruthy();
+  const second = within(screen.getByRole("region", { name: "Desk, B" }));
+  const more = second.getByRole("button", { name: "More actions for Desk, B" });
+  for (const name of ["New session", "Instructions", "Models"]) fireEvent.click(second.getByRole("button", { name }));
+  for (const name of ["Updates…", "Security log"]) { fireEvent.click(more); fireEvent.click(second.getByRole("menuitem", { name })); }
+  for (const call of Object.values(action)) expect(call).toHaveBeenCalledExactlyOnceWith("b");
+  fireEvent.click(more);
+  fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+  expect(second.queryByRole("menu")).toBeNull();
 });
 
 it("continues bridge letters after Z without changing earlier assignments", () => {
