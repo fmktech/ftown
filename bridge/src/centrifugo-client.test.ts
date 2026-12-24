@@ -16,6 +16,7 @@ import { signHeadAnnouncement } from './security/ledger/announce.js';
 import { generateAuthKey } from './security/ledger/proof.js';
 import { UpdateAdmission, UpdateResponseTicket } from './update-admission.js';
 import { UpdateEffects } from './update-effects.js';
+import { waitUntil } from './wait-until.test.js';
 
 const email = 'owner@example.test';
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
@@ -35,7 +36,6 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
     createdAt: Date.now(), expiresAt: Date.now() + 60000, receiverEpoch: secure.security.receiverEpoch }, new TextEncoder().encode(JSON.stringify(data)));
   return { client, subscriptions, packet, transport, security: secure.security, identity };
 }
-const settle = async (condition: () => boolean) => { for (let count = 0; count < 100 && !condition(); count++) await new Promise(resolve => setTimeout(resolve, 5)); };
 
 test('cloud commands require both authenticated owner publication and endpoint ciphertext; plaintext never dispatches', async t => {
   const f = await fixture(t); let executed = 0;
@@ -48,7 +48,7 @@ test('cloud commands require both authenticated owner publication and endpoint c
   subscription.emit('publication', { info: { user: email }, data: { type: 'list_sessions', requestId, payload: {} } });
   await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(executed, 0);
   subscription.emit('publication', { info: { user: email }, data: encrypted });
-  await settle(() => executed === 1); assert.equal(executed, 1);
+  await waitUntil(() => executed === 1); assert.equal(executed, 1);
 });
 
 test('secure readiness is bound to current connected and subscribed transport', async t => {
@@ -103,8 +103,8 @@ test('cloud delivery starts a verified ticket only after publish resolves and ca
     }, effects);
     const encrypted = await f.packet(channel, { type: 'application', route: { kind: 'command', requestId, command: 'update_bridge', sessionId: null }, data: { type: 'update_bridge', requestId, payload }, mcp: null });
     f.subscriptions.get(channel)!.emit('publication', { info: { user: email }, data: encrypted });
-    await settle(() => publishStarted); assert.equal(publishStarted, true); assert.equal(starts, 0); finish();
-    await settle(() => starts + cancels > 0); assert.equal(starts, reject ? 0 : 1); assert.equal(cancels, reject ? 1 : 0);
+    await waitUntil(() => publishStarted); assert.equal(publishStarted, true); assert.equal(starts, 0); finish();
+    await waitUntil(() => starts + cancels > 0); assert.equal(starts, reject ? 0 : 1); assert.equal(cancels, reject ? 1 : 0);
   }
 });
 
@@ -122,7 +122,7 @@ test('terminal keys reject foreign publishers, missing identity and plaintext be
   const resize = await f.packet(channel, { type: 'application', route: { kind: 'terminal', sessionId: 'session', frameType: 'resize', pairId: null },
     data: { kind: 'resize', sessionId: 'session', cols: 120, rows: 40 }, mcp: null });
   subscription.emit('publication', { info: { user: email }, data: resize });
-  await settle(() => sizes.length === 1); assert.deepEqual(inputs, ['safe']); assert.deepEqual(sizes, [120]);
+  await waitUntil(() => sizes.length === 1); assert.deepEqual(inputs, ['safe']); assert.deepEqual(sizes, [120]);
 });
 
 // ---- Pipelined outbound publish and command-rejected log ----
@@ -164,8 +164,6 @@ async function publishFixture(t: { after(fn: () => Promise<void>): void }, recip
   return { client, published, state, sealedTags, recipientCount, principalCalls, principalCallsAtPublish, transport, security };
 }
 
-const settleLong = async (condition: () => boolean) => { for (let count = 0; count < 3000 && !condition(); count++) await new Promise(resolve => setTimeout(resolve, 5)); };
-
 function captureWarnings(t: { after(fn: () => Promise<void>): void }) {
   const lines: string[] = []; const original = console.warn;
   console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
@@ -181,7 +179,7 @@ test('300 publications at ~200/s with a 50 ms reply never hit the capacity warni
     void f.client.publishTerminalData(email, 'session', `chunk-${i}`);
     await new Promise(resolve => setTimeout(resolve, 5));
   }
-  await settleLong(() => f.published.length >= total * recipients);
+  await waitUntil(() => f.published.length >= total * recipients);
   assert.deepEqual(warnings.filter(line => line.includes('Encrypted publication capacity reached')), []);
   assert.equal(f.published.length, total * recipients);
   assert.ok(f.state.maxInFlight > 1, `expected pipelined publishes, max in flight was ${f.state.maxInFlight}`);
@@ -192,7 +190,7 @@ test('packets reach the transport in publication order even when replies arrive 
   const f = await publishFixture(t, 3); const recipients = f.recipientCount;
   f.state.replyMs = call => Math.max(5, 300 - call * 5); // later packets reply first
   for (let i = 0; i < total; i++) void f.client.publishTerminalData(email, 'session', `tag-${i}`);
-  await settleLong(() => f.published.length >= total * recipients);
+  await waitUntil(() => f.published.length >= total * recipients);
   assert.equal(f.published.length, total * recipients);
   assert.deepEqual(f.sealedTags, Array.from({ length: total }, (_, i) => JSON.stringify({ type: 'output', data: `tag-${i}` })));
   // Publications in enqueue order, recipients in sealed order within each.
@@ -206,7 +204,7 @@ test('only encrypted packets are published, each authorized once, immediately be
   captureWarnings(t); const total = 10;
   const f = await publishFixture(t, 3); const recipients = f.recipientCount;
   for (let i = 0; i < total; i++) void f.client.publishTerminalData(email, 'session', `tag-${i}`);
-  await settleLong(() => f.published.length >= total * recipients);
+  await waitUntil(() => f.published.length >= total * recipients);
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.equal(f.published.length, total * recipients);
   assert.ok(f.published.every(p => p.recipientId !== 'not-encrypted' && !p.messageId.endsWith('/enroll')));
@@ -225,7 +223,7 @@ test('a rejected command response is logged with its code and message', async t 
   const encrypted = await f.packet(channel, { type: 'application', route: { kind: 'command', requestId, command: 'list_sessions', sessionId: null },
     data: { type: 'list_sessions', requestId, payload: { bridgeId: 'bridge' } }, mcp: null });
   f.subscriptions.get(channel)!.emit('publication', { info: { user: email }, data: encrypted });
-  await settle(() => warnings.some(line => line.includes('Encrypted command rejected')));
+  await waitUntil(() => warnings.some(line => line.includes('Encrypted command rejected')));
   assert.ok(warnings.some(line => line.includes('Encrypted command rejected: 108: not available')), warnings.join('\n'));
 });
 
@@ -362,7 +360,7 @@ test('board snapshots and oversized markers use the shared encrypted publication
   const large = structuredClone(snapshot);
   large.events = [{ summary: '🦋'.repeat(80_000) }] as typeof large.events;
   await f.client.publishSessionBoard(email, 'bridge', 'root', large);
-  await settleLong(() => f.published.length === 2 && f.state.inFlight === 0);
+  await waitUntil(() => f.published.length === 2 && f.state.inFlight === 0);
   assert.deepEqual(f.sealedTags.map(value => JSON.parse(value)), [
     { type: 'session_board_snapshot', bridgeId: 'bridge', rootId: 'root', snapshot },
     { type: 'session_board_changed', bridgeId: 'bridge', rootId: 'root' },

@@ -110,6 +110,36 @@ function rng(seed: number): () => number {
   };
 }
 
+/**
+ * The keepalive of a viewer's connection. It answers the bridge's pings as the dashboard does: the bridge closes a peer that leaves two
+ * unanswered, which a slow run reaches. Its own pings mark a point in the stream: both directions keep their order, so once the answer is
+ * here, the bridge has handled every frame sent before the ping and the viewer has every frame the bridge sent before the answer.
+ */
+class Heartbeat {
+  private readonly waiting: Array<{ resolve(): void; reject(error: Error): void }> = [];
+  private lost?: Error;
+
+  constructor(private readonly name: string, private readonly send: (frame: Frame) => void) {}
+
+  receive(frame: Frame): void {
+    if (frame.kind === 'ping') this.send({ kind: 'pong' });
+    else if (frame.kind === 'pong') this.waiting.shift()?.resolve();
+  }
+
+  roundTrip(): Promise<void> {
+    if (this.lost) return Promise.reject(this.lost);
+    return new Promise((resolve, reject) => {
+      this.waiting.push({ resolve, reject });
+      this.send({ kind: 'ping' });
+    });
+  }
+
+  closed(): void {
+    this.lost = new Error(`the bridge closed the ${this.name} viewer's connection`);
+    for (const { reject } of this.waiting.splice(0)) reject(this.lost);
+  }
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface World {
@@ -133,7 +163,6 @@ async function makeWorld(cols: number, rows: number): Promise<World> {
   const runner = Object.assign(new EventEmitter(), { stopAll: () => undefined });
   const registry = new WatchRegistry({ sweepIntervalMs: 0 });
   const viewers = { relay: new Viewer('relay', cols, rows), loopback: new Viewer('loopback', cols, rows), webrtc: new Viewer('webrtc', cols, rows) };
-  let activity = 0;
 
   // --- WebRTC rung over an in-memory data channel ---------------------------
   const webrtcChannel = `direct:webrtc:${BRIDGE_ID}:${PAIR}`;
@@ -146,11 +175,14 @@ async function makeWorld(cols: number, rows: number): Promise<World> {
     onError: () => undefined,
     isOpen: () => true,
     sendMessage: (payload: string) => {
-      activity++;
-      webrtcDecode = webrtcDecode.then(async () => { viewers.webrtc.apply(await openFrame(webrtcChannel, payload)); activity++; });
+      webrtcDecode = webrtcDecode.then(async () => {
+        const frame = await openFrame(webrtcChannel, payload);
+        webrtcHeartbeat.receive(frame);
+        viewers.webrtc.apply(frame);
+      });
       return true;
     },
-    close: () => undefined,
+    close: () => webrtcHeartbeat.closed(),
   } as unknown as DirectDataChannel;
   let onDataChannel: ((channel: DirectDataChannel) => void) | undefined;
   let onLocalDescription: ((sdp: string, type: string) => void) | undefined;
@@ -198,8 +230,8 @@ async function makeWorld(cols: number, rows: number): Promise<World> {
     loopback,
     userId: 'user',
     centrifugo: {
-      publishTerminalData: async (_user, sessionId, data) => { activity++; viewers.relay.apply({ kind: 'output', sessionId, data }); },
-      publishTerminalScreen: async (_user, sessionId, data) => { activity++; viewers.relay.apply({ kind: 'screen', sessionId, data }); },
+      publishTerminalData: async (_user, sessionId, data) => { viewers.relay.apply({ kind: 'output', sessionId, data }); },
+      publishTerminalScreen: async (_user, sessionId, data) => { viewers.relay.apply({ kind: 'screen', sessionId, data }); },
     },
   });
 
@@ -227,20 +259,20 @@ async function makeWorld(cols: number, rows: number): Promise<World> {
   let loopbackHello: (() => void) | undefined;
   const loopbackReady = new Promise<void>((resolve) => { loopbackHello = resolve; });
   socket.on('message', (raw) => {
-    activity++;
     loopbackDecode = loopbackDecode.then(async () => {
       const frame = await openFrame(loopbackChannel, String(raw));
       if (frame.kind === 'hello_ack') loopbackHello?.();
+      loopbackHeartbeat.receive(frame);
       viewers.loopback.apply(frame);
-      activity++;
     });
   });
+  socket.on('close', () => loopbackHeartbeat.closed());
   await new Promise<void>((resolve, reject) => { socket.once('open', () => resolve()); socket.once('error', reject); });
   let loopbackOut: Promise<void> = Promise.resolve();
   const sendLoopback = (frame: Frame & Record<string, unknown>): void => {
-    activity++;
-    loopbackOut = loopbackOut.then(async () => { socket.send(await sealFrame(loopbackChannel, PAIR, frame)); activity++; });
+    loopbackOut = loopbackOut.then(async () => { socket.send(await sealFrame(loopbackChannel, PAIR, frame)); });
   };
+  const loopbackHeartbeat = new Heartbeat('loopback', sendLoopback);
   sendLoopback({ kind: 'hello', clientId: 'client-loopback', protocolVersion: DIRECT_PROTOCOL_VERSION });
   await loopbackReady;
 
@@ -250,24 +282,24 @@ async function makeWorld(cols: number, rows: number): Promise<World> {
   onDataChannel?.(dc);
   let webrtcOut: Promise<void> = Promise.resolve();
   const sendWebrtc = (frame: Frame & Record<string, unknown>): void => {
-    activity++;
-    webrtcOut = webrtcOut.then(async () => { await webrtcInbound?.(await sealFrame(webrtcChannel, PAIR, frame)); activity++; });
+    webrtcOut = webrtcOut.then(async () => { await webrtcInbound?.(await sealFrame(webrtcChannel, PAIR, frame)); });
   };
+  const webrtcHeartbeat = new Heartbeat('webrtc', sendWebrtc);
   sendWebrtc({ kind: 'hello', clientId: 'client-webrtc', protocolVersion: DIRECT_PROTOCOL_VERSION });
   await webrtcOut;
 
+  const roundTrips = () => Promise.all([loopbackHeartbeat.roundTrip(), webrtcHeartbeat.roundTrip()]);
+  const snapshots = (output.pump as unknown as { snapshotHolds: Map<string, unknown> }).snapshotHolds;
   const idle = async (): Promise<void> => {
-    // Quiescent once nothing moved for a few consecutive checks.
-    let calm = 0;
-    let seen = -1;
-    while (calm < 3) {
-      await sleep(30);
-      await Promise.all([loopbackOut, webrtcOut, peers.drain()]);
-      await Promise.all([loopbackDecode, webrtcDecode]);
+    // The bridge has handled every attach and detach.
+    await roundTrips();
+    // It has handed all output and every requested screen to the transports.
+    do {
+      await sleep(1);
       await new Promise<void>((resolve) => terminalManager.whenParsed(SESSION, resolve));
-      if (activity === seen && output.pump.isIdle()) calm++;
-      else { calm = 0; seen = activity; }
-    }
+    } while (snapshots.size > 0 || !output.pump.isIdle());
+    // The viewers have received and drawn it.
+    await roundTrips();
     await Promise.all(Object.values(viewers).map((viewer) => viewer.settled()));
   };
 

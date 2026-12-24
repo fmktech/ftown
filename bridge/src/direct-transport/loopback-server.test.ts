@@ -38,6 +38,7 @@ import WebSocket from 'ws';
 import { LoopbackPeerServer } from './loopback-server.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
 import type { DirectMessage } from './contract.js';
+import { waitUntil } from '../wait-until.test.js';
 
 const NONCE = 'unit-public-pair-id';
 const ALLOWED_ORIGIN = 'http://localhost:5173';
@@ -156,12 +157,6 @@ const outgoingBySocket = new WeakMap<WebSocket, () => Promise<void>>();
 /** Resolves once every frame passed to `socket.send` so far is on the wire. */
 function sent(socket: WebSocket): Promise<void> {
   return outgoingBySocket.get(socket)?.() ?? Promise.resolve();
-}
-
-/** Polls instead of sleeping a fixed time: sealing and opening frames is async and slows under load. */
-async function eventually(condition: () => boolean): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  while (!condition() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
 }
 
 /** Connects and resolves either with the open socket, or rejects with the rejection response. */
@@ -340,7 +335,7 @@ describe('LoopbackPeerServer hello gating (L3)', () => {
     socket.send(JSON.stringify(input));
     socket.send(JSON.stringify(resize));
     await sent(socket);
-    await eventually(() => h.onInputCalls.length > 0 && h.onResizeCalls.length > 0);
+    await waitUntil(() => h.onInputCalls.length > 0 && h.onResizeCalls.length > 0);
 
     assert.deepStrictEqual(h.onInputCalls, [['sess-1', 'ls\n']]);
     assert.deepStrictEqual(h.onResizeCalls, [['sess-1', 80, 24]]);
@@ -402,11 +397,11 @@ describe('LoopbackPeerServer peer closed while its attach screen is pending', ()
     try {
       const socket = await handshake(h.port);
       socket.send(JSON.stringify({ kind: 'attach', sessionId: 'sess-1' } satisfies DirectMessage));
-      await eventually(() => delivers.length === 1);
+      await waitUntil(() => delivers.length === 1);
       const closed = waitForClose(socket);
       socket.close();
       await closed;
-      await eventually(() => false === h.loopback.hasAttachedPeers('sess-1'));
+      await waitUntil(() => false === h.loopback.hasAttachedPeers('sess-1'));
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       assert.doesNotThrow(() => delivers[0]('LATE'));

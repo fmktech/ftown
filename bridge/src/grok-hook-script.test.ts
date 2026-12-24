@@ -102,7 +102,6 @@ interface ScriptResult {
   exitCode: number | null;
   stdout: string;
   stderr: string;
-  elapsedMs: number;
   /** What the hook sent to the stubbed `ftown security proxy` (absent when never invoked). */
   proxyRequest?: { method: string; path: string; timeoutMs: number };
 }
@@ -112,7 +111,6 @@ function runScript(stdin: string, env: Record<string, string | undefined>): Prom
   for (const [key, value] of Object.entries({ ...env, PATH: env.PATH ?? '/usr/bin:/bin' })) {
     if (value !== undefined) cleanEnv[key] = value;
   }
-  const started = Date.now();
   return new Promise((resolve, reject) => {
     const child = spawn('/bin/bash', [HOOK_SCRIPT], { env: cleanEnv, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
@@ -131,7 +129,6 @@ function runScript(stdin: string, env: Record<string, string | undefined>): Prom
         exitCode,
         stdout,
         stderr,
-        elapsedMs: Date.now() - started,
         ...(proxyFile && existsSync(proxyFile)
           ? { proxyRequest: JSON.parse(readFileSync(proxyFile, 'utf8')) as ScriptResult['proxyRequest'] }
           : {}),

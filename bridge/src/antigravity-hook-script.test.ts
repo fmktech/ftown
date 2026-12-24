@@ -102,7 +102,6 @@ interface ScriptResult {
   signal: NodeJS.Signals | null;
   stdout: string;
   stderr: string;
-  elapsedMs: number;
   endedAt: number;
   proxyRequest?: { method: string; path: string; timeoutMs: number };
 }
@@ -117,7 +116,6 @@ interface RunOptions {
 
 /** Spawns the wrapper with bash, writes the payload and explicitly ends stdin. */
 function runHook(stdin: string, env: Record<string, string | undefined>, options: RunOptions = {}): Promise<ScriptResult> {
-  const started = Date.now();
   return new Promise((resolve, reject) => {
     const harness = hookHarness(HOOK_CLI, TSX_LOADER);
     const bin = dirname(harness);
@@ -144,8 +142,7 @@ function runHook(stdin: string, env: Record<string, string | undefined>, options
         signal,
         stdout,
         stderr,
-        elapsedMs: Date.now() - started,
-        endedAt: Date.now(),
+        endedAt: performance.now(),
         ...(proxyFile && existsSync(proxyFile) ? { proxyRequest: JSON.parse(readFileSync(proxyFile, 'utf8')) } : {}),
       });
     });
@@ -524,7 +521,7 @@ describe('antigravity hook script robustness', () => {
       {
         onSpawn: (child) => {
           void stub.firstRequest.then(() => {
-            setTimeout(() => { killedAt = Date.now(); child.kill('SIGTERM'); }, 100);
+            setTimeout(() => { killedAt = performance.now(); child.kill('SIGTERM'); }, 100);
           });
         },
       },

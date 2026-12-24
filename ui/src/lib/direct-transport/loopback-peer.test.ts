@@ -13,7 +13,12 @@ class Socket implements WebSocketLike {
   onerror: WebSocketLike['onerror'] = null; onclose: WebSocketLike['onclose'] = null;
   sent: unknown[] = []; wire: ((packet: SecureEnvelope) => Promise<void>) | null = null;
   constructor(readonly url: string) {}
-  send(raw: string) { const packet = JSON.parse(raw) as SecureEnvelope; this.sent.push(packet); void this.wire?.(packet); }
+  /** Like the bridge, opens one packet after the other: opening two at once may finish in either order. */
+  private delivered = Promise.resolve();
+  send(raw: string) {
+    const packet = JSON.parse(raw) as SecureEnvelope; this.sent.push(packet);
+    this.delivered = this.delivered.then(() => this.wire?.(packet));
+  }
   close() { this.readyState = 3; this.onclose?.(undefined); }
   open() { this.readyState = 1; this.onopen?.(undefined); }
   receive(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }

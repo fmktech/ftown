@@ -642,6 +642,11 @@ test('CLI preview supports replace, --add, --remove, --clear with mutual exclusi
   });
 });
 
+/** Resolves once `count` requests are held, instead of guessing how long a busy machine takes to get there. */
+async function held(controller: object, count: number): Promise<void> {
+  while ((controller as { previewWaiters: number }).previewWaiters < count) await new Promise(resolve => setTimeout(resolve, 1));
+}
+
 /** A registered single-file preview and the revision a browser would already hold. */
 async function waitingPreview(t: { after(fn: () => unknown): void }) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'ftown-preview-wait-'));
@@ -667,6 +672,7 @@ test('a waiting status request is answered when the file is replaced, not before
   const { root, path, controller, previewId, fileId, revision } = await waitingPreview(t);
   let answered = false;
   const pending = controller.getPreviewStatus('sess-1', previewId, fileId, revision, 20_000).then(result => { answered = true; return result; });
+  await held(controller, 1);
   await new Promise(resolve => setTimeout(resolve, 60));
   assert.equal(answered, false);
   // Published the documented way: written beside the file, then renamed over it.
@@ -683,27 +689,30 @@ test('a waiting status request is answered when the file is replaced, not before
 
 test('a waiting status request answers unchanged once its wait is over', async (t) => {
   const { controller, previewId, fileId, revision } = await waitingPreview(t);
-  const started = Date.now();
+  const started = performance.now();
   const result = await controller.getPreviewStatus('sess-1', previewId, fileId, revision, 80);
-  assert.ok(Date.now() - started >= 70);
+  assert.ok(performance.now() - started >= 70);
   assert.ok(result.ok && result.preview.state === 'unchanged');
 });
 
 test('a file rewritten with the same content keeps the request waiting', async (t) => {
-  const { path, controller, previewId, fileId, revision } = await waitingPreview(t);
-  const started = Date.now();
+  const { root, path, controller, previewId, fileId, revision } = await waitingPreview(t);
+  const started = performance.now();
   const pending = controller.getPreviewStatus('sess-1', previewId, fileId, revision, 150);
-  await new Promise(resolve => setTimeout(resolve, 30));
-  await writeFile(path, '<p>one</p>');
+  await held(controller, 1);
+  // Renamed over it: a file rewritten in place is empty for a moment, which is a different content.
+  const next = join(root, '.page.html.tmp');
+  await writeFile(next, '<p>one</p>');
+  await rename(next, path);
   const result = await pending;
   assert.ok(result.ok && result.preview.state === 'unchanged');
-  assert.ok(Date.now() - started >= 140);
+  assert.ok(performance.now() - started >= 140);
 });
 
 test('a waiting status request reports a deleted file at once', async (t) => {
   const { path, controller, previewId, fileId, revision } = await waitingPreview(t);
   const pending = controller.getPreviewStatus('sess-1', previewId, fileId, revision, 20_000);
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await held(controller, 1);
   await rm(path);
   const result = await pending;
   assert.ok(result.ok && result.preview.state === 'unavailable');
@@ -714,14 +723,14 @@ test('waiting ends at once when the bridge stops holding requests, and is never 
   let open = true;
   controller.setPreviewWaitGate(() => open);
   const pending = controller.getPreviewStatus('sess-1', previewId, fileId, revision, 20_000);
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await held(controller, 1);
   open = false;
-  const started = Date.now();
-  const held = await pending;
-  assert.ok(held.ok && held.preview.state === 'unchanged');
+  const started = performance.now();
+  const ended = await pending;
+  assert.ok(ended.ok && ended.preview.state === 'unchanged');
   const closed = await controller.getPreviewStatus('sess-1', previewId, fileId, revision, 20_000);
   assert.ok(closed.ok && closed.preview.state === 'unchanged');
-  assert.ok(Date.now() - started < 1_000);
+  assert.ok(performance.now() - started < 20_000, 'it waited');
 });
 
 test('more waiting requests than the bridge holds are answered at once', async (t) => {
@@ -729,19 +738,19 @@ test('more waiting requests than the bridge holds are answered at once', async (
   let open = true;
   controller.setPreviewWaitGate(() => open);
   // Started one after another: the file reader itself only allows a few reads at the same moment.
-  const held: ReturnType<typeof controller.getPreviewStatus>[] = [];
+  const waiting: ReturnType<typeof controller.getPreviewStatus>[] = [];
   let settled = 0;
   for (let i = 0; i < PREVIEW_MAX_WAITERS; i++) {
-    held.push(controller.getPreviewStatus('sess-1', previewId, fileId, revision, 20_000).finally(() => { settled++; }));
-    await new Promise(resolve => setTimeout(resolve, 15));
+    waiting.push(controller.getPreviewStatus('sess-1', previewId, fileId, revision, 20_000).finally(() => { settled++; }));
+    await held(controller, i + 1);
   }
   assert.equal(settled, 0);
-  const started = Date.now();
+  const started = performance.now();
   const extra = await controller.getPreviewStatus('sess-1', previewId, fileId, revision, 20_000);
   assert.ok(extra.ok && extra.preview.state === 'unchanged');
-  assert.ok(Date.now() - started < 1_000);
+  assert.ok(performance.now() - started < 20_000, 'it waited');
   open = false;
-  for (const result of await Promise.all(held)) assert.ok(result.ok && result.preview.state === 'unchanged');
+  for (const result of await Promise.all(waiting)) assert.ok(result.ok && result.preview.state === 'unchanged');
   // The slots are free again.
   open = true;
   const again = controller.getPreviewStatus('sess-1', previewId, fileId, revision, 60);

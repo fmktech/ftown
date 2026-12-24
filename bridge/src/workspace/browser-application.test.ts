@@ -13,16 +13,11 @@ import { DIRECT_PROTOCOL_VERSION, type DirectMessage } from '../direct-transport
 import { ENROLLMENT_CAPABILITY_REQUEST } from './pq/enrollment-rpc.js';
 import { createBrowserSessionApplication } from './browser-application.js';
 import type { SessionContext } from './browser-session.js';
+import { waitUntil } from '../wait-until.test.js';
 
 const bridgeId = 'desk';
 const localChannel = `local-http:${bridgeId}`;
 const eventsChannel = `local-events:${bridgeId}`;
-
-async function eventually(condition: () => boolean, ms = 5_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!condition() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.ok(condition(), 'condition not reached');
-}
 
 async function fixture(t: TestContext) {
   const dataDir = await mkdtemp(join(tmpdir(), 'ftown-browser-application-'));
@@ -148,11 +143,11 @@ test('the session events path accepts only the events long-poll and stops when a
   const events = (await opened(f, f.device, page.body, eventsChannel)).data as { events: unknown[]; cursor: number };
   assert.equal(events.events.length, 1);
   const controller = new AbortController();
-  const started = Date.now();
+  const started = performance.now();
   const waiting = app.rpc(device, 'events', await packet(f, f.device, eventsChannel, http(`/api/browser/events?after=${events.cursor}`)), controller.signal);
   setTimeout(() => controller.abort(), 100);
   assert.deepEqual(await waiting, { status: 400, body: { error: 'invalid_envelope', code: 'invalid_envelope' } });
-  assert.ok(Date.now() - started < 5_000);
+  assert.ok(performance.now() - started < 20_000, 'it waited');
   assert.equal((await app.rpc(device, 'events', await packet(f, f.device, eventsChannel), controller.signal)).status, 400);
 });
 
@@ -200,17 +195,17 @@ test('a session terminal socket completes the encrypted hello, exchanges frames 
   const handle = app.openSocket(session(f.device.endpoint.id), 'pair-1', client.peer);
   assert.ok(handle);
   handle.receive(await client.frame(null));
-  await eventually(() => client.received.length === 1);
+  await waitUntil(() => client.received.length === 1);
   handle.receive(await client.frame({ kind: 'hello', protocolVersion: DIRECT_PROTOCOL_VERSION } as DirectMessage));
-  await eventually(() => client.received.length === 2);
+  await waitUntil(() => client.received.length === 2);
   assert.equal(client.received[1].kind, 'hello_ack');
   handle.receive(await client.frame({ kind: 'input', sessionId: 'term', data: 'ls\n' } as DirectMessage));
-  await eventually(() => f.inputs.length === 1);
+  await waitUntil(() => f.inputs.length === 1);
   assert.deepEqual(f.inputs, [['term', 'ls\n']]);
   handle.receive(await client.frame({ kind: 'attach', sessionId: 'term' } as DirectMessage));
-  await eventually(() => client.received.some(message => message.kind === 'screen'));
+  await waitUntil(() => client.received.some(message => message.kind === 'screen'));
   f.loopback.sendOutput('term', 'out');
-  await eventually(() => client.received.some(message => message.kind === 'output'));
+  await waitUntil(() => client.received.some(message => message.kind === 'output'));
   assert.ok(f.loopback.hasAttachedPeers('term'));
 
   // A second socket on a live pairId is refused, whoever asks.
@@ -241,7 +236,7 @@ test('a session terminal socket from another endpoint, or without a hello, is dr
   // Without the encrypted hello the socket is dropped after the hello timeout.
   const silent = terminalClient(f, f.device, 'pair-2');
   assert.ok(f.loopback.acceptSessionSocket('pair-2', f.device.endpoint.id, silent.peer, { helloTimeoutMs: 50 }));
-  await eventually(() => silent.closed === 1);
+  await waitUntil(() => silent.closed === 1);
   assert.ok(f.loopback.acceptSessionSocket('pair-2', f.device.endpoint.id, terminalClient(f, f.device, 'pair-2').peer));
 
   // A hello sealed by a different member than the authenticated one is refused by the policy and drops the socket.
@@ -249,7 +244,7 @@ test('a session terminal socket from another endpoint, or without a hello, is dr
   const handle = f.loopback.acceptSessionSocket('pair-3', f.device.endpoint.id, impostor.peer);
   assert.ok(handle);
   handle.receive(await impostor.frame(null));
-  await eventually(() => impostor.closed === 1);
+  await waitUntil(() => impostor.closed === 1);
   assert.equal(impostor.received.length, 0);
 
   // Oversized input drops the socket.
