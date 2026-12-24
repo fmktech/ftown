@@ -12,6 +12,10 @@ import { FallbackReason, TerminalTransportApi, TerminalTransportMode } from "@/l
 import { formatTokens, formatUsage, formatUsageDetail } from "@/lib/format-usage";
 import { terminalBufferText } from "@/lib/terminal-text";
 import { findTerminalLinks } from "@/lib/terminal-links";
+import { copyText } from "@/lib/copy-text";
+import { isApplePlatform, parseOsc52, pasteEventContent, readLocalClipboard, type PasteChoice } from "@/lib/terminal-clipboard";
+import type { SessionClipboard } from "@/hooks/useSessionClipboard";
+import { TerminalClipboardNotices, type CopyNotice } from "./TerminalClipboardNotices";
 import { HarnessIcon } from "./HarnessIcon";
 import { PullRequestLink } from "./PullRequestLink";
 import "@xterm/xterm/css/xterm.css";
@@ -46,7 +50,12 @@ interface TerminalProps {
   onInterrupt?: () => void;
   /** Set while the session's computer is offline: no attach is attempted, input is disabled and this notice is shown. */
   offlineNotice?: string | null;
+  /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
+  clipboard?: SessionClipboard;
 }
+
+/** A program may copy by itself only this long after the person last used the terminal. */
+const RECENT_USE_MS = 5_000;
 
 /** A standalone ESC is an interrupt; arrow/function keys are multi-byte CSI/SS3
  *  sequences that merely start with ESC, so only a lone \x1b counts. */
@@ -147,7 +156,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard }, ref) {
   // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
   const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -162,6 +171,12 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const [scrolledUp, setScrolledUp] = useState(false);
   sessionIdRef.current = sessionId;
 
+  const [copyNotice, setCopyNotice] = useState<CopyNotice | null>(null);
+  /** When the person last used this terminal for the session it shows. */
+  const lastUseRef = useRef(-Infinity);
+  /** True while a screen resync is being parsed: it repeats old output, which must not copy again. */
+  const replayingRef = useRef(false);
+
   const handleOutput = useCallback((data: string) => {
     xtermRef.current?.write(data);
   }, []);
@@ -172,7 +187,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     const term = xtermRef.current;
     if (!term) return;
     term.reset();
-    if (data) term.write(data);
+    if (!data) return;
+    // Writes are parsed later and in order, so the marks travel with them.
+    term.write("", () => { replayingRef.current = true; });
+    term.write(data, () => { replayingRef.current = false; });
   }, []);
 
   const { subscribe, sendInput, sendResize, mode, fallbackReason } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen);
@@ -184,6 +202,59 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   };
   const sendResizeRef = useRef(sendResize);
   sendResizeRef.current = sendResize;
+
+  const showPasteNotice = clipboard?.showPasteNotice;
+  const hidePasteNotice = useCallback(() => showPasteNotice?.(null), [showPasteNotice]);
+  const hideCopyNotice = useCallback(() => setCopyNotice(null), []);
+  const copyFromTerminal = async (text: string) => {
+    setCopyNotice(await copyText(text) ? { kind: "copied" } : { kind: "error", text: "The browser did not allow copying." });
+  };
+
+  /** A program in the terminal asks to copy (OSC 52). It gets the clipboard by itself only while the person is working right here. */
+  const copyRequestRef = useRef<(data: string) => void>(() => {});
+  copyRequestRef.current = (data) => {
+    const request = parseOsc52(data);
+    if (!clipboard || clipboard.copyMode === "off" || request.kind === "ignored" || replayingRef.current) return;
+    const session = sessionName || "This session";
+    if (request.kind === "too_large") { setCopyNotice({ kind: "error", text: `${session} tried to copy more text than allowed.` }); return; }
+    const { text } = request;
+    const offer = () => setCopyNotice({ kind: "offer", session, text });
+    const inUse = Date.now() - lastUseRef.current < RECENT_USE_MS && document.visibilityState === "visible" && document.hasFocus()
+      && containerRef.current?.checkVisibility?.({ visibilityProperty: true }) !== false;
+    if (clipboard.copyMode === "ask" || !inUse || !navigator.clipboard?.writeText) { offer(); return; }
+    const requestedFor = sessionId;
+    navigator.clipboard.writeText(text).then(() => setCopyNotice({ kind: "copied" }),
+      // Safari refuses outside a click. The button is one.
+      () => { if (sessionIdRef.current === requestedFor) offer(); });
+  };
+
+  const insertInto = (target: string | null) => (text: string) => {
+    if (!xtermRef.current || sessionIdRef.current !== target || !canTypeRef.current()) return false;
+    xtermRef.current.paste(text);
+    return true;
+  };
+  const canTypeRef = useRef<() => boolean>(() => false);
+  canTypeRef.current = () => !!transport && !!sessionId && isRunning && !offlineNotice && transport.getMode(sessionId) !== "unavailable";
+
+  /** Starts a paste for the session on screen now; `choice` may still be on its way from the browser. */
+  const pasteRef = useRef<(choice: PasteChoice | Promise<PasteChoice>) => void>(() => {});
+  pasteRef.current = (choice) => {
+    const term = xtermRef.current;
+    if (!term || !sessionId || !bridgeId || !clipboard) return;
+    const insert = insertInto(sessionId);
+    const paste = { sessionId, bridgeId, insert, bracketed: term.modes.bracketedPasteMode, session: sessionName || "The session", computer: bridgeIdentity?.name || "The session's computer", offline: !!offlineNotice };
+    const start = (value: PasteChoice) => {
+      if (value.kind === "text") insert(value.text);
+      else if (value.kind === "files") clipboard.pasteImages({ ...paste, files: value.files });
+    };
+    if (choice instanceof Promise) {
+      choice.then(start, () => clipboard.showPasteNotice({ tone: "error", text: "The browser did not allow reading the clipboard. Press Cmd+V to paste." }));
+    } else start(choice);
+  };
+
+  /** Claude reads its host's clipboard on Ctrl+V. On a host without one the key would do nothing, so it pastes from here instead. */
+  const ctrlVPastesHereRef = useRef<() => boolean>(() => false);
+  ctrlVPastesHereRef.current = () => (shellType === "claude" || shellType === "zai") && !!bridgeId && clipboard?.hostClipboard(bridgeId) === false;
 
   const publishTerminalResize = (forceResize = false) => {
     const term = xtermRef.current;
@@ -215,6 +286,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
   useImperativeHandle(ref, () => ({
     sendInput(data: string) {
+      lastUseRef.current = Date.now();
       sendInputRef.current(data);
     },
     focus() {
@@ -231,7 +303,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     },
     paste(text: string) {
       const term = xtermRef.current;
-      if (term && text) term.paste(text);
+      if (!term || !text) return;
+      lastUseRef.current = Date.now();
+      term.paste(text);
     },
   }), []);
 
@@ -275,6 +349,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       cursorStyle: "block",
       scrollback: 10000,
       allowProposedApi: true,
+      // Option+drag on a Mac selects here while a program owns the mouse, like Shift+drag does elsewhere.
+      macOptionClickForcesSelection: true,
       // @ts-expect-error padding is a proposed API
       padding: 12,
     });
@@ -323,6 +399,43 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     });
     resizeObserver.observe(containerRef.current);
 
+    const container = containerRef.current;
+    const copyDisposable = term.parser.registerOscHandler(52, (data) => { copyRequestRef.current(data); return true; });
+    replayingRef.current = false;
+
+    const onUse = () => { lastUseRef.current = Date.now(); };
+    const onPointerDown = () => {
+      onUse();
+      // Option+click moves a shell's cursor. A program that owns the mouse would take those arrow keys as commands.
+      term.options.altClickMovesCursor = term.modes.mouseTrackingMode === "none";
+    };
+    // Before xterm's own listener: it sends an empty paste when the clipboard has no text, and Claude on a Mac answers that by
+    // reading the clipboard of its own computer.
+    const onPaste = (event: ClipboardEvent) => {
+      onUse();
+      const choice = pasteEventContent(event);
+      if (choice.kind === "text") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      pasteRef.current(choice);
+    };
+    container.addEventListener("pointerdown", onPointerDown, { capture: true });
+    container.addEventListener("pointerup", onUse, { capture: true });
+    container.addEventListener("keydown", onUse, { capture: true });
+    container.addEventListener("paste", onPaste, { capture: true });
+    term.attachCustomKeyEventHandler((event) => {
+      // The letter decides. The key's position counts only on layouts without Latin letters: on Dvorak it types K.
+      const ctrlV = event.type === "keydown" && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+        && (event.key.toLowerCase() === "v" || (event.code === "KeyV" && !/^[a-z]$/i.test(event.key)));
+      if (!ctrlV || !ctrlVPastesHereRef.current()) return true;
+      // Elsewhere Ctrl+V is the browser's paste key, and its paste event follows.
+      if (isApplePlatform()) {
+        event.preventDefault();
+        pasteRef.current(readLocalClipboard());
+      }
+      return false;
+    });
+
     // Track whether user has scrolled up from the bottom
     const scrollDisposable = term.onScroll(() => {
       const buffer = term.buffer.active;
@@ -368,7 +481,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     // ctrl+alt+y (up) = \x1b\x19, ctrl+alt+e (down) = \x1b\x05
     // Shift+wheel -> half-page (ctrl+alt+u = \x1b\x15 / ctrl+alt+d = \x1b\x04)
     // For other shells, let xterm handle wheel natively.
-    const container = containerRef.current;
     container.addEventListener("touchstart", onTouchStart, { passive: true });
     container.addEventListener("touchmove", onTouchMove, { passive: false });
     container.addEventListener("touchend", onTouchEnd, { passive: true });
@@ -399,6 +511,11 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     }
 
     return () => {
+      container.removeEventListener("pointerdown", onPointerDown, { capture: true });
+      container.removeEventListener("pointerup", onUse, { capture: true });
+      container.removeEventListener("keydown", onUse, { capture: true });
+      container.removeEventListener("paste", onPaste, { capture: true });
+      copyDisposable.dispose();
       container.removeEventListener("touchstart", onTouchStart);
       container.removeEventListener("touchmove", onTouchMove);
       container.removeEventListener("touchend", onTouchEnd);
@@ -420,6 +537,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   }, []);
 
   const prevSessionIdRef = useRef<string | null>(null);
+
+  // Use of one session, and what it asked to copy, never count for the next one.
+  useEffect(() => { lastUseRef.current = -Infinity; setCopyNotice(null); }, [sessionId]);
 
   // Subscribe via the terminal transport when sessionId changes
   useEffect(() => {
@@ -566,6 +686,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           className="scanlines"
           style={{ position: "absolute", inset: 0, touchAction: "none" }}
         />
+        {sessionId && clipboard && <TerminalClipboardNotices paste={clipboard.pasteNotice} copy={copyNotice}
+          onHidePaste={hidePasteNotice} onHideCopy={hideCopyNotice} onCopy={text => void copyFromTerminal(text)} />}
         {scrolledUp && (
           <button
             onClick={() => {

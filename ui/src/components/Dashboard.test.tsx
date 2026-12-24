@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   dismissAttentionItem: vi.fn(),
   refreshSessionAttention: vi.fn(),
   boardSnapshot: null as unknown,
+  load: 0,
   rpcCommands: [] as string[],
   terminalGetText: vi.fn(() => "terminal output"),
   terminalPaste: vi.fn(),
@@ -50,10 +51,11 @@ vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: stat
     state.rpcCommands.push(command.type);
     if (command.type === "get_bridge_update") return { success: true, data: { schema: 1, bridgeId: command.payload.bridgeId,
       currentVersion: "1.2.0", latestVersion: "1.3.0", checkedAt: null, availability: "available", canUpdate: false, blockedReason: "unsupported_launch", operation: null, manualCommand: "npx ftown@1.3.0 setup" } };
+    if (command.type === "get_host_resources" && state.load) return { success: true, data: { bridgeId: command.payload.bridgeId, hostResources: { sampledAt: 1, cpuPercent: state.load, freeRamBytes: 2 ** 34, totalRamBytes: 2 ** 35, freeDiskBytes: null } } };
     if (command.type === "get_session_board" && state.boardSnapshot) return { success: true, data: state.boardSnapshot };
     return command.type === "send_message" ? { success: true, data: { sessionId: "ordinary", messageId: "m1", status: "queued", replyId: command.payload.replyId } } : { success: true, data: { sessionId: "ordinary", attention: null, sequence: 0 } };
   }),
-  onSubscribed: () => () => {},
+  onSubscribed: () => () => {}, onResponse: () => () => {},
 }) }));
 vi.mock("@/hooks/useBridges", () => ({ useBridges: () => ({ bridges: state.bridges, hasBridges: true, presenceLoaded: state.presenceLoaded, lastSeen: new Map(), prepareLocalAccess: vi.fn() }) }));
 vi.mock("@/hooks/useAllSessionEvents", () => ({ useAllSessionEvents: () => ({
@@ -115,6 +117,7 @@ beforeEach(() => {
   state.dismissAttentionItem.mockResolvedValue(undefined);
   state.refreshSessionAttention.mockResolvedValue(undefined);
   state.boardSnapshot = null;
+  state.load = 0;
   state.sessions = [
     session("ordinary", "Regular shell"),
     session("legacy", "Preserved run", { loopId: "retired-loop", status: "error" }),
@@ -131,10 +134,56 @@ it("does not reissue bridge update reads when Dashboard rerenders with a fresh R
   await waitFor(() => expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1));
   fireEvent.click(screen.getByRole("button", { name: "Computers" }));
   const computers = within(screen.getByRole("dialog", { name: "Bridges" }));
-  expect(await computers.findByText("1.2.0")).toBeTruthy();
+  expect(await computers.findByText("ftown 1.2.0")).toBeTruthy();
   expect(computers.queryByText("1.3.0")).toBeNull();
   await act(async () => { await Promise.resolve(); });
   expect(state.rpcCommands.filter(type => type === "get_bridge_update")).toHaveLength(1);
+});
+
+it("shows in Computers what runs there and who needs the user, and opens a session from it", () => {
+  state.activity = new Map([["ordinary", { activity: "idle", attention: { type: "agent_needs_input", title: "Which port?", message: "", receivedAt: 1 } }]]);
+  dashboard();
+  fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+  const card = within(screen.getByRole("region", { name: "alpha" }));
+  // The question and the session that ended with an error.
+  expect(card.getByText("3 sessions · 2 need you")).toBeTruthy();
+  fireEvent.click(card.getByRole("button", { name: "Show sessions on alpha" }));
+  fireEvent.click(card.getByRole("button", { name: /Which port/ }));
+  expect(screen.queryByRole("dialog", { name: "Bridges" })).toBeNull();
+  expect(screen.getByTestId("terminal").textContent).toBe("ordinary");
+});
+
+it("returns the focus to the computer's menu button after its security log", () => {
+  dashboard();
+  fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+  const more = screen.getByRole("button", { name: "More actions for alpha" });
+  fireEvent.click(more);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Security log" }));
+  const dialogs = screen.getAllByRole("dialog");
+  expect(dialogs).toHaveLength(2);
+  fireEvent(dialogs.find(dialog => dialog.getAttribute("aria-label") !== "Bridges")!, new Event("cancel", { cancelable: true }));
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  expect(document.activeElement).toBe(more);
+});
+
+it("drops the load of a computer that stops reporting it, and shows it again later", async () => {
+  vi.useFakeTimers();
+  try {
+    state.load = 91;
+    dashboard();
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("91% busy")).toBeTruthy();
+    state.load = 0;
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.getByText("91% busy")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.queryByText("91% busy")).toBeNull();
+    expect(screen.getByText("Load unavailable")).toBeTruthy();
+    state.load = 12;
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByText("12%")).toBeTruthy();
+  } finally { vi.useRealTimers(); }
 });
 
 it("requests selected terminal usage only while the workspace is displayed", async () => {
@@ -1298,7 +1347,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
     const computer = within(screen.getByRole("region", { name: "alpha" }));
     expect(computer.getByText("Online · no data connection")).toBeTruthy();
-    expect((computer.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((computer.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled).toBe(true);
   });
   it("opens the skills of all computers from Computers and returns there", () => {
     dashboard(false, "paired-account");
@@ -1357,7 +1406,7 @@ describe("inbox answers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Computers" }));
     const card = within(await screen.findByRole("region", { name: "MacBook Air" }));
     expect(card.getByText("Online via alpha")).toBeTruthy();
-    expect((card.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((card.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled).toBe(false);
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "bridge-a"]]));
     fireEvent.click(screen.getByRole("button", { name: "Close bridges" }));
     fireEvent.click(screen.getByRole("button", { name: "Inbox, 1 waiting" }));
@@ -1765,7 +1814,8 @@ describe("jump keys", () => {
   const search = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
   const next = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true });
   const field = () => screen.getByRole("combobox", { name: "Search sessions and actions" });
-  const options = () => screen.getAllByRole("option").map(option => option.textContent);
+  const optionElements = () => within(screen.getByRole("dialog", { name: "Jump to a session" })).getAllByRole("option");
+  const options = () => optionElements().map(option => option.textContent);
   const question = (title: string, receivedAt: number, extra = {}) => ({ activity: "idle", attention: { type: "ask_user", title, message: "", receivedAt, ...extra } }) as SessionActivity;
   const selected = () => screen.getByTestId("terminal").textContent;
 
@@ -1777,7 +1827,7 @@ describe("jump keys", () => {
     fireEvent.change(field(), { target: { value: "web alpha" } });
     expect(options()[0]).toContain("Login page");
     expect(options().join()).not.toContain("Invoice export");
-    expect(field().getAttribute("aria-activedescendant")).toBe(screen.getAllByRole("option")[0].id);
+    expect(field().getAttribute("aria-activedescendant")).toBe(optionElements()[0].id);
     fireEvent.keyDown(field(), { key: "Enter" });
     expect(screen.queryByRole("combobox", { name: "Search sessions and actions" })).toBeNull();
     expect(selected()).toBe("two");

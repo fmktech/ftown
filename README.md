@@ -135,6 +135,10 @@ ftown sessions preview --remove notes.md
 
 A preview can contain up to 12 pages. Each packaged page travels over the session's encrypted connection and runs in an isolated iframe. Closing the pane keeps the registration. Use `ftown sessions preview --clear` to remove it. The [preview guide](docs/session-html-preview/usage.md) covers supported assets, size limits, and live updates.
 
+### Copy and paste
+
+Copy and paste use the clipboard of the computer you sit at, also when the session runs on another one. Paste a PNG, JPEG, GIF, or WebP image (up to 10 MB) into a session with Cmd+V on a Mac or Shift+Insert elsewhere. In a Claude Code session on a computer without a clipboard, such as a server, Ctrl+V does the same. FTown sends it encrypted to the session's computer and pastes the path of the stored file. Images are deleted with their session, or after seven days. Text that Claude Code copies reaches your clipboard while you are working in that terminal; otherwise the dashboard shows a **Copy** button. Choose automatic, always ask, or off under **Copy from terminal** in the account menu. To select text yourself while a program uses the mouse, hold Option on a Mac or Shift elsewhere.
+
 ### Everything else
 
 - Ten coding-agent CLIs plus raw shells as full interactive sessions
@@ -601,7 +605,7 @@ saved and `ftown setup` can retry.
 
 ### Shared agent instructions
 
-Run `ftown setup` on each bridge. Setup adds two file references to the user-level Codex `AGENTS.md` and Claude `CLAUDE.md`, including registered accounts. Existing instructions stay in place. In **Computers**, choose **Edit agent instructions** on an online bridge to edit and save either Markdown file. You can also edit `~/.ftown/global.md` for guidance that applies everywhere and `~/.ftown/bridge.md` for machine-specific details. New agent sessions can read both files offline.
+Run `ftown setup` on each bridge. Setup adds two file references to the user-level Codex `AGENTS.md` and Claude `CLAUDE.md`, including registered accounts. Existing instructions stay in place. In **Computers**, choose **Instructions** on an online bridge to edit and save either Markdown file. You can also edit `~/.ftown/global.md` for guidance that applies everywhere and `~/.ftown/bridge.md` for machine-specific details. New agent sessions can read both files offline.
 
 Each bridge keeps its own files. Paired bridges automatically sync `global.md` over a direct link, checking every 30 seconds. Edits made offline participate when the bridges reconnect. The latest edit wins on both machines. Sync preserves the last-edit timestamp across hops and breaks ties by comparing file contents. Accurate bridge clocks matter. Each file can hold up to 64 KiB of Markdown.
 

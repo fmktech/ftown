@@ -119,6 +119,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
       startupSteps.push('restore');
     } };
     const pullRequestStatuses = {};
+    const sessionImages = {}; const readHostClipboard = () => false;
     const pullRequestReview = {};
     const publishRouter = { handleCommand() {} };
     const resurrection = { resurrectSessions: async () => { startupSteps.push('resurrect'); } };

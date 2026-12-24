@@ -85,6 +85,8 @@ import { HookUsagePersister } from './hook-usage.js';
 import { completePendingIdentityReset } from './identity-reset.js';
 import { resolveDefaultDataDir, resolveFtownHome } from './ftown-home.js';
 import { SessionController } from './session-controller.js';
+import { SessionImages } from './session-images.js';
+import { hostClipboard } from './host-clipboard.js';
 import { createServer } from 'node:http';
 import { generateAccessKey, mintHubJwt } from './solo/solo-auth.js';
 import { DEFAULT_SOLO_PORT, SOLO_USER_ID, type SoloConfig } from './solo/contract.js';
@@ -1387,9 +1389,15 @@ program
         void deliverProject(id, true);
       }));
     }
+    const sessionImages = new SessionImages(store);
+    partialStartup.push(() => sessionImages.close());
+    const readHostClipboard = hostClipboard();
+    // Ask now, so the first session list usually has the answer.
+    readHostClipboard();
     const maintenance = maintenanceTasks({
       'refresh project boards': refreshProjects,
       'check waiting questions': () => coordination.escalateOrphanedParentItems(),
+      'delete old pasted images': () => sessionImages.sweep(),
     });
     const ticketTimer = setInterval(() => {
       if (!ready || updateAdmission.isFrozen) return;
@@ -1415,6 +1423,7 @@ program
         discussionSession: findDiscussionSession, observeProject, security, sessionController, attentionStore, updates, updateEffects, pullRequestStatuses,
         directAddress: () => addressed?.address() ?? null, loopbackPort: hookPort, pullRequestReview,
         modelRouting: () => modelRouting,
+        sessionImages, hostClipboard: readHostClipboard, writeTerminal: (id, data) => runner.write(id, data),
         // Commands may arrive during bootstrap; only board reads resolve this late-bound source.
         get sessionBoard() { return sessionBoard; },
         enqueueSessionMessage: (...args) => localApiServer.enqueueSessionMessage(...args),
