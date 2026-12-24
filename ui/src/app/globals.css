@@ -827,6 +827,12 @@ body {
 .computer-toolbar button:enabled:hover,.computer-toolbar button:focus-visible { background:var(--bg-elevated); color:var(--text-primary); }
 .computer-toolbar button:disabled { cursor:not-allowed; opacity:.4; }
 
+/* Safari on the iPhone zooms the page when a field with text under 16px gets the focus. A phone has no Ctrl or Cmd key. */
+@media (max-width: 767px), (pointer: coarse) {
+  .new-session-dialog :is(textarea, select, input:not([type="checkbox"], [type="radio"])) { font-size: 16px; }
+  .new-session-shortcut { display: none; }
+}
+
 /* Skills of every computer (SkillsPage) */
 .skills-page { width:min(76rem,96vw); height:min(56rem,92dvh); max-width:none; max-height:none; margin:auto; padding:0; overflow:hidden; border:1px solid var(--border-muted); border-radius:14px; background:var(--bg-base); color:var(--text-primary); box-shadow:0 22px 76px #0005; }
 .skills-page[open] { display:flex; flex-direction:column; }
