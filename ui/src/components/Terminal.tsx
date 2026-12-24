@@ -50,6 +50,8 @@ interface TerminalProps {
   onInterrupt?: () => void;
   /** Set while the session's computer is offline: no attach is attempted, input is disabled and this notice is shown. */
   offlineNotice?: string | null;
+  /** Set on a phone: the session bar is then one line, and `menu` shows the details that do not fit. */
+  phoneBar?: { status: ReactNode; menu: (details: string[]) => ReactNode };
   /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
   clipboard?: SessionClipboard;
 }
@@ -107,6 +109,10 @@ const CENTRIFUGO_REASON_TITLES: Record<Exclude<FallbackReason, null>, string> = 
   peer_lost: "Direct connection lost. Terminal connected through your Solo hub.",
 };
 
+const transportModeBadge = (mode: TerminalTransportMode, workspacePath?: string): TransportModeBadgeConfig => mode === 'local' && workspacePath
+  ? { ...TRANSPORT_MODE_BADGES.local, label: workspacePath, title: 'Authenticated workspace terminal' }
+  : TRANSPORT_MODE_BADGES[mode];
+
 function TransportModeBadge({
   mode,
   fallbackReason,
@@ -117,9 +123,7 @@ function TransportModeBadge({
   fallbackReason?: FallbackReason;
 }) {
   if (!mode) return null;
-  const config = mode === 'local' && workspacePath
-    ? { ...TRANSPORT_MODE_BADGES.local, label: workspacePath, title: 'Authenticated workspace terminal' }
-    : TRANSPORT_MODE_BADGES[mode];
+  const config = transportModeBadge(mode, workspacePath);
   const title =
     mode === "centrifugo" && fallbackReason
       ? CENTRIFUGO_REASON_TITLES[fallbackReason]
@@ -156,7 +160,7 @@ function TransportModeBadge({
   );
 }
 
-export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard }, ref) {
+export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({ workspacePath, transport: liveTransport, offlineNotice, sessionId, bridgeId, isRunning, bridgeIdentity, headerActions, sessionName, pullRequestUrl, usage, persistedUsage, onMobileTap, shellType, onInterrupt, clipboard, phoneBar }, ref) {
   // An offline computer is never attached to; clearing the notice restores the transport and the normal attach.
   const transport = offlineNotice ? null : liveTransport;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -582,12 +586,25 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     };
   }, [transport, sessionId, bridgeId, subscribe]);
 
+  const connection = mode && (mode === "connecting" ? "Connecting" : transportModeBadge(mode, workspacePath).label);
+  const tokens = usage && (usage.inputTokens > 0 || usage.outputTokens > 0) ? `${formatTokens(usage.inputTokens)} in · ${formatTokens(usage.outputTokens)} out`
+    : persistedUsage ? formatUsage(persistedUsage) : null;
+
   return (
     <div
       className="flex-1 flex flex-col min-h-0"
       style={{ background: "var(--bg-void)", position: "relative" }}
     >
-      {sessionId && (
+      {sessionId && phoneBar && (
+        <div data-testid="terminal-header" className="flex h-11 shrink-0 items-center gap-2 pl-3" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
+          <span className="inline-flex shrink-0 items-center justify-center" style={{ minWidth: 14 }}>{phoneBar.status}</span>
+          <span className="min-w-0 flex-1 truncate" style={{ fontSize: 13, color: "var(--text-primary)" }}>{sessionName}</span>
+          {mode === "unavailable" && !offlineNotice && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>Not connected</span>}
+          <PullRequestLink url={pullRequestUrl} />
+          {phoneBar.menu([[bridgeIdentity?.name, connection].filter(Boolean).join(" · "), tokens].filter(line => !!line) as string[])}
+        </div>
+      )}
+      {sessionId && !phoneBar && (
         <>
           {/* Terminal header */}
           <div

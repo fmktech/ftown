@@ -52,7 +52,8 @@ import { TerminalCopySheet } from "./TerminalCopySheet";
 import { NewSessionModal, SessionDefaults } from "./NewSessionModal";
 import { CloudConnectionNotice } from "./CloudConnectionNotice";
 import { HeaderTooltip } from "./HeaderTooltip";
-import { SessionHeaderActions } from "./SessionHeaderActions";
+import { SessionBarMenu, SessionHeaderActions, type SessionHeaderActionsProps } from "./SessionHeaderActions";
+import { sessionRowStatus } from "./SessionRowStatus";
 import { SessionConfirmDialog } from "./SessionConfirmDialog";
 import { SessionJump } from "./SessionJump";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
@@ -395,6 +396,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
     ? workspaceComputers.some(computer => computer.connecting || computer.path === "Reconnecting")
     : connectionStatus === "connecting" || (connectionStatus === "connected" && !presenceLoaded) || bridges.some(bridge => securityRuntime?.state(bridge.bridgeId).status === "connecting");
   const computerCount = workspaceComputers?.length ?? bridges.length;
+  const onlineComputers = workspaceComputers ? workspaceComputers.filter(computer => computer.online).length : computerCount;
   const securityBridges = useMemo(() => {
     if (workspaceComputers) return workspaceComputers.map(({ bridgeId, label }) => ({ bridgeId, label,
       security: securityRuntime?.state(bridgeId) ?? { bridgeId, status: "offline" as const, endpoint: null } }));
@@ -648,9 +650,15 @@ PY`;
     if (selectedSessionId) retrySession(selectedSessionId);
   }, [selectedSessionId, retrySession]);
   const selectedTransportMode = selectedSessionId ? transport?.getMode(selectedSessionId) ?? "connecting" : null;
-  const sessionHeaderActions = selectedSession ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions hasPreview={Boolean(selectedPreviewDescriptor)} previewOpen={previewOpen}
-    running={selectedSession.status === "running"} relaunchLabel={sessionRelaunchLabel ?? null}
-    onPreview={() => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }} onStop={handleStopSession} onRelaunch={handleRelaunchSession} hasReview={!!reviewIdentity} onReview={openReview} hasWaiting={attentionMarker !== null && !inboxOpen && !attentionShown} onWaiting={() => { setOpenAttentionFront(false); showAttention(); }} offline={offlineBridges.has(selectedSession.bridgeId)} /></> : null;
+  const sessionActionProps: SessionHeaderActionsProps | null = selectedSession && { hasPreview: Boolean(selectedPreviewDescriptor), previewOpen,
+    running: selectedSession.status === "running", relaunchLabel: sessionRelaunchLabel ?? null,
+    onPreview: () => { setPreviewOpen(true); setOpenAttentionFront(false); if (attentionShown) hideAttention(false); }, onStop: handleStopSession, onRelaunch: handleRelaunchSession, hasReview: !!reviewIdentity, onReview: openReview, hasWaiting: attentionMarker !== null && !inboxOpen && !attentionShown, onWaiting: () => { setOpenAttentionFront(false); showAttention(); }, offline: offlineBridges.has(selectedSession.bridgeId) };
+  const sessionHeaderActions = selectedSession && sessionActionProps ? <><SessionAccountBadge account={selectedSession.account} /><SessionHeaderActions {...sessionActionProps} /></> : null;
+  const phoneSessionBar = !isDesktop && selectedSession && sessionActionProps ? {
+    status: sessionRowStatus(selectedSession, sessionActivity.get(selectedSession.id), selectedOfflineBridge).icon,
+    menu: (details: string[]) => <SessionBarMenu key={selectedSession.id} {...sessionActionProps}
+      details={selectedSession.account && selectedSession.account !== "default" ? [...details, `Account: ${selectedSession.account}`] : details} />,
+  } : undefined;
 
   // Claude's Stop hook does not fire on user interrupt, so a lone ESC leaves the
   // dashboard stuck on "thinking"/"tool_use". Optimistically clear it locally.
@@ -1082,10 +1090,14 @@ PY`;
 
         <div className="ml-auto flex min-w-0 items-center gap-1.5 md:gap-2">
           <div role="group" aria-label="Connection overview" className={`flex items-center gap-1.5 text-[var(--text-muted)] ${workspaceStatus ? "min-w-0" : "shrink-0"}`}>
-            <HeaderTooltip label={workspaceComputers ? `Computers: ${workspaceComputers.filter(b => b.online).length} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
-              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span></button>
+            <HeaderTooltip label={workspaceComputers ? `Computers: ${onlineComputers} online · ${computerCount} total` : `Computers: ${computerCount} connected`} className="flex shrink-0 items-center">
+              <button type="button" className="btn-ghost min-h-11 min-w-11" aria-label="Computers" aria-haspopup="dialog" onClick={() => setShowBridges(true)}><span role="img" aria-label={`${computerCount} bridges; ${readyBridges.length} encrypted connections ready`} className="flex items-center gap-1 text-[11px]">
+                <span className="hidden items-center gap-1 md:flex"><NavigationIcon kind="bridge" /><span>{computerCount}</span></span>
+                <span className="flex items-center gap-1.5 whitespace-nowrap md:hidden"><StatusDot kind={onlineComputers > 0 ? "running" : "disconnected"} pulse={false} />
+                  <span>{workspaceComputers ? `${onlineComputers} of ${computerCount}` : computerCount}<span className="max-[359px]:hidden"> computer{computerCount === 1 ? "" : "s"}</span></span></span>
+              </span></button>
             </HeaderTooltip>
-            {workspaceStatus ? <span role="status" className="min-w-0 truncate">{workspaceStatus}</span> : <>
+            {workspaceStatus ? <span role="status" className="min-w-0 truncate text-[11px] max-md:sr-only">{workspaceStatus}</span> : <>
             <HeaderTooltip label={selectedTransportMode === "local" ? "Local: this computer" : localMode && connectionStatus === "connected" ? "Local: controller connected" : "Local: not in use"} focusable className={`${selectedTransportMode === "local" || localMode ? "flex" : "hidden md:flex"} items-center`}>
               <span role="img" aria-label={selectedTransportMode === "local" ? "Selected terminal: Local" : localMode && connectionStatus === "connected" ? "Local controller connected" : "No selected Local terminal"} style={{ color: selectedTransportMode === "local" || localMode && connectionStatus === "connected" ? "var(--status-running)" : "var(--text-faint)" }}><NavigationIcon kind="local" /></span>
             </HeaderTooltip>
@@ -1573,6 +1585,7 @@ PY`;
             offlineNotice={selectedOfflineNotice}
             bridgeIdentity={selectedSession ? bridgeIdentities.get(selectedSession.bridgeId) : undefined}
             headerActions={sessionHeaderActions}
+            phoneBar={phoneSessionBar}
             sessionName={selectedSession?.name ?? selectedSession?.prompt?.slice(0, 48) ?? null}
             pullRequestUrl={selectedSession?.pullRequestUrl}
             usage={selectedSessionId ? sessionActivity.get(selectedSessionId)?.usage : undefined}
