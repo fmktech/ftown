@@ -18,7 +18,7 @@ where :3000 is taken, or without Linux NSS trust for the fixture certificate:
 cd e2e
 export E2E_DIR="$PWD" E2E_UI_PORT=3001 E2E_PUBLIC_URL=http://localhost:3001
 export COMPOSE_PROJECT_NAME=ftown-e2e-local          # optional: isolate from other checkouts
-set -a; source env.sh; set +a                        # also drops inherited FTOWN_*/TMUX* variables
+set -a; source env.sh; set +a                        # also drops inherited FTOWN_*, TMUX*, CLAUDE_CONFIG_DIR...
 npm ci
 npm run infra:up                                     # needs :8000 :5432 free
 node scripts/setup-db.mjs --reset
@@ -39,8 +39,11 @@ isolated NSS store set up by `scripts/setup-browser-trust.mjs` (needs
 
 Every test bridge (shared or test-owned) runs with a scratch HOME and data dir, a
 private tmux socket directory (`/tmp/ftpk-XXXXXX`, recorded next to its PID) and
-no inherited `FTOWN_*`/`TMUX*` variables; the real `~/.ftown` and tmux server are
-never used, and teardown kills only recorded PIDs and private tmux sockets.
+none of the caller's variables in `scripts/test-env/real-config-env.txt`
+(`FTOWN_*`, `TMUX*`, `CLAUDE_*`, `CODEX_*`, `XDG_*_HOME` and others); the real
+`~/.ftown`, harness settings and tmux server are never used, and teardown kills
+only recorded PIDs and private tmux sockets. In a spec, start CLI children with
+`isolatedEnv(home, { NAME: value })`, never with `...process.env`.
 
 ## Cleanup
 

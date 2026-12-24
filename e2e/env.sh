@@ -4,15 +4,21 @@
 # Usage: `set -a; source e2e/env.sh; set +a` from the repo root, with E2E_DIR set.
 : "${E2E_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
-# Never inherit a REAL bridge's or tmux server's coordinates (e.g. when the run is
-# started from inside an ftown session: FTOWN_DATA_DIR, FTOWN_BRIDGE_POINTER,
-# FTOWN_HOOK_*, FTOWN_SESSION_ID, TMUX…). CLI children spawned by specs would
-# otherwise resolve the production bridge instead of the test bridge.
-# (Portable: bash and zsh.)
-for __e2e_name in $(env | awk -F= '/^(FTOWN_[A-Za-z0-9_]*|TMUX|TMUX_PANE|TMUX_TMPDIR)=/ { print $1 }'); do
-  unset "$__e2e_name"
-done
-unset __e2e_name
+# Never inherit a REAL bridge's or tmux server's coordinates, or the folders of a
+# real harness configuration (e.g. when the run is started from inside an ftown
+# session: FTOWN_*, TMUX, CLAUDE_CONFIG_DIR, CODEX_HOME...). HOME overrides do not
+# change those. (Portable: bash and zsh.)
+# Playwright itself still needs its browsers, which it finds through XDG_CACHE_HOME.
+__e2e_browsers="${PLAYWRIGHT_BROWSERS_PATH:-}"
+if [ -z "$__e2e_browsers" ] && [ -n "${XDG_CACHE_HOME:-}" ] && [ "$(uname -s)" = Linux ]; then
+  __e2e_browsers="$XDG_CACHE_HOME/ms-playwright"
+fi
+. "$E2E_DIR/../scripts/test-env/real-config-env.sh"
+drop_real_config_env || return 1
+if [ -n "$__e2e_browsers" ]; then export PLAYWRIGHT_BROWSERS_PATH="$__e2e_browsers"; fi
+unset __e2e_browsers
+# `set -a` would export these to every child; start-services.sh sources them again.
+unset -f drop_real_config_env run_isolated; unset __real_config_env_list
 
 # Ports. The defaults are the CI values; override them locally when a port is
 # taken (e.g. `E2E_UI_PORT=3001 E2E_PUBLIC_URL=http://localhost:3001`). Centrifugo

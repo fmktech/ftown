@@ -1,3 +1,4 @@
+import '../../scripts/test-env/isolate-process.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';

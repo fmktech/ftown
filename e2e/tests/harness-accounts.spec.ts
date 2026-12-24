@@ -7,12 +7,13 @@ import { test } from "../helpers/fixtures";
 import { login, waitForBridgeOnline } from "../helpers/app";
 import { bridgeApiFetch, readBridgePointer } from "../helpers/bridge-api";
 import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 
 async function accounts(...args: string[]): Promise<void> {
   await execute(process.execPath, [join(E2E_DIR, "..", "bridge", "dist", "ftown-cli.js"), "accounts", ...args], {
-    env: { ...process.env, HOME: BRIDGE_HOME },
+    env: isolatedEnv(BRIDGE_HOME),
     timeout: 10_000,
   });
 }
@@ -68,7 +69,9 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
       const row = page.locator('#dashboard-sidebar button[data-session-select]').filter({ has: page.getByText(name, { exact: true }) });
       const badge = row.locator(".bridge-owner");
-      await expect(badge).toHaveText(/^[A-Z]+$/);
+      await expect(badge.locator(".bridge-index")).toHaveText(/^[A-Z]+$/);
+      // A phone row has the room for the computer's name; the desktop sidebar shows its letter.
+      await expect(badge.locator(viewport.name === "mobile" ? ".bridge-owner-name" : ".bridge-index")).toBeVisible();
       await badge.hover();
       expect(await badge.getAttribute("title")).toBeTruthy();
       await expect(row.getByLabel(`Account: ${accountId}`, { exact: true })).toBeVisible();

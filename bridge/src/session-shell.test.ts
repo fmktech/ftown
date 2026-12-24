@@ -1,3 +1,4 @@
+import '../../scripts/test-env/isolate-process.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';

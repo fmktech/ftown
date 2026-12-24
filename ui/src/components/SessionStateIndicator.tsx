@@ -1,7 +1,7 @@
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { StatusDot } from "@/lib/StatusDot";
 import type { SessionStatus } from "@/types";
-import { offlineLabel, type OfflineBridge } from "@/lib/session-reachability";
+import { formatLastSeen, offlineLabel, type OfflineBridge } from "@/lib/session-reachability";
 
 type Activity = SessionActivity["activity"];
 
@@ -34,14 +34,14 @@ interface SessionStateIndicatorProps {
   offline?: OfflineBridge;
 }
 
-/** Grey "Offline · last seen 5m ago" badge for sessions whose computer cannot be reached. */
+/** Grey "Offline 5m" badge for sessions whose computer cannot be reached; the full sentence is its accessible name. */
 export function OfflineBadge({ bridge }: { bridge: OfflineBridge }) {
   const label = offlineLabel(bridge);
   return (
     <span role="status" aria-label={label} title={label} data-offline-badge=""
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-faint)]">
-      <StatusDot kind="disconnected" pulse={false} />
-      {label}
+      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[var(--text-muted)]">
+      <span className="inline-flex justify-center" style={{ minWidth: 14 }}><StatusDot kind="disconnected" pulse={false} /></span>
+      <span aria-hidden="true">Offline{bridge.lastSeen ? ` ${formatLastSeen(bridge.lastSeen).replace(/ ago$/, "")}` : ""}</span>
     </span>
   );
 }
@@ -85,7 +85,8 @@ export function SessionStateIndicator({
   }
 
   if (status === "running" && activity === "idle") {
-    return <StatusDot kind="pending" pulse={false} title={label} />;
+    // Grey: amber is kept for sessions that need the user.
+    return <StatusDot kind="disconnected" pulse={false} title={label} />;
   }
 
   return <StatusDot kind={status} pulse={false} title={label} />;

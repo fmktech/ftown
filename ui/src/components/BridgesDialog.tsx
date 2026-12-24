@@ -29,6 +29,8 @@ interface Props {
   connect?: (id: string) => void;
   create: (id: string) => void;
   instructions: (id: string) => void;
+  /** Opens the skills of all computers. */
+  skills?: () => void;
   updates: (id: string) => void;
   security: (id: string) => void;
   routing: (id: string) => void;
@@ -59,7 +61,7 @@ function ActionIcon({ action }: { action: "create" | "updates" | "routing" | "in
   return <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={paths[action]} /></svg>;
 }
 
-export function BridgesDialog({ computers, resources, connect, create, updates, security, routing, instructions, close }: Props) {
+export function BridgesDialog({ computers, resources, connect, create, updates, security, routing, instructions, skills, close }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -69,6 +71,7 @@ export function BridgesDialog({ computers, resources, connect, create, updates, 
   const gib = (bytes: number) => (bytes / 2 ** 30).toLocaleString(undefined, { maximumFractionDigits: 1 });
   return <dialog ref={ref} aria-label="Bridges" onCancel={event => { event.preventDefault(); close(); }} className="computers-dialog">
     <header className="computers-heading"><div><h2>Computers</h2><p>{computers.filter(b => b.online).length} online · {computers.length} total</p></div>
+      {skills && computers.length > 0 && <button type="button" className="btn-ghost ml-auto min-h-11" onClick={skills}>Skills</button>}
       <button className="btn-ghost min-h-11 min-w-11" aria-label="Close bridges" onClick={close}>×</button></header>
     {!computers.length && <p className="p-5">No known bridges.</p>}
     <div className="computers-list">{computers.map(bridge => {

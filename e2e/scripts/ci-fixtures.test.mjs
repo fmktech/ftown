@@ -2,12 +2,13 @@
 // (The old registration-fixture tests are gone: there is no registerUser/register route any more.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import * as nodeCrypto from 'node:crypto';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
+import * as realConfigEnv from '../../scripts/test-env/real-config-env.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const require = createRequire(path.join(repo, 'ui/package.json'));
@@ -29,6 +30,9 @@ function helper(relative, imports, globals = {}) {
   return module.exports;
 }
 
+// The helper module reads the real process.env by default; give it the fixture's.
+const testEnv = env => ({ ...realConfigEnv, isolatedEnv: (home, overrides) => realConfigEnv.isolatedEnv(home, overrides, env) });
+
 const root = '/isolated task/ftown';
 const e2e = path.join(root, 'e2e');
 
@@ -39,6 +43,7 @@ function playwrightConfig(browserHome, platform = 'linux', ci = true) {
     'node:fs': { existsSync: () => false, readFileSync: () => { throw new Error('unexpected read'); } },
     'node:path': path,
     './helpers/config': { E2E_DIR: e2e, UI_BASE_URL: 'http://localhost:3001' },
+    '../scripts/test-env/real-config-env.mjs': realConfigEnv,
   }, { process: { platform, env: { ...(ci ? { CI: 'true' } : {}), ...(browserHome === undefined ? {} : { E2E_BROWSER_HOME: browserHome }) } } }).default;
 }
 
@@ -95,14 +100,16 @@ function ledgerBridge(env = {}, uid = 501) {
     'node:child_process': {}, 'node:fs': {}, 'node:fs/promises': {}, 'node:path': path,
     'node:util': { promisify: fn => fn },
     './config': { E2E_DIR: e2e, UI_BASE_URL: 'http://localhost:3001' },
+    '../../scripts/test-env/real-config-env.mjs': testEnv(env),
   }, { process: { env, getuid: () => uid } });
 }
 
-test('isolatedBridgeEnv drops inherited FTOWN_*, tmux, and OpenCode config location', () => {
+test('isolatedBridgeEnv drops inherited FTOWN_*, tmux and harness configuration variables', () => {
   const { isolatedBridgeEnv } = ledgerBridge({
     HOME: '/unowned', USERPROFILE: '/unowned', FTOWN_DATA_DIR: '/unowned/data', FTOWN_PUBLIC_URL: 'x', FTOWN_ANYTHING: '1',
     TMUX: '/tmp/tmux-1/default,1,0', TMUX_PANE: '%3', TMUX_TMPDIR: '/unowned/tmux', KEEP: 'preserved', PATH: '/bin',
     XDG_CONFIG_HOME: '/unowned/.config', OPENCODE_CONFIG_DIR: '/unowned/opencode',
+    CLAUDE_CONFIG_DIR: '/unowned/claude', CODEX_HOME: '/unowned/codex', XDG_DATA_HOME: '/unowned/share',
   });
   const env = isolatedBridgeEnv('/h', '/tmp/ftpk-abc123');
   assert.equal(env.TMUX, undefined);
@@ -110,7 +117,7 @@ test('isolatedBridgeEnv drops inherited FTOWN_*, tmux, and OpenCode config locat
   assert.equal(env.FTOWN_PUBLIC_URL, undefined);
   assert.equal(env.FTOWN_ANYTHING, undefined);
   assert.equal(env.XDG_CONFIG_HOME, undefined);
-  assert.equal(env.OPENCODE_CONFIG_DIR, undefined);
+  for (const name of ['OPENCODE_CONFIG_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_DATA_HOME']) assert.equal(env[name], undefined, name);
   assert.equal(env.KEEP, 'preserved');
   assert.equal(env.PATH, '/bin');
   assert.equal(env.HOME, '/h');
@@ -120,10 +127,14 @@ test('isolatedBridgeEnv drops inherited FTOWN_*, tmux, and OpenCode config locat
   assert.deepEqual(Object.keys(env).filter(k => k.startsWith('FTOWN_')), ['FTOWN_DATA_DIR']);
 });
 
-test('shared bridge startup drops the same OpenCode config location', () => {
-  const script = readFileSync(path.join(repo, 'e2e/scripts/start-services.sh'), 'utf8');
-  const isolation = script.slice(script.indexOf('run_isolated()'), script.indexOf('start_bridge()'));
-  assert.match(isolation, /OPENCODE_CONFIG_DIR\|XDG_CONFIG_HOME\) unset/);
+test('no e2e file hands an unfiltered process.env to a child', () => {
+  const allowed = new Set(['playwright.config.ts', 'scripts/setup-browser-trust.mjs']); // browser and certutil only, with their own HOME
+  const files = readdirSync(path.join(repo, 'e2e'), { recursive: true })
+    .filter(file => /^(capture|helpers|scripts|tests)\/.*\.(ts|mjs)$|^[^/]+\.ts$/.test(file) && !file.endsWith('.test.mjs'));
+  assert.ok(files.includes('tests/session-tools.spec.ts'));
+  for (const file of files.filter(file => !allowed.has(file))) {
+    assert.doesNotMatch(readFileSync(path.join(repo, 'e2e', file), 'utf8'), /\.\.\.process\.env|\benv: process\.env/, `${file}: use isolatedEnv or isolatedBridgeEnv`);
+  }
 });
 
 test('tmuxSocket accepts only /tmp/ftpk-XXXXXX directories', () => {
@@ -159,6 +170,7 @@ test('isolated bridge readiness waits for the marker and reports timeout or exit
     'node:child_process': {}, 'node:fs': {}, 'node:fs/promises': {}, 'node:path': path,
     'node:util': { promisify: fn => fn },
     './config': { E2E_DIR: e2e, UI_BASE_URL: 'http://localhost:3001' },
+    '../../scripts/test-env/real-config-env.mjs': testEnv({}),
   }, { process: { env: {}, getuid: () => 501 }, setTimeout });
   let output = 'pairing complete';
   let pending = true;
@@ -185,6 +197,7 @@ test('replacement bridge keeps the exact entrypoint, no removed flags, isolated 
   const { isolatedBridgeEnv } = helper('e2e/helpers/ledger-bridge.ts', {
     'node:child_process': {}, 'node:fs': {}, 'node:fs/promises': {}, 'node:path': path, 'node:util': { promisify: fn => fn },
     './config': { E2E_DIR: e2e, UI_BASE_URL: 'http://localhost:3001' },
+    '../../scripts/test-env/real-config-env.mjs': testEnv(proc.env),
   }, { process: proc });
   const { restartBridge } = helper('e2e/helpers/bridge-process.ts', {
     'node:child_process': { spawn: (...args) => { spawned.push(args); return { pid: 901, unref() { unreferenced = true; } }; } },

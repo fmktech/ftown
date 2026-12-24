@@ -1,3 +1,4 @@
+import '../../scripts/test-env/isolate-process.mjs';
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { loadOrCreateIdentity } from './security/bridge/identity.js';

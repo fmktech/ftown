@@ -22,6 +22,7 @@ import { startWorkspaceNativeControl } from './native-client-bridge.js';
 import { startNativeDashboard } from './native-client-dashboard.js';
 import { requestNativeBridge, startNativeClientListener } from './native-client-protocol.js';
 import { WorkspaceRuntime } from './runtime.js';
+import { isolatedEnv } from '../../../scripts/test-env/real-config-env.mjs';
 
 // Only ends a hung run. The test starts the CLI seven times, one after another: 5 s on an idle machine, 17 s with eight copies on three
 // cores, and over 30 s on a busier one.
@@ -130,9 +131,10 @@ test('an approved native client reads and controls a strict bridge through the l
   await t.test('the writer can open and reopen a strict browser dashboard using one command', async () => {
     const args = ['--import', 'tsx', fileURLToPath(new URL('../ftown-cli.ts', import.meta.url)), 'dashboard', '--data-dir', writerDir];
     const command = promisify(execFile);
-    await assert.rejects(command(process.execPath, args), /Use --enroll-local to approve/);
+    const env = isolatedEnv(writerDir);
+    await assert.rejects(command(process.execPath, args, { env }), /Use --enroll-local to approve/);
     async function openLocal(...extra: string[]) {
-      const proc = spawn(process.execPath, [...args, ...extra], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const proc = spawn(process.execPath, [...args, ...extra], { env, stdio: ['ignore', 'pipe', 'pipe'] });
       const closed = once(proc, 'close');
       let stderr = '';
       proc.stderr.on('data', chunk => { stderr += chunk; });

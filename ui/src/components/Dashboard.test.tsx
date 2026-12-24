@@ -200,7 +200,37 @@ describe("dashboard after recurring automation retirement", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Regular shell/ }));
     expect(screen.getByTestId("terminal").textContent).toBe("ordinary");
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(state.stopSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
     expect(state.stopSession).toHaveBeenCalledWith("ordinary");
+  });
+
+  it("asks before the row menu stops or removes a session, and does nothing on no", async () => {
+    dashboard();
+    const choose = async (item: string) => {
+      fireEvent.contextMenu(await screen.findByRole("button", { name: /Regular shell/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: item }));
+    };
+    await choose("Stop");
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Stop “Regular shell”?" })).getByRole("button", { name: "Keep running" }));
+    expect(screen.queryByRole("dialog", { name: /Regular shell/ })).toBeNull();
+    expect(state.stopSession).not.toHaveBeenCalled();
+    await choose("Remove");
+    expect(state.removeSession).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Remove “Regular shell”?" })).getByRole("button", { name: "Remove session" }));
+    expect(state.removeSession).toHaveBeenCalledWith("ordinary", undefined, expect.any(Boolean));
+  });
+
+  it("closes the stop question when the session ends by itself", async () => {
+    dashboard();
+    fireEvent.contextMenu(await screen.findByRole("button", { name: /Regular shell/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+    expect(screen.getByRole("dialog", { name: "Stop “Regular shell”?" })).toBeTruthy();
+    state.sessions = state.sessions.map(row => row.id === "ordinary" ? { ...row, status: "completed" as const } : row);
+    // Any dashboard render picks up the new list, as a session update does.
+    fireEvent.click(screen.getByRole("button", { name: "Create a new session" }));
+    expect(screen.queryByRole("dialog", { name: /Regular shell/ })).toBeNull();
+    expect(state.stopSession).not.toHaveBeenCalled();
   });
 });
 
@@ -1007,6 +1037,17 @@ describe("inbox answers", () => {
     expect(computer.getByText("Online · no data connection")).toBeTruthy();
     expect((computer.getByRole("button", { name: "Create session" }) as HTMLButtonElement).disabled).toBe(true);
   });
+  it("opens the skills of all computers from Computers and returns there", () => {
+    dashboard(false, "paired-account");
+    fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Bridges" })).getByRole("button", { name: "Skills" }));
+    const skills = within(screen.getByRole("dialog", { name: "Skills" }));
+    expect(skills.getByRole("option", { name: "alpha" })).toBeTruthy();
+    expect(skills.getAllByText("Offline or not connected. Its skills are not known.").length).toBeGreaterThan(0);
+    fireEvent.click(skills.getByRole("button", { name: "Close skills" }));
+    expect(screen.queryByRole("dialog", { name: "Skills" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Bridges" })).toBeTruthy();
+  });
   it("shows a directly reachable computer online and enables its pending answer when direct commands become available", async () => {
     const notice = { type: "agent_needs_input" as const, title: "Codex quota", message: "Choose a budget", receivedAt: 10, attentionId: "quota-1",
       prompt: { channel: "mail" as const, questions: [{ question: "When should I pause?", options: [{ label: "At 40%" }], multiSelect: false, allowText: false }] } };
@@ -1206,12 +1247,14 @@ describe("navigation and selected-session actions", () => {
       const header = screen.getByRole("group", { name: "Selected session actions" });
       expect(within(header).getAllByRole("button")).toHaveLength(1);
       fireEvent.click(within(header).getByRole("button", { name: action }));
+      if (action === "Stop") fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
       expect(action === "Stop" ? state.stopSession : state.retrySession).toHaveBeenLastCalledWith(id);
       if (!desktop) {
         fireEvent.click(screen.getByRole("tab", { name: /^Workspace/ }));
         const workspaceHeader = screen.getByRole("region", { name: "Selected session header" });
         expect(screen.getAllByRole("group", { name: "Selected session actions" })).toHaveLength(1);
         fireEvent.click(within(workspaceHeader).getByRole("button", { name: action }));
+        if (action === "Stop") fireEvent.click(screen.getByRole("button", { name: "Stop session" }));
         expect(action === "Stop" ? state.stopSession : state.retrySession).toHaveBeenLastCalledWith(id);
       }
     }

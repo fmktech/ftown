@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { E2E_DIR, UI_BASE_URL } from "./config";
+import { isolatedEnv } from "../../scripts/test-env/real-config-env.mjs";
 
 const execute = promisify(execFile);
 const BRIDGE_DIST = join(E2E_DIR, "..", "bridge", "dist");
@@ -58,21 +59,12 @@ export function readSharedBridgeLog(name: "bridge" | "bridge-2"): string {
 }
 
 /**
- * Environment for a test bridge. Inherited FTOWN_* / tmux variables are dropped
- * (they could name the real bridge or tmux server). OpenCode config location
- * is dropped too: a host often sets XDG_CONFIG_HOME to its own ~/.config, which
- * does not follow the HOME override. Setup and readiness both resolve the
- * OpenCode skill link from that variable, so two scratch homes would share one
- * symlink and the second setup would repoint it.
+ * Environment for a test bridge: nothing that names the caller's real bridge,
+ * tmux server or harness configuration (scripts/test-env/real-config-env.txt),
+ * plus this bridge's scratch HOME, data dir and tmux socket dir.
  */
 export function isolatedBridgeEnv(home: string, tmuxDir: string): NodeJS.ProcessEnv {
-  const inherited: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith("FTOWN_") || key === "TMUX" || key === "TMUX_PANE" || key === "TMUX_TMPDIR") continue;
-    if (key === "OPENCODE_CONFIG_DIR" || key === "XDG_CONFIG_HOME") continue;
-    inherited[key] = value;
-  }
-  return { ...inherited, HOME: home, USERPROFILE: home, FTOWN_DATA_DIR: join(home, ".ftown", "data"), TMUX_TMPDIR: tmuxDir };
+  return isolatedEnv(home, { FTOWN_DATA_DIR: join(home, ".ftown", "data"), TMUX_TMPDIR: tmuxDir });
 }
 
 /** The bridge's private tmux server, always by its explicit socket path (never the default socket). */
