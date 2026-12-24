@@ -68,7 +68,9 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "
       if (viewport.name === "mobile") await page.getByRole("tab", { name: "Workspace", exact: true }).click();
       const row = page.locator('#dashboard-sidebar button[data-session-select]').filter({ has: page.getByText(name, { exact: true }) });
       const badge = row.locator(".bridge-owner");
-      await expect(badge).toHaveText(/^[A-Z]+$/);
+      await expect(badge.locator(".bridge-index")).toHaveText(/^[A-Z]+$/);
+      // A phone row has the room for the computer's name; the desktop sidebar shows its letter.
+      await expect(badge.locator(viewport.name === "mobile" ? ".bridge-owner-name" : ".bridge-index")).toBeVisible();
       await badge.hover();
       expect(await badge.getAttribute("title")).toBeTruthy();
       await expect(row.getByLabel(`Account: ${accountId}`, { exact: true })).toBeVisible();

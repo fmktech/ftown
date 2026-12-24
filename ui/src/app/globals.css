@@ -728,9 +728,11 @@ body {
   pointer-events: auto;
 }
 @media (max-width: 767px), (pointer: coarse) {
+  /* A full-size hit area that grows into the row's padding instead of making its second line 44px tall. */
   .pr-review-badge-reserve, .pr-review-badge-button {
     min-width: 44px;
     min-height: 44px;
+    margin-block: -8px -9px;
   }
 }
 
@@ -791,6 +793,11 @@ body {
 .bridge-owner { display:inline-flex; align-items:center; flex:none; gap:5px; color:var(--text-muted); }
 .bridge-index { display:inline-flex; align-items:center; padding:0 4px; border:1px solid var(--border-muted); border-radius:4px; color:var(--text-muted); font:10px/15px var(--font-mono); font-variant-numeric:tabular-nums; }
 .bridge-owner-full { max-width:min(16ch,30vw); font-size:11px; }
+.bridge-owner-responsive .bridge-owner-name { display:none; max-width:16ch; font-size:11px; }
+@media (max-width: 767px) {
+  .bridge-owner-responsive .bridge-owner-name { display:inline-block; }
+  .bridge-owner-responsive .bridge-index { display:none; }
+}
 .bridge-owner-name,.computer-card header strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .computers-dialog { width:min(34rem,94vw); max-height:84dvh; margin:auto; overflow:auto; border:1px solid var(--border-muted); border-radius:14px; background:var(--bg-base); color:var(--text-primary); box-shadow:0 22px 76px #0005; }
 .computers-dialog::backdrop { background:#0008; }

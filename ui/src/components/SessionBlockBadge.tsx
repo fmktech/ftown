@@ -27,9 +27,14 @@ function clock(iso: string): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+/** Local clock time at which the block ends, or an empty string when it is not known. */
+export function blockResetClock(block: SessionBlock): string {
+  return block.resetAt ? clock(block.resetAt) : "";
+}
+
 export function SessionBlockBadge({ block }: { block: SessionBlock }) {
   const label = blockReasonLabel(block.reason);
-  const reset = block.resetAt ? clock(block.resetAt) : "";
+  const reset = blockResetClock(block);
   const text = reset ? `${label} · resets ${reset}` : label;
   return (
     <span
