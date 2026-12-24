@@ -40,7 +40,8 @@ import { PreviewChatStore } from './preview-chat.js';
 import { LocalApiServer, type BridgeLifecycle } from './local-api-server.js';
 import { parsePeerSessions, startPeerSessionCache, startPeerProjectDirectory } from './peer-session-cache.js';
 import { hostResourceSampler } from './host-resources.js';
-import { createSkillService, scanSkills } from './skill-inventory.js';
+import { createSkillService, scanSkills, type SkillService } from './skill-inventory.js';
+import { createSkillSharing, type SkillSharing } from './skill-sharing.js';
 import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHierarchyWrites } from './session-parent.js';
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
@@ -1420,7 +1421,11 @@ program
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
     const hostResources = hostResourceSampler(dataDir);
-    const skills = createSkillService({ scan: project => scanSkills({ bridgeId, project }) });
+    const sharing = createSkillSharing({ bridgeId, onChange: () => skills.changed() });
+    // A crash can leave a harness without a skill for the moment. Nothing else is changed in harness folders at the start.
+    void sharing.resume().then(ended => { if (ended) console.log(`[Bridge] Interrupted change of a shared skill: ${ended}`); },
+      error => console.warn(`[Bridge] An interrupted change of a shared skill could not be ended: ${error instanceof Error ? error.message : String(error)}`));
+    const skills: SkillService & { sharing: SkillSharing } = { ...createSkillService({ scan: project => scanSkills({ bridgeId, project, changing: sharing.changing }) }), sharing };
     const dispatchCommand = async (message: VerifiedApplication): Promise<ApplicationJson> => {
       if (!ready) return { type: 'command_response', response: { requestId: message.envelope.messageId, success: false, error: 'bridge_offline' } };
       const route = message.application.route;
