@@ -161,10 +161,10 @@ const MAX_ASKED = 4;
 /** A waiting question is given to the human once its manager has not been reached for this long, asked or not. */
 const MAX_UNREACHED_MS = 3 * 60_000;
 
-/** A parent can still answer routed items only under the same checks decideRoute applies. */
+/** The checks decideRoute applies to a parent, except that one that is starting keeps the questions it has. */
 function parentCanAnswer(parent: Session | undefined, deps: EscalateOrphanedParentItemsDeps): boolean {
   if (!parent) return false;
-  if (parent.status !== 'running') return false;
+  if (parent.status !== 'running' && parent.status !== 'pending') return false;
   if (parent.shellType === 'shell') return false;
   if (deps.isParentRunning && !deps.isParentRunning(parent)) return false;
   return true;

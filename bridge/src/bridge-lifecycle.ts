@@ -29,6 +29,7 @@ function pointer({ dataDir, pointerPath }: Locations) {
 
 /** For a request that is not repeated: a healthy bridge on a busy computer can need more than a second to answer. */
 const ANSWER_MS = 10_000;
+const STARTING_MS = 5_000;
 
 async function lifecycle(target: NonNullable<ReturnType<typeof pointer>>, method: 'GET' | 'POST', body?: object, timeout = 1_000) {
   return fetch(`http://127.0.0.1:${target.port}/api/bridge/process`, {
@@ -37,8 +38,16 @@ async function lifecycle(target: NonNullable<ReturnType<typeof pointer>>, method
   }).catch(() => undefined);
 }
 
-async function running(target: NonNullable<ReturnType<typeof pointer>>, response?: Response) {
-  response ??= await lifecycle(target, 'GET');
+/** The state of the bridge, asked patiently: a bridge that is still starting answers 426, like one that is too old to know this address. */
+async function askState(target: NonNullable<ReturnType<typeof pointer>>, startingMs: number) {
+  const ask = () => lifecycle(target, 'GET', undefined, ANSWER_MS);
+  let response = await ask();
+  for (const until = Date.now() + startingMs; response?.status === 426 && Date.now() < until; response = await ask()) await delay(100);
+  return response;
+}
+
+async function running(target: NonNullable<ReturnType<typeof pointer>>, given?: Promise<Response | undefined>) {
+  const response = await (given ?? lifecycle(target, 'GET'));
   if (!response?.ok) return;
   const state = await response.json().catch(() => undefined);
   if (state?.pid === target.pid && typeof state.ready === 'boolean') return state as { pid: number; ready: boolean; version?: string; restart?: boolean };
@@ -83,7 +92,7 @@ export async function runBridgeStart(argv: string[], launch: (args: string[]) =>
   const paths = locations(args);
   assertNoRestart(paths);
   const existing = pointer(paths);
-  if (existing && await running(existing)) {
+  if (existing && await running(existing, askState(existing, STARTING_MS))) {
     console.log(`Bridge already running (PID ${existing.pid}).`);
     const option = args.filter(arg => arg === '--allow-updates' || arg === '--no-allow-updates').at(-1);
     if (option) console.log(`${option} was not applied. To apply it, run ftown restart ${option}.`);
@@ -175,7 +184,7 @@ function restartOptions(args: string[]) {
 
 /** The running bridge prepares its successor itself, so its options and environment never pass through this command. */
 export async function restartBridge(argv: string[], launch: (args: string[]) => Promise<number>, deps = {
-  start: spawn, startingMs: 5_000, exitMs: 30_000, readyMs: 60_000,
+  start: spawn, startingMs: STARTING_MS, exitMs: 30_000, readyMs: 60_000,
 }): Promise<number> {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(`${RESTART_USAGE}\n\nRestarts the background bridge with the options and environment it was started with.\n` +
@@ -190,12 +199,9 @@ export async function restartBridge(argv: string[], launch: (args: string[]) => 
   assertNoRestart(paths);
   const target = pointer(paths);
   if (!target || !alive(target.pid)) return runBridgeStart(start, launch, true, deps.start);
-  const ask = () => lifecycle(target, 'GET', undefined, ANSWER_MS);
-  let probe = await ask();
-  // A bridge that is still starting answers 426 too, like one that is too old to know this address.
-  for (const until = Date.now() + deps.startingMs; probe?.status === 426 && Date.now() < until; probe = await ask()) await delay(100);
+  const probe = await askState(target, deps.startingMs);
   if (!probe) throw new Error(`The bridge (PID ${target.pid}) does not respond. If it is no longer running, use ftown start. See ${paths.logPath}`);
-  if (!(await running(target, probe))?.restart)
+  if (!(await running(target, Promise.resolve(probe)))?.restart)
     throw new Error('The running bridge is older and cannot restart itself. This one time, run ftown stop and then ftown start. ' +
       'Give your start options again, and run it in a shell that has your settings. If the bridge has only just started, try again in a moment.');
   const response = await lifecycle(target, 'POST', { action: 'restart', allowUpdates, force: force || undefined }, 90_000);

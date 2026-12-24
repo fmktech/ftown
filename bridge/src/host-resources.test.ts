@@ -73,3 +73,20 @@ test('returns a validated owner reading and keeps unavailable capacity unknown',
   assert.equal(await peerResources(response('b'), 'a'), null);
   assert.equal(await peerResources({ http: async () => { throw new Error('offline'); } }, 'a'), null);
 });
+
+test('after a pause the load is measured now, not averaged over the pause', async t => {
+  let idle = 0, user = 0;
+  t.mock.method(os, 'cpus', () => [{ times: { idle, user, nice: 0, sys: 0, irq: 0 } }]);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  const sample = hostResourceSampler(tmpdir());
+  // Three idle hours, then a busy computer.
+  idle += 3 * 3_600_000; t.mock.timers.setTime(1_000_000 + 3 * 3_600_000);
+  const paused = sample();
+  user += 200; idle += 50; t.mock.timers.tick(250);
+  assert.equal((await paused).cpuPercent, 80);
+  // Regular readings average over the time since the last one, without waiting.
+  user += 5_000; idle += 5_250; t.mock.timers.tick(10_250);
+  assert.equal((await sample()).cpuPercent, 50);
+});

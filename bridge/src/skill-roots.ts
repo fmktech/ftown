@@ -108,7 +108,7 @@ export const SKILL_HARNESSES = Object.keys(SKILL_FOLDERS) as SkillHarness[];
 export interface RootReader extends SkillReader { depth: number }
 export interface SkillRoot { path: string; source: SkillSource; readers: RootReader[] }
 
-const realFolder = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
+export const realFolder = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
 /**
  * Each harness's configuration folders: the default one and every registered account. A session of an account names that
  * account's folder in the environment; the default is then still the standard folder.

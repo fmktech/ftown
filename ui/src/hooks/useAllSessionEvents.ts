@@ -751,7 +751,6 @@ export function useAllSessionEvents(
             ? extractToolLabel(msg.eventName, msg.data)
             : undefined;
 
-        if (clearsAttention && current.attention?.attentionSequence) markClosed(sessionId, current.attention);
         const incomingSequence = attention?.attentionSequence;
         const known = canonical.current.get(sessionId);
         const olderExplicit = !!attention && incomingSequence !== undefined && (isClosedEvent(sessionId, attention)

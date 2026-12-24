@@ -173,6 +173,35 @@ describe("paste", () => {
     await waitFor(() => expect(t.bytes()).toEqual([`/data/${PNG.length}.png`, `/data/${PNG.length + 4}.png`]));
   });
 
+  it("keeps the order of pastes in one session, and does not let one session hold up another", async () => {
+    let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
+    const t = setup({ handler: async command => {
+      const { sessionId, totalBytes } = command.payload as { sessionId: string; totalBytes: number };
+      if (sessionId === "s1" && totalBytes === PNG.length) await held;
+      return { requestId: command.requestId, success: true, data: { state: "complete", path: `/data/${sessionId}-${totalBytes}.png` } };
+    } });
+    t.paste("", [picture()]);
+    t.paste("", [new File([PNG, "more"], "b.png")]);
+    await waitFor(() => expect(t.commands).toHaveLength(1));
+    t.select("s2"); t.paste("", [picture()]);
+    await waitFor(() => expect(t.bytes()).toEqual([`/data/s2-${PNG.length}.png`]));
+    t.select("s1"); release();
+    await waitFor(() => expect(t.bytes().slice(1)).toEqual([`/data/s1-${PNG.length}.png`, `/data/s1-${PNG.length + 4}.png`]));
+  });
+
+  it("keeps the error of one session when a paste into another one succeeds, until its own next paste", async () => {
+    let full = true;
+    const t = setup({ handler: async command => (command.payload as { sessionId: string }).sessionId === "s1" && full
+      ? { requestId: command.requestId, success: false, error: "RAW", data: { code: "session_unavailable" } } : stored(command) });
+    t.paste("", [picture()]);
+    await notice("Session s1 is no longer running. The image was not pasted.");
+    t.select("s2"); t.paste("", [picture()]);
+    await waitFor(() => expect(t.bytes()).toHaveLength(1));
+    expect(screen.getByText("Session s1 is no longer running. The image was not pasted.")).toBeTruthy();
+    full = false; t.select("s1"); t.paste("", [picture()]);
+    await notice("Image pasted");
+  });
+
   it.each([
     ["session_unavailable", "Session s1 is no longer running. The image was not pasted."],
     ["no_data_connection", "linux-box cannot be reached. The image was not pasted."],
@@ -244,6 +273,34 @@ describe("Ctrl+V", () => {
     t.ctrlV("v", "Period"); expect(read).toHaveBeenCalledTimes(1);
     t.ctrlV("м", "KeyV", 86); expect(read).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(t.bytes()).toEqual(["\x0b", "hello", "hello"]));
+  });
+
+  it.each<ShellType>(["claude", "zai", "kimi", "deepseek", "fireworks"])("pastes from here for %s, which runs Claude Code", async shellType => {
+    onMac(); const t = setup({ shellType }); read.mockResolvedValue(items({ "text/plain": new Blob(["hello"]) }));
+    t.ctrlV();
+    await waitFor(() => expect(t.bytes()).toEqual(["hello"]));
+  });
+
+  it.each<ShellType>(["kimi-code", "codex", "shell"])("stays the program's own key for %s", shellType => {
+    onMac(); const t = setup({ shellType });
+    t.ctrlV();
+    expect(t.bytes()).toEqual(["\x16"]); expect(read).not.toHaveBeenCalled();
+  });
+
+  it("says so when the text arrives after a switch to another session", async () => {
+    onMac(); const t = setup(); let deliver!: (value: unknown) => void;
+    read.mockReturnValue(new Promise(resolve => { deliver = resolve; }));
+    t.ctrlV(); t.select("s2"); deliver(items({ "text/plain": new Blob(["hello"]) }));
+    await notice("Session s1 is no longer shown. The text was not pasted.");
+    expect(t.bytes()).toEqual([]);
+  });
+
+  it("says so when the session ended before the text arrived", async () => {
+    onMac(); const t = setup(); let deliver!: (value: unknown) => void;
+    read.mockReturnValue(new Promise(resolve => { deliver = resolve; }));
+    t.ctrlV(); t.change({ stopped: true }); deliver(items({ "text/plain": new Blob(["hello"]) }));
+    await notice("Session s1 cannot take input now. The text was not pasted.");
+    expect(t.bytes()).toEqual([]);
   });
 
   it("points to Cmd+V when the browser refuses", async () => {

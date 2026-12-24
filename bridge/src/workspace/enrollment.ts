@@ -539,19 +539,23 @@ export function assertRemoteWorkspaceInvite(dir: string, id: string, applicantPi
   });
 }
 
-/** Retain spent addresses so a restarted writer can reconcile broker tombstones. */
+/**
+ * Newest first. Retain spent addresses so a restarted writer can reconcile broker tombstones.
+ * `over`: every grant this invitation can have at the broker has expired by itself.
+ */
 export function browserInviteGrants(dir: string) {
   return transaction(dir, db => {
     activeWriter(db);
     const bundle = current(db);
     const roster = verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId);
-    return db.prepare("SELECT data FROM invitations WHERE json_extract(data,'$.relayDigest') IS NOT NULL").all().map(raw => {
+    return db.prepare("SELECT data FROM invitations WHERE json_extract(data,'$.relayDigest') IS NOT NULL ORDER BY json_extract(data,'$.issuedAt') DESC").all().map(raw => {
       const row = JSON.parse(String(raw.data)) as InviteRow;
       const expiresAt = row.approvedAt ? row.approvedAt + APPROVED_INVITE_GRACE_MS : row.expiresAt;
       const active = (!row.enrollmentGrant || row.approved || matchesEnrollmentGrant(db, roster, row.enrollmentGrant)) &&
         row.role === 'pq-browser' && !row.cancelled && expiresAt > Date.now() &&
         row.generation === roster.generation && (!row.approved || roster.members.some(m => m.id === row.pending?.member.id));
-      return { inviteId: row.id, relayDigest: row.relayDigest!, expiresAt, active };
+      const over = Math.max(row.expiresAt, expiresAt) <= Date.now();
+      return { inviteId: row.id, relayDigest: row.relayDigest!, expiresAt, active, over };
     });
   });
 }

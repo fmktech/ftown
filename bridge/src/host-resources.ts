@@ -45,18 +45,28 @@ function macAvailableRam(output: string | undefined, total: number): number | un
   if (pageSize > 0 && Number.isSafeInteger(available) && available <= total) return available;
 }
 
+/** An average over a longer time says nothing about the load now, so it is measured again. */
+const CPU_MAX_WINDOW_MS = 60_000;
+const CPU_WINDOW_MS = 250;
+
+function cpuPercentSince(previous: ReturnType<typeof cpuTime>, current: ReturnType<typeof cpuTime>): number | null {
+  const elapsed = current.total - previous.total;
+  return elapsed > 0 ? Math.max(0, Math.min(100, Math.round(100 * (1 - (current.idle - previous.idle) / elapsed)))) : null;
+}
+
 export function hostResourceSampler(dataDir: string) {
   let previous = cpuTime();
+  let previousAt = Date.now();
   let sampledAt = 0;
   let cached: Promise<HostResources> | undefined;
   return () => {
     const now = Date.now();
     if (cached && now - sampledAt < 10_000) return cached;
     const current = cpuTime();
-    const elapsed = current.total - previous.total;
-    const cpuPercent = elapsed > 0 ? Math.max(0, Math.min(100, Math.round(100 * (1 - (current.idle - previous.idle) / elapsed)))) : null;
+    const cpu = now - previousAt <= CPU_MAX_WINDOW_MS ? cpuPercentSince(previous, current)
+      : new Promise<number | null>(resolve => { setTimeout(() => resolve(cpuPercentSince(current, cpuTime())), CPU_WINDOW_MS); });
     previous = current;
-    sampledAt = now;
+    previousAt = sampledAt = now;
     const freeRamBytes = freemem();
     const totalRamBytes = totalmem();
     const mac = platform() === 'darwin';
@@ -64,7 +74,8 @@ export function hostResourceSampler(dataDir: string) {
       statfs(dataDir).then(fs => fs.bavail * fs.bsize, () => null),
       mac ? macMemoryProbe('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level']) : undefined,
       mac ? macMemoryProbe('/usr/bin/vm_stat', []) : undefined,
-    ]).then(([freeDiskBytes, pressureOutput, vmOutput]) => {
+      cpu,
+    ]).then(([freeDiskBytes, pressureOutput, vmOutput, cpuPercent]) => {
       const memoryPressure = macPressureLevel(pressureOutput);
       const availableRamBytes = macAvailableRam(vmOutput, totalRamBytes);
       return {
