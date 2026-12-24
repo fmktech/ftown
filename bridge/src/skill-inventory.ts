@@ -6,6 +6,7 @@ import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from 'n
 import { loadAccounts, type HarnessAccount } from './accounts.js';
 import { readFrontMatter } from './skill-front-matter.js';
 import { accountDirs, projectFolders, SKILL_FOLDERS, SKILL_HARNESSES, skillRoots, type RootReader, type SkillRoot } from './skill-roots.js';
+import { backupFolder, readSharedState } from './shared-skills-record.js';
 import { plainText, SKILL_DESCRIPTION_CHARS, SKILL_NAME_CHARS, SKILL_PATH_CHARS, SKILLS_PAGE_BYTES,
   type Skill, type SkillHarnessInfo, type SkillInventory, type SkillPlace, type SkillsPage, type SkillState } from './skills-protocol.js';
 
@@ -24,7 +25,7 @@ const MAX_FILE_DEPTH = 32;
 /** File operations of a scan share the process's few file threads with the rest of the bridge: use two at most. */
 const WORKERS = 2;
 /** Written by file managers, version control and package managers, not part of a skill's content. */
-const CLUTTER = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '.git', '__pycache__', 'node_modules']);
+export const CLUTTER = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '.git', '__pycache__', 'node_modules']);
 
 export interface ScanOptions {
   bridgeId: string;
@@ -35,6 +36,8 @@ export interface ScanOptions {
   project?: string;
   limits?: Partial<SkillLimits>;
   now?: () => number;
+  /** True while this process changes shared skills: an open change is then not an interrupted one. */
+  changing?: () => boolean;
   /** False leaves out the folders an administrator fills for every user. */
   systemFolders?: boolean;
 }
@@ -75,7 +78,7 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
 }
 
 /** The same folder can be reached through several accounts or plugins: each reader and account is kept once. */
-function mergeReaders(into: SkillPlace['readers'], more: SkillPlace['readers']): void {
+export function mergeReaders(into: SkillPlace['readers'], more: SkillPlace['readers']): void {
   for (const reader of more) {
     const same = into.find(other => other.harness === reader.harness);
     if (!same) into.push(reader);
@@ -86,11 +89,23 @@ function mergeReaders(into: SkillPlace['readers'], more: SkillPlace['readers']):
 /** Orders `1.10.0` after `1.9.0`, as Codex does when it picks the installed version it loads. */
 const compareVersions = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
 
+/** Where a listed skill really is: the display paths of the inventory are cleaned text. `real` is null when it cannot be opened. */
+export interface LocatedSkill { skill: Skill; real: string | null; places: Array<{ path: string; root: string; readers: SkillPlace['readers'] }> }
+
+export async function scanSkills(options: ScanOptions): Promise<SkillInventory> { return (await locateSkills(options)).inventory; }
+
+/** The line of one file or link in a skill's content hash. `name` uses "/" and composed letters. */
+export const hashLine = (kind: 'file' | 'link', name: string, value: string): string => `${kind}\0${name}\0${value}\n`;
+export function hashContent(content: Array<[name: string, line: string]>): string {
+  content.sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  return createHash('sha256').update(content.map(([, line]) => line).join('')).digest('hex');
+}
+
 /**
  * Lists the skills of this computer. Reads only: the skills folders of every harness and account, plugins their settings turn on,
  * and the named project folder. A damaged skill becomes a state of that skill; reaching a limit sets `incomplete`.
  */
-export async function scanSkills(options: ScanOptions): Promise<SkillInventory> {
+export async function locateSkills(options: ScanOptions): Promise<{ inventory: SkillInventory; located: LocatedSkill[]; accounts: HarnessAccount[] }> {
   const { bridgeId, home = homedir(), env = process.env, project, systemFolders = true } = options;
   const limits = { ...SKILL_LIMITS, ...options.limits };
   const now = options.now ?? Date.now;
@@ -336,13 +351,13 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
             if (entry.kind === 'link') {
               const target = await timed(() => realpath(path)).catch(error => { if (error instanceof TimedOut) throw error; return null; });
               if (target === null || !inside(real, target)) problems.add('outside-link');
-              else content.push([name, `link\0${name}\0${relative(real, target).split(sep).join('/').normalize('NFC')}\n`]);
+              else content.push([name, hashLine('link', name, relative(real, target).split(sep).join('/').normalize('NFC'))]);
               continue;
             }
             const info = await timed(() => lstat(path));
             modified = Math.max(modified, info.mtimeMs);
             if (bytes + info.size > limits.bytes) { bytes += info.size; throw new RangeError('Skill too large'); }
-            content.push([name, `file\0${name}\0${await hashFile(path)}\n`]);
+            content.push([name, hashLine('file', name, await hashFile(path))]);
           } catch (error) {
             if (error instanceof TimedOut || error instanceof RangeError) throw error;
             problems.add('unreadable');
@@ -356,8 +371,7 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
     if (problems.has('timed-out')) incomplete = true;
     const state = (['no-skill-file', 'unreadable', 'bad-front-matter', 'timed-out', 'too-large', 'outside-link'] as const).find(problem => problems.has(problem)) ?? 'ok';
     const comparable = [...problems].every(problem => problem === 'bad-front-matter');
-    content.sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-    const hash = comparable ? createHash('sha256').update(content.map(([, line]) => line).join('')).digest('hex') : null;
+    const hash = comparable ? hashContent(content) : null;
     return { state, hash, files, bytes, modifiedAt: modified ? Math.round(modified) : null, name: head?.name, description: head?.description };
   }
 
@@ -384,7 +398,8 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
       try { accounts = loadAccounts().accounts; }
       catch { accounts = []; issue(join(home, '.ftown', 'accounts.json'), 'unreadable'); }
     }
-    // Before the scan, so a scan that runs out of time does not make every program look absent.
+    // Before the scan, so a scan that runs out of time does not make every program look absent, or every skill look unshared.
+    const shared = await timed(() => readSharedState(home));
     const programs = await harnesses(accounts);
     const projects = project === undefined ? undefined : await projectFolders(project, path => timed(() => lstat(path)).then(() => true, () => false));
     const claudeSkills = new Set([...accountDirs('claude', dirs, accounts).map(({ dir }) => resolve(dir, 'skills')), join(home, '.claude', 'skills')]);
@@ -394,6 +409,7 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
     catch (error) { if (!(error instanceof TimedOut)) throw error; incomplete = true; }
 
     const skills = new Map<string, Skill & { folder: string }>();
+    const locations = new Map<string, LocatedSkill['places']>();
     const reals: string[] = [];
     const ownCopies = await timed(() => realpath(join(home, '.ftown', 'skills'))).catch(() => null);
     for (const root of roots) for (const item of await searchRoot(root)) {
@@ -401,6 +417,9 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
         readers: root.readers.filter(reader => reader.depth >= item.depth).map(({ depth: _depth, ...reader }) => reader) };
       const key = item.real ?? item.path;
       const known = skills.get(key);
+      const location = locations.get(key)?.find(other => other.path === item.path);
+      if (location) mergeReaders(location.readers, structuredClone(place.readers));
+      else if (known || skills.size < limits.skills) locations.set(key, [...locations.get(key) ?? [], { path: item.path, root: root.path, readers: structuredClone(place.readers) }]);
       if (known) {
         const same = known.places.find(other => other.path === place.path);
         if (same) mergeReaders(same.readers, place.readers);
@@ -422,16 +441,24 @@ export async function scanSkills(options: ScanOptions): Promise<SkillInventory> 
         catch { skill.state = 'unreadable'; }
       }
     }));
-    const found = [...skills.values()].map(({ folder, ...skill }): Skill => ({ ...skill,
-      name: plainText(skill.name || folder, SKILL_NAME_CHARS) || '(no name)', description: plainText(skill.description ?? '', SKILL_DESCRIPTION_CHARS) }));
-    found.sort((a, b) => a.name.localeCompare(b.name, 'en') || a.places[0].path.localeCompare(b.places[0].path, 'en'));
-    return { bridgeId, takenAt, harnesses: programs, incomplete, issues, skills: found };
+    const located = [...skills].map(([key, { folder, ...skill }]): LocatedSkill => {
+      const entry = Object.entries(shared.skills).find(([name]) => key === shared.folder(name))?.[1];
+      return { real: reals.includes(key) ? key : null, places: locations.get(key) ?? [], skill: { ...skill,
+        name: plainText(skill.name || folder, SKILL_NAME_CHARS) || '(no name)', description: plainText(skill.description ?? '', SKILL_DESCRIPTION_CHARS, true),
+        ...(entry && { shared: { harnesses: entry.harnesses, accounts: entry.accounts, changed: entry.changed.map(shown) } }) } };
+    });
+    located.sort((a, b) => a.skill.name.localeCompare(b.skill.name, 'en') || a.skill.places[0].path.localeCompare(b.skill.places[0].path, 'en'));
+    return { accounts: [...accounts], located, inventory: { bridgeId, takenAt, harnesses: programs, incomplete, issues, skills: located.map(entry => entry.skill),
+      ...(shared.interrupted && !options.changing?.() && { interrupted: shared.interrupted }), ...(shared.recovered && { recovered: { ...shared.recovered, ...(shared.recovered.kept && { kept: shown(shared.recovered.kept) }) } }), ...(shared.unfinished.length && { unfinished: shared.unfinished.map(shown) }), ...(shared.backups && { backups: shown(backupFolder(home)) }), ...(shared.damaged && { sharedUnreadable: true }) } };
   } finally { clearTimeout(timer); }
 }
 
 const SNAPSHOT_MS = 60_000;
 const SNAPSHOTS = 8;
-export interface SkillService { page(request: { cursor?: string; project?: string }): Promise<SkillsPage> }
+export interface SkillService {
+  page(request: { cursor?: string; project?: string }): Promise<SkillsPage>;
+  /** Skills were changed: a list asked for from now on is not answered by a scan that began before. */ changed(): void;
+}
 
 /** Checks a request from another program or computer. */
 export function skillsRequest(value: unknown): { cursor?: string; project?: string } {
@@ -460,6 +487,7 @@ export function createSkillService({ scan, pageBytes = SKILLS_PAGE_BYTES, now = 
       nextCursor: end < inventory.skills.length ? `${id}.${end}` : null };
   };
   return {
+    changed: () => running.clear(),
     async page({ cursor, project }) {
       for (const [id, { at }] of snapshots) if (now() - at > SNAPSHOT_MS) snapshots.delete(id);
       if (cursor !== undefined) {
@@ -475,7 +503,8 @@ export function createSkillService({ scan, pageBytes = SKILLS_PAGE_BYTES, now = 
       let current = running.get(key);
       if (!current) {
         if (running.size >= 4) throw new Error('Too many skills requests; try again shortly');
-        current = last.then(() => scan(project)).finally(() => running.delete(key));
+        const started = last.then(() => scan(project)).finally(() => { if (running.get(key) === started) running.delete(key); });
+        current = started;
         running.set(key, current);
         last = current.catch(() => undefined);
       }

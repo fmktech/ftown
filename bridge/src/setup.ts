@@ -14,6 +14,7 @@ import { codexBinaryAvailable, ensureCodexHooks } from './codex-installer.js';
 import { opencodeBinaryAvailable, installOpencodePlugin } from './opencode-plugin-installer.js';
 import { ensureMusePlugin } from './muse-plugin-installer.js';
 import { installFtownSkill, linkFtownSkillForAccount } from './install-ftown-skill.js';
+import { createSkillSharing } from './skill-sharing.js';
 import { writeHarnessAgentGuide } from './harness-installer.js';
 import { ensureFtownOnPath } from './ensure-ftown-path.js';
 import { readSetupState, writeSetupState, assertSetupReady, acquireSetupLock, assertSetupVersion } from './setup-state.js';
@@ -35,6 +36,8 @@ export interface SetupDependencies {
   installRuntime: (packageRoot: string) => void;
   integrations: (runtimeRoot: string) => Promise<IntegrationResult[]>;
   skillAndPath: (runtimeRoot: string) => void;
+  /** Gives harnesses and accounts that came later the shared skills. */
+  sharedSkills?: () => Promise<void>;
   migrate: (repair: boolean) => string[];
 }
 export interface SetupResult { version: string; action: 'installed' | 'current'; migrations: string[]; integrations: IntegrationResult[] }
@@ -102,8 +105,15 @@ export function defaultDependencies(): SetupDependencies {
       writeHarnessAgentGuide({ wrapperPath: join(homedir(), '.ftown', 'bin', 'ftown-harness') });
       ensureFtownOnPath();
     },
+    sharedSkills: linkSharedSkills,
     migrate: (repair) => runSetupMigrations(repair),
   };
+}
+
+/** A shared skill that cannot be linked is no reason to fail the setup: it is reported. */
+async function linkSharedSkills(): Promise<void> {
+  try { for (const note of await createSkillSharing({ bridgeId: 'setup' }).catchUp()) console.log(`[Setup] Shared skill ${note}`); }
+  catch (error) { console.warn(`[Setup] Shared skills were not checked: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
 /** Default harness configs plus each registered account's config directory. */
@@ -130,6 +140,7 @@ export async function setupAccount(account: HarnessAccount): Promise<Integration
       return { name: 'codex', status: 'installed' } as IntegrationResult;
     });
     linkFtownSkillForAccount(account.configDir);
+    await linkSharedSkills();
     return [result, { name: 'skill', status: 'installed' }];
   } finally { release(); }
 }
@@ -170,6 +181,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   if (!options.repair && state.packageVersion === version && loadAccounts().accounts.length === 0) {
     // Explicit repair is the recovery path for missing assets or new integrations.
     assertSetupReady(version);
+    // No repair is needed to give a harness that was installed since the shared skills.
+    await (options.dependencies ?? defaultDependencies()).sharedSkills?.();
     return { version, action: 'current', migrations: [], integrations: [] };
   }
   const deps = options.dependencies ?? defaultDependencies();
@@ -180,6 +193,7 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   const installedRoot = join(homedir(), '.ftown', 'cli');
   const integrations = await deps.integrations(installedRoot);
   deps.skillAndPath(installedRoot);
+  await deps.sharedSkills?.();
   writeSetupState({ ...readSetupState(), packageVersion: version });
   return { version, action: 'installed', migrations, integrations };
   } finally { release(); }

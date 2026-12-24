@@ -135,3 +135,12 @@ test('real setup installers write each harness only to its own account directory
     }
   }
 }));
+
+test('setup offers later harnesses the shared skills, also when ftown itself is current', async () => fixture(async (home, root) => {
+  const calls: string[] = [];
+  const deps: SetupDependencies = { ...dependencies(home, calls), sharedSkills: async () => { calls.push('shared'); } };
+  await performSetup({ root, dependencies: deps });
+  assert.equal(calls.at(-1), 'shared');
+  assert.equal((await performSetup({ root, dependencies: deps })).action, 'current');
+  assert.equal(calls.filter(call => call === 'shared').length, 2);
+}));

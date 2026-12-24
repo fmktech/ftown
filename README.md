@@ -634,16 +634,25 @@ ftown instructions show bridge --bridge studio
 
 ### Agent skills on every computer
 
-`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers. Nothing is changed on any computer.
+`ftown skills list` shows the agent skills of this computer: where each one is, which harnesses and accounts read it, and whether something is wrong with it. In the dashboard, open **Computers → Skills** for the same list across computers.
 
 ```sh
 ftown skills list                       # this computer, with the skills of the current project folder
 ftown skills list --bridge studio       # another computer
 ftown skills list --all-bridges         # one column per computer; "!" marks copies with different content
 ftown skills list --harness codex --json
+
+ftown skills diff release-notes         # compare the copies on this computer
+ftown skills share release-notes        # one copy, linked for every installed harness and account
+ftown skills unshare release-notes      # give every place its own copy back
+ftown skills remove release-notes       # delete a shared skill and its links
 ```
 
-Copies are compared by content, so equal skills match whatever their folder, date or computer. Files such as `.DS_Store` and `.git` are ignored. Skills from plugins and claude.ai are listed as managed there. A computer that is offline or has an older ftown (before 0.30.121) is named, not shown as having no skills. Project skills are listed only for a folder you name with `--project`, or for the current folder. A skill with more than 2,000 files or 64 MB, or with links to files outside its folder, is listed but not compared. Which folders Kimi Code reads is not known yet. Only names, descriptions, paths, sizes, dates and content hashes leave a computer.
+Copies are compared by content, so equal skills match whatever their folder, date or computer. Files such as `.DS_Store` and `.git` are ignored. Skills from plugins and claude.ai are listed as managed there. A computer that is offline or has an older ftown (before 0.30.121) is named, not shown as having no skills. Project skills are listed only for a folder you name with `--project`, or for the current folder. A skill with more than 2,000 files or 64 MB, or with links to files outside its folder, is listed but not compared. Which folders Kimi Code reads is not known yet. Only names, descriptions, paths, sizes, dates and content hashes leave a computer for this list. Comparing shows file contents, so it needs the same permission as a change.
+
+Sharing keeps one copy in `~/.ftown/shared-skills` and puts links to it into the folders the harnesses read. First you see the files, with scripts marked, and every place that changes. Copies that differ are never merged: pick one with `--from <folder>`. `--harness` and `--account` narrow the choice, though some harnesses also read Claude's folder; ftown names them. A harness or account you add later gets the skill with `ftown setup` or `ftown accounts add`. The same actions are in the opened skill in the dashboard. Without a terminal, every change needs `--yes`.
+
+What a change replaces goes to `~/.ftown/skill-backups`. ftown never deletes these backups; remove old ones yourself. If a change is interrupted, the next bridge start or skills change finishes or undoes it. ftown refuses skills of a project, a plugin, claude.ai or ftown itself, skills with a `.env` file or links to files outside their folder, and skills with more than 2,000 files or 20 MB. Each command changes one computer.
 
 ### Project workspaces and placement
 
