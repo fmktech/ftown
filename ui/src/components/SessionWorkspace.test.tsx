@@ -1655,9 +1655,11 @@ describe('a child item in the side pane', () => {
     function Board({ updatedAt }: { updatedAt: string }) {
       const [openId, setOpenId] = useState<string | null>(null);
       return <SessionWorkspace session={boss} sessions={[boss, { ...worker, updatedAt }]} client={null} userId="user" readable sendCommand={send} securityGeneration={0} open={false} onClose={vi.fn()} isDesktop mobileTab="terminal" onMobileTab={vi.fn()} onRefit={vi.fn()}
-        attentionEntries={[]} openAttentionId={openId} onOpenAttentionChange={setOpenId} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}><div>Terminal</div></SessionWorkspace>;
+        attentionEntries={[]} openAttentionId={openId} onOpenAttentionChange={setOpenId} onDismissAttention={vi.fn()} onReplyAttention={vi.fn()} onAnswerAttention={vi.fn()} onOpenSessionById={vi.fn()}
+        attention={{ entry: { ...itemFor('own'), session: boss }, shown: true, onShow: vi.fn(), onHide: vi.fn(), onDismiss: vi.fn(), onReply: vi.fn(), onAnswer: vi.fn() }}><div>Terminal</div></SessionWorkspace>;
     }
     const { rerender } = render(<Board updatedAt="1" />);
+    fireEvent.click(viewTab('Overview'));
     await act(async () => {});
     openFrom('Worker');
     expect(childPane('Worker')).toBeTruthy();
