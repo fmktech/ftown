@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { Command } from 'commander';
-import { BridgeRestart } from './bridge-restart.js';
+import { BridgeRestart, type BridgeRestartDeps } from './bridge-restart.js';
 import { boundedStartupWait } from './bridge-runtime.js';
 import type { BridgeLifecycle } from './local-api-server.js';
 import { configureUpdateOptions, updateLaunch } from './update-options.js';
@@ -98,6 +98,16 @@ test('the running bridge does not restart during an update or a shutdown', async
     assert.match(await refusal(known) as string, /being restored/);
   const sessions = [{ id: 'a', status: 'running' }, { id: 'b', status: 'running', runtime: 'direct' }, { id: 'c', status: 'pending' }, { id: 'd', status: 'completed' }];
   assert.match(await refusal({ store: { listSessions: async () => sessions }, listFtownTmuxSessions: () => ['a', 'b'] }) as string, /^2 direct sessions/);
+});
+
+test('the next bridge inherits the command line and the environment that this bridge was started with', () => {
+  const startEnvironment = { SECRET: 'value' }, argv = ['node', '/cli.js', 'start', '--foreground', '--local-only'];
+  const { deps } = runtimeWith(['restart', 'launch'], 'restart', {
+    BridgeRestart: class { constructor(readonly deps: BridgeRestartDeps) {} }, program: configureUpdateOptions(new Command()), updateLaunch,
+    workspaceConfigured: true, commandName: 'ftown start', dataDir: '/data', startEnvironment, process: { env: { FTOWN_DATA_DIR: '/data' }, argv },
+  }) as { deps: BridgeRestartDeps };
+  assert.equal(deps.env, startEnvironment);
+  assert.deepEqual([deps.argv, deps.dataDir, deps.background], [argv.slice(1), '/data', false]);
 });
 
 test('ftown stop is refused while a restart is pending', () => {

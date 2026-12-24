@@ -135,6 +135,8 @@ test('restart fails and names the log when a bridge does not stop, stops early o
   await assert.rejects(hanging.restart([], waits), /old bridge \(PID \d+\) has not stopped yet.*bridge\.log/);
   const slow = await runningBridge(t, { status: 202, body: { pid: next } }, { restart: true }, () => slow.become(next, false));
   await assert.rejects(slow.restart([], waits), /not ready yet.*bridge\.log/);
+  const other = await runningBridge(t, { status: 202, body: { pid: next } }, { restart: true }, () => other.become(process.pid));
+  await assert.rejects(other.restart([], waits), /not ready yet/, 'a different bridge is not the result of this restart');
   const gone = realSpawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
   await once(gone, 'exit');
   const failed = await runningBridge(t, { status: 202, body: { pid: gone.pid } }, { restart: true }, () => failed.become(gone.pid!));
