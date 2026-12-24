@@ -223,7 +223,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
   }
 
   private onChannelOpen(): void {
-    if (!this.securityRuntime) { this.fail(new Error('Encrypted bridge approval is required')); return; }
+    if (!this.securityRuntime) { this.fail(new Error('Encrypted approval on the computer is required')); return; }
     void this.securityRuntime.handshake(this.bridgeId, this.secureChannel(), async packet => {
       if (!this.channel || this.channel.readyState !== 'open' || this.closed) throw new Error('datachannel closed');
       this.channel.send(JSON.stringify(packet));

@@ -85,7 +85,7 @@ export function SecurityAccessMap({ scope = "account", browsers, bridges, accoun
   const currentStyle = { background: "color-mix(in srgb, var(--shell-claude) 9%, var(--bg-base))" };
   return <section aria-label="Browser and computer access map" className="space-y-2">
     {toolbar}
-    <p className="text-[10px] text-[var(--text-muted)]">{scope === "workspace" ? "Enrolled clients → Signed workspace roster → Computers. Solid lines are routes verified online from this client; dashed lines are enrolled members whose live status is unknown or offline." : <>{scope === "account" ? "Approved browsers → Account access → Shared computers." : "Approved browsers → Computer access → Selected computer. Approvals apply only to this computer."} Lines show access, not network connections.</>}</p>
+    <p className="text-[10px] text-[var(--text-muted)]">{scope === "workspace" ? "Enrolled clients → Signed workspace roster → Computers. Solid lines are routes verified online from this client; dashed lines are enrolled members whose live status is unknown or offline." : <>{scope === "account" ? "Approved browsers → Account access → Shared computers." : "Approved browsers → Computer access → Selected computer. Approvals apply only to that computer."} Lines show access, not network connections.</>}</p>
     <div ref={root} className="relative grid grid-cols-1 items-center gap-x-6 gap-y-3 sm:gap-y-6 sm:grid-cols-[minmax(0,1fr)_6.5rem_minmax(0,1fr)]">
       <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full overflow-visible" fill="none">
         {edges.filter(node => node.edge !== "none").map(node => {

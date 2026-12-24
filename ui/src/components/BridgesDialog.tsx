@@ -149,11 +149,11 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  return <dialog ref={ref} aria-label="Bridges" onCancel={event => { event.preventDefault(); if (menu) setMenu(null); else close(); }} className="computers-dialog">
+  return <dialog ref={ref} aria-label="Computers" onCancel={event => { event.preventDefault(); if (menu) setMenu(null); else close(); }} className="computers-dialog">
     <header className="computers-heading"><div><h2>Computers</h2><p>{computers.filter(b => b.online).length} online · {computers.length} total</p></div>
       {skills && computers.length > 0 && <button type="button" className="btn-ghost ml-auto min-h-11" onClick={skills}>Skills</button>}
-      <button className="btn-ghost min-h-11 min-w-11" aria-label="Close bridges" onClick={close}>×</button></header>
-    {!computers.length && <p className="p-5">No known bridges.</p>}
+      <button className="btn-ghost min-h-11 min-w-11" aria-label="Close computers" onClick={close}>×</button></header>
+    {!computers.length && <p className="p-5">No known computers.</p>}
     <div className="computers-list">{computers.map(bridge => {
       // Two computers can have one name: the letter on the card tells them apart.
       const spokenName = bridge.number && computers.some(other => other !== bridge && other.label === bridge.label) ? `${bridge.label}, ${bridgeLetter(bridge.number)}` : bridge.label;
@@ -163,7 +163,7 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
       const workspace = bridge.workspaceComputer;
       return <section key={bridge.id} data-bridge-row={bridge.id} aria-label={spokenName} className="computer-card">
         <header><span className="bridge-index">{bridge.number ? bridgeLetter(bridge.number) : "—"}</span><strong title={bridge.label}>{bridge.label}</strong>
-          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? "This browser has no live connection to this computer." : undefined}>{computerStatus(bridge)}</span></header>
+          <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? `This browser has no live connection to ${bridge.label}.` : undefined}>{computerStatus(bridge)}</span></header>
         <Sessions computer={bridge} spokenName={spokenName} list={byComputer.get(bridge.id) ?? []} open={openSession} />
         {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
         {workspace && !workspace.privateOnly && !workspace.connecting && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>{workspace.needsUnlock ? "Unlock with passkey" : "Connect"}</button>}

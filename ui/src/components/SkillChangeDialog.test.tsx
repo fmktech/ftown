@@ -53,6 +53,7 @@ it("shows the files, scripts and places first, changes only what was shown, and 
   share.focus();
   fireEvent.click(share);
   const dialog = within(await question(/^Share “pdf” on Laptop\?$/));
+  expect(dialog.getByText(/^ftown keeps one copy on Laptop and links it/)).toBeTruthy();
   expect(document.activeElement).toBe(dialog.getByRole("heading", { level: 2 }));
   await dialog.findByText("run.sh");
   expect(dialog.getByText("run.sh").closest("li")!.textContent).toBe("run.shscript");

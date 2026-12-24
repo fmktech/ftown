@@ -59,7 +59,7 @@ export function ProjectBoardPanel(props: Props) {
   return <ProjectBoard key={storageKey} {...props} storageKey={storageKey} />;
 }
 
-function ProjectBoard({ project, online, unavailableMessage = "Home bridge offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
+function ProjectBoard({ project, online, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
   const panel = useRef<HTMLElement>(null);
   const [cached, setCached] = useState(() => readCache(storageKey, project));
   const [fresh, setFresh] = useState(false);
@@ -178,7 +178,7 @@ function ProjectBoard({ project, online, unavailableMessage = "Home bridge offli
     } catch (err) {
       if (acknowledged) {
         setFresh(false);
-        setError("Saved on the home bridge. Refresh to load the updated board.");
+        setError("Saved on the home computer. Refresh to load the updated board.");
       } else {
         setError(err instanceof Error ? err.message : "Could not confirm the change. Try again.");
       }

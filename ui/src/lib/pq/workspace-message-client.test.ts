@@ -69,10 +69,10 @@ it('never retargets an in-flight mutation across reconnection or accepts a forei
   expect(replacement.command).not.toHaveBeenCalled();
   expect(b.command).not.toHaveBeenCalled();
   for (const payload of [{ sessionId: 'one' }, { bridgeId: 'offline' }]) {
-    await expect(rpc.publish({ ...command, payload })).rejects.toThrow(/connected workspace bridge/);
+    await expect(rpc.publish({ ...command, payload })).rejects.toThrow(/connected workspace computer/);
   }
   const other = await fixture('00000000-0000-4000-8000-000000000002');
-  expect(() => other.workspace.add(a.child)).toThrow(/workspace bridge context/);
+  expect(() => other.workspace.add(a.child)).toThrow(/workspace computer context/);
   expect(() => workspace.newSubscription('events:one#foreign')).toThrow();
 });
 

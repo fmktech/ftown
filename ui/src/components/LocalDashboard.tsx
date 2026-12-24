@@ -19,8 +19,8 @@ function workspaceDashboardUrl(): string {
 /** An account bridge refuses invitations (account_managed): its browsers come only from the passkey ledger, via the dashboard. */
 function AccountManagedComputer({ onBack }: { onBack: () => void }) {
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
-    <h1 className="text-xl font-semibold">This computer uses an older account bridge</h1>
-    <p className="text-sm text-[var(--text-muted)]">Upgrade this bridge and enroll it in your workspace. On the workspace writer, use <code>ftown invite --role browser</code> to pair this browser.</p>
+    <h1 className="text-xl font-semibold">This computer uses an older account setup</h1>
+    <p className="text-sm text-[var(--text-muted)]">Upgrade ftown on this computer and enroll it in your workspace. On the workspace writer, use <code>ftown invite --role browser</code> to pair this browser.</p>
     <a href={workspaceDashboardUrl()} className="btn-accent inline-flex min-h-11 w-full items-center justify-center">Open workspaces</a>
     <button className="btn-ghost min-h-11" onClick={onBack}>Use another port</button>
   </section></main>;
@@ -64,7 +64,7 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
       const verified = { port: device.port, bridgeId: boot.bridgeId, gatewayOrigin: device.gatewayOrigin };
       if (!workspacePeer) rememberDevice(verified, save);
       const client = new LocalBrowserClient(verified, boot, (ok, message) => { setConnected(ok); setError(message ?? null); },
-        () => { disconnect(); onWorkspaceDisconnect?.(); setError("Access was revoked or the bridge key changed. Open a fresh verified invitation."); }, undefined, security);
+        () => { disconnect(); onWorkspaceDisconnect?.(); setError("Access was revoked or the computer key changed. Open a fresh verified invitation."); }, undefined, security);
       const transport = new HybridTerminalTransport({ centrifuge: client, userId: boot.userId, clientId: crypto.randomUUID(), localOnly: true,
         securityRuntime: security, publishCommand: () => {},
         ...(device.gatewayOrigin ? { loopbackPeerFactory: options => new LoopbackPeer({ ...options, gatewayOrigin: device.gatewayOrigin }) } : {}),
@@ -80,7 +80,7 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
     const stored = readDevice();
     let device = workspacePeer ?? stored;
     if (requested && !workspacePeer) try { localOrigin(requested); setPort(requested); device = stored?.port === Number(requested) ? stored : { port: Number(requested), bridgeId: "" }; }
-    catch { setError("Invalid local bridge port."); }
+    catch { setError("Invalid local port."); }
     if (device) {
       setPort(String(device.port)); setBusy(true);
       const controller = new AbortController(); attempt.current = controller;
@@ -109,15 +109,15 @@ export function LocalDashboard({ workspacePeer, onWorkspaceDisconnect }: { works
   </main>;
   return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] p-4"><section className="w-full max-w-md space-y-5 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
     <h1 className="text-xl font-semibold">This computer</h1>
-    <p className="text-sm text-[var(--text-muted)]">Connect directly with this browser's approved encryption identity. For first approval, run <code>ftown security invite</code> on the bridge and open its private invitation.</p>
+    <p className="text-sm text-[var(--text-muted)]">Connect directly with this browser's approved encryption identity. For first approval, run <code>ftown security invite</code> on the computer and open its private invitation.</p>
     <form onSubmit={event => void submit(event)} className="space-y-4">
-      <label className="flex flex-col gap-1 text-sm">Local bridge port<input inputMode="numeric" pattern="[0-9]{1,5}" required value={port} disabled={busy} onChange={event => setPort(event.target.value)} className="min-h-11 rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-3" /></label>
-      <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />Remember this bridge's port</label>
+      <label className="flex flex-col gap-1 text-sm">Local port<input inputMode="numeric" pattern="[0-9]{1,5}" required value={port} disabled={busy} onChange={event => setPort(event.target.value)} className="min-h-11 rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-3" /></label>
+      <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />Remember this computer's port</label>
       {error && <p role="alert" className="text-sm text-[var(--status-error)]">{error}</p>}
       <button className="btn-accent min-h-11 w-full" disabled={busy}>{busy ? "Connecting securely…" : "Connect locally"}</button>
     </form>
     {busy && <button className="btn-ghost min-h-11" onClick={disconnect}>Cancel</button>}
-    <button className="btn-ghost min-h-11" onClick={() => { const saved = readDevice(); if (saved) forgetDevice(saved.port); setPort(""); }}>Forget saved bridge port</button>
+    <button className="btn-ghost min-h-11" onClick={() => { const saved = readDevice(); if (saved) forgetDevice(saved.port); setPort(""); }}>Forget saved port</button>
     <p className="text-xs text-[var(--text-faint)]">Encrypted controls require HTTPS or trustworthy localhost. Clearing browser key storage requires fresh approval; there is no plaintext fallback.</p>
     <a href="/workspace/connect" className="inline-flex min-h-11 items-center text-sm text-[var(--accent)]">Open workspaces</a>
   </section></main>;

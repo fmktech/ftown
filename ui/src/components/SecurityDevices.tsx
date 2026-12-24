@@ -16,7 +16,7 @@ interface Props {
 }
 
 function ComputerApprovalRecovery() {
-  return <p className="text-xs leading-relaxed text-[var(--text-muted)]">On that computer, while its FTown bridge is running, run <code>ftown security invite</code>. Open the printed private link in this browser and verify the computer and account before approving. This grants access to that computer only; it does not restore account signing keys or share the computer with other browsers.</p>;
+  return <p className="text-xs leading-relaxed text-[var(--text-muted)]">On that computer, while FTown is running, run <code>ftown security invite</code>. Open the printed private link in this browser and verify the computer and account before approving. This grants access to that computer only; it does not restore account signing keys or share the computer with other browsers.</p>;
 }
 
 export function SecurityDevices(props: Props) {
@@ -89,7 +89,7 @@ function BridgeDevices({ bridge, currentEndpointId, currentComputerIds, execute,
     finally { if (request === generation.current && currentContext.current === context) setBusy(null); }
   }
 
-  if (!bridge) return <p className="rounded-md border border-[var(--border-muted)] p-4 text-sm text-[var(--text-muted)]">Choose a bridge to inspect its approved devices or invite another browser.</p>;
+  if (!bridge) return <p className="rounded-md border border-[var(--border-muted)] p-4 text-sm text-[var(--text-muted)]">Choose a computer to inspect its approved devices or invite another browser.</p>;
   const activeApproval = (device: ApprovedEndpoint) => !device.expiresAt || Date.parse(device.expiresAt) > Math.max(approvalClock, Date.now());
   const self = currentDevices?.find(device => device.endpoint.id === currentEndpointId);
   const verified = ready && !loading && !error && !!self && activeApproval(self);
@@ -97,7 +97,7 @@ function BridgeDevices({ bridge, currentEndpointId, currentComputerIds, execute,
   const accountManaged = !!currentDevices?.some(device => device.source === "account");
   const browserNodes: SecurityAccessBrowserNode[] = (currentDevices ?? []).filter(device => device.endpoint.kind === "browser").map(device => ({
     id: device.endpoint.id, label: device.label || "Browser", current: device.endpoint.id === currentEndpointId,
-    accessText: !activeApproval(device) ? "Approval expired" : verified ? `${device.source === "account" ? "Account-managed" : "This computer only"} · ${device.permissions.join(", ")}` : "Access not verified",
+    accessText: !activeApproval(device) ? "Approval expired" : verified ? `${device.source === "account" ? "Account-managed" : "Selected computer only"} · ${device.permissions.join(", ")}` : "Access not verified",
     lockState: verified && activeApproval(device) ? "secured" : "unknown", edge: verified && activeApproval(device) ? "current" : "none",
   }));
   if (currentEndpointId && !browserNodes.some(node => node.id === currentEndpointId)) browserNodes.unshift({ id: currentEndpointId, label: "This browser", current: true,
@@ -110,7 +110,7 @@ function BridgeDevices({ bridge, currentEndpointId, currentComputerIds, execute,
     ? `${window.location.origin}/connect#invite=${encodeURIComponent(JSON.stringify(invitation))}` : null;
 
   const details = <section aria-label="Selected access details" className="space-y-3">
-    {selected.kind === "bridge" && <p className="text-xs leading-relaxed text-[var(--text-muted)]">Each browser has its own key. Approval belongs to this computer; public directory entries alone never grant access.</p>}
+    {selected.kind === "bridge" && <p className="text-xs leading-relaxed text-[var(--text-muted)]">Each browser has its own key. Approval belongs to {bridge.label}; public directory entries alone never grant access.</p>}
     {selectedDevices.length > 0 && <ul aria-label={selected.kind === "bridge" ? "Other approved clients" : "Selected approved browser"} className="space-y-3">
       {selectedDevices.map(device => <li key={device.endpoint.id} className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -123,7 +123,7 @@ function BridgeDevices({ bridge, currentEndpointId, currentComputerIds, execute,
         {device.source === "account" && <p className="mt-2 text-xs text-[var(--text-muted)]">Account device — manage its account-wide access from the hosted dashboard.</p>}
         {device.expiresAt && <p className="mt-2 text-xs text-[var(--text-muted)]">Approval expires {new Date(device.expiresAt).toLocaleString()}.</p>}
         {confirmRevoke === device.endpoint.id && <div role="group" aria-label="Confirm device revocation" className="mt-3 space-y-3 border-t border-[var(--border-subtle)] pt-3">
-          <p className="text-sm text-[var(--text-secondary)]">{device.endpoint.id === currentEndpointId ? "Revoking this browser disconnects it from this bridge. A new invitation will be required." : "Revoke this device's access on this bridge? Its open connections will close."}</p>
+          <p className="text-sm text-[var(--text-secondary)]">{device.endpoint.id === currentEndpointId ? `Revoking this browser disconnects it from ${bridge.label}. A new invitation will be required.` : `Revoke this device's access on ${bridge.label}? Its open connections will close.`}</p>
           <div className="flex flex-wrap gap-2"><button type="button" className="btn-danger min-h-11 sm:min-h-8" disabled={!!busy || !canAdmin || device.source === "account"} onClick={() => void revoke(device.endpoint.id)}>{busy === device.endpoint.id ? "Revoking…" : "Confirm revoke"}</button>
             <button type="button" className="btn-ghost min-h-11 sm:min-h-8" disabled={!!busy} onClick={() => setConfirmRevoke(null)}>Cancel</button></div>
         </div>}
@@ -131,7 +131,7 @@ function BridgeDevices({ bridge, currentEndpointId, currentComputerIds, execute,
     </ul>}
     {canAdmin && !accountManaged && selected.kind === "bridge" && <section aria-labelledby="security-invite-title" className="space-y-3 border-t border-[var(--border-subtle)] pt-2">
       <h3 id="security-invite-title" className="text-sm font-semibold">Invite another browser</h3>
-      <p className="text-xs leading-relaxed text-[var(--text-muted)]">Creates a single-use link lasting five minutes. Opening it requires account sign-in and explicit approval. Share it only with the intended device; it grants administrator access on this bridge.</p>
+      <p className="text-xs leading-relaxed text-[var(--text-muted)]">Creates a single-use link lasting five minutes. Opening it requires account sign-in and explicit approval. Share it only with the intended device; it grants administrator access on {bridge.label}.</p>
       <label className="flex flex-col gap-1 text-xs text-[var(--text-muted)]">Device label
         <input value={label} onChange={event => setLabel(event.target.value)} maxLength={80} placeholder="e.g. My phone"
           className="min-h-11 sm:min-h-8 rounded-md border border-[var(--border-muted)] bg-[var(--bg-base)] px-3 text-sm text-[var(--text-primary)]" />
@@ -150,10 +150,10 @@ function BridgeDevices({ bridge, currentEndpointId, currentComputerIds, execute,
           <button type="button" className="btn-ghost min-h-11 sm:min-h-8" onClick={() => { setInvitation(null); setCopied(false); }}>Hide invitation</button></div>
       </div>}
     </section>}
-    {selected.kind === "bridge" && accountManaged && <p className="text-xs text-[var(--text-muted)]">Manage account browsers from the hosted dashboard. Local recovery grants access only to this computer.</p>}
-    {selected.kind === "bridge" && ready && <details className="text-xs"><summary className="min-h-11 sm:min-h-8 cursor-pointer py-3 sm:py-2">Approve a browser on this computer</summary><ComputerApprovalRecovery /></details>}
-    {selected.kind === "bridge" && bridge.security.endpoint && <details className="text-xs"><summary className="min-h-11 sm:min-h-8 cursor-pointer py-3 sm:py-2">Computer details</summary><p className="break-all font-mono">Known bridge fingerprint: {bridge.security.endpoint.id}</p></details>}
-    {selected.kind === "browser" && !selectedDevices.length && <p className="text-xs text-[var(--text-muted)]">Refresh this computer's approvals to verify this browser's access.</p>}
+    {selected.kind === "bridge" && accountManaged && <p className="text-xs text-[var(--text-muted)]">Manage account browsers from the hosted dashboard. Local recovery grants access only to {bridge.label}.</p>}
+    {selected.kind === "bridge" && ready && <details className="text-xs"><summary className="min-h-11 sm:min-h-8 cursor-pointer py-3 sm:py-2">Approve a browser on {bridge.label}</summary><ComputerApprovalRecovery /></details>}
+    {selected.kind === "bridge" && bridge.security.endpoint && <details className="text-xs"><summary className="min-h-11 sm:min-h-8 cursor-pointer py-3 sm:py-2">Computer details</summary><p className="break-all font-mono">Known computer fingerprint: {bridge.security.endpoint.id}</p></details>}
+    {selected.kind === "browser" && !selectedDevices.length && <p className="text-xs text-[var(--text-muted)]">Refresh {bridge.label}'s approvals to verify this browser's access.</p>}
   </section>;
   const lockState: SecurityLockState = verified ? "secured" : ["unpaired", "revoked", "key_changed", "upgrade_required"].includes(bridge.security.status) ? "approval_needed" : "unknown";
   return <div className="space-y-3">
@@ -164,10 +164,10 @@ function BridgeDevices({ bridge, currentEndpointId, currentComputerIds, execute,
       toolbar={<div className="flex flex-wrap items-center gap-2"><button type="button" className="btn-ghost min-h-11 sm:min-h-8" disabled={!ready || loading || !!busy} onClick={() => void load()}>Refresh devices</button>
         {error && <p role="alert" className="w-full text-sm text-[var(--status-error)]">{error}</p>}
         {loading && <p role="status" className="text-xs text-[var(--text-muted)]">Loading approved devices…</p>}
-        {currentDevices && !loading && !currentDevices.length && <p className="text-xs text-[var(--text-muted)]">No approved devices were returned by this bridge.</p>}
+        {currentDevices && !loading && !currentDevices.length && <p className="text-xs text-[var(--text-muted)]">No approved devices were returned by {bridge.label}.</p>}
       </div>} />
-    {!ready && <div role="status" className="space-y-2 text-xs text-[var(--text-muted)]"><p>Device management needs an encrypted connection to this bridge.</p>{bridge.security.status === "upgrade_required" ? <p>Upgrade FTown on that computer before opening a fresh invitation.</p> : <ComputerApprovalRecovery />}</div>}
-    {currentDevices && !canAdmin && !loading && <p className="text-xs text-[var(--text-muted)]">An approved administrator browser or the bridge's local CLI can manage device access.</p>}
-    <details className="text-xs text-[var(--text-muted)]"><summary className="min-h-11 sm:min-h-8 cursor-pointer py-3 sm:py-2">Recovery and security details</summary><p>Removing browser storage loses its private key. Account password resets cannot recover it. Keep access to the bridge's local CLI for recovery. Revocation on another offline bridge remains pending until that bridge is contacted.</p></details>
+    {!ready && <div role="status" className="space-y-2 text-xs text-[var(--text-muted)]"><p>Device management needs an encrypted connection to {bridge.label}.</p>{bridge.security.status === "upgrade_required" ? <p>Upgrade FTown there before opening a fresh invitation.</p> : <ComputerApprovalRecovery />}</div>}
+    {currentDevices && !canAdmin && !loading && <p className="text-xs text-[var(--text-muted)]">An approved administrator browser or the computer's local CLI can manage device access.</p>}
+    <details className="text-xs text-[var(--text-muted)]"><summary className="min-h-11 sm:min-h-8 cursor-pointer py-3 sm:py-2">Recovery and security details</summary><p>Removing browser storage loses its private key. Account password resets cannot recover it. Keep access to the computer's local CLI for recovery. Revocation on another offline computer remains pending until that computer is contacted.</p></details>
   </div>;
 }

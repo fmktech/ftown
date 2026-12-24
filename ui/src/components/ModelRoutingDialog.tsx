@@ -1,5 +1,6 @@
 "use client";
 
+import { nameComputer } from "@/lib/computer-name";
 import { useEffect, useId, useReducer, useRef, useState } from "react";
 import type { Command, CommandResponse } from "@/types";
 import { useModelRouting } from "@/hooks/useModelRouting";
@@ -41,8 +42,8 @@ function AvailabilityBadge({ availability, title }: { availability: QuotaAvailab
   return <span title={title} className="inline-flex shrink-0 items-center rounded border px-1.5 py-px text-[10px] font-medium leading-4" style={{ color, borderColor: color }}>{availability}</span>;
 }
 
-export function Subscriptions({ report }: { report: QuotaReport }) {
-  if (report.providers.length === 0) return <p className="text-xs text-[var(--text-muted)]">No subscriptions reported by this bridge.</p>;
+export function Subscriptions({ report, name }: { report: QuotaReport; name: string }) {
+  if (report.providers.length === 0) return <p className="text-xs text-[var(--text-muted)]">No subscriptions reported by {name}.</p>;
   const rows = report.providers.slice().sort((a, b) => {
     const left = a.account ?? "default";
     const right = b.account ?? "default";
@@ -125,7 +126,8 @@ export function PickRow({ report, tierIndex, pick, index, count, disabled, origi
   </li>;
 }
 
-function InvalidFileWarning({ configState, blocked, replace, disabled, onReplaceChange }: {
+function InvalidFileWarning({ name, configState, blocked, replace, disabled, onReplaceChange }: {
+  name: string;
   configState: RoutingConfigState | undefined; blocked: boolean; replace: boolean; disabled: boolean; onReplaceChange: (replace: boolean) => void;
 }) {
   const checkboxId = useId();
@@ -133,7 +135,7 @@ function InvalidFileWarning({ configState, blocked, replace, disabled, onReplace
   const listed = errors.slice(0, MAX_LISTED_FILE_ERRORS);
   const hidden = errors.length - listed.length;
   return <div role={blocked ? "alert" : undefined} className="rounded-lg border border-[var(--status-pending)] bg-[var(--bg-elevated)] p-3 text-xs">
-    <p className="font-medium text-[var(--status-pending)]">{blocked ? "Not saved: the" : "The"} routing file stored on this bridge is invalid.</p>
+    <p className="font-medium text-[var(--status-pending)]">{blocked ? "Not saved: the" : "The"} routing file stored on {name} is invalid.</p>
     <p className="mt-1 text-[var(--text-secondary)]">The editor starts from the starter tiers. Saving will replace the stored file with what is below.</p>
     {listed.length > 0 && <ul className="mt-1 list-disc pl-5 text-[var(--text-secondary)]">
       {listed.map((error, i) => <li key={i}>{error}</li>)}
@@ -195,7 +197,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
     setSaveErrors([]);
     const outcome = await routing.save(bridgeId, draft, needsReplaceConfirmation && replaceInvalid ? { overwriteInvalid: true } : undefined);
     if (!outcome.saved) {
-      setSaveErrors(outcome.errors);
+      setSaveErrors(outcome.errors.map(error => nameComputer(error, name)));
       // The bridge still refused (e.g. the file turned invalid after this dialog loaded): ask again.
       if (outcome.invalidFileBlocked) setReplaceInvalid(false);
       return;
@@ -226,30 +228,30 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
       </header>
 
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:px-6">
-        {!report && (view.status === "unsupported" ? <p role="status" className="rounded-lg border border-[var(--status-pending)] bg-[var(--bg-elevated)] p-3">{view.error}</p>
+        {!report && (view.status === "unsupported" ? <p role="status" className="rounded-lg border border-[var(--status-pending)] bg-[var(--bg-elevated)] p-3">{view.error && nameComputer(view.error, name)}</p>
           : view.status === "error" ? <div role="alert" className="rounded-lg border border-[var(--status-error)] bg-[var(--bg-elevated)] p-3">
-            <p>{view.error}</p>
+            <p>{view.error && nameComputer(view.error, name)}</p>
             <button type="button" className={`${button} mt-3 border border-[var(--border-muted)] hover:bg-[var(--bg-hover)]`} disabled={locked} onClick={() => void routing.load(bridgeId)}>Retry</button>
           </div>
           : <div role="status" aria-live="polite" className="flex items-center gap-2 py-6 text-[var(--text-secondary)]">
             <span aria-hidden="true" className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
-            Reading subscriptions and model lists from this bridge. This can take several seconds.
+            Reading subscriptions and model lists from {name}. This can take several seconds.
           </div>)}
 
         {report && (view.status === "error" || view.status === "unsupported") && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--status-error)] bg-[var(--bg-elevated)] p-3 text-xs">
-          <span className="min-w-0 flex-1">{view.error}</span>
+          <span className="min-w-0 flex-1">{view.error && nameComputer(view.error, name)}</span>
           <button type="button" className={`${button} border border-[var(--border-muted)] hover:bg-[var(--bg-hover)]`} disabled={locked} onClick={() => void routing.load(bridgeId)}>Retry</button>
         </div>}
 
-        {report && needsReplaceConfirmation && <InvalidFileWarning configState={configState} blocked={view.invalidFileBlocked} replace={replaceInvalid} disabled={locked} onReplaceChange={value => { if (!locked) setReplaceInvalid(value); }} />}
+        {report && needsReplaceConfirmation && <InvalidFileWarning name={name} configState={configState} blocked={view.invalidFileBlocked} replace={replaceInvalid} disabled={locked} onReplaceChange={value => { if (!locked) setReplaceInvalid(value); }} />}
 
         {report && <>
           <section aria-labelledby={`${title}-subs`}>
             <h3 id={`${title}-subs`} className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">Subscriptions</h3>
-            <Subscriptions report={report} />
+            <Subscriptions report={report} name={name} />
           </section>
 
-          {configState?.status === "missing" && <p className="text-xs text-[var(--text-secondary)]">No routing is saved on this bridge yet. The starter tiers are below: add picks to each, then save.</p>}
+          {configState?.status === "missing" && <p className="text-xs text-[var(--text-secondary)]">No routing is saved on {name} yet. The starter tiers are below: add picks to each, then save.</p>}
 
           <section aria-labelledby={`${title}-tiers`} className="space-y-3">
             <h3 id={`${title}-tiers`} className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">Tiers</h3>
@@ -280,7 +282,7 @@ export function ModelRoutingDialog({ open, bridgeId, name, send, onClose }: { op
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <button type="button" className={`${button} border border-[var(--border-muted)] text-xs hover:bg-[var(--bg-hover)]`} disabled={locked || !newPick || atPickLimit}
                     onClick={() => { if (newPick) edit({ type: "add_pick", tier: tierIndex, pick: newPick }); }}>Add pick</button>
-                  {!newPick && <span className="text-[11px] text-[var(--text-muted)]">No CLI on this bridge reports models right now.</span>}
+                  {!newPick && <span className="text-[11px] text-[var(--text-muted)]">No CLI on {name} reports models right now.</span>}
                   {newPick && atPickLimit && <span className="text-[11px] text-[var(--text-muted)]">At most {MODEL_ROUTING_LIMITS.maxPicksPerTier} picks per tier.</span>}
                 </div>
                 <div className="mt-3">

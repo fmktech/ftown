@@ -51,7 +51,7 @@ describe("Security devices and dialog", () => {
     const opener = document.createElement("button"); document.body.append(opener); opener.focus();
     const view = render(<SecurityPanel open onClose={onClose} bridges={[]} currentEndpointId="self" execute={execute} />);
     expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.getByText(/Choose a bridge to inspect its approved devices/)).toBeTruthy();
+    expect(screen.getByText(/Choose a computer to inspect its approved devices/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close security" }));
     expect(onClose).toHaveBeenCalledOnce();
     view.unmount(); expect(document.activeElement).toBe(opener); opener.remove();
@@ -74,7 +74,7 @@ describe("Computer-scoped access map", () => {
     await screen.findByRole("button", { name: "Create secure invitation" });
     expect(screen.getByRole("heading", { name: "Computer access" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Account access" })).toBeNull();
-    expect(screen.getByText(/Approvals apply only to this computer/)).toBeTruthy();
+    expect(screen.getByText(/Approvals apply only to that computer/)).toBeTruthy();
     expect(within(screen.getByRole("list", { name: "Approved devices" })).getAllByRole("button")).toHaveLength(2);
     const otherClients = screen.getByRole("list", { name: "Other approved clients" });
     expect(within(otherClients).getByText("local-cli · read, control, admin")).toBeTruthy();
@@ -134,7 +134,7 @@ describe("Computer-scoped access map", () => {
     view.rerender(<SecurityDevices bridge={{ ...next, security: { ...next.security, status: "offline" } }} currentEndpointId="self" execute={execute} />);
     expect(view.container.querySelector('[data-certainty="current"]')).toBeNull();
     expect(screen.queryByRole("button", { name: "Create secure invitation" })).toBeNull();
-    expect(screen.getByText(/while its FTown bridge is running/)).toBeTruthy();
+    expect(screen.getByText(/while FTown is running/)).toBeTruthy();
     expect(execute).toHaveBeenCalledTimes(2);
   });
 

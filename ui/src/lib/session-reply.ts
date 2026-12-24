@@ -29,16 +29,16 @@ function rejection(code: unknown): string | undefined {
     case "no_data_connection": case "bridge_offline": case "unsent": case "expired":
       return "Your reply was not sent. Reconnect to the computer and try again.";
     case "permission_denied": case "approval_required": return "This browser does not have permission to reply to this session.";
-    case "unknown_command": case "unsupported_command": return "This computer needs a bridge upgrade before replies can be sent.";
+    case "unknown_command": case "unsupported_command": return "The computer that runs this session needs an ftown upgrade before replies can be sent.";
     case "invalid_request": return "Check your reply and try again.";
     case "session_unavailable": return "This session is no longer running. Open it to check.";
     case "mail_not_ready": return "Session mail is not ready. Reconnect the computer and try again.";
-    case "reply_conflict": return "The bridge recorded different content for this reply. Open the session to check.";
+    case "reply_conflict": return "The computer recorded different content for this reply. Open the session to check.";
   }
 }
 
-const legacyUnknown = "This older bridge could not confirm your reply. Open the session to check its inbox before sending another message.";
-const keyedUnknown = "The bridge could not confirm delivery. Reconnect and send the same reply again to confirm it without creating a duplicate.";
+const legacyUnknown = "An older ftown runs on the computer of this session and could not confirm your reply. Open the session to check its inbox before sending another message.";
+const keyedUnknown = "The computer could not confirm delivery. Reconnect and send the same reply again to confirm it without creating a duplicate.";
 
 async function submit(send: Send, key: string, entry: Target, message: string): Promise<void> {
   const previous = readIntent(key);

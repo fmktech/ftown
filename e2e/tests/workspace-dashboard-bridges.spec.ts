@@ -48,7 +48,7 @@ test("one workspace passkey unlock opens both bridge terminals and routes input 
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
     await expect(memberCard.getByText("Online", { exact: true })).toBeVisible();
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
-    await button("Close bridges").click();
+    await button("Close computers").click();
     await checkOwner(page, writer);
     await checkOwner(page, member);
     const renamed = "Renamed member shell";
@@ -63,12 +63,12 @@ test("one workspace passkey unlock opens both bridge terminals and routes input 
     await stopMember();
     await expect(page.getByText("1 online · 2 total", { exact: true })).toBeVisible({ timeout: 90_000 });
     await expect(writerCard.getByText("Online", { exact: true })).toBeVisible();
-    await button("Close bridges").click();
+    await button("Close computers").click();
     await checkOwner(page, writer);
     await startMember();
     await button("Computers").click();
     await expect(memberCard.getByText("Online", { exact: true })).toBeVisible({ timeout: 90_000 });
-    await button("Close bridges").click();
+    await button("Close computers").click();
     await checkOwner(page, member, renamed);
   });
 });

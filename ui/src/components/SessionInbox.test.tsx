@@ -87,7 +87,7 @@ it("keeps newer notice separate from an old pending reply and passes captured di
 it("disables reply for offline and read-only sessions without removing notices", () => {
   const rows = [session("offline"), session("readonly", { bridgeId: "c" })]; const activity = new Map(rows.map(row => [row.id, { activity: "idle" as const, attention: entry(row.id).notice }]));
   const entries = inboxEntries(rows, activity, [], new Set(), new Set(), new Set(["c"]), () => false); render(<Fixture entries={entries}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-  expect(screen.getByText(/Reconnect this computer/)).toBeTruthy(); expect(screen.getByText(/does not have control permission/)).toBeTruthy(); expect(screen.getAllByRole("button", { name: "Reply" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+  expect(screen.getByText(/^Reconnect b before replying\.$/)).toBeTruthy(); expect(screen.getByText(/does not have control permission/)).toBeTruthy(); expect(screen.getAllByRole("button", { name: "Reply" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
 });
 it("confirms a lost acknowledgement using the same reply ID across the inbox and session views", async () => {
   const item = promptEntry("first", "mail");
@@ -131,7 +131,7 @@ it("never converts an unconfirmed keyed send into a legacy send after an owner d
 it("distinguishes a missing route, permission denial, an old bridge and an invalid receipt", async () => {
   const call = (code: string) => vi.fn(async () => ({ requestId: "r", success: false, data: { code } }));
   const item = entry("errors");
-  for (const [code, expected] of [["no_data_connection", "was not sent"], ["permission_denied", "permission"], ["unknown_command", "bridge upgrade"]]) {
+  for (const [code, expected] of [["no_data_connection", "was not sent"], ["permission_denied", "permission"], ["unknown_command", "ftown upgrade"]]) {
     const send = call(code);
     await expect(queueSessionReply(send, "account", item, code)).rejects.toThrow(expected);
     expect(send).toHaveBeenCalledTimes(1);
@@ -185,7 +185,7 @@ it("disables the answer form with the entry's reply reason", () => {
   const rows = [session("offline")]; const item = promptEntry("offline", "mail");
   const entries = inboxEntries(rows, new Map([["offline", { activity: "idle" as const, attention: item.notice }]]), [], new Set(), new Set(), new Set(), () => true);
   render(<Fixture entries={entries}/>); fireEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-  expect(screen.getByText(/Reconnect this computer/)).toBeTruthy(); expect(screen.getByRole("group").matches(":disabled")).toBe(true); expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+  expect(screen.getByText(/^Reconnect b before replying\.$/)).toBeTruthy(); expect(screen.getByRole("group").matches(":disabled")).toBe(true); expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
 });
 it("maps answer outcomes to user messages", () => {
   const map = (result: Parameters<typeof attentionAnswerSubmitResult>[1]) => attentionAnswerSubmitResult("Bot", result);
@@ -194,7 +194,7 @@ it("maps answer outcomes to user messages", () => {
   expect(map({ ok: true, delivery: "mail_failed" })).toEqual({ ok: true, message: "Answer saved, but mail delivery failed. The agent can read it with ftown sessions attention-status." });
   expect(map({ ok: false, code: "attention_already_resolved", message: "x" })).toEqual({ ok: false, message: "This question was already answered or dismissed." });
   expect(map({ ok: false, code: "attention_not_found", message: "x" })).toEqual({ ok: false, message: "This question no longer exists." });
-  expect(map({ ok: false, code: "answer_waiter_gone", message: "x" })).toEqual({ ok: false, message: "This bridge needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." });
+  expect(map({ ok: false, code: "answer_waiter_gone", message: "x" })).toEqual({ ok: false, message: "ftown on the computer that runs this session needs an update to queue your answer after the session stops waiting. You can still answer in the terminal." });
   expect(map({ ok: false, code: "invalid_answer", message: "too long" })).toEqual({ ok: false, message: "The answer was rejected: too long" });
   expect(map({ ok: false, code: "permission_denied", message: "x" }).message).toContain("permission");
   expect(map({ ok: false, code: "weird", message: "Bridge said no" })).toEqual({ ok: false, message: "Bridge said no" });
@@ -210,7 +210,7 @@ it("shows the bridge's typed answer failures instead of a raw transport error", 
   expect(map({ ok: false, code: "invalid_attention_request", message: "Invalid attention answer" }))
     .toEqual({ ok: false, message: "The answer request was malformed. Try again." });
   expect(map({ ok: false, code: "attention_not_ready", message: "Attention store is not ready" }))
-    .toEqual({ ok: false, message: "This computer is not ready to answer. Try again in a moment." });
+    .toEqual({ ok: false, message: "The computer that runs this session is not ready to answer. Try again in a moment." });
 });
 it("offers only Dismiss and Open for a tracked item that carries no question and has no session left to reply to", () => {
   const item = entry("first"); item.notice = { ...item.notice, attentionId: "att-1" }; item.session = session("first", { status: "completed" });
@@ -487,9 +487,9 @@ it("opens the reply box on tap, with the focus in it, and keeps the draft when t
   expect((card("a").getByLabelText("Reply to a") as HTMLTextAreaElement).value).toBe("half");
 });
 it("offers no reply while the session cannot receive one, and says why", () => {
-  render(<Fixture entries={[{ ...note("a", "Q", "Which", 1), replyDisabledReason: "Reconnect this computer before replying." }]}/>); openInbox();
+  render(<Fixture entries={[{ ...note("a", "Q", "Which", 1), replyDisabledReason: "Reconnect the computer that runs this session before replying." }]}/>); openInbox();
   expect((card("a").getByRole("button", { name: "Reply" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(card("a").getByText("Reconnect this computer before replying.")).toBeTruthy();
+  expect(card("a").getByText("Reconnect the computer that runs this session before replying.")).toBeTruthy();
 });
 
 it("shows finished work as one row that opens on tap and is dismissed without opening it", async () => {

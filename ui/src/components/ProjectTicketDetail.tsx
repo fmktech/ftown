@@ -112,7 +112,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
       <button className="btn-ghost ticket-close" aria-label="Close ticket" onClick={close}>×</button>
     </header>
     <div className="ticket-detail-content">
-      {!online && <p role="status" className="text-xs">Home bridge offline · read-only</p>}
+      {!online && <p role="status" className="text-xs">Home computer offline · read-only</p>}
       {error && <p role="alert">{error}</p>}
       {parent && <p className="text-xs">Parent ticket <button className="btn-ghost" onClick={() => openTicket(parent.id)}>{parent.title}</button></p>}
       <form className="ticket-edit-form" onSubmit={async event => {
@@ -129,7 +129,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
             setDraft(previous => ({ ...previous, assignee: !value ? null : value === "user" ? { kind: "user" } : { kind: "bridge", bridgeId: value.slice(7) } }));
           }}>
             <option value="">Unassigned</option><option value="user">You</option>
-            <optgroup label="Bridges">{[...bridges].map(([id, name]) => <option key={id} value={"bridge/" + id}>{name}</option>)}</optgroup>
+            <optgroup label="Computers">{[...bridges].map(([id, name]) => <option key={id} value={"bridge/" + id}>{name}</option>)}</optgroup>
           </select></label>
         <label className="ticket-field ticket-field-wide">Description
           <textarea className="ticket-input" rows={5} value={body} disabled={!editable}

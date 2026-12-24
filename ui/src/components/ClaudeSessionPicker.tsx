@@ -12,6 +12,8 @@ interface ClaudeSession {
 }
 
 interface ClaudeSessionPickerProps {
+  /** Name of the computer, for messages. */
+  computer?: string;
   bridgeId: string;
   workingDir: string;
   account: string;
@@ -23,7 +25,7 @@ function safeErrorCode(value: unknown): string | null {
   return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : null;
 }
 
-export function ClaudeSessionPicker({ bridgeId, workingDir, account, onSelect, sendCommand }: ClaudeSessionPickerProps) {
+export function ClaudeSessionPicker({ bridgeId, computer, workingDir, account, onSelect, sendCommand }: ClaudeSessionPickerProps) {
   const [sessions, setSessions] = useState<ClaudeSession[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<"load" | "upgrade" | null>(null);
@@ -84,7 +86,7 @@ export function ClaudeSessionPicker({ bridgeId, workingDir, account, onSelect, s
       >
         <div className="flex items-start gap-2 text-xs text-[var(--status-error)]">
           <span aria-hidden>⚠</span>
-          <span className="break-words">{error === "upgrade" ? "Upgrade this computer's ftown bridge to load Claude sessions." : "Couldn't load Claude sessions."}</span>
+          <span className="break-words">{error === "upgrade" ? `Update ftown on ${computer ?? "the selected computer"} to load Claude sessions.` : "Couldn't load Claude sessions."}</span>
         </div>
         {error === "load" && errorCode && <div className="mt-1 text-xs text-[var(--status-error)] break-words">Code: {errorCode}</div>}
         <button

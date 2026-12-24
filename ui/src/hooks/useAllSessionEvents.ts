@@ -90,7 +90,7 @@ async function submitAttentionAnswer(
   const { bridgeId, sessionId, eventId } = payload;
   const requestId = uuidv4();
   const failure = (code: string, error: string): CommandResponse => ({ requestId, success: false, data: { code }, error });
-  const unconfirmed = () => failure("outcome_unknown", "Your answer is saved in this form. Reconnect and submit again to check whether the bridge received it.");
+  const unconfirmed = () => failure("outcome_unknown", "Your answer is saved in this form. Reconnect and submit again to check whether the computer received it.");
   async function checkReceipt(): Promise<CommandResponse> {
     if (!sameOwner()) return unconfirmed();
     const result = await send({ type: "get_session_attention_result", requestId: uuidv4(), payload: { bridgeId, sessionId, eventId } }).catch(() => null);
@@ -98,7 +98,7 @@ async function submitAttentionAnswer(
     if (!result?.success) {
       const code = (result?.data as { code?: string } | undefined)?.code;
       if (code === "unknown_command" || code === "unsupported_command" || result?.error === "Unknown command type: get_session_attention_result") {
-        return failure("outcome_unknown", "Update this computer’s ftown bridge, then submit again to check whether it received your answer.");
+        return failure("outcome_unknown", "Update ftown on the computer that runs this session, then submit again to check whether it received your answer.");
       }
       return unconfirmed();
     }
@@ -107,7 +107,7 @@ async function submitAttentionAnswer(
     if (receipt.bridgeId !== bridgeId || receipt.eventId !== eventId) return unconfirmed();
     if (receipt.state === "open") {
       if (receipt.answer !== undefined || receipt.answeredBy !== undefined || receipt.delivery !== undefined) return unconfirmed();
-      return failure("answer_still_open", "The bridge still shows this question as open. Submit your answer again.");
+      return failure("answer_still_open", "The computer still shows this question as open. Submit your answer again.");
     }
     if (receipt.state !== "resolved") return unconfirmed();
     const answer = receipt.answer as { answers?: unknown; answeredAt?: unknown; delivery?: unknown } | undefined;
@@ -1086,7 +1086,7 @@ export function useAllSessionEvents(
       if (code === "outcome_unknown" || code === "answer_still_open" || code === "no_data_connection") return fail(code, bridgeMessage);
       if (code === "unknown_command" || code === "unsupported_command" || response.error === "Unknown command type: answer_session_attention") {
         hydrate(sessionId, true);
-        return fail(code === "command_failed" ? "unsupported_command" : code, "Update this computer's ftown bridge to answer questions.");
+        return fail(code === "command_failed" ? "unsupported_command" : code, "Update ftown on the computer that runs this session to answer questions.");
       }
       if (displayed && (code === "attention_already_resolved" || code === "attention_not_found")) {
         markClosed(sessionId, expected);

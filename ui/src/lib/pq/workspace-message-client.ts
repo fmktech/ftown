@@ -56,7 +56,7 @@ class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSu
     const command = data as unknown as Command;
     const broadcast = command.type === 'list_sessions' && !('bridgeId' in command.payload);
     const targets = [...this.attached.entries()].filter(([child]) => broadcast || targetBridgeId === child.boot.bridgeId);
-    if (!targets.length) throw new Error('Select a connected workspace bridge');
+    if (!targets.length) throw new Error('Select a connected workspace computer');
     await Promise.all(targets.map(async ([child, binding]) => {
       const bridgeId = child.boot.bridgeId;
       const requestId = broadcast ? crypto.randomUUID() : command.requestId;
@@ -101,7 +101,7 @@ export class WorkspaceMessageClient implements MessageClient {
   add(child: LocalBrowserClient) {
     const { bridgeId, userId, ownerId, endpoint, relayUserId } = child.boot;
     if (this.disposed || !bridgeId || bridgeId !== child.device.bridgeId || ownerId !== this.securityRuntime.ownerId ||
-      userId !== ownerId || relayUserId !== ownerId || endpoint.ownerId !== ownerId || child.securityRuntime !== this.securityRuntime) throw new Error('Invalid workspace bridge context');
+      userId !== ownerId || relayUserId !== ownerId || endpoint.ownerId !== ownerId || child.securityRuntime !== this.securityRuntime) throw new Error('Invalid workspace computer context');
     if (this.children.get(bridgeId) === child) return;
     this.remove(bridgeId);
     this.children.set(bridgeId, child);
@@ -142,7 +142,7 @@ export class WorkspaceMessageClient implements MessageClient {
   }
   executeSecurity = async <C extends SecurityCommand>(command: C): Promise<SecurityCommandResults[C['type']]> => {
     const child = this.children.get(command.bridgeId);
-    if (!child) throw new Error('Workspace bridge unavailable');
+    if (!child) throw new Error('Workspace computer unavailable');
     return child.executeSecurity(command);
   };
   dispose() {
