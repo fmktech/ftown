@@ -19,6 +19,8 @@ const SILENT_MS = 15_000;
 /** How a harness marks its own error line. A reply does not start like this. */
 const ERROR_MARK = /^\s*[■✖✗⚠×]/;
 const LATE_HOOK_MS = 1000;
+/** A limit without a reset time that is met again is news only after a turn that ended well, or after this long. */
+const SAME_INCIDENT_MS = 60 * 60_000;
 /** Failure annotations are transient even if a session never emits again. */
 export const BLOCK_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -239,6 +241,8 @@ export class SessionFailureMonitor {
   private readonly silent = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly backoffUntil = new Map<string, number>();
   private readonly observed = new Set<string>();
+  /** When each limit without a reset time was last reported, by session and transition key. */
+  private readonly reported = new Map<string, Map<string, number>>();
   private readonly debounceMs: number;
 
   constructor(private readonly deps: SessionFailureDeps) {
@@ -277,12 +281,13 @@ export class SessionFailureMonitor {
   }
 
   /**
-   * A hook says that new work began, or, with `answered`, that the model took part in it (a tool ran, a turn ended well). New work
-   * ends a limit. An expired login is over only when the model answered.
+   * A hook says that a prompt came, a tool ran, or a turn ended well. New work ends a limit. An expired login is over only when the
+   * model answered, which a prompt does not show.
    */
-  async agentWorks(sessionId: string, answered: boolean): Promise<void> {
+  async agentWorks(sessionId: string, sign: 'prompt' | 'tool' | 'ended'): Promise<void> {
+    if (sign === 'ended') this.reported.delete(sessionId);
     const over = (session: Session | null): session is Session => limitReason(session?.block?.reason) && session?.status === 'running'
-      && (answered || session.block!.reason !== 'auth')
+      && (sign !== 'prompt' || session.block!.reason !== 'auth')
       // Hooks of the turn that failed may arrive after its end.
       && this.now().getTime() - Date.parse(session.block!.detectedAt) >= LATE_HOOK_MS;
     if (!over(await this.deps.loadSession(sessionId))) return;
@@ -391,7 +396,12 @@ export class SessionFailureMonitor {
           // The turn ended as usual, so the agent itself may have written such a line. Claude reports a turn that a limit ended. Of the
           // others only a line marked as an error counts: better to miss a limit than to report one that is not there.
           const hit = detectLimit(session.shellType, screen, this.now());
-          if (hit && hit.reason !== 'auth' && (session.shellType === 'claude' || !ERROR_MARK.test(hit.line))) return;
+          if (hit && hit.reason !== 'auth') {
+            if (session.shellType === 'claude' || !ERROR_MARK.test(hit.line) || !this.deps.loadScreen) return;
+            // A redraw also shows limits of earlier turns. That of the last turn is the last output above the prompt.
+            const last = limitAbovePrompt(session.shellType, await this.deps.loadScreen(sessionId), this.now());
+            if (!last || !ERROR_MARK.test(last.line)) return;
+          }
         }
       }
       if (event.kind === 'output' && pending && session.status === 'running' && session.block && screenTail(screen) && !detectLimit(session.shellType, screen, this.now())) {
@@ -435,7 +445,7 @@ export class SessionFailureMonitor {
       // bridge dies after mail append but before the notifiedAt save, retry
       // with the same idempotency key and the inbox will collapse it.
       await this.save(session);
-      const sent = await this.notify(session, decision.block, decision.lastError);
+      const sent = await this.notify(session, decision.block);
       if (sent) session.block.notifiedAt = this.now().toISOString();
       else this.backoffUntil.set(session.id, this.now().getTime() + BACKOFF_MS);
     }
@@ -465,11 +475,19 @@ export class SessionFailureMonitor {
     }
   }
 
-  private async notify(session: Session, block: SessionBlock, _lastError: string): Promise<boolean> {
+  private async notify(session: Session, block: SessionBlock): Promise<boolean> {
+    if (!limitReason(block.reason) || block.resetAt) return this.report(session, block, block.transitionKey);
+    const reported = this.reported.get(session.id) ?? new Map<string, number>(), now = this.now().getTime();
+    if (now - (reported.get(block.transitionKey) ?? -Infinity) < SAME_INCIDENT_MS) return true;
+    const sent = await this.report(session, block, `${block.transitionKey}|${block.detectedAt}`);
+    if (sent) this.reported.set(session.id, reported.set(block.transitionKey, now));
+    return sent;
+  }
+
+  /** `incident` tells one report from the next: the same one is delivered once. */
+  private async report(session: Session, block: SessionBlock, incident: string): Promise<boolean> {
     const parentId = session.parentSessionId;
     const parent = !parentId ? null : this.deps.loadParent ? await this.deps.loadParent(session) : await this.deps.loadSession(parentId);
-    // The same limit is told once. Without a time only the moment tells one from the next.
-    const incident = limitReason(block.reason) && !block.resetAt ? `${block.transitionKey}|${block.detectedAt}` : block.transitionKey;
     const planItem = parent?.plan?.items.find((item) => item.sessionId === session.id);
     const body = buildBlockedMail({
       id: session.id,

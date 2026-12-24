@@ -1281,21 +1281,23 @@ program
         .finally(release);
     });
     localApiServer.on('event', (hookEvent: HookEvent) => {
-      const { activity } = classifyAttentionHook(hookEvent.eventName, hookEvent.data);
-      if (hookEvent.source !== 'workspace' && !hookEvent.turnFailed && (activity === 'thinking' || activity === 'tool_use' || hookEvent.eventName === 'Stop')) {
-        void failureMonitor!.agentWorks(hookEvent.sessionId, activity !== 'thinking' || /^postToolUse$/i.test(hookEvent.eventName))
-          .catch(err => { console.error(`[Bridge] Failed to update the block of ${hookEvent.sessionId}:`, err instanceof Error ? err.message : err); });
-      }
       const receivedAt = Date.now();
       let release: () => void;
       try { release = updateAdmission.enter(); } catch { return; }
-      pump.withSessionWrite(hookEvent.sessionId, async () => {
+      const { activity } = classifyAttentionHook(hookEvent.eventName, hookEvent.data);
+      const sign = /^stop$/i.test(hookEvent.eventName) ? 'ended' : activity === 'tool_use' || /^postToolUse$/i.test(hookEvent.eventName) ? 'tool'
+        : activity === 'thinking' ? 'prompt' : undefined;
+      const unblocked = sign && hookEvent.source !== 'workspace' && !hookEvent.turnFailed ? failureMonitor!.agentWorks(hookEvent.sessionId, sign) : Promise.resolve();
+      const handled = pump.withSessionWrite(hookEvent.sessionId, async () => {
         await agentIdPersister.persist(hookEvent);
         const usage = await hookUsagePersister.persist(hookEvent);
         await centrifugo.publishHookEvent(userId, hookEvent.sessionId, hookPublication(hookEvent, receivedAt, usage));
       }).catch((err) => {
         console.error(`[Bridge] Failed to handle hook event for ${hookEvent.sessionId}:`, err);
-      }).finally(release);
+      });
+      void Promise.all([handled, unblocked.catch(err => {
+        console.error(`[Bridge] Failed to update the block of ${hookEvent.sessionId}:`, err instanceof Error ? err.message : err);
+      })]).finally(release);
     });
 
     let ready = false;

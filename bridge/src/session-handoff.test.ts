@@ -430,6 +430,15 @@ test('a handoff that an account limit forbids is refused before the old session 
     assert.equal((await run({}, shellType)).h.created.length, 1);
   }
   assert.equal((await run({ allowedAccounts: ['personal'] }, 'claude')).h.created[0]?.account, 'personal');
+  // A session without an account must not get one of its parent, nor a default that its own list leaves out.
+  for (const from of ['grok', 'codex'] as const) {
+    assert.equal((await run({ shellType: from, account: undefined }, 'claude')).h.created[0]?.account, 'default');
+    assert.equal((await run({ shellType: from, account: undefined, allowedAccounts: ['default'] }, 'claude')).h.created[0]?.account, 'default');
+    const refused = await run({ shellType: from, account: undefined, allowedAccounts: ['personal'] }, 'claude');
+    assert.match(refused.error?.message ?? '', /default account.*allowed: personal/);
+    assert.deepEqual(refused.h.events, []);
+  }
+  assert.equal((await run({ account: undefined }, 'claude')).h.created[0]?.account, undefined, 'the same harness changes nothing');
   const asked: unknown[] = [];
   const { error, h } = await run({ parentSessionId: 'parent' }, 'codex', async input => { asked.push([input.shellType, input.account, input.parentSessionId]); throw new Error('parent says no'); });
   assert.match(error?.message ?? '', /parent says no/);

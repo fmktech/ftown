@@ -356,30 +356,43 @@ test('a usage limit stays until the agent works again, not until the prompt is r
   assert.equal(await show('> \n'), 'auth', 'an expired login too');
   // A hook of the failed turn may arrive late.
   h.setNow(new Date('2026-01-01T12:00:00.500Z'));
-  await h.monitor.agentWorks('child', true);
+  await h.monitor.agentWorks('child', 'ended');
   assert.equal(h.sessions.get('child')?.block?.reason, 'auth');
   h.setNow(new Date('2026-01-01T12:00:05.000Z'));
-  await h.monitor.agentWorks('child', false);
+  await h.monitor.agentWorks('child', 'prompt');
   assert.equal(h.sessions.get('child')?.block?.reason, 'auth', 'a prompt does not prove that the login works');
-  await h.monitor.agentWorks('child', true);
+  await h.monitor.agentWorks('child', 'ended');
   assert.equal(h.sessions.get('child')?.block, undefined);
   assert.equal(h.sessions.get('child')?.lastError, undefined);
 });
 
-test('a limit without a time is reported each time it happens, one with a time once', async () => {
-  const h = harness();
-  h.sessions.set('parent', session({ id: 'parent' }));
-  h.sessions.set('child', session({ id: 'child', parentSessionId: 'parent', shellType: 'claude' }));
-  h.setActivity('idle');
-  const fail = async (at: string, error: string, message: string, answered = true) => {
-    h.setNow(new Date(at)); await h.monitor.agentWorks('child', answered); await h.monitor.turnFailed('child', error, message); await h.monitor.turnFailed('child', error, message);
-    return h.mail.length;
-  };
-  assert.equal(await fail('2026-01-01T12:00:00.000Z', 'authentication_failed', 'Please run /login'), 1);
-  assert.equal(await fail('2026-01-01T13:00:00.000Z', 'authentication_failed', 'Please run /login', false), 1, 'the same block');
-  assert.equal(await fail('2026-01-03T12:00:00.000Z', 'authentication_failed', 'Please run /login'), 2);
-  assert.equal(await fail('2026-01-04T12:00:00.000Z', 'rate_limit', LIMIT), 3);
-  assert.equal(await fail('2026-01-04T12:30:00.000Z', 'rate_limit', LIMIT), 3, 'the same limit again');
+test('failed attempts in a row give one mail, until a turn ends well or an hour has passed', async () => {
+  for (const [error, message] of [['authentication_failed', 'Please run /login'], ['billing_error', 'Credit balance is too low'], ['rate_limit', 'API Error: Request rejected (429)'], ['rate_limit', LIMIT]] as const) {
+    const h = harness();
+    h.sessions.set('parent', session({ id: 'parent' }));
+    h.sessions.set('child', session({ id: 'child', parentSessionId: 'parent', shellType: 'claude' }));
+    h.setActivity('idle');
+    let now = Date.parse('2026-01-01T12:00:00.000Z');
+    const attempt = async (minutes: number) => {
+      now += minutes * 60_000; h.setNow(new Date(now));
+      await h.monitor.agentWorks('child', 'prompt');
+      await h.monitor.turnFailed('child', error, message);
+      assert.ok(h.sessions.get('child')?.block, 'each attempt leaves the session blocked');
+      return h.mail.length;
+    };
+    for (let i = 0; i < 5; i++) assert.equal(await attempt(0.5), 1, message);
+    now += 60_000; h.setNow(new Date(now));
+    await h.monitor.agentWorks('child', 'tool');
+    assert.equal(h.sessions.get('child')?.block, undefined);
+    assert.equal(await attempt(0.5), 1, 'a tool that ran is no turn that ended well');
+    const timed = message === LIMIT;
+    now += 60_000; h.setNow(new Date(now));
+    await h.monitor.agentWorks('child', 'ended');
+    assert.equal(await attempt(0.5), timed ? 1 : 2, 'after a good turn it is another one, unless the time shows that it is the same');
+    assert.equal(await attempt(59), timed ? 1 : 2);
+    // A login block stays through every prompt, so it is still the same block.
+    assert.equal(await attempt(2), timed ? 1 : error === 'authentication_failed' ? 2 : 3, 'after an hour');
+  }
 });
 
 test('an idle Claude that writes about a limit is not blocked', async () => {
@@ -421,8 +434,9 @@ test('a session that waits for its model but fell silent under a limit is blocke
 });
 
 test('an idle agent of another harness is blocked only by a line marked as an error', async () => {
-  const show = async (shellType: 'codex' | 'grok' | 'muse', text: string) => {
+  const show = async (shellType: 'codex' | 'grok' | 'muse', text: string, screen = `${text}\n› \n`) => {
     const h = harness();
+    h.setScreen(screen);
     h.sessions.set('child', session({ id: 'child', shellType }));
     h.setActivity('idle');
     h.monitor.observe('child', text);
@@ -432,5 +446,7 @@ test('an idle agent of another harness is blocked only by a line marked as an er
   for (const shell of ['codex', 'grok', 'muse'] as const) for (const text of ['Usage limit reached', '  usage limit reached.', 'Error: rate limit exceeded', "You've hit your usage limit."]) {
     assert.equal(await show(shell, `${text}\n`), undefined, `${shell}: ${text}`);
   }
-  assert.equal(await show('codex', "■ You've hit your usage limit. Try again at 3:05 PM.\n"), 'usage_limit');
+  const limit = "■ You've hit your usage limit. Try again at 3:05 PM.";
+  assert.equal(await show('codex', `${limit}\n`), 'usage_limit');
+  assert.equal(await show('codex', `${limit}\n`, `${limit}\n\n› go on\n\n• All done.\n\n› \n`), undefined, 'a redraw shows the limit of an earlier turn');
 });
