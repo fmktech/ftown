@@ -436,7 +436,7 @@ for (const viewport of [{ name: "desktop", width: 1440 }, { name: "compact", wid
       expect(created.status, JSON.stringify(created.body)).toBe(201);
       const id = (created.body as { session: { id: string } }).session.id;
       ids.push(id);
-      await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", ...args], { env: { ...process.env, HOME: BRIDGE_HOME, FTOWN_SESSION_ID: id }, timeout: 30_000 });
+      await execute(process.execPath, [FTOWN_CLI, "sessions", "attention", ...args], { env: isolatedEnv(BRIDGE_HOME, { FTOWN_SESSION_ID: id }), timeout: 30_000 });
       return id;
     };
     try {
