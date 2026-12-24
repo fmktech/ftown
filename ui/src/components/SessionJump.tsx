@@ -1,0 +1,172 @@
+"use client";
+
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { SessionActivity } from "@/hooks/useAllSessionEvents";
+import { isApplePlatform, jumpKey, jumpKeyLabel } from "@/lib/jump-keys";
+import type { OfflineBridge } from "@/lib/session-reachability";
+import type { Session } from "@/types";
+import { HarnessIcon } from "./HarnessIcon";
+import { sessionRowStatus } from "./SessionRowStatus";
+
+// Few enough before anything is typed that the actions below them stay on the screen.
+const FIRST_SESSIONS = 5;
+const MAX_SESSIONS = 8;
+const NOTICE_MS = 2500;
+
+export interface SessionJumpProps {
+  sessions: readonly Session[];
+  activity: ReadonlyMap<string, SessionActivity>;
+  offlineBridges: ReadonlyMap<string, OfflineBridge>;
+  /** The sessions that need the user, in the order of the inbox. */
+  waitingIds: readonly string[];
+  selectedSessionId: string | null;
+  projects: readonly { id: string; name: string }[];
+  projectOf: (session: Session) => string;
+  computerOf: (session: Session) => string;
+  onSelect: (sessionId: string) => void;
+  /** Absent while no computer can start a session. */
+  onNewSession?: () => void;
+  onOpenInbox: () => void;
+  onOpenBoard: (projectId: string) => void;
+}
+
+interface Action { key: string; label: string; hint?: string; run: () => void }
+
+/** The jump keys, and the search over all sessions and common actions that one of them opens. */
+export function SessionJump(props: SessionJumpProps) {
+  const { waitingIds, selectedSessionId, onSelect } = props;
+  const [open, setOpen] = useState(false);
+  const [notice, setNotice] = useState(false);
+  const apple = isApplePlatform();
+  const next = () => {
+    setOpen(false);
+    // A selected session that needs nobody (any more) is not in the list: then this starts at the top.
+    const id = waitingIds[(waitingIds.indexOf(selectedSessionId ?? "") + 1) % waitingIds.length];
+    if (id) onSelect(id);
+    setNotice(!id);
+  };
+  const press = useRef<(event: KeyboardEvent) => void>(() => {});
+  press.current = event => {
+    const key = jumpKey(event, apple);
+    if (!key) return;
+    // Before the terminal, the browser's own shortcut and every other handler.
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat || (!open && document.querySelector('dialog[open], [aria-modal="true"]'))) return;
+    if (key === "next") next(); else setOpen(value => !value);
+  };
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => press.current(event);
+    window.addEventListener("keydown", listener, true);
+    return () => window.removeEventListener("keydown", listener, true);
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(false), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  return createPortal(<>
+    <div role="status" className="jump-notice">{notice && <span>No session needs you</span>}</div>
+    {open && <JumpDialog {...props} apple={apple} onNext={next} onClose={() => setOpen(false)} />}
+  </>, document.body);
+}
+
+const words = (text: string) => text.toLowerCase().split(/\s+/).filter(Boolean);
+const sessionName = (session: Session) => session.name || session.prompt?.slice(0, 48) || "Session";
+
+function JumpDialog({ sessions, activity, offlineBridges, waitingIds, projects, projectOf, computerOf, onSelect, onNewSession, onOpenInbox, onOpenBoard,
+  apple, onNext, onClose }: SessionJumpProps & { apple: boolean; onNext: () => void; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const [query, setQuery] = useState("");
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  // The order is fixed while the window is open, so a session that reports in cannot move under the user's hand.
+  const [rank] = useState(() => {
+    const waiting = new Map(waitingIds.map((sessionId, index) => [sessionId, index]));
+    const place = (session: Session) => waiting.get(session.id) ?? waiting.size;
+    return new Map([...sessions].sort((a, b) => place(a) - place(b) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")).map((session, index) => [session.id, index]));
+  });
+  // A layout effect: its cleanup runs while the dialog is still in the page, so closing it gives the focus back.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    inputRef.current?.focus();
+    return () => dialog?.close();
+  }, []);
+
+  const wanted = words(query);
+  const matches = (text: string) => { const lower = text.toLowerCase(); return wanted.every(word => lower.includes(word)); };
+  const found = sessions.filter(session => matches(`${sessionName(session)} ${projectOf(session)} ${computerOf(session)}`))
+    .map(session => ({ session, order: (wanted.length && matches(sessionName(session)) ? 0 : 1) * sessions.length + (rank.get(session.id) ?? rank.size) }))
+    .sort((a, b) => a.order - b.order).map(entry => entry.session);
+  const shown = found.slice(0, wanted.length ? MAX_SESSIONS : FIRST_SESSIONS);
+
+  const common: Action[] = [
+    ...(onNewSession ? [{ key: "new", label: "New session", run: onNewSession }] : []),
+    { key: "next", label: "Next session that needs me", hint: jumpKeyLabel("next", apple), run: onNext },
+    { key: "inbox", label: "Open inbox", run: onOpenInbox },
+  ];
+  const board = (project: { id: string; name: string }): Action => ({ key: `board:${project.id}`, label: `Board: ${project.name}`, run: () => onOpenBoard(project.id) });
+  const named = wanted.length ? [...common, ...projects.map(board)].filter(action => matches(action.label)) : [];
+  const shownProjects = new Set(shown.map(projectOf));
+  const actions = named.length ? named : [...common, ...projects.filter(project => shownProjects.has(project.name)).map(board)];
+
+  const options = [
+    ...shown.map(session => ({ key: `session:${session.id}`, run: () => onSelect(session.id) })),
+    ...actions,
+  ];
+  const active = options.find(option => option.key === activeKey) ?? options[0];
+  const optionId = (key: string) => `${id}-${key}`;
+  const activeId = active && optionId(active.key);
+  useEffect(() => { if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" }); }, [activeId]);
+  const choose = (option?: { run: () => void }) => { if (!option) return; onClose(); option.run(); };
+  const optionProps = (option: { key: string; run: () => void }) => ({
+    id: optionId(option.key), role: "option", "aria-selected": option.key === active?.key, className: "jump-option",
+    onMouseMove: () => setActiveKey(option.key), onClick: () => choose(option),
+  });
+
+  return <dialog ref={dialogRef} aria-label="Jump to a session" className="jump-dialog"
+    onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="jump-field">
+      <input ref={inputRef} role="combobox" aria-label="Search sessions and actions" aria-expanded="true" aria-controls={`${id}-list`} aria-autocomplete="list"
+        aria-activedescendant={activeId} placeholder="Search sessions and actions" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+        value={query} onChange={event => { setQuery(event.target.value); setActiveKey(null); }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Enter") { event.preventDefault(); choose(active); return; }
+          const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+          if (!step || !active) return;
+          event.preventDefault();
+          setActiveKey(options[(options.indexOf(active) + step + options.length) % options.length].key);
+        }} />
+      <kbd aria-hidden="true">{jumpKeyLabel("search", apple)}</kbd>
+    </div>
+    <div id={`${id}-list`} role="listbox" aria-label="Sessions and actions" className="jump-list" onMouseDown={event => event.preventDefault()}>
+      {shown.length > 0 && <div role="group" aria-label="Sessions">
+        {shown.map((session, index) => {
+          const offline = offlineBridges.get(session.bridgeId);
+          const status = sessionRowStatus(session, activity.get(session.id), offline);
+          return <div key={session.id} {...optionProps(options[index])}>
+            <HarnessIcon harness={session.shellType} size={16} />
+            <span className="jump-session">
+              <span className="truncate">{sessionName(session)}</span>
+              <small className="truncate">{[projectOf(session), computerOf(session)].filter(Boolean).join(" · ")}</small>
+            </span>
+            <small className="jump-status truncate" style={{ color: status.color }}>{offline ? "Offline" : status.text}</small>
+          </div>;
+        })}
+      </div>}
+      {!shown.length && wanted.length > 0 && !named.length && <p className="jump-note">No session matches</p>}
+      {found.length > shown.length && <p className="jump-note">{found.length - shown.length} more. Type to narrow the list.</p>}
+      <div role="group" aria-labelledby={`${id}-actions`}>
+        <p id={`${id}-actions`} className="jump-note">Actions</p>
+        {actions.map(action => <div key={action.key} {...optionProps(action)}>
+          <span className="truncate">{action.label}</span>{action.hint && <kbd aria-hidden="true">{action.hint}</kbd>}
+        </div>)}
+      </div>
+    </div>
+  </dialog>;
+}

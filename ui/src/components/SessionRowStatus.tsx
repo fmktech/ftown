@@ -61,11 +61,14 @@ export function sessionRowStatus(session: Session, activity?: SessionActivity, o
   })();
   if (declared && card.state === "failed") return { ...declared, waits: true };
   if (status === "completed") return declared ? { ...declared, icon: live, color: MUTED, spoken: false } : { icon: live, text: "Completed", color: MUTED, spoken: true };
+  if (status === "disconnected" && declared) {
+    return { icon: <StatusDot kind="disconnected" pulse={false} />, text: `Disconnected · ${declared.text}`, color: MUTED, title: declared.title };
+  }
   if (withParent) return { icon: live, text: "With parent", color: MUTED, title: `With parent: ${notice.title}` };
   if (activity?.activity === "thinking" || activity?.activity === "tool_use") {
     return { ...declared, icon: live, text: declared?.text ?? "Working", color: "var(--text-secondary)", spoken: !declared };
   }
-  if (declared && card.state !== "working") return declared;
+  if (declared && card.state !== "working") return { ...declared, waits: card.state === "blocked" && card.blockedOn?.kind === "human" };
   if (activity?.activity === "idle") return declared
     ? { icon: <StatusDot kind="disconnected" pulse={false} />, text: `Idle · ${declared.text}`, color: MUTED, title: declared.title }
     : { icon: live, text: "Idle", color: MUTED, spoken: true };

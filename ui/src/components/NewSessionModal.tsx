@@ -459,7 +459,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     : eligible.find(b => b.bridgeId === bridgeId) ?? eligible.find(b => b.bridgeId === fallbackBridgeId) ?? eligible[0];
   const effectiveBridgeId = selectedBridge?.bridgeId ?? "";
   // Keep the current destination when a newly discovered computer sorts ahead of it.
-  useEffect(() => { setFallbackBridgeId(isOpen ? effectiveBridgeId : ""); }, [isOpen, effectiveBridgeId]);
+  useEffect(() => { setFallbackBridgeId(isOpen ? effectiveBridgeId : ""); }, [isOpen, opening, effectiveBridgeId]);
   useEffect(() => { for (const bridge of bridges) bridgeNames.current.set(bridge.bridgeId, computerName(bridge, bridges)); }, [bridges]);
   useEffect(() => {
     if (isOpen && task.trim() && !pinnedBridgeId && effectiveBridgeId) setPinnedBridgeId(effectiveBridgeId);
@@ -638,6 +638,8 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
     setTopShell(top);
     setClaudeFlavor(flavor);
     setBridgeId(restoredBridgeId);
+    // On this first render the fallback was still taken from the task that is dropped here.
+    setFallbackBridgeId("");
     setBoardHome("");
     // Only a project that still exists: any other name would create a new one.
     const lastProject = typeof parsed.projectName === "string" ? parsed.projectName : "";
