@@ -488,3 +488,56 @@ test('a finished note does not hide a silent limit, an open question does, in bo
     assert.equal(h.mail.length, blocked ? 1 : 0, name);
   }
 });
+
+test('the notice of a block closes when a turn ends well, and never hides the next limit', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-block-notice-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'solo'));
+  const pushed: string[] = [];
+  const store = new AttentionStore(name => join(root, name), 500, (_id, notice) => { pushed.push(notice.title); });
+  t.after(() => store.stopNotifications());
+  const h = harness();
+  h.deps.loadActivity = id => store.waitingActivity(id);
+  h.deps.recordAttention = async (id, input) => !!await store.record(id, 'Notification',
+    { notification_type: 'agent_needs_input', title: input.title, message: input.message, notification_id: input.notificationId }, { blockNotice: true });
+  h.deps.closeBlockNotices = async (id) => { await store.closeBlockNotices(id); };
+  h.sessions.set('solo', session({ id: 'solo', shellType: 'codex' }));
+  const open = async () => (await store.list('solo', { actionableOnly: true })).events;
+  const blocked = () => h.sessions.get('solo')?.block?.reason;
+  let now = Date.parse('2026-01-01T12:00:00.000Z');
+  const later = () => { now += 60_000; h.setNow(new Date(now)); };
+  const prompt = async () => { later(); await store.record('solo', 'UserPromptSubmit', { prompt: 'go on' }); await h.monitor.agentWorks('solo', 'prompt'); };
+  const endsWell = async () => { later(); await store.record('solo', 'Stop', {}); await h.monitor.agentWorks('solo', 'ended'); };
+  const silentLimit = async () => {
+    await prompt();
+    h.setScreen("■ You've hit your usage limit.\n\n› Ask anything\n");
+    assert.equal(blocked(), undefined, 'new work lifts the mark');
+    // The silent check reads files, so it is awaited itself instead of a mocked timer.
+    await (h.monitor as unknown as { checkSilent(id: string): Promise<void> }).checkSilent('solo');
+    assert.equal(blocked(), 'usage_limit');
+  };
+  await silentLimit();
+  const [first] = await open();
+  assert.equal(first.title, 'Session blocked');
+  await silentLimit();
+  assert.deepEqual((await open()).map(item => item.id), [first.id], 'the person still sees the notice after a second failure');
+  assert.equal(pushed.length, 1);
+
+  await prompt(); await endsWell();
+  assert.deepEqual(await open(), []);
+  await silentLimit();
+  const [second] = await open();
+  assert.notEqual(second.id, first.id);
+  assert.equal(pushed.length, 2);
+
+  // An agent may use the same title: its request stays, and a session that waits for an answer is not blocked by silence.
+  const own = (await store.record('solo', 'Notification', { notification_type: 'agent_needs_input', title: 'Session blocked', message: 'Which key should I use?' }))!;
+  store.replyStarted(second.id);
+  await prompt(); await endsWell();
+  assert.deepEqual((await open()).map(item => item.id), [second.id, own.id], 'a notice with a pending reply stays');
+  await prompt();
+  assert.equal((await store.waitingActivity('solo')).waiting, true);
+  await store.resolveReplied('solo', second.id);
+  assert.equal((await store.readItem('solo', second.id)).resolution, 'replied');
+});
+

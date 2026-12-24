@@ -1099,8 +1099,11 @@ program
           title: input.title,
           message: input.message,
           notification_id: input.notificationId,
-        });
+        }, { blockNotice: true });
         return item !== undefined;
+      },
+      closeBlockNotices: async (sessionId) => {
+        if (await attentionStore.closeBlockNotices(sessionId)) localApiServer.emit('event', { sessionId, eventName: 'AttentionSnapshot', data: {} });
       },
     });
 

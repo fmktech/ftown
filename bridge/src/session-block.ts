@@ -66,6 +66,8 @@ export interface SessionFailureDeps {
   listMail?(sessionId: string): Promise<Array<{ from: string; type: string }>>;
   acceptMail(parent: Session, body: { from: string; fromName?: string; type: 'escalation'; idempotencyKey: string; body: string }): Promise<{ ok: boolean; queued?: boolean; error?: string }>;
   recordAttention(sessionId: string, input: { title: string; message: string; notificationId: string }): Promise<boolean>;
+  /** Closes the notices made by recordAttention. */
+  closeBlockNotices?(sessionId: string): Promise<void>;
   now?: () => Date;
   debounceMs?: number;
 }
@@ -290,10 +292,12 @@ export class SessionFailureMonitor {
       && (sign !== 'prompt' || session.block!.reason !== 'auth')
       // Hooks of the turn that failed may arrive after its end.
       && this.now().getTime() - Date.parse(session.block!.detectedAt) >= LATE_HOOK_MS;
-    if (!over(await this.deps.loadSession(sessionId))) return;
+    if (sign !== 'ended' && !over(await this.deps.loadSession(sessionId))) return;
     await this.deps.withSessionWrite(sessionId, async () => {
       const session = await this.deps.loadSession(sessionId);
       if (over(session)) await this.clear(session);
+      // Not already when a prompt lifts the mark: if the turn fails again, that is not reported anew, so the person needs the first notice.
+      if (sign === 'ended' && session?.status === 'running' && !session.block) await this.deps.closeBlockNotices?.(sessionId);
     });
   }
 
