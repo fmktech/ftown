@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import type { Session } from "@/types";
@@ -77,8 +77,17 @@ it("shortens the offline text and keeps the full sentence for screen readers", (
   expect(within(details).queryByLabelText("Thinking")).toBeNull();
 });
 
-it("keeps the age apart from the status and says that it counts from creation", () => {
-  const { details } = row({ createdAt: "2026-12-14T12:00:00Z" }, { activity: "idle" });
-  expect(details.querySelector("[data-row-status]")!.textContent).toBe("Idle");
-  expect(within(details).getByLabelText("Created 10d ago").textContent).toBe("10d");
+it("shows the time since the last activity, keeps it current, and hides it while the agent works or when it is not known", () => {
+  const session: Session = { id: "s", name: longName, bridgeId: "studio", shellType: "claude", status: "running", createdAt: stamp, updatedAt: stamp };
+  const list = (activity: SessionActivity["activity"], known: Map<string, { at: number; offset?: number }>, offline = false) => <SessionList sessions={[session]} selectedSessionId={null} onSelectSession={vi.fn()}
+    sessionActivity={new Map([["s", { activity }]])} lastActivity={known} offlineBridges={offline ? new Map([["studio", {}]]) : undefined} />;
+  const known = new Map([["s", { at: Date.now() - 12 * 60_000, offset: 0 }]]);
+  const { rerender } = render(list("idle", known));
+  expect(screen.getByLabelText("Last active 12m ago").textContent).toBe("12m");
+  act(() => { vi.advanceTimersByTime(60_000); });
+  expect(screen.getByLabelText("Last active 13m ago")).toBeTruthy();
+  for (const hidden of [list("thinking", known), list("idle", known, true), list("idle", new Map()), list("idle", new Map([["s", { at: Date.now() }]]))]) {
+    rerender(hidden);
+    expect(screen.queryByLabelText(/Last active/)).toBeNull();
+  }
 });

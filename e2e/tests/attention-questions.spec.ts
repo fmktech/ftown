@@ -104,9 +104,10 @@ test("mail question: pick an option, add a note, answer is mailed and recorded",
     const { item } = await openInboxEntry(page, id, false);
     await expect(item.getByText(question)).toBeVisible();
     await expect(item.getByRole("radio")).toHaveCount(2);
-    await expect(item.getByRole("button", { name: "Send answer" })).toBeDisabled();
+    await expect(item.getByRole("button", { name: "Send answer" })).toHaveCount(0);
     await item.getByRole("radio", { name: /^B/ }).check();
     const note = `Use the blue one ${Date.now().toString(36)}`;
+    await item.getByRole("button", { name: "Other\u2026" }).click();
     await item.getByLabel("Other answer or note (optional)").fill(note);
     await item.getByRole("button", { name: "Send answer" }).click();
     await expect(item).toHaveCount(0);
@@ -222,6 +223,7 @@ test("answer form has no horizontal overflow at 320 px", async ({ page }, info) 
     ];
     await attentionCommand(id, ["--title", "Narrow check", "--message", "Narrow check", "--questions-json", JSON.stringify(questions)]);
     const { inbox, item } = await openInboxEntry(page, id, true);
+    for (const other of [1, 0]) await item.getByRole("button", { name: "Other\u2026" }).nth(other).click();
     await expect(item.getByRole("button", { name: "Send answer" })).toBeVisible();
     expect(await inbox.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     expect(await item.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
