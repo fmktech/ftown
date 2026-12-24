@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { workspaceBrowserLink } from '../../../../../bridge/src/workspace/browser-invitation';
 import { WorkspaceConnect } from './WorkspaceConnect';
@@ -79,4 +79,26 @@ it('clears a retired account pairing fragment and directs the owner to request a
   expect((await screen.findByRole('alert')).textContent).toMatch(/request a new browser invitation/i);
   expect(window.location.hash).toBe('');
   expect(browser.checkBrowserPolicy).not.toHaveBeenCalled();
+});
+
+it('returns to the unlock page when the unlock ends, also after the clock was set back', async () => {
+  vi.mocked(browser.rememberedWorkspace).mockReturnValue(device);
+  vi.mocked(browser.getWorkspaceUnlockChallenge).mockResolvedValue({ peer: device, challenge: 'challenge' });
+  const until = Date.now() + 60_000;
+  vi.mocked(browser.unlockWorkspace).mockResolvedValue({ until, device });
+  window.history.replaceState(null, '', '/?gateway=1');
+  render(<WorkspaceConnect />);
+  const unlock = await screen.findByRole('button', { name: 'Unlock with passkey' });
+  await vi.waitFor(() => expect((unlock as HTMLButtonElement).disabled).toBe(false));
+  vi.useFakeTimers({ now: until - 60_000 });
+  try {
+    await act(async () => { fireEvent.click(unlock); });
+    expect(screen.getByText(/Connected dashboard/)).toBeDefined();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    vi.setSystemTime(Date.now() - 140);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(screen.getByText(/Connected dashboard/)).toBeDefined();
+    await act(() => vi.advanceTimersByTimeAsync(140));
+    expect(screen.queryByText(/Connected dashboard/)).toBeNull();
+  } finally { vi.useRealTimers(); }
 });
