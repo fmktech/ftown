@@ -46,6 +46,8 @@ import { PeerControl } from './peer-control.js';
 import { PeerLinks } from './peer-link.js';
 import { attachPeerForwarding } from './peer-forward-links.js';
 import { startPeerLan } from './peer-lan.js';
+import { attachPortForwarding } from './port-forward-links.js';
+import type { PortForwarder } from './port-forward.js';
 import { parsePeerLanAddressOverrides } from './peer-lan-address.js';
 import { WorkspacePeerSync } from './workspace/peer-sync.js';
 import { launchCapabilities, probeLaunchCapabilities } from './harness-registry.js';
@@ -184,6 +186,20 @@ export function boundedStartupWait(work: Promise<void> | undefined, ms: number):
 export async function finishUpdateRestartAdmission(admission: UpdateAdmission, reportReady: () => Promise<void>): Promise<void> {
   await reportReady();
   admission.reopen();
+}
+
+/** Every TCP port this bridge process and its Solo children listen on, for the listeners that exist. */
+export function bridgeListenerPorts(listeners: {
+  localApiPort: number;
+  peerLan?: { port: number };
+  workspace?: { enrollmentPort: number | undefined };
+  nativeControl?: { port: number };
+  browserGateway?: { port: number };
+  solo?: { front: { port: number }; config: Pick<SoloConfig, 'hubPort' | 'panelPort'> };
+}): number[] {
+  const { localApiPort, peerLan, workspace, nativeControl, browserGateway, solo } = listeners;
+  return [localApiPort, peerLan?.port, workspace?.enrollmentPort, nativeControl?.port, browserGateway?.port,
+    solo?.front.port, solo?.config.hubPort, solo?.config.panelPort].filter(port => port !== undefined);
 }
 
 /** Runtime dependencies of the bridge entry point, injectable for unit tests. */
@@ -524,9 +540,10 @@ program
     let security: BridgeSecurityService;
     let workspaceRuntime: WorkspaceRuntime | undefined;
     let nativeControl: Awaited<ReturnType<typeof startWorkspaceNativeControl>> | undefined;
-    let stopWorkspaceBrowserGateway: (() => void) | undefined;
+    let workspaceBrowserGateway: Awaited<ReturnType<typeof startWorkspaceBrowserGateway>>;
     let stopWorkspace: (() => void) | undefined;
     let workspaceRendezvous: ReturnType<typeof attachWorkspaceRendezvous> | undefined;
+    let portForwarder: PortForwarder | undefined;
     let browserRelay: ReturnType<typeof startBrowserRelay> | undefined;
     let browserRtc: ReturnType<typeof createBrowserRtcAnswerer> | undefined;
     const stopBrowserRelay = () => {
@@ -537,6 +554,8 @@ program
     const workspaceChanged = () => {
       browserRelay?.tick();
       security.workspaceChanged();
+      // A renewed lease can reveal a removed bridge that no link reports.
+      portForwarder?.rosterChanged();
       if (!workspaceRuntime || !workspaceRendezvous || publishingGrants) return;
       let state: string;
       try {
@@ -559,7 +578,7 @@ program
       releaseForRestart = async () => {
         stopBrowserRelay();
         workspaceRendezvous?.close();
-        stopWorkspaceBrowserGateway?.();
+        workspaceBrowserGateway?.close();
         stopWorkspace?.();
         localApiServer.stop();
         try { await nativeControl?.close(); }
@@ -933,9 +952,10 @@ program
       }),
     });
     partialStartup.push(() => peerLinks.closeAll());
+    let peerLan: Awaited<ReturnType<typeof startPeerLan>> | undefined;
     if (peerLinks.hybridTls?.independentTrust) {
       const manualPeerAddresses = parsePeerLanAddressOverrides(process.env.FTOWN_PEER_LAN_ADDRESSES);
-      await startPeerLan({
+      peerLan = await startPeerLan({
         statePort: workspaceRuntime ? Number(process.env.FTOWN_WORKSPACE_ENROLLMENT_PORT ?? 47642) : undefined,
         links: peerLinks, dataDir, scope: workspaceRuntime?.snapshot.workspaceId ?? auth.ownerId,
         peers: () => security.peerBridges(),
@@ -944,7 +964,7 @@ program
         bootstrap: peer => manualPeerAddresses.get(peer.bridgeId)
           ?? workspaceRuntime?.peerAddresses(peer.endpoint.id),
         port: process.env.FTOWN_PEER_LAN_PORT === undefined ? undefined : Number(process.env.FTOWN_PEER_LAN_PORT),
-      }).catch(error => {
+      }).catch((error): undefined => {
         if (workspaceRuntime && networkLocalOnly) throw error;
         console.warn('[Peers] Could not start LAN listener:', error instanceof Error ? error.message : String(error));
       });
@@ -959,13 +979,25 @@ program
       const roster = workspaceRuntime.snapshot;
       return roster.leaseUntil > Date.now() || roster.revoked.includes(security.endpoint.id);
     };
+    const rosterCurrent = () => {
+      if (!workspaceRuntime && !['active', 'revoked'].includes(security.ledgerStatus().own)) return false;
+      try { return authoritativeRoster(); } catch { return false; }
+    };
+    portForwarder = attachPortForwarding({
+      links: peerLinks, control: peerControl, api: localApiServer, roster: { peers: () => security.peerBridges(), current: rosterCurrent },
+      file: join(dataDir, 'port-forwards-' + security.endpoint.id + '.json'), env: process.env,
+      ownPorts: () => bridgeListenerPorts({ localApiPort: hookPort, peerLan, workspace: workspaceRuntime, nativeControl,
+        browserGateway: workspaceBrowserGateway, solo }),
+    });
+    partialStartup.push(() => portForwarder?.close());
+    const restorePortForwards = () => {
+      void portForwarder?.restore().then(() => portForwarder?.rosterChanged())
+        .catch(err => console.warn('[Bridge] Could not restore the port forwards:', err));
+    };
     // The file keeps the name it had when it held only child updates, so those still pending are delivered.
     peerOutbox = new PeerOutbox(join(dataDir, 'team-outbox-' + security.endpoint.id + '.sqlite'), {
       peers: peerControl,
-      rosterCurrent: () => {
-        if (!workspaceRuntime && !['active', 'revoked'].includes(security.ledgerStatus().own)) return false;
-        try { return authoritativeRoster(); } catch { return false; }
-      },
+      rosterCurrent,
       notify: async (sessionId, notice) => {
         const session = /^[A-Za-z0-9_-]{1,200}$/.test(sessionId) ? await store.loadSession(sessionId) : null;
         if (!session || session.bridgeId !== bridgeId) return true;
@@ -1402,7 +1434,7 @@ program
     localApiServer.setPeerControl(peerControl, peerLinks, join(dataDir, 'folder-transfers'), peerCache.list, hostResources, skills);
     localApiServer.startInstructionSync(security.bridgeId);
     if (workspaceRuntime) {
-      stopWorkspaceBrowserGateway = await startWorkspaceBrowserGateway(workspaceRuntime, hookPort, loopbackServer);
+      workspaceBrowserGateway = await startWorkspaceBrowserGateway(workspaceRuntime, hookPort, loopbackServer);
       nativeControl = await startWorkspaceNativeControl({ dataDir, bridgeId, bridgeEndpointId: security.endpoint.id,
         policy: security.policy, ready: () => ready, sessionController, localApiServer, store, terminalManager,
         port: process.env.FTOWN_WORKSPACE_NATIVE_PORT === undefined ? undefined : Number(process.env.FTOWN_WORKSPACE_NATIVE_PORT),
@@ -1451,6 +1483,7 @@ program
           ready = true;
           console.log('[Bridge] Ready and listening for commands');
           retryPeerDeliveries();
+          restorePortForwards();
           if (bridgePointerPublished) {
             if (workspaceConfigured) {
               if (workspaceRuntime?.snapshot.writerId === security.endpoint.id) {
@@ -1488,6 +1521,7 @@ program
             ready = true;
             console.log('[Bridge] Update restart ready and listening for commands');
             retryPeerDeliveries();
+            restorePortForwards();
           }
         } catch (err) {
           console.error('[Bridge] Startup readiness failed:', err);
@@ -1511,7 +1545,7 @@ program
         clearTimeout(startupTimer);
         stopBrowserRelay();
         workspaceRendezvous?.close();
-        stopWorkspaceBrowserGateway?.();
+        workspaceBrowserGateway?.close();
         stopWorkspace?.();
         clearInterval(autoUpdateTimer);
         clearInterval(ticketTimer);
@@ -1530,12 +1564,13 @@ program
           loopbackServer.closeAll();
           addressed?.listener.stop();
           directPeers.closeAll();
+          const portForwardsStopped = portForwarder?.close();
           peerLinks.closeAll();
           watchRegistry.dispose();
           centrifugo.disconnect();
 
           const drained = await Promise.allSettled([
-            nativeControl?.close(), peerOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
+            nativeControl?.close(), portForwardsStopped, peerOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
             ...maintenance.running(), ...deliveries.running(),
             // An already-started resurrection can still attach a PTY. Detach once it finishes.
             // Bounded: a stuck startup step must never block shutdown.

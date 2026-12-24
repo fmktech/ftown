@@ -1,122 +1,20 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { TRANSFER_FRAME_BYTES, TRANSFER_LOCAL, type TRANSFER_WIRE } from './folder-transfer-protocol.js';
-import { LocalApiServer } from './local-api-server.js';
-import { PeerControl, PeerTargetError } from './peer-control.js';
-import { append, bridge, computer, world, type Computer } from './peer-fixtures.test.js';
+import { TRANSFER_FRAME_BYTES, type TRANSFER_WIRE } from './folder-transfer-protocol.js';
+import { PeerTargetError } from './peer-control.js';
 import { PEER_FORWARD_PATH } from './peer-forward.js';
-import { attachPeerForwarding } from './peer-forward-links.js';
-import { startPeerLan } from './peer-lan.js';
-import { PeerLinks } from './peer-link.js';
-import { createPeerPqIdentity } from './peer-pq-identity.js';
-import { trustPeer } from './peer-pq-trust.js';
+import type { PeerLinks } from './peer-link.js';
 import { PeerOutbox } from './peer-outbox.js';
-import { loadPeerTlsPolicy } from './peer-tls-policy.js';
-import { ProjectBoardStore } from './project-board-store.js';
+import { MARKER, cut, openLan, options, trio, type Bridge, type TransferStatus } from './peer-trio-fixtures.test.js';
 import { deliverDiscussionMail } from './project-discussion-delivery.js';
 import { ProjectStorageMoves } from './project-storage-move.js';
 import { PEER_RENDEZVOUS_PATH } from './protocol/peer-routing.js';
-import { executeSecurePacket } from './security/bridge/execute.js';
-import { generateEndpoint } from './security/crypto.js';
 import type { VerifiedApplication } from './security/protocol.js';
 import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-notifications.js';
-
-/**
- * Three complete bridges of one signed account on real loopback sockets, with forwarding attached as bridge-runtime.ts does. A and B each know only
- * where C listens, and there is no relay to signal through, so C is their only way to each other.
- */
-
-const host = '127.0.0.1';
-const MARKER = 'plaintext-the-carrier-must-not-see';
-const options = { timeout: 30_000 };
-
-interface TransferStatus { id: string; state: string; error?: string }
-type Bridge = Awaited<ReturnType<typeof trio>>['a'];
-
-async function trio(t: TestContext, carries = true) {
-  const dir = await mkdtemp(join(tmpdir(), 'ftown-forward-'));
-  const started: { api: LocalApiServer; links: PeerLinks }[] = [];
-  // Registered before the security services exist, so it also runs before they close.
-  t.after(async () => {
-    await Promise.all(started.map(({ api }) => api.closeTransfers()));
-    for (const { links } of started) links.closeAll();
-    await rm(dir, { recursive: true, force: true });
-  });
-  const w = await world();
-  const hub = await computer(w.root.accountId, 'hub-0001', 'Hub');
-  const chain = await append(w.both, w.passkey, { type: 'add_bridge', bridge: hub.entry });
-  const roster = await Promise.all([w.studio, w.desk, hub].map(async who => {
-    const dataDir = join(dir, who.id);
-    return { who, dataDir, pq: await createPeerPqIdentity(dataDir) };
-  }));
-  for (const local of roster) for (const { who, pq } of roster) {
-    if (who !== local.who) trustPeer(local.dataDir, local.who.identity.endpoint.id, who.id, who.identity.endpoint.id, pq.fingerprint256);
-  }
-
-  async function start(who: Computer, carrierPort?: number) {
-    const { dataDir } = roster.find(item => item.who === who)!;
-    const security = await bridge(t, w, who, chain);
-    const api = new LocalApiServer();
-    api.setSecurity(security, { protocolVersion: 1, ownerId: w.root.accountId, bridgeId: who.id, endpoint: security.endpoint,
-      relayUserId: w.root.accountId }, async () => null);
-    const events = new EventEmitter();
-    let admission: Promise<void> = Promise.resolve();
-    const links: PeerLinks = new PeerLinks({
-      hybridTls: loadPeerTlsPolicy(dataDir, security.endpoint.id, 'pinned'),
-      bridgeId: who.id, endpointId: security.endpoint.id, peers: () => security.peerBridges(),
-      onRevoked: listener => security.onRevoked(listener),
-      execute: (packet, route) => executeSecurePacket(security, packet, route, message => api.dispatchSecure(message), accept => {
-        const accepted = admission.then(accept);
-        admission = accepted.then(() => undefined, () => undefined);
-        return accepted;
-      }),
-      log: () => events.emit('link'),
-    });
-    links.onOpen(() => events.emit('link'));
-    const lan = await startPeerLan({ links, dataDir, scope: w.root.accountId, peers: () => security.peerBridges(), host, port: 0, discovery: false,
-      bootstrap: peer => carrierPort && peer.bridgeId === hub.id ? { host, port: carrierPort } : undefined });
-    const control = new PeerControl(security, { peerChannel: () => null, peerExchange: () => assert.fail('There is no relay') }, links);
-    const forwarder = attachPeerForwarding(security, links, control, api, who === hub && !carries ? { FTOWN_PEER_FORWARD: '0' } : {});
-    api.setPeerControl(control, links, join(dataDir, 'folder-transfers'));
-    started.push({ api, links });
-    const board = new ProjectBoardStore(join(dataDir, 'boards'), who.id);
-    api.setBoardCommands({ bridgeId: who.id, security, projectBoards: board, ready: () => true, deliverProject: async () => {} });
-
-    const cli = await generateEndpoint(w.root.accountId, 'local-cli');
-    await security.policy.provisionLocalEndpoint(cli.endpoint);
-    const principal = await security.policy.principal(cli.endpoint.id);
-    const transfer = async (body: unknown): Promise<TransferStatus> => {
-      const answer = await api.dispatchSecure({ principal, application: { route: { kind: 'http', method: 'POST', path: TRANSFER_LOCAL }, data: { body } },
-      } as unknown as VerifiedApplication) as { status: number; body: unknown };
-      assert.equal(answer.status, 200, JSON.stringify(answer.body));
-      return answer.body as TransferStatus;
-    };
-    /** Resolves when `ready` holds; every opening and closing link re-checks it. Rejects when the test times out. */
-    const until = async (ready: () => boolean) => { while (!ready()) await once(events, 'link', { signal: t.signal }); };
-    const tunnels = () => (forwarder as unknown as { ts: Map<string, unknown> }).ts.size;
-    return { id: who.id, endpoint: security.endpoint.id, member: who.entry, dataDir, security, api, links, lan, control, forwarder, board, transfer, until, tunnels };
-  }
-
-  const c = await start(hub);
-  const a = await start(w.studio, c.lan.port);
-  const b = await start(w.desk, c.lan.port);
-  const inbox = join(dir, 'inbox'), source = join(dir, 'source');
-  await mkdir(inbox);
-  await Promise.all([a, b].flatMap(end => [end.until(() => end.links.network(c.id) === 'lan'), c.until(() => c.links.network(end.id) === 'lan')]));
-  assert.deepEqual([a.links.network(b.id), b.links.network(a.id)], [null, null]);
-
-  // Spies that call through.
-  const received = t.mock.method(c.forwarder, 'receive').mock, sent = t.mock.method(c.links, 'sendForward').mock;
-  return { a, b, c, source, inbox, destination: join(inbox, 'copy'),
-    /** Bytes C passed on to B. */
-    carried: () => sent.calls.reduce((sum, { arguments: [to, , frame] }) => sum + (to === b.endpoint ? frame.length : 0), 0),
-    handledByC: () => [...received.calls.map(call => call.arguments[2]), ...sent.calls.map(call => call.arguments[2])] };
-}
 
 async function folder(source: string): Promise<number> {
   const marked = Buffer.from(MARKER.repeat(Math.ceil(1024 ** 2 / MARKER.length)));
@@ -149,20 +47,6 @@ async function begin(from: Bridge, to: Bridge, source: string, path: string): Pr
 async function copy(from: Bridge, to: Bridge, source: string, path: string): Promise<{ finished: Promise<TransferStatus> }> {
   const { id, ended } = await begin(from, to, source, path);
   return { finished: ended.then(() => from.transfer({ action: 'status', id })) };
-}
-
-async function openLan(a: Bridge, b: Bridge): Promise<void> {
-  a.lan.introduce(b.member, { host, port: b.lan.port });
-  // The reconnect loop repeats a dial that a busy machine let expire.
-  void a.lan.dial(b.member);
-  await Promise.all([[a, b], [b, a]].map(([end, other]) => end.until(() => end.links.channel(other.id, true) !== null)));
-}
-
-/** Closes every link between two bridges, as a lost network would. */
-async function cut(a: Bridge, b: Bridge): Promise<void> {
-  const { links } = a.links as unknown as { links: Set<{ peer: { bridgeId: string }; close(reason: string): void }> };
-  for (const link of [...links]) if (link.peer.bridgeId === b.id) link.close('cut');
-  await Promise.all([[a, b], [b, a]].map(([end, other]) => end.until(() => end.links.channel(other.id) === null)));
 }
 
 /** Runs `action` once, before A hands over transfer frame `count`. */
@@ -444,3 +328,26 @@ for (const [name, deliver] of Object.entries(queued)) {
     assert.equal(a.links.network(b.id), 'forwarded');
   });
 }
+
+/** The TCP listeners, TCP connections and timers that keep this process alive. */
+const running = () => process.getActiveResourcesInfo().filter(name => /^TCP|^Timeout$/.test(name)).sort();
+
+test('a setup that is cut short at any step leaves nothing running', options, async t => {
+  const before = running();
+  for (let last = 1, cut = true; cut; last++) {
+    const controller = new AbortController(), { signal } = controller, hooks: (() => Promise<void>)[] = [];
+    const check = signal.throwIfAborted.bind(signal);
+    let steps = 0;
+    // The test ends while the step after this one is in progress.
+    signal.throwIfAborted = () => { check(); if (++steps === last) controller.abort(); };
+    const setup = trio({ signal, mock: t.mock, after: (hook: () => Promise<void>) => { hooks.push(hook); } } as unknown as TestContext);
+    const ended = setup.then(() => false, (error: unknown) => { if (!signal.aborted) throw error; return true; });
+    await Promise.race([ended, once(signal, 'abort')]);
+    for (const hook of hooks) await hook();
+    cut = await ended;
+    // A closed handle goes with the next turns of the event loop.
+    for (let turn = 0; turn < 100 && running().length > before.length; turn++) await new Promise<void>(resolve => { setImmediate(resolve); });
+    assert.deepEqual(running(), before, `cut short after step ${last}`);
+    if (!cut) assert.equal(steps, last, 'every step was tried');
+  }
+});

@@ -102,6 +102,16 @@ describe('in-process canonical commands', () => {
     });
     assert.match(text, /^Usage: ftown quota /m);
   });
+  it('routes forward to the port forward CLI with its own help and port check', async () => {
+    assert.match(usage(), /transfer\|forward\|instructions/);
+    assert.match(usage(), /forward    Open a port of another bridge on this computer/);
+    const text = await capture(async () => {
+      assert.equal(await runFtown(['forward', '--help']), 0);
+      assert.equal(await runFtown(['forward', 'x', '--bridge', 'mac-studio.local']), 2);
+    });
+    assert.match(text, /^Usage: ftown forward /m);
+    assert.match(text, /x is not a port number \(1 to 65535\)\./);
+  });
   it('runs repeated harness parsers and env help without import/exit side effects', async () => {
     const text = await capture(async () => {
       assert.equal(await runFtown(['harness', '--help']), 0);
