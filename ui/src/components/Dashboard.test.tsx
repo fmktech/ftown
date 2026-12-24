@@ -1956,6 +1956,9 @@ describe("jump keys, further cases", () => {
     expect(field()).toBeTruthy();
     fireEvent.keyDown(field()!, { key: "ArrowDown" });
     expect(chosen()?.textContent).toBe("New session");
+    fireEvent.change(field()!, { target: { value: "zzzz" } });
+    fireEvent.keyDown(field()!, { key: "ArrowUp" });
+    expect(chosen()).toBe(within(screen.getByRole("dialog", { name: "Jump to a session" })).getAllByRole("option").at(-1));
   });
 
   it("acts once while the key is held", () => {

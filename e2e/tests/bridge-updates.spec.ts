@@ -57,10 +57,10 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await expect(dialog.getByRole("status")).toContainText(headline);
     const manualVersion = newerRelease ? latest : installed;
     await dialog.getByText("Setup & runtime details").click();
-    await expect(dialog.getByText(/Manual setup on that computer/)).toBeVisible();
+    await expect(dialog.getByText(/Manual setup on /)).toBeVisible();
     await expect(dialog.locator("code").first()).toHaveText(`npx ftown@${manualVersion} setup`);
     await expect(dialog.getByRole("button", { name: "Update and restart" })).toHaveCount(0);
-    await expect(dialog.getByText(/^Updates are disabled on that computer/)).toBeVisible();
+    await expect(dialog.getByText(/^Updates are disabled on /)).toBeVisible();
     await expect(page.getByRole("dialog", { name: "App update available", exact: true })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`bridge-updates-${viewport.width}.png`) });
     await page.keyboard.press("Escape"); await expect(dialog).toBeHidden(); await expect(more).toBeFocused();

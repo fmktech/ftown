@@ -62,7 +62,7 @@ it.each([true, false])('uses the cached workspace identity for the alternate gat
     await expect(getWorkspaceUnlockChallenge(cached, new AbortController().signal)).rejects.toThrow('verified workspace gateway');
     const bookmark = { workspaceId, endpointId: alternate.endpoint.id, gatewayOrigin: alternateOrigin };
     expect(() => importWorkspaceGateway(cached, { ...bookmark, workspaceId: 'F'.repeat(43) })).toThrow('invalid for your enrolled workspace');
-    expect(() => importWorkspaceGateway(cached, { ...bookmark, endpointId: 'F'.repeat(43) })).toThrow('verify that computer');
+    expect(() => importWorkspaceGateway(cached, { ...bookmark, endpointId: 'F'.repeat(43) })).toThrow('verify the selected computer');
     const url = new URL(workspaceBrowserBookmarkLink(dashboard, bookmark));
     cached = importWorkspaceGateway(cached, parseWorkspaceBrowserBookmark(url.hash));
   }

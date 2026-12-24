@@ -333,7 +333,7 @@ function ProviderTokenHint({ provider, envVar, flavor }: { provider: string; env
   return (
     <div className="px-3 py-2.5 border border-[var(--border-default)] rounded-[var(--radius-sm)] bg-[var(--bg-base)]">
       <div className="text-xs text-[var(--text-muted)]">
-        Register your {provider} token on that computer — ftown maps it onto the session&apos;s auth var:
+        Register your {provider} token on the selected computer — ftown maps it onto the session&apos;s auth var:
       </div>
       <div className="flex items-center gap-2 mt-1.5">
         <code className="flex-1 text-xs text-[var(--accent)] font-mono break-all">

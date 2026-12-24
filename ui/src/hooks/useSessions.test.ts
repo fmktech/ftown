@@ -898,3 +898,15 @@ it("gives up waiting when no computer answers either request, and recovers with 
   expect(h.result.current.listing).toBe("done");
   expect(h.ids()).toEqual(["late"]);
 });
+it("does not report silence over a list that has arrived, or while a newer request still waits", () => {
+  const answered = setup(true, 5_000);
+  act(() => vi.advanceTimersByTime(5_000));
+  answered.reply(answered.request(), [row("here")], "a");
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(answered.result.current.listing).toBe("done");
+  const h = setup(true, 5_000);
+  act(() => vi.advanceTimersByTime(8_000));
+  h.refresh();
+  act(() => vi.advanceTimersByTime(3_000));
+  expect(h.result.current.listing).toBe("waiting");
+});

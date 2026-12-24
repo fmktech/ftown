@@ -144,7 +144,7 @@ export class SecureEndpointRuntime {
   private requireLedgerBridge(bridgeId: string, endpointId: string): void {
     if (!this.ledger) return;
     try { this.ledger.assertBridgeAccess(bridgeId, endpointId); }
-    catch { throw new SecurityError("endpoint_revoked", "That computer is no longer trusted by your account"); }
+    catch { throw new SecurityError("endpoint_revoked", "The selected computer is no longer trusted by your account"); }
   }
   private ledgerAllows(bridgeId: string, endpointId: string): boolean {
     if (!this.ledger) return true;
@@ -216,7 +216,7 @@ export class SecureEndpointRuntime {
     if (state.status === "revoked") throw new SecurityError("endpoint_revoked", "Computer access was revoked");
     if (state.status === "key_changed") throw new SecurityError("key_changed", "Verify the changed computer key");
     const peer = this.bridges.get(bridgeId)?.endpoint;
-    if (!peer) throw new SecurityError("approval_required", this.ledger ? "Pair that computer with your account" : "Approve this browser with an invitation from the computer");
+    if (!peer) throw new SecurityError("approval_required", this.ledger ? "Pair the selected computer with your account" : "Approve this browser with an invitation from the computer");
     this.requireLedgerBridge(bridgeId, peer.id);
     return peer;
   }

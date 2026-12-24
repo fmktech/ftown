@@ -37,7 +37,7 @@ it.each([
   ["busy", /Waiting for sessions/], ["permission_denied", /does not have control permission/],
   ["not_enabled", /Updates are disabled/], ["unsupported_launch", /Automatic updates aren’t available/],
   ["in_progress", /Another update is already in progress/], ["release_unavailable", /latest release could not be checked/],
-  ["node_incompatible", /Upgrade Node on that computer/],
+  ["node_incompatible", /Upgrade Node on (?!that|this)/],
 ] as const)("shows %s guidance without an update action", (blockedReason, guidance) => {
   render(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...view.status!, canUpdate: false, blockedReason } }} />);
   expect(screen.getByText(guidance)).toBeTruthy();
