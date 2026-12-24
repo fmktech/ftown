@@ -18,12 +18,12 @@ concurrency:
 jobs:
   # One job for everything that needs a Mac: GitHub is short of arm64 Macs, so
   # every further job is one more chance to get none. macos-rerun.yml repeats
-  # this run when it got none; from the third attempt it takes an Intel Mac.
+  # this run when it got none. Intel runners are no way out: Homebrew has no
+  # finished packages for them any more, and compiling tmux takes the whole job.
   # Both can go once GitHub has enough Macs:
   # https://github.com/orgs/community/discussions/211885
   macos:
-    name: macos (${{ github.run_attempt > 2 && 'Intel' || 'arm64' }})
-    runs-on: ${{ github.run_attempt > 2 && 'macos-15-intel' || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
