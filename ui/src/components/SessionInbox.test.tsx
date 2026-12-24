@@ -2,7 +2,7 @@
 import { isFinishedNotice } from "../../../bridge/src/finished-notice";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queueSessionReply } from "@/lib/session-reply";
 import type { Command, Session } from "@/types";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
@@ -577,4 +577,111 @@ it("shows only Answer in terminal for a harness question until an option is chos
   expect(card("first").queryByRole("button", { name: "Send answer" })).toBeNull();
   fireEvent.click(card("first").getByLabelText("Safe"));
   expect(card("first").getByRole("button", { name: "Send answer" })).toBeTruthy();
+});
+
+describe("an item that closes while text is typed for it", () => {
+  const typeReply = (id: string, value: string) => { fireEvent.click(card(id).getByRole("button", { name: "Reply" })); const box = card(id).getByLabelText(`Reply to ${id}`) as HTMLTextAreaElement; box.focus(); fireEvent.change(box, { target: { value } }); return box; };
+  const items = () => [note("a", "Q", "First?", 1), note("b", "Q", "Second?", 2), note("c", "Q", "Third?", 3)];
+  const shown = () => screen.queryAllByRole("article").map(node => node.getAttribute("data-inbox-entry"));
+
+  it("stays in its place with the focus and says so, while untouched items leave", () => {
+    const view = render(<Fixture entries={items()}/>); openInbox();
+    const box = typeReply("b", "half");
+    view.rerender(<Fixture entries={[note("d", "Q", "Fourth?", 4)]}/>);
+    expect(shown()).toEqual(["b", "d"]);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("half");
+    expect(card("b").getByRole("status").textContent).toBe("This item is closed. You can still send your text: the session gets it as a message.");
+    expect(card("b").queryByText(/^waiting/)).toBeNull();
+    expect(card("d").getByText(/^waiting/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Waiting for your answer · 1" })).toBeTruthy();
+    expect(card("b").queryByRole("button", { name: "Dismiss" })).toBeNull();
+    view.rerender(<Fixture entries={[]}/>);
+    expect(screen.getByRole("heading", { name: "Closed, with your text" })).toBeTruthy();
+    expect(screen.queryByText("No messages.")).toBeNull();
+  });
+
+  it("goes away when the text is emptied, sent or the person closes it", async () => {
+    const view = render(<Fixture entries={items()}/>); openInbox();
+    const [a] = [typeReply("a", "for a"), typeReply("b", "for b"), typeReply("c", "for c")];
+    view.rerender(<Fixture entries={[]}/>);
+    expect(shown()).toEqual(["a", "b", "c"]);
+    fireEvent.change(a, { target: { value: "" } });
+    expect(shown()).toEqual(["b", "c"]);
+    fireEvent.click(card("c").getByRole("button", { name: "Close" }));
+    expect(shown()).toEqual(["b"]);
+    await act(async () => { fireEvent.click(card("b").getByRole("button", { name: "Send reply" })); });
+    expect(base.onReply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ closed: "closed", session: expect.objectContaining({ id: "b" }), notice: expect.objectContaining({ attentionId: items()[1].notice.attentionId }) }), "for b");
+    expect(shown()).toEqual([]);
+    expect(screen.getByText("No messages.")).toBeTruthy();
+    // The same item, open again, starts empty.
+    view.rerender(<Fixture entries={items()}/>);
+    expect(card("a").queryByLabelText("Reply to a")).toBeNull();
+  });
+
+  it("keeps the text when sending it fails after the item closed, and says nothing of closing while it is sent", async () => {
+    let fail: (error: Error) => void = () => {};
+    const actions = { ...base, onReply: vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; })) };
+    const view = render(<Fixture entries={items()} actions={actions}/>); openInbox();
+    const box = typeReply("a", "for a");
+    fireEvent.click(card("a").getByRole("button", { name: "Send reply" }));
+    view.rerender(<Fixture entries={[]} actions={actions}/>);
+    expect(card("a").queryByRole("status")).toBeNull();
+    await act(async () => { fail(new Error("Not sent")); });
+    expect(card("a").getByRole("alert").textContent).toBe("Not sent");
+    expect(card("a").getByRole("status").textContent).toContain("This item is closed.");
+    expect(box.value).toBe("for a");
+  });
+
+  it("leaves at once when the person dismisses it with text in it", async () => {
+    const view = render(<Fixture entries={items()}/>); openInbox();
+    typeReply("a", "never mind");
+    await act(async () => { fireEvent.click(card("a").getByRole("button", { name: "Dismiss" })); });
+    view.rerender(<Fixture entries={items().slice(1)}/>);
+    expect(shown()).toEqual(["b", "c"]);
+  });
+
+  it("says why the text cannot be sent, and copies it", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    try {
+      const describeClosed = (item: InboxEntry): InboxEntry => ({ ...item, closed: "replaced", replyDisabledReason: "This session is not running." });
+      const page = (entries: InboxEntry[]) => <SessionInboxPage entries={entries} describeClosed={describeClosed} open onClose={vi.fn()} {...base}/>;
+      const view = render(page(items()));
+      const box = typeReply("a", "for a");
+      view.rerender(page([]));
+      expect(card("a").getByRole("status").textContent).toBe("A newer message from this session came after this one. Your text cannot be sent: This session is not running. You can copy it.");
+      expect(box.readOnly).toBe(true);
+      expect((card("a").getByRole("button", { name: "Send reply" }) as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => { fireEvent.click(card("a").getByRole("button", { name: "Copy text" })); });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("for a");
+      expect(card("a").getByText("Text copied.")).toBeTruthy();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("keeps the typed answer of a closed question to copy, not to send, and lets one with only an option go", async () => {
+    const ask = (id: string): InboxEntry => { const item = note(id, "Q", "Which?", 1); item.notice = { ...item.notice, prompt: { channel: "mail", questions: [{ question: "Which?", options: [{ label: "Fast" }], multiSelect: false, allowText: true }] } }; return item; };
+    const view = render(<Fixture entries={[ask("a"), ask("b")]}/>); openInbox();
+    fireEvent.click(card("a").getByRole("button", { name: "Other…" }));
+    fireEvent.change(card("a").getByLabelText("Other answer or note (optional)"), { target: { value: "Neither" } });
+    fireEvent.click(card("b").getByLabelText("Fast"));
+    view.rerender(<Fixture entries={[]}/>);
+    expect(shown()).toEqual(["a"]);
+    expect(card("a").getByRole("status").textContent).toBe("This item is closed. Your answer can no longer be sent, but you can copy your text.");
+    expect((card("a").getByLabelText("Other answer or note (optional)") as HTMLTextAreaElement).value).toBe("Neither");
+    expect(card("a").queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(card("a").getByRole("button", { name: "Copy text" })).toBeTruthy();
+    fireEvent.click(card("a").getByRole("button", { name: "Close" }));
+    expect(shown()).toEqual([]);
+  });
+
+  it("does not keep a question whose answer was sent", async () => {
+    const item = promptEntry("a", "mail"); item.notice.prompt!.questions[0].allowText = true;
+    const view = render(<Fixture entries={[item]}/>); openInbox();
+    fireEvent.click(card("a").getByRole("button", { name: "Other…" }));
+    fireEvent.change(card("a").getByLabelText("Other answer or note (optional)"), { target: { value: "Neither" } });
+    await act(async () => { fireEvent.click(card("a").getByRole("button", { name: "Send answer" })); });
+    view.rerender(<Fixture entries={[]}/>);
+    expect(shown()).toEqual([]);
+  });
 });

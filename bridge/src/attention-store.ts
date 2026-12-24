@@ -48,7 +48,7 @@ const itemSchema = z.object({
   escalatedAt: z.string().optional(),
   escalationNote: z.string().max(ESCALATION_NOTE_MAX).optional(),
   answeredBy: answeredBySchema.optional(),
-  fingerprint: z.string(), sourceId: z.string().optional(), reason: z.string().optional(),
+  fingerprint: z.string(), sourceId: z.string().optional(), reason: z.string().optional(), blockNotice: z.literal(true).optional(),
 });
 const ledgerSchema = z.object({
   version: z.literal(1), epoch: z.string().guid(), sequence: z.number().int().nonnegative(),
@@ -66,7 +66,8 @@ export interface AttentionReadOptions { cursor?: string; limit?: number; include
 export interface ExplicitAttentionSnapshot { attention: AttentionItem | null; sequence: number }
 export interface SummaryAttentionSnapshot extends ExplicitAttentionSnapshot { lastActivityAt?: string }
 export interface AttentionAnswerResult { item: AttentionItem; snapshot: ExplicitAttentionSnapshot; waiterLive: boolean }
-export interface AttentionRecordOptions { prompt?: AttentionPrompt; promptOrigin?: 'human' | 'injected' }
+/** `blockNotice`: the bridge itself reports that a limit or a crash stopped the session. */
+export interface AttentionRecordOptions { prompt?: AttentionPrompt; promptOrigin?: 'human' | 'injected'; blockNotice?: boolean }
 export class AttentionError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); }
 }
@@ -119,6 +120,8 @@ interface IdleTimer { cycleId: string; deadline: number; timer: ReturnType<typeo
 export class AttentionStore implements AttentionRoutingStoreApi {
   private locks = new Map<string, Promise<unknown>>();
   private listeners = new Map<string, Set<() => void>>();
+  /** Items a person is replying to. */
+  private readonly replying = new Set<string>();
   /** Per session: wake callbacks of item waiters, fired whenever any item is resolved. */
   private itemWaiters = new Map<string, Set<() => void>>();
   /** Confirmed long-polls on each open question, with synchronous cancellation detection. */
@@ -350,7 +353,7 @@ export class AttentionStore implements AttentionRoutingStoreApi {
         else {
           const attentionId = randomUUID();
           notifications.push({ kind: 'question', eventKey: `question:${attentionId}`, title: attention.title, message: attention.message, occurredAt: timestamp });
-          recorded = { ...attention, id: attentionId, sequence: ++ledger.sequence, createdAt: timestamp, lastSeenAt: timestamp, occurrences: 1, fingerprint, ...(sourceId ? { sourceId } : {}), ...(prompt ? { prompt } : {}) };
+          recorded = { ...attention, id: attentionId, sequence: ++ledger.sequence, createdAt: timestamp, lastSeenAt: timestamp, occurrences: 1, fingerprint, ...(sourceId ? { sourceId } : {}), ...(prompt ? { prompt } : {}), ...(options.blockNotice ? { blockNotice: true as const } : {}) };
           ledger.events.push(recorded);
           created = true;
         }
@@ -389,6 +392,13 @@ export class AttentionStore implements AttentionRoutingStoreApi {
     const latest = (questions.length ? questions : open)
       .reduce<StoredItem | undefined>((current, event) => !current || event.sequence > current.sequence ? event : current, undefined);
     return latest ? publicItem(latest) : null;
+  }
+  /** The activity, and whether an open item waits for an answer. A finished note and the bridge's own notice of a block do not. */
+  async waitingActivity(id: string): Promise<Activity & { waiting: boolean }> {
+    return this.withLock(id, async () => {
+      const { activity, events } = await this.load(id);
+      return { ...activity, waiting: events.some(event => !event.resolvedAt && !event.acknowledgedAt && !event.blockNotice && !isFinishedNotice(event)) };
+    });
   }
   async explicitSnapshot(id: string): Promise<ExplicitAttentionSnapshot> {
     return this.withLock(id, async () => {
@@ -429,9 +439,26 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       return { attention: this.latestExplicit(ledger), sequence: ledger.sequence };
     });
   }
+  /** A person's reply to this item is on its way. If it fails, the person may send it again. */
+  replyStarted(eventId: string): void { this.replying.add(eventId); }
+  /** The session works again: close the bridge's own notices of a block, except one with a reply on its way. Says if any was closed. */
+  async closeBlockNotices(id: string): Promise<boolean> {
+    return this.withLock(id, async () => {
+      const ledger = await this.load(id);
+      const over = ledger.events.filter(event => event.blockNotice && !event.resolvedAt && !this.replying.has(event.id));
+      if (!over.length) return false;
+      const timestamp = new Date(this.notificationOptions.now()).toISOString();
+      for (const event of over) { event.resolvedAt = timestamp; event.resolution = 'manual'; event.reason = 'The session works again'; }
+      this.prune(ledger, over.map(event => event.id));
+      await this.save(id, ledger);
+      this.wakeItemWaiters(id);
+      return true;
+    });
+  }
   /** Resolve exactly one item as replied (inbox reply after durable mail). Unknown/already-resolved is a no-op. */
   async resolveReplied(id: string, eventId: string): Promise<void> {
     return this.withLock(id, async () => {
+      this.replying.delete(eventId);
       const ledger = await this.load(id);
       const event = ledger.events.find(candidate => candidate.id === eventId);
       if (!event || event.resolvedAt) return;
