@@ -1,4 +1,4 @@
-import { brokerFetch } from './pq/broker-gate.js';
+import { brokerFetch, recentBrokerRequests } from './pq/broker-gate.js';
 import {
   exactRecord, parseSignal, RENDEZVOUS_PATH, SIGNAL_BATCH_SIZE, type BrokerRequest, type SignalFrame, type SignalKind, type SignalReceipt,
 } from './rendezvous-wire.js';
@@ -76,6 +76,9 @@ export class RendezvousBroker {
       return this.post(request, signal, await this.authenticate(identity, signal));
     }
   }
+
+  /** Requests of any kind this process sent to the broker within the last minute. */
+  recentRequests(): number { return recentBrokerRequests(this.url); }
 
   async grant(request: Extract<BrokerRequest, { type: 'grant' }>, signal: AbortSignal): Promise<void> {
     const response = await this.post(request, signal);
