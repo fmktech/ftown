@@ -2048,7 +2048,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal((await f.mail.listUndelivered('root-1')).length, 1, 'the mail waits for the manager');
     assert.deepEqual(f.pushes, []);
     await f.store.saveSession({ ...f.root, status: 'pending' });
-    assert.equal(await routeOf('Pending'), 'parent');
+    assert.equal(await routeOf('Pending'), 'human', 'as the periodic check decides');
     await f.store.saveSession({ ...f.root, status: 'error' });
     assert.equal(await routeOf('Dead'), 'human', 'a manager that cannot come back is not waited for');
     restored.resolve();
@@ -2085,7 +2085,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     const f = await coordFixture(t);
     const failed: unknown[] = [], events: string[] = [];
     f.server.on('turnFailed', failure => failed.push(failure));
-    f.server.on('event', event => events.push(event.eventName));
+    f.server.on('event', event => events.push(event.eventName + (event.turnFailed ? ' (failed)' : '')));
     f.server.setAuthToken('hook-token');
     const port = await f.server.start(0);
     const hook = (body: Record<string, unknown>) => fetch(`http://127.0.0.1:${port}/hook`, { method: 'POST',
@@ -2095,7 +2095,7 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal((await hook({ hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: text })).status, 200);
     assert.equal((await f.attention.list('child-a', { limit: 1 })).activity.state, 'idle');
     assert.deepEqual(failed, [{ sessionId: 'child-a', error: 'rate_limit', message: text }]);
-    assert.deepEqual(events, ['UserPromptSubmit', 'Stop'], 'viewers know the event as Stop');
+    assert.deepEqual(events, ['UserPromptSubmit', 'Stop (failed)'], 'viewers know the event as Stop');
     await hook({ hook_event_name: 'StopFailure', ftown_session_source: 'workspace', error: 'rate_limit', last_assistant_message: text });
     await hook({ hook_event_name: 'StopFailure', ftown_session_id: 'nobody', error: 'rate_limit', last_assistant_message: text });
     assert.equal(failed.length, 1, 'only a known session of this bridge');

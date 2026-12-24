@@ -111,6 +111,7 @@ test('real setup installers write each harness only to its own account directory
   const codex = join(bin, 'codex'); writeFileSync(codex, '#!/bin/sh\nexit 0\n'); chmodSync(codex, 0o755);
   const claudeDefault = join(home, 'claude-default'); const codexDefault = join(home, 'codex-default');
   const claudeAccount = join(home, 'claude-account'); const codexAccount = join(home, 'codex-account');
+  const claude = join(bin, 'claude'); writeFileSync(claude, '#!/bin/sh\necho "2.1.358 (Claude Code)"\n'); chmodSync(claude, 0o755);
   process.env.PATH = `${bin}:/bin:/usr/bin`;
   process.env.CLAUDE_CONFIG_DIR = claudeDefault; process.env.CODEX_HOME = codexDefault;
   try {

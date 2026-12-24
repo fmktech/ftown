@@ -7,7 +7,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { PlanItem, SessionPlan } from './coordination/contract-c.js';
-import type { CreateFtownSessionInput } from './create-ftown-session.js';
+import { AccountSelectionError, type CreateFtownSessionInput } from './create-ftown-session.js';
 import { normalizeShellType, type ShellType } from './harness-registry.js';
 import { screenTail } from './session-block.js';
 import type { Session } from './types.js';
@@ -42,6 +42,8 @@ export interface SessionHandoffDeps {
   checkHierarchy?: (session: Session) => Promise<void>;
   publishSession(session: Session): Promise<void>;
   createSession(input: CreateFtownSessionInput): Promise<Session>;
+  /** Throws what createSession would refuse about the account. */
+  checkAccount?(input: Pick<CreateFtownSessionInput, 'account' | 'allowedAccounts' | 'shellType' | 'parentSessionId' | 'parentBridgeId'>): Promise<void>;
   /** Stop the old agent and fence its worktree before staging or replacement launch. */
   stopSession(sessionId: string): Promise<void>;
   /** True only when the replacement is persisted as running and its process is live. */
@@ -366,6 +368,17 @@ function fallbackName(name: string): string {
   return [...trimmed].slice(0, NAME_CHARS).join('');
 }
 
+/** An account belongs to one harness. Another one starts with its default, never with an account of the parent, and only if this session may use it. */
+function accountFor(session: Session, shellType: ShellType | undefined): string | undefined {
+  const target = shellType ?? 'claude';
+  if (session.account === undefined || target === (session.shellType ?? 'claude')) return session.account;
+  if (session.account !== 'default' && session.allowedAccounts && !session.allowedAccounts.includes('default')) {
+    throw new AccountSelectionError('account_not_allowed',
+      `Account ${session.account} cannot be used with ${target}, and this session does not allow the default account (allowed: ${session.allowedAccounts.join(', ') || 'none'})`);
+  }
+  return target === 'claude' || target === 'codex' ? 'default' : undefined;
+}
+
 async function resolveTarget(session: Session, request: HandoffRequest, routing: HandoffRouting | undefined): Promise<{ shellType?: ShellType; model?: string; name: string }> {
   const name = request.name?.trim() ? [...request.name.trim()].slice(0, NAME_CHARS).join('') : fallbackName(session.name);
   if (request.shellType) {
@@ -398,6 +411,9 @@ export async function handoffSession(deps: SessionHandoffDeps, sessionId: string
   if (!session) throw new Error(`Session not found: ${sessionId}`);
   await deps.checkHierarchy?.(session);
   const target = await resolveTarget(session, request, deps.routing);
+  const account = accountFor(session, target.shellType);
+  await deps.checkAccount?.({ account, allowedAccounts: session.allowedAccounts, shellType: target.shellType,
+    parentSessionId: session.parentSessionId, parentBridgeId: session.parentBridgeId });
   await deps.stopSession(session.id);
   const commit = await commitWork(session, deps, session.id);
   let screen = '';
@@ -419,8 +435,7 @@ export async function handoffSession(deps: SessionHandoffDeps, sessionId: string
     workingDir: dir,
     shellType: target.shellType,
     model: target.model,
-    // An account belongs to one harness; another one starts with its own default.
-    ...(session.account !== undefined && (target.shellType ?? 'claude') === (session.shellType ?? 'claude') ? { account: session.account } : {}),
+    ...(account !== undefined ? { account } : {}),
     ...(session.allowedAccounts !== undefined ? { allowedAccounts: session.allowedAccounts } : {}),
     projectName: session.projectName || "Unassigned",
     parentBridgeId: session.parentBridgeId,

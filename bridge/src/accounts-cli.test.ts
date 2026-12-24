@@ -64,8 +64,10 @@ test('account add sets up only the saved account and preserves it after a failur
 test('account setup installs hooks and a skill link in only the selected configuration', async () => {
   const { setupAccount } = await import('./setup.js');
   const home = mkdtempSync(join(tmpdir(), 'ftown-account-scope-'));
-  const priorHome = process.env.HOME; const priorClaude = process.env.CLAUDE_CONFIG_DIR;
+  const priorHome = process.env.HOME; const priorClaude = process.env.CLAUDE_CONFIG_DIR; const priorPath = process.env.PATH;
   process.env.HOME = home; delete process.env.CLAUDE_CONFIG_DIR;
+  writeFileSync(join(home, 'claude'), '#!/bin/sh\necho "2.1.358 (Claude Code)"\n', { mode: 0o755 });
+  process.env.PATH = `${home}:/usr/bin:/bin`;
   try {
     const selected = join(home, 'selected'); const other = join(home, 'other');
     mkdirSync(join(home, '.ftown', 'skills', 'ftown'), { recursive: true });
@@ -81,6 +83,7 @@ test('account setup installs hooks and a skill link in only the selected configu
     assert.equal(existsSync(join(home, '.claude')), false);
     assert.equal(process.env.CLAUDE_CONFIG_DIR, undefined);
   } finally {
+    process.env.PATH = priorPath;
     if (priorHome === undefined) delete process.env.HOME; else process.env.HOME = priorHome;
     if (priorClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = priorClaude;
     rmSync(home, { recursive: true, force: true });

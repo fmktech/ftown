@@ -569,6 +569,59 @@ export async function resolveCreateProject(
   return match ? { projectName: match.name, ...(match.id ? { projectId: match.id } : {}) } : { projectName: requestedName };
 }
 
+type AccountChoice = Pick<CreateFtownSessionInput, 'account' | 'allowedAccounts' | 'shellType'>;
+
+/** The account a session starts with, and the limit it hands to its children. Throws when an ancestor's limit or the harness rules it out. */
+function selectAccount(input: AccountChoice, ancestry: Awaited<ReturnType<typeof resolveSessionParent>>, bridgeId: string) {
+  if (input.account !== undefined && typeof input.account !== 'string') throw new AccountSelectionError('unknown_account', 'account must be a registered account id');
+  if (input.allowedAccounts !== undefined && (!Array.isArray(input.allowedAccounts) || !input.allowedAccounts.every(id => typeof id === 'string'))) throw new AccountSelectionError('unknown_account', 'allowedAccounts must be an array of account ids');
+  const registeredAccounts = loadAccounts().accounts;
+  const registeredIds = new Set(registeredAccounts.map(entry => entry.id));
+  if (input.allowedAccounts?.some(id => id !== 'default' && (!/^[a-z0-9-]{1,32}$/.test(id) || !registeredIds.has(id)))) throw new AccountSelectionError('unknown_account', 'allowedAccounts contains an unknown account id');
+  const parent = ancestry[0];
+  const localParent = parent?.bridgeId === bridgeId ? parent : undefined;
+  const shellType = input.shellType !== undefined ? normalizeShellType(input.shellType) : parent?.shellType;
+  const harness = shellType === 'codex' ? 'codex' : shellType === 'claude' || shellType === undefined ? 'claude' : undefined;
+  // An account belongs to one harness. A child on another harness does not inherit it and uses that harness's default.
+  const inherited = localParent?.account;
+  const inheritedHarness = registeredAccounts.find(entry => entry.id === inherited)?.harness;
+  const foreign = input.account === undefined && inherited !== undefined && (!harness || (inheritedHarness !== undefined && inheritedHarness !== harness));
+  const account = input.account ?? (foreign ? undefined : inherited);
+  // Accounts are registered independently on each bridge. Preserve every applicable
+  // restriction when delegation passes through another bridge and then returns.
+  let parentPolicy: string[] | undefined;
+  for (const ancestor of ancestry) {
+    if (ancestor.bridgeId !== bridgeId || !ancestor.allowedAccounts) continue;
+    const policy = ancestor.allowedAccounts;
+    parentPolicy = parentPolicy ? parentPolicy.filter(id => policy.includes(id)) : policy;
+  }
+  if (parentPolicy) {
+    const inheritedOrRequestedAccount = account ?? 'default';
+    if (foreign && !parentPolicy.includes('default')) throw new AccountSelectionError('account_not_allowed',
+      `The parent's account ${inherited}${inheritedHarness ? ` is for ${inheritedHarness} and` : ''} cannot be used with ${shellType ?? 'claude'}, and the parent session does not allow the default account (allowed: ${parentPolicy.join(', ') || 'none'})`);
+    if (!parentPolicy.includes(inheritedOrRequestedAccount)) throw new AccountSelectionError('account_not_allowed', `Account ${inheritedOrRequestedAccount} is not allowed by parent session`);
+  }
+  const allowedAccounts = parentPolicy
+    ? input.allowedAccounts ? [...new Set(input.allowedAccounts.filter(id => parentPolicy!.includes(id)))] : parentPolicy
+    : input.allowedAccounts;
+  if (allowedAccounts && allowedAccounts.some(id => typeof id !== 'string' || !/^(default|[a-z0-9-]{1,32})$/.test(id))) throw new AccountSelectionError('unknown_account', 'allowedAccounts must contain registered account ids');
+  let selectedAccountEnv: Record<string, string> = {};
+  if (account && account !== 'default') {
+    const selected = registeredAccounts.find(entry => entry.id === account);
+    if (!selected) throw new AccountSelectionError('unknown_account', `Unknown account: ${account}`);
+    if (!harness || selected.harness !== harness) throw new AccountSelectionError('account_harness_mismatch', `Account ${account} is for ${selected.harness}, not ${shellType ?? 'claude'}`);
+    selectedAccountEnv = accountEnv(selected);
+  }
+  if (account === 'default' && !harness) throw new AccountSelectionError('account_harness_mismatch', 'Account default requires a Claude or Codex harness');
+  return { shellType, account, allowedAccounts, accountEnv: selectedAccountEnv };
+}
+
+/** Refuses what creating the session would refuse about its account, before anything is given up for it. */
+export async function checkSessionAccount(deps: CreateFtownSessionDeps, input: CreateFtownSessionInput): Promise<void> {
+  const ancestry = input.parentSessionId ? await resolveSessionParent(deps.store, deps.bridgeId, input.parentSessionId, input.parentBridgeId, deps.loadRemoteParent, deps.hierarchyWrites) : [];
+  selectAccount(input, ancestry, deps.bridgeId);
+}
+
 async function createFtownSessionImpl(
   deps: CreateFtownSessionDeps,
   input: CreateFtownSessionInput,
@@ -585,36 +638,7 @@ async function createFtownSessionImpl(
   const { projectName, projectId } = await resolveCreateProject(deps, input, ancestry, !!parent);
   if (!projectName) throw new Error('Project name is required');
   if (projectName.length > 256) throw new Error('Project name exceeds 256 characters');
-  if (input.account !== undefined && typeof input.account !== 'string') throw new AccountSelectionError('unknown_account', 'account must be a registered account id');
-  if (input.allowedAccounts !== undefined && (!Array.isArray(input.allowedAccounts) || !input.allowedAccounts.every(id => typeof id === 'string'))) throw new AccountSelectionError('unknown_account', 'allowedAccounts must be an array of account ids');
-  const registeredAccounts = loadAccounts().accounts;
-  const registeredIds = new Set(registeredAccounts.map(entry => entry.id));
-  if (input.allowedAccounts?.some(id => id !== 'default' && (!/^[a-z0-9-]{1,32}$/.test(id) || !registeredIds.has(id)))) throw new AccountSelectionError('unknown_account', 'allowedAccounts contains an unknown account id');
-  const shellType = input.shellType !== undefined ? normalizeShellType(input.shellType) : parent?.shellType;
-  const harness = shellType === 'codex' ? 'codex' : shellType === 'claude' || shellType === undefined ? 'claude' : undefined;
-  // An account belongs to one harness. A child on another harness does not inherit it and uses that harness's default.
-  const inherited = localParent?.account;
-  const inheritedHarness = registeredAccounts.find(entry => entry.id === inherited)?.harness;
-  const foreign = input.account === undefined && inherited !== undefined && (!harness || (inheritedHarness !== undefined && inheritedHarness !== harness));
-  const account = input.account ?? (foreign ? undefined : inherited);
-  // Accounts are registered independently on each bridge. Preserve every applicable
-  // restriction when delegation passes through another bridge and then returns.
-  let parentPolicy: string[] | undefined;
-  for (const ancestor of ancestry) {
-    if (ancestor.bridgeId !== deps.bridgeId || !ancestor.allowedAccounts) continue;
-    const policy = ancestor.allowedAccounts;
-    parentPolicy = parentPolicy ? parentPolicy.filter(id => policy.includes(id)) : policy;
-  }
-  if (parentPolicy) {
-    const inheritedOrRequestedAccount = account ?? 'default';
-    if (foreign && !parentPolicy.includes('default')) throw new AccountSelectionError('account_not_allowed',
-      `The parent's account ${inherited}${inheritedHarness ? ` is for ${inheritedHarness} and` : ''} cannot be used with ${shellType ?? 'claude'}, and the parent session does not allow the default account (allowed: ${parentPolicy.join(', ') || 'none'})`);
-    if (!parentPolicy.includes(inheritedOrRequestedAccount)) throw new AccountSelectionError('account_not_allowed', `Account ${inheritedOrRequestedAccount} is not allowed by parent session`);
-  }
-  const allowedAccounts = parentPolicy
-    ? input.allowedAccounts ? [...new Set(input.allowedAccounts.filter(id => parentPolicy!.includes(id)))] : parentPolicy
-    : input.allowedAccounts;
-  if (allowedAccounts && allowedAccounts.some(id => typeof id !== 'string' || !/^(default|[a-z0-9-]{1,32})$/.test(id))) throw new AccountSelectionError('unknown_account', 'allowedAccounts must contain registered account ids');
+  const { shellType, account, allowedAccounts, accountEnv: selectedAccountEnv } = selectAccount(input, ancestry, deps.bridgeId);
 
   // `--plan-item` binds the new child to a todo item on the parent's plan.
   // Validation happens BEFORE any session record is created; failures are 400s.
@@ -638,14 +662,6 @@ async function createFtownSessionImpl(
     }
   }
 
-  let selectedAccountEnv: Record<string, string> = {};
-  if (account && account !== 'default') {
-    const selected = registeredAccounts.find(entry => entry.id === account);
-    if (!selected) throw new AccountSelectionError('unknown_account', `Unknown account: ${account}`);
-    if (!harness || selected.harness !== harness) throw new AccountSelectionError('account_harness_mismatch', `Account ${account} is for ${selected.harness}, not ${shellType ?? 'claude'}`);
-    selectedAccountEnv = accountEnv(selected);
-  }
-  if (account === 'default' && !harness) throw new AccountSelectionError('account_harness_mismatch', 'Account default requires a Claude or Codex harness');
   // Checked against the harness actually launched, which may be inherited from the parent.
   const effort = validateEffort(shellType ?? 'claude', input.effort);
   const effectiveBaseInput: CreateFtownSessionInput = {

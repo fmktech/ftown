@@ -413,3 +413,26 @@ test('hierarchy preflight leaves a manager running when a replacement would orph
   assert.deepEqual(h.events, []);
   assert.deepEqual(h.created, []);
 });
+
+test('a handoff that an account limit forbids is refused before the old session stops', async () => {
+  const run = async (fields: Partial<Session>, shellType: 'claude' | 'codex' | 'grok', check?: SessionHandoffDeps['checkAccount']) => {
+    const h = harness({ git: async () => ({ code: 0, stdout: '', stderr: '' }) as never });
+    h.sessions.set('old', session({ id: 'old', shellType: 'claude', workingDir: '/work', account: 'personal', ...fields }));
+    if (check) h.deps.checkAccount = check;
+    const error = await handoffSession(h.deps, 'old', { shellType }).then(() => undefined, (failure: Error) => failure);
+    return { error, h };
+  };
+  for (const shellType of ['codex', 'grok'] as const) {
+    const { error, h } = await run({ allowedAccounts: ['personal'] }, shellType);
+    assert.match(error?.message ?? '', /personal cannot be used with .*default account.*allowed: personal/);
+    assert.deepEqual(h.events, []);
+    assert.equal((await run({ allowedAccounts: ['personal', 'default'] }, shellType)).h.created[0]?.account, shellType === 'codex' ? 'default' : undefined, 'not an account of the parent');
+    assert.equal((await run({}, shellType)).h.created.length, 1);
+  }
+  assert.equal((await run({ allowedAccounts: ['personal'] }, 'claude')).h.created[0]?.account, 'personal');
+  const asked: unknown[] = [];
+  const { error, h } = await run({ parentSessionId: 'parent' }, 'codex', async input => { asked.push([input.shellType, input.account, input.parentSessionId]); throw new Error('parent says no'); });
+  assert.match(error?.message ?? '', /parent says no/);
+  assert.deepEqual(h.events, []);
+  assert.deepEqual(asked, [['codex', 'default', 'parent']]);
+});

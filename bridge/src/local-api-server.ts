@@ -116,6 +116,8 @@ export interface HookEvent {
   data: Record<string, unknown>;
   /** How the session id was attributed; 'workspace' is an untrusted directory fallback. */
   source?: string;
+  /** This Stop stands for a turn that ended on an API error. */
+  turnFailed?: boolean;
 }
 
 interface HookServerEvents {
@@ -1071,9 +1073,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     const manager = await this.askForManager(child);
     let unreachable = manager === 'unreachable';
     const parent = manager === 'unreachable' ? null : manager;
-    if (parent && parent.bridgeId === child.bridgeId && this.mayBeRestored(parent)) {
+    if (parent && parent.bridgeId === child.bridgeId && parent.status === 'running' && this.mayBeRestored(parent)) {
       // The mail waits in the manager's inbox. If the manager does not come back, the sweep after the restore tells the human.
-      return { route: decideRoute(child, { ...parent, status: 'running' }, true, to), parent, restoring: true };
+      return { route: decideRoute(child, parent, true, to), parent, restoring: true };
     }
     let parentRunning = !!parent && parent.status === 'running';
     if (parent && (parentRunning || (parent.status === 'pending' && parent.bridgeId !== child.bridgeId))) {
@@ -3098,7 +3100,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         ...rest,
         ...(injected ? { injected: true } : {}),
         ...(committedAttention ? { attentionId: committedAttention.id, attentionSequence: committedAttention.sequence, attentionCreatedAt: committedAttention.createdAt } : {}),
-      }, source };
+      }, source, ...(turnFailed ? { turnFailed } : {}) };
       // Persistence is complete before listeners can publish and before HTTP success.
       this.emit('event', hookEvent);
       jsonResponse(res, 200, { ok: true });

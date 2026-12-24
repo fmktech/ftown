@@ -18,6 +18,7 @@ const BACKOFF_MS = 5000;
 const SILENT_MS = 15_000;
 /** A limit that ended the turn is among the last lines, above the prompt. */
 const SILENT_LINES = 15;
+const LATE_HOOK_MS = 1000;
 /** Failure annotations are transient even if a session never emits again. */
 export const BLOCK_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -275,6 +276,18 @@ export class SessionFailureMonitor {
     });
   }
 
+  /** A hook says that the agent works, or that a turn ended well: a limit or an expired login is over. */
+  async agentWorks(sessionId: string): Promise<void> {
+    const over = (session: Session | null): session is Session => limitReason(session?.block?.reason) && session?.status === 'running'
+      // Hooks of the turn that failed may arrive after its end.
+      && this.now().getTime() - Date.parse(session.block!.detectedAt) >= LATE_HOOK_MS;
+    if (!over(await this.deps.loadSession(sessionId))) return;
+    await this.deps.withSessionWrite(sessionId, async () => {
+      const session = await this.deps.loadSession(sessionId);
+      if (over(session)) await this.clear(session);
+    });
+  }
+
   private endSilence(sessionId: string): void {
     clearTimeout(this.silent.get(sessionId));
     this.silent.delete(sessionId);
@@ -360,16 +373,13 @@ export class SessionFailureMonitor {
       }
       if (event.kind === 'output' && pending && session.status === 'running' && this.deps.loadActivity) {
         const activity: Activity = await this.deps.loadActivity(sessionId).catch(() => ({ state: 'unknown' }));
-        const limited = session.block?.reason === 'usage_limit' || session.block?.reason === 'rate_limit';
         if (working(activity)) {
           this.awaitSilence(sessionId);
-          // Work that began after the limit was seen shows that it is over.
-          if (limited && Date.parse(activity.lastActivityAt ?? '') > Date.parse(session.block!.detectedAt)) await this.clear(session);
           return;
         }
         if (activity.state === 'idle') {
-          // The prompt is redrawn under a limit too. Only new work ends it.
-          if (limited) return;
+          // The prompt is redrawn under a limit too. Only new work ends it (agentWorks).
+          if (limitReason(session.block?.reason)) return;
           // Claude reports a turn that a limit ended, so an idle Claude that shows such a line wrote it.
           const hit = session.shellType === 'claude' ? detectLimit(session.shellType, screen, this.now()) : undefined;
           if (hit && hit.reason !== 'auth') return;
@@ -449,6 +459,8 @@ export class SessionFailureMonitor {
   private async notify(session: Session, block: SessionBlock, _lastError: string): Promise<boolean> {
     const parentId = session.parentSessionId;
     const parent = !parentId ? null : this.deps.loadParent ? await this.deps.loadParent(session) : await this.deps.loadSession(parentId);
+    // The same limit is told once. Without a time only the moment tells one from the next.
+    const incident = limitReason(block.reason) && !block.resetAt ? `${block.transitionKey}|${block.detectedAt}` : block.transitionKey;
     const planItem = parent?.plan?.items.find((item) => item.sessionId === session.id);
     const body = buildBlockedMail({
       id: session.id,
@@ -468,7 +480,7 @@ export class SessionFailureMonitor {
           from: session.id,
           fromName: session.name,
           type: 'escalation',
-          idempotencyKey: `session-block:${session.id}:${block.transitionKey}`,
+          idempotencyKey: `session-block:${session.id}:${incident}`,
           body,
         });
         // Mail queued for an unreachable manager arrives later, so the human is told as well.
@@ -479,7 +491,7 @@ export class SessionFailureMonitor {
       return await this.deps.recordAttention(session.id, {
         title: 'Session blocked',
         message: message || 'Session blocked',
-        notificationId: `block:${session.id}:${block.transitionKey}`.slice(0, 200),
+        notificationId: `block:${session.id}:${incident}`.slice(0, 200),
       });
     } catch (err) {
       console.error(`[Bridge] Failed to report blocked session ${session.id}:`, err instanceof Error ? err.message : err);

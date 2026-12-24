@@ -35,7 +35,7 @@ import { ProjectBoardStore, sessionBlocksTicket, type ProjectBoard } from './pro
 import { SessionStore } from './session-store.js';
 import { MailStore } from './mail-store.js';
 import { AttentionStore } from './attention-store.js';
-import type { AttentionItem } from './attention-events.js';
+import { classifyAttentionHook, type AttentionItem } from './attention-events.js';
 import { PreviewChatStore } from './preview-chat.js';
 import { LocalApiServer, type BridgeLifecycle } from './local-api-server.js';
 import { parsePeerSessions, startPeerSessionCache, startPeerProjectDirectory } from './peer-session-cache.js';
@@ -61,7 +61,7 @@ import { TerminalManager } from './terminal-manager.js';
 import { assertSetupReady } from './setup-state.js';
 import { canonicalNotifyPath } from './install-notify-script.js';
 import { unregisterSession, configureSessionRegistryHome } from './session-registry.js';
-import { createFtownSession, type CreateFtownSessionDeps } from './create-ftown-session.js';
+import { checkSessionAccount, createFtownSession, type CreateFtownSessionDeps, type CreateFtownSessionInput } from './create-ftown-session.js';
 import { loadOrCreateIdentity, readBoundBridgeIdentity } from './security/bridge/identity.js';
 import { BridgeSecurityService, applicationJson } from './security/bridge/security.js';
 import { BridgeStartingError } from './security/bridge/errors.js';
@@ -1280,6 +1280,11 @@ program
         .finally(release);
     });
     localApiServer.on('event', (hookEvent: HookEvent) => {
+      const { activity } = classifyAttentionHook(hookEvent.eventName, hookEvent.data);
+      if (hookEvent.source !== 'workspace' && !hookEvent.turnFailed && (activity === 'thinking' || activity === 'tool_use' || hookEvent.eventName === 'Stop')) {
+        void failureMonitor!.agentWorks(hookEvent.sessionId)
+          .catch(err => { console.error(`[Bridge] Failed to update the block of ${hookEvent.sessionId}:`, err instanceof Error ? err.message : err); });
+      }
       const receivedAt = Date.now();
       let release: () => void;
       try { release = updateAdmission.enter(); } catch { return; }
@@ -1316,6 +1321,7 @@ program
           saveSession: (session) => store.saveSession(session),
           publishSession: (session) => centrifugo.publishSessionUpdate(userId, session),
           createSession: (input) => createFtownSession(sessionFactoryDeps, input),
+          checkAccount: (input) => checkSessionAccount(sessionFactoryDeps, input as CreateFtownSessionInput),
           checkHierarchy: async session => {
             const pending = hierarchyWrites.pendingParents().some(p => p.bridgeId === bridgeId && p.id === session.id);
             const local = await store.listSessions();

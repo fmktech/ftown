@@ -352,10 +352,31 @@ test('a usage limit stays until the agent works again, not until the prompt is r
   await h.monitor.turnFailed('child', 'rate_limit', LIMIT);
   const show = async (text: string) => { h.monitor.observe('child', text); await h.monitor.flush('child'); return h.sessions.get('child')?.block?.reason; };
   assert.equal(await show('> \n? for shortcuts\n'), 'usage_limit');
-  h.setActivity('thinking', new Date('2026-01-01T11:59:00.000Z'));
-  assert.equal(await show('old work\n'), 'usage_limit');
-  h.setActivity('thinking', new Date('2026-01-01T12:01:00.000Z'));
-  assert.equal(await show('Working\n'), undefined);
+  await h.monitor.turnFailed('child', 'authentication_failed', 'Please run /login');
+  assert.equal(await show('> \n'), 'auth', 'an expired login too');
+  // A hook of the failed turn may arrive late.
+  h.setNow(new Date('2026-01-01T12:00:00.500Z'));
+  await h.monitor.agentWorks('child');
+  assert.equal(h.sessions.get('child')?.block?.reason, 'auth');
+  h.setNow(new Date('2026-01-01T12:00:05.000Z'));
+  await h.monitor.agentWorks('child');
+  assert.equal(h.sessions.get('child')?.block, undefined);
+  assert.equal(h.sessions.get('child')?.lastError, undefined);
+});
+
+test('a limit without a time is reported each time it happens, one with a time once', async () => {
+  const h = harness();
+  h.sessions.set('parent', session({ id: 'parent' }));
+  h.sessions.set('child', session({ id: 'child', parentSessionId: 'parent', shellType: 'claude' }));
+  h.setActivity('idle');
+  const fail = async (at: string, error: string, message: string) => {
+    h.setNow(new Date(at)); await h.monitor.agentWorks('child'); await h.monitor.turnFailed('child', error, message); await h.monitor.turnFailed('child', error, message);
+    return h.mail.length;
+  };
+  assert.equal(await fail('2026-01-01T12:00:00.000Z', 'authentication_failed', 'Please run /login'), 1);
+  assert.equal(await fail('2026-01-03T12:00:00.000Z', 'authentication_failed', 'Please run /login'), 2);
+  assert.equal(await fail('2026-01-04T12:00:00.000Z', 'rate_limit', LIMIT), 3);
+  assert.equal(await fail('2026-01-04T12:30:00.000Z', 'rate_limit', LIMIT), 3, 'the same limit again');
 });
 
 test('an idle Claude that writes about a limit is not blocked', async () => {
