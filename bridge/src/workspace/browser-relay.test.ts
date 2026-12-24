@@ -72,10 +72,10 @@ test('after a restart open and ended invitations do not wait for each other', as
   ended.forEach((id, i) => { cancelWorkspaceInvite(f.dir, id); age(f.dir, [id], (20 - i) * 1000); });
   open.forEach((id, i) => age(f.dir, [id], (10 - i) * 1000));
   f.start();
-  // No answer yet, so these are the first messages: the oldest ended and the newest open ones.
+  // No answer yet, so these are the first messages: the newest of each.
   await waitUntil(() => f.received.length === 8);
   const sent = (active: boolean) => f.received.filter(grant => grant.active === active).map(grant => grant.peer).sort();
-  assert.deepEqual(sent(false), ended.slice(0, 4).map(f.address).sort());
+  assert.deepEqual(sent(false), ended.slice(1).map(f.address).sort());
   assert.deepEqual(sent(true), open.slice(1).map(f.address).sort());
 });
 

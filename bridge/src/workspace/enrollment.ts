@@ -540,7 +540,7 @@ export function assertRemoteWorkspaceInvite(dir: string, id: string, applicantPi
 }
 
 /**
- * Oldest first. Retain spent addresses so a restarted writer can reconcile broker tombstones.
+ * Newest first. Retain spent addresses so a restarted writer can reconcile broker tombstones.
  * `over`: every grant this invitation can have at the broker has expired by itself.
  */
 export function browserInviteGrants(dir: string) {
@@ -548,7 +548,7 @@ export function browserInviteGrants(dir: string) {
     activeWriter(db);
     const bundle = current(db);
     const roster = verifyWorkspaceState(bundle, bundle.delegation.body.workspaceId);
-    return db.prepare("SELECT data FROM invitations WHERE json_extract(data,'$.relayDigest') IS NOT NULL ORDER BY json_extract(data,'$.issuedAt')").all().map(raw => {
+    return db.prepare("SELECT data FROM invitations WHERE json_extract(data,'$.relayDigest') IS NOT NULL ORDER BY json_extract(data,'$.issuedAt') DESC").all().map(raw => {
       const row = JSON.parse(String(raw.data)) as InviteRow;
       const expiresAt = row.approvedAt ? row.approvedAt + APPROVED_INVITE_GRACE_MS : row.expiresAt;
       const active = (!row.enrollmentGrant || row.approved || matchesEnrollmentGrant(db, roster, row.enrollmentGrant)) &&
