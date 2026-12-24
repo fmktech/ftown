@@ -93,7 +93,7 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   peerControl?: Pick<PeerControl, 'list' | 'directHttp'>;
   hostResources?: ReturnType<typeof import('./host-resources.js').hostResourceSampler>;
   /** Lists and shares this computer's agent skills. */
-  skills?: SkillService & { sharing: SkillSharing };
+  skills?: SkillService & { sharing: Pick<SkillSharing, 'request'> };
   sessionController: SessionController;
   pullRequestStatuses?: PullRequestStatusService;
   pullRequestReview?: PrReviewService;

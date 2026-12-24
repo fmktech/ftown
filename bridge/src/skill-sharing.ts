@@ -10,15 +10,19 @@ import { locateSkills, mergeReaders, type LocatedSkill, type ScanOptions } from 
 import { readFrontMatter } from './skill-front-matter.js';
 import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './skill-roots.js';
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
-import { backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, unfinishedPaths, writeJson,
-  type ChangeStep, type Journal, type SharedEntry, type SharedRecord } from './shared-skills-record.js';
+import { backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, syncedAs, unfinishedPaths, writeJson,
+  type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
 import { plainText, SKILL_PATH_CHARS, type SkillChange, type SkillChangeAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
-import { diffSkills } from './skill-diff.js';
+import { compareTrees, diffSkills } from './skill-diff.js';
+import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
+import { versionSchema, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
+import { decide, isFor, joinVersions, nextCounters, sameChoice } from './skill-versions.js';
 
 export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'> {
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
   /** Called when folders may have changed. */ onChange?: () => void;
   /** How long to wait for a change by another process. */ lockMs?: number;
+  /** How long an edit must rest before it goes to other computers. */ settleMs?: number; now?: () => number;
 }
 export interface SkillSharing {
   request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer>;
@@ -27,6 +31,20 @@ export interface SkillSharing {
   /** Finishes or undoes a change that was interrupted, touching only the places it names. Null: there was none. */
   resume(): Promise<string | null>;
   changing(): boolean;
+  sync: SharedSync;
+}
+/** A version of another computer that the user weighs against the one here. `tree`: its files, already fetched. */
+export interface Picked { over: SkillVersion[]; /** Set to use this one of `over`. */ theirs?: SkillVersion; tree?: SkillTree }
+export type Taken = 'done' | 'nothing' | /** Fetch the files, then ask again with them. */ 'files' | SyncProblem;
+/** What syncing between computers needs of this one. */
+export interface SharedSync {
+  /** The versions this computer has. An edit counts once it was the same in two looks some time apart, with `now` right away, and with `look` never: that writes nothing. */
+  current(edits?: 'settled' | 'now' | 'look'): Promise<Pick<SkillListing, 'place' | 'skills' | 'problems'>>;
+  take(from: string, theirs: SkillVersion, files: SkillTree | null): Promise<Taken>;
+  pack(name: string, hash: string): Promise<Buffer>;
+  pick(request: SkillChangeRequest, picked: Picked): Promise<SkillChangeAnswer>;
+  compare(name: string, theirs: SkillTree, where: string): Promise<SkillDiffAnswer>;
+  /** The scripts the last version of each synced skill added or changed here. */ details(): Promise<Map<string, string[]>>;
 }
 
 /** A path to change: `path` as the harness knows it, `work` with the links of its parent folders resolved. */
@@ -66,11 +84,17 @@ async function lock(home: string, waitMs: number): Promise<DatabaseSync> {
 
 const OWN_DISK = (folder: string) => `${folder} is a disk or mount of its own, so a skill in it cannot be exchanged in one step`;
 const DIFFERENT = 'its content is different';
+/** Two looks at an edit are one round apart, and a round may come a little early. */
+const SETTLE_MS = 25_000;
+/** Kept forever, each a few hundred bytes. */
+const MAX_SYNCED = 1_000;
+export const versionOf = (name: string, entry: SyncedEntry): SkillVersion => versionSchema.parse({ ...entry, name });
+interface How { mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
 const SOURCE_REASON = { ftown: 'is part of ftown, which updates it', plugin: 'comes from a plugin, which manages it', 'claude.ai': 'comes from claude.ai, which manages it',
   project: 'belongs to a project and is shared with that project', system: 'was installed by an administrator' } as const;
 
 export function createSkillSharing(options: SharingOptions): SkillSharing {
-  const { bridgeId, home = homedir(), env = process.env, checkpoint = () => {}, onChange = () => {}, lockMs = 10_000 } = options;
+  const { bridgeId, home = homedir(), env = process.env, checkpoint = () => {}, onChange = () => {}, lockMs = 10_000, settleMs = SETTLE_MS, now: clock = Date.now } = options;
   const dirs = { home, env, platform: process.platform };
   const shown = (path: string) => plainText(within(home, path) ? '~' + path.slice(home.length) : path, SKILL_PATH_CHARS);
   let busy = 0;
@@ -368,28 +392,30 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     throw new SkillRefused(`No skill named ${name} was found on this computer`);
   }
 
-  async function planShare(view: View, request: SkillChangeRequest, later = false): Promise<Plan> {
+  async function planShare(view: View, request: SkillChangeRequest, how: How = { mode: 'user' }): Promise<Plan> {
     const { name } = request;
+    const { mode } = how, later = mode !== 'user';
     const entry = recordedAs(view, name);
     const alike = [...Object.keys(view.record.skills), ...await readdir(sharedFolder(home)).catch(() => [])].find(other => other !== name && other.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
     if (!entry && alike) throw new SkillRefused(`${alike} is shared already, and some disks take ${name} for the same name. Rename one of them first`);
     const harnesses = request.harnesses ?? entry?.harnesses ?? 'all';
     const accounts = request.accounts ?? entry?.accounts ?? 'all';
-    for (const id of harnesses === 'all' ? [] : harnesses) {
+    // A harness or account another computer chose may not exist here.
+    for (const id of harnesses === 'all' || mode === 'synced' ? [] : harnesses) {
       if (!Object.hasOwn(SKILL_FOLDERS, id)) throw new SkillRefused(`Unknown harness ${id}`);
       if (!SKILL_FOLDERS[id as SkillHarness]) throw new SkillRefused(`Which folder ${id} reads skills from is not known, so it cannot get this one`);
     }
     const ids = new Set(view.inventory.harnesses.flatMap(harness => harness.accounts?.map(account => account.id) ?? []));
-    for (const id of accounts === 'all' ? [] : accounts) if (!ids.has(id)) throw new SkillRefused(`Unknown account ${id}; see ftown accounts list`);
+    for (const id of accounts === 'all' || mode === 'synced' ? [] : accounts) if (!ids.has(id)) throw new SkillRefused(`Unknown account ${id}; see ftown accounts list`);
 
     const copies = await placesOf(view, name);
     const own = view.canonical(name);
-    const { real, conflict } = later ? { real: own, conflict: [] } : await sourceOf(view, name, request.from, copies);
+    const { real, conflict } = how.tree ? { real: how.tree.root, conflict: [] } : later ? { real: own, conflict: [] } : await sourceOf(view, name, request.from, copies);
     if (!real && !conflict.length) throw new SkillRefused(`${name} cannot be read; repair it first`);
-    const tree = real ? await readTree(real, !later).catch(error => {
+    const tree = how.tree ?? (real ? await readTree(real, !later).catch(error => {
       if (code(error) === 'ENOENT') throw new SkillRefused(`${shown(real)} is gone`);
       throw error instanceof SkillRefused ? new SkillRefused(`${name} cannot be shared: ${error.message}`) : error;
-    }) : null;
+    }) : null);
     const answer = await base(view, 'share', name, tree);
     if (conflict.length) { answer.conflict = conflict; answer.digest = digestOf(conflict); return { answer, tree, steps: [], seen: [], commit: () => {} }; }
     if (!tree!.files.some(file => file.path === 'SKILL.md')) throw new SkillRefused(`${shown(real!)} has no SKILL.md`);
@@ -406,8 +432,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const recorded = new Map((entry?.links ?? []).map(link => [link.path, link]));
     const left = (path: string, reason: string) => { answer.left.push({ path: shown(path), reason }); };
 
-    const current = await exists(own) ? view.located.find(item => item.real === own)?.skill.hash ?? (await readTree(own, false)).hash : null;
-    if (tree!.root !== own && current !== tree!.hash) {
+    const current = tree!.root === own ? undefined : await exists(own) ? syncHash(await readTree(own, false)) : null;
+    if (current !== undefined && current !== syncHash(tree!)) {
       steps.push({ path: own, next: view.hold(own), ...(current !== null && { aside: view.hold(own), old: { backup: 'shared' } }) });
       answer.steps.push({ path: shown(own), to: 'copy', was: current === null ? 'nothing' : 'folder', ...(current !== null && { note: DIFFERENT }) });
     }
@@ -453,7 +479,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     };
     for (const link of recorded.values()) {
       if (wanted.includes(link.path) || links.some(other => other.path === link.path)) continue;
-      if (later) { links.push(link); continue; }
+      if (mode === 'later' || how.keepLinks) { links.push(link); continue; }
       if (!await isOwnLink(link.path, link.target)) { if (await exists(link.path)) left(link.path, 'the link of ftown was changed'); continue; }
       const readers = await readersAt(dirname(link.path));
       const wants = readers.filter(reader => chosen(reader, harnesses, accounts));
@@ -469,18 +495,43 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const reached = new Set([...copies.filter(copy => wanted.includes(copy.work)).flatMap(copy => copy.readers.map(reader => reader.harness)),
       ...folders.flatMap(folder => readersOfFolder(folder.root))]);
     answer.alsoRead = [...reached].filter(id => installed.has(id) && harnesses !== 'all' && !harnesses.includes(id)).sort();
-    answer.nothing = !steps.length && !!entry && same(entry.harnesses, harnesses) && same(entry.accounts, accounts) && entry.hash === tree!.hash;
+    const synced = syncedAs(view.record, name);
+    const sync = how.sync ?? (mode === 'later' ? synced : sharedSync(view, request, tree!, harnesses, accounts, how.over ?? []));
+    const computersOf = (value: SyncedEntry | undefined) => value?.state === 'shared' ? value.computers : null;
+    if (computersOf(sync) || computersOf(synced)) answer.sync = { computers: computersOf(sync), before: computersOf(synced), everywhere: false };
+    answer.nothing = !steps.length && !!entry && sameChoice(entry.harnesses, harnesses) && sameChoice(entry.accounts, accounts) && entry.hash === tree!.hash && sync === synced;
     await writable(steps);
     const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
-    answer.digest = digestOf([name, harnesses, accounts, tree!.root, tree!.hash, steps, links, seen]);
+    answer.digest = digestOf([name, harnesses, accounts, how.tree ? null : tree!.root, syncHash(tree!), steps, links, seen, sync && [sync.version, sync.computers]]);
     return { answer, tree, steps, seen, commit: (record, now) => {
       const before = Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
       // Setup only adds links: an edit of the shared copy stays visible as one.
-      record.skills[name] = later && before ? { ...before, links } : { ...before, hash: tree!.hash, harnesses, accounts, links, by: bridgeId, sharedAt: before?.sharedAt ?? now, changedAt: now };
+      record.skills[name] = mode === 'later' && before ? { ...before, links } : { ...before, hash: tree!.hash, harnesses, accounts, links, by: sync?.by ?? bridgeId, sharedAt: before?.sharedAt ?? now, changedAt: now };
       delete record.removed[name];
+      if (sync) setSync(record, name, sync.at ? sync : { ...sync, at: now });
     } };
   }
-  const same = (a: SkillChoice, b: SkillChoice) => JSON.stringify(a === 'all' ? a : [...a].sort()) === JSON.stringify(b === 'all' ? b : [...b].sort());
+
+  function setSync(record: SharedRecord, name: string, sync: SyncedEntry): void {
+    (record.sync ??= {})[name] = sync;
+    record.place ??= { id: randomUUID(), seen: [bridgeId] };
+  }
+  /** The version a share by the user makes; the present one when nothing about it changes. */
+  function sharedSync(view: View, request: SkillChangeRequest, tree: SkillTree, harnesses: SkillChoice, accounts: SkillChoice, over: SkillVersion[]): SyncedEntry | undefined {
+    const synced = syncedAs(view.record, request.name);
+    const active = synced?.state === 'shared';
+    const wanted = request.computers ?? (active ? synced.computers : over.find(version => version.state === 'shared')?.computers ?? 'here');
+    if (wanted === 'here' && !active) return synced;
+    if (!synced && Object.keys(view.record.sync ?? {}).length >= MAX_SYNCED) throw new SkillRefused(`More than ${MAX_SYNCED.toLocaleString('en')} skills were synced from this computer; ftown cannot follow more`);
+    const computers = wanted === 'all' ? wanted : [...new Set([...wanted === 'here' ? [] : wanted, bridgeId])].sort();
+    const hash = syncHash(tree);
+    // Coming back unchanged after leaving: what the others did meanwhile is simply newer.
+    if (synced && ['shared', 'left'].includes(synced.state) && !over.length && synced.hash === hash && sameChoice(synced.computers, computers)
+      && sameChoice(synced.harnesses, harnesses) && sameChoice(synced.accounts, accounts)) return active ? synced : { ...synced, state: 'shared' };
+    const scripts = scriptsOf(tree);
+    return { ...synced, state: 'shared', version: nextCounters(bridgeId, synced?.version ?? {}, ...over.map(version => version.version)), hash, content: tree.hash, computers, harnesses, accounts,
+      by: bridgeId, at: 0, scripts, brought: synced ? newScripts(synced.scripts, scripts) : [] };
+  }
   const readersOfFolder = (root: string): string[] => Object.entries(SKILL_FOLDERS).flatMap(([id, folders]) => folders?.user(dirs).some(path => resolve(path) === resolve(root)) ? [id] : []);
   async function nameIn(root: string): Promise<string | null> {
     const file = await open(join(root, 'SKILL.md'), 'r');
@@ -490,7 +541,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     } finally { await file.close(); }
   }
 
-  async function planEnd(view: View, action: 'unshare' | 'remove', name: string): Promise<Plan> {
+  async function planEnd(view: View, action: 'unshare' | 'remove', name: string, how: { everywhere?: boolean; over?: SkillVersion[]; /** Null: the skill is no longer meant for this computer. */ sync?: SyncedEntry | null } = {}): Promise<Plan> {
     const entry = recordedAs(view, name);
     if (!entry) throw new SkillRefused(action === 'remove' ? `${name} is not shared. ftown removes only skills it shares; delete the folder yourself, or share it first` : `${name} is not shared`);
     const own = view.canonical(name);
@@ -529,18 +580,54 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     if (there) { steps.push({ path: own, aside: view.hold(own), old: { backup: 'shared' } }); answer.steps.push({ path: shown(own), to: 'nothing', was: 'folder' }); }
     await writable(steps);
     const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
-    answer.digest = digestOf([action, name, tree?.hash, steps, seen]);
+    const synced = syncedAs(view.record, name);
+    const active = synced?.state === 'shared';
+    if (active) answer.sync = { computers: null, before: synced.computers, everywhere: !!how.everywhere };
+    const version = nextCounters(bridgeId, synced?.version ?? {}, ...(how.over ?? []).map(other => other.version));
+    answer.digest = digestOf([action, name, tree?.hash, steps, seen, active && [version, !!how.everywhere]]);
     return { answer, tree, steps, seen, commit: (record, now) => {
       delete record.skills[name];
-      if (action === 'remove') record.removed[name] = { hash: tree?.hash ?? entry.hash, at: now, by: bridgeId };
+      if (action === 'remove') record.removed[name] = { hash: tree?.hash ?? entry.hash, at: now, by: how.sync?.by ?? bridgeId };
+      if (how.sync) setSync(record, name, how.sync);
+      else if (how.sync === null) delete record.sync?.[name];
+      else if (active) setSync(record, name, how.everywhere ? { ...synced, state: action === 'remove' ? 'removed' : 'stopped', version, by: bridgeId, at: now } : { ...synced, state: 'left' });
     } };
   }
 
-  async function change(request: SkillChangeRequest): Promise<SkillChangeAnswer> {
-    const action = request.action as SkillChange;
+  /** Keeps a removal that another computer changed the skill against. */
+  async function planStayRemoved(view: View, name: string, over: SkillVersion[]): Promise<Plan> {
+    const synced = syncedAs(view.record, name)!;
+    const answer = await base(view, 'remove', name, null);
+    answer.sync = { computers: null, before: synced.computers, everywhere: true };
+    const version = nextCounters(bridgeId, synced.version, ...over.map(other => other.version));
+    answer.digest = digestOf(['stay removed', name, version]);
+    return { answer, tree: null, steps: [], seen: [], commit: (record, now) => setSync(record, name, { ...synced, version, by: bridgeId, at: now }) };
+  }
+
+  async function planPick(view: View, request: SkillChangeRequest, { over, theirs, tree }: Picked): Promise<Plan> {
+    const { name } = request;
+    const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over })
+      : theirs ? await planShare(view, { ...request, harnesses: theirs.harnesses, accounts: theirs.accounts, computers: theirs.computers === 'all' ? 'all' : theirs.computers },
+        { mode: 'user', over, tree: await withIgnored(view, name, tree!) })
+        : syncedAs(view.record, name)?.state === 'removed' ? await planStayRemoved(view, name, over)
+          : await planShare(view, request, { mode: 'user', over });
+    if (plan.answer.sync) plan.answer.sync.picked = theirs ? 'there' : 'here';
+    return plan;
+  }
+  /** The fetched files with what never travels, such as .git, from the copy here. */
+  async function withIgnored(view: View, name: string, files: SkillTree): Promise<SkillTree> {
+    const own = view.canonical(name);
+    if (!recordedAs(view, name) || !await exists(own)) return files;
+    await keepIgnored(await readTree(own, false), files.root);
+    return readTree(files.root, false);
+  }
+
+  async function change(request: SkillChangeRequest, picked?: Picked): Promise<SkillChangeAnswer> {
+    let action = request.action as SkillChange;
     const { recovered, unfinished: waiting } = await recover();
     const view = await look();
-    const plan = action === 'share' ? await planShare(view, request) : await planEnd(view, action, request.name);
+    const plan = picked ? await planPick(view, request, picked) : action === 'share' ? await planShare(view, request) : await planEnd(view, action, request.name, { everywhere: request.everywhere });
+    action = plan.answer.action;
     const answer = { ...plan.answer, ...(recovered && { recovered }), ...(waiting && { unfinished: true }) };
     if (request.expect === undefined || answer.conflict.length || answer.nothing) return answer;
     if (request.expect !== answer.digest) throw new SkillRefused('Something changed since this was shown. Nothing was done; look at it again');
@@ -548,10 +635,169 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     return { ...answer, done: true, backup: plan.answer.backup, ...((unfinished || waiting) && { unfinished: true }) };
   }
 
+  // --- Between computers -----------------------------------------------------------------------------------------
+
+  /** Edits seen but not yet at rest, by skill. */
+  const resting = new Map<string, { hash: string; since: number }>();
+  /** The last complete look at each shared copy: hashing 20 MB again is only needed when a file date, size or permission moved. */
+  const looks = new Map<string, { stamp: string; tree?: SkillTree; refused?: string }>();
+
+  async function stampOf(root: string): Promise<string> {
+    const lines: string[] = [];
+    const pending = [''];
+    for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
+      for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
+        const name = join(folder, entry.name);
+        const info = await lstat(join(root, name), { bigint: true });
+        lines.push(`${name}\0${info.mode} ${info.size} ${info.mtimeNs} ${info.ctimeNs} ${info.ino}`);
+        if (lines.length > 20_000) return randomUUID();
+        if (info.isDirectory()) pending.push(name);
+      }
+    }
+    return lines.sort().join('\n');
+  }
+  async function lookAt(name: string): Promise<{ tree?: SkillTree; refused?: string }> {
+    const own = sharedFolder(home, name);
+    if (!await exists(own)) return { refused: 'Its shared copy is gone. Share it again with --from and a folder that has it; backups are in ' + shown(backupFolder(home)) };
+    const stamp = await stampOf(own);
+    const known = looks.get(name);
+    if (known?.stamp === stamp) return known;
+    const found = await readTree(own, true).then((tree): { tree?: SkillTree; refused?: string } => tree.files.some(file => file.path === 'SKILL.md') ? { tree } : { refused: 'It has no SKILL.md' },
+      error => { if (error instanceof SkillRefused) return { refused: error.message }; throw error; });
+    // Changed while it was read: the next look reads it again.
+    if (await stampOf(own) === stamp) looks.set(name, { stamp, ...found }); else looks.delete(name);
+    return found;
+  }
+
+  async function current(edited: 'settled' | 'now' | 'look' = 'settled'): Promise<Pick<SkillListing, 'place' | 'skills' | 'problems'>> {
+    // Most computers sync nothing: leave no trace there.
+    if (!await exists(recordPath(home))) return { place: null, skills: [], problems: [] };
+    let record = await readRecord(home);
+    const problems: SyncProblem[] = [];
+    const edits = new Map<string, SkillTree>();
+    for (const name of Object.keys(record.sync ?? {})) {
+      const synced = syncedAs(record, name)!;
+      if (synced.state !== 'shared') continue;
+      const { tree, refused } = await lookAt(name);
+      if (refused !== undefined) { problems.push({ name, kind: 'refused', text: refused }); continue; }
+      const hash = syncHash(tree!);
+      if (hash === synced.hash) { resting.delete(name); continue; }
+      const seen = resting.get(name);
+      if (edited === 'now' || (edited === 'settled' && seen?.hash === hash && clock() - seen.since >= settleMs)) { edits.set(name, tree!); resting.delete(name); continue; }
+      if (edited !== 'look' && seen?.hash !== hash) resting.set(name, { hash, since: clock() });
+      problems.push({ name, kind: 'editing', text: 'It was edited a moment ago; the edit goes to the other computers when it has been the same for half a minute' });
+    }
+    const unseen = edited !== 'look' && record.place && !record.place.seen.includes(bridgeId);
+    if (edits.size || unseen) await exclusively(async () => {
+      await recover();
+      record = await readRecord(home);
+      for (const [name, tree] of edits) {
+        const synced = syncedAs(record, name);
+        const hash = syncHash(tree);
+        if (synced?.state !== 'shared' || synced.hash === hash) continue;
+        const scripts = scriptsOf(tree), at = clock();
+        setSync(record, name, { ...synced, version: nextCounters(bridgeId, synced.version), hash, content: tree.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) });
+        record.skills[name] = { ...record.skills[name], hash: tree.hash, by: bridgeId, changedAt: at };
+      }
+      if (record.place && !record.place.seen.includes(bridgeId)) record.place = { ...record.place, seen: [...record.place.seen, bridgeId].slice(-100) };
+      await writeJson(recordPath(home), record);
+    });
+    return { place: record.place ?? null, problems, skills: Object.keys(record.sync ?? {}).sort().map(name => versionOf(name, syncedAs(record, name)!)) };
+  }
+
+  /** Makes a version of another computer the one here. Never replaces anything the user has not shared or has edited since. */
+  async function take(from: string, theirs: SkillVersion, files: SkillTree | null): Promise<Taken> {
+    const { name } = theirs;
+    const problem = (kind: SyncProblem['kind'], text: string): SyncProblem => ({ name, kind, text });
+    const edited = problem('editing', 'It was edited on this computer; the edit is looked at first');
+    const different = problem('different', 'Another skill of this name is there');
+    await recover();
+    const view = await look();
+    const synced = syncedAs(view.record, name);
+    const mine = synced && versionOf(name, synced);
+    const decision = decide(mine, theirs, bridgeId, from);
+    if (decision !== 'take' && decision !== 'join') return 'nothing';
+    const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : theirs;
+    const active = mine?.state === 'shared';
+    const own = view.canonical(name);
+    let present: SkillTree | null = null;
+    if (active) {
+      if (!await exists(own)) return problem('refused', 'Its shared copy is gone');
+      present = await readTree(own, false);
+      if (syncHash(present) !== mine.hash) return edited;
+    }
+    let plan: Plan;
+    if (target.state !== 'shared' || !isFor(target, bridgeId)) {
+      const sync = target.state === 'shared' ? null : { ...synced!, ...target };
+      if (!active) {
+        if (sync) setSync(view.record, name, sync);
+        await writeJson(recordPath(home), view.record);
+        return 'done';
+      }
+      plan = await planEnd(view, target.state === 'removed' ? 'remove' : 'unshare', name, { sync });
+    } else {
+      let tree = active && mine.hash === target.hash ? present : null;
+      if (!active) {
+        if (view.located.some(entry => entry.skill.source === 'ftown' && entry.skill.name === name)) return problem('refused', `${name} ${SOURCE_REASON.ftown}`);
+        const copies = (await placesOf(view, name)).map(place => place.skill);
+        const shared = recordedAs(view, name) && view.located.find(entry => entry.real === own);
+        if (shared) copies.push(shared);
+        if (copies.some(copy => copy.skill.hash !== target.content)) return different;
+        const same = copies.length ? await readTree(copies[0].real!, false) : null;
+        if (same && syncHash(same) === target.hash) tree = same;
+      }
+      if (!tree && !files) return 'files';
+      tree ??= active ? await withIgnored(view, name, files!) : files!;
+      const scripts = scriptsOf(tree);
+      const brought = synced?.hash === target.hash ? synced.brought : tree === files || active ? newScripts(synced?.scripts ?? {}, scripts) : [];
+      plan = await planShare(view, { action: 'share', name, harnesses: target.harnesses, accounts: target.accounts },
+        { mode: 'synced', tree, keepLinks: !active, sync: { ...synced, ...target, scripts, brought } });
+    }
+    // After the plan took its fingerprints: from here on an edit makes the change fail and be put back.
+    for (const { path, old, aside } of plan.steps) {
+      if (!aside || !old || !('backup' in old)) continue;
+      const there = await readTree(path, false);
+      if (active && path === own ? syncHash(there) !== mine.hash : ![target.content, mine?.content].includes(there.hash)) return active ? edited : different;
+    }
+    await carryOut(plan.answer.action, name, plan);
+    return 'done';
+  }
+
+  const sync: SharedSync = {
+    current,
+    details: async () => new Map(Object.entries((await readRecord(home)).sync ?? {}).map(([name, entry]) => [name, entry.brought])),
+    take: (from, theirs, files) => !skillNameSchema.safeParse(theirs.name).success ? Promise.resolve({ name: theirs.name, kind: 'refused', text: 'Its name cannot be a folder name' })
+      : exclusively(() => take(from, theirs, files).catch((error): SyncProblem => {
+        if (error instanceof SkillRefused) return { name: theirs.name, kind: 'refused', text: error.message };
+        throw error;
+      })),
+    pack: async (name, hash) => {
+      if (!skillNameSchema.safeParse(name).success) throw new SkillRefused('This skill is not synced here');
+      const synced = syncedAs(await readRecord(home), name);
+      if (synced?.state !== 'shared' || synced.hash !== hash) throw new SkillRefused('This version is not here any more');
+      const tree = await readTree(sharedFolder(home, name), true);
+      if (syncHash(tree) !== hash) throw new SkillRefused('This version is not here any more');
+      return packSkill(tree);
+    },
+    pick: (request, picked) => exclusively(() => change(request, picked)),
+    compare: async (name, theirs, where) => {
+      const view = await look();
+      const own = view.canonical(name);
+      const here = recordedAs(view, name) && await exists(own) ? own : (await placesOf(view, name))[0]?.skill.real;
+      if (!here) throw new SkillRefused(`No skill named ${name} was found on this computer`);
+      const tree = await readTree(here, false);
+      const version = (letter: string, path: string, shared: boolean, of: SkillTree) => ({ letter, paths: [path], shared, files: contentFiles(of).length, modifiedAt: letter === 'A' ? of.modifiedAt : null });
+      return { bridgeId, name, versions: [version('A', shown(here), here === own, tree), version('B', where, true, theirs)],
+        comparisons: [{ from: 'A', to: 'B', ...await compareTrees(tree, theirs, { texts: 0, chars: 0 }) }], unreadable: [] };
+    },
+  };
+
   return {
+    sync,
     changing: () => busy > 0,
     request: request => {
       if (!skillNameSchema.safeParse(request.name).success) return Promise.reject(new SkillRefused('This is not a skill name ftown can use as a folder name'));
+      if (request.pick !== undefined) return Promise.reject(new SkillRefused('Computers are compared only by a running bridge'));
       return request.action === 'diff' ? diff(request.name) : exclusively(() => change(request));
     },
     resume: async () => {
@@ -572,7 +818,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         for (const name of names) {
           try {
             if (!await exists(view.canonical(name))) { notes.push(`${name}: its shared copy is gone`); continue; }
-            const plan = await planShare(view, { action: 'share', name }, true);
+            const plan = await planShare(view, { action: 'share', name }, { mode: 'later' });
             for (const { path, reason } of plan.answer.left) notes.push(`${name}: ${path} was left as it is: ${reason}`);
             if (plan.steps.length) { await carryOut('share', name, plan); notes.push(`${name}: linked into ${plan.answer.steps.map(step => step.path).join(', ')}`); }
           } catch (error) { notes.push(`${name}: ${text(error)}`); }
@@ -593,11 +839,15 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
-  const { action, name, from, harnesses, accounts, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const { action, name, from, harnesses, accounts, computers, everywhere, pick, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const choice = (list: unknown) => list === undefined || list === 'all' || (Array.isArray(list) && list.length > 0 && list.length <= 200 && list.every(id => typeof id === 'string' && /^[a-z0-9-]{1,32}$/.test(id)));
+  const computer = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 200;
+  if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
+    || (everywhere !== undefined && (everywhere !== true || (action !== 'unshare' && action !== 'remove'))) || (action !== 'share' && (computers !== undefined || pick !== undefined))
+    || (pick !== undefined && (!computer(pick) || [from, harnesses, accounts, computers].some(value => value !== undefined)))) throw new Error('Invalid skills request');
   if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff'].includes(action as string) || typeof name !== 'string'
     || (from !== undefined && (typeof from !== 'string' || !from || from.length > 4_096 || from.includes('\0')))
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
     || (action !== 'share' && (from !== undefined || harnesses !== undefined || accounts !== undefined)) || (action === 'diff' && expect !== undefined)) throw new Error('Invalid skills request');
-  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
+  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(pick !== undefined && { pick }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
 }

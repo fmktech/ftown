@@ -35,6 +35,14 @@ export type SkillState = typeof SKILL_STATES[number];
 export const SKILL_CHANGES = ['share', 'unshare', 'remove'] as const;
 export type SkillChange = typeof SKILL_CHANGES[number];
 
+const computerId = z.string().min(1).max(200);
+/**
+ * How a synced skill stands on another computer. `sending`/`receiving`: one of the two fetches it at the next contact; `conflict`: both changed it;
+ * `different`: another skill of that name is there; `here`: another one is on this computer; `left`: that computer stopped syncing it.
+ */
+export const SKILL_SYNC_STATES = ['same', 'sending', 'receiving', 'waiting', 'conflict', 'different', 'here', 'left', 'refused', 'outdated', 'same-folder'] as const;
+export type SkillSyncState = typeof SKILL_SYNC_STATES[number];
+const syncStates = z.array(z.object({ id: computerId, state: z.enum(SKILL_SYNC_STATES).catch('waiting'), text: text(500).optional() })).max(1_000);
 const readerSchema = z.object({ harness: id, accounts: z.array(id).max(200).optional() });
 /** One path a skill was found at. `link` is the folder a link leads to; absent for a real folder. */
 const placeSchema = z.object({ path: text(SKILL_PATH_CHARS), link: text(SKILL_PATH_CHARS).optional(), readers: z.array(readerSchema).max(50) });
@@ -51,6 +59,9 @@ const skillSchema = z.object({
   places: z.array(placeSchema).min(1).max(500),
   /** Kept once by ftown and linked. `changed`: places whose link was changed or removed by someone else. */
   shared: z.object({ harnesses: choice, accounts: choice, changed: z.array(text(SKILL_PATH_CHARS)).max(500) }).optional(),
+  /** Set for a skill that several computers sync. `computers` null: others do, this computer does not. `brought`: scripts its last version added or changed. */
+  sync: z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]).nullable(), by: computerId.optional(), at: count.optional(),
+    brought: z.array(text(SKILL_PATH_CHARS)).max(20), more: count, states: syncStates, problem: text(500).optional() }).optional(),
 });
 const harnessSchema = z.object({
   id, /** False: ftown could not confirm which folders this harness reads. */ known: z.boolean(),
@@ -68,6 +79,7 @@ export const skillsPageSchema = z.object({
   /** Old folders of a made change that wait for the backup, because it could not be written. */ unfinished: z.array(text(SKILL_PATH_CHARS)).max(500).optional(),
   /** Folder with what changes replaced, when there is one. ftown never empties it. */ backups: text(SKILL_PATH_CHARS).optional(),
   /** ftown's record of shared skills cannot be read. */ sharedUnreadable: z.boolean().optional(),
+  /** Removed here, but changed on another computer meanwhile: the user picks. */ syncQuestions: z.array(z.object({ name: text(SKILL_NAME_CHARS), states: syncStates })).max(50).optional(),
   total: count, skills: z.array(skillSchema).max(5_000), nextCursor: z.string().max(100).nullable(),
 });
 
@@ -76,6 +88,7 @@ export const SKILLS_CHANGE_PATH = '/api/skills/change';
 /** First bridge version that answers a change request. */
 export const SKILLS_CHANGE_SINCE = '0.30.125';
 const place = text(SKILL_PATH_CHARS);
+const computers = z.union([z.literal('all'), z.array(computerId).max(1_000)]);
 const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']),
   /** Where an edit made meanwhile was put. */ kept: place.optional() }).optional();
 export const skillChangeSchema = z.object({
@@ -90,6 +103,8 @@ export const skillChangeSchema = z.object({
   /** Places that stay as they are, and why. */ left: z.array(z.object({ path: place, reason: text(500) })).max(1_000),
   /** Harnesses that were not chosen but read one of the folders. */ alsoRead: z.array(id).max(50),
   /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),
+  /** Which computers sync it after this change and before; null: this computer alone. `everywhere`: the end applies to all of them. */
+  sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
   backup: place.nullable(), /** The change is made, but moving old folders to the backup did not end. */ unfinished: z.boolean().optional(), recovered,
 });
 export type SkillChangeAnswer = z.infer<typeof skillChangeSchema>;
@@ -103,7 +118,11 @@ export const skillDiffSchema = z.object({
 });
 export type SkillDiffAnswer = z.infer<typeof skillDiffSchema>;
 export interface SkillChangeRequest {
-  action: SkillChange | 'diff'; name: string; from?: string; harnesses?: SkillChoice; accounts?: SkillChoice; /** Digest of the plan to carry out; without it only the plan is made. */ expect?: string;
+  action: SkillChange | 'diff'; name: string; from?: string; harnesses?: SkillChoice; accounts?: SkillChoice;
+  /** Computers that sync it: this one alone, all, or these and this one. */ computers?: 'here' | 'all' | string[];
+  /** End it on every computer that syncs it, not only here. */ everywhere?: true;
+  /** After changes on both sides: the version that stays, `here` or the id of the computer that has it. */ pick?: string;
+  /** Digest of the plan to carry out; without it only the plan is made. */ expect?: string;
 }
 
 export type SkillReader = z.infer<typeof readerSchema>;

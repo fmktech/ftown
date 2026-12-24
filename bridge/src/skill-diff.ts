@@ -36,30 +36,34 @@ export async function diffSkills(found: readonly LocatedSkill[], own: string, sh
     files: entries[0].skill.files, modifiedAt: entries[0].skill.modifiedAt }));
   const comparisons: SkillDiffAnswer['comparisons'] = [];
   const first = ordered.length > 1 ? await readTree(ordered[0][0].real!, false) : null;
-  let chars = 0, texts = 0;
+  const used = { chars: 0, texts: 0 };
   for (const [index, entries] of ordered.slice(1, 100).entries()) {
-    const files: SkillDiffAnswer['comparisons'][number]['files'] = [];
-    const second = await readTree(entries[0].real!, false);
-    const changed = await changes(first!, second);
-    for (const { path, status } of changed.slice(0, MAX_FILES)) {
-      const file: (typeof files)[number] = { path: plainText(path.split(sep).join('/'), SKILL_PATH_CHARS), status };
-      const pair = [first!, second].map(tree => tree.files.find(item => item.path === path));
-      if (status === 'changed') {
-        if (isSecretFile(basename(path))) file.note = 'its content is not shown, it may hold passwords or keys';
-        else if (pair.some(item => item!.link !== undefined)) file.note = 'link';
-        else if (pair.some(item => item!.bytes > FILE_BYTES) || texts >= MAX_TEXTS || chars >= TOTAL_CHARS) file.note = 'too much to show';
-        else {
-          texts++;
-          const text = await lines(join(first!.root, path), join(second.root, path));
-          if (text === null) file.note = 'not a text file';
-          else { file.text = text.length > TEXT_CHARS ? text.slice(0, TEXT_CHARS) + '\n…' : text; chars += file.text.length; }
-        }
-      }
-      files.push(file);
-    }
-    comparisons.push({ from: versions[0].letter, to: versions[index + 1].letter, files, more: changed.length > MAX_FILES });
+    comparisons.push({ from: versions[0].letter, to: versions[index + 1].letter, ...await compareTrees(first!, await readTree(entries[0].real!, false), used) });
   }
   return { versions, comparisons, unreadable: found.filter(entry => !entry.skill.hash || !entry.real).flatMap(entry => entry.places.map(place => shown(place.path))) };
+}
+
+/** The files that differ. `used` limits the text of one answer. */
+export async function compareTrees(first: SkillTree, second: SkillTree, used: { texts: number; chars: number }): Promise<Pick<SkillDiffAnswer['comparisons'][number], 'files' | 'more'>> {
+  const files: SkillDiffAnswer['comparisons'][number]['files'] = [];
+  const changed = await changes(first, second);
+  for (const { path, status } of changed.slice(0, MAX_FILES)) {
+    const file: (typeof files)[number] = { path: plainText(path.split(sep).join('/'), SKILL_PATH_CHARS), status };
+    const pair = [first, second].map(tree => tree.files.find(item => item.path === path));
+    if (status === 'changed') {
+      if (isSecretFile(basename(path))) file.note = 'its content is not shown, it may hold passwords or keys';
+      else if (pair.some(item => item!.link !== undefined)) file.note = 'link';
+      else if (pair.some(item => item!.bytes > FILE_BYTES) || used.texts >= MAX_TEXTS || used.chars >= TOTAL_CHARS) file.note = 'too much to show';
+      else {
+        used.texts++;
+        const text = await lines(join(first.root, path), join(second.root, path));
+        if (text === null) file.note = 'not a text file';
+        else { file.text = text.length > TEXT_CHARS ? text.slice(0, TEXT_CHARS) + '\n…' : text; used.chars += file.text.length; }
+      }
+    }
+    files.push(file);
+  }
+  return { files, more: changed.length > MAX_FILES };
 }
 
 async function changes(from: SkillTree, to: SkillTree): Promise<Array<{ path: string; status: 'added' | 'removed' | 'changed' }>> {

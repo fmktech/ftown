@@ -2,6 +2,7 @@ import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH } from '..
 import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from '../../ticket-notification-protocol.js';
 import { PROJECT_MOVE, PROJECT_DIRECTORY, boardCommandForPath } from '../../project-directory-protocol.js';
 import { SKILLS_CHANGE_PATH, SKILLS_PATH } from '../../skills-protocol.js';
+import { SKILLS_SYNC_PATH } from '../../skill-sync-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from '../../instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE } from '../../folder-transfer-protocol.js';
 import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE } from '../../port-forward-protocol.js';
@@ -61,6 +62,7 @@ export function classifyHttp(method: string, path: string): OperationPermission 
   }
   // Cross-bridge control (the local API server additionally limits both to the OS-local CLI).
   if (url.pathname === SKILLS_CHANGE_PATH) return method === 'POST' && !url.search ? result('control', 'change_skill') : deny();
+  if (url.pathname === SKILLS_SYNC_PATH) return method === 'POST' && !url.search ? result('control', 'skills_sync') : deny();
   if (url.pathname === SKILLS_PATH) return method === 'POST' && !url.search ? result('read', 'list_skills') : deny();
   if (url.pathname === '/api/host-resources') return method === 'GET' && !url.search ? result('read', 'get_host_resources') : deny();
   if (url.pathname === '/api/peers') return method === 'GET' && queryAllows(url, ['probe', 'resources']) ? result('read', 'peers_list') : deny();

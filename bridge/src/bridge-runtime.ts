@@ -41,7 +41,9 @@ import { LocalApiServer, type BridgeLifecycle } from './local-api-server.js';
 import { parsePeerSessions, startPeerSessionCache, startPeerProjectDirectory } from './peer-session-cache.js';
 import { hostResourceSampler } from './host-resources.js';
 import { createSkillService, scanSkills, type SkillService } from './skill-inventory.js';
-import { createSkillSharing, type SkillSharing } from './skill-sharing.js';
+import { createSkillSharing } from './skill-sharing.js';
+import { createSkillSync, type SkillSync } from './skill-sync.js';
+import { skillSyncPeers } from './skill-sync-peers.js';
 import { hasPendingChild, parseRemoteParent, sessionRequestPrincipal, SessionHierarchyWrites } from './session-parent.js';
 import { remoteChildPlanStore, remotePlanBlocksHandoff } from './remote-child-plan.js';
 import { PeerControl } from './peer-control.js';
@@ -1425,7 +1427,10 @@ program
     // A crash can leave a harness without a skill for the moment. Nothing else is changed in harness folders at the start.
     void sharing.resume().then(ended => { if (ended) console.log(`[Bridge] Interrupted change of a shared skill: ${ended}`); },
       error => console.warn(`[Bridge] An interrupted change of a shared skill could not be ended: ${error instanceof Error ? error.message : String(error)}`));
-    const skills: SkillService & { sharing: SkillSharing } = { ...createSkillService({ scan: project => scanSkills({ bridgeId, project, changing: sharing.changing }) }), sharing };
+    const skillSync = createSkillSync({ bridgeId, sharing, peers: skillSyncPeers(security, peerControl), onChange: () => skills.changed(), log: text => console.log(`[Bridge] ${text}`) });
+    partialStartup.push(() => skillSync.close());
+    const skills: SkillService & { sharing: Pick<SkillSync, 'request'> } = { sharing: skillSync,
+      ...createSkillService({ scan: async project => skillSync.annotate(await scanSkills({ bridgeId, project, changing: sharing.changing })) }) };
     const dispatchCommand = async (message: VerifiedApplication): Promise<ApplicationJson> => {
       if (!ready) return { type: 'command_response', response: { requestId: message.envelope.messageId, success: false, error: 'bridge_offline' } };
       const route = message.application.route;
@@ -1460,6 +1465,8 @@ program
       relayUserId: userId }, dispatchCommand, updateEffects);
     localApiServer.setPeerControl(peerControl, peerLinks, join(dataDir, 'folder-transfers'), peerCache.list, hostResources, skills);
     localApiServer.startInstructionSync(security.bridgeId);
+    localApiServer.setSkillSync(skillSync);
+    skillSync.start();
     if (workspaceRuntime) {
       workspaceBrowserGateway = await startWorkspaceBrowserGateway(workspaceRuntime, hookPort, loopbackServer);
       nativeControl = await startWorkspaceNativeControl({ dataDir, bridgeId, bridgeEndpointId: security.endpoint.id,
@@ -1597,7 +1604,7 @@ program
           centrifugo.disconnect();
 
           const drained = await Promise.allSettled([
-            nativeControl?.close(), portForwardsStopped, peerOutbox.close(), localApiServer.closeTransfers(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
+            nativeControl?.close(), portForwardsStopped, peerOutbox.close(), localApiServer.closeTransfers(), skillSync.close(), peerCache.stop(), projectDirectory.stop(), pullRequestEvents.stop(),
             ...maintenance.running(), ...deliveries.running(),
             // An already-started resurrection can still attach a PTY. Detach once it finishes.
             // Bounded: a stuck startup step must never block shutdown.

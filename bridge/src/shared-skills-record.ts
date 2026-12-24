@@ -3,6 +3,7 @@ import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm }
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { SKILL_CHANGES, SKILL_NAME_CHARS, type SkillInventory } from './skills-protocol.js';
+import { placeSchema, versionFields } from './skill-sync-protocol.js';
 
 /** ftown's record of the skills it keeps once per computer in ~/.ftown/shared-skills and links from the harness folders. */
 export const sharedFolder = (home: string, name = '') => join(home, '.ftown', 'shared-skills', name);
@@ -27,6 +28,11 @@ const entrySchema = z.looseObject({
   links: z.array(z.looseObject({ path: z.string(), target: z.string() })),
   sharedAt: time, changedAt: time, by: z.string(),
 });
+/** What syncing between computers needs to know of a skill. Kept beside `skills`, so it outlives the skill and an older ftown. */
+const syncedSchema = z.looseObject({ ...versionFields,
+  /** The scripts of this version, by path. */ scripts: z.record(z.string(), z.string()),
+  /** Scripts that are new or changed since the version this computer had before. */ brought: z.array(z.string()),
+});
 const recordSchema = z.looseObject({
   version: z.literal(1),
   /** The last change that was completed; tells an interrupted one which side of its commit it is on. */ operation: z.string().nullable(),
@@ -35,7 +41,9 @@ const recordSchema = z.looseObject({
   recovered: z.looseObject({ action: z.enum(SKILL_CHANGES), name: z.string(), result: z.enum(['finished', 'undone']), at: time, kept: z.string().optional() }).optional(),
   /** Removed on purpose, so another computer does not bring them back. */
   removed: z.record(skillNameSchema, z.looseObject({ hash: z.string(), at: time, by: z.string() })),
+  sync: z.record(skillNameSchema, syncedSchema).optional(), place: placeSchema.optional(),
 });
+export type SyncedEntry = z.infer<typeof syncedSchema>;
 export type SharedEntry = z.infer<typeof entrySchema>;
 export type SharedRecord = z.infer<typeof recordSchema>;
 
@@ -57,6 +65,12 @@ export const journalSchema = z.object({
   phase: z.enum(['preparing', 'switching']), backup: z.string(), steps: z.array(stepSchema),
 });
 export type Journal = z.infer<typeof journalSchema>;
+
+/** The version of a synced skill. An ftown that knew no syncing may have ended the sharing: then this computer only left. */
+export function syncedAs(record: SharedRecord, name: string): SyncedEntry | undefined {
+  const entry = record.sync && Object.hasOwn(record.sync, name) ? record.sync[name] : undefined;
+  return entry?.state === 'shared' && !Object.hasOwn(record.skills, name) ? { ...entry, state: 'left' } : entry;
+}
 
 const absent = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 async function readJson(path: string): Promise<unknown> {
