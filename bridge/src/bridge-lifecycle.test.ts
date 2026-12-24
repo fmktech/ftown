@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Command } from 'commander';
-import { restartBridge, runBridgeStart } from './bridge-lifecycle.js';
+import { recordRestart } from './bridge-restart.js';
+import { restartBridge, runBridgeStart, stopBridge } from './bridge-lifecycle.js';
 import { resolveFtownHome } from './ftown-home.js';
 import { configureUpdateOptions, updateLaunch } from './update-options.js';
 
@@ -68,7 +69,7 @@ test('says that an update option was not applied to a bridge that already runs',
 const TOKEN = 'a'.repeat(64);
 
 /** A stand-in for the running bridge that records what the command sends. */
-async function runningBridge(t: TestContext, reply: { status: number; body: object }, state: object = { restart: true }, onRestart = () => {}) {
+async function runningBridge(t: TestContext, reply: { status: number; body: object }, state: object = { restart: true }, onRestart = () => {}, starting = () => false) {
   const dir = dataDir(t);
   const requests: string[] = [];
   const pointer = (token: string, pid: number) => writeFileSync(join(resolveFtownHome(dir), 'bridge.json'),
@@ -78,6 +79,7 @@ async function runningBridge(t: TestContext, reply: { status: number; body: obje
     let body = '';
     for await (const chunk of request) body += chunk;
     requests.push(`${request.method} ${body}`.trim());
+    if (starting()) { response.statusCode = 426; response.end('{}'); return; }
     if (request.method === 'GET') { response.end(JSON.stringify({ pid, ready, ...state })); return; }
     response.statusCode = reply.status;
     response.end(JSON.stringify(reply.body));
@@ -90,8 +92,10 @@ async function runningBridge(t: TestContext, reply: { status: number; body: obje
   const start = (() => assert.fail('must not start a bridge itself')) as unknown as typeof spawn;
   return { dir, requests, pointer, become: (next: number, isReady = true) => { pid = next; ready = isReady; pointer('b'.repeat(64), next); },
     printed: () => log.mock.calls.map(call => call.arguments.join(' ')).join('\n'),
-    restart: (args: string[] = [], waits = {}) => restartBridge(['--data-dir', dir, ...args], launch, { start, assertReady() {}, exitMs: 30_000, readyMs: 60_000, ...waits }) };
+    restart: (args: string[] = [], waits = {}) => restartBridge(['--data-dir', dir, ...args], launch, { start, startingMs: 60_000, exitMs: 30_000, readyMs: 60_000, ...waits }) };
 }
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 function nextBridge(t: TestContext): number {
   const child = realSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -122,10 +126,31 @@ test('restart passes on why the bridge refused', posix, async t => {
   await assert.rejects(bridge.restart(), /^Error: 2 direct sessions are running$/);
 });
 
-test('restart checks the installed version before it stops the running bridge', posix, async t => {
-  const bridge = await runningBridge(t, { status: 202, body: {} });
-  await assert.rejects(bridge.restart([], { assertReady() { throw new Error('Run setup'); } }), /Run setup/);
-  assert.deepEqual(bridge.requests, []);
+test('restart waits for a bridge that is still starting before it calls it older', posix, async t => {
+  const next = nextBridge(t);
+  let starting = 3;
+  const early = await runningBridge(t, { status: 202, body: { pid: next } }, { restart: true }, () => early.become(next), () => starting-- > 0);
+  assert.equal(await early.restart(), 0);
+  const older = await runningBridge(t, { status: 202, body: {} }, {}, undefined, () => true);
+  await assert.rejects(older.restart([], { startingMs: 0 }), /older/);
+  assert.deepEqual(older.requests, ['GET']);
+});
+
+test('start, stop and restart say that a restart is in progress, and ignore a record that is left over', posix, async t => {
+  const dir = dataDir(t), args = ['--data-dir', dir], next = nextBridge(t);
+  const start = (() => { throw new Error('started'); }) as unknown as typeof spawn;
+  const waits = { start, startingMs: 0, exitMs: 0, readyMs: 0 };
+  t.mock.method(console, 'log', () => {});
+  recordRestart(resolveFtownHome(dir), next);
+  const message = new RegExp(`A restart is in progress; the next bridge has PID ${next}\\.`);
+  await assert.rejects(runBridgeStart(args, launch, true, start), message);
+  await assert.rejects(stopBridge(args), message);
+  await assert.rejects(restartBridge(args, launch, waits), message);
+  process.kill(next, 'SIGKILL');
+  while (alive(next)) await new Promise(tick => { setTimeout(tick, 5); });
+  await assert.rejects(runBridgeStart(args, launch, true, start), /^Error: started$/);
+  assert.equal(await stopBridge(args), 0);
+  await assert.rejects(restartBridge(args, launch, waits), /^Error: started$/);
 });
 
 test('restart fails and names the log when a bridge does not stop, stops early or is not ready', posix, async t => {
@@ -140,7 +165,7 @@ test('restart fails and names the log when a bridge does not stop, stops early o
   const gone = realSpawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
   await once(gone, 'exit');
   const failed = await runningBridge(t, { status: 202, body: { pid: gone.pid } }, { restart: true }, () => failed.become(gone.pid!));
-  await assert.rejects(failed.restart(), /stopped before it was ready.*bridge\.log/);
+  await assert.rejects(failed.restart(), /stopped before it was ready, so no bridge is running now\. Run ftown start with your usual options.*bridge\.log/);
 });
 
 test('restart starts a bridge that is not running, with the given options', posix, async t => {
@@ -150,7 +175,7 @@ test('restart starts a bridge that is not running, with the given options', posi
     started = args;
     return Object.assign(new EventEmitter(), { pid: 1, exitCode: 1, signalCode: null, unref() {} });
   }) as unknown as typeof spawn;
-  await assert.rejects(restartBridge(['--force', '--no-allow-updates', '--data-dir', dir], launch, { start, assertReady() {}, exitMs: 0, readyMs: 0 }), /did not become ready/);
+  await assert.rejects(restartBridge(['--force', '--no-allow-updates', '--data-dir', dir], launch, { start, startingMs: 0, exitMs: 0, readyMs: 0 }), /did not become ready/);
   assert.deepEqual(started!.slice(1), ['start', '--foreground', '--data-dir', dir, '--no-allow-updates']);
 });
 

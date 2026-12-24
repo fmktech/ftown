@@ -1,27 +1,29 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
-import { BridgeRestart, parseProcessRequest, type BridgeRestartDeps } from './bridge-restart.js';
+import { BridgeRestart, clearRestart, parseProcessRequest, pendingRestart, recordRestart, type BridgeRestartDeps } from './bridge-restart.js';
 import { LocalApiServer } from './local-api-server.js';
 import type { VerifiedApplication } from './security/protocol.js';
 
 const posix = { skip: process.platform === 'win32' };
-const entry = import.meta.filename;
+const entry = '/home/user/.ftown/cli/dist/ftown-cli.js';
 
 function bridge(t: TestContext, changes: Partial<BridgeRestartDeps> = {}) {
   t.mock.method(console, 'log', () => {}); t.mock.method(console, 'error', () => {});
   const started: { args: string[]; env: NodeJS.ProcessEnv; cwd: string }[] = [];
-  let stops = 0;
+  const stops: number[] = [], recorded: number[] = [];
   const restart = new BridgeRestart({
-    background: true, argv: [entry, 'start', '--foreground', '--local-only'], env: { SECRET: 'value' }, dataDir: '/data', platform: 'linux',
-    blocked: () => undefined, sessions: async () => ({ direct: 0, settled: true }), stop: () => { stops++; },
+    background: true, argv: ['start', '--foreground', '--local-only'], env: { SECRET: 'value' }, dataDir: '/data', platform: 'linux',
+    blocked: () => undefined, sessions: async () => ({ direct: 0, settled: true }), stop: () => { stops.push(recorded.length); },
+    record: pid => { recorded.push(pid); }, entry: async () => entry,
     successor: async (args, env, cwd) => { started.push({ args, env, cwd }); return 4242; }, ...changes,
   });
-  return { restart, started, stops: () => stops };
+  return { restart, started, recorded, stops: () => stops.length, recordedAtStop: stops };
 }
 
 test('accepts only an empty body or a well-formed restart', () => {
@@ -34,10 +36,11 @@ test('accepts only an empty body or a well-formed restart', () => {
 
 test('the next bridge gets the same options and environment, and a given update option comes last', async t => {
   for (const [allowUpdates, last] of [[undefined, []], [true, ['--allow-updates']], [false, ['--no-allow-updates']]] as const) {
-    const { restart, started, stops } = bridge(t);
+    const { restart, started, recorded, stops, recordedAtStop } = bridge(t);
     assert.deepEqual(await restart.request({ allowUpdates }), { status: 202, body: { pid: 4242 } });
     assert.deepEqual(started, [{ args: [entry, 'start', '--foreground', '--local-only', ...last], env: { SECRET: 'value' }, cwd: process.cwd() }]);
     assert.equal(stops(), 1);
+    assert.deepEqual([recorded, recordedAtStop], [[4242], [1]], 'the PID is on record before the bridge stops answering');
   }
 });
 
@@ -51,24 +54,24 @@ test('a bridge whose working directory was deleted restarts from the home direct
 });
 
 test('a refused restart changes nothing and says what to do', async t => {
-  const failure = async (): Promise<number> => { throw new Error('spawn failed'); };
+  const failure = async (): Promise<never> => { throw new Error('cannot start'); };
   const cases: [string, Partial<BridgeRestartDeps>, RegExp, number?][] = [
     ['foreground', { background: false }, /from its terminal or service manager/],
-    ['not started by ftown start', { argv: [entry] }, /from its terminal or service manager/],
+    ['not started by ftown start', { argv: [] }, /from its terminal or service manager/],
     ['Windows', { platform: 'win32' }, /does not support Windows/],
     ['update', { blocked: () => 'A bridge upgrade is in progress.' }, /upgrade is in progress/],
     ['one direct session', { sessions: async () => ({ direct: 1, settled: false }) }, /^1 direct session is running.*tmux keep running.*--force/],
     ['direct sessions', { sessions: async () => ({ direct: 3, settled: true }) }, /^3 direct sessions are running/],
     ['unsettled session', { sessions: async () => ({ direct: 0, settled: false }) }, /being restored, started or stopped.*--force/],
-    ['missing entry file', { argv: ['/missing/ftown-cli.js', 'start'] }, /ftown-cli\.js is missing.*keeps running/],
+    ['next bridge cannot start', { entry: failure }, /^cannot start$/],
     ['no process for the next bridge', { successor: failure }, /could not be started.*keeps running/, 500],
   ];
   for (const [name, changes, message, status = 409] of cases) {
-    const { restart, started, stops } = bridge(t, changes);
+    const { restart, started, recorded, stops } = bridge(t, changes);
     const reply = await restart.request({});
     assert.equal(reply.status, status, name);
     assert.match(reply.body.error as string, message, name);
-    assert.deepEqual([started.length, stops(), restart.pending], [0, 0, false], name);
+    assert.deepEqual([started.length, recorded.length, stops(), restart.pending], [0, 0, 0, false], name);
   }
 });
 
@@ -115,6 +118,49 @@ test('the next bridge starts only after the old process has exited, and keeps it
   const { stdout } = await promisify(execFile)(process.execPath, ['--import', import.meta.resolve('tsx'), 'old.mjs'], { cwd: dir });
   while (!existsSync(result)) await new Promise(next => { setTimeout(next, 20); });
   assert.deepEqual(JSON.parse(readFileSync(result, 'utf8')), [Number(stdout), true, ['start', '--foreground'], 'kept']);
+});
+
+test('a recorded restart counts only while its own process runs', posix, async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ftown-restart-file-'))), file = join(dir, 'bridge-restart.json');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => { child.kill('SIGKILL'); });
+  assert.equal(pendingRestart(dir), undefined);
+  recordRestart(dir, child.pid!);
+  assert.equal(pendingRestart(dir), child.pid);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const record = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; startedAt: number };
+  assert.deepEqual(Object.keys(record), ['pid', 'startedAt']);
+
+  // The PID now belongs to a process that started at another time.
+  for (const startedAt of [record.startedAt - 60_000, record.startedAt + 60_000, null, 'now']) {
+    writeFileSync(file, JSON.stringify({ ...record, startedAt }));
+    assert.equal(pendingRestart(dir), undefined, String(startedAt));
+  }
+  for (const content of ['', '{', 'null', '{"pid":1}', '{"pid":"1; true"}']) { writeFileSync(file, content); assert.equal(pendingRestart(dir), undefined, content); }
+  writeFileSync(file, JSON.stringify(record));
+  chmodSync(file, 0o644);
+  assert.equal(pendingRestart(dir), undefined, 'a file that others can read is not ours');
+  chmodSync(file, 0o600);
+  assert.equal(pendingRestart(dir), child.pid);
+  writeFileSync(join(dir, 'other'), JSON.stringify(record), { mode: 0o600 });
+  rmSync(file); symlinkSync(join(dir, 'other'), file);
+  assert.equal(pendingRestart(dir), undefined, 'a link is not followed');
+  recordRestart(dir, child.pid!);
+  assert.equal(pendingRestart(dir), child.pid);
+
+  child.kill('SIGKILL');
+  await once(child, 'exit');
+  assert.equal(pendingRestart(dir), undefined);
+  // An ended process that nobody has collected yet still has its PID.
+  const parent = spawn('/bin/sh', ['-c', 'sleep 0 & echo $!; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  t.after(() => { parent.kill('SIGKILL'); });
+  const zombie = Number(String((await once(parent.stdout, 'data'))[0]));
+  recordRestart(dir, zombie);
+  while (!(await promisify(execFile)('ps', ['-o', 'stat=', '-p', String(zombie)])).stdout.trim().startsWith('Z')) { /* Not ended yet. */ }
+  assert.equal(pendingRestart(dir), undefined);
+  clearRestart(dir);
+  assert.equal(existsSync(file), false);
 });
 
 test('only the local token controls the bridge process', async t => {

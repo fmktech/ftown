@@ -4,15 +4,14 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { pendingRestart } from './bridge-restart.js';
 import { resolveFtownHome, startupDataDir } from './ftown-home.js';
-import { assertSetupReady } from './setup-state.js';
-import { packageVersion } from './setup.js';
 import { assertUpdateReservationAllowed } from './update-handoff.js';
 
 function locations(args: string[]) {
   const dataDir = startupDataDir(args);
   const home = resolveFtownHome(dataDir);
-  return { dataDir, pointerPath: join(home, 'bridge.json'), logPath: join(home, 'logs', 'bridge.log') };
+  return { dataDir, home, pointerPath: join(home, 'bridge.json'), logPath: join(home, 'logs', 'bridge.log') };
 }
 
 type Locations = ReturnType<typeof locations>;
@@ -47,6 +46,11 @@ function alive(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
 }
 
+function assertNoRestart(paths: Locations): void {
+  const pid = pendingRestart(paths.home);
+  if (pid) throw new Error(`A restart is in progress; the next bridge has PID ${pid}. Try again when it is ready. See ${paths.logPath}`);
+}
+
 function openLog(file: string) {
   const directory = dirname(file);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -73,6 +77,7 @@ export async function runBridgeStart(argv: string[], launch: (args: string[]) =>
   if (process.platform === 'win32') throw new Error('Use ftown start --foreground on Windows');
 
   const paths = locations(args);
+  assertNoRestart(paths);
   const existing = pointer(paths);
   if (existing && await running(existing)) {
     console.log(`Bridge already running (PID ${existing.pid}).`);
@@ -117,6 +122,7 @@ export async function stopBridge(args: string[]): Promise<number> {
   }
   assertUpdateReservationAllowed(homedir());
   const paths = locations(args);
+  assertNoRestart(paths);
   const target = pointer(paths);
   if (!target) {
     console.log('Bridge is not running.');
@@ -165,7 +171,7 @@ function restartOptions(args: string[]) {
 
 /** The running bridge prepares its successor itself, so its options and environment never pass through this command. */
 export async function restartBridge(argv: string[], launch: (args: string[]) => Promise<number>, deps = {
-  start: spawn, assertReady: () => assertSetupReady(packageVersion()), exitMs: 30_000, readyMs: 60_000,
+  start: spawn, startingMs: 5_000, exitMs: 30_000, readyMs: 60_000,
 }): Promise<number> {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log(`${RESTART_USAGE}\n\nRestarts the background bridge with the options and environment it was started with.\n` +
@@ -177,16 +183,17 @@ export async function restartBridge(argv: string[], launch: (args: string[]) => 
   if (process.platform === 'win32') throw new Error('ftown restart does not support Windows. Restart the bridge from its terminal or service manager.');
   assertUpdateReservationAllowed(homedir());
   const paths = locations(start);
+  assertNoRestart(paths);
   const target = pointer(paths);
   if (!target || !alive(target.pid)) return runBridgeStart(start, launch, true, deps.start);
-  // The next bridge makes the same check, but only after the old one has gone.
-  deps.assertReady();
-  const probe = await lifecycle(target, 'GET');
+  let probe = await lifecycle(target, 'GET');
+  // A bridge that is still starting answers 426 too, like one that is too old to know this address.
+  for (const until = Date.now() + deps.startingMs; probe?.status === 426 && Date.now() < until; probe = await lifecycle(target, 'GET')) await delay(100);
   if (!probe) throw new Error(`The bridge (PID ${target.pid}) does not respond. If it is no longer running, use ftown start. See ${paths.logPath}`);
   if (!(await running(target, probe))?.restart)
     throw new Error('The running bridge is older and cannot restart itself. This one time, run ftown stop and then ftown start. ' +
-      'Give your start options again, and run it in a shell that has your settings.');
-  const response = await lifecycle(target, 'POST', { action: 'restart', allowUpdates, force: force || undefined }, 15_000);
+      'Give your start options again, and run it in a shell that has your settings. If the bridge has only just started, try again in a moment.');
+  const response = await lifecycle(target, 'POST', { action: 'restart', allowUpdates, force: force || undefined }, 90_000);
   if (!response) throw new Error(`The bridge did not answer the restart request. See ${paths.logPath}`);
   const reply = await response.json().catch(() => undefined) as { pid?: unknown; error?: unknown } | undefined;
   if (response.status !== 202) throw new Error(typeof reply?.error === 'string' ? reply.error : 'The bridge refused the restart request.');
@@ -208,5 +215,5 @@ export async function restartBridge(argv: string[], launch: (args: string[]) => 
     if (Date.now() >= deadline) throw new Error(`The new bridge (PID ${next}) is not ready yet. See ${paths.logPath}`);
     await delay(100);
   }
-  throw new Error(`The new bridge stopped before it was ready. See ${paths.logPath}`);
+  throw new Error(`The new bridge stopped before it was ready, so no bridge is running now. Run ftown start with your usual options. See ${paths.logPath}`);
 }

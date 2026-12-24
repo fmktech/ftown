@@ -319,8 +319,9 @@ both commands. Its log is under that directory’s `logs/`.
 
 `ftown restart` restarts the background bridge with the options and environment
 it was started with. It runs the version that is now installed, so it also
-completes a manual upgrade. Sessions in tmux keep running and reattach. A restart
-would end direct sessions, so it needs `--force` while any are running. You can
+completes a manual upgrade. If that version cannot start, for example because it
+needs a newer Node, the running bridge says so and keeps running. Sessions in
+tmux keep running and reattach. A restart would end direct sessions, so it needs `--force` while any are running. You can
 run it inside an ftown session. To change other options or environment variables,
 use `ftown stop`, then `ftown start`. Restart a foreground bridge from its
 terminal or service manager. `ftown restart` does not support Windows. A bridge

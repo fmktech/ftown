@@ -80,7 +80,7 @@ import { collectSessionUsage } from './usage-collector.js';
 import { AgentSessionIdPersister } from './session-ids.js';
 import { HookUsagePersister } from './hook-usage.js';
 import { completePendingIdentityReset } from './identity-reset.js';
-import { BridgeRestart } from './bridge-restart.js';
+import { BridgeRestart, clearRestart, recordRestart } from './bridge-restart.js';
 import { resolveDefaultDataDir, resolveFtownHome } from './ftown-home.js';
 import { SessionController } from './session-controller.js';
 import { createServer } from 'node:http';
@@ -1149,10 +1149,10 @@ program
       try { assertUpdateReservationAllowed(homedir()); return false; } catch { return true; }
     };
     const restart: BridgeRestart = new BridgeRestart({
-      background: launch.background && commandName === 'ftown start', argv: process.argv.slice(1), env: startEnvironment, dataDir,
+      background: launch.background && commandName === 'ftown start', argv: process.argv.slice(2), env: startEnvironment, dataDir,
       blocked: () => stopping || shutdownRun ? 'The bridge is already stopping.'
         : updates.inProgress || updateReserved() ? 'A bridge upgrade is in progress. Restart again after it finishes.' : undefined,
-      sessions: sessionsAtRestart, stop: () => stopAfterReply(),
+      sessions: sessionsAtRestart, record: pid => recordRestart(ftownHome, pid), stop: () => stopAfterReply(),
     });
     const updates = new BridgeUpdateCoordinator({
       bridgeId, currentVersion: BRIDGE_VERSION, stagingRoot, resuming: !!updateRestart,
@@ -1593,6 +1593,8 @@ program
       restart: options => restart.request(options),
     };
     localApiServer.setLifecycle(lifecycle);
+    // From here on this bridge answers for itself.
+    clearRestart(ftownHome);
     let receivedStopSignal = false;
     const onStopSignal = (signal: NodeJS.Signals): void => {
       if (receivedStopSignal) {

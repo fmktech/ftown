@@ -82,14 +82,16 @@ test('the running bridge does not restart during an update or a shutdown', async
   t.mock.method(console, 'log', () => {});
   const refusal = async (known: Record<string, unknown>) => {
     const { restart } = runtimeWith(['restart', 'launch', 'updateReserved', 'sessionsAtRestart'], '{ restart }', {
-      BridgeRestart, program: configureUpdateOptions(new Command()), updateLaunch, workspaceConfigured: true, commandName: 'ftown start', stopping: false, shutdownRun: undefined,
-      process: { env: { FTOWN_BACKGROUND_BRIDGE: '1' }, argv: ['node', '/missing/ftown-cli.js', 'start'] }, startEnvironment: {}, dataDir: '/data',
-      updates: { inProgress: false }, assertUpdateReservationAllowed() {}, resurrectionComplete: true, watchReattachInFlight: new Set(),
+      BridgeRestart: class extends BridgeRestart {
+        constructor(deps: BridgeRestartDeps) { super({ ...deps, platform: 'linux', entry: async () => '/cli.js', successor: async () => 7 }); }
+      }, program: configureUpdateOptions(new Command()), updateLaunch, workspaceConfigured: true, commandName: 'ftown start', stopping: false, shutdownRun: undefined,
+      process: { env: { FTOWN_BACKGROUND_BRIDGE: '1' }, argv: ['node', '/cli.js', 'start'] }, startEnvironment: {}, dataDir: '/data',
+      ftownHome: '/data', recordRestart() {}, stopAfterReply() {}, updates: { inProgress: false }, assertUpdateReservationAllowed() {}, resurrectionComplete: true, watchReattachInFlight: new Set(),
       store: { listSessions: async () => [] }, runner: { canDetachForUpdate: () => true }, ...known,
     }) as { restart: BridgeRestart };
     return (await restart.request({})).body.error;
   };
-  assert.match(await refusal({}) as string, /is missing/, 'nothing else stands in the way');
+  assert.equal(await refusal({}), undefined, 'nothing stands in the way');
   for (const known of [{ updates: { inProgress: true } }, { assertUpdateReservationAllowed() { throw new Error('Update in progress'); } }])
     assert.match(await refusal(known) as string, /upgrade is in progress/);
   for (const known of [{ stopping: true }, { shutdownRun: Promise.resolve() }]) assert.match(await refusal(known) as string, /already stopping/);
@@ -107,7 +109,9 @@ test('the next bridge inherits the command line and the environment that this br
     workspaceConfigured: true, commandName: 'ftown start', dataDir: '/data', startEnvironment, process: { env: { FTOWN_DATA_DIR: '/data' }, argv },
   }) as { deps: BridgeRestartDeps };
   assert.equal(deps.env, startEnvironment);
-  assert.deepEqual([deps.argv, deps.dataDir, deps.background], [argv.slice(1), '/data', false]);
+  assert.deepEqual([deps.argv, deps.dataDir, deps.background], [argv.slice(2), '/data', false]);
+  const env = { SECRET: 'value', FTOWN_BACKGROUND_BRIDGE: '1' };
+  assert.deepEqual(runtimeWith(['startEnvironment'], 'startEnvironment', { process: { env } }), env);
 });
 
 test('ftown stop is refused while a restart is pending', () => {
