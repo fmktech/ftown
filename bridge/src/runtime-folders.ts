@@ -70,6 +70,23 @@ export function clearFolderQuietly(path: string): void {
   try { clearFolder(path); } catch (error) { console.warn(`ftown: ${path} could not be removed: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
+const ALL_FOLDERS: readonly RuntimeFolder[] = ['cli', 'next', 'previous', 'saved', 'failed', 'broken'];
+/**
+ * Whether this folder has the last whole version that can read the data here. Whatever a setup, a start or an update gives up, that
+ * one never leaves the disk: without it there is no bridge.
+ */
+export function isLastReader(folder: RuntimeFolder, home = homedir()): boolean {
+  const reads = (name: RuntimeFolder) => { const path = runtimeFolder(name, home); return wholeVersion(path) !== null && canRead(path, home); };
+  return reads(folder) && !ALL_FOLDERS.some(name => name !== folder && reads(name));
+}
+
+/** Clears names that a setup or a start does not need any more. Nothing depends on it, so an error only leaves them there. */
+export function tidyFolders(folders: readonly RuntimeFolder[], home = homedir()): void {
+  for (const folder of folders) try {
+    if (statOf(runtimeFolder(folder, home)) && !isLastReader(folder, home)) clearFolderQuietly(runtimeFolder(folder, home));
+  } catch (error) { console.warn(`ftown: ${runtimeFolder(folder, home)} stays: ${error instanceof Error ? error.message : String(error)}`); }
+}
+
 /**
  * An exchange that was interrupted: `cli` is missing or not whole, and beside it is a version that is. That one becomes `cli`.
  * Returns its version. The caller has the setup lock.
@@ -109,15 +126,15 @@ export function installedIsGood(version: string, home = homedir()): void {
   let release: () => void;
   // A setup is exchanging these folders: a later start asks again.
   try { release = acquireSetupLock(home); } catch { return; }
-  try { if (wholeVersion(runtimeFolder('cli', home)) === version) clearFolderQuietly(previous); } finally { release(); }
+  try { if (wholeVersion(runtimeFolder('cli', home)) === version) tidyFolders(['previous'], home); } finally { release(); }
 }
 
 /** `next` becomes `cli`. False when `cli` cannot be renamed, because it is a disk of its own: then nothing has changed. */
 export function exchangeRuntime(home = homedir(), checkpoint: (step: 'away' | 'there') => void = () => {}): boolean {
-  const [cli, next, previous, failed] = (['cli', 'next', 'previous', 'failed'] as const).map(folder => runtimeFolder(folder, home));
+  const [cli, next, previous, failed, broken] = (['cli', 'next', 'previous', 'failed', 'broken'] as const).map(folder => runtimeFolder(folder, home));
   if (statOf(cli)) {
     // One that is still there is the last one known to work, and `cli` is not: it would have been removed otherwise.
-    const keep = wholeVersion(previous) !== null, to = keep ? failed : previous;
+    const keep = wholeVersion(previous) !== null, to = !keep ? previous : isLastReader('failed', home) ? broken : failed;
     clearFolder(to);
     try { renameSync(cli, to); }
     catch (error) {
@@ -135,7 +152,8 @@ export function exchangeRuntime(home = homedir(), checkpoint: (step: 'away' | 't
 
 /** The empty folder that a setup fills. */
 export function freshNext(home = homedir()): string {
-  const next = runtimeFolder('next', home);
+  const next = runtimeFolder('next', home), failed = runtimeFolder('failed', home);
+  if (isLastReader('next', home)) { clearFolder(failed); renameSync(next, failed); }
   clearFolder(next);
   mkdirSync(next, { mode: 0o700 });
   return next;

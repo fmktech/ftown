@@ -129,6 +129,8 @@ test('a setup that ends well leaves one version, and one that fails keeps the ve
   await performSetup({ root, dependencies });
   // The one before stays until this one has worked: a power cut can leave files that are only names.
   assert.deepEqual(folders(), ['0.30.118', null, '0.30.117', null]);
+  // Every name that a setup or a start can leave behind when it is killed.
+  for (const name of ['next', 'failed', 'broken']) mkdirSync(join(home, `.ftown/cli-${name}`));
   assert.equal((await performSetup({ root, dependencies })).action, 'current');
   assert.deepEqual(readdirSync(join(home, '.ftown')).filter(name => name.startsWith('cli')), ['cli']);
   // Stopped between the two names: the next setup starts from the version that is whole.
