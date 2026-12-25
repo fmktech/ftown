@@ -43,11 +43,11 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   /** Texts that were known where the skill was removed. */ const gone = new Set<string>();
   /** Deleted by its user while no other computer offered it, and shared by nobody since. */ const deleted = new Set<string>();
   /** Lost its record and has not left since: a new computer for the others, so it gets what is shared with all. */ const unknown = new Set<string>();
+  /** The text its sharing ended with. */ const endedWith: Record<string, string | null> = {};
   /**
    * A copy that no other computer has any more is shared with them again as it is: its files are those of the version with this text that ended here, and what was made
    * from that one goes on. Chosen from the backups and shared in one step it is a new choice, and keeps its own name only.
    */
-  /** The text its sharing ended with. */ const endedWith: Record<string, string | null> = {};
   const sharedAgain = (id: string) => { if (endedWith[id] !== last[id]) return; names[id] = new Set([...names[id], ...called(last[id]!).filter(name => [...names[id]].some(mine => after.get(mine)!.has(name)))]); knew[id] = names[id]; };
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
   /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string; names: string[] }> = {};
@@ -93,9 +93,9 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     if (emptied && random(2)) { id = emptied; op = 15; }
     const one = net[id];
     back = false;
-    let what = '';
+    let what = '', edited = false;
     try {
-      if (op < 4) { const has = await one.has(); if (has === null) continue; const text = `t${++n}`; what = `${id} edits ${has} -> ${text}`; await one.edit(text); after.set(text, olderThan(names[id])); holds(id, text, [text]); if (random(2)) await one.now().catch(() => {}); }
+      if (op < 4) { const has = await one.has(); if (has === null) continue; const text = `t${++n}`; what = `${id} edits ${has} -> ${text}`; await one.edit(text); after.set(text, olderThan(names[id])); holds(id, text, [text]); if (random(2)) { await one.now().catch(() => {}); edited = true; } }
       else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { if (!ids.some(by => unheard[by].has(id))) out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); unheard[id].clear(); if (!was) fresh.add(id); if (to !== 'here' && !list.length) sharedAgain(id); }
       else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; const list = await one.list(); await one.share('all'); chosenByAll(id); if (!was) fresh.add(id); if (!list.length) sharedAgain(id); }
       else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); unheard[id].clear(); before[id] = list; fresh.delete(id); unknown.delete(id); }
@@ -154,6 +154,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       else { what = `exchange`; }
     } catch (error) { what += ` (refused: ${(error as Error).message.slice(0, 70)})`; }
     say(what);
+    // The edit was one step and the exchange after it another one: it can cost the text that was just written, too.
+    if (edited) await check(`${what}, exchanged at once`);
     if (/shares|brings|replaces|picks|loses|restored|harnesses/.test(what)) deleted.clear();
     // What a user does on one computer may change that one.
     await check(what, id);
