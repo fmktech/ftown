@@ -18,7 +18,7 @@ export async function network(t: TestContext, ...ids: string[]) {
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
   /** Lets a test change something between two pages of a list. */
-  const hooks: { asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void } = {};
+  const hooks: { asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
   /** Computers that are paired no more. */ const gone = new Set<string>();
   const make = async (id: string) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
@@ -27,7 +27,7 @@ export async function network(t: TestContext, ...ids: string[]) {
     await write('bin/codex', '#!/bin/sh\n', 0o755);
     const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: [], systemFolders: false };
     const boot = () => {
-      const sync = createSkillSync({ bridgeId: id, home, sharing: createSkillSharing({ ...scan, settleMs: 0 }), ...limits,
+      const sync = createSkillSync({ bridgeId: id, home, sharing: createSkillSharing({ ...scan, settleMs: 0, checkpoint: step => hooks.step?.(id, step) }), ...limits,
         peers: { list: () => ids.filter(other => other !== id && !gone.has(other)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
           connect: async peer => !away.has(id) && !away.has(peer.bridgeId), linked: peer => !away.has(id) && !away.has(peer.bridgeId), turn: () => () => {},
           ask: async (peer, body) => { await hooks.asked?.(id, body, peer.bridgeId); const answer = JSON.parse(JSON.stringify(await syncs.get(peer.bridgeId)!.serve(id, body))); hooks.answered?.(id, body, answer, peer.bridgeId); return { status: 200, body: answer }; } } });

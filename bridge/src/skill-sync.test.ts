@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -486,4 +486,55 @@ test('an end by a computer that shared only with itself leaves no question behin
   await B.pick('A');
   await rounds();
   assert.deepEqual([await A.shared(), await B.shared(), (await A.states()).B], ['of A', 'of A', 'same']);
+});
+
+test('when B hears first of the sharing that A joins, a shorter list of A takes B out, and no question is left', async t => {
+  const { A, B, C, away, hooks, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  await C.end('unshare');
+  await rounds();
+  away.add('B');
+  await A.edit('of A');
+  await A.now();
+  await B.edit('of B');
+  await B.now();
+  away.clear();
+  // C takes no files until both others have joined its sharing.
+  const joined = Promise.withResolvers<void>();
+  hooks.asked = async (from, body) => { if (from === 'C' && body.action === 'get') await joined.promise; };
+  await C.share('all');
+  await Promise.all([A.tick(), B.tick()]);
+  joined.resolve();
+  await rounds();
+  assert.equal((await A.states()).B, 'conflict');
+  await A.share('here');
+  await rounds();
+  assert.deepEqual([await A.states(), await B.shared()], [{}, null]);
+  assert.deepEqual(Object.values(await B.states()).filter(state => state !== 'left'), []);
+  assert.deepEqual([await A.has(), await B.has()], ['of A', 'of B']);
+});
+
+for (const edited of [false, true]) test(`a version that a crash left half taken is no edit of this computer${edited ? ', and an edit made on top of it is in the backup' : ''}`, async t => {
+  const { A, B, hooks, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  // The home as a power failure leaves it: the new files are in place, the record is not written.
+  const crashed = await mkdtemp(join(tmpdir(), 'ftown-skill-crash-'));
+  t.after(() => rm(crashed, { recursive: true, force: true }));
+  let copied = false;
+  hooks.step = async (id, step) => { if (id === 'A' && step === 'switched' && !copied) { copied = true; await cp(A.home, crashed, { recursive: true, verbatimSymlinks: true }); } };
+  await B.edit('newer');
+  await rounds();
+  assert.ok(copied);
+  hooks.step = undefined;
+  await A.restart(async () => { await rm(A.home, { recursive: true }); await cp(crashed, A.home, { recursive: true, verbatimSymlinks: true }); });
+  assert.equal(await A.shared(), 'newer');
+  if (edited) await A.edit('after the crash');
+  await A.now();
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await A.states(), await B.states()], ['newer', 'newer', { B: 'same' }, { A: 'same' }]);
+  const backups = join(A.home, '.ftown/skill-backups');
+  const texts = await Promise.all((await readdir(backups, { recursive: true })).filter(path => path.endsWith('SKILL.md')).map(path => readFile(join(backups, path), 'utf8')));
+  assert.equal(texts.some(text => text.includes('after the crash')), edited);
 });

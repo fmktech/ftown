@@ -709,7 +709,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     if (!await exists(recordPath(home))) return { place: null, skills: [], problems: [] };
     let record = await readRecord(home);
     const problems: SyncProblem[] = [];
-    const edits = new Map<string, SkillTree>();
+    const editing = (name: string): SyncProblem => ({ name, kind: 'editing', text: 'It was edited a moment ago; the edit goes to the other computers when it has been the same for half a minute' });
+    /** The files that count as an edit, by name. */ const edits = new Map<string, string>();
     for (const name of Object.keys(record.sync ?? {})) {
       const synced = syncedAs(record, name)!;
       if (synced.state !== 'shared') continue;
@@ -718,22 +719,27 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const hash = syncHash(tree!);
       if (hash === synced.hash) { resting.delete(name); continue; }
       const seen = resting.get(name);
-      if (edited === 'now' || (edited === 'settled' && seen?.hash === hash && clock() - seen.since >= settleMs)) { edits.set(name, tree!); resting.delete(name); continue; }
+      if (edited === 'now' || (edited === 'settled' && seen?.hash === hash && clock() - seen.since >= settleMs)) { edits.set(name, hash); resting.delete(name); continue; }
       if (edited !== 'look' && seen?.hash !== hash) resting.set(name, { hash, since: clock() });
-      problems.push({ name, kind: 'editing', text: 'It was edited a moment ago; the edit goes to the other computers when it has been the same for half a minute' });
+      problems.push(editing(name));
     }
     const unseen = edited !== 'look' && record.place && !record.place.seen.includes(bridgeId);
     if (edits.size || unseen) await exclusively(async () => {
       await recover();
       record = await readRecord(home);
-      for (const [name, tree] of edits) {
+      for (const [name, before] of edits) {
         const synced = syncedAs(record, name);
-        const hash = syncHash(tree);
-        if (synced?.state !== 'shared' || synced.hash === hash) continue;
-        const scripts = scriptsOf(tree), at = clock();
+        if (synced?.state !== 'shared') continue;
+        // Looked at again: an interrupted change that was undone just now had put other files there.
+        const { tree, refused } = await lookAt(name);
+        if (refused !== undefined) { problems.push({ name, kind: 'refused', text: refused }); continue; }
+        const hash = syncHash(tree!);
+        if (synced.hash === hash) continue;
+        if (edited !== 'now' && hash !== before) { resting.set(name, { hash, since: clock() }); problems.push(editing(name)); continue; }
+        const scripts = scriptsOf(tree!), at = clock();
         const next = counted(synced);
-        setSync(record, name, { ...synced, ...next, edited: next.version, hash, content: tree.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) });
-        record.skills[name] = { ...record.skills[name], hash: tree.hash, by: bridgeId, changedAt: at };
+        setSync(record, name, { ...synced, ...next, edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) });
+        record.skills[name] = { ...record.skills[name], hash: tree!.hash, by: bridgeId, changedAt: at };
       }
       if (record.place && !record.place.seen.includes(bridgeId)) record.place = { ...record.place, seen: [...record.place.seen, bridgeId].slice(-100) };
       await writeRecord(home, record);
