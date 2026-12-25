@@ -258,7 +258,10 @@ test('two computers from the command line: share with all, who changed it, a que
   assert.match(earlier, /^Earlier versions of pdf, newest first:\n {2}\d{4}-\d\d-\d\d \d\d:\d\d {2}replaced by the version of laptop \(2 files, \d+ B\)\n {4}[^/ ]+\/shared\n/);
   const [, path] = /--backup (\S+)$/.exec(earlier)!;
   assert.match((await b.cli('diff', 'pdf', '--backup', path)).out, /-five\n.*\+four/s);
-  assert.match((await b.cli('share', 'pdf', '--backup', path)).err, /use --yes to share it/);
+  await b.write('.ftown/shared-skills/pdf/extra.md', 'x');
+  const again = await b.cli('share', 'pdf', '--backup', path);
+  assert.match(again.err, /use --yes to share it/);
+  assert.match(again.out, /Files that go away: extra\.md/);
   assert.equal((await b.cli('share', 'pdf', '--backup', path, '--yes')).status, 0);
   await b.cli('sync');
   assert.match((await a.cli('backups', 'pdf')).out, /replaced by the version of studio/);

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { skillChangeRequest } from './skill-sharing.js';
 import { network, skill } from './skill-sync-network.test.js';
-import { skillBackupsSchema, skillDiffSchema, type SkillChangeAnswer } from './skills-protocol.js';
+import { skillBackupsSchema, skillChangeSchema, skillDiffSchema, type SkillChangeAnswer } from './skills-protocol.js';
 
 type Computer = Awaited<ReturnType<typeof network>>['A'];
 const versions = async (computer: Computer, name = 'pdf') => skillBackupsSchema.parse(await computer.ask({ action: 'backups', name }));
@@ -128,6 +128,19 @@ test('using an earlier version skips no question, and says which scripts come ba
   away.clear();
   await rounds();
   assert.deepEqual([await A.has(), await B.has(), (await A.states()).B, (await B.states()).A], ['of A', 'one', 'conflict', 'conflict']);
+});
+
+test('the plan names the files that go away', async t => {
+  const { A } = await network(t, 'A');
+  await A.share();
+  await A.write('.ftown/shared-skills/pdf/docs/new.md', 'x');
+  await A.write('.ftown/shared-skills/pdf/.git/config', 'x');
+  await A.edit('two');
+  const [{ id }] = (await versions(A)).versions;
+  const plan = skillChangeSchema.parse(await A.ask({ action: 'share', name: 'pdf', backup: id }));
+  assert.deepEqual([plan.gone, plan.brought], [['docs/new.md'], []]);
+  // Nothing is replaced.
+  assert.equal(skillChangeSchema.parse(await A.ask({ action: 'share', name: 'pdf' })).gone, undefined);
 });
 
 test('the same version has the same hash on every computer, and the size of all of them is known', async t => {

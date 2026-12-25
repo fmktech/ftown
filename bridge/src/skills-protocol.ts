@@ -108,6 +108,7 @@ export const skillChangeSchema = z.object({
   files: z.array(z.object({ path: place, bytes: count, script: z.boolean() })).max(500), fileCount: count, bytes: count,
   steps: z.array(z.object({ path: place, to: z.enum(['link', 'copy', 'nothing']), was: z.enum(['nothing', 'folder', 'link', 'own-link']), /** What to know about it before saying yes. */ note: text(200).optional() })).max(1_000),
   /** Scripts that are new or changed against the shared copy that this replaces. */ brought: z.array(place).max(500).optional(),
+  /** Files of that copy which the new version does not have. */ gone: z.array(place).max(500).optional(),
   /** Places that stay as they are, and why. */ left: z.array(z.object({ path: place, reason: text(500) })).max(1_000),
   /** Harnesses that were not chosen but read one of the folders. */ alsoRead: z.array(id).max(50),
   /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),

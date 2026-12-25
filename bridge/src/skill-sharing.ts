@@ -438,6 +438,10 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const inUse = tree!.root === own ? undefined : await exists(own) ? await readTree(own, false) : null;
     const current = inUse && syncHash(inUse);
     if (inUse || (inUse === null && request.backup !== undefined)) answer.brought = newScripts(inUse ? scriptsOf(inUse) : {}, scriptsOf(tree!)).slice(0, 500);
+    if (inUse) {
+      const next = new Set(contentFiles(tree!).map(file => file.path));
+      answer.gone = contentFiles(inUse).filter(file => !next.has(file.path)).slice(0, 500).map(file => file.path.split(sep).join('/'));
+    }
     if (current !== undefined && current !== syncHash(tree!)) {
       steps.push({ path: own, next: view.hold(own), ...(current !== null && { aside: view.hold(own), old: { backup: 'shared' } }) });
       answer.steps.push({ path: shown(own), to: 'copy', was: current === null ? 'nothing' : 'folder', ...(current !== null && { note: DIFFERENT }) });

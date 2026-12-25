@@ -11,7 +11,7 @@ import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 export interface SkillAction { kind: SkillChange | "diff" | "pick"; name: string; computer: { id: string; name: string };
   /** Computers that sync it now; null or absent: this one alone. */ synced?: "all" | readonly string[] | null;
   /** For a choice between two computers: the other one, and whose version stays. */ other?: { id: string; name: string }; keep?: "here" | "there"; /** The other one, or this one, removed it. */ removed?: "here" | "there";
-  /** An earlier version, to compare with or to use again. */ backup?: { id: string; date: string };
+  /** An earlier version, to compare with or to use again. */ backup?: { id: string; date: string; /** The skill is on no computer now. */ removed?: boolean };
   /** Whom a shared skill is for now. */ shared?: { harnesses: SkillChoice; accounts: SkillChoice } }
 interface Props {
   action: SkillAction;
@@ -103,6 +103,7 @@ function Plan({ plan, nameOf, ends }: { plan: SkillChangeAnswer; nameOf: (id: st
   return <>
     {sync.length > 0 && <div className="skill-also">{sync.map(line => <p key={line}>{line}</p>)}</div>}
     {!!plan.brought?.length && <p className="skill-brought"><strong>New or changed scripts:</strong> {plan.brought.map(path => <code key={path}>{path}</code>)}</p>}
+    {!!plan.gone?.length && <p className="skill-brought"><strong>Files that go away:</strong> {plan.gone.map(path => <code key={path}>{path}</code>)}</p>}
     {plan.alsoRead.length > 0 && <p className="skill-also">Not chosen, but also {plan.alsoRead.length === 1 ? "gets" : "get"} the skill: {harnesses(plan.alsoRead)}. {plan.alsoRead.length === 1 ? "It reads" : "They read"} one of the folders below.</p>}
     {plan.steps.length > 0 && <><h3>What changes</h3><ul className="skill-steps">{plan.steps.map(step => <li key={step.path}><code>{step.path}</code><span>{skillStepText(step)}</span></li>)}</ul></>}
     {plan.left.length > 0 && <><h3>What stays as it is</h3><ul className="skill-steps">{plan.left.map(place => <li key={place.path}><code>{place.path}</code><span>{place.reason}</span></li>)}</ul></>}
@@ -249,7 +250,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   };
   const chooseEnd = (next: boolean) => { setEverywhere(next); void look(undefined, undefined, next ? { everywhere: true } : {}); };
   const heads = picking ? ends ? `Remove “${name}” everywhere?` : removed ? `Keep “${name}”?` : `Keep the “${name}” of ${keep === "here" ? computer.name : other!.name}?`
-    : backup ? kind === "diff" ? `“${name}”: now and on ${backup.date}` : `Use the “${name}” of ${backup.date}?`
+    : backup ? kind === "diff" ? `“${name}”: now and on ${backup.date}` : `${backup.removed ? "Bring back" : "Use"} the “${name}” of ${backup.date}?`
     : action.kind === "diff" && other ? `“${name}” on ${computer.name} and ${other.name}` : TITLE[action.kind as SkillChange | "diff"](name, computer.name);
   const intro = picking ? ends ? "It was changed on one computer after it was removed on another. The change is kept in a backup." : "It becomes the version of every computer that syncs this skill." : kind === "diff" ? "" : backup ? action.shared ? "It takes the place of the present version, which is kept as an earlier one." : "ftown puts it back and links it for your harnesses. What it replaces is kept." : INTRO[kind];
 
@@ -284,7 +285,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
       {kind === "diff" || done || (error && !error.again) ? <>{error?.again && <button type="button" className="btn-ghost" onClick={() => void compare()}>Try again</button>}<button type="button" className="btn-ghost" onClick={leave}>Close</button></> : <>
         <button type="button" className="btn-ghost" disabled={changing} onClick={leave}>Cancel</button>
         {error && !undecided ? <button key="again" type="button" className="btn-ghost" disabled={!!busy || !!blocked || nobody || nowhere} onClick={() => void look(from, chosen, scope)}>Try again</button>
-          : <button type="button" className={kind === "remove" ? "btn-danger" : "btn-accent"} disabled={!plan || plan.nothing || !!blocked} aria-disabled={!!busy} onClick={() => { if (!busy) void apply(); }}>{backup ? "Use this version" : picking && !ends ? "Keep this version" : BUTTON[kind]}</button>}</>}
+          : <button type="button" className={kind === "remove" ? "btn-danger" : "btn-accent"} disabled={!plan || plan.nothing || !!blocked} aria-disabled={!!busy} onClick={() => { if (!busy) void apply(); }}>{backup ? backup.removed ? "Bring back" : "Use this version" : picking && !ends ? "Keep this version" : BUTTON[kind]}</button>}</>}
     </div>
   </dialog>;
 }

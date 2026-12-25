@@ -28,7 +28,7 @@ function open(kept: Record<string, Record<string, Version[]>>, { versions = {}, 
     if (request.action === "backups") return ok({ bridgeId: id, name, skills: name ? [] : Object.entries(kept[id] ?? {}).map(([name, list]) => ({ name, count: list.length, at: 1, here: skills[id].some(skill => skill.name === name) })),
       bytes: name ? 0 : 2048 * Object.keys(kept[id] ?? {}).length, versions: name ? kept[id]?.[name] ?? [] : [], more: 0 });
     if (request.action === "diff") return ok({ bridgeId: id, name, versions: [], unreadable: [], comparisons: [] });
-    return ok({ bridgeId: id, action: "share", name, digest: "d".repeat(64), done: !!request.expect, nothing: false, conflict: [], left: [], alsoRead: [], unknown: [], backup: null, files: [], fileCount: 0, bytes: 0, brought: ["fill.py"],
+    return ok({ bridgeId: id, action: "share", name, digest: "d".repeat(64), done: !!request.expect, nothing: false, conflict: [], left: [], alsoRead: [], unknown: [], backup: null, files: [], fileCount: 0, bytes: 0, brought: ["fill.py"], gone: ["notes.md"],
       steps: [{ path: "~/.ftown/shared-skills/pdf", to: "copy", was: "folder" }], sync: { computers: "all", before: "all", everywhere: false } });
   };
   render(<SkillsPage computers={Object.keys(skills).map(id => ({ id, name: NAMES[id], ready: true, control: true, version: versions[id] ?? "9.0.0" }))} send={send} close={vi.fn()} />);
@@ -59,6 +59,7 @@ it("uses an earlier version only after a yes that names its scripts and computer
   fireEvent.click(list.getByText("Use this version"));
   const dialog = within(await screen.findByRole("dialog", { name: /^Use the “pdf” of Jan 5/ }));
   expect((await dialog.findByText("New or changed scripts:")).parentElement!.textContent).toContain("fill.py");
+  expect(dialog.getByText("Files that go away:").parentElement!.textContent).toContain("notes.md");
   expect(dialog.getByText("Computers: all your computers, also ones you add later.")).toBeTruthy();
   expect(requests.some(request => request.expect)).toBe(false);
   // Who gets it stays as it is.
@@ -85,8 +86,10 @@ it("offers removed skills at the end of the list, and nothing when there are non
   await group.findByText(/1 version$/);
   expect(group.queryByText("Compare")).toBeNull();
   expect(screen.getByText("Earlier versions take 4 KB on Laptop and 2 KB on Desk. ftown deletes none of them.")).toBeTruthy();
-  fireEvent.click(group.getByText("Use this version"));
-  await screen.findByRole("dialog", { name: /^Use the “old” of Jan 2/ });
+  expect(group.queryByText("Use this version")).toBeNull();
+  fireEvent.click(group.getByText("Bring back"));
+  const dialog = await screen.findByRole("dialog", { name: /^Bring back the “old” of Jan 2/ });
+  expect(await within(dialog).findByRole("button", { name: "Bring back" })).toBeTruthy();
   await waitFor(() => expect(requests.at(-1)).toMatchObject({ bridgeId: "a", action: "share", name: "old", backup: "2/shared" }));
   // Here the user says who gets it.
   expect(await screen.findByText("Who gets it?")).toBeTruthy();

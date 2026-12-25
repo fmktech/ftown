@@ -83,6 +83,7 @@ function planText(plan: SkillChangeAnswer, names: ReadonlyMap<string, string>): 
   const lines = plan.fileCount === 0 ? [] : [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
   if (plan.fileCount > plan.files.length) lines.push(`  … and ${plan.fileCount - plan.files.length} more`);
   if (plan.steps.length) lines.push('', plan.done ? 'Changed:' : 'Changes:', ...plan.steps.map(step => `  ${step.path}: ${skillStepText(step)}`));
+  if (plan.gone?.length) lines.push('', `Files that go away: ${plan.gone.join(', ')}`);
   if (plan.brought?.length) lines.push('', `New or changed scripts: ${plan.brought.join(', ')}`);
   return [...lines, ...leftText(plan), ...skillSyncPlanText(plan, id => names.get(id) ?? id).flatMap(line => ['', line]),
     ...plan.sync && !plan.sync.computers && !plan.sync.everywhere ? ['For all of them use --all.'] : []].join('\n').trimStart();
