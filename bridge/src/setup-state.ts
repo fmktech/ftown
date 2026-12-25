@@ -4,16 +4,18 @@ import { REQUIRED_SETUP_ASSETS, RUNTIME_INVENTORY_FILE, parseRuntimeInventory } 
 export { REQUIRED_SETUP_ASSETS } from './installation-manifest.js';
 import { opencodeSkillsDir } from './install-ftown-skill.js';
 import { homedir } from './home.js';
+import { runtimeFolder, wholeVersion } from './runtime-folders.js';
 import { join, relative } from 'node:path';
 
-export interface SetupState { schema: 1; packageVersion?: string; completedMigrations: string[] }
+export interface SetupState { schema: 1; packageVersion?: string; completedMigrations: string[]; /** Begun and not finished. */ startedMigrations?: string[] }
 export function setupStatePath(home = homedir()): string { return join(home, '.ftown', 'setup-state.json'); }
 
 export function readSetupState(home = homedir()): SetupState {
   try {
     const value = JSON.parse(readFileSync(setupStatePath(home), 'utf8')) as Partial<SetupState>;
     if (!value || typeof value !== 'object' || Array.isArray(value) || value.schema !== 1 || !Array.isArray(value.completedMigrations) || !value.completedMigrations.every((id) => typeof id === 'string')) return { schema: 1, completedMigrations: [] };
-    return { schema: 1, ...(typeof value.packageVersion === 'string' ? { packageVersion: value.packageVersion } : {}), completedMigrations: value.completedMigrations };
+    return { schema: 1, ...(typeof value.packageVersion === 'string' ? { packageVersion: value.packageVersion } : {}), completedMigrations: value.completedMigrations,
+      ...(Array.isArray(value.startedMigrations) && value.startedMigrations.length ? { startedMigrations: value.startedMigrations.map(String) } : {}) };
   } catch (error) {
     if (error instanceof SyntaxError || ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return { schema: 1, completedMigrations: [] };
     throw error;
@@ -27,7 +29,8 @@ export function writeSetupState(state: SetupState, home = homedir()): void {
   const path = setupStatePath(home);
   if (existsSync(path) && lstatSync(path).isSymbolicLink()) throw new Error('Setup state must not be a symlink');
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+  const { startedMigrations, ...rest } = state;
+  writeFileSync(temporary, JSON.stringify(startedMigrations?.length ? state : rest, null, 2) + '\n', { mode: 0o600, flush: true });
   renameSync(temporary, path);
 }
 
@@ -85,17 +88,36 @@ function setupFilesComplete(version: string, home: string): boolean {
  * a newer one changed something here, which this one may not be able to read.
  */
 export function setupNotice(version: string, home = homedir()): string | null {
-  const { packageVersion, completedMigrations } = readSetupState(home);
-  const known: readonly string[] = SETUP_MIGRATION_IDS;
-  if (packageVersion === version || !known.every(id => completedMigrations.includes(id)) || !completedMigrations.every(id => known.includes(id)) || !setupFilesComplete(version, home)) return null;
+  const { packageVersion } = readSetupState(home);
+  if (packageVersion === version || !migrationsFit(home) || !setupFilesComplete(version, home)) return null;
   return `${packageVersion ? `The setup record of ftown names version ${packageVersion}, but` : 'The last setup of ftown did not finish, but'} ${version} is installed, complete and running.${packageVersion && isNewer(packageVersion, version) ? ` Until the record is corrected, an update to version ${packageVersion} or an older one is refused.` : ''} Run: ${setupHint(version)}`;
 }
 
-/** For starting a bridge: none at all is the worst outcome, so it starts when only the number differs. Returns the notice. */
+/** Every migration of this version is done, and none that it does not know was done or begun. */
+function migrationsFit(home: string): boolean {
+  const { completedMigrations, startedMigrations = [] } = readSetupState(home), known: readonly string[] = SETUP_MIGRATION_IDS;
+  return known.every(id => completedMigrations.includes(id)) && [...completedMigrations, ...startedMigrations].every(id => known.includes(id));
+}
+
+/**
+ * For starting a bridge: none at all is the worst outcome. So it starts when its own files are whole and the data fits, also when the
+ * number differs or something beside them is missing: a launcher, a hook, a link of the skill. Returns the notice.
+ */
 export function assertSetupStartable(version: string, home = homedir()): string | null {
   const notice = setupNotice(version, home);
-  if (notice === null) assertSetupReady(version, home);
-  return notice;
+  if (notice !== null) return notice;
+  try { assertSetupReady(version, home); return null; }
+  catch (error) {
+    if (!migrationsFit(home) || wholeVersion(runtimeFolder('cli', home)) !== version) throw error;
+    return partsNotice(version, home);
+  }
+}
+/** What a running bridge tells: only what is quick to look up. */
+export const runningNotice = (version: string, home = homedir()): string | null => setupNotice(version, home) ?? partsNotice(version, home);
+function partsNotice(version: string, home: string): string | null {
+  const there = (asset: string) => { try { return lstatSync(join(home, '.ftown', asset)).isFile(); } catch { return false; } };
+  if (REQUIRED_SETUP_ASSETS.filter(asset => !asset.startsWith('cli/')).every(there) && ftownOpencodeSkillLinked(home)) return null;
+  return `Parts of ftown beside the bridge are missing, such as hooks, launchers or its skill. ${version} is running all the same. Run: ${setupHint(version)}${readSetupState(home).packageVersion === version ? ' --repair' : ''}`;
 }
 
 export function assertSetupReady(version: string, home = homedir()): void {

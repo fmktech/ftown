@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -283,6 +283,30 @@ test('a bridge starts and restarts with a notice when the setup record names a n
   writeFileSync(record, JSON.stringify({ packageVersion: '999.0.0', ...rest, completedMigrations: [...rest.completedMigrations, 'a-later-one-v1'] }), { mode: 0o600 });
   assert.match((await f.cli(['restart'])).output, /missing, incomplete or outdated.*This bridge keeps running/);
   assert.match((await f.cli(['setup'])).output, /999\.0\.0 is newer than/);
+});
+
+test('a start finishes a setup that was stopped between the two names, and runs from the installed folder', { skip, timeout: 240_000 }, async t => {
+  const f = await installation(t), launcher = join(f.ftown, 'ftown'), cli = join(f.ftown, 'cli');
+  const launched = (...args: string[]) => new Promise<Result>(resolve => execFile(launcher, args, { cwd: f.root, env: { ...f.env, NODE_OPTIONS: f.settings.NODE_OPTIONS }, timeout: 90_000 },
+    (error, stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, output: stdout + stderr })));
+  renameSync(cli, `${cli}-previous`);
+  // An older setup by hand was stopped here as well.
+  mkdirSync(join(cli, 'dist'), { recursive: true }); writeFileSync(join(cli, 'dist/ftown-cli.js'), 'throw new Error("half");');
+  rmSync(join(f.ftown, 'notify.sh'));
+  const started = await launched('start', '--background', ...LOCAL);
+  assert.equal(started.code, 0, started.output);
+  assert.match(started.output, /an interrupted setup was undone/);
+  assert.equal(f.starts().at(-1)!.entry, f.installed);
+  assert.deepEqual(readdirSync(f.ftown).filter(name => name.startsWith('cli')).sort(), ['cli', 'cli-failed']);
+  assert.match(f.log(), /Parts of ftown beside the bridge are missing.*setup --repair/);
+  await f.settled();
+  assert.equal((await f.cli(['restart'])).code, 0);
+  // Its bridge was ready, so nothing from before is kept.
+  assert.ok(!existsSync(`${cli}-previous`));
+  const setup = await launched('setup', '--repair');
+  assert.equal(setup.code, 0, setup.output);
+  assert.deepEqual(readdirSync(f.ftown).filter(name => name.startsWith('cli')), ['cli']);
+  assert.ok(existsSync(join(f.ftown, 'notify.sh')));
 });
 
 test('a bridge attached to a terminal is not restarted', { skip, timeout: 120_000 }, async t => {

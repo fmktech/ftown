@@ -97,6 +97,7 @@ async function startup(pointerFails = false, restart: 'none' | 'success' | 'fail
     const security = { revalidate: async () => {}, endpoint: { id: 'inert' } };
     const updates = {}; const updateEffects = {};
     const retryPeerDeliveries = () => {};
+    const installedIsGood = () => {};
     const forwardSteps: string[] = [];
     const forwardsRestored = Promise.withResolvers<void>();
     const portForwarder = {

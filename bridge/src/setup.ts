@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from './home.js';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { finishExchange, runtimeFolder, tidyFolders, wholeVersion } from './runtime-folders.js';
 import { installFtownCommandCli } from './install-ftown-command-cli.js';
 import { canonicalNotifyPath, canonicalNotifyReady, installNotifyScript } from './install-notify-script.js';
 import { installPiExtensions } from './pi-extension-installer.js';
@@ -179,6 +180,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   const release = acquireSetupLock();
   try {
   assertUpdateReservationAllowed(homedir());
+  // What an interrupted setup left is no version to compare with.
+  finishExchange();
   const state = readSetupState();
   let installedVersion = state.packageVersion;
   try { installedVersion = packageVersion(join(homedir(), '.ftown', 'cli')); } catch { /* Fresh runtime; durable ready version still applies. */ }
@@ -190,11 +193,15 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
     assertSetupReady(version);
     // No repair is needed to give a harness that was installed since the shared skills.
     await (options.dependencies ?? defaultDependencies()).sharedSkills?.();
+    tidyFolders(['next', 'previous', 'failed', 'broken']);
     return { version, action: 'current', migrations: [], integrations: [] };
   }
   const deps = options.dependencies ?? defaultDependencies();
+  // The last setup ended well, so what it replaced must not come back over it when this one is stopped.
+  if (state.packageVersion !== undefined && state.packageVersion === wholeVersion(runtimeFolder('cli'))) tidyFolders(['previous']);
   // Invalidate readiness BEFORE changing any integration; a failure remains retryable.
-  writeSetupState({ schema: 1, completedMigrations: state.completedMigrations });
+  const { packageVersion: _ready, ...unfinished } = state;
+  writeSetupState(unfinished);
   const migrations = deps.migrate(!!options.repair);
   deps.installRuntime(root);
   const installedRoot = join(homedir(), '.ftown', 'cli');
@@ -202,6 +209,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   deps.skillAndPath(installedRoot);
   await deps.sharedSkills?.();
   writeSetupState({ ...readSetupState(), packageVersion: version });
+  // The one before stays until a bridge of this one is ready.
+  tidyFolders(['next', 'failed', 'broken']);
   return { version, action: 'installed', migrations, integrations };
   } finally { release(); }
 }

@@ -1,14 +1,15 @@
 import '../../scripts/test-env/isolate-process.mjs';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { opencodeSkillsDir } from './install-ftown-skill.js';
 import { REQUIRED_RUNTIME_FILES } from './installation-manifest.js';
+import { exchangeRuntime, finishExchange, installedIsGood, wholeVersion } from './runtime-folders.js';
 import { performSetup } from './setup.js';
 import { SETUP_MIGRATIONS } from './setup-migrations.js';
-import { assertSetupReady, assertSetupStartable, readSetupState, REQUIRED_SETUP_ASSETS, setupNotice, setupRefusal, writeSetupState } from './setup-state.js';
+import { acquireSetupLock, assertSetupReady, assertSetupStartable, readSetupState, REQUIRED_SETUP_ASSETS, runningNotice, setupNotice, setupRefusal, writeSetupState } from './setup-state.js';
 
 const MIGRATIONS = ['legacy-cwd-data-v1', 'retired-factory-loop-assets-v1', 'retired-ticket-workflow-assets-v1', 'retired-split-skills-v1'];
 /** A home in which `files` is installed completely, while the record of the setup names `number`. */
@@ -83,5 +84,84 @@ test('the command of the notice corrects the record; in any other case setup ref
     const other = installed(t, '0.30.125', files, [...migrations]), before = readFileSync(join(other, '.ftown/setup-state.json'), 'utf8');
     for (const repair of [false, true]) await assert.rejects(performSetup({ root, dependencies, repair }), /0\.30\.125 is newer than 0\.30\.117/);
     assert.equal(readFileSync(join(other, '.ftown/setup-state.json'), 'utf8'), before);
+  }
+});
+
+test('a bridge starts when its own files are whole and only something beside them is missing', t => {
+  for (const gone of ['notify.sh', 'bin/ftown-harness', 'skills/ftown/SKILL.md', 'pi/ftown.js']) {
+    const home = installed(t, '0.30.117'); rmSync(join(home, '.ftown', gone));
+    assert.match(assertSetupStartable('0.30.117', home)!, /^Parts of ftown beside the bridge are missing.*Run: npx ftown@0\.30\.117 setup --repair$/);
+    assert.equal(runningNotice('0.30.117', home), assertSetupStartable('0.30.117', home));
+    assert.throws(() => assertSetupReady('0.30.117', home), /incomplete/, 'an upgrade stays strict');
+  }
+  const link = installed(t, undefined); rmSync(join(opencodeSkillsDir(link, process.env), 'ftown'));
+  assert.match(assertSetupStartable('0.30.117', link)!, /beside the bridge are missing.*Run: npx ftown@0\.30\.117 setup$/);
+});
+
+test('a migration of a newer version that was only begun keeps an older one from starting', t => {
+  const home = installed(t, undefined);
+  assert.ok(assertSetupStartable('0.30.117', home));
+  writeSetupState({ ...readSetupState(home), startedMigrations: ['a-later-one-v1'] }, home);
+  assert.throws(() => assertSetupStartable('0.30.117', home), /missing, incomplete or outdated/);
+  writeSetupState({ ...readSetupState(home), startedMigrations: [] }, home);
+  assert.ok(assertSetupStartable('0.30.117', home));
+  assert.ok(!readFileSync(join(home, '.ftown/setup-state.json'), 'utf8').includes('startedMigrations'));
+});
+
+test('a setup that ends well leaves one version, and one that fails keeps the version before it', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-package-')); t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'ftown', version: '0.30.118' }));
+  const home = installed(t, '0.30.117'), cli = (name = '') => join(home, `.ftown/cli${name}`);
+  let fail = true;
+  const dependencies = { migrate: () => [], skillAndPath: () => {}, integrations: () => { if (fail) throw new Error('hooks failed'); return []; },
+    installRuntime: () => {
+      cpSync(cli(), cli('-next'), { recursive: true });
+      writeFileSync(join(cli('-next'), 'package.json'), JSON.stringify({ version: '0.30.118' }));
+      writeFileSync(join(cli('-next'), 'installation.json'), JSON.stringify({ schema: 1, packageVersion: '0.30.118', files: REQUIRED_RUNTIME_FILES }));
+      exchangeRuntime(home);
+    } };
+  const folders = () => ['', '-next', '-previous', '-failed'].map(name => wholeVersion(cli(name)));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(performSetup({ root, dependencies }), /hooks failed/);
+    assert.deepEqual(folders(), ['0.30.118', null, '0.30.117', attempt ? '0.30.118' : null]);
+  }
+  fail = false;
+  await performSetup({ root, dependencies });
+  // The one before stays until this one has worked: a power cut can leave files that are only names.
+  assert.deepEqual(folders(), ['0.30.118', null, '0.30.117', null]);
+  // Every name that a setup or a start can leave behind when it is killed.
+  for (const name of ['next', 'failed', 'broken']) mkdirSync(join(home, `.ftown/cli-${name}`));
+  assert.equal((await performSetup({ root, dependencies })).action, 'current');
+  assert.deepEqual(readdirSync(join(home, '.ftown')).filter(name => name.startsWith('cli')), ['cli']);
+  // Stopped between the two names: the next setup starts from the version that is whole.
+  renameSync(cli(), cli('-previous'));
+  await performSetup({ root, dependencies });
+  assert.deepEqual(folders(), ['0.30.118', null, null, null]);
+});
+
+test('a version that worked is never replaced by a leftover from before it', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-package-')); t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const how of ['its bridge was ready', 'its setup ended well'] as const) {
+    const home = installed(t, '0.30.135', '0.30.135'), cli = (name = '') => join(home, `.ftown/cli${name}`);
+    const setup = (version: string, stop?: string) => {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'ftown', version }));
+      return performSetup({ root, dependencies: { migrate: () => [], skillAndPath: () => {}, integrations: () => { if (stop === 'hooks') throw new Error('stopped'); return []; }, installRuntime: () => {
+        cpSync(cli(), cli('-next'), { recursive: true });
+        writeFileSync(join(cli('-next'), 'package.json'), JSON.stringify({ version }));
+        writeFileSync(join(cli('-next'), 'installation.json'), JSON.stringify({ schema: 1, packageVersion: version, files: REQUIRED_RUNTIME_FILES }));
+        exchangeRuntime(home, step => { if (step === stop) throw new Error('stopped'); });
+      } } });
+    };
+    if (how === 'its bridge was ready') {
+      await assert.rejects(setup('0.30.136', 'hooks'), /stopped/);
+      assert.equal(wholeVersion(cli('-previous')), '0.30.135');
+      installedIsGood('0.30.135', home); assert.equal(wholeVersion(cli('-previous')), '0.30.135', 'a bridge of another version says nothing about it');
+      const release = acquireSetupLock(home);
+      installedIsGood('0.30.136', home); assert.equal(wholeVersion(cli('-previous')), '0.30.135', 'a setup is working here');
+      release();
+      installedIsGood('0.30.136', home); assert.equal(wholeVersion(cli('-previous')), null);
+    } else await setup('0.30.136');
+    await assert.rejects(setup('0.30.137', 'away'), /stopped/);
+    assert.equal(finishExchange(home), '0.30.136', how);
   }
 });
