@@ -37,6 +37,13 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const [waiting, setWaiting] = useState(false);
   /** The server does not know the invitation yet. */
   const [unknown, setUnknown] = useState(false);
+  /** For so long that the invitation itself may be the reason. */
+  const [doubtful, setDoubtful] = useState(false);
+  useEffect(() => {
+    if (!unknown) return;
+    const timer = setTimeout(() => setDoubtful(true), 10_000);
+    return () => { clearTimeout(timer); setDoubtful(false); };
+  }, [unknown]);
   const [receiptAttempt, setReceiptAttempt] = useState(0);
   const [shellSaved, setShellSaved] = useState(false);
   useEffect(() => {
@@ -164,7 +171,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     setBusy(true); setError(''); setUnknown(false);
     try { await work(controller.signal); }
     catch (err) { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Workspace unavailable'); }
-    finally { if (!controller.signal.aborted) { setBusy(false); } }
+    finally { if (!controller.signal.aborted) { setBusy(false); setUnknown(false); } }
   }
   async function persist(next: PendingPair) {
     await updateDevice(invite!.workspaceId, { state: 'pending', pending: next });
@@ -290,7 +297,10 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={acceptRoster}
           onConnected={openDashboard} onCancel={cancelSelection} />}
       </>}
-      {busy && !waiting && <p role="status">{unknown ? 'Waiting until the server knows this invitation. After a restart of the computer that created it, this can take a minute…' : 'Connecting…'}</p>}
+      {busy && !waiting && <p role="status">{!unknown ? 'Connecting…' : <>
+        Waiting until the server knows this invitation. After a restart of the computer that created it, this can take a minute…
+        {doubtful && ' It may also have been used, cancelled or expired. In that case, create a new invitation.'}
+      </>}</p>}
     </section>
   </main>;
 }
