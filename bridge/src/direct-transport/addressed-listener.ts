@@ -4,6 +4,7 @@ import { IceUdpMuxListener, PeerConnection } from 'node-datachannel';
 import { ADDRESSED_CHANNEL_ID, ADDRESSED_UFRAG_PREFIX } from './contract.js';
 import type { DtlsIdentity } from './dtls-identity.js';
 import type { DirectDataChannel, DirectPeerConnection } from './peer-manager.js';
+import { retainChannel } from '../webrtc-channels.js';
 
 /**
  * Accepts browsers that connect to the bridge's fixed UDP port without any signaling.
@@ -146,6 +147,7 @@ export class AddressedListener {
       disableFingerprintVerification: true, disableAutoNegotiation: true, certificatePemFile: this.identity.certPath, keyPemFile: this.identity.keyPath });
     try {
       const channel = pc.createDataChannel('', { negotiated: true, id: ADDRESSED_CHANNEL_ID });
+      retainChannel(channel);
       pc.setRemoteDescription(inferredOffer(peer), 'offer');
       // The bridge answers under the name the browser gave it; that name is also its password.
       pc.setLocalDescription('answer', { iceUfrag: peer.serverUfrag, icePwd: peer.serverUfrag });
