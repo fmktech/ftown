@@ -270,6 +270,7 @@ export class PeerOutbox {
     this.db.prepare('UPDATE outbox SET attempts=attempts+1, next_at=? WHERE id=?').run(this.now() + delay, row.id);
     const timer = setTimeout(() => {
       this.timers.delete(timer);
+      if (this.stopped) return; // an attempt that failed during close() started this timer
       // The wait is over, whatever the computer's clock says: it may have been set back meanwhile.
       this.db.prepare('UPDATE outbox SET next_at=0 WHERE id=? AND attempts=?').run(row.id, row.attempts + 1);
       this.pump(row.owner);

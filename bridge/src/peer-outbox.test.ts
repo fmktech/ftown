@@ -205,6 +205,21 @@ test('a retry runs when its wait is over, although the computer\'s clock was set
   assert.deepEqual([w.attempts.length, await w.bodies('parent')], [2, ['soon']]);
 });
 
+test('an attempt that fails while the outbox closes leaves nothing behind that runs later', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = await world(t);
+  const answer = Promise.withResolvers<Reply>();
+  w.answer = () => answer.promise;
+  const sending = w.outbox.sendMail('B', 'parent', mailInput('late'));
+  while (!w.attempts.length) await new Promise(resolve => setImmediate(resolve));
+  const closing = w.outbox.close();
+  answer.resolve({ status: 503, body: { error: 'Bridge is starting', code: 'peer_unavailable' } });
+  await closing;
+  assert.equal((await sending).state, 'queued');
+  t.mock.timers.tick(6_000);
+  assert.equal(w.attempts.length, 1);
+});
+
 test('a refusal is returned to a waiting sender and is not mailed as well', async t => {
   const w = await world(t);
   w.answer = () => ({ status: 404, body: { error: 'Session not found' } });

@@ -183,7 +183,7 @@ async function poll(
     if (response.frame !== null) {
       const frame = parseSignal(response.frame);
       if (frame?.type !== kind || frame.from !== from || frame.to !== to || frame.id !== invite.slot ||
-          frame.expiresAt > invite.expiresAt) throw new Error('Remote enrollment received an invalid or expired signal');
+          frame.expiresAt > invite.expiresAt) throw new Error('Remote enrollment received an invalid or expired signal. Check that the clocks of both computers are right.');
       return frame;
     }
     await delay(1000, undefined, { signal });

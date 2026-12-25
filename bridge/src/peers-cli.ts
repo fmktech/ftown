@@ -35,8 +35,8 @@ interface PeerRow { bridgeId: string; label: string; approvedAt: string; online?
 export function peerReachability(peer: { online?: boolean; lastDial?: PeerDialResult }, now = Date.now()): string {
   if (peer.online === undefined) return '';
   if (peer.online) return '  online';
-  const age = peer.lastDial ? now - peer.lastDial.at : -1;
-  return peer.lastDial?.outcome === 'no-path' && age >= 0 && age < 600_000 ? '  reachable, no direct path' : '  offline';
+  // A clock that was set back a little leaves the attempt slightly in the future.
+  return peer.lastDial?.outcome === 'no-path' && Math.abs(now - peer.lastDial.at) < 600_000 ? '  reachable, no direct path' : '  offline';
 }
 
 export function bridgesUsage(): string {
