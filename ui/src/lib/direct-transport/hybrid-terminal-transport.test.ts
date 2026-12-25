@@ -914,8 +914,7 @@ describe('HybridTerminalTransport — loopback ladder (loopback-transport-addend
  * Spec under test:
  * 1. Input/resize sent while mode is 'connecting' are buffered — nothing reaches the
  *    wire before attach; on attach the peer receives the LATEST resize only (last
- *    cols/rows wins — delivered as a deliberate cols-1 -> cols bounce so tmux re-wraps
- *    and redraws), then the queued inputs in original order.
+ *    cols/rows wins), then the queued inputs in original order.
  * 2. If the ladder falls all the way to centrifugo, the same flush (latest resize,
  *    then inputs in order) is published on terminal-input:{sessionId}#{userId} with
  *    the existing payload shapes ({type:'resize',cols,rows} / {type:'input',data}).
@@ -1022,12 +1021,9 @@ describe('HybridTerminalTransport — pre-attach input/resize buffering', () => 
     await flush();
     expect(transport.getMode('session-1')).toBe('direct');
 
-    // The flushed resize is delivered as a deliberate cols-1 -> cols bounce (latest
-    // size wins; the bounce forces tmux to re-wrap/redraw for a correct first paint,
-    // since coalescing swallowed Terminal's own bounce).
+    // The latest size only, never a made-up one in between.
     expect(peer.events).toEqual([
       { kind: 'attach', sessionId: 'session-1' },
-      { kind: 'resize', sessionId: 'session-1', cols: 99, rows: 40 },
       { kind: 'resize', sessionId: 'session-1', cols: 100, rows: 40 },
       { kind: 'input', sessionId: 'session-1', data: 'a' },
       { kind: 'input', sessionId: 'session-1', data: 'b' },
@@ -1048,10 +1044,9 @@ describe('HybridTerminalTransport — pre-attach input/resize buffering', () => 
 
     const inputSub = centrifuge.getSubscription(`terminal-input:session-1#${USER_ID}`);
     expect(inputSub).not.toBeNull();
-    // Latest resize (as the cols-1 -> cols redraw bounce) then the inputs in order;
+    // Latest resize then the inputs in order;
     // the publish chain coalesces adjacent inputs, so 'a'+'b' arrive as one frame.
     expect(inputSub!.publishCalls).toEqual([
-      { type: 'resize', cols: 99, rows: 40 },
       { type: 'resize', cols: 100, rows: 40 },
       { type: 'input', data: 'ab' },
     ]);
@@ -1602,7 +1597,7 @@ describe('HybridTerminalTransport — flush onto a still-subscribing input chann
     // subscription is still subscribing (it parks); frames 2+ are held in the chain
     // until it settles. Handing all frames over while one is parked is exactly the
     // transposition window the chain fixes.
-    expect(inputSub.publishCalls).toEqual([{ type: 'resize', cols: 99, rows: 40 }]);
+    expect(inputSub.publishCalls).toEqual([{ type: 'resize', cols: 100, rows: 40 }]);
     // Nothing is on the wire until the subscription becomes active.
     expect(inputSub.delivered).toEqual([]);
 
@@ -1611,7 +1606,6 @@ describe('HybridTerminalTransport — flush onto a still-subscribing input chann
     // The parked frame settles, the chain drains, and delivery preserves order —
     // adjacent inputs coalesced into one frame.
     expect(inputSub.delivered).toEqual([
-      { type: 'resize', cols: 99, rows: 40 },
       { type: 'resize', cols: 100, rows: 40 },
       { type: 'input', data: 'ab' },
     ]);

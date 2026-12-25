@@ -160,7 +160,7 @@ interface World {
 
 async function makeWorld(cols: number, rows: number): Promise<World> {
   const terminalManager = new TerminalManager(50000, cols);
-  const runner = Object.assign(new EventEmitter(), { stopAll: () => undefined });
+  const runner = Object.assign(new EventEmitter(), { stopAll: () => undefined, redraws: () => false, redraw: () => undefined });
   const registry = new WatchRegistry({ sweepIntervalMs: 0 });
   const viewers = { relay: new Viewer('relay', cols, rows), loopback: new Viewer('loopback', cols, rows), webrtc: new Viewer('webrtc', cols, rows) };
 
