@@ -1621,7 +1621,7 @@ PY`;
             key={selectedComputer ? `${selectedComputer.bridgeId}:${selectedComputer.terminalGeneration}` : undefined}
             workspacePath={workspacePath}
             ref={terminalRef}
-            transport={workspaceComputers && (!workspacePath || workspacePath === "Reconnecting") ? null : transport}
+            transport={transport}
             sessionId={selectedSessionId}
             bridgeId={selectedSession?.bridgeId ?? null}
             isRunning={selectedSession?.status === "running" && !selectedOffline}

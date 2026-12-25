@@ -26,12 +26,15 @@ function Notice({ text, error, hideAfter, onHide, onCopy }: { text: string; erro
   );
 }
 
-export function TerminalClipboardNotices({ paste, copy, onHidePaste, onHideCopy, onCopy }: {
+/** One column for all lines over the terminal. The box stays in the page while empty: screen readers announce only what changes inside it. */
+export function TerminalClipboardNotices({ input, paste, copy, onHideInput, onHidePaste, onHideCopy, onCopy }: {
+  input: string | null; onHideInput: () => void;
   paste: PasteNotice | null; copy: CopyNotice | null; onHidePaste: () => void; onHideCopy: () => void; onCopy: (text: string) => void;
 }) {
   const count = copy?.kind === "offer" ? [...copy.text].length : 0;
   return (
     <div role="status" onClick={event => event.stopPropagation()} className="pointer-events-none absolute right-3 top-3 z-10 flex max-w-[min(360px,calc(100%_-_24px))] flex-col items-end gap-2">
+      {input && <div data-testid="terminal-input-notice"><Notice text={input} error onHide={onHideInput} /></div>}
       {paste && <Notice text={paste.text} error={paste.tone === "error"} onHide={onHidePaste}
         hideAfter={paste.tone === "busy" ? undefined : paste.tone === "done" ? DONE_MS : ERROR_MS} />}
       {copy?.kind === "offer" && <Notice text={`${copy.session} wants to copy ${count.toLocaleString("en-US")} character${count === 1 ? "" : "s"}`}
