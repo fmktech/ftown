@@ -53,6 +53,8 @@ export const HOOKED_BUSY_STALE_MS = 120_000;
 export const NATIVE_WAKE_LEASE_MS = 30_000;
 /** Leading literals of every ftown-originated prompt (bridge or installed plugin). Trimmed prompts starting with one are injected. */
 export const INJECTED_PROMPT_PREFIXES = ['[ftown msg from ', '[ftown mail]', 'FTown mail may be available.'] as const;
+/** Claude starts a turn with this by itself when a background task ends. Nobody has answered anything then. */
+const TASK_ENDED_PREFIX = '<task-notification>';
 export const MAIL_WAKE_TEXT = `${INJECTED_PROMPT_PREFIXES[2]} If this prompt's hooks supplied [ftown mail], process that mail without reading it again. Otherwise run \`ftown harness mail read\` once; if no mail is returned, no action is needed.`;
 /** The opencode plugin's effective wake prompt; mirrored by the static asset (asset-tested). */
 export const OPENCODE_MAIL_WAKE_TEXT = `${INJECTED_PROMPT_PREFIXES[1]} You have new ftown mail — run \`ftown harness mail read\` to read it.`;
@@ -492,7 +494,7 @@ export class MailDeliveryService {
     const last = this.lastInjection.get(sessionId);
     if (rawPrompt.trim().length > 0) {
       const trimmed = rawPrompt.trim();
-      if (INJECTED_PROMPT_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) return true;
+      if ([...INJECTED_PROMPT_PREFIXES, TASK_ENDED_PREFIX].some((prefix) => trimmed.startsWith(prefix))) return true;
       const firstLine = last?.text.split('\n')[0]?.trim() ?? '';
       if (firstLine && trimmed.startsWith(firstLine)) return true;
       return false;

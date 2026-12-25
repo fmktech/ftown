@@ -106,6 +106,20 @@ test('a native-open socket waits for the authenticated answer; an optional peer 
   assert.equal(f.links.channel(peer.bridgeId), null);
 });
 
+test('a message that cannot be handled closes its link and nothing else', async t => {
+  const f = fixture(false, false);
+  t.after(() => f.links.closeAll());
+  const logged = t.mock.method(console, 'error', () => {});
+  const connect = () => f.links.ensure(peer, async () => ({ sdp: description }));
+  assert.equal(await connect(), true);
+  const fault = new Error('a fault of the handler');
+  f.links.setBinaryHandler(() => { throw fault; });
+  f.receive();
+  assert.equal(f.links.channel(peer.bridgeId), null);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.equal(logged.mock.calls[0].arguments.at(-1), fault);
+});
+
 test('a brief WebRTC disconnect preserves the channel while a sustained disconnect retires it', async t => {
   const f = fixture(false, false);
   t.after(() => f.links.closeAll());

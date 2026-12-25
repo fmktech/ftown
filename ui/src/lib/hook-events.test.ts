@@ -131,6 +131,18 @@ describe("current attention lifecycle", () => {
     expect(clearsManualInputNotice("Notification", { notification_type }, notice("agent_needs_input"))).toBe(false);
   });
 
+  it("keeps a permission question when Claude goes on by itself after a background agent", () => {
+    expect(clearsManualInputNotice("UserPromptSubmit", { prompt: "<task-notification>", injected: true }, notice("permission_prompt"))).toBe(false);
+  });
+
+  it("closes a permission question with a turn that leaves nothing which can ask", () => {
+    const over = { background_tasks: [] };
+    expect(clearsManualInputNotice("Stop", over, notice("permission_prompt"))).toBe(true);
+    expect(clearsManualInputNotice("Stop", { background_tasks: [{ id: "a", type: "subagent" }] }, notice("permission_prompt"))).toBe(false);
+    expect(clearsManualInputNotice("Stop", {}, notice("permission_prompt"))).toBe(false);
+    for (const type of ["elicitation_dialog", "agent_needs_input", "ask_user"] as const) expect(clearsManualInputNotice("Stop", over, notice(type))).toBe(false);
+  });
+
   it.each(["UserPromptSubmit", "beforeSubmitPrompt"])("lets %s clear non-explicit types but preserves explicit", (event) => {
     expect(clearsManualInputNotice(event, {}, notice("permission_prompt"))).toBe(true);
     expect(clearsManualInputNotice(event, {}, notice("elicitation_dialog"))).toBe(true);

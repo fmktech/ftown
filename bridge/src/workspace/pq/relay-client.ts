@@ -272,13 +272,17 @@ export class RelayClient {
           }
         },
       });
-      subscription.on('publication', ctx => { for (const listener of listeners) listener(ctx.data); });
       const lost = () => {
         if (this.subscriptions.get(entry.peer) !== subscription) return;
         this.removePeer(entry.peer);
         if (this.options.onChannelLost) this.options.onChannelLost(entry.peer);
         else this.stop('unauthorized');
       };
+      subscription.on('publication', ctx => {
+        // An exception that reaches the library ends every channel, and in Node the whole process.
+        try { for (const listener of listeners) listener(ctx.data); }
+        catch (error) { console.error('[Relay] Handling a message failed; its channel is closed:', error); lost(); }
+      });
       subscription.on('unsubscribed', ctx => { if (ctx.code !== 0) lost(); });
       subscription.on('error', ctx => {
         if (ctx.error.code === 103) lost();

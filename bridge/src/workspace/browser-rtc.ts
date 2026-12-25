@@ -62,7 +62,11 @@ class DirectCarrier implements ByteCarrier {
       const bytes = message instanceof ArrayBuffer ? new Uint8Array(message) : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
       if (bytes.byteLength > MAX_INBOUND_MESSAGE) return this.fail(new Error('Oversized browser session message'));
       const copy = new Uint8Array(bytes);
-      for (const listener of this.#data) listener(copy);
+      try { for (const listener of this.#data) listener(copy); }
+      catch (error) {
+        console.error('[Bridge] Handling browser session data failed; its connection is closed:', error);
+        this.fail(new Error('Browser session data could not be handled'));
+      }
     });
   }
 

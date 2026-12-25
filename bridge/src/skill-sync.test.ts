@@ -685,6 +685,32 @@ test('a record that could not be read again is not written', async t => {
   assert.equal(await readFile(path, 'utf8'), before);
 });
 
+// It goes back to the first text, and then takes the second one again, which the others have or had.
+for (const meets of ['C, which still has that text', 'B, which has changed it'] as const) test(`after a lost record an earlier version is chosen, and the first it meets is ${meets}`, async t => {
+  const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
+  const earlier = async (text: string) => {
+    const { versions } = await A.ask({ action: 'backups', name: 'pdf' }) as SkillBackupsAnswer;
+    for (const { id, path } of versions) if ((await readFile(join(A.home, path.slice(2), 'SKILL.md'), 'utf8')) === skill(text)) return A.share(undefined, { backup: id });
+    assert.fail(`no backup of ${text}`);
+  };
+  await A.share('all'); await rounds();
+  await A.edit('two'); await rounds();
+  await A.restart(() => rm(join(A.home, '.ftown/shared-skills.json')));
+  await earlier('one'); await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], ['one', 'two', 'two']);
+  const still = meets.startsWith('C');
+  away.add(still ? 'B' : 'A'); await B.edit('three'); await rounds();
+  away.clear(); away.add(still ? 'B' : 'C');
+  await earlier('two'); await rounds();
+  // Equal copies leave nothing to ask: it shares again, and a later edit comes like to anyone who has that text.
+  assert.deepEqual([await A.has(), (await A.states())[still ? 'C' : 'B']], ['two', still ? 'same' : 'here']);
+  away.clear(); await rounds();
+  assert.equal(await A.has(), still ? 'three' : 'two');
+  if (!still) return;
+  const { versions } = await A.ask({ action: 'backups', name: 'pdf' }) as SkillBackupsAnswer;
+  assert.ok((await Promise.all(versions.map(({ path }) => readFile(join(A.home, path.slice(2), 'SKILL.md'), 'utf8')))).includes(skill('two')), 'the copy before is in the backups');
+});
+
 test('one answer is enough after a lost record', async t => {
   const { A, B, rounds } = await network(t, 'A', 'B');
   await A.share('all');

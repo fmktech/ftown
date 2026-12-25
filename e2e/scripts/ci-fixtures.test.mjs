@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import * as nodeCrypto from 'node:crypto';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -167,6 +168,15 @@ test('freePorts goes on after a taken port and reports any other error', async t
   const picks = [taken, free];
   assert.deepEqual(await freePorts(1, () => picks.shift()), [free]);
   await assert.rejects(freePorts(1, () => 70_000), { code: 'ERR_SOCKET_BAD_PORT' });
+});
+
+test('the scripts also run when their folder is reached through a link', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ftown-linked-scripts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(path.join(repo, 'e2e/scripts'), path.join(dir, 'scripts'));
+  const run = (name, ...args) => execFileSync(process.execPath, [path.join(dir, 'scripts', name), ...args], { encoding: 'utf8', stdio: 'pipe' });
+  assert.match(run('free-ports.mjs', '2'), /^\d+\n\d+\n$/);
+  assert.throws(() => run('setup-browser-trust.mjs', '--unknown'), { status: 1 });
 });
 
 test('capture settings survive env.sh and the Playwright config', () => {

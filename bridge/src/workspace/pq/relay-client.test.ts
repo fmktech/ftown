@@ -129,3 +129,52 @@ test('publications arrive in order when the socket hands over several messages a
     assert.deepEqual(got, [1, 2, 3, 4, 5, 6, 7]);
   } finally { relay.close(); }
 });
+
+test('a message that cannot be handled closes only its own channel', async t => {
+  const [namespace, own, broken, healthy] = [id(), id(), id(), id()];
+  const channel = (peer: string) => client.relayPairChannel(namespace, own, peer);
+  let deliver = (_messages: object[]) => {};
+  class Socket {
+    onopen?: (event: object) => void; onmessage?: (event: { data: string }) => void;
+    constructor() {
+      deliver = messages => this.onmessage!({ data: messages.map(message => JSON.stringify(message)).join('\n') });
+      setTimeout(() => this.onopen!({}));
+    }
+    send(text: string) {
+      for (const line of text.split('\n')) {
+        const command = JSON.parse(line) as { id: number; connect?: object; subscribe?: object; unsubscribe?: object };
+        if (command.connect) setTimeout(() => deliver([{ id: command.id, connect: { client: 'c', version: '6' } }]));
+        if (command.subscribe) setTimeout(() => deliver([{ id: command.id, subscribe: {} }]));
+        if (command.unsubscribe) setTimeout(() => deliver([{ id: command.id, unsubscribe: {} }]));
+      }
+    }
+    close() {}
+  }
+  const states: string[] = [], lost: string[] = [];
+  const relay = new client.RelayClient({
+    brokerOrigin: 'https://broker.example', peers: [broken, healthy], identity: { namespace, peer: own, secret: id() }, websocket: Socket,
+    onState: state => states.push(state), onChannelLost: peer => lost.push(peer),
+    fetch: async () => Response.json({ url: 'wss://relay.example/connection/websocket', token: jwtLike, expiresAt: Date.now() + 60_000,
+      channels: [broken, healthy].map(peer => ({ peer, channel: channel(peer), token: jwtLike })) }),
+  });
+  t.after(() => relay.close());
+  const logged = t.mock.method(console, 'error', () => {});
+  const fault = new Error('a fault of the handler');
+  const [first, second] = await relay.connect();
+  let calls = 0;
+  first.onPublication(() => { calls++; throw fault; });
+  const got: unknown[] = [];
+  second.onPublication(data => got.push(data));
+  await Promise.all([first.ready(5_000), second.ready(5_000)]);
+  const publication = (peer: string, data: number) => ({ push: { channel: channel(peer), pub: { data } } });
+  deliver([publication(broken, 1), publication(broken, 2), publication(healthy, 3)]);
+  await new Promise(resolve => setImmediate(resolve));
+  deliver([publication(healthy, 4)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(got, [3, 4]);
+  assert.equal(calls, 1);
+  assert.deepEqual(lost, [broken]);
+  assert.deepEqual(states, ['connecting', 'connected']);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.equal(logged.mock.calls[0].arguments.at(-1), fault);
+});

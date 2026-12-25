@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { PushNotice } from './push-notifier.js';
-import { classifyAttentionHook, normalizeAttentionPrompt, promptSchema, sanitizeAttentionText, type Activity, type AttentionItem, type Resolution } from './attention-events.js';
+import { classifyAttentionHook, normalizeAttentionPrompt, promptSchema, sanitizeAttentionText, type Activity, type AttentionItem, type AttentionObservation, type Resolution } from './attention-events.js';
 import { ATTENTION_ITEM_WAIT_MAX_SECONDS, ATTENTION_PROMPT_LIMITS, type AttentionPrompt } from './attention-prompt-protocol.js';
+import { OpenCalls } from './open-calls.js';
 import { validateAttentionAnswer } from './attention-prompt.js';
 import { ESCALATION_NOTE_MAX, type AttentionAnsweredBy, type AttentionRoute, type AttentionRoutingFields, type AttentionRoutingStoreApi } from './coordination/contract-b.js';
 
@@ -113,6 +114,7 @@ export interface AttentionNotificationOptions {
   isSessionActive?: (sessionId: string) => Promise<boolean>;
   onIdleCanceled?: (sessionId: string) => void;
   onSubagentIdle?: (signal: SubagentIdleSignal, isCurrent: () => boolean) => Promise<void>;
+  maxOpenCalls?: number;
 }
 interface IdleTimer { cycleId: string; deadline: number; timer: ReturnType<typeof setTimeout> }
 
@@ -129,17 +131,32 @@ export class AttentionStore implements AttentionRoutingStoreApi {
   private idleTimers = new Map<string, IdleTimer>();
   /** Start of each session's current work period. In memory only: unknown after a restart until the next prompt. */
   private workStartedAt = new Map<string, string>();
+  private calls = new Map<string, OpenCalls>();
+  private readonly maxOpenCalls?: number;
   private notificationsStopped = false;
-  private notificationOptions: Required<Omit<AttentionNotificationOptions, 'onIdleCanceled' | 'onSubagentIdle'>> & Pick<AttentionNotificationOptions, 'onIdleCanceled' | 'onSubagentIdle'>;
+  private notificationOptions: Required<Omit<AttentionNotificationOptions, 'onIdleCanceled' | 'onSubagentIdle' | 'maxOpenCalls'>> & Pick<AttentionNotificationOptions, 'onIdleCanceled' | 'onSubagentIdle'>;
   constructor(private resolveDir: (sessionId: string) => string, private resolvedRetention = 500,
     private onNotification?: (sessionId: string, notice: PushNotice) => void,
     options: AttentionNotificationOptions = {}) {
+    this.maxOpenCalls = options.maxOpenCalls;
     this.notificationOptions = { now: Date.now, monotonicNow: () => performance.now(), schedule: setTimeout, cancel: clearTimeout,
       isSessionActive: async () => true, ...options };
   }
 
   private wakeItemWaiters(id: string): void {
     for (const wake of Array.from(this.itemWaiters.get(id) ?? [])) wake();
+  }
+  /** Follows the tool calls of a session and returns the open permission questions that this event settles. */
+  private settledQuestions(id: string, { callStarted, callFinished, noQuestionLeft, turn, fromAgent }: AttentionObservation, ledger: Ledger): StoredItem[] {
+    let calls = this.calls.get(id);
+    // Only in a session without any activity so far is it certain that no call goes on.
+    if (!calls) this.calls.set(id, calls = new OpenCalls(ledger.activity.state === 'unknown', this.maxOpenCalls));
+    const open = ledger.events.filter(event => event.type === 'permission_prompt' && !event.resolvedAt);
+    if (!fromAgent) calls.turnSeen(turn);
+    if (noQuestionLeft) return calls.ended(turn) ? open : [];
+    if (callStarted) calls.started(callStarted, turn);
+    const settled = callFinished ? calls.finished(callFinished) : [];
+    return open.filter(event => settled.includes(event.id));
   }
   private isExplicit(event: StoredItem): boolean {
     return event.type === 'agent_needs_input' || (event.type === 'ask_user' && !!event.prompt);
@@ -303,6 +320,7 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       const ledger = await this.load(id);
       const timestamp = new Date(this.notificationOptions.now()).toISOString();
       const notifications: PushNotice[] = [];
+      const settled = this.settledQuestions(id, observation, ledger);
       let idleDeadline: number | undefined;
       // A prompt always opens a new work period, also when it lands mid-turn.
       if (['UserPromptSubmit', 'beforeSubmitPrompt'].includes(eventName) || ((observation.activity === 'thinking' || observation.activity === 'tool_use')
@@ -332,6 +350,13 @@ export class AttentionStore implements AttentionRoutingStoreApi {
           resolvedAny = true; resolvedIds.push(event.id);
         }
       }
+      for (const event of settled) {
+        if (event.resolvedAt) continue;
+        event.resolvedAt = timestamp;
+        // No reason of its own: a version before this one could not read the file any more.
+        event.resolution = 'tool_complete';
+        resolvedAny = true; resolvedIds.push(event.id);
+      }
       let created = false;
       let recorded: StoredItem | undefined;
       if (observation.attention) {
@@ -357,7 +382,9 @@ export class AttentionStore implements AttentionRoutingStoreApi {
           ledger.events.push(recorded);
           created = true;
         }
+        if (recorded.type === 'permission_prompt') this.calls.get(id)?.asked(recorded.id);
       }
+      if (observation.resolve === 'session_end') this.calls.set(id, new OpenCalls(true, this.maxOpenCalls));
       this.prune(ledger, resolvedIds);
       await this.save(id, ledger);
       if (ledger.activity.state === 'idle' && ledger.idleCycle && !ledger.idleCycle.notifiedAt
