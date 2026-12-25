@@ -747,8 +747,7 @@ export class PeerLinks {
   /** For what is not the end of a dial: it says nothing against a recent refusal. Only the outcome of a later dial does. */
   private noteUnlessRefused(peerBridgeId: string, outcome: PeerDialOutcome): void {
     const last = this.failures.get(peerBridgeId);
-    const age = last ? Date.now() - last.at : -1;
-    if (last?.outcome === 'refused' && age >= 0 && age < DIAL_OUTCOME_MS) return;
+    if (last?.outcome === 'refused' && Math.abs(Date.now() - last.at) < DIAL_OUTCOME_MS) return;
     this.failures.set(peerBridgeId, { outcome, at: Date.now() });
   }
 

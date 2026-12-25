@@ -1005,6 +1005,8 @@ test('user discovery reaches introduced and broker dial options and exposes diag
   assert.equal(control.connectionError('desk'), 'Desk did not answer.');
   dial = { outcome: 'refused', at: Date.now() };
   assert.equal(control.connectionError('desk'), 'Desk refused the secure connection.');
+  dial = { outcome: 'no-signal', at: Date.now() + 1_000 }; // the clock was set back after the attempt
+  assert.equal(control.connectionError('desk'), 'Desk did not answer.');
   dial = { outcome: 'no-path', at: Date.now() - 600_000 };
   assert.equal(control.connectionError('desk'), 'No data connection to Desk.');
   dial = { outcome: 'no-path', at: 123 };

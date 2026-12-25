@@ -192,6 +192,19 @@ test('mail to a bridge that is still starting is retried shortly, without a main
   assert.deepEqual(await w.bodies('parent'), ['hello']);
 });
 
+test('a retry runs when its wait is over, although the computer\'s clock was set back meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = await world(t);
+  w.answer = () => ({ status: 503, body: { error: 'bridge starting' } });
+  const first = await w.outbox.sendMail('B', 'parent', mailInput('soon'));
+  await w.outbox.flush(); // the first attempt is over
+  assert.deepEqual([first.state, w.attempts.length], ['queued', 1]);
+  w.answer = undefined; w.now -= 1_000;
+  t.mock.timers.tick(5_050);
+  await w.outbox.close();
+  assert.deepEqual([w.attempts.length, await w.bodies('parent')], [2, ['soon']]);
+});
+
 test('a refusal is returned to a waiting sender and is not mailed as well', async t => {
   const w = await world(t);
   w.answer = () => ({ status: 404, body: { error: 'Session not found' } });
