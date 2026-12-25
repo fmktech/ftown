@@ -24,7 +24,7 @@ import "@xterm/xterm/css/xterm.css";
 export interface TerminalHandle {
   sendInput: (data: string) => void;
   focus: () => void;
-  refit: (options?: { forceResize?: boolean }) => void;
+  refit: () => void;
   /** Plain text of the terminal buffer (see terminalBufferText). "" before xterm is initialised. */
   getText: (options?: { maxLines?: number }) => string;
   /** Paste client text like xterm's own paste: normalises newlines, adds bracketed-paste markers when
@@ -187,7 +187,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const onInterruptRef = useRef(onInterrupt);
   const shellTypeRef = useRef(shellType);
   const sessionIdRef = useRef(sessionId);
-  const resizeBounceTimerRef = useRef<number | null>(null);
   const didScrollRef = useRef(false);
   const [scrolledUp, setScrolledUp] = useState(false);
   sessionIdRef.current = sessionId;
@@ -287,32 +286,12 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const ctrlVPastesHereRef = useRef<() => boolean>(() => false);
   ctrlVPastesHereRef.current = () => !!shellType && CLAUDE_CODE_SHELLS.has(shellType) && !!bridgeId && clipboard?.hostClipboard(bridgeId) === false;
 
-  const publishTerminalResize = (forceResize = false) => {
-    const term = xtermRef.current;
-    if (!term || !sessionIdRef.current) return;
-
-    if (resizeBounceTimerRef.current !== null) {
-      window.clearTimeout(resizeBounceTimerRef.current);
-      resizeBounceTimerRef.current = null;
-    }
-
-    if (forceResize && term.cols > 2) {
-      sendResizeRef.current(term.cols - 1, term.rows);
-      resizeBounceTimerRef.current = window.setTimeout(() => {
-        resizeBounceTimerRef.current = null;
-        if (xtermRef.current === term && sessionIdRef.current) {
-          sendResizeRef.current(term.cols, term.rows);
-        }
-      }, 120);
-      return;
-    }
-
-    sendResizeRef.current(term.cols, term.rows);
-  };
-
-  const fitAndSyncResize = (forceResize = false) => {
+  // Always the real size. A size sent for a moment only to provoke a redraw is a change the program inside sees too:
+  // bash erases a line of output above a prompt that ends at the edge, editors scroll.
+  const fitAndSyncResize = () => {
     fitAddonRef.current?.fit();
-    publishTerminalResize(forceResize);
+    const term = xtermRef.current;
+    if (term && sessionIdRef.current) sendResizeRef.current(term.cols, term.rows);
   };
 
   useImperativeHandle(ref, () => ({
@@ -325,8 +304,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       if (typeof term?.focus === "function") term.focus();
       else containerRef.current?.querySelector("textarea")?.focus();
     },
-    refit(options) {
-      fitAndSyncResize(options?.forceResize === true);
+    refit() {
+      fitAndSyncResize();
     },
     getText(options) {
       const term = xtermRef.current;
@@ -568,10 +547,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         container.removeEventListener("wheel", onWheel, { capture: true } as EventListenerOptions);
         viewport?.removeEventListener("wheel", onWheel, { capture: true } as EventListenerOptions);
       }
-      if (resizeBounceTimerRef.current !== null) {
-        window.clearTimeout(resizeBounceTimerRef.current);
-        resizeBounceTimerRef.current = null;
-      }
       scrollDisposable.dispose();
       linkProviderDisposable.dispose();
       resizeObserver.disconnect();
@@ -613,10 +588,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     // subscribe() tears down any previous subscription itself; the transport
     // attaches and delivers a full `screen` resync before incremental output.
     subscribe();
-    // A same-size resize is a no-op for tmux, so a switched-in terminal can
-    // keep a stale layout. Bounce cols by one and back to force a re-wrap
-    // and full redraw at the real window size.
-    fitAndSyncResize(true);
+    // If tmux has another size it redraws; if not, that screen is already right.
+    fitAndSyncResize();
 
     // Wire xterm input to the transport
     const dataDisposable = term.onData((data) => {
@@ -630,10 +603,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     return () => {
       dataDisposable.dispose();
       resizeDisposable.dispose();
-      if (resizeBounceTimerRef.current !== null) {
-        window.clearTimeout(resizeBounceTimerRef.current);
-        resizeBounceTimerRef.current = null;
-      }
     };
   }, [transport, sessionId, bridgeId, subscribe]);
 

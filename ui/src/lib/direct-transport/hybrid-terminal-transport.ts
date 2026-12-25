@@ -1635,13 +1635,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     entry.pendingInput = [];
     entry.pendingInputChars = 0;
 
-    if (resize) {
-      // Coalescing swallowed Terminal's deliberate cols-1→cols bounce, so emit
-      // it here: tmux only re-wraps on a size CHANGE, and the flushed resize
-      // must force a redraw for a correct first paint.
-      if (resize.cols > 1) this.dispatchResize(entry, resize.cols - 1, resize.rows);
-      this.dispatchResize(entry, resize.cols, resize.rows);
-    }
+    if (resize) this.dispatchResize(entry, resize.cols, resize.rows);
     for (const data of input) this.dispatchInput(entry, data, typed);
   }
 
