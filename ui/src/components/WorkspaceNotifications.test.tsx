@@ -15,6 +15,8 @@ it("notifies once for a new human attention item in a background workspace after
   }
   vi.stubGlobal("Notification", BrowserNotification);
   vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now);
   const openInbox = vi.fn();
   const entry = (id: string, receivedAt: number, route?: "parent") => ({
     session: { id }, notice: { attentionId: id, receivedAt, route },

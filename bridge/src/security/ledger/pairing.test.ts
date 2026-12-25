@@ -179,7 +179,7 @@ test('the independent forger reproduces the real wire format and proof (so the r
 
 // ---- Link, request, code ------------------------------------------------------------------------------------------------------
 
-test('createBridgePairRequest: random 32-byte requestId and secret, default and maximum lifetime of 10 minutes', async () => {
+test('createBridgePairRequest: random 32-byte requestId and secret, default and maximum lifetime of 10 minutes', async t => {
   const { identity, auth, link } = await newBridge();
   assert.equal(link.request.version, 2);
   assert.equal(Buffer.from(link.request.requestId, 'base64url').length, 32);
@@ -194,9 +194,8 @@ test('createBridgePairRequest: random 32-byte requestId and secret, default and 
   assert.notEqual(again.secret, link.secret);
   assert.equal(createBridgePairRequest({ ...base, now: NOW, lifetimeMs: 600000 }).request.expiresAt, NOW + 600000);
   assert.equal(createBridgePairRequest({ ...base, now: NOW, lifetimeMs: 1 }).request.expiresAt, NOW + 1);
-  const before = Date.now();
-  const live = createBridgePairRequest(base).request.expiresAt;
-  assert.ok(live >= before + PAIR_LIFETIME_MS && live <= Date.now() + PAIR_LIFETIME_MS);
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  assert.equal(createBridgePairRequest(base).request.expiresAt, NOW + PAIR_LIFETIME_MS);
   assert.equal(createBridgePairRequest({ ...base, label: ch(0xe9).repeat(200) }).request.label.length, 200);
   for (const bad of [
     { lifetimeMs: 600001 }, { lifetimeMs: 0 }, { lifetimeMs: -1 }, { lifetimeMs: 1.5 }, { lifetimeMs: Number.NaN }, { now: -1 }, { now: 1.5 },
