@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 
 /** Cursor CLI hook events with reliable CLI support (see cursor.com/docs/hooks). */
 const CURSOR_HOOK_EVENTS = [

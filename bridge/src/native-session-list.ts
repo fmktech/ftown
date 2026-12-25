@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { readdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join, resolve } from 'node:path';
 import { claudeProjectSlug } from './usage-collector.js';
 

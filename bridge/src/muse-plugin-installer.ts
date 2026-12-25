@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join, relative } from 'node:path';
 
 /** Plugin id of the bundled ftown Muse plugin (bridge/muse-plugin). */

@@ -1,4 +1,4 @@
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { isAbsolute, join } from 'node:path';
 
 /**

@@ -1,6 +1,6 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 
 export function canonicalNotifyPath(): string { return join(homedir(), '.ftown', 'notify.sh'); }
 

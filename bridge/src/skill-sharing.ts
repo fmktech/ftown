@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, cp, lstat, mkdir, open, readlink, realpath, readdir, rename, rm, rmdir, symlink, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';

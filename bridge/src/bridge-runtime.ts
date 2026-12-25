@@ -16,7 +16,8 @@ import { TicketNotificationInbox, deliverTicketNotifications } from './ticket-no
 import { Command as Commander, CommanderError } from 'commander';
 import { v4 as uuidv4 } from 'uuid';
 import { resolve, dirname, join } from 'node:path';
-import { hostname as osHostname, networkInterfaces, homedir } from 'node:os';
+import { hostname as osHostname, networkInterfaces } from 'node:os';
+import { homedir } from './home.js';
 import { fileURLToPath } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, realpathSync, chmodSync, renameSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';

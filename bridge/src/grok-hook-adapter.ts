@@ -4,12 +4,14 @@ import { access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import type { GrokHookPayload, HookAdapter, HookEnvironment, JsonObject, JsonValue } from './hook-contract.js';
+import { homeOf } from './home.js';
 
 const POINTER = '[ftown mail truncated: run `ftown sessions inbox --all --peek` to read the full messages]';
 
 async function findFtown(env: HookEnvironment): Promise<string | undefined> {
   const paths = (process.env.PATH ?? '').split(delimiter).map((dir) => join(dir || '.', 'ftown'));
-  if (env.HOME) paths.push(join(env.HOME, '.ftown', 'bin', 'ftown'));
+  const home = homeOf(env);
+  if (home) paths.push(join(home, '.ftown', 'bin', 'ftown'));
   for (const path of paths) {
     try { await access(path, constants.X_OK); return path; } catch { /* try next */ }
   }

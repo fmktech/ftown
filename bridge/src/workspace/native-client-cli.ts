@@ -1,5 +1,5 @@
 import { mkdir, lstat, realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir } from '../home.js';
 import { join, resolve } from 'node:path';
 import { Command, CommanderError } from 'commander';
 import { lanAddress, type PeerLanAddress } from '../peer-lan-address.js';

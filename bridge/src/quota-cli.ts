@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // `ftown-quota`: subscription allowance left per harness, routing advice, the models each offers,
 // and the user's model-routing tiers for a router agent.
-import os from 'node:os';
+import { homedir } from './home.js';
 import { accountEnv, loadAccounts, type HarnessAccount } from './accounts.js';
 import { isCliEntry } from './cli-entry.js';
 import {
@@ -731,7 +731,7 @@ export async function loadRealQuotaDeps(): Promise<QuotaDeps> {
     loadRouting: routingConfigModule.loadRoutingConfig,
     annotate: annotateModule.annotateTiers,
     now: () => new Date(),
-    homeDir: os.homedir(),
+    homeDir: homedir(),
   };
 }
 

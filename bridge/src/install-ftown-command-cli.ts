@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join, sep } from 'node:path';
 import { CLI_LAUNCHERS, REQUIRED_RUNTIME_FILES, RUNTIME_DIRECTORIES, RUNTIME_INVENTORY_FILE, parseRuntimeInventory } from './installation-manifest.js';
 import { assertNoSymlinks, copyProductionDependencies, copyRuntimeTree } from './production-dependencies.js';

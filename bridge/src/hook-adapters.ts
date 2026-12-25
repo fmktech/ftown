@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { grokHookAdapter } from './grok-hook-adapter.js';
+import { homeOf } from './home.js';
 import type {
   AntigravityHookPayload,
   AntigravityLifecycleEventName,
@@ -152,7 +153,7 @@ function runSecureProxy(cli: string, request: string, env: HookEnvironment): Pro
 
 /** The installed `ftown` CLI is the secure bridge client; HOME keeps tests isolated. */
 function resolveSecureCli(env: HookEnvironment): string | undefined {
-  const homeCli = env.HOME ? join(env.HOME, '.ftown', 'bin', 'ftown') : undefined;
+  const homeCli = homeOf(env) ? join(homeOf(env)!, '.ftown', 'bin', 'ftown') : undefined;
   if (homeCli && existsSync(homeCli)) return homeCli;
   return 'ftown';
 }
@@ -289,7 +290,7 @@ export const notifyAdapter: HookAdapter = async ({ input, env, post }) => {
   let sessionId = env.FTOWN_SESSION_ID;
   let source: HookSessionSource | undefined = sessionId ? 'env' : undefined;
   if (!sessionId && native) {
-    const resolved = resolveRegistrySession(native, env.HOME);
+    const resolved = resolveRegistrySession(native, homeOf(env));
     if (resolved) {
       sessionId = resolved.sessionId;
       source = resolved.source;
@@ -356,7 +357,7 @@ function resolveFtownCli(env: HookEnvironment): string | undefined {
     const candidate = join(directory || '.', 'ftown');
     if (existsSync(candidate)) return candidate;
   }
-  const homeCli = env.HOME ? join(env.HOME, '.ftown', 'bin', 'ftown') : undefined;
+  const homeCli = homeOf(env) ? join(homeOf(env)!, '.ftown', 'bin', 'ftown') : undefined;
   return homeCli && existsSync(homeCli) ? homeCli : undefined;
 }
 

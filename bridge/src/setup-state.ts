@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { REQUIRED_SETUP_ASSETS, RUNTIME_INVENTORY_FILE, parseRuntimeInventory } from './installation-manifest.js';
 export { REQUIRED_SETUP_ASSETS } from './installation-manifest.js';
 import { opencodeSkillsDir } from './install-ftown-skill.js';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join, relative } from 'node:path';
 
 export interface SetupState { schema: 1; packageVersion?: string; completedMigrations: string[] }

@@ -3,7 +3,8 @@
  * Local bridge harness — talks to ftown-bridge LocalApiServer via ~/.ftown/bridge.json
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
+import { homedir } from './home.js';
 import { join, resolve } from 'node:path';
 import { Command, CommanderError } from 'commander';
 import { api, loadPointer, bridgePointerPath, listSessions, resolveSessionId, fetchInbox, fetchInboxPage, readInboxForCli, sessionApiAt, describeMailReceipt, type MailReceipt } from './cli-client.js';

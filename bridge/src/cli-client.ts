@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { localApplication } from './security/bridge/local-client.js';
 import { applicationJson } from './security/bridge/security.js';
 import type { ApplicationJson } from './security/protocol.js';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join } from 'node:path';
 import { formatMailMessage, type BridgePointer, type Session, type MailMessage } from './wire-types.js';
 import { resolveDefaultDataDir, resolveFtownHome } from './ftown-home.js';

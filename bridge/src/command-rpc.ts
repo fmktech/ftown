@@ -11,7 +11,7 @@ import type { ApplicationJson, DashboardEventPosition, VerifiedApplication } fro
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { ledgerChainPage, ledgerHeadAnswer, parseLedgerChainQuery, parseLedgerHeadQuery, type HeldLedger } from './security/bridge/ledger-rpc.js';
 import { appendFileSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { listNativeSessions } from './native-session-list.js';

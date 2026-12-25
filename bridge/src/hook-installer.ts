@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, realpathSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
 import { delimiter, join, dirname } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { claudeConfigDir } from './config-dirs.js';
 
 // Claude ignores a settings file with a hook name it does not know, the user's own settings in it included. Before you add a name here,
