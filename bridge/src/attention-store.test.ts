@@ -1043,3 +1043,54 @@ test('poll deadlines use elapsed time across wall steps', { timeout: 10_000 }, a
     assert.equal((await wait).events.length, 0);
   }
 });
+
+/** The hooks of Claude Code 2.1.358 as recorded; a permission question names no tool call, and a refused call reports nothing. */
+const call = (event: 'PreToolUse' | 'PostToolUse', id: string, extra = {}) => [event, { tool_name: 'Bash', tool_use_id: id, ...extra }] as const;
+const stop = (background_tasks?: unknown) => ['Stop', { stop_hook_active: false, ...(background_tasks === undefined ? {} : { background_tasks }) }] as const;
+const asks = ['Notification', { message: 'Claude needs your permission', notification_type: 'permission_prompt' }] as const;
+type Hook = readonly [string, Record<string, unknown>];
+const openAfter = async (store: AttentionStore, ...hooks: Hook[]) => {
+  for (const [event, data] of hooks) await store.record('s1', event, data);
+  return (await store.list('s1')).events.length;
+};
+
+test('a permission question that was refused or lapsed closes with the end of the turn', async t => {
+  const f = await fixture(t);
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'refused'), asks, call('PreToolUse', 'next'), call('PostToolUse', 'next')), 1,
+    'another call that goes on proves nothing');
+  await f.store.record('s1', 'UserPromptSubmit', {}, { promptOrigin: 'injected' });
+  assert.equal(await openAfter(f.store, stop()), 1, 'a version that does not list its tasks proves nothing');
+  assert.equal(await openAfter(f.store, stop([{ id: 'a', type: 'subagent', status: 'running' }])), 1, 'a background agent may be the one that asks');
+  assert.equal(await openAfter(f.store, stop([{ id: 'a', type: 'something new' }])), 1);
+  assert.equal(await openAfter(f.store, stop([{ id: 'b', type: 'shell', status: 'running' }])), 0);
+  assert.equal((await f.store.list('s1', { includeResolved: true })).events[0].resolution, 'tool_complete');
+});
+
+test('the end of a turn closes permission questions only', async t => {
+  const f = await fixture(t);
+  await f.store.record('s1', 'Notification', notice('Choose', { notification_type: 'agent_needs_input' }));
+  await f.store.record('s1', 'Notification', notice('Fill in', { notification_type: 'elicitation_dialog' }));
+  assert.equal(await openAfter(f.store, asks, stop([])), 2);
+});
+
+test('a permission question closes once every call that went on when it came has finished', async t => {
+  const f = await fixture(t);
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'a'), call('PreToolUse', 'b'), asks, call('PreToolUse', 'later'),
+    call('PostToolUse', 'later'), call('PostToolUse', 'a')), 1, 'b may still wait for the answer');
+  assert.equal(await openAfter(f.store, call('PostToolUse', 'b')), 0);
+  // The question of a background agent comes after the end of the turn that started it.
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'sub', { agent_id: 'x' }), stop([{ id: 'x', type: 'subagent', status: 'running' }]), asks), 1);
+  assert.equal(await openAfter(f.store, call('PostToolUse', 'sub', { agent_id: 'x' })), 0);
+  // A repeated question is one item, which then waits for the calls of both.
+  assert.equal(await openAfter(f.store, call('PreToolUse', 'c'), asks, call('PreToolUse', 'd'), asks, call('PostToolUse', 'c')), 1);
+  assert.equal(await openAfter(f.store, call('PostToolUse', 'd')), 0);
+});
+
+test('a bridge that starts in the middle of a turn closes no question before the turn ends', async t => {
+  const f = await fixture(t);
+  await openAfter(f.store, call('PreToolUse', 'before the start'));
+  const store = new AttentionStore(f.resolve);
+  assert.equal(await openAfter(store, call('PreToolUse', 'other'), asks, call('PostToolUse', 'other')), 1);
+  assert.equal(await openAfter(store, stop([])), 0);
+  assert.equal(await openAfter(store, call('PreToolUse', 'e'), asks, call('PostToolUse', 'e')), 0);
+});

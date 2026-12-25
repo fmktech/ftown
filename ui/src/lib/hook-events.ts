@@ -1,5 +1,6 @@
 import { parseAttentionPrompt, promptFromAskUserQuestionInput } from "../../../bridge/src/attention-prompt";
 import type { AttentionAnswerChannel, AttentionPrompt } from "../../../bridge/src/attention-prompt-protocol";
+import { noQuestionLeft } from "../../../bridge/src/turn-over";
 
 export type HookActivity = "thinking" | "tool_use" | "idle";
 
@@ -197,6 +198,7 @@ export function clearsManualInputNotice(
     return data.notification_type === "elicitation_complete"
       || data.notification_type === "elicitation_response";
   }
+  if (currentNotice?.type === "permission_prompt" && noQuestionLeft(eventName, data)) return true;
   return eventName === "PostToolUse"
     || eventName === "postToolUse"
     || eventName === "postToolUseFailure";
