@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, renameSync, statfsSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, renameSync, statfsSync, statSync } from 'node:fs';
 import { cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from './home.js';
@@ -22,7 +22,7 @@ function sizeOf(folder: string): number {
   return files.reduce((sum, file) => sum + lstatSync(join(folder, file)).size, 0);
 }
 export type Room = (path: string) => { disk: number; free: number };
-const roomAt: Room = path => { const { bavail, bsize } = statfsSync(path); return { disk: lstatSync(path).dev, free: bavail * bsize }; };
+export const roomAt: Room = path => { const { bavail, bsize } = statfsSync(path); return { disk: statSync(path).dev, free: bavail * bsize }; };
 
 /** Before the download, and again before the bridge ends. `copies`: how many more versions will lie in ~/.ftown at the same time. */
 function assertRoom(copies: number, cache: boolean, home: string, room: Room): void {
@@ -127,7 +127,7 @@ export function backBeforeStart(person: boolean, home = homedir(), say: (line: s
 }
 
 /** `ftown setup --previous`: by hand, without a network. */
-export function setupPrevious(home = homedir()): string {
+export function setupPrevious(home = homedir(), say: (line: string) => void = line => console.warn(line)): string {
   assertUpdateReservationAllowed(home);
   const release = acquireSetupLock(home);
   try {
@@ -135,7 +135,8 @@ export function setupPrevious(home = homedir()): string {
     if (back === 'nothing') throw new Error('No other version is saved here. Install one with: npx ftown@VERSION setup');
     if (back === 'data') throw new Error(`The installed version has changed data that the saved one cannot read. Repair the installed one: npx ftown@${installed ?? 'latest'} setup --repair`);
     // Otherwise the next automatic update would install it again.
-    if (installed) try { writeAttempt(home, { schema: 1, version: installed, from: back.version, at: new Date().toISOString() }); } catch { /* The version is back all the same. */ }
+    if (installed) try { writeAttempt(home, { schema: 1, version: installed, from: back.version, at: new Date().toISOString() }); }
+    catch (error) { say(`ftown: ${installed} could not be marked as tried, so an automatic update can install it again: ${error instanceof Error ? error.message : String(error)}`); }
     return back.version;
   } finally { release(); }
 }

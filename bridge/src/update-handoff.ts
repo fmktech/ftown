@@ -20,13 +20,18 @@ function privateDir(path: string): void {
   const s = lstatSync(path);
   if (!s.isDirectory() || s.isSymbolicLink() || (s.mode & 0o077) || (process.getuid && s.uid !== process.getuid()) || realpathSync(path) !== resolve(path)) throw new Error('Unsafe update directory');
 }
+/** What a start and a setup ask of ~/.ftown: a real folder of this user. The home may be reached through a link. */
+function assertOwnDir(path: string): void {
+  const s = lstatSync(path);
+  if (!s.isDirectory() || s.isSymbolicLink() || (process.getuid && s.uid !== process.getuid())) throw new Error('Unsafe update directory');
+}
 function privateRead(path: string): unknown {
   const s = lstatSync(path);
   if (!s.isFile() || s.isSymbolicLink() || (s.mode & 0o077) || (process.getuid && s.uid !== process.getuid()) || s.size > 65_536) throw new Error('Unsafe update file');
   return JSON.parse(readFileSync(path, 'utf8')) as unknown;
 }
-function atomic(path: string, value: unknown): void {
-  const dir = dirname(path); privateDir(dir);
+function atomic(path: string, value: unknown, assertDir = privateDir): void {
+  const dir = dirname(path); assertDir(dir);
   if (existsSync(path)) privateRead(path);
   const tmp = join(dir, `.update-${randomUUID()}.tmp`);
   const fd = openSync(tmp, 'wx', 0o600);
@@ -108,8 +113,8 @@ export function readAttempt(home: string): UpdateAttempt | null | 'unreadable' {
     return value?.schema === 1 && typeof value.version === 'string' && typeof value.from === 'string' ? value as UpdateAttempt : 'unreadable';
   } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable'; }
 }
-/** The home may be reached through a link. */
-export function writeAttempt(home: string, attempt: UpdateAttempt): void { atomic(attemptPath(realpathSync(home)), attempt); }
+/** It holds no secret, and every home that can be started from needs it. */
+export function writeAttempt(home: string, attempt: UpdateAttempt): void { atomic(attemptPath(realpathSync(home)), attempt, assertOwnDir); }
 export function clearAttempt(home: string): void { rmSync(attemptPath(home), { force: true }); }
 
 let processContext: Context | null = null;
@@ -161,8 +166,7 @@ export function assertUpdateReservationAllowed(home: string): void {
     if (process.env.FTOWN_UPDATE_CONTEXT || process.env.FTOWN_UPDATE_CAPABILITY) throw new Error('Invalid update context');
     return;
   }
-  const directory = lstatSync(ftown);
-  if (!directory.isDirectory() || directory.isSymbolicLink() || (process.getuid && directory.uid !== process.getuid())) throw new Error('Unsafe update directory');
+  assertOwnDir(ftown);
   try { lstatSync(join(ftown, 'update-reservation.guard')); withLockGuard(actualHome, () => undefined); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const lock = readLock(actualHome); const context = authorizedContext();

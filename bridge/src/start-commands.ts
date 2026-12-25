@@ -71,11 +71,15 @@ export function beginUpgrade(home = homedir(), version = packageVersion(), clock
   };
   return {
     commit(installed) {
+      const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
+      let kept = false;
       if (installed) try {
         clearFolder(runtimeFolder('saved', home));
         renameSync(savedRuntime, runtimeFolder('saved', home));
-        writeAttempt(home, { schema: 1, version: installed, from: version, at: new Date().toISOString() });
-      } catch (error) { console.warn(`ftown: the version before could not be kept: ${error instanceof Error ? error.message : String(error)}`); }
+        kept = true;
+      } catch (error) { console.warn(`ftown: the version before could not be kept: ${reason(error)}`); }
+      if (installed && kept) try { writeAttempt(home, { schema: 1, version: installed, from: version, at: new Date().toISOString() }); }
+      catch (error) { console.warn(`ftown: ${version} is kept, but does not come back by itself: ${reason(error)}. If ${installed} does not start, run: ftown setup --previous`); }
       cleanup();
     },
     async rollback() {

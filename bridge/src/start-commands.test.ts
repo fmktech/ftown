@@ -159,8 +159,8 @@ test('version ordering uses semantic version precedence', async () => {
   assert.throws(() => isNewerVersion('1.0.0;bad', '1.0.0'));
 });
 
-test('filesystem rollback restores readiness and preserves a concurrent ready installation', async () => {
-  const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+for (const mode of [0o700, 0o755]) test(`filesystem rollback restores readiness and preserves a concurrent ready installation (~/.ftown ${mode.toString(8)})`, async t => {
+  const { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { dirname, join, relative } = await import('node:path');
   const { beginUpgrade } = await import('./start-commands.js');
@@ -182,6 +182,7 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
     const statePath = join(home, '.ftown', 'setup-state.json');
     const entryPath = join(home, '.ftown', 'cli', 'dist', 'ftown-cli.js');
     const originalState = readFileSync(statePath, 'utf8');
+    chmodSync(join(home, '.ftown'), mode);
     let time = 0; let releaseHolder: (() => void) | undefined;
     const tx = beginUpgrade(home, '1.2.3', {
       now: () => time,
@@ -202,6 +203,13 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
     assert.equal(readFileSync(join(home, '.ftown', 'cli-saved', 'dist', 'ftown-cli.js'), 'utf8'), 'original');
     const { from, version } = JSON.parse(readFileSync(join(home, '.ftown', 'update-attempt.json'), 'utf8'));
     assert.deepEqual([from, version], ['1.2.3', '1.2.4']);
+    // Without the mark it is kept all the same, and each has its own words.
+    rmSync(join(home, '.ftown', 'update-attempt.json')); mkdirSync(join(home, '.ftown', 'update-attempt.json'));
+    const said = t.mock.method(console, 'warn', () => {});
+    beginUpgrade(home, '1.2.3').commit('1.2.4');
+    assert.match(said.mock.calls.map(call => String(call.arguments[0])).join('\n'), /^ftown: 1\.2\.3 is kept, but does not come back by itself: .*If 1\.2\.4 does not start, run: ftown setup --previous$/);
+    said.mock.restore(); rmSync(join(home, '.ftown', 'update-attempt.json'), { recursive: true });
+    assert.equal(readFileSync(join(home, '.ftown', 'cli-saved', 'dist', 'ftown-cli.js'), 'utf8'), 'original');
     assert.equal(readdirSync(join(home, '.ftown')).filter(name => name.startsWith('.startup-upgrade-')).length, 0);
     const next = beginUpgrade(home, '1.2.3');
     writeFileSync(entryPath, 'concurrent');

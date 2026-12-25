@@ -1,6 +1,6 @@
 import '../../scripts/test-env/isolate-process.mjs';
 import assert from 'node:assert/strict';
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -9,7 +9,7 @@ import { runtimeFolder, wholeVersion, type RuntimeFolder } from './runtime-folde
 import { acquireSetupLock, readSetupState, SETUP_MIGRATION_IDS, writeSetupState } from './setup-state.js';
 import { clearAttempt, readAttempt, writeAttempt } from './update-handoff.js';
 import type { PreparedRelease } from './update-runtime-contract.js';
-import { backBeforeStart, goBack, prepareWithWayBack, putBackPrevious, readyNow, saveInstalled, setupPrevious, UpdateNotBegun, wasTried, type Room } from './way-back.js';
+import { backBeforeStart, goBack, prepareWithWayBack, putBackPrevious, readyNow, roomAt, saveInstalled, setupPrevious, UpdateNotBegun, wasTried, type Room } from './way-back.js';
 
 const known = [...SETUP_MIGRATION_IDS], OLD = '1.0.0', NEW = '2.0.0';
 function fixture(t: TestContext) {
@@ -109,19 +109,35 @@ test('a start with nobody there tries the new version once more and then goes ba
   readyNow(OLD, f.home); assert.equal(readAttempt(f.home), null);
 });
 
-test('a home that is reached through a link goes back like any other', t => {
-  const f = fixture(t), outer = mkdtempSync(join(tmpdir(), 'ftown-link-')), home = join(outer, 'home');
-  t.after(() => rmSync(outer, { recursive: true, force: true }));
-  symlinkSync(f.home, home);
-  f.updated();
-  const said: string[] = [], say = (line: string) => { said.push(line); };
-  assert.equal(backBeforeStart(false, home, say), false, 'one more chance');
-  assert.equal(backBeforeStart(false, home, say), true);
-  assert.deepEqual(said, [`ftown: ${NEW} did not get ready, so ${OLD} is installed again.`]);
-  assert.deepEqual(f.folders(), { cli: OLD, failed: NEW });
-  rmSync(f.folder('failed'), { recursive: true }); f.updated(); clearAttempt(home);
-  assert.equal(setupPrevious(home), OLD); assert.equal(wasTried(NEW, home), true);
-  readyNow(NEW, home); assert.equal(readAttempt(home), null);
+for (const [where, linked, mode] of [['a home that is reached through a link', true, 0o700], ['a ~/.ftown with other rights', false, 0o755], ['both', true, 0o775]] as const) {
+  test(`${where}: a start and a setup by hand go back like anywhere else`, t => {
+    const f = fixture(t), outer = mkdtempSync(join(tmpdir(), 'ftown-link-')), home = linked ? join(outer, 'home') : f.home;
+    t.after(() => rmSync(outer, { recursive: true, force: true }));
+    if (linked) symlinkSync(f.home, home);
+    f.updated(); chmodSync(join(f.home, '.ftown'), mode);
+    const said: string[] = [], say = (line: string) => { said.push(line); };
+    assert.equal(backBeforeStart(false, home, say), false, 'one more chance');
+    assert.equal(backBeforeStart(false, home, say), true);
+    assert.deepEqual(said, [`ftown: ${NEW} did not get ready, so ${OLD} is installed again.`]);
+    assert.deepEqual(f.folders(), { cli: OLD, failed: NEW });
+    rmSync(f.folder('failed'), { recursive: true }); f.put('saved', OLD); f.put('cli', NEW); f.record(NEW); clearAttempt(home);
+    assert.equal(setupPrevious(home, say), OLD); assert.equal(wasTried(NEW, home), true); assert.equal(said.length, 1);
+    assert.equal(statSync(join(home, '.ftown/update-attempt.json')).mode & 0o777, 0o600);
+    readyNow(NEW, home); assert.equal(readAttempt(home), null);
+  });
+}
+
+test('by hand the version is back also when it cannot be noted that the other one was tried, and that is said', t => {
+  const f = fixture(t); f.updated(); clearAttempt(f.home); mkdirSync(join(f.home, '.ftown/update-attempt.json'));
+  const said: string[] = [];
+  assert.equal(setupPrevious(f.home, line => { said.push(line); }), OLD);
+  assert.equal(said.length, 1); assert.match(said[0], /2\.0\.0 could not be marked as tried, so an automatic update can install it again/);
+});
+
+test('the room is that of the disk where a link leads', t => {
+  const f = fixture(t), link = join(f.home, 'link'); symlinkSync('/dev', link);
+  assert.notEqual(statSync('/dev').dev, statSync(f.home).dev);
+  assert.equal(roomAt(link).disk, statSync('/dev').dev);
 });
 
 test('by hand the version before comes back, run by its own code, and is not replaced again by itself', async t => {
