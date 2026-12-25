@@ -1,4 +1,5 @@
 import type { ProcessRunner } from './claude-runner.js';
+import { SCREEN_REDRAWN, SCREEN_RESET } from './protocol/terminal-screen.js';
 import type { SessionStore } from './session-store.js';
 import type { TerminalManager } from './terminal-manager.js';
 import { TerminalPump, type TerminalPumpDeps } from './terminal-pump.js';
@@ -11,20 +12,11 @@ const ATTACH_SCROLLBACK_LINES = 20000;
  * Centrifugo frame under websocket_message_size_limit.
  */
 const MAX_SCREEN_DUMP_BYTES = 2_500_000;
-/**
- * RIS (full reset), sent in-band at the head of every screen. A viewer resets
- * its terminal when a screen arrives, but that reset is synchronous while its
- * terminal parses writes asynchronously: output received just before the screen
- * is still queued and would be painted AFTER the reset, under the screen's
- * content (wrong cursor, repeated text, later lines overwritten). Carrying the
- * reset inside the data orders it after everything the viewer queued earlier.
- */
-const SCREEN_RESET = '\x1bc';
 
 export interface TerminalOutputDeps {
   store: TerminalPumpDeps['store'] & Pick<SessionStore, 'setPendingTerminalFlush'>;
   terminalManager: Pick<TerminalManager, 'write' | 'destroy' | 'serialize' | 'whenParsed'>;
-  runner: Pick<ProcessRunner, 'on' | 'stopAll'>;
+  runner: Pick<ProcessRunner, 'on' | 'stopAll' | 'redraws' | 'redraw'>;
   /** Fan-out to direct peers and, when remotely watched, Centrifugo. */
   router: {
     hasAttachedPeers(sessionId: string): boolean;
@@ -63,11 +55,16 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
   // terminal.log readers (screen/grep fallbacks, clear) see pending output too.
   store.setPendingTerminalFlush((sessionId) => pump.flush(sessionId));
 
+  const head = (sessionId: string): string => runner.redraws(sessionId) ? SCREEN_RESET + SCREEN_REDRAWN : SCREEN_RESET;
+
   return {
     pump,
 
     attachScreen(sessionId, deliver) {
-      pump.snapshot(sessionId, () => deliver(SCREEN_RESET + (terminalManager.serialize(sessionId, ATTACH_SCROLLBACK_LINES) ?? '')));
+      pump.snapshot(sessionId, () => {
+        deliver(head(sessionId) + (terminalManager.serialize(sessionId, ATTACH_SCROLLBACK_LINES) ?? ''));
+        runner.redraw(sessionId);
+      });
     },
 
     publishScreenDump(sessionId) {
@@ -75,7 +72,9 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
         // Phase 1: viewport-only dump (~rows*cols bytes) for instant render.
         const viewportRaw = terminalManager.serialize(sessionId, 0);
         if (viewportRaw) {
-          router.publishTerminalScreen(sessionId, SCREEN_RESET + viewportRaw);
+          router.publishTerminalScreen(sessionId, head(sessionId) + viewportRaw);
+          // Its output comes after this turn, so after phase 2 as well.
+          runner.redraw(sessionId);
         }
 
         // Phase 2: full dump with scrollback. Client re-renders on top of phase 1.
@@ -87,7 +86,7 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
         }
         if (!raw) return;
         if (raw === viewportRaw) return;
-        router.publishTerminalScreen(sessionId, SCREEN_RESET + raw);
+        router.publishTerminalScreen(sessionId, head(sessionId) + raw);
       });
     },
 

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { refreshDeviceRoster } from './workspace-connection';
-import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
+import { INVITATION_WAIT_MS, openPair, refreshDeviceRoster } from './workspace-connection';
+import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
+import { RelayAuthorizationError, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { StoredDevice } from './device-store';
 import { ML_DSA_87_PUBLIC_BYTES, ML_DSA_87_SPKI_PREFIX } from '../../../../bridge/src/workspace/pq/ledger-core';
 
@@ -14,8 +15,8 @@ const relayPeers: string[] = [];
 const relayFailure = vi.fn<(peer: string) => Error | undefined>();
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser' }) }));
-vi.mock('../../../../bridge/src/workspace/pq/relay-identity', () => ({ relayAddress: (_wasm: unknown, _workspace: string, id: string) => id }));
-vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBrowserSession: connectSession }));
+vi.mock('../../../../bridge/src/workspace/pq/relay-identity', () => ({ relayAddress: (_wasm: unknown, _workspace: string, id: string) => id, inviteRelayId: (id: string) => id, inviteRelaySecret: () => 'secret' }));
+vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBrowserSession: connectSession, connectPairingSession: connectSession }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../bridge/src/workspace/pq/relay-client')>(),
   RelayClient: class {
@@ -87,5 +88,61 @@ it('automatically opens the writer after its new browser grant becomes available
     await refresh;
     expect(publish).toHaveBeenCalledExactlyOnceWith(next, 'writer');
     expect(relayPeers).toEqual(['writer', 'writer']);
+  } finally { vi.useRealTimers(); }
+});
+
+const invitation = (minutes: number) => ({ workspaceId: 'workspace', namespace: 'namespace', inviteId: 'invite', secret: 'secret', writerId: 'writer',
+  writerKeyDigest: Buffer.alloc(32).toString('base64url'), expiresAt: Date.now() + minutes * 60_000 }) as unknown as Parameters<typeof openPair>[0];
+
+it('waits a minute for the server to learn of a new invitation, and says so', async () => {
+  vi.useFakeTimers();
+  try {
+    const known = Date.now() + 61_000, waiting = vi.fn();
+    relayFailure.mockReset().mockImplementation(() => Date.now() < known ? new RelayAuthorizationError(401) : undefined);
+    connectSession.mockResolvedValue({ close() {} });
+    const opened = openPair(invitation(10), new AbortController().signal, waiting);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(waiting).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(65_000);
+    await expect(opened).resolves.toBeTruthy();
+    expect(waiting.mock.calls.at(-1)).toEqual([false]);
+    expect(waiting.mock.calls.slice(0, -1).every(([value]) => value === true)).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it('gives up on an invitation that stays unknown, and earlier if it expires or nobody is told', async () => {
+  vi.useFakeTimers();
+  try {
+    relayFailure.mockReset().mockReturnValue(new RelayAuthorizationError(401));
+    const lasted = async (minutes: number, waiting?: () => void) => {
+      const started = Date.now();
+      const ended = openPair(invitation(minutes), new AbortController().signal, waiting).catch((error: Error) => [error.message, Date.now() - started] as const);
+      await vi.advanceTimersByTimeAsync(2 * INVITATION_WAIT_MS);
+      const [message, ms] = await ended as readonly [string, number];
+      expect(message).toMatch(/The server does not know this invitation/);
+      return ms;
+    };
+    const full = await lasted(10, () => {});
+    expect(full).toBeGreaterThanOrEqual(INVITATION_WAIT_MS);
+    expect(full).toBeLessThanOrEqual(INVITATION_WAIT_MS + 5_000);
+    expect(await lasted(0.5, () => {})).toBeLessThanOrEqual(35_000);
+    expect(await lasted(10)).toBeLessThan(10_000);
+  } finally { vi.useRealTimers(); }
+});
+
+it('goes on waiting while the server takes no requests, but only if someone is told', async () => {
+  vi.useFakeTimers();
+  try {
+    const refusals = [new RelayAuthorizationError(401), new RelayUnavailableError(429), new BrokerCooldownError(Date.now() + 20_000), new RelayUnavailableError(503)];
+    relayFailure.mockReset().mockImplementation(() => refusals.shift());
+    connectSession.mockResolvedValue({ close() {} });
+    const opened = openPair(invitation(10), new AbortController().signal, () => {});
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(opened).resolves.toBeTruthy();
+    relayFailure.mockReset().mockReturnValue(new RelayUnavailableError(429));
+    await expect(openPair(invitation(10), new AbortController().signal)).rejects.toThrow('unavailable (429)');
+    // Any other fault ends the attempt at once.
+    relayFailure.mockReset().mockReturnValue(new Error('broken'));
+    await expect(openPair(invitation(10), new AbortController().signal, () => {})).rejects.toThrow('broken');
   } finally { vi.useRealTimers(); }
 });

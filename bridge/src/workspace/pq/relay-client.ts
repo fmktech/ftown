@@ -32,6 +32,10 @@ export interface RelayClientOptions {
   onState?(state: RelayState, detail?: { code?: number; reason?: string }): void;
 }
 
+/** The broker itself has trouble or takes no more requests for now. It says nothing about this device. */
+export class RelayUnavailableError extends Error {
+  constructor(readonly status: number) { super(`The relay broker is unavailable (${status})`); this.name = 'RelayUnavailableError'; }
+}
 export class RelayAuthorizationError extends Error {
   constructor(readonly status?: number) { super('The relay broker refused this device'); this.name = 'RelayAuthorizationError'; }
 }
@@ -145,7 +149,7 @@ export class RelayClient {
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(`The relay broker is unavailable (${response.status})`);
+      throw new RelayUnavailableError(response.status);
     }
     const reader = response.body?.getReader();
     if (!reader) throw new RelayAuthorizationError();

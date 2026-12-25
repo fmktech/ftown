@@ -418,3 +418,24 @@ describe('ProcessRunner session generation ownership', () => {
     assert.equal(runner.getRuntime('same'), 'tmux');
   });
 });
+
+describe('ProcessRunner redraw', () => {
+  it('signals the tmux client only, never the program of a session without tmux', async () => {
+    const pty = controlledPty(1);
+    const runner = new ProcessRunner({ spawn: () => pty.process, createTmuxSession: async () => {} });
+    runner.redraw('unknown');
+    runner.getPreferredRuntime = () => 'direct';
+    runner.run('direct', 'harmless fake command');
+    runner.redraw('direct');
+    assert.equal(runner.redraws('direct'), false);
+    assert.deepEqual(pty.kills, []);
+    runner.getPreferredRuntime = () => 'tmux';
+    runner.run('tmux', 'harmless fake command');
+    assert.equal(runner.redraws('tmux'), true, 'the client that is starting draws everything');
+    runner.redraw('tmux');
+    assert.deepEqual(pty.kills, []);
+    await new Promise<void>(resolve => { setImmediate(resolve); });
+    runner.redraw('tmux');
+    assert.deepEqual(pty.kills, ['SIGWINCH']);
+  });
+});

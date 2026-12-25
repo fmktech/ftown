@@ -262,7 +262,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   }, [transport]);
 
   const scheduleTerminalRenderAdjustment = useCallback(() => {
-    const refit = () => terminalRef.current?.refit({ forceResize: true });
+    const refit = () => terminalRef.current?.refit();
     const frame = window.requestAnimationFrame(refit);
     const timers = [
       window.setTimeout(refit, 80),
@@ -638,7 +638,7 @@ PY`;
     setPreviewDismissed(selectedPreviewKey, selectedPreviewDescriptor, !open);
     if (open) setMobileTab(current => current === "sessions" ? current : "preview");
   }, [selectedPreviewDescriptor, selectedPreviewKey, setPreviewDismissed]);
-  const refitPreviewTerminal = useCallback(() => { terminalRef.current?.refit({ forceResize: true }); }, []);
+  const refitPreviewTerminal = useCallback(() => { terminalRef.current?.refit(); }, []);
   const sessionRelaunchLabel = selectedSession && !selectedSession.loopId
     ? getSessionRelaunchLabel(selectedSession.status)
     : null;

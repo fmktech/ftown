@@ -172,6 +172,19 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     return true;
   }
 
+  /** Whether tmux draws this session. It does so on request, and by itself for a client that is still starting. */
+  redraws(sessionId: string): boolean {
+    return this.runtimes.get(sessionId) === 'tmux';
+  }
+
+  /**
+   * Has tmux send the whole terminal again, with cursor and mouse state. SIGWINCH goes to the bridge's own tmux client,
+   * whose size stays the same, so the program inside notices nothing.
+   */
+  redraw(sessionId: string): void {
+    if (this.redraws(sessionId)) this.activeProcesses.get(sessionId)?.kill('SIGWINCH');
+  }
+
   stop(sessionId: string): boolean {
     const proc = this.activeProcesses.get(sessionId);
     const isTmux = this.runtimes.get(sessionId) === 'tmux';

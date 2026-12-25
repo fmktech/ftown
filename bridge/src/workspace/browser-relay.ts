@@ -14,6 +14,11 @@ import { rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, ren
 const MAX_RETRY_MS = 10 * 60_000;
 /** A refusal only changes with the roster, and a new roster revision ends the wait at once. */
 const MAX_REFUSED_RETRY_MS = 30 * 60_000;
+/**
+ * Ended invitations told to the broker per minute. It takes 90 messages a minute from a workspace; most stay free for an
+ * invitation that someone is waiting for. A late notice opens nothing: this bridge refuses an ended invitation by itself.
+ */
+export const ENDED_PER_MINUTE = 30;
 const jitter = (ms: number) => Math.round(ms * (0.8 + Math.random() * 0.4));
 
 type Expected = { mode: 'session'; memberId: string } | { mode: 'pair'; inviteId: string };
@@ -33,6 +38,8 @@ export function startBrowserRelay(options: Options) {
   const published = new Map<string, string>();
   const publishing = new Map<string, 'open' | 'ended'>();
   const publicationRetry = new Map<string, number>();
+  let endedSent: number[] = [];
+  let publicationRefused = false;
   const muxes = new Map<string, RelayStreamMux>();
   const probeIndividually = new Set<string>();
   const denied = new Map<string, { revision: string; retryAt: number; delay: number }>();
@@ -117,6 +124,7 @@ export function startBrowserRelay(options: Options) {
         if (invites.length && rendezvousNamespace(writerAuthority) !== ns) throw new Error('Writer namespace mismatch');
         // The record of what was published is lost on restart, and all of it is sent again. Open and ended invitations have
         // a share each, so neither waits for the other. The newest goes first: someone may be waiting for it.
+        endedSent = endedSent.filter(at => at > performance.now() - 60_000);
         const inFlight = (kind: 'open' | 'ended') => [...publishing.values()].filter(value => value === kind).length;
         for (const row of invites) {
           const peer = address(inviteRelayId(row.inviteId));
@@ -127,11 +135,20 @@ export function startBrowserRelay(options: Options) {
           const state = grant ? String(row.expiresAt) : 'spent';
           if (row.active && published.has(peer) && published.get(peer) !== 'spent') next.set(peer, { mode: 'pair', inviteId: row.inviteId });
           if (published.get(peer) === state || publishing.has(peer) || inFlight(kind) >= 4 ||
-              Date.now() < (publicationRetry.get(peer) ?? 0)) continue;
+              Date.now() < (publicationRetry.get(peer) ?? 0) || (kind === 'ended' && endedSent.length >= ENDED_PER_MINUTE)) continue;
           publishing.set(peer, kind);
+          if (kind === 'ended') endedSent.push(performance.now());
           void broker.grant({ type: 'grant', peer, authority: writerAuthority, revision: order, grant }, abort.signal)
-            .then(() => { if (namespace === ns) { published.set(peer, state); publicationRetry.delete(peer); } })
-            .catch(error => publicationRetry.set(peer, Date.now() + (error instanceof RendezvousBrokerError && error.status === 429 ? 60_000 : 5000)))
+            .then(() => { publicationRefused = false; if (namespace === ns) { published.set(peer, state); publicationRetry.delete(peer); } })
+            .catch(error => {
+              // During a pause nothing is sent and the next look costs nothing, so the end of the pause is not missed.
+              if (error instanceof BrokerCooldownError) { if (kind === 'ended') endedSent.pop(); return; }
+              publicationRetry.set(peer, Date.now() + (error instanceof RendezvousBrokerError && error.status === 429 ? 0 : 5000));
+              if (publicationRefused || abort.signal.aborted) return;
+              publicationRefused = true;
+              console.warn(`[Bridge] Browser relay: the server did not take a change of an invitation (${error instanceof RendezvousBrokerError
+                ? error.status === 429 ? 'too many requests' : `status ${error.status}` : 'no answer'}). New invitations work once it does; trying again.`);
+            })
             .finally(() => publishing.delete(peer));
         }
         for (const peer of published.keys()) if (!present.has(peer)) published.delete(peer);

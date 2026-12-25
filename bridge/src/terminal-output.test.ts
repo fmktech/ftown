@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import xtermHeadless from '@xterm/headless';
 
+import { SCREEN_REDRAWN } from './protocol/terminal-screen.js';
 import { SessionStore } from './session-store.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput, type TerminalOutput, type TerminalOutputDeps } from './terminal-output.js';
@@ -18,6 +19,9 @@ const RESET = '\x1bc';
 interface Harness {
   output: TerminalOutput;
   runner: EventEmitter & { stopAll(): void };
+  /** Sessions in tmux, and the redraws asked for. */
+  tmux: Set<string>;
+  redraws: string[];
   /** Frames published to the session's channel (remote watchers, attached peers). */
   channel: Frame[];
   /** Frames a direct peer receives: nothing until its attach screen is delivered. */
@@ -31,10 +35,13 @@ interface Harness {
 }
 
 function makeHarness(overrides: Partial<Pick<TerminalOutputDeps, 'store' | 'terminalManager'>> = {}): Harness {
-  const runner = Object.assign(new EventEmitter(), { stopAll: () => { h.stopAllCalls++; } });
+  const runner = Object.assign(new EventEmitter(), { stopAll: () => { h.stopAllCalls++; },
+    redraws: (sessionId: string) => h.tmux.has(sessionId), redraw: (sessionId: string) => { h.redraws.push(sessionId); } });
   const h: Harness = {
     output: undefined as unknown as TerminalOutput,
     runner,
+    tmux: new Set(),
+    redraws: [],
     channel: [],
     peer: [],
     attachedPeers: new Set(),
@@ -287,4 +294,22 @@ test('a viewer that resets on a screen while earlier output is still queued ends
   assert.equal(viewer.buffer.active.getLine(0)?.translateToString(true), '$ echo pasted');
   assert.equal(viewer.buffer.active.cursorX, '$ echo pasted'.length);
   assert.equal(viewer.buffer.active.cursorY, 0);
+});
+
+test('a screen says whether tmux draws the terminal again, and the redraw is asked for after it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = makeHarness({ terminalManager: instantEmulator() });
+  h.emit('text');
+  h.attachPeer();
+  assert.deepEqual(h.peer, [['screen', `${RESET}text`]]);
+  h.tmux.add('s1');
+  h.redraws.length = 0;
+  const attached: string[] = [];
+  h.output.attachScreen('s1', (screen) => { attached.push(screen, `redraws ${h.redraws.length}`); });
+  assert.deepEqual(attached, [`${RESET}${SCREEN_REDRAWN}text`, 'redraws 0']);
+  assert.deepEqual(h.redraws, ['s1']);
+  h.channel.length = 0;
+  h.output.publishScreenDump('s1');
+  assert.deepEqual(h.channel, [['screen', `${RESET}${SCREEN_REDRAWN}text`]]);
+  assert.deepEqual(h.redraws, ['s1', 's1']);
 });

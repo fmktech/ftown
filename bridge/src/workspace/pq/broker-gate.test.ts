@@ -54,3 +54,25 @@ test('only one request tests a broker whose cool-down ended, and an abandoned te
   t.mock.timers.tick(5_001);
   assert.equal((await brokerFetch(url, {}, status(200))).status, 200);
 });
+
+test('after too many requests the caller waits as long as the broker says, a minute at most', async t => {
+  const limited = (after: string) => async () => new Response('{}', { status: 429, headers: { 'Retry-After': after } });
+  const open = async (after: string) => {
+    resetBrokerGates();
+    t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+    await brokerFetch(url, {}, limited(after));
+    let seconds = 0;
+    for (; ; seconds++) {
+      try { await brokerFetch(url, {}, status(200)); break; }
+      catch (error) { assert.ok(error instanceof BrokerCooldownError); t.mock.timers.tick(1000); }
+    }
+    t.mock.timers.reset();
+    return seconds;
+  };
+  const short = await open('20');
+  assert.ok(short >= 20 && short <= 22, String(short));
+  for (const odd of ['86400', '0', '-5', 'Fri, 25 Dec 2026 12:00:00 GMT', '']) {
+    const seconds = await open(odd);
+    assert.ok(seconds >= 60 && seconds <= 66, `${odd}: ${seconds}`);
+  }
+});
