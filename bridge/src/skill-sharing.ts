@@ -53,7 +53,7 @@ export interface SharedSync {
 /** A path to change: `path` as the harness knows it, `work` with the links of its parent folders resolved. */
 interface Place { path: string; work: string; readers: LocatedSkill['places'][number]['readers']; skill: LocatedSkill; /** Reached through a link inside the skills folder. */ through: boolean }
 interface Target { root: string; work: string }
-interface Plan { answer: SkillChangeAnswer; tree: SkillTree | null; steps: ChangeStep[]; /** Fingerprint of what each step replaces. */ seen: string[]; /** The computer whose version comes, for the backup. */ by?: string; commit: (record: SharedRecord, now: number) => void }
+interface Plan { answer: SkillChangeAnswer; tree: SkillTree | null; /** The present copy: its .git and the like go into the new one. */ present?: SkillTree; steps: ChangeStep[]; /** Fingerprint of what each step replaces. */ seen: string[]; /** The computer whose version comes, for the backup. */ by?: string; commit: (record: SharedRecord, now: number) => void }
 
 const code = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
 const exists = async (path: string) => { try { await lstat(path); return true; } catch (error) { if (code(error) === 'ENOENT' || code(error) === 'ENOTDIR') return false; throw error; } };
@@ -239,7 +239,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         await mkdir(dirname(step.path), { recursive: true });
         await mkdir(dirname(step.next), { recursive: true });
         if (step.target !== undefined) await symlink(step.target, step.next);
-        else { await copyTree(plan.tree!, step.next); step.made = await fingerprint(step.next, true); }
+        else { await copyTree(plan.tree!, step.next); if (plan.present) await keepIgnored(plan.present, step.next); step.made = await fingerprint(step.next, true); }
         await checkpoint('prepared');
       }
       journal.phase = 'switching';
@@ -415,7 +415,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const own = view.canonical(name);
     const { real, conflict } = how.tree ? { real: how.tree.root, conflict: [] } : later ? { real: own, conflict: [] } : await sourceOf(view, name, request.from, copies);
     if (!real && !conflict.length) throw new SkillRefused(`${name} cannot be read; repair it first`);
-    const tree = how.tree ?? (real ? await readTree(real, !later).catch(error => {
+    let tree = how.tree ?? (real ? await readTree(real, !later).catch(error => {
       if (code(error) === 'ENOENT') throw new SkillRefused(`${shown(real)} is gone`);
       throw error instanceof SkillRefused ? new SkillRefused(`${name} cannot be shared: ${error.message}`) : error;
     }) : null);
@@ -438,12 +438,10 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const inUse = tree!.root === own ? undefined : await exists(own) ? await readTree(own, false) : null;
     const current = inUse && syncHash(inUse);
     if (inUse || (inUse === null && request.backup !== undefined)) answer.brought = newScripts(inUse ? scriptsOf(inUse) : {}, scriptsOf(tree!)).slice(0, 500);
-    if (inUse) {
-      const next = new Set(contentFiles(tree!).map(file => file.path));
-      answer.gone = contentFiles(inUse).filter(file => !next.has(file.path)).slice(0, 500).map(file => file.path.split(sep).join('/'));
-    }
-    // An earlier version in place of other files, or of none.
-    const restored = request.backup !== undefined && (current ? current !== syncHash(tree!) : !copies.some(copy => copy.skill.skill.hash === tree!.hash));
+    /** What the new version takes the place of. */
+    const replaced: SkillTree[] = inUse ? [inUse] : [];
+    // An earlier version in place of other files, or of none. While nothing is shared, each harness folder has its own copy: one with other files is enough.
+    const restored = request.backup !== undefined && (current ? current !== syncHash(tree!) : !copies.length || copies.some(copy => copy.skill.skill.hash !== tree!.hash));
     if (current !== undefined && current !== syncHash(tree!)) {
       steps.push({ path: own, next: view.hold(own), ...(current !== null && { aside: view.hold(own), old: { backup: 'shared' } }) });
       answer.steps.push({ path: shown(own), to: 'copy', was: current === null ? 'nothing' : 'folder', ...(current !== null && { note: DIFFERENT }) });
@@ -469,8 +467,19 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       else if (!inScope) { if (!equal || readers.length) left(copy.path, equal ? 'its harnesses were not chosen' : 'its harnesses were not chosen; its content differs'); }
       else if (later && recorded.has(copy.work)) { links.push(recorded.get(copy.work)!); left(copy.path, 'the link of ftown was changed'); }
       else if (later && !equal) left(copy.path, 'its content differs; share the skill again to pick one');
-      else await put(copy.path, copy.work, !equal);
+      else {
+        // Behind a link of the user nothing goes away.
+        if (request.backup !== undefined && (await lstat(copy.work)).isDirectory()) replaced.push(await readTree(copy.work, false));
+        await put(copy.path, copy.work, !equal);
+      }
     }
+    if (replaced.length) {
+      const next = new Set(contentFiles(tree!).map(file => file.path));
+      answer.gone = [...new Set(replaced.flatMap(old => contentFiles(old).filter(file => !next.has(file.path)).map(file => file.path.split(sep).join('/'))))].slice(0, 500);
+    }
+    // An earlier version is only what travels: the .git and node_modules of today stay, as with a version from another computer.
+    const today = request.backup === undefined ? undefined : inUse ?? replaced.find(old => old.files.length > contentFiles(old).length) ?? replaced[0];
+    if (today) tree = { ...tree!, files: contentFiles(tree!), folders: tree!.folders.filter(folder => !folder.path.split(sep).some(part => CLUTTER.has(part))) };
     for (const { root, work: folder } of folders) {
       // A copy under another folder name already serves this folder.
       if (copies.some(copy => dirname(copy.work) === folder && wanted.includes(copy.work))) continue;
@@ -514,7 +523,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     await writable(steps);
     const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
     answer.digest = digestOf([name, harnesses, accounts, how.tree ? null : tree!.root, syncHash(tree!), steps, links, seen, sync && [sync.state, sync === synced, sync.computers, synced?.version, how.over?.map(other => other.version)]]);
-    return { answer, tree, steps, seen, commit: (record, now) => {
+    return { answer, tree, ...(today && { present: today }), steps, seen, commit: (record, now) => {
       const before = Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
       // Setup only adds links: an edit of the shared copy stays visible as one.
       record.skills[name] = mode === 'later' && before ? { ...before, links } : { ...before, hash: tree!.hash, harnesses, accounts, links, by: sync?.by ?? bridgeId, sharedAt: before?.sharedAt ?? now, changedAt: now };
@@ -662,7 +671,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over })
       : theirs ? await planShare(view, { ...request, harnesses: theirs.harnesses, accounts: theirs.accounts, computers: theirs.computers === 'all' ? 'all' : theirs.computers },
         { mode: 'user', over, tree: await withIgnored(view, name, tree!) })
-        : syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over)
+        : request.from === undefined && syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over)
           : await planShare(view, request, { mode: 'user', over });
     if (plan.answer.sync) plan.answer.sync.picked = theirs ? 'there' : 'here';
     return plan;
@@ -896,11 +905,12 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   async function backups(name: string): Promise<SkillBackupsAnswer> {
     const view = await look();
-    const named = (name: string) => view.located.find(entry => entry.skill.source === 'user' && (entry.skill.name === name || entry.places.some(place => basename(place.path) === name)));
-    if (!name) return { bridgeId, name, ...await backupNames(home, name => !!named(name)), versions: [], more: 0 };
+    const named = (name: string) => view.located.filter(entry => entry.skill.source === 'user' && (entry.skill.name === name || entry.places.some(place => basename(place.path) === name)));
+    if (!name) return { bridgeId, name, ...await backupNames(home, name => named(name).length > 0), versions: [], more: 0 };
     const own = view.canonical(name);
-    const current = view.located.find(entry => entry.real === own) ?? named(name);
-    return { bridgeId, name, skills: [], bytes: 0, ...await backupsOf(home, name, current?.skill.hash ?? null, shown) };
+    const shared = view.located.find(entry => entry.real === own), hashes = new Set((shared ? [shared] : named(name)).map(entry => entry.skill.hash));
+    // Copies with different files: no version is the one in use.
+    return { bridgeId, name, skills: [], bytes: 0, ...await backupsOf(home, name, hashes.size === 1 ? [...hashes][0] : null, shown) };
   }
   async function kept(name: string, id: string): Promise<string> {
     const path = await backupPath(home, name, id);

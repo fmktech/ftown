@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { network } from './skill-sync-network.test.js';
+import { network, skill } from './skill-sync-network.test.js';
 import type { SkillBackupsAnswer, SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js';
 
 /**
@@ -10,7 +10,7 @@ import type { SkillBackupsAnswer, SkillChangeAnswer, SkillChangeRequest } from '
  * - a text is only replaced by one that was made from it, and only removed by someone who knew it;
  * - a computer that was taken out has the skill again only after a user chose it;
  * - a skill a user has just shared stays until a user ends it;
- * - whoever answers a question with keeping a version has it afterwards.
+ * - whoever answers a question with keeping a version has it afterwards, and naming a folder to keep never plans a removal.
  * A backup of ftown's folder is put back now and then, and an earlier version is used again or a removed skill brought back.
  * The same text can come twice that way, so what a computer has is followed by name: `one` is the first, `one#3` the one brought back third.
  * More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
@@ -43,6 +43,17 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
   /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string; names: string[] }> = {};
   /** With whom it shared when it left: sharing again goes on from there, so whoever is not chosen then is off the list. */ const before: Record<string, 'all' | string[]> = {};
+  /**
+   * Who shared with all, and who has not heard of it yet. A computer that takes another one out without knowing that somebody
+   * chose it takes back only what it knew: the two choices were made apart, and being chosen counts.
+   */
+  const unheard: Record<string, Set<string>> = { A: new Set(), B: new Set(), C: new Set() };
+  const chosenByAll = (id: string) => { out.clear(); unheard[id] = new Set(ids.filter(other => other !== id)); };
+  const rounds = async (count: number) => {
+    await net.rounds(count);
+    const here = ids.filter(id => !net.away.has(id));
+    for (const by of ids) if (here.some(id => id === by || !unheard[by].has(id))) for (const id of here) unheard[by].delete(id);
+  };
   const say = (text: string) => log.push(text);
   let n = 0, /** Something was just removed: often it is brought back next, by anyone. */ back = false;
   const check = async (what: string, by?: string) => {
@@ -60,7 +71,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   };
   await net.A.share('all'); say('A shares with all');
   synced.A = true; fresh.add('A');
-  await net.rounds(1); await check('first share');
+  await rounds(1); await check('first share');
   for (let step = 0; step < 14; step++) {
     const id = ids[random(3)], one = net[id];
     const op = back && random(2) ? 12 : random(14);
@@ -68,9 +79,9 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     let what = '';
     try {
       if (op < 4) { const has = await one.has(); if (has === null) continue; const text = `t${++n}`; what = `${id} edits ${has} -> ${text}`; await one.edit(text); after.set(text, olderThan(names[id])); holds(id, text, [text]); if (random(2)) await one.now().catch(() => {}); }
-      else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); if (!was) fresh.add(id); }
-      else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; await one.share('all'); out.clear(); if (!was) fresh.add(id); }
-      else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); before[id] = list; fresh.delete(id); }
+      else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { if (!ids.some(by => unheard[by].has(id))) out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); unheard[id].clear(); if (!was) fresh.add(id); }
+      else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; await one.share('all'); chosenByAll(id); if (!was) fresh.add(id); }
+      else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); unheard[id].clear(); before[id] = list; fresh.delete(id); }
       else if (op === 7) { what = `${id} ends everywhere`; const action = random(2) ? 'unshare' : 'remove'; what = `${id} ends everywhere (${action})`; const has = await one.has(); await one.end(action, true); fresh.clear(); if (action === 'remove' && has !== null) { for (const name of olderThan(names[id])) gone.add(name); back = true; } }
       else if (op === 8) { what = `${id} away or back`; net.away.has(id) ? net.away.delete(id) : net.away.add(id); }
       else if (op === 9) { what = `${id} changes harnesses`; await one.share(undefined, { harnesses: random(2) ? ['claude'] : 'all' } as Partial<SkillChangeRequest>); }
@@ -82,7 +93,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         await one.restart(async () => { await writeFile(join(one.home, '.ftown/shared-skills.json'), saved[id].record); await writeFile(join(one.home, '.ftown/shared-skills/pdf/SKILL.md'), saved[id].file); });
         holds(id, await one.has(), saved[id].names);
         delete saved[id]; fresh.delete(id); out.delete(id);
-        say(what); await check(what, id); await net.rounds(1); say('  round'); await check('round');
+        say(what); await check(what, id); await rounds(1); say('  round'); await check('round');
         continue;
       }
       else if (op >= 12) {
@@ -98,7 +109,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         // The version it has is no edit: what was made from it goes on.
         if (!same.length) after.set(name, had === null ? new Set([...olderThan(knew[id]), ...gone]) : olderThan(names[id]));
         holds(id, await one.has(), same.length ? same : [name]);
-        if (all) { out.clear(); if (!was) fresh.add(id); } else out.delete(id);
+        if (all) { chosenByAll(id); if (!was) fresh.add(id); } else out.delete(id);
         used[had === null ? 'back' : 'earlier']++;
       }
       else { what = `exchange`; }
@@ -107,10 +118,10 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     // What a user does on one computer may change that one.
     await check(what, id);
     // Sharing and ending begin an exchange by themselves; wait for its end.
-    if (random(3) || /shares|ends|leaves|harnesses|earlier/.test(what)) { await net.rounds(1); say('  round'); await check('round'); }
+    if (random(3) || /shares|ends|leaves|harnesses|earlier/.test(what)) { await rounds(1); say('  round'); await check('round'); }
   }
   net.away.clear();
-  await net.rounds(3); await check('last rounds'); say('all rounds');
+  await rounds(3); await check('last rounds'); say('all rounds');
   // Every open question answered, one after the other, must end in peace.
   for (let guard = 0; guard < 12; guard++) {
     let asked = false;
@@ -121,6 +132,10 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       asked = true;
       const pick = random(2) ? 'here' : other;
       fresh.clear(); out.clear();
+      // With a folder named, keeping is a share of that folder; it never confirms a removal.
+      await net[id].write('mine/pdf/SKILL.md', skill('a folder of its own'));
+      const named = await net[id].plan({ action: 'share', pick: 'here', from: join(net[id].home, 'mine/pdf') });
+      if (named.action !== 'share') assert.fail(`${id} would ${named.action} with a folder named\n${log.join('\n')}`);
       const had = await net[id].has(), theirs = pick === 'here' ? null : await net[pick].has();
       let done: SkillChangeAnswer | undefined;
       try { done = await net[id].pick(pick) as SkillChangeAnswer; say(`${id} picks ${pick} (${done.action})`); }
@@ -138,7 +153,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         for (const name of mine) for (const older of olderThan(others)) if (!mine.includes(older)) after.get(name)!.add(older);
       }
       holds(id, kept, kept === null ? undefined : called(kept));
-      await net.rounds(2); await check('after a pick');
+      await rounds(2); await check('after a pick');
       break;
     }
     if (!asked) {

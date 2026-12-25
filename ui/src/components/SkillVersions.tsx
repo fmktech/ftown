@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import type { Command, CommandResponse } from "@/types";
 import type { SkillsComputer } from "@/hooks/useSkills";
 import { skillBackupsSchema, type SkillBackupsAnswer } from "../../../bridge/src/skills-protocol";
@@ -21,33 +21,54 @@ export function formatBytes(bytes: number): string {
   return `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unit}`;
 }
 
-/** Asks each of these computers for its earlier versions, again whenever `fresh` changes. Without a name: which skills have some. */
-export function useBackups(computers: readonly SkillsComputer[], name: string, fresh: unknown, send: Send) {
+/** Requests for earlier versions that one computer gets at a time: it answers a limited number of commands, and terminals use the same connection. */
+const AT_ONCE = 3;
+type Later = (id: string, work: () => Promise<void>) => void;
+/** Runs work for a computer in turn. */
+export function useTurns(): Later {
+  const turns = useRef(new Map<string, { open: number; waiting: Array<() => Promise<void>> }>());
+  return useCallback((id, work) => {
+    const turn = turns.current.get(id) ?? { open: 0, waiting: [] };
+    turns.current.set(id, turn);
+    turn.waiting.push(work);
+    const next = () => { while (turn.open < AT_ONCE && turn.waiting.length) { turn.open++; void turn.waiting.shift()!().finally(() => { turn.open--; next(); }); } };
+    next();
+  }, []);
+}
+
+/**
+ * Asks each of these computers for its earlier versions, again whenever `fresh` changes. Without a name: which skills have some.
+ * Only while `ask`: a computer answers a limited number of commands at a time, and reads every version for a name.
+ */
+export function useBackups(computers: readonly SkillsComputer[], name: string, fresh: unknown, send: Send, later: Later, ask: boolean) {
   const [answers, setAnswers] = useState<{ name: string; from: ReadonlyMap<string, SkillBackupsAnswer | "failed"> }>({ name, from: new Map() });
   const sender = useRef(send);
   useEffect(() => { sender.current = send; }, [send]);
   const ids = computers.map(computer => computer.id).sort().join("\n");
   useEffect(() => {
+    if (!ask) return;
     let current = true;
     const set = (id: string, answer: SkillBackupsAnswer | "failed") => { if (current) setAnswers(before => ({ name, from: new Map(before.name === name ? before.from : []).set(id, answer) })); };
     for (const id of ids ? ids.split("\n") : []) {
-      void sender.current({ type: "change_skill", requestId: crypto.randomUUID(), payload: { bridgeId: id, action: "backups", name } } as unknown as Command).then(answer => {
+      later(id, async () => { if (current) await sender.current({ type: "change_skill", requestId: crypto.randomUUID(), payload: { bridgeId: id, action: "backups", name } } as unknown as Command).then(answer => {
         const parsed = answer.success ? skillBackupsSchema.safeParse(answer.data) : null;
         set(id, parsed?.success && parsed.data.bridgeId === id && parsed.data.name === name ? parsed.data : "failed");
-      }, () => set(id, "failed"));
+      }, () => set(id, "failed")); });
     }
     return () => { current = false; };
-  }, [ids, name, fresh]);
+  }, [ids, name, fresh, later, ask]);
   // An answer for another skill, or of a computer that is gone now, says nothing here.
   const list = answers.name === name ? computers.flatMap(({ id }) => answers.from.has(id) ? [{ id, answer: answers.from.get(id)! }] : []) : [];
   return { known: list.flatMap(({ id, answer }) => answer === "failed" ? [] : [{ id, answer }]), failed: list.filter(({ answer }) => answer === "failed").map(({ id }) => id), waiting: list.length < computers.length };
 }
 
-interface Props { name: string; computers: readonly SkillsComputer[]; fresh: unknown; send: Send; nameOf: (id: string) => string; act: (action: SkillAction) => void;
+type Kinds = ReturnType<typeof useBackups>;
+interface Props { name: string; computers: readonly SkillsComputer[]; fresh: unknown; send: Send; later: Later; nameOf: (id: string) => string; act: (action: SkillAction) => void;
   /** How the skill is shared on a computer now. */ sharing: (id: string) => Pick<SkillAction, "shared" | "synced">; /** Whether it is on a computer now. */ here: (id: string) => boolean; /** It is on none. */ removed?: boolean }
 
-function VersionList({ name, computers, fresh, send, nameOf, act, sharing, here, removed, heading }: Props & { heading: (count: number, waiting: boolean) => React.ReactNode }) {
-  const { known, failed, waiting } = useBackups(computers, name, fresh, send);
+function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing, here, removed, heading }: Props & { heading: (count: number, waiting: boolean) => React.ReactNode }) {
+  const [unfolded, setUnfolded] = useState(false);
+  const { known, failed, waiting } = useBackups(computers, name, fresh, send, later, unfolded);
   const [all, setAll] = useState(false);
   const kept = new Map<string, Kept>();
   for (const { id, version } of known.flatMap(({ id, answer }) => answer.versions.map(version => ({ id, version }))).sort((a, b) => b.version.at - a.version.at)) {
@@ -56,8 +77,9 @@ function VersionList({ name, computers, fresh, send, nameOf, act, sharing, here,
     else if (!same.holders.some(holder => holder.id === id)) same.holders.push({ id, version });
   }
   const versions = [...kept.values()], more = known.reduce((sum, { answer }) => sum + answer.more, 0);
-  if (!versions.length && !failed.length) return null;
-  return <details className="skill-earlier"><summary>{heading(versions.length, waiting)}</summary>
+  if (!computers.length) return null;
+  return <details className="skill-earlier" onToggle={event => setUnfolded(event.currentTarget.open)}><summary>{heading(versions.length, waiting)}</summary>
+    {waiting ? <p className="skills-facts" role="status">Looking for earlier versions…</p> : !versions.length && !failed.length && <p className="skills-facts">There are none any more.</p>}
     <ul>{versions.slice(0, all ? undefined : FIRST).map(({ version, holders }) => {
       const date = when(version.at);
       // Where the skill is in use now, so that it changes for everyone who has it.
@@ -77,14 +99,15 @@ function VersionList({ name, computers, fresh, send, nameOf, act, sharing, here,
   </details>;
 }
 
-export function EarlierVersions(props: Props) {
-  return <VersionList {...props} heading={(count, waiting) => <h4>Earlier versions{!waiting && ` (${count})`}</h4>} />;
+/** `kept`: which computers have some. */
+export function EarlierVersions({ kept, ...props }: Props & { kept: Kinds }) {
+  const computers = props.computers.filter(({ id }) => kept.failed.includes(id) || kept.known.some(item => item.id === id && item.answer.skills.some(skill => skill.name === props.name)));
+  return <VersionList {...props} computers={computers} heading={(count, waiting) => <h4>Earlier versions{!waiting && ` (${count})`}</h4>} />;
 }
 
 /** Skills that only a backup still has, and how much room all of them take. */
-export function RemovedSkills({ present, ...props }: Omit<Props, "name" | "sharing" | "here" | "removed"> & { /** Names in the list above. */ present: ReadonlySet<string> }) {
-  const { computers, fresh, send, nameOf } = props;
-  const { known } = useBackups(computers, "", fresh, send);
+export function RemovedSkills({ present, kept, ...props }: Omit<Props, "name" | "sharing" | "here" | "removed"> & { kept: Kinds; /** Names in the list above. */ present: ReadonlySet<string> }) {
+  const { computers, nameOf } = props, { known } = kept;
   const names = [...new Set(known.flatMap(({ answer }) => answer.skills.map(skill => skill.name)))].filter(name => !present.has(name) && !known.some(({ answer }) => answer.skills.some(skill => skill.name === name && skill.here))).sort((a, b) => a.localeCompare(b));
   const sizes = known.filter(({ answer }) => answer.bytes > 0);
   return <>

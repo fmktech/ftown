@@ -17,13 +17,14 @@ const version = (hash: string, day: number, extra: Partial<Version> = {}): Versi
 const skill: Skill = { name: "pdf", description: "About", source: "user", state: "ok", hash: "1".repeat(64), files: 1, bytes: 10, modifiedAt: null, places: [{ path: "~/.claude/skills/pdf", readers: [{ harness: "claude" }] }],
   shared: { harnesses: "all", accounts: "all", changed: [] }, sync: { computers: "all", by: "a", at: 1, brought: [], more: 0, states: [] } };
 
-function open(kept: Record<string, Record<string, Version[]>>, { versions = {}, skills = { a: [skill], b: [skill] }, broken = [] as string[] }: { versions?: Record<string, string>; skills?: Record<string, Skill[]>; broken?: string[] } = {}) {
+function open(kept: Record<string, Record<string, Version[]>>, { versions = {}, skills = { a: [skill], b: [skill] }, broken = [] as string[], hold }: { hold?: () => Promise<void>; versions?: Record<string, string>; skills?: Record<string, Skill[]>; broken?: string[] } = {}) {
   const requests: Array<Record<string, unknown>> = [];
   const send = async (command: Command): Promise<CommandResponse> => {
     const request = command.payload as unknown as Record<string, unknown>, id = request.bridgeId as string, name = request.name as string;
     const ok = (data: unknown) => ({ requestId: "r", success: true, data }) as CommandResponse;
     if ((command.type as string) === "list_skills") return ok({ bridgeId: id, takenAt: 1, incomplete: false, issues: [], total: skills[id].length, nextCursor: null, skills: skills[id], harnesses: [{ id: "claude", known: true, installed: true }] });
     requests.push(request);
+    await hold?.();
     if (broken.includes(id)) return { requestId: "r", success: false, error: "no" } as CommandResponse;
     if (request.action === "backups") return ok({ bridgeId: id, name, skills: name ? [] : Object.entries(kept[id] ?? {}).map(([name, list]) => ({ name, count: list.length, at: 1, here: skills[id].some(skill => skill.name === name) })),
       bytes: name ? 0 : 2048 * Object.keys(kept[id] ?? {}).length, versions: name ? kept[id]?.[name] ?? [] : [], more: 0 });
@@ -35,13 +36,13 @@ function open(kept: Record<string, Record<string, Version[]>>, { versions = {}, 
   return requests;
 }
 const openSkill = async () => fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
-const rows = async (count: number) => { const heading = await screen.findByText(`Earlier versions (${count})`); return within(heading.closest("details")!); };
+const unfold = async (text: string) => { const box = (await screen.findByText(text)).closest("details")!; box.open = true; fireEvent(box, new Event("toggle")); };
+const rows = async (count: number) => { await unfold("Earlier versions"); const heading = await screen.findByText(`Earlier versions (${count})`); return within(heading.closest("details")!); };
 
 it("lists a version kept on several computers once, folded, newest first", async () => {
   open({ a: { pdf: [version("2", 5, { by: "b" }), version("1", 3, { current: true })] }, b: { pdf: [version("3", 6, { action: "remove" }), version("2", 4)] } });
   await openSkill();
   const list = await rows(3);
-  expect(screen.getByText("Earlier versions (3)").closest("details")!.open).toBe(false);
   const text = list.getAllByRole("listitem", { hidden: true }).map(item => item.textContent!);
   expect(text[0]).toMatch(/Jan 6.*Removed · 1 file, 10 B.*Kept on Desk/);
   expect(text[1]).toMatch(/Jan 5.*Replaced by the version of Desk.*Kept on Laptop and Desk/);
@@ -82,7 +83,7 @@ it("offers removed skills at the end of the list, and nothing when there are non
   const requests = open({ a: { pdf: [version("2", 5)], old: [version("4", 2, { action: "remove" })] }, b: { old: [version("4", 2, { action: "remove" })] } });
   fireEvent.click(await screen.findByText("Removed skills (1)"));
   const group = within(screen.getByText("Removed skills (1)").closest("details")!);
-  await group.findByText("old");
+  await unfold("old");
   await group.findByText(/1 version$/);
   expect(group.queryByText("Compare")).toBeNull();
   expect(screen.getByText("Earlier versions take 4 KB on Laptop and 2 KB on Desk. ftown deletes none of them.")).toBeTruthy();
@@ -108,4 +109,41 @@ it("asks no older computer, and says which one did not answer", async () => {
   open({ a: { pdf: [version("2", 5)] } }, { broken: ["b"] });
   await openSkill();
   expect((await rows(1)).getByText("Not known for Desk: it did not answer.")).toBeTruthy();
+});
+
+it("asks each computer once for the whole list, and for the versions of a skill only when they are unfolded", async () => {
+  const old = Object.fromEntries(Array.from({ length: 45 }, (_, index) => [`old-${index}`, [version("4", 2, { action: "remove" })]]));
+  const requests = open({ a: { pdf: [version("2", 5)], ...old }, b: old });
+  await unfold("Removed skills (45)");
+  await openSkill();
+  const box = (await screen.findByText("Earlier versions")).closest("details")!;
+  expect(box.open).toBe(false);
+  expect(requests.map(({ bridgeId, name }) => [bridgeId, name])).toEqual([["a", ""], ["b", ""]]);
+  await unfold("old-7");
+  await waitFor(() => expect(requests.slice(2).map(({ bridgeId, name }) => [bridgeId, name])).toEqual([["a", "old-7"], ["b", "old-7"]]));
+  await rows(1);
+  // Only the computer that has some is asked.
+  expect(requests.slice(4).map(({ bridgeId, name }) => [bridgeId, name])).toEqual([["a", "pdf"]]);
+});
+
+it("has no section for a skill without earlier versions", async () => {
+  open({ a: { other: [version("2", 5)] } });
+  await screen.findByText(/^Earlier versions take/);
+  await openSkill();
+  await screen.findByText("Content");
+  expect(screen.queryByText("Earlier versions")).toBeNull();
+});
+
+it("asks a computer only a few things at a time, however many skills are unfolded", async () => {
+  const old = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`old-${index}`, [version("4", 2, { action: "remove" })]]));
+  let waiting: Array<() => void> = [], most = 0, answered = 0, held = false;
+  const requests = open({ a: old }, { hold: () => held ? new Promise(resolve => { waiting.push(resolve); most = Math.max(most, waiting.length); }) : Promise.resolve() });
+  const group = (await screen.findByText("Removed skills (60)")).closest("details")!;
+  held = true;
+  for (const box of group.querySelectorAll("details")) { box.open = true; fireEvent(box, new Event("toggle")); }
+  while (answered < 60) { await waitFor(() => expect(waiting.length).toBeGreaterThan(0)); const now = waiting; waiting = []; answered += now.length; now.forEach(go => go()); }
+  await waitFor(() => expect(within(group).getAllByText("Bring back")).toHaveLength(60));
+  expect(most).toBe(3);
+  // One for the list of each of the two computers.
+  expect(requests).toHaveLength(62);
 });

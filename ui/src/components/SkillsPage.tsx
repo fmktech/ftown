@@ -9,7 +9,7 @@ import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, S
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
 import { isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
-import { EarlierVersions, formatBytes, RemovedSkills } from "./SkillVersions";
+import { EarlierVersions, formatBytes, RemovedSkills, useBackups, useTurns } from "./SkillVersions";
 import { SKILLS_SYNC_SINCE } from "../../../bridge/src/skill-sync-protocol";
 
 interface Props {
@@ -133,7 +133,7 @@ function CopyDetails({ copy, inventory }: { copy: Skill; inventory?: SkillInvent
   </div>;
 }
 
-function SkillDetails({ row, computers, known, fresh, send, act, close }: { fresh: unknown; send: Props["send"]; row: SkillRow; computers: readonly SkillComputer[]; known: readonly SkillsComputer[]; act: (action: SkillAction) => void; close: () => void }) {
+function SkillDetails({ row, computers, known, kept, later, fresh, send, act, close }: { kept: ReturnType<typeof useBackups>; later: ReturnType<typeof useTurns>; fresh: unknown; send: Props["send"]; row: SkillRow; computers: readonly SkillComputer[]; known: readonly SkillsComputer[]; act: (action: SkillAction) => void; close: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
   useEffect(() => { heading.current?.focus(); }, [row.key]);
@@ -169,7 +169,7 @@ function SkillDetails({ row, computers, known, fresh, send, act, close }: { fres
         {known.some(candidate => candidate.id === cell.computerId) && <SkillActions cell={cell} name={row.name} synced={syncedComputers(row, cell.computerId)} computer={known.find(candidate => candidate.id === cell.computerId)!} act={act} />}
       </section>;
     })}</div>
-    {!isManaged(row.source) && <EarlierVersions key={row.name} name={row.name} computers={withBackups(known)} fresh={fresh} send={send} nameOf={nameIn(known)} act={act} here={id => copiesOn(id).length > 0}
+    {!isManaged(row.source) && <EarlierVersions key={row.name} kept={kept} later={later} name={row.name} computers={withBackups(known)} fresh={fresh} send={send} nameOf={nameIn(known)} act={act} here={id => copiesOn(id).length > 0}
       sharing={id => ({ shared: copiesOn(id).find(copy => copy.shared)?.shared, synced: syncedComputers(row, id) })} />}
   </section>;
 }
@@ -221,6 +221,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   ].filter(group => group.rows.length);
   const open = all.find(row => row.key === openKey);
   const loading = computers.some(computer => computer.status === "loading");
+  /** One question to each computer for the whole list; the versions of a skill only when they are unfolded. */
+  const later = useTurns(), kept = useBackups(withBackups(known), "", taken, send, later, !loading);
   const underway = !!follow && all.some(row => row.name === follow.name && !isManaged(row.source) && isUnderway(row, id => computers.find(computer => computer.id === id)?.status === "ready", follow.ended));
   const again = useRef(refresh);
   useEffect(() => { again.current = refresh; });
@@ -292,9 +294,9 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                 })}
               </tbody>)}
             </table>}
-        {!filtered && !loading && <RemovedSkills present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
+        {!filtered && <RemovedSkills kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
       </div>
-      {open && <SkillDetails row={open} computers={computers} known={known} fresh={taken} send={send} act={setAction} close={closeDetails} />}
+      {open && <SkillDetails row={open} computers={computers} known={known} kept={kept} later={later} fresh={taken} send={send} act={setAction} close={closeDetails} />}
     </div>
     {action && <SkillChangeDialog harnesses={computers.find(computer => computer.id === action.computer.id)?.inventory?.harnesses} key={`${action.kind} ${action.computer.id} ${action.name} ${action.backup?.id}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
       canSync={!isOlder(known.find(computer => computer.id === action.computer.id)?.version, SKILLS_SYNC_SINCE)}

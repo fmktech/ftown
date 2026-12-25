@@ -216,3 +216,69 @@ for (const removed of [false, true]) test(`two computers that go back to the sam
   await rounds();
   assert.deepEqual([await A.has(), await B.has(), await A.states()], ['four', 'four', { B: 'same' }]);
 });
+
+for (const shared of [true, false]) test(`before a yes the plan names what goes away, and what never travels stays: ${shared ? 'shared' : 'not shared any more'}`, async t => {
+  const { A } = await network(t, 'A');
+  const folder = shared ? '.ftown/shared-skills/pdf' : '.claude/skills/pdf';
+  // The first version had a .git of its own then.
+  await A.write('.claude/skills/pdf/.git/HEAD', 'old commit');
+  await A.write('.claude/skills/pdf/.git/old', 'old');
+  await A.share('here', { harnesses: ['claude'] });
+  if (!shared) await A.end('unshare');
+  await A.write(`${folder}/SKILL.md`, skill('two'));
+  await A.write(`${folder}/notes/mine.md`, 'mine');
+  await A.write(`${folder}/run.sh`, 'echo');
+  await A.write(`${folder}/.git/HEAD`, 'new commit');
+  await A.write(`${folder}/.git/refs/new`, 'new');
+  await A.write(`${folder}/node_modules/x/index.js`, 'x');
+  let id = '';
+  for (const version of (await versions(A)).versions) if ((await readFile(join(A.home, version.path.slice(2), 'SKILL.md'), 'utf8')).includes('one')) id = version.id;
+  const plan = await A.plan({ action: 'share', backup: id });
+  assert.deepEqual([plan.gone, plan.nothing], [['notes/mine.md', 'run.sh'], false]);
+  await A.share(undefined, { backup: id });
+  const now = join(A.home, '.ftown/shared-skills/pdf');
+  assert.equal(await A.has(), 'one');
+  assert.deepEqual((await readdir(now)).sort(), ['.git', 'SKILL.md', 'node_modules']);
+  assert.deepEqual((await readdir(join(now, '.git'))).sort(), ['HEAD', 'old', 'refs']);
+  assert.equal(await readFile(join(now, '.git/HEAD'), 'utf8'), 'new commit');
+  assert.equal(await readFile(join(now, 'node_modules/x/index.js'), 'utf8'), 'x');
+  // The backup it came from is as it was.
+  assert.deepEqual((await readdir(join(A.home, '.ftown/skill-backups/pdf', id, '.git'))).sort(), ['HEAD', 'old']);
+  assert.equal(await readFile(join(A.home, '.ftown/skill-backups/pdf', id, '.git/HEAD'), 'utf8'), 'old commit');
+});
+
+test('a removed skill comes back as it was, with a word about each of its scripts', async t => {
+  const { A } = await network(t, 'A');
+  await A.write('.claude/skills/pdf/.git/HEAD', 'old commit');
+  await A.write('.claude/skills/pdf/run.sh', 'echo');
+  await A.share();
+  await A.end('remove');
+  const [{ id }] = (await versions(A)).versions;
+  assert.deepEqual((await A.plan({ action: 'share', backup: id })).brought, ['run.sh']);
+  await A.share(undefined, { backup: id });
+  assert.equal(await readFile(join(A.home, '.ftown/shared-skills/pdf/.git/HEAD'), 'utf8'), 'old commit');
+});
+
+test('after sharing stopped, a version is in use only when every copy has its files', async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  await A.write('bin/codex', '#!/bin/sh\n', 0o755);
+  await A.share('all');
+  await rounds();
+  await A.end('unshare');
+  await rounds();
+  away.add('A');
+  await B.edit('of B');
+  await A.write('.claude/skills/pdf/SKILL.md', skill('of A'));
+  const texts = async () => Promise.all(['.claude', '.agents'].map(async root => (await readFile(join(A.home, root, 'skills/pdf/SKILL.md'), 'utf8')).includes('one')));
+  assert.deepEqual(await texts(), [false, true]);
+  let id = '';
+  const { versions: list } = await versions(A);
+  for (const version of list) if ((await readFile(join(A.home, version.path.slice(2), 'SKILL.md'), 'utf8')).includes('one')) id = version.id;
+  assert.deepEqual(list.map(version => version.current), list.map(() => false));
+  await A.share('all', { backup: id });
+  away.clear();
+  await rounds();
+  // Both sides are an edit: asked, and nothing replaced.
+  assert.deepEqual([await A.has(), await B.has()], ['one', 'of B']);
+  assert.deepEqual([(await A.states()).B, (await B.states()).A], ['conflict', 'conflict']);
+});

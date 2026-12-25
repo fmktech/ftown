@@ -93,7 +93,7 @@ export const SKILLS_CHANGE_PATH = '/api/skills/change';
 /** First bridge version that answers a change request. */
 export const SKILLS_CHANGE_SINCE = '0.30.125';
 /** First bridge version that lists earlier versions and compares with one. */
-export const SKILLS_BACKUPS_SINCE = '0.30.132';
+export const SKILLS_BACKUPS_SINCE = '0.30.133';
 const place = text(SKILL_PATH_CHARS);
 const computers = z.union([z.literal('all'), z.array(computerId).max(1_000)]);
 const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']),

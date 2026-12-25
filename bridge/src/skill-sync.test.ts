@@ -772,3 +772,21 @@ test('keeping the one here also works with two different copies here: the answer
   await rounds();
   assert.deepEqual([await A.has(), await B.has()], ['other of B', 'other of B']);
 });
+
+test('keeping a named folder never confirms the removal: a computer without the skill shares that folder', async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  away.add('A');
+  await A.edit('of A');
+  await B.end('remove', true);
+  away.clear();
+  await rounds();
+  await B.write('mine/pdf/SKILL.md', skill('of B'));
+  const plan = await B.plan({ action: 'share', pick: 'here', from: join(B.home, 'mine/pdf') });
+  assert.deepEqual([plan.action, plan.sync?.picked, plan.sync?.computers], ['share', 'here', 'all']);
+  await assert.rejects(B.plan({ action: 'share', pick: 'here', from: join(B.home, 'nothing') }));
+  await B.ask({ action: 'share', name: 'pdf', pick: 'here', from: join(B.home, 'mine/pdf'), expect: plan.digest });
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has()], ['of B', 'of B']);
+});
