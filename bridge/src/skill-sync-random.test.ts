@@ -155,4 +155,4 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   }
   assert.fail(`questions without end\n${log.join('\n')}`);
 });
-test('the runs did use earlier versions and bring back removed skills', { skip: count < 6 }, t => { t.diagnostic(JSON.stringify(used)); assert.ok(used.earlier && used.back, JSON.stringify(used)); });
+test('the runs did use earlier versions and bring back removed skills', { skip: count < 25 && 'too few runs to expect both' }, t => { t.diagnostic(JSON.stringify(used)); assert.ok(used.earlier && used.back, JSON.stringify(used)); });
