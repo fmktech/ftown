@@ -44,6 +44,7 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
     // stream on the same channel; only the bridge answers those opens.
     ch.onPublication(data => {
       if (typeof data === 'object' && data !== null && 'd' in data && data.d === 1) mux!.receive(data);
+      else mux!.receiveEcho(data);
     });
     await ch.ready(10_000);
     signal.throwIfAborted();

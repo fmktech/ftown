@@ -7,6 +7,9 @@ import { ML_DSA_87_PUBLIC_BYTES, ML_DSA_87_SPKI_PREFIX } from '../../../../bridg
 
 const connectSession = vi.hoisted(() => vi.fn());
 const accept = vi.hoisted(() => vi.fn());
+const receive = vi.hoisted(() => vi.fn());
+const receiveEcho = vi.hoisted(() => vi.fn());
+const publications: ((data: unknown) => void)[] = [];
 const relayPeers: string[] = [];
 const relayFailure = vi.fn<(peer: string) => Error | undefined>();
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
@@ -22,13 +25,13 @@ vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal
       relayPeers.push(peer);
       const failure = relayFailure(peer);
       if (failure) throw failure;
-      return [{ ready: async () => {}, onPublication() {} }];
+      return [{ ready: async () => {}, onPublication(listener: (data: unknown) => void) { publications.push(listener); } }];
     }
     close() {}
   },
 }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-stream', () => ({
-  RelayStreamMux: class { openWhenReady() { return {}; } close() {} },
+  RelayStreamMux: class { receive = receive; receiveEcho = receiveEcho; openWhenReady() { return {}; } close() {} },
   relayCarrier: () => ({}),
 }));
 vi.mock('./ledger-store', () => ({
@@ -59,6 +62,12 @@ it('uses a reachable replica and publishes its verified roster without presentin
   expect(session.unlock).not.toHaveBeenCalled();
   expect(session.resumeUnlock).not.toHaveBeenCalled();
   expect(session.close).toHaveBeenCalledOnce();
+  // The bridge's frames are answered; everything else on the channel only counts as an echo.
+  const answer = { d: 1 }, echo = { d: 0 };
+  publications.at(-1)!(answer);
+  publications.at(-1)!(echo);
+  expect(receive.mock.calls).toEqual([[answer]]);
+  expect(receiveEcho.mock.calls).toEqual([[echo]]);
 });
 
 it('automatically opens the writer after its new browser grant becomes available', async () => {
