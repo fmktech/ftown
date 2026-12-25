@@ -645,7 +645,8 @@ ftown skills list --harness codex --json
 ftown skills diff release-notes         # compare the copies on this computer
 ftown skills share release-notes        # one copy, linked for every installed harness and account
 ftown skills unshare release-notes      # give every place its own copy back
-ftown skills remove release-notes       # delete a shared skill and its links
+ftown skills remove release-notes       # delete a skill, shared or not; the backup keeps it
+ftown skills restore release-notes --backup <id>  # put one that was not shared back where it was
 
 ftown skills share release-notes --all             # sync it with all your computers
 ftown skills share release-notes --bridge studio   # or only with chosen ones

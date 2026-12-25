@@ -94,6 +94,8 @@ export const SKILLS_CHANGE_PATH = '/api/skills/change';
 export const SKILLS_CHANGE_SINCE = '0.30.125';
 /** First bridge version that lists earlier versions and compares with one. */
 export const SKILLS_BACKUPS_SINCE = '0.30.133';
+/** First bridge version that deletes skills it does not share, and puts them back. */
+export const SKILLS_DELETE_SINCE = '0.30.134';
 const place = text(SKILL_PATH_CHARS);
 const computers = z.union([z.literal('all'), z.array(computerId).max(1_000)]);
 const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']),
@@ -109,6 +111,9 @@ export const skillChangeSchema = z.object({
   steps: z.array(z.object({ path: place, to: z.enum(['link', 'copy', 'nothing']), was: z.enum(['nothing', 'folder', 'link', 'own-link']), /** What to know about it before saying yes. */ note: text(200).optional() })).max(1_000),
   /** Scripts that are new or changed against the shared copy that this replaces. */ brought: z.array(place).max(500).optional(),
   /** Files of that copy which the new version does not have. */ gone: z.array(place).max(500).optional(),
+  /** Deleting a skill that ftown does not share: every place it is at, with the ones that were chosen. `link`: where a link leads. */
+  copies: z.array(z.object({ path: place, link: place.optional(), chosen: z.boolean() })).max(500).optional(),
+  /** Puts a deleted skill back where it was, without sharing it. */ back: z.boolean().optional(),
   /** Places that stay as they are, and why. */ left: z.array(z.object({ path: place, reason: text(500) })).max(1_000),
   /** Harnesses that were not chosen but read one of the folders. */ alsoRead: z.array(id).max(50),
   /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),
@@ -133,13 +138,17 @@ export const skillBackupsSchema = z.object({
   /** Newest first. `action`: the change that replaced it; `by`: the computer whose version came instead. Both can be unknown. */
   /** Size of all kept versions of every skill; only without a name. */ bytes: count,
   versions: z.array(z.object({ /** Names it in a request. */ id: z.string().max(400), path: place, hash: z.string().regex(/^[a-f0-9]{64}$/), at: count, action: z.enum(SKILL_CHANGES).optional(), by: computerId.optional(), files: count, bytes: count,
+    /** Deleted where it was, without being shared: these places can have it back. */ places: z.array(place).max(500).optional(),
     /** Same files as the one in use. */ current: z.boolean() })).max(50), more: count,
+  /** Deleted links: they had no files of their own. */ links: z.array(z.object({ path: place, link: place, at: count })).max(200).optional(),
 });
 export type SkillBackupsAnswer = z.infer<typeof skillBackupsSchema>;
 export interface SkillChangeRequest {
   /** `backups` with an empty name: all names with a backup. */
   action: SkillChange | 'diff' | 'backups'; name: string; from?: string;
   /** Id of an earlier version of this skill: with `share` it comes into use again, with `diff` it is compared with the one here. */ backup?: string; harnesses?: SkillChoice; accounts?: SkillChoice;
+  /** With `share` and `backup`: put it back where it was deleted, instead of sharing it. */ back?: true;
+  /** With `remove`, for a skill that ftown does not share: only these places. */ copies?: string[];
   /** Computers that sync it: this one alone, all, or these and this one. */ computers?: 'here' | 'all' | string[];
   /** For `diff`: another computer whose synced version is compared with the one here. */ against?: string;
   /** End it on every computer that syncs it, not only here. */ everywhere?: true;

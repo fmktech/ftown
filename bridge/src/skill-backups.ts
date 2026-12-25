@@ -1,5 +1,5 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { backupFolder, skillNameSchema } from './shared-skills-record.js';
 import { readTree, type SkillTree } from './skill-tree.js';
@@ -11,7 +11,10 @@ const MAX_NAMES = 1_000;
 const FOLDER = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\dZ)-[0-9a-f]{8}$/;
 const timeOf = (folder: string) => { const match = FOLDER.exec(folder); return match ? Date.parse(`${match[1]}:${match[2]}:${match[3]}`) : NaN; };
 /** Damaged or by an older ftown: the date in the folder name is enough then. */
-const noteSchema = z.object({ action: z.enum(SKILL_CHANGES).optional().catch(undefined), by: z.string().min(1).max(200).optional().catch(undefined), at: z.number().optional().catch(undefined) }).catch({});
+const noteSchema = z.object({ action: z.enum(SKILL_CHANGES).optional().catch(undefined), by: z.string().min(1).max(200).optional().catch(undefined), at: z.number().optional().catch(undefined),
+  /** It was not shared, and can go back to its places. */ own: z.literal(true).optional().catch(undefined),
+  places: z.array(z.object({ path: z.string().min(1).max(4_096), kept: z.string().min(1).max(300), link: z.string().max(4_096).optional() })).max(500).optional().catch(undefined) }).catch({});
+const noteIn = async (folder: string) => noteSchema.parse(await readFile(join(folder, 'backup.json'), 'utf8').then(JSON.parse).catch(() => ({})));
 
 /** The real folders in one; a link could lead anywhere. */
 async function foldersIn(path: string): Promise<string[]> {
@@ -32,26 +35,27 @@ async function versionsIn(path: string): Promise<Array<{ path: string; tree: Ski
 }
 
 /** Earlier versions of one skill, newest first. `current`: hash of the files in use. */
-export async function backupsOf(home: string, name: string, current: string | null, shown: (path: string) => string): Promise<Pick<SkillBackupsAnswer, 'versions' | 'more'>> {
+export async function backupsOf(home: string, name: string, current: string | null, shown: (path: string) => string): Promise<Pick<SkillBackupsAnswer, 'versions' | 'more' | 'links'>> {
   const versions: SkillBackupsAnswer['versions'] = [];
   const changes = await Promise.all((await changesOf(home, name)).map(async folder => {
-    const note = noteSchema.parse(await readFile(join(backupFolder(home), name, folder, 'backup.json'), 'utf8').then(JSON.parse).catch(() => ({})));
+    const note = await noteIn(join(backupFolder(home), name, folder));
     // The name has only the second.
     const second = timeOf(folder), at = note.at !== undefined && Math.floor(note.at / 1000) * 1000 === second ? Math.floor(note.at) : second;
     return { folder, note, at };
   }));
   changes.sort((a, b) => b.at - a.at);
   let more = 0;
+  const links = changes.flatMap(({ note, at }) => note.own ? (note.places ?? []).flatMap(({ path, link }) => link === undefined ? [] : [{ path: shown(path), link: shown(resolve(dirname(path), link)), at }]) : []).slice(0, 200);
   for (const { folder, note, at } of changes) {
     // Not read any more: one version each is close enough for a number.
     if (versions.length >= MAX_VERSIONS) { more++; continue; }
     const path = join(backupFolder(home), name, folder);
     for (const { path: kept, tree } of await versionsIn(path)) {
       if (versions.length >= MAX_VERSIONS) { more++; continue; }
-      versions.push({ id: `${folder}/${basename(kept)}`, path: shown(kept), hash: tree.hash, at, ...(note.action && { action: note.action }), ...(note.by && { by: note.by }), files: tree.files.length, bytes: tree.bytes, current: tree.hash === current });
+      versions.push({ id: `${folder}/${basename(kept)}`, path: shown(kept), hash: tree.hash, at, ...(note.action && { action: note.action }), ...(note.by && { by: note.by }), ...(note.own && note.places?.length && { places: note.places.map(place => shown(place.path)) }), files: tree.files.length, bytes: tree.bytes, current: tree.hash === current });
     }
   }
-  return { versions, more };
+  return { versions, more, ...(links.length && { links }) };
 }
 
 /** Every name with a backup, also of skills that are not here any more, and the size of them all. Reads no file. */
@@ -85,4 +89,13 @@ export async function backupPath(home: string, name: string, id: string): Promis
   const path = join(backupFolder(home), name, folder);
   // Only what is really in there, so no `..` and no link.
   return (await foldersIn(path)).includes(kept) ? join(path, kept) : null;
+}
+
+/** What one deletion took from its places: folders that are in the backup, and links by their text. Null when that is not known. */
+export async function deletedPlaces(home: string, name: string, id: string): Promise<Array<{ path: string; from: string } | { path: string; link: string }> | null> {
+  const folder = id.split('/')[0];
+  if (!await backupPath(home, name, id)) return null;
+  const inside = join(backupFolder(home), name, folder), { own, places } = await noteIn(inside), there = await foldersIn(inside);
+  if (!own || !places?.length || !places.every(({ path, kept, link }) => isAbsolute(path) && (link !== undefined || there.includes(kept)))) return null;
+  return places.map(({ path, kept, link }) => link !== undefined ? { path, link } : { path, from: join(inside, kept) });
 }

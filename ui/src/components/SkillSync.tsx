@@ -83,13 +83,13 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
       const [mine, theirs] = holders.map(ids => ids.map(nameOf).join(" and "));
       const [gone, changed] = removed === "here" ? [mine, theirs] : [theirs, mine];
       return <div key={`${at} ${other}`} className="skill-question" role="group" aria-label={`Your choice for ${row.name}`}>
-        <strong>{removed ? "Keep it or remove it?" : reach?.only ? "Who gets this skill?" : "Choose a version"}</strong>
+        <strong>{removed ? "Keep it or delete it?" : reach?.only ? "Who gets this skill?" : "Choose a version"}</strong>
         <p>{removed ? `Removed on ${gone}, but changed on ${changed} meanwhile. The changed one is still there.` : kind === "own" ? `${mine} has another skill of this name than the one on ${theirs}. Nothing was replaced.`
           : reach?.only ? "The files are the same, but your computers do not agree on who gets them. Nothing was changed. Choose what is right for all:"
           : `It was changed on two computers while they were apart: one version is on ${mine}, the other on ${theirs}. Nothing was replaced.${reach ? " They also do not agree on who gets the skill:" : ""}`}</p>
         {reach && <ul className="skill-sides"><li><strong>{mine}:</strong> <span>{skillReachText(reach.here, reach.there, nameOf, harnessOf)}</span></li><li><strong>{theirs}:</strong> <span>{skillReachText(reach.there, reach.here, nameOf, harnessOf)}</span></li></ul>}
         <div>{removed ? <><button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed === "here" ? "there" : "here")}>Keep it</button>
-          <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Remove it everywhere</button></> : <>
+          <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Delete it everywhere</button></> : <>
           {!reach?.only && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "diff", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) } })}>Compare</button>}
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go("here")}>{keepText(at, reach)}</button>
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go("there")}>{keepText(other, reach)}</button></>}</div>

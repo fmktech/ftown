@@ -901,6 +901,9 @@ body {
 .skills-table tbody th button::after { content:""; position:absolute; inset:0; }
 .skills-name { overflow-wrap:anywhere; font-weight:600; color:var(--text-primary); }
 .skills-tag { flex:none; max-width:14rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--text-muted); }
+.skills-table .skills-row-actions { width:1px; padding-right:12px; text-align:right; }
+.skills-row-actions button { min-height:36px; padding-inline:10px; border-color:transparent; background:none; color:var(--text-muted); }
+.skills-row-actions button:is(:hover,:focus-visible) { color:var(--status-error,var(--text-primary)); }
 .skills-summary { font-family:var(--font-sans); display:block; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted); }
 .skills-cell { display:grid; gap:5px; }
 .skills-cell-name { display:none; }
@@ -946,6 +949,15 @@ body {
 .skill-change p { margin-top:6px; }
 .skill-change code { display:block; font:12px/1.5 var(--font-mono); color:var(--text-primary); }
 .skill-steps { display:grid; gap:8px; }
+.skill-steps label { display:flex; align-items:flex-start; gap:10px; min-height:44px; padding:6px 0; cursor:pointer; }
+.skill-steps label > span { display:grid; min-width:0; }
+.skill-steps input,.skill-delete-computer input { flex:none; width:16px; height:16px; margin-top:2px; accent-color:var(--accent); }
+.skill-delete section { padding:12px 0; border-top:1px solid var(--border-subtle); }
+.skill-delete section:first-child { border-top:0; }
+.skill-delete section[data-several=true] > :not(label) { padding-left:26px; }
+.skill-delete section[data-several=true] > .btn-ghost { margin-left:26px; padding-left:14px; }
+.skill-delete-computer { display:flex; align-items:center; gap:10px; min-height:44px; color:var(--text-primary); cursor:pointer; }
+.skill-delete-computer input { margin-top:0; }
 .skill-steps span { font-size:12px; color:var(--text-muted); }
 .skill-change details { margin-top:14px; }
 .skill-change summary { min-height:44px; align-content:center; cursor:pointer; color:var(--text-primary); }
@@ -1027,6 +1039,10 @@ body {
   .skills-table tbody tr:not(.skills-group) > * { padding:0; border:0; }
   .skills-table .skills-group th { padding:18px 14px 6px; }
   .skills-table tbody th { position:static; max-width:none; margin-bottom:6px; }
+  .skills-table tbody tr:not(.skills-group) > th[scope=row] { padding-right:72px; }
+  .skills-table tbody tr:not(.skills-group) > td.skills-row-actions { position:absolute; z-index:1; top:2px; right:4px; display:block; width:auto; }
+  .skills-row-actions:empty { display:none; }
+  .skills-row-actions button { min-height:44px; }
   .skills-table td { display:grid; grid-template-columns:minmax(0,9rem) minmax(0,1fr); gap:10px; width:auto; min-height:26px; align-items:center; }
   .skills-cell-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--text-muted); }
   .skills-cell { display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; }

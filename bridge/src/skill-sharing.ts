@@ -13,7 +13,7 @@ import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from '.
 import { fitting, writeRecord, backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, syncedAs, unfinishedPaths, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
 import { plainText, SKILL_PATH_CHARS, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
-import { backupNames, backupPath, backupsOf } from './skill-backups.js';
+import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backups.js';
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
@@ -53,7 +53,7 @@ export interface SharedSync {
 /** A path to change: `path` as the harness knows it, `work` with the links of its parent folders resolved. */
 interface Place { path: string; work: string; readers: LocatedSkill['places'][number]['readers']; skill: LocatedSkill; /** Reached through a link inside the skills folder. */ through: boolean }
 interface Target { root: string; work: string }
-interface Plan { answer: SkillChangeAnswer; tree: SkillTree | null; /** The present copy: its .git and the like go into the new one. */ present?: SkillTree; steps: ChangeStep[]; /** Fingerprint of what each step replaces. */ seen: string[]; /** The computer whose version comes, for the backup. */ by?: string; commit: (record: SharedRecord, now: number) => void }
+interface Plan { answer: SkillChangeAnswer; tree: SkillTree | null; /** By step, when each puts another copy in place. */ trees?: Array<SkillTree | undefined>; /** What goes was not shared and can come back to its places. */ own?: true; /** The present copy: its .git and the like go into the new one. */ present?: SkillTree; steps: ChangeStep[]; /** Fingerprint of what each step replaces. */ seen: string[]; /** The computer whose version comes, for the backup. */ by?: string; commit: (record: SharedRecord, now: number) => void }
 
 const code = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
 const exists = async (path: string) => { try { await lstat(path); return true; } catch (error) { if (code(error) === 'ENOENT' || code(error) === 'ENOTDIR') return false; throw error; } };
@@ -95,6 +95,8 @@ export const versionOf = (name: string, entry: SyncedEntry): SkillVersion => ver
 interface How { mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
 const SOURCE_REASON = { ftown: 'is part of ftown, which updates it', plugin: 'comes from a plugin, which manages it', 'claude.ai': 'comes from claude.ai, which manages it',
   project: 'belongs to a project and is shared with that project', system: 'was installed by an administrator' } as const;
+const DELETE_WHERE = { ftown: 'Every setup puts it back', plugin: 'Remove or turn off the plugin in its harness', 'claude.ai': 'Turn it off in the settings of claude.ai',
+  project: 'Delete it in that project', system: 'Only an administrator can delete it' } as const;
 
 export function createSkillSharing(options: SharingOptions): SkillSharing {
   const { bridgeId, home = homedir(), env = process.env, checkpoint = () => {}, onChange = () => {}, lockMs = 10_000, settleMs = SETTLE_MS, now: clock = Date.now } = options;
@@ -228,18 +230,18 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       await checkpoint('journal');
       const kept = steps.filter(step => step.old && 'backup' in step.old);
       if (kept.length) {
-        await writeJson(join(backup, 'backup.json'), { version: 1, action, name, at, ...(plan.by !== undefined && { by: plan.by }), places: await Promise.all(kept.map(async step => {
+        await writeJson(join(backup, 'backup.json'), { version: 1, action, name, at, ...(plan.by !== undefined && { by: plan.by }), ...(plan.own && { own: true }), places: await Promise.all(kept.map(async step => {
           const link = await readlink(step.path).catch(() => null);
           return { path: step.path, kept: (step.old as { backup: string }).backup, ...(link !== null && { link }) };
         })) });
         plan.answer.backup = shown(backup);
       }
-      for (const step of steps) {
+      for (const [index, step] of steps.entries()) {
         if (!step.next) continue;
         await mkdir(dirname(step.path), { recursive: true });
         await mkdir(dirname(step.next), { recursive: true });
         if (step.target !== undefined) await symlink(step.target, step.next);
-        else { await copyTree(plan.tree!, step.next); if (plan.present) await keepIgnored(plan.present, step.next); step.made = await fingerprint(step.next, true); }
+        else { const own = plan.trees?.[index]; await copyTree(own ?? plan.tree!, step.next, own ? own.mode : plan.present?.mode); if (plan.present) await keepIgnored(plan.present, step.next); step.made = await fingerprint(step.next, true); }
         await checkpoint('prepared');
       }
       journal.phase = 'switching';
@@ -279,14 +281,14 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   // --- Planning --------------------------------------------------------------------------------------------------
 
-  interface View { inventory: SkillInventory; located: LocatedSkill[]; accounts: HarnessAccount[]; record: SharedRecord; canonical: (name: string) => string; /** Where to prepare a change of this path: on its disk, but outside every skills folder. */ hold: (path: string) => string }
+  interface View { inventory: SkillInventory; located: LocatedSkill[]; accounts: HarnessAccount[]; record: SharedRecord; canonical: (name: string) => string; /** Where to prepare a change of this path: on its disk, but outside every skills folder. */ hold: (path: string) => string; /** Whether the path is in a skills folder of a harness. */ inRoot: (path: string) => boolean }
   async function look(): Promise<View> {
     const record = await readRecord(home);
     const base = await workPath(sharedFolder(home, 'x')).then(dirname);
     const found = await locateSkills({ ...options, home, env, changing: () => true });
     const roots = await Promise.all(skillRoots(dirs, found.accounts).map(root => workPath(join(root.path, 'x')).then(dirname)));
     const outermost = (path: string) => roots.filter(root => within(root, path)).sort((a, b) => a.length - b.length)[0] ?? dirname(path);
-    return { ...found, record, canonical: name => join(base, name), hold: path => dirname(outermost(path)) };
+    return { ...found, record, canonical: name => join(base, name), hold: path => dirname(outermost(path)), inRoot: path => roots.some(root => path !== root && within(root, path)) };
   }
 
   const recordedAs = (view: View, name: string): SharedEntry | undefined => Object.hasOwn(view.record.skills, name) ? view.record.skills[name] : undefined;
@@ -335,7 +337,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     return [...found.values()];
   }
 
-  async function writable(steps: readonly ChangeStep[]): Promise<void> {
+  async function writable(steps: readonly ChangeStep[], way = 'Change the permission, or choose harnesses that do not use it'): Promise<void> {
     const refused = new Set<string>();
     const nearest = async (folder: string) => { while (!await exists(folder) && dirname(folder) !== folder) folder = dirname(folder); return folder; };
     for (const { path, aside, next } of steps) {
@@ -346,7 +348,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       for (const place of [folder, hold, ...moved]) try { await access(place, constants.W_OK | constants.X_OK); } catch { refused.add(shown(place)); }
       if ((await lstat(folder)).dev !== (await lstat(hold)).dev) throw new SkillRefused(`${OWN_DISK(shown(folder))}. Nothing was changed`);
     }
-    if (refused.size) throw new SkillRefused(`No permission to write to ${[...refused].join(', ')}. Nothing was changed. Change the permission, or choose harnesses that do not use it`);
+    if (refused.size) throw new SkillRefused(`No permission to write to ${[...refused].join(', ')}. Nothing was changed. ${way}`);
   }
 
   const digestOf = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -608,7 +610,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   async function planEnd(view: View, action: 'unshare' | 'remove', name: string, how: { everywhere?: boolean; over?: SkillVersion[]; sync?: SyncedEntry } = {}): Promise<Plan> {
     const entry = recordedAs(view, name);
-    if (!entry) throw new SkillRefused(action === 'remove' ? `${name} is not shared. ftown removes only skills it shares; delete the folder yourself, or share it first` : `${name} is not shared`);
+    if (!entry) throw new SkillRefused(`${name} is not shared`);
     const own = view.canonical(name);
     const there = await exists(own);
     // Always what the shared copy holds now, with every edit since it was shared.
@@ -659,6 +661,71 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     } };
   }
 
+  /** Deletes copies and links that ftown does not share. What a link points to is never touched. */
+  async function planDelete(view: View, { name, copies: only, everywhere }: SkillChangeRequest): Promise<Plan> {
+    if (everywhere) throw new SkillRefused(`${name} is not synced from here, so it can only be deleted on this computer`);
+    // Another skill can be in a folder of this name; that one stays.
+    const places = (await placesOf(view, name)).filter(place => place.skill.skill.name === name).sort((a, b) => a.path < b.path ? -1 : 1);
+    if (!places.length) {
+      const other = view.located.find(entry => entry.skill.name === name && entry.skill.source !== 'user');
+      if (other) throw new SkillRefused(`${name} ${SOURCE_REASON[other.skill.source as keyof typeof SOURCE_REASON]}. ${DELETE_WHERE[other.skill.source as keyof typeof SOURCE_REASON]}`);
+      throw new SkillRefused(`No skill named ${name} was found in the skill folders of this computer. A skill of a project is a file of that project: delete it there`);
+    }
+    const wanted = only && new Set(await Promise.all(only.map(path => workPath(resolve(path.startsWith('~/') ? home + path.slice(1) : path)))));
+    for (const path of wanted ?? []) if (!places.some(place => place.work === path)) throw new SkillRefused(`${name} is not at ${shown(path)}. Nothing was changed; look at it again`);
+    const chosen = places.filter(place => !place.through && (!wanted || wanted.has(place.work)));
+    const links = new Map<string, string>();
+    for (const { work } of places) { const link = await readlink(work).catch(() => null); if (link !== null) links.set(work, shown(resolve(dirname(work), link))); }
+    const OUTSIDE = 'it is in a folder that a link in the skills folder leads to; delete it there';
+    if (!chosen.length) throw new SkillRefused(`${shown((places.find(place => !wanted || wanted.has(place.work)) ?? places[0]).path)} is not deleted: ${OUTSIDE}`);
+    const goes = new Set(chosen.filter(place => !links.has(place.work)).map(place => place.work));
+    const trees = await Promise.all([...goes].map(path => readTree(path, false).catch(() => null)));
+    for (const [index, path] of [...goes].entries()) if (trees[index]?.special.length) throw new SkillRefused(`${shown(path)} has ${plainText(trees[index]!.special[0], 200)}, a pipe, socket or device. A backup cannot keep that, so nothing was deleted. Take it out first`);
+    const answer = await base(view, 'remove', name, trees.length && trees.every(tree => tree && tree.hash === trees[0]?.hash) ? trees[0] : null);
+    answer.copies = places.filter(place => !place.through).map(({ path, work }) => ({ path: shown(path), ...(links.has(work) && { link: links.get(work)! }), chosen: chosen.some(place => place.work === work) }));
+    const steps: ChangeStep[] = [];
+    for (const place of places) {
+      const { path, work, skill } = place, link = links.get(work);
+      if (!chosen.includes(place)) {
+        answer.left.push({ path: shown(path), reason: place.through ? OUTSIDE : link !== undefined && skill.real && goes.has(skill.real) ? 'this link stays, but points to nothing afterwards' : 'you did not choose it' });
+        continue;
+      }
+      steps.push({ path: work, aside: view.hold(work), old: { backup: `${steps.length}-${basename(work)}` } });
+      const tree = link === undefined ? trees[[...goes].indexOf(work)] : null;
+      answer.steps.push({ path: shown(path), to: 'nothing', was: link === undefined ? 'folder' : 'link', ...(link !== undefined
+        ? { note: plainText(skill.real && goes.has(skill.real) ? `it leads to ${link}` : `${link} stays`, 200) }
+        : !tree?.files.some(file => file.path === 'SKILL.md') && { note: 'it has no readable SKILL.md, so only the backup folder has it afterwards' }) });
+    }
+    await writable(steps, 'Change the permission first');
+    const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
+    answer.digest = digestOf(['delete', name, steps, seen, answer.left]);
+    return { answer, tree: null, own: true, steps, seen, commit: (record, now) => { record.removed[name] = { hash: trees[0]?.hash ?? '', at: now, by: bridgeId }; } };
+  }
+
+  /** Puts back what one deletion took, at exactly the places it was. */
+  async function planBack(view: View, name: string, id: string): Promise<Plan> {
+    const places = await deletedPlaces(home, name, id);
+    if (!places) throw new SkillRefused(`Where this version of ${name} was is not known. Share it instead`);
+    const steps: ChangeStep[] = [], trees: Array<SkillTree | undefined> = [], shows: SkillChangeAnswer['steps'] = [];
+    for (const place of places) {
+      if (!view.inRoot(place.path) || await workPath(place.path) !== place.path) throw new SkillRefused(`${shown(place.path)} is in no skills folder of this computer any more. Nothing was changed. Share the version instead`);
+      if (await exists(place.path)) throw new SkillRefused(`${shown(place.path)} is there again. Nothing was changed. Delete that one first, or share the version instead`);
+      const link = 'link' in place;
+      steps.push({ path: place.path, next: view.hold(place.path), ...(link && { target: place.link }) });
+      const tree = link ? undefined : await readTree(place.from, false);
+      // Links keep their text: it was written for the place they go back to, not for the backup.
+      for (const file of tree?.files ?? []) if (file.link !== undefined) file.link = await readlink(join(tree!.root, file.path));
+      trees.push(tree);
+      shows.push({ path: shown(place.path), to: 'copy', was: 'nothing', ...(link && { note: plainText(`a link to ${shown(resolve(dirname(place.path), place.link))}`, 200) }) });
+    }
+    const all = trees.filter(tree => tree !== undefined);
+    const answer = await base(view, 'share', name, all.every(tree => tree.hash === all[0].hash) ? all[0] : null);
+    Object.assign(answer, { steps: shows, back: true });
+    await writable(steps, 'Change the permission first');
+    answer.digest = digestOf(['back', name, id, steps, all.map(tree => tree.hash)]);
+    return { answer, tree: all[0], trees, steps, seen: steps.map(() => 'nothing'), commit: record => { delete record.removed[name]; } };
+  }
+
   /** Keeps a removal that another computer changed the skill against. Only while no skill of that name is here: a new one is what the user keeps then. */
   async function planStayRemoved(view: View, name: string, over: SkillVersion[]): Promise<Plan> {
     const synced = syncedAs(view.record, name)!;
@@ -692,7 +759,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     let action = request.action as SkillChange;
     const { recovered, unfinished: waiting } = await recover();
     const view = await look();
-    const plan = picked ? await planPick(view, request, picked) : action === 'share' ? await planShare(view, request.backup === undefined ? request : { ...request, from: await kept(request.name, request.backup) }) : await planEnd(view, action, request.name, { everywhere: request.everywhere });
+    if (request.copies && recordedAs(view, request.name)) throw new SkillRefused(`${request.name} is shared now, so it goes as a whole. Nothing was changed; look at it again`);
+    const plan = picked ? await planPick(view, request, picked) : request.back ? await planBack(view, request.name, request.backup!) : action === 'remove' && !recordedAs(view, request.name) ? await planDelete(view, request) : action === 'share' ? await planShare(view, request.backup === undefined ? request : { ...request, from: await kept(request.name, request.backup) }) : await planEnd(view, action, request.name, { everywhere: request.everywhere });
     action = plan.answer.action;
     const answer = { ...plan.answer, ...(recovered && { recovered }), ...(waiting && { unfinished: true }) };
     if (request.expect === undefined || answer.conflict.length || answer.nothing) return answer;
@@ -936,17 +1004,19 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
-  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, backup, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, backup, back, copies, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const choice = (list: unknown) => list === undefined || list === 'all' || (Array.isArray(list) && list.length > 0 && list.length <= 200 && list.every(id => typeof id === 'string' && /^[a-z0-9-]{1,32}$/.test(id)));
   const computer = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 200;
   if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
     || (everywhere !== undefined && (everywhere !== true || (action !== 'unshare' && action !== 'remove'))) || (action !== 'share' && (computers !== undefined || pick !== undefined))
     || (against !== undefined && (action !== 'diff' || !computer(against)))
     || (pick !== undefined && (!computer(pick) || (from !== undefined && pick !== 'here') || [harnesses, accounts, computers].some(value => value !== undefined)))) throw new Error('Invalid skills request');
+  if ((back !== undefined && (back !== true || action !== 'share' || backup === undefined || [harnesses, accounts, computers].some(value => value !== undefined)))
+    || (copies !== undefined && (action !== 'remove' || everywhere !== undefined || !Array.isArray(copies) || !copies.length || copies.length > 500 || !copies.every(path => typeof path === 'string' && /^(~\/|\/)/.test(path) && path.length <= 4_096 && !path.includes('\0'))))) throw new Error('Invalid skills request');
   if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff', 'backups'].includes(action as string) || typeof name !== 'string'
     || (from !== undefined && (typeof from !== 'string' || !from || from.length > 4_096 || from.includes('\0')))
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
     || (backup !== undefined && (typeof backup !== 'string' || !backup || backup.length > 400 || (action !== 'share' && action !== 'diff') || [from, against, pick].some(value => value !== undefined)))
     || (action !== 'share' && (from !== undefined || harnesses !== undefined || accounts !== undefined)) || ((action === 'diff' || action === 'backups') && expect !== undefined)) throw new Error('Invalid skills request');
-  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
+  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(back !== undefined && { back }), ...(copies !== undefined && { copies: copies as string[] }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
 }

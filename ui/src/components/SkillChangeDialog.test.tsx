@@ -68,7 +68,7 @@ it("shows the files, scripts and places first, changes only what was shown, and 
   const stop = await screen.findByRole("button", { name: "Stop sharing pdf on Laptop" });
   fireEvent.click(dialog.getByRole("button", { name: "Close" }));
   expect(document.activeElement).toBe(stop);
-  expect(screen.getByRole("button", { name: "Remove pdf on Laptop" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Delete pdf on Laptop" })).toBeTruthy();
 });
 
 it("lets the user pick between different copies and compare them; nothing is chosen for them", async () => {
@@ -107,10 +107,10 @@ it("removes a shared skill after the question, and the page goes back to the lis
   } };
   open(state);
   await openSkill();
-  fireEvent.click(screen.getByRole("button", { name: "Remove pdf on Laptop" }));
-  const dialog = within(await question(/^Remove “pdf” from Laptop\?$/));
+  fireEvent.click(screen.getByRole("button", { name: "Delete pdf on Laptop" }));
+  const dialog = within(await question(/^Delete “pdf” from Laptop\?$/));
   await dialog.findByText("the link goes");
-  fireEvent.click(dialog.getByRole("button", { name: "Remove" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
   fireEvent.click(await dialog.findByRole("button", { name: "Close" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "pdf" })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Skills" })));
@@ -198,6 +198,7 @@ it("disables the actions with the reason for an older, read-only or lost compute
 });
 
 it("offers nothing for skills that others manage", async () => {
+  localStorage.setItem("ftown:skillsManaged", "shown");
   open({ skills: [skill("docx", { source: "claude.ai" }), skill("lint", { source: "plugin", plugin: "x" })], answer: () => ok(plan()) });
-  for (const name of ["docx", "lint"]) { await openSkill(name); expect(screen.queryByRole("button", { name: /^(Share|Remove|Compare|Stop sharing)/ })).toBeNull(); }
+  for (const name of ["docx", "lint"]) { await openSkill(name); expect(screen.queryByRole("button", { name: /^(Share|Delete|Compare|Stop sharing)/ })).toBeNull(); }
 });

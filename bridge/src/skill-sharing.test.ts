@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { HarnessAccount } from './accounts.js';
 import { createSkillService, scanSkills } from './skill-inventory.js';
 import { createSkillSharing, skillChangeRequest, type SharingOptions } from './skill-sharing.js';
-import { skillChangeSchema, skillDiffSchema, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
+import { skillChangeSchema, skillDiffSchema, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
 const matter = (name: string, body = 'body') => `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`;
 const here = dirname(fileURLToPath(import.meta.url));
@@ -146,7 +146,7 @@ test('what must not be shared is refused with the reason, and nothing changes', 
   await refused(share('absent'), /No skill named absent/);
   await refused(share('env', { from: '~/.claude/skills/out' }), /outside the skill/);
   await refused(share('../env'), /not a skill name/);
-  await refused(f.ask({ action: 'remove', name: 'env' }), /not shared/);
+  await refused(f.ask({ action: 'unshare', name: 'env' }), /not shared/);
   assert.deepEqual(await f.state(), before);
 });
 
@@ -524,7 +524,7 @@ test('names of object members and names that differ only in case are safe; lefto
   await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
   await f.write('.claude/skills/constructor/SKILL.md', matter('constructor'));
   await f.write('dev/PDF/SKILL.md', matter('PDF'));
-  await refused(f.ask({ action: 'remove', name: 'constructor' }), /constructor is not shared/);
+  await refused(f.ask({ action: 'unshare', name: 'constructor' }), /constructor is not shared/);
   await refused(f.ask({ action: 'share', name: 'pdf', harnesses: ['constructor'] }), /Unknown harness/);
   await f.run({ action: 'share', name: 'constructor' });
   await f.run({ action: 'remove', name: 'constructor' });
@@ -548,4 +548,201 @@ test('a kill while the list of the backup is written leaves nothing behind and c
   assert.equal((await f.scan()).recovered!.kept, undefined);
   await refused(readdir(parent), /ENOENT/);
   assert.deepEqual(await f.state(), before);
+});
+
+const kept = async (f: Awaited<ReturnType<typeof fixture>>, name = 'pdf') => (await createSkillSharing(f.options).request({ action: 'backups', name })) as SkillBackupsAnswer;
+
+test('a skill that is not shared is deleted from every place, and comes back exactly there', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.write('.claude/skills/pdf/scripts/run.sh', '#!/bin/sh\n', 0o755);
+  await f.write('.claude/skills/pdf/.git/config', 'mine');
+  await symlink('../../../notes.txt', join(f.home, '.claude/skills/pdf/notes'));
+  await f.write('.codex/skills/pdf/SKILL.md', matter('pdf', 'another text'));
+  await mkdir(join(f.home, '.agents/skills'), { recursive: true });
+  await symlink('../../.claude/skills/pdf', join(f.home, '.agents/skills/pdf'));
+  // Another skill in a folder of that name, and one beside it.
+  await f.write('.cursor/skills/pdf/SKILL.md', matter('other'));
+  await f.write('.claude/skills/env/SKILL.md', matter('env'));
+  const before = await f.state();
+  const plan = await f.ask({ action: 'remove', name: 'pdf' });
+  assert.deepEqual(await f.state(), before, 'the plan changes nothing');
+  assert.deepEqual(plan.steps, [{ path: '~/.agents/skills/pdf', to: 'nothing', was: 'link', note: 'it leads to ~/.claude/skills/pdf' },
+    { path: '~/.claude/skills/pdf', to: 'nothing', was: 'folder' }, { path: '~/.codex/skills/pdf', to: 'nothing', was: 'folder' }]);
+  assert.deepEqual(plan.copies, [{ path: '~/.agents/skills/pdf', link: '~/.claude/skills/pdf', chosen: true }, { path: '~/.claude/skills/pdf', chosen: true }, { path: '~/.codex/skills/pdf', chosen: true }]);
+  const done = await f.ask({ action: 'remove', name: 'pdf', expect: plan.digest });
+  assert.ok(done.done && done.backup);
+  assert.deepEqual(await f.state(), Object.fromEntries(Object.entries(before).filter(([path]) => !path.includes('/pdf') || path.startsWith('.cursor'))));
+
+  const { versions, links } = await kept(f);
+  assert.deepEqual([versions.length, versions[0].places, links?.map(({ path, link }) => [path, link])],
+    [2, ['~/.agents/skills/pdf', '~/.claude/skills/pdf', '~/.codex/skills/pdf'], [['~/.agents/skills/pdf', '~/.claude/skills/pdf']]]);
+  const back = { action: 'share', name: 'pdf', backup: versions[0].id, back: true } as const;
+  const shown = await f.ask(back);
+  assert.deepEqual([shown.back, shown.steps.map(step => [step.path, step.to, step.note])], [true, [['~/.agents/skills/pdf', 'copy', 'a link to ~/.claude/skills/pdf'], ['~/.claude/skills/pdf', 'copy', undefined], ['~/.codex/skills/pdf', 'copy', undefined]]]);
+  await f.run(back);
+  assert.deepEqual(await f.state(), before);
+  assert.equal((await lstat(join(f.home, '.claude/skills/pdf/scripts/run.sh'))).mode & 0o111, 0o111);
+  assert.deepEqual((await f.record()).skills, {}, 'it is not shared');
+  assert.equal((await kept(f)).versions.length, 2, 'the backup stays');
+  await refused(f.ask(back), /~\/\.agents\/skills\/pdf is there again\. Nothing was changed/);
+});
+
+test('only the chosen places are deleted; a link to one of them is named', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.write('.codex/skills/pdf/SKILL.md', matter('pdf'));
+  await mkdir(join(f.home, '.agents/skills'), { recursive: true });
+  await symlink(join(f.home, '.claude/skills/pdf'), join(f.home, '.agents/skills/pdf'));
+  const request = { action: 'remove', name: 'pdf', copies: ['~/.claude/skills/pdf'] } as const;
+  const plan = await f.ask({ ...request, copies: [...request.copies] });
+  assert.deepEqual([plan.steps.map(step => step.path), plan.left, plan.copies?.map(copy => copy.chosen)], [['~/.claude/skills/pdf'],
+    [{ path: '~/.agents/skills/pdf', reason: 'this link stays, but points to nothing afterwards' }, { path: '~/.codex/skills/pdf', reason: 'you did not choose it' }], [false, true, false]]);
+  await f.run({ ...request, copies: [...request.copies] });
+  assert.deepEqual([await f.missing('.claude/skills/pdf'), await f.missing('.codex/skills/pdf'), await f.missing('.agents/skills/pdf')], [true, false, false]);
+  await refused(f.ask({ ...request, copies: [...request.copies] }), /pdf is not at ~\/\.claude\/skills\/pdf\. Nothing was changed/);
+  // The link that leads nowhere now can be deleted like anything else.
+  await f.run({ action: 'remove', name: 'pdf', copies: ['~/.agents/skills/pdf'] });
+  assert.equal(await f.missing('.agents/skills/pdf'), true);
+});
+
+test('of a link only the link goes, and nothing outside the skills folder is touched', async t => {
+  const f = await fixture(t);
+  await f.write('dev/pdf/SKILL.md', matter('pdf'));
+  await f.write('dev/pack/notes/SKILL.md', matter('notes'));
+  await mkdir(join(f.home, '.claude/skills'), { recursive: true });
+  await symlink('../../dev/pdf', join(f.home, '.claude/skills/pdf'));
+  await symlink(join(f.home, 'dev/pack'), join(f.home, '.claude/skills/pack'));
+  const plan = await f.ask({ action: 'remove', name: 'pdf' });
+  assert.deepEqual(plan.steps, [{ path: '~/.claude/skills/pdf', to: 'nothing', was: 'link', note: '~/dev/pdf stays' }]);
+  await f.run({ action: 'remove', name: 'pdf' });
+  assert.deepEqual([await f.missing('.claude/skills/pdf'), await f.read('dev/pdf/SKILL.md')], [true, matter('pdf')]);
+  const { versions, links } = await kept(f);
+  assert.deepEqual([versions, links?.map(({ path, link }) => [path, link])], [[], [['~/.claude/skills/pdf', '~/dev/pdf']]]);
+  await refused(f.ask({ action: 'remove', name: 'notes' }), /~\/\.claude\/skills\/pack\/notes is not deleted: it is in a folder that a link in the skills folder leads to/);
+  assert.equal(await f.read('dev/pack/notes/SKILL.md'), matter('notes'));
+});
+
+test('what is not the user\'s own is not deleted, and the answer says where to do it', async t => {
+  const f = await fixture(t);
+  await f.write('.ftown/skills/ftown/SKILL.md', matter('ftown'));
+  await mkdir(join(f.home, '.claude/skills'), { recursive: true });
+  await symlink(join(f.home, '.ftown/skills/ftown'), join(f.home, '.claude/skills/ftown'));
+  await f.write('dev/app/.claude/skills/deploy/SKILL.md', matter('deploy'));
+  await f.write('.claude/skills/env/SKILL.md', matter('env'));
+  const before = await f.state();
+  await refused(f.ask({ action: 'remove', name: 'ftown' }), /ftown is part of ftown, which updates it\. Every setup puts it back/);
+  await refused(f.ask({ action: 'remove', name: 'deploy' }), /No skill named deploy.*A skill of a project is a file of that project: delete it there/);
+  await refused(f.ask({ action: 'remove', name: 'env', everywhere: true }), /not synced from here/);
+  assert.deepEqual(await f.state(), before);
+});
+
+test('an edit after the plan, or while it is deleted, stops the deletion and loses nothing', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  const plan = await f.ask({ action: 'remove', name: 'pdf' });
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf', 'edited'));
+  await refused(f.ask({ action: 'remove', name: 'pdf', expect: plan.digest }), /Something changed since this was shown/);
+  await refused(f.run({ action: 'remove', name: 'pdf' }, { checkpoint: async step => { if (step === 'switching') await f.write('.claude/skills/pdf/SKILL.md', matter('pdf', 'later')); } }), /changed by someone else meanwhile\. Everything was put back/);
+  assert.equal(await f.read('.claude/skills/pdf/SKILL.md'), matter('pdf', 'later'));
+  await refused(f.run({ action: 'remove', name: 'pdf' }, { checkpoint: step => { if (step === 'journal') throw Object.assign(new Error('full'), { code: 'ENOSPC' }); } }), /The disk is full\. Everything was put back/);
+  assert.equal(await f.read('.claude/skills/pdf/SKILL.md'), matter('pdf', 'later'));
+});
+
+test('a shared skill goes as a whole; a copy beside it can be deleted afterwards', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.run({ action: 'share', name: 'pdf' });
+  await refused(f.ask({ action: 'remove', name: 'pdf', copies: ['~/.claude/skills/pdf'] }), /pdf is shared now, so it goes as a whole/);
+  await f.run({ action: 'remove', name: 'pdf' });
+  assert.equal((await kept(f)).versions[0].places, undefined);
+  await refused(f.ask({ action: 'share', name: 'pdf', backup: (await kept(f)).versions[0].id, back: true }), /is not known\. Share it instead/);
+});
+
+test('a changed note of a backup cannot put files anywhere else', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.run({ action: 'remove', name: 'pdf' });
+  const [{ id }] = (await kept(f)).versions, note = `.ftown/skill-backups/pdf/${id.split('/')[0]}/backup.json`, value = JSON.parse(await f.read(note));
+  for (const path of [join(f.home, '.bashrc'), join(f.home, '.claude/skills/../../x'), join(f.home, '.claude/skills')]) {
+    await f.write(note, JSON.stringify({ ...value, places: [{ ...value.places[0], path }] }));
+    await refused(f.ask({ action: 'share', name: 'pdf', backup: id, back: true }), /in no skills folder of this computer any more/);
+  }
+});
+
+test('a kill at any moment of a deletion or a return leaves the skill as a whole there or in the backup', { timeout: 240_000 }, async t => {
+  for (const back of [false, true]) for (let stop = 1, completed = false; !completed; stop++) {
+    const f = await fixture(t);
+    await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+    await f.write('.codex/skills/pdf/SKILL.md', matter('pdf', 'two'));
+    const full = await f.state();
+    if (back) await f.run({ action: 'remove', name: 'pdf' });
+    const empty = back ? await f.state() : {};
+    const request = back ? { action: 'share', name: 'pdf', back: true, backup: (await kept(f)).versions[0].id } : { action: 'remove', name: 'pdf' };
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', crash, f.home, f.bin, JSON.stringify(request), String(stop)], { encoding: 'utf8', cwd: here });
+    completed = child.stdout.includes('completed');
+    assert.ok(completed || child.signal === 'SIGKILL', child.stderr);
+    await createSkillSharing(f.options).resume();
+    const now = await f.state(), has = Object.keys(now).some(path => path.startsWith('.claude/'));
+    assert.deepEqual(now, has ? full : empty, `${back ? 'return' : 'deletion'} killed at ${stop}`);
+    if (!has) assert.equal((await kept(f)).versions.length, 2);
+    if (completed) assert.equal(has, back);
+  }
+});
+
+const modeOf = async (f: Awaited<ReturnType<typeof fixture>>, path: string) => ((await lstat(join(f.home, path))).mode & 0o777).toString(8);
+
+test('a private skill folder is still private when it comes back, is shared, or an earlier version is used again', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.write('.claude/skills/pdf/docs/a.md', 'a');
+  await chmod(join(f.home, '.claude/skills/pdf/docs'), 0o770);
+  await chmod(join(f.home, '.claude/skills/pdf'), 0o700);
+  await f.run({ action: 'remove', name: 'pdf' });
+  await f.run({ action: 'share', name: 'pdf', backup: (await kept(f)).versions[0].id, back: true });
+  assert.deepEqual([await modeOf(f, '.claude/skills/pdf'), await modeOf(f, '.claude/skills/pdf/docs')], ['700', '770']);
+  await f.run({ action: 'share', name: 'pdf' });
+  assert.equal(await modeOf(f, '.ftown/shared-skills/pdf'), '700');
+  await f.run({ action: 'remove', name: 'pdf' });
+  await f.run({ action: 'share', name: 'pdf', backup: (await kept(f)).versions[0].id });
+  assert.equal(await modeOf(f, '.ftown/shared-skills/pdf'), '700');
+  await f.run({ action: 'unshare', name: 'pdf' });
+  assert.equal(await modeOf(f, '.claude/skills/pdf'), '700');
+});
+
+test('a copy with a pipe is not deleted, because the backup could not bring it back whole', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.write('.codex/skills/pdf/SKILL.md', matter('pdf'));
+  assert.equal(spawnSync('mkfifo', [join(f.home, '.claude/skills/pdf/queue')]).status, 0);
+  await refused(f.ask({ action: 'remove', name: 'pdf' }), /~\/\.claude\/skills\/pdf has queue, a pipe, socket or device\. A backup cannot keep that, so nothing was deleted\. Take it out first$/);
+  await f.run({ action: 'remove', name: 'pdf', copies: ['~/.codex/skills/pdf'] });
+  assert.deepEqual([await f.missing('.codex/skills/pdf'), await f.missing('.claude/skills/pdf')], [true, false]);
+});
+
+test('a deletion says before it starts when it may not write there', { skip: process.getuid?.() === 0 }, async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await chmod(join(f.home, '.claude/skills'), 0o555);
+  try { await refused(f.ask({ action: 'remove', name: 'pdf' }), /No permission to write to ~\/\.claude\/skills\. Nothing was changed\. Change the permission first$/); } finally { await chmod(join(f.home, '.claude/skills'), 0o755); }
+});
+
+test('a backup that changed after the plan is not put back', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.run({ action: 'remove', name: 'pdf' });
+  const [{ id, path }] = (await kept(f)).versions, request = { action: 'share', name: 'pdf', backup: id, back: true } as const;
+  const plan = await f.ask(request);
+  await f.write(`${path.slice(2)}/SKILL.md`, matter('pdf', 'other text'));
+  await refused(f.ask({ ...request, expect: plan.digest }), /Something changed since this was shown/);
+  assert.equal(await f.missing('.claude/skills/pdf'), true);
+});
+
+test('requests to delete or put back are checked', () => {
+  const bad = (request: object) => assert.throws(() => skillChangeRequest(request), /Invalid skills request/);
+  assert.deepEqual(skillChangeRequest({ action: 'remove', name: 'pdf', copies: ['~/a', '/b'] }), { action: 'remove', name: 'pdf', copies: ['~/a', '/b'] });
+  assert.deepEqual(skillChangeRequest({ action: 'share', name: 'pdf', backup: 'x/y', back: true }), { action: 'share', name: 'pdf', back: true, backup: 'x/y' });
+  for (const copies of [[], ['a'], 'x', [1], ['~/a\0']]) bad({ action: 'remove', name: 'pdf', copies });
+  bad({ action: 'share', name: 'pdf', copies: ['~/a'] }); bad({ action: 'remove', name: 'pdf', copies: ['~/a'], everywhere: true });
+  bad({ action: 'share', name: 'pdf', back: true }); bad({ action: 'share', name: 'pdf', backup: 'x/y', back: true, computers: 'all' }); bad({ action: 'diff', name: 'pdf', backup: 'x/y', back: true });
 });
