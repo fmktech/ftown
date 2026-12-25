@@ -23,6 +23,7 @@ import { CreateSessionOptions, useSessions } from "@/hooks/useSessions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
 import { useSessionClipboard } from "@/hooks/useSessionClipboard";
 import { CopyModeSetting } from "./TerminalClipboardNotices";
+import { CopyStartDetails } from "./StartGuard";
 import { useBridges } from "@/hooks/useBridges";
 import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
@@ -97,6 +98,8 @@ interface DashboardProps {
   workspaceRoster?: WorkspaceSnapshot;
   workspaceEndpointId?: string;
   workspaceDeviceActions?: ReactNode;
+  /** A line below the header. */
+  notice?: ReactNode;
   /**
    * Set only by the account (passkey ledger) dashboard: the signed-in accountId. Solo (userId "solo") and local ("local") leave it
    * unset, so their Security panel keeps the invitation flow.
@@ -152,7 +155,7 @@ export function trackIdleSince(previous: Record<string, string>, activity: Reado
   return changed ? next : previous;
 }
 
-export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, localMode = false, accountId = null }: DashboardProps) {
+export function Dashboard({ client, connectionStatus, connectionError, userId, token, centrifugoUrl, transport, onDisconnect, workspaceComputers, onConnectWorkspaceBridge, workspaceRoster, workspaceEndpointId, workspaceDeviceActions, notice, localMode = false, accountId = null }: DashboardProps) {
   const connectCommand = buildBridgeCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const startCommand = buildBridgeStartCommand({ apiUrl: typeof window !== "undefined" ? window.location.origin : "" });
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -1171,6 +1174,7 @@ PY`;
             </HeaderTooltip>}
             <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
             <CopyModeSetting clipboard={sessionClipboard} className="min-h-11 md:hidden" />
+            <CopyStartDetails className="md:hidden" />
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"
@@ -1296,6 +1300,7 @@ PY`;
         <button type="button" className="btn-accent min-h-11 shrink-0 px-4" disabled={lockedComputer.connecting}
           onClick={() => onConnectWorkspaceBridge(lockedComputer.bridgeId)}>Unlock with passkey</button>
       </div>}
+      {notice}
       <AppUpdateNotice />
 
       {/* ── CLI Token bar ── */}

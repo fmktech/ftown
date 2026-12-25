@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { enableWorkspaceShell, offlineShellEnabled } from "@/lib/workspace-offline";
 
 const valid = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(value);
 /** Each check is a hosted request; a long-lived tab or installed app checks at most this often, on load or when shown. */
@@ -32,6 +33,8 @@ export function AppUpdateNotice({ reload = () => window.location.reload(), build
         if (!response.ok) return;
         const value: unknown = await response.json();
         if (!alive || !value || typeof value !== "object" || !("buildId" in value) || !valid(value.buildId)) return;
+        // On a slow line the saved page opens each time and never the new one, which would save itself.
+        if (value.buildId !== current && offlineShellEnabled()) void enableWorkspaceShell(value.buildId).catch(() => {});
         let later = ""; try { later = sessionStorage.getItem("ftown:app-update-later") ?? ""; } catch { /* storage is optional */ }
         setNewBuild(value.buildId !== current && value.buildId !== later && value.buildId !== suppressed.current ? value.buildId : null);
       } catch { /* Offline and malformed responses do not announce an update. */ }

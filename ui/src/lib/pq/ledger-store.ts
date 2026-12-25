@@ -6,6 +6,7 @@ import {
 import { isWorkspaceUnlockReceipt, receiptUsesLegacyLifetime, type WorkspaceUnlockReceipt } from "../../../../bridge/src/workspace/pq/session-protocol";
 import { appContext, type AppContext } from "./capabilities";
 import { DEVICES, ROSTERS, deviceKey, openDeviceDatabase, requestResult, transactionDone, type StoredDevice } from "./device-store";
+import { answered } from "../storage-wait";
 import type { FtownTls } from "./wasm";
 
 const INVALID_SIGNATURE = "Invalid workspace signature";
@@ -184,7 +185,7 @@ export async function loadRoster(workspaceId: string, wasm: FtownTls): Promise<W
   const key = deviceKey(workspaceId, context);
   const db = await openDeviceDatabase();
   let value: unknown;
-  try { value = await requestResult(db.transaction(ROSTERS).objectStore(ROSTERS).get(key)); } finally { db.close(); }
+  try { value = await answered(requestResult(db.transaction(ROSTERS).objectStore(ROSTERS).get(key))); } finally { db.close(); }
   if (value === undefined) return null;
   const record = validRecord(value, key, workspaceId, context);
   if (record.bundle === null) return null;

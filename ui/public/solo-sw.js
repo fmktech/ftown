@@ -1,6 +1,14 @@
 const CACHE_NAME = "ftown-v3";
 const APP_SHELL = ["/", "/icon.svg", "/manifest.json"];
 
+function sorry() {
+  return new Response('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ftown</title></head>' +
+    '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0a0d;color:#e8e8f0;font:16px/1.5 system-ui,-apple-system,sans-serif">' +
+    '<main style="padding:24px;max-width:400px"><h1 style="margin:0 0 8px;font-size:20px">ftown could not be opened</h1><p style="margin:0 0 20px">Check that ftown is running on the computer, then load the page again.</p>' +
+    '<button onclick="location.reload()" style="min-height:44px;padding:0 20px;border:0;border-radius:8px;background:#00ff88;color:#000;font:inherit;font-weight:600">Reload</button></main></body></html>',
+    { status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL))
@@ -32,7 +40,7 @@ self.addEventListener("fetch", (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(event.request))
+      .catch(async () => (await caches.match(event.request)) ?? (event.request.mode === "navigate" ? sorry() : Response.error()))
   );
 });
 

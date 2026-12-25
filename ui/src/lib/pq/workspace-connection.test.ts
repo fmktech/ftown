@@ -56,7 +56,7 @@ it('uses a reachable replica and publishes its verified roster without presentin
   accept.mockResolvedValue({ snapshot: next, unlockReceipt: { body: { member: 'browser', account: 'account' } } });
   const publish = vi.fn();
   const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
-  await refreshDeviceRoster(device, new AbortController().signal, publish);
+  expect(await refreshDeviceRoster(device, new AbortController().signal, publish)).toBe(true);
   expect(relayPeers).toEqual(['writer', 'replica']);
   expect(accept).toHaveBeenCalledWith('workspace', 'signed bundle', expect.anything());
   expect(publish).toHaveBeenCalledWith(next, 'replica');
@@ -69,6 +69,14 @@ it('uses a reachable replica and publishes its verified roster without presentin
   publications.at(-1)!(echo);
   expect(receive.mock.calls).toEqual([[answer]]);
   expect(receiveEcho.mock.calls).toEqual([[echo]]);
+});
+
+it('says when none of the computers answers', async () => {
+  relayFailure.mockImplementation(() => new Error('Offline'));
+  const publish = vi.fn();
+  const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+  expect(await refreshDeviceRoster(device, new AbortController().signal, publish)).toBe(false);
+  expect(publish).not.toHaveBeenCalled();
 });
 
 it('automatically opens the writer after its new browser grant becomes available', async () => {

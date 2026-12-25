@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from "next";
+import { AppStarted } from "@/components/StartGuard";
+import { startGuardScript } from "@/lib/start-guard";
 import { ServiceWorkerRegister } from "./sw-register";
 import "./globals.css";
 
@@ -32,8 +34,12 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className="dark">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: startGuardScript(process.env.FTOWN_UI_BUILD_ID ?? "") }} />
+      </head>
       <body className="antialiased min-h-screen">
         {process.env.NEXT_PUBLIC_SOLO === "1" && <ServiceWorkerRegister />}
+        <AppStarted />
         {children}
       </body>
     </html>

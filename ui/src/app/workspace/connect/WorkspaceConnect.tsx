@@ -4,6 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { parseWorkspaceBrowserBookmark, parseWorkspaceBrowserLink, type WorkspaceBrowserInvitation } from '../../../../../bridge/src/workspace/browser-invitation';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
 import { useRouter } from 'next/navigation';
+import { Opening } from '@/components/StartGuard';
+import { startGuard } from '@/lib/start-guard';
+import { StorageSilentError } from '@/lib/storage-wait';
 import { LocalDashboard } from '@/components/LocalDashboard';
 import { beginBrowserEnrollment, checkBrowserPolicy, checkWorkspaceApproval, createWorkspaceCredential, enrollmentKey, getWorkspaceUnlockChallenge,
   importWorkspaceGateway, rememberedWorkspace, submitWorkspaceEnrollment, unlockWorkspace,
@@ -63,12 +66,17 @@ export function WorkspaceConnect() {
       setSavedGateway(!!rememberedWorkspace() || !!sessionStorage.getItem(enrollmentKey) || !!sessionStorage.getItem(inviteKey));
       setView('device');
     };
-    void route().catch(e => { sessionStorage.removeItem(pairStorageKey()); if (live) setError(e.message); });
+    void route().catch(e => {
+      // The invitation is still good: it continues after a reload.
+      if (e instanceof StorageSilentError) { if (live) { startGuard()?.note('storage', e); startGuard()?.recover('storage'); } return; }
+      sessionStorage.removeItem(pairStorageKey());
+      if (live) setError(e.message);
+    });
     return () => { live = false; };
   }, []);
   if (error) return <main className="space-y-4 p-6"><p role="alert">{error}</p>
     <button className={button} onClick={() => location.replace(location.pathname)}>Return to workspaces</button></main>;
-  if (view === 'loading') return <main role="status">Opening workspace…</main>;
+  if (view === 'loading') return <main className="flex min-h-dvh items-center justify-center bg-[var(--bg-base)] px-4 py-8"><Opening>Opening workspace…</Opening></main>;
   const openPair = (fragment: string) => {
     const link = parseWorkspacePairingLink(fragment, location.origin);
     history.replaceState(history.state, '', location.pathname);

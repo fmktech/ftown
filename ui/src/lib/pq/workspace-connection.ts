@@ -155,15 +155,19 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
   } catch (error) { await link.close(); throw error; }
 }
 
-/** Ask the writer first. If unavailable, replicas may know different revisions. */
 /** Errors that mean this device can no longer use the workspace, as opposed to a transient outage. */
 export const AUTHORITATIVE_ROSTER_ERRORS = new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']);
 
-export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void) {
+/**
+ * Ask the writer first. If unavailable, replicas may know different revisions.
+ * Resolves to false when there was a computer to ask and none answered.
+ */
+export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void): Promise<boolean> {
   const cached = await loadRoster(device.workspaceId, await loadPageWasm());
-  if (!cached || signal.aborted) return;
+  if (!cached || signal.aborted) return true;
   const bridges = cached.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest);
   bridges.sort((a, b) => Number(b.id === cached.writerId) - Number(a.id === cached.writerId));
+  let answered = !bridges.length;
   for (const bridge of bridges) {
     signal.throwIfAborted();
     const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
@@ -171,14 +175,16 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
       const link = await verifiedDeviceLink(device, bridge, attempt);
       try {
         attempt.throwIfAborted();
+        answered = true;
         publish(link.snapshot, bridge.id);
-        if (bridge.id === link.snapshot.writerId) return;
+        if (bridge.id === link.snapshot.writerId) return true;
       } finally { await link.close(); }
     } catch (error) {
       if (error instanceof RosterQuarantinedError || error instanceof InactiveWorkspaceDevice || signal.aborted) throw error;
       // An offline or lagging replica does not invalidate the cached roster.
     }
   }
+  return answered;
 }
 
 export type DeviceConnection = Awaited<ReturnType<typeof openDeviceSession>>;

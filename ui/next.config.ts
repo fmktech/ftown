@@ -17,6 +17,9 @@ const baseHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   env: { FTOWN_UI_BUILD_ID: buildId },
+  // A phone paints nothing, and WebKit runs no script, while a stylesheet is on its way. On a connection that died
+  // right after the page arrived that is a dark screen, so the styles come with the page.
+  experimental: { inlineCss: true },
   webpack(config) {
     // NodeNext shared sources name their emitted .js modules; Next bundles the
     // original TypeScript rather than the bridge's generated output.
