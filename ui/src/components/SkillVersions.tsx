@@ -65,7 +65,7 @@ function VersionList({ name, computers, fresh, send, nameOf, act, sharing, here,
       const inUse = holders.some(({ version }) => version.current);
       const go = (kind: "diff" | "share") => act({ kind, name, computer: { id: at.id, name: nameOf(at.id) }, ...sharing(at.id), backup: { id: at.version.id, date } });
       return <li key={version.hash}><div><strong><time dateTime={new Date(version.at).toISOString()}>{date}</time></strong>
-        <span>{SKILL_BACKUP_TEXT(version.action, version.by && nameOf(version.by)).replace(/^./, first => first.toUpperCase())} · {version.files.toLocaleString()} {version.files === 1 ? "file" : "files"}, {formatBytes(version.bytes)}</span>
+        <span>{SKILL_BACKUP_TEXT(version.action, version.by && nameOf(version.by)).replace(/^./, first => first.toUpperCase())} · <span className="skill-size">{version.files.toLocaleString()} {version.files === 1 ? "file" : "files"}, {formatBytes(version.bytes)}</span></span>
         <span>Kept on {and(holders.map(({ id }) => nameOf(id)))}</span></div>
         {inUse ? <span className="skills-changed">Same files as now</span> : <div>
           {here(at.id) && <button type="button" className="btn-ghost" aria-label={`Compare the version of ${date} with the present one`} onClick={() => go("diff")}>Compare</button>}

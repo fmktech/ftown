@@ -145,5 +145,5 @@ export const needsPick = (state: SkillSyncState): boolean => state === 'conflict
 /** Why an earlier version is not in use any more. `by`: name of the computer whose version came instead. */
 export const SKILL_BACKUP_TEXT = (action: SkillChange | undefined, by: string | undefined): string => {
   const what = action === 'remove' ? 'removed' : action === 'unshare' ? 'replaced when sharing ended' : by ? 'replaced' : action === 'share' ? 'replaced when it was shared here' : 'replaced';
-  return !by ? what : action === 'share' ? `replaced by the version of ${by}` : `${what}, by ${by}`;
+  return !by ? what : action === 'share' ? `replaced by the version of ${by}` : `${what} by ${by}`;
 };
