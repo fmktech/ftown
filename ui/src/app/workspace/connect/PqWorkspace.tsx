@@ -249,7 +249,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
             {(pending ? [!!pending.credential] : [false, true]).map(newAccount => <button key={String(newAccount)} disabled={busy} className={button}
               onClick={() => void run(async signal => {
                 const account = pending ?? await persist(await selectAccount(invite, device.label, !newAccount));
-                await persist(await beginPair(invite, device, account, signal, () => setUnknown(true)));
+                await persist(await beginPair(invite, device, account, signal, setUnknown));
               })}>{pending ? 'Resume enrollment' : newAccount ? 'Create workspace passkey' : 'Use existing workspace passkey'}</button>)}
           </> : <>
             {pending.verified ? <>
@@ -258,7 +258,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
               {waiting ? <p role="status">Waiting for writer approval…</p> :
                 <button className={button} onClick={() => setReceiptAttempt(n => n + 1)}>Check approval</button>}
             </> : <button className={button} disabled={busy} onClick={() => void run(async signal => {
-              await persist(await provePair(invite, device, pending, signal, () => setUnknown(true)));
+              await persist(await provePair(invite, device, pending, signal, setUnknown));
             })}>Confirm with passkey</button>}
           </>}
         </>}

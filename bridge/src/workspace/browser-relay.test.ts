@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
@@ -6,11 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { waitUntil } from '../wait-until.test.js';
-import { activeWriter, readWorkspace, transaction } from './authority.js';
+import { generateEndpoint } from '../security/crypto.js';
+import { createSoftPasskey } from '../security/ledger/testing.js';
+import { activeWriter, createSigningKey, readWorkspace, signPq, transaction } from './authority.js';
 import { createBrowserSessionAuthority } from './browser-authority.js';
 import { ENDED_PER_MINUTE, startBrowserRelay } from './browser-relay.js';
 import { authorizeBrowserDevices, initializeWorkspace } from './device.js';
-import { cancelWorkspaceInvite, createWorkspaceInvite, workspaceJoinReceipt } from './enrollment.js';
+import { cancelWorkspaceInvite, createWorkspaceInvite } from './enrollment.js';
 import { resetBrokerGates } from './pq/broker-gate.js';
 import { inviteRelayId } from './pq/relay-identity.js';
 import { parseBrokerRequest, rendezvousAddress } from './rendezvous-wire.js';
@@ -160,18 +163,27 @@ test('an ended invitation is refused by the bridge itself while the broker has n
   const service = f.start();
   await waitUntil(() => f.received.length === 1);
   f.answer();
-  const query = { inviteId: invite.inviteId, secret: invite.secret, requestId: crypto.randomUUID() };
-  const refusal = () => { try { workspaceJoinReceipt(f.dir, query); return ''; } catch (error) { return (error as Error).message; } };
+  // A device that enrolls as it should, up to the owner's approval.
+  const query = { inviteId: invite.inviteId, secret: invite.secret }, random = () => randomBytes(32).toString('base64url');
+  const passkey = await createSoftPasskey({ origin: 'https://workspace.example', rpId: 'workspace.example' }), key = createSigningKey();
+  const { endpoint } = await generateEndpoint(readWorkspace(f.dir)!.workspaceId, 'browser');
+  const begin = { ...query, nonce: random(), credential: { credentialId: passkey.credentialId, publicKey: passkey.publicKey },
+    member: { role: 'pq-browser', id: endpoint.id, label: 'Browser', endpoint, publicKey: key.publicKey, keyProtection: 'wrapped', appContext: 'browser',
+      account: random(), rendezvousGrantDigest: random() } };
+  const started = await pairing.request('begin', begin, invite.inviteId) as { requestId: string; challenge: string };
+  const receipt = { ...query, requestId: started.requestId }, challenge = Buffer.from(started.challenge, 'base64url');
+  const proof = { ...receipt, proof: { account: await passkey.sign(challenge), device: signPq(key.privateKey, challenge), credentialId: passkey.credentialId } };
+  const requests = [['begin', begin], ['proof', proof], ['receipt', receipt]] as const;
+  for (const [op, body] of requests) await pairing.request(op, body, invite.inviteId);
   assert.equal(pairing.inviteActive(invite.inviteId), true);
-  assert.doesNotMatch(refusal(), /Invitation unavailable/);
   // The broker takes nothing any more: for it the invitation stays open.
   f.limit(0);
   cancelWorkspaceInvite(f.dir, invite.inviteId);
   await waitUntil(() => { service.tick(); return f.received.length === 2; });
   assert.equal(f.accepted.length, 0);
   assert.equal(pairing.inviteActive(invite.inviteId), false);
-  assert.match(refusal(), /Invitation unavailable/);
-  for (const op of ['begin', 'proof', 'receipt'] as const) await assert.rejects(pairing.request(op, query, invite.inviteId), /refused/);
+  // The very requests that were accepted before.
+  for (const [op, body] of requests) await assert.rejects(pairing.request(op, body, invite.inviteId), /refused/, op);
 });
 
 test('a new invitation is announced as soon as the broker takes messages again, and the wait is logged once', async t => {

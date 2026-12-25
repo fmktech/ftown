@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
 import { INVITATION_WAIT_MS, openPair, refreshDeviceRoster } from './workspace-connection';
-import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
+import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
+import { RelayAuthorizationError, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { StoredDevice } from './device-store';
 import { ML_DSA_87_PUBLIC_BYTES, ML_DSA_87_SPKI_PREFIX } from '../../../../bridge/src/workspace/pq/ledger-core';
 
@@ -104,6 +105,8 @@ it('waits a minute for the server to learn of a new invitation, and says so', as
     expect(waiting).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(65_000);
     await expect(opened).resolves.toBeTruthy();
+    expect(waiting.mock.calls.at(-1)).toEqual([false]);
+    expect(waiting.mock.calls.slice(0, -1).every(([value]) => value === true)).toBe(true);
   } finally { vi.useRealTimers(); }
 });
 
@@ -124,5 +127,22 @@ it('gives up on an invitation that stays unknown, and earlier if it expires or n
     expect(full).toBeLessThanOrEqual(INVITATION_WAIT_MS + 5_000);
     expect(await lasted(0.5, () => {})).toBeLessThanOrEqual(35_000);
     expect(await lasted(10)).toBeLessThan(10_000);
+  } finally { vi.useRealTimers(); }
+});
+
+it('goes on waiting while the server takes no requests, but only if someone is told', async () => {
+  vi.useFakeTimers();
+  try {
+    const refusals = [new RelayAuthorizationError(401), new RelayUnavailableError(429), new BrokerCooldownError(Date.now() + 20_000), new RelayUnavailableError(503)];
+    relayFailure.mockReset().mockImplementation(() => refusals.shift());
+    connectSession.mockResolvedValue({ close() {} });
+    const opened = openPair(invitation(10), new AbortController().signal, () => {});
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(opened).resolves.toBeTruthy();
+    relayFailure.mockReset().mockReturnValue(new RelayUnavailableError(429));
+    await expect(openPair(invitation(10), new AbortController().signal)).rejects.toThrow('unavailable (429)');
+    // Any other fault ends the attempt at once.
+    relayFailure.mockReset().mockReturnValue(new Error('broken'));
+    await expect(openPair(invitation(10), new AbortController().signal, () => {})).rejects.toThrow('broken');
   } finally { vi.useRealTimers(); }
 });

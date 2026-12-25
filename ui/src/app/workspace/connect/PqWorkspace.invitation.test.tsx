@@ -16,7 +16,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it('says that it waits for a new invitation, and after ten seconds that the invitation itself may be the reason', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  let known!: (error: Error) => void, waiting: (() => void) | undefined;
+  let known!: (error: Error) => void, waiting: ((waiting: boolean) => void) | undefined;
   vi.mocked(beginPair).mockImplementation((_invite, _device, _pending, _signal, onWaiting) => { waiting = onWaiting; return new Promise((_resolve, reject) => { known = reject; }); });
   const invitation = { workspaceId: 'workspace', inviteId: 'invite', origin: location.origin, expiresAt: Date.now() + 600_000 } as unknown as WorkspacePairingLink;
   render(<PqWorkspace savedGateway={false} invitation={invitation} onInvitation={vi.fn()} />);
@@ -25,12 +25,15 @@ it('says that it waits for a new invitation, and after ten seconds that the invi
   await vi.waitFor(() => expect(beginPair).toHaveBeenCalledOnce());
   const status = () => screen.getByRole('status').textContent;
   expect(status()).toBe('Connecting…');
-  act(() => waiting!());
+  act(() => waiting!(true));
   expect(status()).toMatch(/Waiting until the server knows this invitation/);
   expect(status()).not.toMatch(/cancelled/);
   // Every further try reports again and must not start the ten seconds anew.
-  for (let second = 0; second < 11; second++) await act(async () => { waiting!(); await vi.advanceTimersByTimeAsync(1_000); });
+  for (let second = 0; second < 11; second++) await act(async () => { waiting!(true); await vi.advanceTimersByTimeAsync(1_000); });
   expect(status()).toMatch(/Waiting until the server knows this invitation.*used, cancelled or expired.*create a new invitation/);
+  // Known now, but the step goes on.
+  act(() => waiting!(false));
+  expect(status()).toBe('Connecting…');
   await act(async () => { known(new Error('The server does not know this invitation.')); });
   expect(screen.queryByRole('status')).toBeNull();
   expect(screen.getByRole('alert').textContent).toMatch(/does not know/);

@@ -2,7 +2,8 @@ import { fromBase64Url, fromHex } from '../../../../bridge/src/workspace/pq/byte
 import { mlDsa87Spki, type WorkspaceMember, type WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
 import type { WorkspacePairingLink } from '../../../../bridge/src/workspace/pq/pairing-link';
-import { RelayAuthorizationError, RelayClient } from '../../../../bridge/src/workspace/pq/relay-client';
+import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
+import { RelayAuthorizationError, RelayClient, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
 import { inviteRelayId, inviteRelaySecret, relayAddress } from '../../../../bridge/src/workspace/pq/relay-identity';
 import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/pq/relay-stream';
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
@@ -56,16 +57,19 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
 /** The server takes changes of invitations again after at most a minute, so a new one is known by then. */
 export const INVITATION_WAIT_MS = 75_000;
 
-async function dialWhileGrantPublishes<T>(dial: () => Promise<T>, signal: AbortSignal, expiresAt = Infinity, onWaiting?: () => void): Promise<T> {
+async function dialWhileGrantPublishes<T>(dial: () => Promise<T>, signal: AbortSignal, expiresAt = Infinity, onWaiting?: (waiting: boolean) => void): Promise<T> {
   const started = performance.now();
   const finished = (attempt: number) => onWaiting ? performance.now() - started >= INVITATION_WAIT_MS : attempt >= 3;
   for (let attempt = 0; ; attempt++) {
-    try { return await dial(); }
+    try { const link = await dial(); onWaiting?.(false); return link; }
     catch (error) {
       // The writer publishes relay grants asynchronously after issuing or approving an invitation.
-      if (!(error instanceof RelayAuthorizationError) || error.status !== 401 || finished(attempt) || Date.now() >= expiresAt) throw error;
+      const unknown = error instanceof RelayAuthorizationError && error.status === 401;
+      // While someone waits, a server that takes no requests for a moment is no reason to give up. A pause asks it nothing.
+      const paused = !!onWaiting && (error instanceof RelayUnavailableError || error instanceof BrokerCooldownError);
+      if (!(unknown || paused) || finished(attempt) || Date.now() >= expiresAt) throw error;
       signal.throwIfAborted();
-      onWaiting?.();
+      onWaiting?.(true);
       await new Promise<void>((resolve, reject) => {
         const done = () => { signal.removeEventListener('abort', cancel); resolve(); };
         const timer = setTimeout(done, Math.min(5_000, 750 * 2 ** attempt));
@@ -79,7 +83,7 @@ async function dialWhileGrantPublishes<T>(dial: () => Promise<T>, signal: AbortS
 const INVITATION_UNKNOWN = 'The server does not know this invitation. It may have been used, cancelled or expired, or the computer that created it is offline. Check that computer, then try again or create a new invitation.';
 
 /** `onWaiting`: someone looks at the screen and is told, so wait until the server must know a new invitation. */
-export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal, onWaiting?: () => void) {
+export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal, onWaiting?: (waiting: boolean) => void) {
   const wasm = await loadPageWasm();
   const link = await dialWhileGrantPublishes(
     () => openRelay(wasm, invite.workspaceId, invite.namespace, inviteRelayId(invite.inviteId),
