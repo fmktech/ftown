@@ -2,6 +2,7 @@ import { RequestRouteError, startPeerRequest } from './protocol/comms.js';
 import { PEER_BROWSER_PACKET, PEER_FORWARD_PATH, PEER_RENDEZVOUS_PATH } from './protocol/peer-routing.js';
 import { TICKET_NOTIFICATION_WIRE } from './ticket-notification-protocol.js';
 import { PROJECT_DIRECTORY, PROJECT_MOVE } from './project-directory-protocol.js';
+import { SKILLS_SYNC_PATH } from './skill-sync-protocol.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { TRANSFER_LOCAL, TRANSFER_WIRE, TRANSFER_REQUEST_TTL_MS } from './folder-transfer-protocol.js';
 import { PORT_FORWARD_LOCAL, PORT_FORWARD_WIRE, type PortForwardOpen } from './port-forward-protocol.js';
@@ -264,6 +265,7 @@ export class PeerControl {
     if (path.split('?')[0] === PROJECT_MOVE) throw new PeerTargetError(400, 'Project storage moves require a direct link');
     if (path.split('?')[0] === PROJECT_DIRECTORY) throw new PeerTargetError(400, 'Project discovery requires a direct link');
     if ([INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE].includes(path.split('?')[0])) throw new PeerTargetError(400, 'Instructions require a direct link');
+    if (path.split('?')[0] === SKILLS_SYNC_PATH) throw new PeerTargetError(400, 'Syncing skills requires a direct link');
     if (path.split('?')[0] === TRANSFER_LOCAL || path.split('?')[0] === TRANSFER_WIRE) {
       throw new PeerTargetError(400, 'Folder transfers use the dedicated direct transfer API');
     }
@@ -352,7 +354,7 @@ export class PeerControl {
   }
 
   /** With `channel`, the request travels only on the link it is sealed for, so a better link opening meanwhile cannot move it. */
-  async directHttp(target: string, path: typeof PEER_BROWSER_PACKET | typeof PROJECT_MOVE | typeof TICKET_NOTIFICATION_WIRE | typeof PROJECT_DIRECTORY | typeof TRANSFER_WIRE | typeof INSTRUCTIONS_SYNC | typeof INSTRUCTIONS_WIRE, body: unknown, channel?: string): Promise<{ status: number; body: ApplicationJson }> {
+  async directHttp(target: string, path: typeof PEER_BROWSER_PACKET | typeof PROJECT_MOVE | typeof TICKET_NOTIFICATION_WIRE | typeof PROJECT_DIRECTORY | typeof TRANSFER_WIRE | typeof INSTRUCTIONS_SYNC | typeof INSTRUCTIONS_WIRE | typeof SKILLS_SYNC_PATH, body: unknown, channel?: string): Promise<{ status: number; body: ApplicationJson }> {
     const peer = this.resolve(target);
     const route = channel === undefined ? this.directPath(peer) : this.pinnedPath(peer, channel);
     if (!route) throw new PeerTargetError(503, 'Direct bridge link unavailable');

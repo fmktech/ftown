@@ -19,15 +19,20 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
   const sender = useRef(send);
   useEffect(() => { sender.current = send; }, [send]);
 
-  const load = useCallback((bridgeId: string) => {
+  /** `quiet`: nobody asked for it, so nothing on screen says that it runs, and a failure leaves what is there. */
+  const visible = useRef(new Map<string, Promise<void>>());
+  const load = useCallback((bridgeId: string, quiet = false): Promise<void> => {
+    // One that is on screen already brings the same, and must end what it shows.
+    const running = quiet && visible.current.get(bridgeId);
+    if (running) return running;
     const request = Symbol(bridgeId);
     requests.current.set(bridgeId, request);
     const settle = (answer: Answer) => {
       if (requests.current.get(bridgeId) === request) setAnswers(current => new Map(current).set(bridgeId, answer));
     };
     // A refresh keeps the previous list on screen until the new one is there.
-    setAnswers(current => new Map(current).set(bridgeId, { status: "loading", inventory: current.get(bridgeId)?.inventory }));
-    collectSkills(async cursor => {
+    if (!quiet) setAnswers(current => new Map(current).set(bridgeId, { status: "loading", inventory: current.get(bridgeId)?.inventory }));
+    const loaded = collectSkills(async cursor => {
       const answer = await sender.current({ type: "list_skills", requestId: crypto.randomUUID(), payload: { bridgeId, ...(cursor && { cursor }) } } as Command);
       if (!answer.success) {
         if (OLD_BRIDGE.has((answer.data as { code?: unknown } | null | undefined)?.code)) throw new Outdated();
@@ -35,9 +40,12 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
       }
       return answer.data;
     }, bridgeId).then(inventory => settle({ status: "ready", inventory }), (error: unknown) => {
+      if (quiet) return;
       const message = error instanceof Error ? error.message : String(error);
       settle(error instanceof Outdated ? { status: "outdated" } : { status: "error", error: message });
-    });
+    }).finally(() => { if (visible.current.get(bridgeId) === loaded) visible.current.delete(bridgeId); });
+    if (!quiet) visible.current.set(bridgeId, loaded);
+    return loaded;
   }, []);
 
   const ready = computers.filter(computer => computer.ready).map(computer => computer.id).sort().join("\n");
@@ -46,9 +54,9 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
     const ids = ready ? ready.split("\n") : [];
     // Asked again when it comes back.
     for (const id of asked.current) if (!ids.includes(id)) asked.current.delete(id);
-    for (const id of ids) if (!asked.current.has(id)) { asked.current.add(id); load(id); }
+    for (const id of ids) if (!asked.current.has(id)) { asked.current.add(id); void load(id); }
   }, [ready, load]);
-  useEffect(() => () => { requests.current.clear(); asked.current.clear(); }, []);
+  useEffect(() => () => { requests.current.clear(); asked.current.clear(); visible.current.clear(); }, []);
 
   return {
     computers: computers.map(({ id, name, ready: online }): SkillComputer => {
@@ -56,7 +64,7 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
       // A list received before the connection was lost is still the last thing known, but not a current answer.
       return { id, name, ...(online ? answer ?? { status: "loading" } : { status: "offline" }) };
     }),
-    refresh: () => { for (const { id, ready: online } of computers) if (online) load(id); },
-    retry: load,
+    refresh: (quiet = false) => Promise.all(computers.filter(computer => computer.ready).map(({ id }) => load(id, quiet))),
+    retry: (id: string) => { void load(id); },
   };
 }

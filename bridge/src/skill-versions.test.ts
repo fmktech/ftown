@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { SkillVersion } from './skill-sync-protocol.js';
+import { compareCounters, decide, joinVersions, nextCounters } from './skill-versions.js';
+
+/** Counts under `A` stand for keys like `A.1f2e3d4c`. */
+const h = (letter: string) => letter.repeat(64);
+const v = (version: Record<string, number>, more: Partial<SkillVersion> = {}): SkillVersion => ({ name: 'pdf', state: 'shared', version, hash: h('a'), content: h('a'),
+  edited: version, start: { A: 1 }, computers: 'all', former: [], harnesses: 'all', accounts: 'all', by: 'A', at: 1, ...more });
+
+test('counters tell newer from apart, for any number of computers and any name', () => {
+  assert.equal(compareCounters({ A: 1 }, { A: 1 }), 'equal');
+  assert.equal(compareCounters({ A: 2, B: 1 }, { A: 1 }), 'newer');
+  assert.equal(compareCounters({ A: 1 }, { A: 1, C: 1 }), 'older');
+  assert.equal(compareCounters({ A: 2 }, { A: 1, B: 1 }), 'apart');
+  assert.equal(compareCounters({ constructor: 1 }, {}), 'newer');
+  assert.deepEqual(nextCounters('C', { A: 2 }, { A: 1, B: 4 }), { A: 2, B: 4, C: 1 });
+});
+
+test('what two computers do with each pair of versions', () => {
+  const edited = v({ A: 1, B: 1 }, { hash: h('b') });
+  const gone = v({ A: 2 }, { state: 'removed' });
+  const cases: Array<[string, SkillVersion | undefined, SkillVersion | undefined, string, string]> = [
+    ['a new computer gets what is for all', undefined, v({ A: 1 }), 'take', 'behind'],
+    ['and not what is for others', undefined, v({ A: 1 }, { computers: ['A', 'C'] }), 'none', 'none'],
+    ['an edit travels', v({ A: 1 }), edited, 'take', 'behind'],
+    ['two edits are a question on both', v({ A: 2 }, { hash: h('c') }), edited, 'conflict', 'conflict'],
+    ['two equal edits are not', v({ A: 2 }, { hash: h('b') }), edited, 'join', 'join'],
+    ['a removal travels', v({ A: 1 }), gone, 'take', 'behind'],
+    ['a removal is not undone by an old copy', gone, v({ A: 1 }), 'behind', 'take'],
+    ['a removal against an edit is a question', gone, edited, 'conflict', 'conflict'],
+    ['a removal means nothing to a computer without the skill', undefined, gone, 'none', 'none'],
+    ['the end of syncing loses nothing, so an edit does not hold it up', v({ A: 2 }, { state: 'stopped' }), edited, 'behind', 'take'],
+    ['who left neither gives nor gets', v({ A: 1 }, { state: 'left' }), edited, 'none', 'none'],
+    ['equal counters with different content are never taken for the same', v({ A: 1 }), v({ A: 1 }, { hash: h('b') }), 'conflict', 'conflict'],
+  ];
+  for (const [what, mine, theirs, here, there] of cases) {
+    assert.equal(decide(mine, theirs, 'B', 'A'), here, what);
+    assert.equal(decide(theirs, mine, 'A', 'B'), there, `${what} (seen from the other side)`);
+  }
+  // Taken off the list, with an edit of its own: it keeps its copy and leaves; the others do not ask about it.
+  const without = v({ A: 2 }, { computers: ['A', 'C'] });
+  assert.equal(decide(edited, without, 'B', 'A'), 'take');
+  assert.equal(decide(without, edited, 'A', 'B'), 'none');
+});
+
+test('sharing again is a later wish than an end or a list that did not know of it', () => {
+  const again = v({ A: 1, B: 1 }, { edited: { A: 1 }, start: { A: 1, B: 1 } });
+  const cases: Array<[string, SkillVersion, SkillVersion, string, string]> = [
+    ['an end it had not heard of', again, v({ A: 2 }, { state: 'stopped' }), 'behind', 'take'],
+    ['a removal it had not heard of', again, v({ A: 2 }, { state: 'removed' }), 'conflict', 'conflict'],
+    ['an end that knew', again, v({ A: 2, B: 1 }, { state: 'stopped' }), 'take', 'behind'],
+    ['an edit made meanwhile, with its own files unchanged', again, v({ A: 2 }, { hash: h('b') }), 'join', 'join'],
+    ['an edit on both sides', { ...again, edited: again.version, hash: h('c') }, v({ A: 2 }, { hash: h('b') }), 'conflict', 'conflict'],
+    ['a sharing of others does not end its own', v({ A: 1, B: 1 }, { computers: ['B', 'D'] }), v({ A: 1, C: 1 }, { start: { A: 1, C: 1 }, computers: ['A', 'C'] }), 'none', 'none'],
+    ['and is a question when one of them means the other', v({ A: 1, B: 1 }), v({ A: 1, C: 1 }, { start: { A: 1, C: 1 }, computers: ['C'] }), 'conflict', 'conflict'],
+    ['a list without it', again, v({ A: 2 }, { computers: ['A', 'C'] }), 'conflict', 'conflict'],
+  ];
+  for (const [what, mine, theirs, here, there] of cases) {
+    assert.equal(decide(mine, theirs, 'B', 'A'), here, what);
+    assert.equal(decide(theirs, mine, 'A', 'B'), there, `${what} (seen from the other side)`);
+    if (here === 'join') assert.deepEqual(joinVersions(mine, theirs), joinVersions(theirs, mine), what);
+  }
+  assert.equal(joinVersions(again, cases[3][2]).hash, h('b'));
+});
+
+test('a computer that was taken out comes back only when somebody who knew puts it on the list', () => {
+  const out = v({ A: 2 }, { state: 'out' });
+  const cases: Array<[string, SkillVersion, string]> = [
+    ['one that had not heard of it', v({ A: 1, C: 1 }), 'none'],
+    ['on the list again', v({ A: 3 }), 'take'],
+    ['still not on it', v({ A: 3 }, { computers: ['A', 'C'] }), 'none'],
+    ['another skill of that name, shared by itself', v({ C: 1 }, { start: { C: 1 } }), 'take'],
+  ];
+  for (const [what, theirs, expected] of cases) {
+    assert.equal(decide(out, theirs, 'B', 'C'), expected, what);
+    assert.equal(decide(theirs, out, 'C', 'B'), expected === 'take' ? 'behind' : 'none', `${what} (seen from the other side)`);
+  }
+});
+
+test('a record that is older than what the others know of its computer gives nothing away', () => {
+  const mine = v({ 'B.x': 1 }), theirs = v({ 'B.x': 3 }, { hash: h('b') });
+  assert.equal(decide(mine, theirs, 'B', 'A'), 'conflict');
+  assert.equal(decide(mine, { ...theirs, hash: mine.hash }, 'B', 'A'), 'take', 'the same files: nothing to lose');
+  assert.equal(decide(mine, v({ 'B.x': 1, 'A.y': 1 }, { hash: h('b') }), 'B', 'A'), 'take');
+});
+
+test('two versions that join become the same one on both computers, and never reach more computers or harnesses', () => {
+  const a = v({ A: 2 }, { hash: h('b'), at: 5 });
+  const b = v({ A: 1, B: 1 }, { hash: h('b'), by: 'B', at: 5 });
+  assert.equal(decide(a, b, 'A', 'B'), 'join');
+  assert.deepEqual(joinVersions(a, b), joinVersions(b, a));
+  assert.deepEqual(joinVersions(a, b), { ...b, version: { A: 2, B: 1 } });
+  for (const more of [{ computers: ['A', 'B'] }, { harnesses: ['claude'] }, { accounts: ['work'] }]) assert.equal(decide({ ...a, ...more }, b, 'A', 'B'), 'conflict', JSON.stringify(more));
+});

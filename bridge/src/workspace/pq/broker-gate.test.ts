@@ -7,6 +7,8 @@ const url = 'https://broker.example/api';
 const status = (code: number) => async () => new Response(null, { status: code });
 
 test('an hour-long outage costs a process a few probes however many callers retry', async t => {
+  // The delays are spread at random: otherwise the last one may end in the very second the test looks.
+  t.mock.method(Math, 'random', () => 0.5);
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
   let calls = 0;
   const down = async () => { calls++; return new Response(null, { status: 503 }); };

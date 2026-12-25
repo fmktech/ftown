@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { TestContext } from 'node:test';
+import { scanSkills } from './skill-inventory.js';
+import { createSkillSharing } from './skill-sharing.js';
+import { createSkillSync, type SkillSync } from './skill-sync.js';
+import type { SyncRequest } from './skill-sync-protocol.js';
+import type { SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js';
+
+export const skill = (body: string) => `---\nname: pdf\ndescription: d\n---\n${body}\n`;
+export const own = '.ftown/shared-skills/pdf/SKILL.md';
+
+/** Any number of computers on a network a test can take apart. */
+export async function network(t: TestContext, ...ids: string[]) {
+  const limits: { exchangeMs?: number; transferMs?: number } = {};
+  const syncs = new Map<string, SkillSync>();
+  const away = new Set<string>();
+  /** Lets a test change something between two pages of a list. */
+  const hooks: { asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
+  /** Computers that are paired no more. */ const gone = new Set<string>();
+  const make = async (id: string) => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
+    const write = async (path: string, content: string, mode = 0o644) => { await mkdir(dirname(join(home, path)), { recursive: true }); await writeFile(join(home, path), content, { mode }); };
+    await write('bin/claude', '#!/bin/sh\n', 0o755);
+    await write('bin/codex', '#!/bin/sh\n', 0o755);
+    const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: [], systemFolders: false };
+    const boot = () => {
+      const sync = createSkillSync({ bridgeId: id, home, sharing: createSkillSharing({ ...scan, settleMs: 0, checkpoint: step => hooks.step?.(id, step) }), ...limits,
+        peers: { list: () => ids.filter(other => other !== id && !gone.has(other)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
+          connect: async peer => !away.has(id) && !away.has(peer.bridgeId), linked: peer => !away.has(id) && !away.has(peer.bridgeId), turn: () => () => {},
+          ask: async (peer, body) => { await hooks.asked?.(id, body, peer.bridgeId); const answer = JSON.parse(JSON.stringify(await syncs.get(peer.bridgeId)!.serve(id, body))); hooks.answered?.(id, body, answer, peer.bridgeId); return { status: 200, body: answer }; } } });
+      syncs.set(id, sync);
+    };
+    boot();
+    t.after(async () => { await syncs.get(id)!.close(); await rm(home, { recursive: true, force: true }); });
+    const request = async (value: SkillChangeRequest) => { const plan = await syncs.get(id)!.request(value) as SkillChangeAnswer; assert.deepEqual(plan.conflict, []); const done = await syncs.get(id)!.request({ ...value, expect: plan.digest }) as SkillChangeAnswer; assert.equal(done.done, true); return done; };
+    const read = (path: string) => readFile(join(home, path), 'utf8').then(text => text.replace(/^---[^]*---\n/, '').trim(), () => null);
+    return { id, home, write, serve: (from: string, body: SyncRequest) => syncs.get(id)!.serve(from, body), plan: (value: Omit<SkillChangeRequest, 'name'>) => syncs.get(id)!.request({ name: 'pdf', ...value }) as Promise<SkillChangeAnswer>, now: () => syncs.get(id)!.now(), tick: () => syncs.get(id)!.tick(),
+      share: (computers?: 'here' | 'all' | string[], more: Partial<SkillChangeRequest> = {}) => request({ action: 'share', name: 'pdf', ...(computers && { computers }), ...more }),
+      end: (action: 'unshare' | 'remove', everywhere = false) => request({ action, name: 'pdf', ...(everywhere && { everywhere: true as const }) }),
+      pick: (pick: string) => request({ action: 'share', name: 'pdf', pick }),
+      /** An edit wherever the skill is now, shared or not. */
+      edit: async (body: string) => { for (const path of await read(own) !== null ? [own] : ['.claude/skills/pdf/SKILL.md', '.agents/skills/pdf/SKILL.md']) await write(path, skill(body)); },
+      /** Computers this one syncs it with. */ list: async (): Promise<'all' | string[]> => { const entry = JSON.parse(await readFile(join(home, '.ftown/shared-skills.json'), 'utf8').catch(() => '{}')).sync?.pdf; return entry?.state === 'shared' ? entry.computers : []; },
+      has: () => read('.claude/skills/pdf/SKILL.md'), shared: () => read(own),
+      states: async () => { const list = await syncs.get(id)!.annotate(await scanSkills(scan)); /* A folder that is not part of the sharing may hold a copy of its own. */ const found = list.skills.find(item => item.name === 'pdf' && item.sync)?.sync?.states ?? list.syncQuestions?.find(item => item.name === 'pdf')?.states ?? []; return Object.fromEntries(found.map(({ id: other, state }) => [other, state])); },
+      off: async () => (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.sync?.off)?.sync?.off,
+      restart: async (change: () => Promise<void>) => { await syncs.get(id)!.close(); await change(); boot(); } };
+  };
+  const all = Object.fromEntries(await Promise.all(ids.map(async id => [id, await make(id)] as const)));
+  const rounds = async (times = 3) => { for (let round = 0; round < times; round++) for (const id of ids) if (!away.has(id)) await all[id].now(); };
+  await all.A.write('.claude/skills/pdf/SKILL.md', skill('one'));
+  return { ...all, away, gone, hooks, limits, rounds } as unknown as { A: Awaited<ReturnType<typeof make>>; B: Awaited<ReturnType<typeof make>>; C: Awaited<ReturnType<typeof make>>; away: Set<string>; gone: Set<string>; limits: typeof limits; hooks: typeof hooks; rounds: typeof rounds };
+}

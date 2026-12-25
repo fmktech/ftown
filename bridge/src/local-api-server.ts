@@ -7,6 +7,8 @@ import { BridgeSecurityError } from './security/bridge/errors.js';
 import type { TicketNotificationInbox } from './ticket-notifications.js';
 import { TICKET_NOTIFICATION_WIRE, TICKET_NOTIFICATION_INBOX } from './ticket-notification-protocol.js';
 import { boardCommandForPath, PROJECT_DIRECTORY, PROJECT_MOVE, type ProjectDirectoryEntry } from './project-directory-protocol.js';
+import { localSyncSchema, SKILLS_SYNC_PATH } from './skill-sync-protocol.js';
+import type { SkillSync } from './skill-sync.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
 import { mergeGlobal, readRevision } from './instructions.js';
 import { SKILLS_CHANGE_PATH, SKILLS_PATH } from './skills-protocol.js';
@@ -302,7 +304,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   private peerControl: PeerControl | null = null;
   /** Cross-bridge control: forwards the local CLI's requests to other bridges of this account. */
-  private skills?: SkillService & { sharing: SkillSharing };
+  private skills?: SkillService & { sharing: Pick<SkillSharing, 'request'> };
   private hostResources?: () => Promise<HostResources>;
   private rememberedPeerSessions?: () => Promise<unknown[]>;
   private peerLinks: PeerLinks | null = null;
@@ -311,7 +313,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private peerForwarder?: Pick<PeerForwarder, 'handle'>;
   private portForwarder?: Pick<PortForwarder, 'local' | 'handle'>;
 
-  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>, skills?: SkillService & { sharing: SkillSharing }): void {
+  setPeerControl(peers: PeerControl, links?: PeerLinks, transferStateDir?: string, remembered?: () => Promise<unknown[]>, hostResources?: () => Promise<HostResources>, skills?: SkillService & { sharing: Pick<SkillSharing, 'request'> }): void {
     this.skills = skills;
     this.hostResources = hostResources;
     this.rememberedPeerSessions = remembered;
@@ -330,6 +332,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
   /** Serves `ftown forward` of this computer, and open requests of other bridges. */
   setPortForwarder(forwarder: Pick<PortForwarder, 'local' | 'handle'>): void { this.portForwarder = forwarder; }
+
+  private skillSync?: Pick<SkillSync, 'serve' | 'now' | 'compare'>;
+  setSkillSync(sync: Pick<SkillSync, 'serve' | 'now' | 'compare'>): void { this.skillSync = sync; }
 
   private instructionTimer?: NodeJS.Timeout;
 
@@ -380,6 +385,30 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (!await this.peerControl?.connectDirect(body.bridge, 'user')) return { status: 503, body: { error: 'Direct bridge link unavailable' } };
       return await this.peerControl!.directHttp(body.bridge, INSTRUCTIONS_WIRE, { scope: body.scope });
     } catch (error) { return { status: 400, body: { error: error instanceof Error ? error.message : 'Instruction request failed' } }; }
+  }
+
+  /** Paired bridges exchange versions and files here; the command line of this computer asks for a round or a comparison. */
+  private async dispatchSkillSync(message: VerifiedApplication): Promise<ApplicationJson> {
+    const { principal } = message;
+    const peer = principal.endpoint.kind === 'bridge' ? this.security!.peerBridges().find(item => item.endpoint.id === principal.endpoint.id) : undefined;
+    if (!peer && principal.endpoint.kind !== 'local-cli') return { status: 403, body: { error: 'permission_denied' } };
+    await this.security!.policy.revalidate(principal, 'control');
+    if (!this.skillSync) return { status: 503, body: { error: 'Skills are not synced here' } };
+    const body = (message.application.data as { body?: unknown } | null)?.body;
+    let answer: { status: number; body: ApplicationJson };
+    try {
+      let result: unknown;
+      if (peer) result = await this.skillSync.serve(peer.bridgeId, body);
+      else {
+        const request = localSyncSchema.safeParse(body);
+        if (!request.success) throw new Error('Invalid skills request');
+        result = request.data.action === 'now' ? await this.skillSync.now() : await this.skillSync.compare(request.data.name, request.data.with);
+      }
+      answer = { status: 200, body: applicationJson(result) };
+    } catch (error) { answer = { status: 400, body: { error: error instanceof Error ? error.message : 'Skills could not be synced' } }; }
+    // The files must not leave after the computer lost its permission meanwhile.
+    await this.security!.policy.revalidate(principal, 'control');
+    return answer;
   }
 
   private async dispatchTransfer(message: VerifiedApplication, path: string): Promise<ApplicationJson> {
@@ -782,6 +811,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       await this.security.revalidate(message.principal);
       return answer;
     }
+    if (routePath === SKILLS_SYNC_PATH) return this.dispatchSkillSync(message);
     if (routePath === SKILLS_PATH && route.method === 'POST') {
       await this.security.revalidate(message.principal);
       if (!this.skills) return { status: 500, body: { error: 'Skills unavailable' } };

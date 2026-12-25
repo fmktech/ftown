@@ -1,4 +1,4 @@
-import type { Skill, SkillChangeAnswer, SkillInventory, SkillSource, SkillState } from './skills-protocol.js';
+import type { Skill, SkillSyncState, SkillChangeAnswer, SkillInventory, SkillSource, SkillState, SkillReach } from './skills-protocol.js';
 
 /** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
 export interface SkillComputer {
@@ -93,8 +93,8 @@ function stepText(to: SkillChangeAnswer['steps'][number]['to'], was: SkillChange
   if (to === 'nothing') return was === 'own-link' ? 'the link goes' : 'goes to the backup';
   return to === 'link' ? `link to the shared copy${old}` : was === 'own-link' ? 'its own copy instead of the link' : `the shared copy${old}`;
 }
-export const skillDoneText = ({ action, name, backup }: SkillChangeAnswer): string =>
-  `${action === 'share' ? `${name} is shared.` : action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is removed.`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
+export const skillDoneText = ({ action, name, backup, sync }: SkillChangeAnswer): string =>
+  `${action === 'share' ? `${name} is shared.${sync?.computers ? ' It goes to the other computers as soon as they are connected.' : ''}` : `${action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is removed.`}${sync?.everywhere ? ' The other computers follow as soon as they are connected.' : ''}`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
 export const SKILL_UNFINISHED_TEXT = 'Some old folders are not in the backup yet. They are kept beside the new ones; the next change of a shared skill moves them.';
 export const skillRecoveredText = ({ action, name, result, kept }: NonNullable<SkillChangeAnswer['recovered']>): string =>
   `An interrupted change was ${result}: ${action} ${name}.${kept ? ` What was edited meanwhile is in ${kept}.` : ''}`;
@@ -104,3 +104,40 @@ export function newestCopy<T extends { modifiedAt: number | null }>(copies: read
   const [first, second] = [...copies].sort((a, b) => b.modifiedAt! - a.modifiedAt!);
   return first.modifiedAt === second.modifiedAt ? undefined : first;
 }
+
+type NameOf = (id: string) => string;
+export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf): string =>
+  computers === 'all' ? 'all your computers, also ones you add later' : computers.map(nameOf).join(', ');
+/** Whom a skill is for on one of two computers that differ in it. Harnesses and accounts are named only when they differ. */
+export function skillReachText(reach: SkillReach, other: SkillReach, nameOf: NameOf, harnessOf: NameOf = id => id): string {
+  const differs = (a: 'all' | readonly string[], b: 'all' | readonly string[]) => a === 'all' || b === 'all' ? a !== b : [...a].sort().join() !== [...b].sort().join();
+  const { computers, harnesses, accounts } = reach;
+  return [`for ${skillComputersText(computers, nameOf)}`,
+    ...differs(harnesses, other.harnesses) ? [harnesses === 'all' ? 'in all harnesses' : `only in ${harnesses.map(harnessOf).join(', ')}`] : [],
+    ...differs(accounts, other.accounts) ? [accounts === 'all' ? 'with all accounts' : `only with the accounts ${accounts.join(', ')}`] : []].join('; ');
+}
+/** What a change means for other computers, before the user says yes. */
+/** `ends` names both computers where nothing is "here", as on the dashboard. */
+export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
+  if (!sync) return [];
+  const { computers, before, everywhere, picked } = sync;
+  const here = ends ? `the one of ${ends.here}` : 'the one here', there = ends?.there ?? 'the other computer';
+  if (computers) return [
+    ...picked === 'there' ? [`The version of ${there} replaces ${here}, on every computer that syncs it. ${here[0].toUpperCase()}${here.slice(1)} goes to the backup.`]
+      : picked === 'here' ? [`The version ${ends ? `of ${ends.here}` : 'here'} replaces the others, on every computer that syncs it. Each of them keeps its own in the backup.`] : [],
+    `Computers: ${skillComputersText(computers, nameOf)}.`,
+    ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${before.filter(id => !computers.includes(id)).map(nameOf).join(', ')}.`]
+      : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],
+    'An edit on any of these computers reaches the others later without a question, new and changed scripts too. The version it replaces stays in the backup of each computer.',
+  ];
+  if (everywhere) return [action === 'remove' ? `This deletes ${name} on every computer that syncs it (${skillComputersText(before ?? 'all', nameOf)}). Each keeps a backup; a computer that is off now follows when it is back.`
+    : `Every computer stops syncing it and keeps its copy (${skillComputersText(before ?? 'all', nameOf)}).`];
+  return [`Only ${ends?.here ?? 'this computer'} stops syncing it; the others go on.`];
+}
+export const SKILL_SYNC_TEXT: Record<SkillSyncState, string> = {
+  same: 'in sync', sending: 'gets this version at the next contact', receiving: 'has a newer version, on its way here', waiting: 'waiting for a direct connection',
+  conflict: 'changed on both sides', different: 'has another skill of that name', here: 'shares another skill of that name', left: 'stopped syncing it',
+  refused: 'refused', outdated: 'update needed', 'same-folder': 'uses the same home folder',
+};
+/** Whether the user has to choose between two versions. */
+export const needsPick = (state: SkillSyncState): boolean => state === 'conflict' || state === 'different' || state === 'here';
