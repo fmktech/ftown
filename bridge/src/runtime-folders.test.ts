@@ -9,7 +9,7 @@ import { isolatedEnv } from '../../scripts/test-env/real-config-env.mjs';
 import { installFtownCommandCli } from './install-ftown-command-cli.js';
 import { CLI_LAUNCHERS, REQUIRED_RUNTIME_FILES, RUNTIME_DIRECTORIES } from './installation-manifest.js';
 import { clearFolder, entryAfterExchange, finishExchange, runtimeFolder, wholeVersion, type RuntimeFolder } from './runtime-folders.js';
-import { acquireSetupLock } from './setup-state.js';
+import { acquireSetupLock, SETUP_MIGRATION_IDS, writeSetupState } from './setup-state.js';
 
 const unix = { skip: process.platform === 'win32' };
 function fixture(t: TestContext) {
@@ -163,4 +163,38 @@ test('where the folder cannot be renamed, as a disk of its own, its files are re
   assert.equal(refused.mock.calls.filter(call => call.arguments[0] === f.folder('cli')).length, 1);
   assert.match(String(said.mock.calls[0].arguments), /cannot be renamed/);
   assert.deepEqual(f.folders(), { cli: '2.0.0' });
+});
+
+test('a version that cannot read the data is left out while another whole one is there', t => {
+  const f = fixture(t); f.install('1.0.0');
+  const template = join(f.root, 'template'); fs.renameSync(f.folder('cli'), template);
+  const put = (name: RuntimeFolder, version: string, migrations?: string[]) => {
+    fs.cpSync(template, f.folder(name), { recursive: true });
+    const list = JSON.parse(readFileSync(join(template, 'installation.json'), 'utf8')) as object;
+    writeFileSync(join(f.folder(name), 'package.json'), JSON.stringify({ version }));
+    writeFileSync(join(f.folder(name), 'installation.json'), JSON.stringify({ ...list, packageVersion: version, migrations }));
+  };
+  const known = [...SETUP_MIGRATION_IDS], later = [...known, 'later-v1'];
+  for (const [folders, state, winner] of [
+    [{ previous: known, failed: later, next: later }, { completedMigrations: later }, 'failed'],
+    [{ previous: known, saved: later }, { completedMigrations: later }, 'saved'],
+    [{ previous: known, next: later }, { completedMigrations: later }, 'next'],
+    [{ previous: undefined, next: later }, { completedMigrations: later }, 'next'],
+    [{ previous: known, next: later }, { completedMigrations: known }, 'previous'],
+    // None of them can: the one that worked last says so when it is started.
+    [{ previous: known, next: later }, { completedMigrations: known, startedMigrations: ['later-v1'] }, 'previous'],
+    [{ previous: known, failed: known }, { completedMigrations: later }, 'previous'],
+    // Neither of these has ever worked.
+    [{ next: later, failed: later }, { completedMigrations: later }, null],
+  ] as const) {
+    writeSetupState({ schema: 1, ...state, completedMigrations: [...state.completedMigrations], ...'startedMigrations' in state && { startedMigrations: [...state.startedMigrations] } }, f.home);
+    for (const [name, migrations] of Object.entries(folders)) put(name as RuntimeFolder, `1.0.${name.length}`, migrations && [...migrations]);
+    assert.equal(finishExchange(f.home), winner && `1.0.${winner.length}`, JSON.stringify([folders, state]));
+    for (const name of ['cli', 'next', 'previous', 'saved', 'failed'] as const) rmSync(f.folder(name), { recursive: true, force: true });
+  }
+});
+
+test('the list of a version names the migrations it knows', t => {
+  const f = fixture(t); f.install('1.0.0');
+  assert.deepEqual(JSON.parse(readFileSync(join(f.folder('cli'), 'installation.json'), 'utf8')).migrations, SETUP_MIGRATION_IDS);
 });

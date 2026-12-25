@@ -56,7 +56,8 @@ A test in `src/setup-migrations.test.ts` fails when the number of a stored forma
 
 `src/runtime-folders.ts` is the only place that gives the folders beside `~/.ftown/cli` a name. A setup fills `cli-next` and
 exchanges it for `cli` by two renames, so `~/.ftown` always holds a whole version. The launchers and a start find it when a setup
-was killed in between. Code that runs around the exchange loads its modules before it: afterwards its own folder can have another name.
+was killed in between. A command that is still loading its files at that moment can fail once. `cli-previous` stays until a bridge
+of the new version is ready, and must never come back over a version that worked. Code that runs around the exchange loads its modules before it: afterwards its own folder can have another name.
 
 ### Home folder in tests
 

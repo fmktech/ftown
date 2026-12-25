@@ -301,6 +301,8 @@ test('a start finishes a setup that was stopped between the two names, and runs 
   assert.match(f.log(), /Parts of ftown beside the bridge are missing.*setup --repair/);
   await f.settled();
   assert.equal((await f.cli(['restart'])).code, 0);
+  // Its bridge was ready, so nothing from before is kept.
+  assert.ok(!existsSync(`${cli}-previous`));
   const setup = await launched('setup', '--repair');
   assert.equal(setup.code, 0, setup.output);
   assert.deepEqual(readdirSync(f.ftown).filter(name => name.startsWith('cli')), ['cli']);

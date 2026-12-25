@@ -3,6 +3,7 @@ import { homedir } from './home.js';
 import { join, sep } from 'node:path';
 import { CLI_LAUNCHERS, REQUIRED_RUNTIME_FILES, RUNTIME_DIRECTORIES, RUNTIME_INVENTORY_FILE, parseRuntimeInventory } from './installation-manifest.js';
 import { assertNoSymlinks, copyProductionDependencies, copyRuntimeTree } from './production-dependencies.js';
+import { SETUP_MIGRATION_IDS } from './setup-state.js';
 import { clearFolderQuietly, exchangeRuntime, FALLBACK_FOLDERS, freshNext, isRealDirectory, runtimeFolder } from './runtime-folders.js';
 export { CLI_RUNTIME_MODULES } from './installation-manifest.js';
 
@@ -20,7 +21,7 @@ function copyRuntime(packageRoot: string, runtime: string): void {
   files.push(...copyProductionDependencies(packageRoot, runtime));
   const inventory = parseRuntimeInventory({ schema: 1, packageVersion: packageInfo.version, files: [...new Set(files)].sort() });
   writeFileSync(join(runtime, 'package.json'), JSON.stringify(packageInfo) + '\n', { mode: 0o600 });
-  writeFileSync(join(runtime, RUNTIME_INVENTORY_FILE), JSON.stringify(inventory) + '\n', { mode: 0o600 });
+  writeFileSync(join(runtime, RUNTIME_INVENTORY_FILE), JSON.stringify({ ...inventory, migrations: SETUP_MIGRATION_IDS }) + '\n', { mode: 0o600 });
 }
 
 const quoted = (path: string) => `'${path.replace(/'/g, `'\\''`)}'`;

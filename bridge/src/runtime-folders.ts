@@ -3,11 +3,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from './home.js';
 import { CLI_RUNTIME_MODULES, RUNTIME_DIRECTORIES, RUNTIME_INVENTORY_FILE } from './installation-manifest.js';
+import { acquireSetupLock, readSetupState, SETUP_MIGRATION_IDS } from './setup-state.js';
+import { assertUpdateReservationAllowed } from './update-handoff.js';
 
 /**
  * The folders of the installed version, all beside each other in ~/.ftown, so that one becomes the other by its name only:
  * `cli` is the installed one, `next` is being filled by a setup, `previous` is the one a setup has just replaced, until that setup
- * is done, `saved` is the one an update can go back to, and `failed` is one that was put aside.
+ * has worked, `saved` is the one an update can go back to, and `failed` is one that was put aside.
  */
 export type RuntimeFolder = 'cli' | 'next' | 'previous' | 'saved' | 'failed';
 export const runtimeFolder = (folder: RuntimeFolder, home = homedir()): string => join(home, '.ftown', folder === 'cli' ? 'cli' : `cli-${folder}`);
@@ -81,18 +83,35 @@ export function finishExchange(home = homedir()): string | null {
 }
 export function unfinishedExchange(home = homedir()): { path: string; version: string } | null {
   if (wholeVersion(runtimeFolder('cli', home)) !== null) return null;
-  for (const folder of FALLBACK_FOLDERS) {
-    const path = runtimeFolder(folder, home), version = wholeVersion(path);
-    if (version !== null) return { path, version };
-  }
-  return null;
+  const whole = (folders: readonly RuntimeFolder[]) => folders.flatMap(folder => { const path = runtimeFolder(folder, home), version = wholeVersion(path); return version === null ? [] : [{ path, version }]; });
+  const good = whole(FALLBACK_FOLDERS);
+  // The others have never worked. But a version that refuses the data here is no bridge at all.
+  return good.length ? [...good, ...whole(['failed', 'next'])].find(({ path }) => canRead(path, home)) ?? good[0] : null;
+}
+/** Whether the version in this folder knows every migration that was done or begun here, and has none of its own to do. */
+export function canRead(folder: string, home = homedir()): boolean {
+  let known: readonly unknown[] = SETUP_MIGRATION_IDS.slice(0, 4);
+  // Lists have the migrations since the version that knew these four.
+  try { const { migrations } = JSON.parse(readFileSync(join(folder, RUNTIME_INVENTORY_FILE), 'utf8')) as { migrations?: unknown }; if (Array.isArray(migrations)) known = migrations; } catch { return false; }
+  const { completedMigrations, startedMigrations = [] } = readSetupState(home);
+  return known.every(id => completedMigrations.includes(id as string)) && [...completedMigrations, ...startedMigrations].every(id => known.includes(id));
+}
+
+/** The installed version works, because its bridge is ready: the one before it is not needed any more, and must never come back over it. */
+export function installedIsGood(version: string, home = homedir()): void {
+  const previous = runtimeFolder('previous', home);
+  if (!statOf(previous) || wholeVersion(runtimeFolder('cli', home)) !== version) return;
+  let release: () => void;
+  // A setup is exchanging these folders: a later start asks again.
+  try { release = acquireSetupLock(home); } catch { return; }
+  try { if (wholeVersion(runtimeFolder('cli', home)) === version) clearFolderQuietly(previous); } finally { release(); }
 }
 
 /** `next` becomes `cli`. False when `cli` cannot be renamed, because it is a disk of its own: then nothing has changed. */
 export function exchangeRuntime(home = homedir(), checkpoint: (step: 'away' | 'there') => void = () => {}): boolean {
   const [cli, next, previous, failed] = (['cli', 'next', 'previous', 'failed'] as const).map(folder => runtimeFolder(folder, home));
   if (statOf(cli)) {
-    // One that is still there is from a setup that did not end well: it is the last one known to work, and `cli` is not.
+    // One that is still there is the last one known to work, and `cli` is not: it would have been removed otherwise.
     const keep = wholeVersion(previous) !== null, to = keep ? failed : previous;
     clearFolder(to);
     try { renameSync(cli, to); }
@@ -135,7 +154,6 @@ export async function entryAfterExchange(home = homedir(), own = ownFolder()): P
   const at = own === null ? -1 : names.findIndex(path => real(path) === own);
   let finished = false;
   if (unfinishedExchange(home)) {
-    const [{ assertUpdateReservationAllowed }, { acquireSetupLock }] = await Promise.all([import('./update-handoff.js'), import('./setup-state.js')]);
     assertUpdateReservationAllowed(home);
     const release = acquireSetupLock(home);
     try { finished = finishExchange(home) !== null; } finally { release(); }

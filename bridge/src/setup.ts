@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from './home.js';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { clearFolderQuietly, finishExchange, runtimeFolder } from './runtime-folders.js';
+import { clearFolderQuietly, finishExchange, runtimeFolder, wholeVersion } from './runtime-folders.js';
 import { installFtownCommandCli } from './install-ftown-command-cli.js';
 import { canonicalNotifyPath, canonicalNotifyReady, installNotifyScript } from './install-notify-script.js';
 import { installPiExtensions } from './pi-extension-installer.js';
@@ -193,9 +193,12 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
     assertSetupReady(version);
     // No repair is needed to give a harness that was installed since the shared skills.
     await (options.dependencies ?? defaultDependencies()).sharedSkills?.();
+    for (const folder of ['next', 'previous', 'failed'] as const) clearFolderQuietly(runtimeFolder(folder));
     return { version, action: 'current', migrations: [], integrations: [] };
   }
   const deps = options.dependencies ?? defaultDependencies();
+  // The last setup ended well, so what it replaced must not come back over it when this one is stopped.
+  if (state.packageVersion !== undefined && state.packageVersion === wholeVersion(runtimeFolder('cli'))) clearFolderQuietly(runtimeFolder('previous'));
   // Invalidate readiness BEFORE changing any integration; a failure remains retryable.
   const { packageVersion: _ready, ...unfinished } = state;
   writeSetupState(unfinished);
@@ -206,8 +209,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   deps.skillAndPath(installedRoot);
   await deps.sharedSkills?.();
   writeSetupState({ ...readSetupState(), packageVersion: version });
-  // Now this version is the one to come back to.
-  for (const folder of ['next', 'previous', 'failed'] as const) clearFolderQuietly(runtimeFolder(folder));
+  // The one before stays until a bridge of this one is ready.
+  for (const folder of ['next', 'failed'] as const) clearFolderQuietly(runtimeFolder(folder));
   return { version, action: 'installed', migrations, integrations };
   } finally { release(); }
 }

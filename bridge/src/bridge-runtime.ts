@@ -62,6 +62,7 @@ import { BrowserAccess } from './browser-access.js';
 import { registerLocalBrowserCommands } from './local-pair-cli.js';
 import type { CommandResponse, Session } from './types.js';
 import { TerminalManager } from './terminal-manager.js';
+import { installedIsGood } from './runtime-folders.js';
 import { assertSetupStartable, runningNotice, setupRefusal } from './setup-state.js';
 import { canonicalNotifyPath } from './install-notify-script.js';
 import { unregisterSession, configureSessionRegistryHome } from './session-registry.js';
@@ -1546,6 +1547,7 @@ program
       startupWork = (async () => {
         if (!updateRestart) {
           ready = true;
+          installedIsGood(BRIDGE_VERSION);
           console.log('[Bridge] Ready and listening for commands');
           retryPeerDeliveries();
           restorePortForwards();
@@ -1582,6 +1584,7 @@ program
             await finishUpdateRestartAdmission(updateAdmission, () => reportUpdateReady({ version: BRIDGE_VERSION, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id }));
             if (shutdownRun) return;
             ready = true;
+            installedIsGood(BRIDGE_VERSION);
             console.log('[Bridge] Update restart ready and listening for commands');
             retryPeerDeliveries();
             restorePortForwards();
