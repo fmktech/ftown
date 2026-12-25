@@ -115,7 +115,7 @@ export class BridgeUpdateCoordinator {
     let control = true;
     try { await this.deps.authorize(principal, 'control'); } catch { control = false; }
     const available = !!latest && compareVersions(latest.version, this.deps.currentVersion) > 0;
-    const correct = available ? this.correction(latest.version) : null;
+    const correct = !available ? null : this.deps.support() ? this.deps.setupRefusal(latest.version) : this.correction(latest.version);
     const blockedReason: BridgeUpdateBlock = !control ? 'permission_denied' : this.deps.support() ??
       (this.active() || this.deps.admission.isFrozen ? 'in_progress' : latest && !supportsNode(latest.nodeEngine, this.deps.nodeVersion ?? process.versions.node) ? 'node_incompatible' : correct ? 'setup_record' : busy ? 'busy' : !latest ? 'release_unavailable' : null);
     return { schema: 1, bridgeId: this.deps.bridgeId, currentVersion: this.deps.currentVersion,
