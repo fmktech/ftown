@@ -55,18 +55,15 @@ async function installation(t: TestContext) {
   };
   /** The sessions of the running bridge are attached again, so a restart is allowed. */
   const settled = () => until('sessions restored', () => (log().match(/Session resurrection finished/g)?.length ?? 0) >= (log().match(/Listening on port/g)?.length ?? 0));
-  /** The bridges of this home that still run: the current one, and the one a restart has announced. Never another process with a reused PID. */
-  const bridges = () => ['bridge.json', 'bridge-restart.json'].flatMap(name => {
-    try {
-      const { pid } = JSON.parse(readFileSync(join(ftown, name), 'utf8')) as { pid: number };
-      const args = execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-      return args.includes(installed) || args.includes(built) ? [pid] : [];
-    } catch { return []; }
+  /** The bridges of this home that still run. Their command line names this home's own files, or, for one started from the built package, bridge.json its PID. */
+  const bridges = () => execFileSync('ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\n').flatMap(line => {
+    const pid = Number.parseInt(line, 10);
+    return line.includes(installed) || (line.includes(built) && pid === pointer()?.pid) ? [pid] : [];
   });
   t.after(async () => {
     const running = bridges();
-    // A failed test can end in the middle of a restart, and then `ftown stop` refuses.
-    if ((await cli(['stop'])).code !== 0) await until('bridge killed', () => {
+    // A failed test can end in the middle of a restart, when `ftown stop` refuses, or before the bridge has written bridge.json.
+    if (!pointer() || (await cli(['stop'])).code !== 0) await until('bridge killed', () => {
       const left = bridges();
       for (const pid of left) { running.push(pid); try { process.kill(pid, 'SIGKILL'); } catch { /* It has just ended. */ } }
       return !left.length;
@@ -77,7 +74,7 @@ async function installation(t: TestContext) {
   });
   const setup = await cli(['setup']);
   assert.equal(setup.code, 0, setup.output);
-  return { root, bin, ftown, installed, env, settings, cli, pointer, log, until, settled, request: process_,
+  return { root, bin, ftown, installed, env, settings, cli, pointer, log, until, settled, request: process_, bridges,
     starts: () => readFileSync(starts, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { pid: number; entry: string; recorded: string[] | false; args: string[]; settings: string }) };
 }
 
@@ -217,11 +214,11 @@ test('a direct session is ended only with --force, and a bridge that cannot star
 });
 
 test('the cleanup of these tests also ends a bridge that is just restarting', { skip, timeout: 120_000 }, async t => {
-  let pids: number[] = [], root = '';
-  t.after(() => { for (const pid of pids.filter(alive)) process.kill(pid, 'SIGKILL'); });
+  let pids: number[] = [], root = '', bridges = (): number[] => [];
+  t.after(() => { for (const pid of bridges()) process.kill(pid, 'SIGKILL'); });
   await t.test('left in the middle of a restart', async t => {
     const f = await installation(t);
-    root = f.root;
+    ({ root, bridges } = f);
     assert.equal((await f.cli(['start', '--background', ...LOCAL])).code, 0);
     const first = f.pointer()!;
     await f.settled();
