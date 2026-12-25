@@ -42,6 +42,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   /** Shared by its user, with no end by anyone since. */ const fresh = new Set<string>();
   /** Texts that were known where the skill was removed. */ const gone = new Set<string>();
   /** Deleted by its user while no other computer offered it, and shared by nobody since. */ const deleted = new Set<string>();
+  /** Lost its record and has not left since: a new computer for the others, so it gets what is shared with all. */ const unknown = new Set<string>();
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
   /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string; names: string[] }> = {};
   /** With whom it shared when it left: sharing again goes on from there, so whoever is not chosen then is off the list. */ const before: Record<string, 'all' | string[]> = {};
@@ -88,11 +89,11 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       if (op < 4) { const has = await one.has(); if (has === null) continue; const text = `t${++n}`; what = `${id} edits ${has} -> ${text}`; await one.edit(text); after.set(text, olderThan(names[id])); holds(id, text, [text]); if (random(2)) await one.now().catch(() => {}); }
       else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { if (!ids.some(by => unheard[by].has(id))) out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); unheard[id].clear(); if (!was) fresh.add(id); }
       else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; await one.share('all'); chosenByAll(id); if (!was) fresh.add(id); }
-      else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); unheard[id].clear(); before[id] = list; fresh.delete(id); }
+      else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); unheard[id].clear(); before[id] = list; fresh.delete(id); unknown.delete(id); }
       else if (op === 7) { what = `${id} ends everywhere`; const action = random(2) ? 'unshare' : 'remove'; what = `${id} ends everywhere (${action})`; const has = await one.has(); await one.end(action, true); unheard[id].clear(); fresh.clear(); if (action === 'remove' && has !== null) { for (const name of olderThan(names[id])) gone.add(name); back = true; } }
       else if (op === 8) { what = `${id} away or back`; net.away.has(id) ? net.away.delete(id) : net.away.add(id); }
       else if (op === 9) { what = `${id} changes harnesses`; await one.share(undefined, { harnesses: random(2) ? ['claude'] : 'all' } as Partial<SkillChangeRequest>); }
-      else if (op === 10 && random(2)) { what = `${id} loses its record`; await one.restart(async () => { await rm(join(one.home, '.ftown/shared-skills.json'), { force: true }); }); unheard[id].clear(); fresh.delete(id); out.delete(id); }
+      else if (op === 10 && random(2)) { what = `${id} loses its record`; await one.restart(async () => { await rm(join(one.home, '.ftown/shared-skills.json'), { force: true }); }); unheard[id].clear(); fresh.delete(id); out.delete(id); unknown.add(id); }
       else if (op === 11 && !saved[id] && await one.shared() !== null) { what = `${id} makes a backup`; const [record, file] = await Promise.all(['.ftown/shared-skills.json', '.ftown/shared-skills/pdf/SKILL.md'].map(path => readFile(join(one.home, path), 'utf8'))); saved[id] = { record, file, text: (await one.shared())!, names: [...names[id]] }; }
       // Numbers that were used again before any contact cannot be told from the first ones: so all are there, and meet before the next edit.
       else if (op === 11 && saved[id] && !net.away.size && (await Promise.all(ids.map(x => net[x].shared()))).every(text => text !== null)) {
@@ -105,7 +106,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       }
       else if (op === 14 && last[id] !== null && await one.shared() === null) {
         what = `${id} deletes its own ${last[id]}`;
-        const offered = net.away.size > 0 || (await Promise.all(ids.filter(x => x !== id).map(x => net[x].states()))).some(states => ![undefined, 'left'].includes(states[id]));
+        const offered = net.away.size > 0 || unknown.has(id) || (await Promise.all(ids.filter(x => x !== id).map(x => net[x].states()))).some(states => ![undefined, 'left'].includes(states[id]));
         await one.end('remove'); emptied = id; used.deleted++;
         if (await one.has() !== null) assert.fail(`${what}: it is still there`);
         if (!offered) deleted.add(id);
@@ -117,8 +118,10 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         what = `${id} puts back its own ${text}`;
         await one.share(undefined, { backup, back: true });
         if (await one.has() !== text || await one.shared() !== null) assert.fail(`${what}: it has ${await one.has()}`);
-        const name = `${text}#${++n}`; after.set(name, new Set([...olderThan(knew[id]), ...gone]));
-        holds(id, text, [name]); deleted.delete(id); emptied = undefined; used.returned++;
+        // Unchanged it is the version it was, and what others made from it goes on. After a removal by a user it is a new choice.
+        const same = [...knew[id]].filter(name => textOf(name) === text && !gone.has(name)), name = `${text}#${++n}`;
+        if (!same.length) after.set(name, new Set([...olderThan(knew[id]), ...gone]));
+        holds(id, text, same.length ? same : [name]); deleted.delete(id); emptied = undefined; used.returned++;
       }
       else if (op >= 12) {
         const { versions } = await one.ask({ action: 'backups', name: 'pdf' }) as SkillBackupsAnswer;

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { HarnessAccount } from './accounts.js';
 import { createSkillService, scanSkills } from './skill-inventory.js';
 import { createSkillSharing, skillChangeRequest, type SharingOptions } from './skill-sharing.js';
+import { copyTree, readTree } from './skill-tree.js';
 import { skillChangeSchema, skillDiffSchema, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
 const matter = (name: string, body = 'body') => `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`;
@@ -708,6 +709,14 @@ test('a private skill folder is still private when it comes back, is shared, or 
   assert.equal(await modeOf(f, '.ftown/shared-skills/pdf'), '700');
   await f.run({ action: 'unshare', name: 'pdf' });
   assert.equal(await modeOf(f, '.claude/skills/pdf'), '700');
+});
+
+test('the owner can always write to a copy', async t => {
+  const f = await fixture(t);
+  await f.write('from/docs/a.md', 'a');
+  await chmod(join(f.home, 'from/docs'), 0o555);
+  try { await copyTree(await readTree(join(f.home, 'from'), false), join(f.home, 'to'), 0o555); } finally { await chmod(join(f.home, 'from/docs'), 0o755); }
+  assert.deepEqual([await modeOf(f, 'to'), await modeOf(f, 'to/docs')], ['755', '755']);
 });
 
 test('a copy with a pipe is not deleted, because the backup could not bring it back whole', { skip: process.platform === 'win32' }, async t => {
