@@ -1,5 +1,5 @@
-import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import { backupFolder, skillNameSchema } from './shared-skills-record.js';
 import { readTree, type SkillTree } from './skill-tree.js';
@@ -48,29 +48,41 @@ export async function backupsOf(home: string, name: string, current: string | nu
     const path = join(backupFolder(home), name, folder);
     for (const { path: kept, tree } of await versionsIn(path)) {
       if (versions.length >= MAX_VERSIONS) { more++; continue; }
-      versions.push({ path: shown(kept), at, ...(note.action && { action: note.action }), ...(note.by && { by: note.by }), files: tree.files.length, bytes: tree.bytes, current: tree.hash === current });
+      versions.push({ id: `${folder}/${basename(kept)}`, path: shown(kept), hash: tree.hash, at, ...(note.action && { action: note.action }), ...(note.by && { by: note.by }), files: tree.files.length, bytes: tree.bytes, current: tree.hash === current });
     }
   }
   return { versions, more };
 }
 
-/** Every name with a backup, also of skills that are not here any more. Reads no files. */
-export async function backupNames(home: string, isHere: (name: string) => boolean): Promise<SkillBackupsAnswer['skills']> {
+/** Every name with a backup, also of skills that are not here any more, and the size of them all. Reads no file. */
+export async function backupNames(home: string, isHere: (name: string) => boolean): Promise<Pick<SkillBackupsAnswer, 'skills' | 'bytes'>> {
   const skills: SkillBackupsAnswer['skills'] = [];
   for (const name of (await foldersIn(backupFolder(home))).filter(name => skillNameSchema.safeParse(name).success).sort()) {
     const changes = await changesOf(home, name);
     if (changes.length) skills.push({ name, count: changes.length, at: timeOf(changes[0]), here: isHere(name) });
     if (skills.length >= MAX_NAMES) break;
   }
-  return skills;
+  return { skills, bytes: await sizeOf(backupFolder(home)) };
+}
+async function sizeOf(root: string): Promise<number> {
+  let bytes = 0;
+  if (!await lstat(root).then(info => info.isDirectory(), () => false)) return bytes;
+  const pending = [root];
+  for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
+    for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) pending.push(path);
+      else if (entry.isFile()) bytes += await lstat(path).then(info => info.size, () => 0);
+    }
+  }
+  return bytes;
 }
 
-/** The files of an earlier version of exactly this skill; null for any other path. */
-export async function backupTree(home: string, name: string, path: string): Promise<SkillTree | null> {
-  const change = dirname(path);
-  // As it is listed: below the folder of a change, and reached without a link.
-  if (dirname(change) !== join(backupFolder(home), name) || Number.isNaN(timeOf(change.slice(dirname(change).length + 1)))) return null;
-  const [real, root] = await Promise.all([realpath(path), realpath(backupFolder(home))]).catch(() => ['', '']);
-  if (!real || real !== join(root, path.slice(backupFolder(home).length + 1))) return null;
-  return readTree(path, false).catch(() => null);
+/** The folder of an earlier version of exactly this skill, as `backupsOf` names it; null for anything else. */
+export async function backupPath(home: string, name: string, id: string): Promise<string | null> {
+  const [folder, kept, ...rest] = id.split('/');
+  if (rest.length || kept === undefined || !(await changesOf(home, name)).includes(folder)) return null;
+  const path = join(backupFolder(home), name, folder);
+  // Only what is really in there, so no `..` and no link.
+  return (await foldersIn(path)).includes(kept) ? join(path, kept) : null;
 }

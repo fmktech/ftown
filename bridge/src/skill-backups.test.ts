@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { skillChangeRequest } from './skill-sharing.js';
 import { network, skill } from './skill-sync-network.test.js';
-import { skillBackupsSchema, skillDiffSchema } from './skills-protocol.js';
+import { skillBackupsSchema, skillDiffSchema, type SkillChangeAnswer } from './skills-protocol.js';
 
 type Computer = Awaited<ReturnType<typeof network>>['A'];
 const versions = async (computer: Computer, name = 'pdf') => skillBackupsSchema.parse(await computer.ask({ action: 'backups', name }));
@@ -12,7 +12,7 @@ const folder = '.ftown/skill-backups/pdf';
 
 test('earlier versions are listed newest first, with what replaced them and where that came from', async t => {
   const { A, B, rounds } = await network(t, 'A', 'B');
-  assert.deepEqual(await versions(A), { bridgeId: 'A', name: 'pdf', skills: [], versions: [], more: 0 });
+  assert.deepEqual(await versions(A), { bridgeId: 'A', name: 'pdf', skills: [], bytes: 0, versions: [], more: 0 });
   await A.share('all');
   await rounds();
   for (const body of ['two', 'three']) { await B.edit(body); await rounds(); }
@@ -20,8 +20,9 @@ test('earlier versions are listed newest first, with what replaced them and wher
   // The folder that the first share replaced, then what each edit of B replaced.
   assert.deepEqual(list.map(({ action, by, files, current }) => [action, by, files, current]), [['share', 'B', 1, false], ['share', 'B', 1, false], ['share', undefined, 1, false]]);
   assert.ok(list.every(({ at }, index) => !index || at <= list[index - 1].at));
+  assert.equal(list[0].path, `~/${folder}/${list[0].id}`);
   assert.match(list[0].path, /^~\/\.ftown\/skill-backups\/pdf\/[^/]+\/shared$/);
-  const diff = skillDiffSchema.parse(await A.ask({ action: 'diff', name: 'pdf', from: list[0].path }));
+  const diff = skillDiffSchema.parse(await A.ask({ action: 'diff', name: 'pdf', backup: list[0].id }));
   assert.match(diff.comparisons[0].files[0].text!, /-three\n.*\+two/s);
 });
 
@@ -31,15 +32,15 @@ test('an earlier version is used again on every computer, and the replaced one i
   await rounds();
   await B.edit('two');
   await rounds();
-  const [{ path }] = (await versions(A)).versions;
-  await A.share(undefined, { from: path });
+  const [{ id }] = (await versions(A)).versions;
+  await A.share(undefined, { backup: id });
   await rounds();
   assert.deepEqual([await A.has(), await B.has(), (await A.states()).B], ['one', 'one', 'same']);
   const list = (await versions(A)).versions;
   assert.equal(list[0].by, undefined);
   // What has the same files as the one in use is marked.
   assert.deepEqual(list.map(version => version.current), [false, true, true]);
-  await A.share(undefined, { from: list[0].path });
+  await A.share(undefined, { backup: list[0].id });
   await rounds();
   assert.deepEqual([await A.has(), await B.has()], ['two', 'two']);
 });
@@ -52,7 +53,7 @@ test('a removed skill is among all names with a backup, and can be brought back'
   assert.deepEqual([all.versions, all.skills.map(({ name, count, here }) => [name, count, here])], [[], [['pdf', 2, false]]]);
   const [newest] = (await versions(A)).versions;
   assert.equal(newest.action, 'remove');
-  await A.share(undefined, { from: newest.path });
+  await A.share(undefined, { backup: newest.id });
   assert.equal(await A.has(), 'one');
   assert.equal((await versions(A, '')).skills[0].here, true);
 });
@@ -71,8 +72,8 @@ test('only backups of that skill are listed and compared: no link, no other fold
   const list = (await versions(A)).versions;
   assert.equal(list.length, 2);
   assert.deepEqual([list[1].at, list[1].action, list[1].by], [Date.UTC(2026, 0, 1), undefined, undefined]);
-  for (const from of ['~/elsewhere', `~/${folder}/2026-01-02T00-00-00Z-0000000c/shared`, '~/.ftown/skill-backups/other/2026-01-01T00-00-00Z-0000000a/shared', `~/${folder}/../../../elsewhere`])
-    await assert.rejects(A.ask({ action: 'diff', name: 'pdf', from }) as Promise<unknown>, /is not an earlier version of pdf/, from);
+  for (const backup of ['2026-01-02T00-00-00Z-0000000c/shared', '../other/2026-01-01T00-00-00Z-0000000a/shared', 'notes/shared', '../../../elsewhere', join(A.home, 'elsewhere'), '2026-01-01T00-00-00Z-0000000b', '2026-01-01T00-00-00Z-0000000b/..', '2026-01-01T00-00-00Z-0000000b/gone'])
+    for (const action of ['diff', 'share'] as const) await assert.rejects(A.ask({ action, name: 'pdf', backup }) as Promise<unknown>, /There is no such earlier version of pdf/, `${action} ${backup}`);
   await rm(join(A.home, '.ftown/skill-backups'), { recursive: true });
   await mkdir(join(A.home, '.ftown/skill-backups'));
   await symlink(join(A.home, 'elsewhere'), join(A.home, folder));
@@ -103,7 +104,41 @@ test('a long list says how many more there are; the copies of one change with th
 });
 
 test('a request for backups takes a name or none, and nothing else', () => {
-  for (const good of [{ action: 'backups', name: '' }, { action: 'backups', name: 'pdf' }, { action: 'diff', name: 'pdf', from: '~/x' }]) assert.deepEqual(skillChangeRequest(good), good);
-  for (const bad of [{ action: 'backups' }, { action: 'backups', name: 'pdf', from: '~/x' }, { action: 'backups', name: 'pdf', expect: 'a'.repeat(64) }, { action: 'backups', name: '', computers: 'all' }, { action: 'diff', name: 'pdf', from: '~/x', against: 'B' }, { action: 'unshare', name: 'pdf', from: '~/x' }])
+  for (const good of [{ action: 'backups', name: '' }, { action: 'backups', name: 'pdf' }, { action: 'diff', name: 'pdf', backup: 'x/shared' }, { action: 'share', name: 'pdf', backup: 'x/shared', computers: 'all' }]) assert.deepEqual(skillChangeRequest(good), good);
+  for (const bad of [{ action: 'backups' }, { action: 'backups', name: 'pdf', from: '~/x' }, { action: 'backups', name: 'pdf', expect: 'a'.repeat(64) }, { action: 'backups', name: '', computers: 'all' }, { action: 'diff', name: 'pdf', from: '~/x' }, { action: 'diff', name: 'pdf', backup: 'x', against: 'B' }, { action: 'share', name: 'pdf', backup: 'x', from: '~/x' }, { action: 'share', name: 'pdf', backup: 'x', pick: 'here' }, { action: 'share', name: 'pdf', backup: 7 }, { action: 'unshare', name: 'pdf', backup: 'x' }])
     assert.throws(() => skillChangeRequest(bad), /Invalid/, JSON.stringify(bad));
+});
+
+test('using an earlier version skips no question, and says which scripts come back', async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  await A.write('.claude/skills/pdf/run.sh', '#!/bin/sh\n');
+  await A.share('all');
+  await rounds();
+  await rm(join(A.home, '.ftown/shared-skills/pdf/run.sh'));
+  await A.edit('two');
+  await rounds();
+  const [{ id }] = (await versions(B)).versions;
+  // Both change it while they are apart.
+  away.add('A');
+  await A.edit('of A');
+  await A.now();
+  const plan = await B.ask({ action: 'share', name: 'pdf', backup: id }) as SkillChangeAnswer;
+  assert.deepEqual([plan.brought, plan.sync?.computers], [['run.sh'], 'all']);
+  await B.share(undefined, { backup: id });
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), (await A.states()).B, (await B.states()).A], ['of A', 'one', 'conflict', 'conflict']);
+});
+
+test('the same version has the same hash on every computer, and the size of all of them is known', async t => {
+  const { A, B, C, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  await C.edit('two');
+  await rounds();
+  const [ofA, ofB] = await Promise.all([A, B].map(async computer => (await versions(computer)).versions[0]));
+  assert.equal(ofA.hash, ofB.hash);
+  assert.equal(ofA.by, 'C');
+  const all = await versions(A, '');
+  assert.ok(all.bytes >= 2 * Buffer.byteLength(skill('one')), String(all.bytes));
 });

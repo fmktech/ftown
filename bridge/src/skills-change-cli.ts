@@ -31,9 +31,10 @@ function parse(raw: string[], cwd: string): Options {
     else if (rest[index] === '--all' && action === 'share') computers.add('all');
     else if (rest[index] === '--only-here' && action === 'share') computers.add('here');
     else if (rest[index] === '--all' && (action === 'unshare' || action === 'remove')) request.everywhere = true;
-    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (action === 'diff' && name === '--from')) {
+    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (name === '--backup' && (action === 'share' || action === 'diff'))) {
       const given = value();
-      if (name === '--from') request.from = given;
+      if (name === '--backup') request.backup = given;
+      else if (name === '--from') request.from = given;
       else {
         const list = listed(given);
         if (!list.length) throw new Error(`${name} needs a value`);
@@ -61,7 +62,8 @@ function parse(raw: string[], cwd: string): Options {
     else options.target = bridges[0];
   }
   if (options.against && options.target) throw new Error('Use --on or --bridge, not both');
-  if (options.against && request.from) throw new Error('Use --bridge or --from, not both');
+  if (options.against && request.backup) throw new Error('Use --bridge or --backup, not both');
+  if (request.from && request.backup) throw new Error('Use --from or --backup, not both');
   if (request.from && !request.from.startsWith('~/')) {
     if (options.target && !isAbsolute(request.from)) throw new Error('--from needs a full path or one that starts with ~/ for another computer');
     if (!options.target) request.from = resolve(cwd, request.from);
@@ -81,6 +83,7 @@ function planText(plan: SkillChangeAnswer, names: ReadonlyMap<string, string>): 
   const lines = plan.fileCount === 0 ? [] : [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
   if (plan.fileCount > plan.files.length) lines.push(`  … and ${plan.fileCount - plan.files.length} more`);
   if (plan.steps.length) lines.push('', plan.done ? 'Changed:' : 'Changes:', ...plan.steps.map(step => `  ${step.path}: ${skillStepText(step)}`));
+  if (plan.brought?.length) lines.push('', `New or changed scripts: ${plan.brought.join(', ')}`);
   return [...lines, ...leftText(plan), ...skillSyncPlanText(plan, id => names.get(id) ?? id).flatMap(line => ['', line]),
     ...plan.sync && !plan.sync.computers && !plan.sync.everywhere ? ['For all of them use --all.'] : []].join('\n').trimStart();
 }
@@ -107,16 +110,16 @@ export function diffLines(diff: SkillDiffAnswer): string {
   return lines.join('\n');
 }
 
-export function backupLines({ name, skills, versions, more }: SkillBackupsAnswer, target: string | null, nameOf: (id: string) => string): string {
+export function backupLines({ name, skills, bytes, versions, more }: SkillBackupsAnswer, target: string | null, nameOf: (id: string) => string): string {
   const on = target === null ? '' : ` --on ${target}`;
   if (!name) return skills.length ? [...skills.map(skill => `${skill.name}: ${skill.count} earlier version${skill.count === 1 ? '' : 's'}${day(skill.at, 'the last from')}${skill.here ? '' : '; the skill is not here any more'}`),
-    '', `Look at them: ftown skills backups <name>${on}`].join('\n') : 'No earlier versions of any skill.';
+    '', `All of them take ${size(bytes)} in ~/.ftown/skill-backups. ftown deletes none.`, `Look at them: ftown skills backups <name>${on}`].join('\n') : 'No earlier versions of any skill.';
   if (!versions.length) return `No earlier versions of ${name}.`;
   const usable = versions.find(version => !version.current);
-  return [`Earlier versions of ${name}, newest first:`, ...versions.flatMap(({ path, at, action, by, files, bytes, current }) => [
-    `  ${stamp(at)}  ${SKILL_BACKUP_TEXT(action, by && nameOf(by))} (${files} file${files === 1 ? '' : 's'}, ${size(bytes)})${current ? ', the same files as now' : ''}`, `    ${path}`]),
+  return [`Earlier versions of ${name}, newest first:`, ...versions.flatMap(({ id, at, action, by, files, bytes, current }) => [
+    `  ${stamp(at)}  ${SKILL_BACKUP_TEXT(action, by && nameOf(by))} (${files} file${files === 1 ? '' : 's'}, ${size(bytes)})${current ? ', the same files as now' : ''}`, `    ${id}`]),
     ...more ? [`  … and ${more} more in ~/.ftown/skill-backups`] : [],
-    ...usable ? ['', `Compare with the one here: ftown skills diff ${name} --from ${usable.path}${on}`, `Use one again: ftown skills share ${name} --from ${usable.path}${on}`] : []].join('\n');
+    ...usable ? ['', `Compare with the one here: ftown skills diff ${name} --backup ${usable.id}${on}`, `Use one again: ftown skills share ${name} --backup ${usable.id}${on}`] : []].join('\n');
 }
 
 function question({ action, name, sync, bridgeId }: SkillChangeAnswer, nameOf: (id: string) => string): string {
@@ -180,7 +183,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       if (answer.status === 403) throw new Error(`${target ?? 'The bridge of this computer'} does not accept this: its ftown is older than ${SKILLS_CHANGE_SINCE}, or it does not let this computer make changes`);
       const text = answer.status === 200 ? '' : errorText(answer.body, answer.status);
       if (text === 'Invalid skills request' && (body.computers !== undefined || body.everywhere || body.pick !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot sync skills yet: its ftown is older than ${SKILLS_SYNC_SINCE}`);
-      if (text === 'Invalid skills request' && (body.action === 'backups' || (body.action === 'diff' && body.from !== undefined))) throw new Error(`${target ?? 'The bridge of this computer'} cannot show earlier versions yet: its ftown is older than ${SKILLS_BACKUPS_SINCE}`);
+      if (text === 'Invalid skills request' && (body.action === 'backups' || body.backup !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot show earlier versions yet: its ftown is older than ${SKILLS_BACKUPS_SINCE}`);
       if (text.startsWith('No skill named') && Array.isArray(body.computers) && !target) throw new Error(`${text}. --bridge names the computers that get the skill of this one; to share a skill of another computer use --on`);
       if (text) throw new Error(text);
       return answer.body;

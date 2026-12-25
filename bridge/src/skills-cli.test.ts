@@ -255,15 +255,15 @@ test('two computers from the command line: share with all, who changed it, a que
   await a.write('.ftown/shared-skills/pdf/SKILL.md', text('five'));
   await a.cli('sync');
   const earlier = (await b.cli('backups', 'pdf')).out;
-  assert.match(earlier, /^Earlier versions of pdf, newest first:\n {2}\d{4}-\d\d-\d\d \d\d:\d\d {2}replaced by the version of laptop \(2 files, \d+ B\)\n {4}~\/\.ftown\/skill-backups\/pdf\/[^/]+\/shared\n/);
-  const [, path] = /--from (\S+)$/.exec(earlier)!;
-  assert.match((await b.cli('diff', 'pdf', '--from', path)).out, /-five\n.*\+four/s);
-  assert.match((await b.cli('share', 'pdf', '--from', path)).err, /use --yes to share it/);
-  assert.equal((await b.cli('share', 'pdf', '--from', path, '--yes')).status, 0);
+  assert.match(earlier, /^Earlier versions of pdf, newest first:\n {2}\d{4}-\d\d-\d\d \d\d:\d\d {2}replaced by the version of laptop \(2 files, \d+ B\)\n {4}[^/ ]+\/shared\n/);
+  const [, path] = /--backup (\S+)$/.exec(earlier)!;
+  assert.match((await b.cli('diff', 'pdf', '--backup', path)).out, /-five\n.*\+four/s);
+  assert.match((await b.cli('share', 'pdf', '--backup', path)).err, /use --yes to share it/);
+  assert.equal((await b.cli('share', 'pdf', '--backup', path, '--yes')).status, 0);
   await b.cli('sync');
   assert.match((await a.cli('backups', 'pdf')).out, /replaced by the version of studio/);
   assert.match((await b.cli('backups', 'nothing')).out, /^No earlier versions of nothing\.$/);
-  for (const bad of [['backups', 'pdf', '--yes'], ['backups', 'pdf', '--from', '~/x'], ['backups', 'a', 'b'], ['diff', 'pdf', '--from', '~/x', '--bridge', 'laptop']]) assert.equal((await b.cli(...bad)).status, 1, bad.join(' '));
+  for (const bad of [['backups', 'pdf', '--yes'], ['backups', 'pdf', '--backup', 'x'], ['backups', 'a', 'b'], ['diff', 'pdf', '--backup', 'x', '--bridge', 'laptop'], ['share', 'pdf', '--backup', 'x', '--from', '~/x']]) assert.equal((await b.cli(...bad)).status, 1, bad.join(' '));
 
   const end = await a.cli('remove', 'pdf', '--all', '--yes');
   assert.match(end.out, /This deletes pdf on every computer that syncs it[^]*pdf is removed\. The other computers follow/);

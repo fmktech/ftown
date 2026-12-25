@@ -13,7 +13,7 @@ import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from '.
 import { fitting, writeRecord, backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, syncedAs, unfinishedPaths, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
 import { plainText, SKILL_PATH_CHARS, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
-import { backupNames, backupsOf, backupTree } from './skill-backups.js';
+import { backupNames, backupPath, backupsOf } from './skill-backups.js';
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
@@ -435,7 +435,9 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const recorded = new Map((entry?.links ?? []).map(link => [link.path, link]));
     const left = (path: string, reason: string) => { answer.left.push({ path: shown(path), reason }); };
 
-    const current = tree!.root === own ? undefined : await exists(own) ? syncHash(await readTree(own, false)) : null;
+    const inUse = tree!.root === own ? undefined : await exists(own) ? await readTree(own, false) : null;
+    const current = inUse && syncHash(inUse);
+    if (inUse || (inUse === null && request.backup !== undefined)) answer.brought = newScripts(inUse ? scriptsOf(inUse) : {}, scriptsOf(tree!)).slice(0, 500);
     if (current !== undefined && current !== syncHash(tree!)) {
       steps.push({ path: own, next: view.hold(own), ...(current !== null && { aside: view.hold(own), old: { backup: 'shared' } }) });
       answer.steps.push({ path: shown(own), to: 'copy', was: current === null ? 'nothing' : 'folder', ...(current !== null && { note: DIFFERENT }) });
@@ -668,7 +670,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     let action = request.action as SkillChange;
     const { recovered, unfinished: waiting } = await recover();
     const view = await look();
-    const plan = picked ? await planPick(view, request, picked) : action === 'share' ? await planShare(view, request) : await planEnd(view, action, request.name, { everywhere: request.everywhere });
+    const plan = picked ? await planPick(view, request, picked) : action === 'share' ? await planShare(view, request.backup === undefined ? request : { ...request, from: await kept(request.name, request.backup) }) : await planEnd(view, action, request.name, { everywhere: request.everywhere });
     action = plan.answer.action;
     const answer = { ...plan.answer, ...(recovered && { recovered }), ...(waiting && { unfinished: true }) };
     if (request.expect === undefined || answer.conflict.length || answer.nothing) return answer;
@@ -853,7 +855,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       if (!skillNameSchema.safeParse(request.name).success) return Promise.reject(new SkillRefused('This is not a skill name ftown can use as a folder name'));
       if (request.pick !== undefined) return Promise.reject(new SkillRefused('Computers are compared only by a running bridge'));
       if (request.action === 'backups') return backups(request.name);
-      return request.action === 'diff' ? request.from === undefined ? diff(request.name) : diffWithBackup(request.name, request.from) : exclusively(() => change(request));
+      return request.action === 'diff' ? request.backup === undefined ? diff(request.name) : diffWithBackup(request.name, request.backup) : exclusively(() => change(request));
     },
     resume: async () => {
       if (!await exists(journalPath(home))) return null;
@@ -886,16 +888,19 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   async function backups(name: string): Promise<SkillBackupsAnswer> {
     const view = await look();
     const named = (name: string) => view.located.find(entry => entry.skill.source === 'user' && (entry.skill.name === name || entry.places.some(place => basename(place.path) === name)));
-    if (!name) return { bridgeId, name, skills: await backupNames(home, name => !!named(name)), versions: [], more: 0 };
+    if (!name) return { bridgeId, name, ...await backupNames(home, name => !!named(name)), versions: [], more: 0 };
     const own = view.canonical(name);
     const current = view.located.find(entry => entry.real === own) ?? named(name);
-    return { bridgeId, name, skills: [], ...await backupsOf(home, name, current?.skill.hash ?? null, shown) };
+    return { bridgeId, name, skills: [], bytes: 0, ...await backupsOf(home, name, current?.skill.hash ?? null, shown) };
   }
-  async function diffWithBackup(name: string, from: string): Promise<SkillDiffAnswer> {
-    const path = resolve(from.startsWith('~/') ? home + from.slice(1) : from);
-    const tree = await backupTree(home, name, path);
-    if (!tree) throw new SkillRefused(`${shown(path)} is not an earlier version of ${name}`);
-    return sync.compare(name, tree, shown(path));
+  async function kept(name: string, id: string): Promise<string> {
+    const path = await backupPath(home, name, id);
+    if (!path) throw new SkillRefused(`There is no such earlier version of ${name}`);
+    return path;
+  }
+  async function diffWithBackup(name: string, id: string): Promise<SkillDiffAnswer> {
+    const path = await kept(name, id);
+    return sync.compare(name, await readTree(path, false), shown(path));
   }
   async function diff(name: string): Promise<SkillDiffAnswer> {
     const view = await look();
@@ -908,7 +913,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
-  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, backup, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const choice = (list: unknown) => list === undefined || list === 'all' || (Array.isArray(list) && list.length > 0 && list.length <= 200 && list.every(id => typeof id === 'string' && /^[a-z0-9-]{1,32}$/.test(id)));
   const computer = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 200;
   if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
@@ -918,6 +923,7 @@ export function skillChangeRequest(value: unknown): SkillChangeRequest {
   if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff', 'backups'].includes(action as string) || typeof name !== 'string'
     || (from !== undefined && (typeof from !== 'string' || !from || from.length > 4_096 || from.includes('\0')))
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
-    || (from !== undefined && ((action !== 'share' && action !== 'diff') || against !== undefined)) || (action !== 'share' && (harnesses !== undefined || accounts !== undefined)) || ((action === 'diff' || action === 'backups') && expect !== undefined)) throw new Error('Invalid skills request');
-  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
+    || (backup !== undefined && (typeof backup !== 'string' || !backup || backup.length > 400 || (action !== 'share' && action !== 'diff') || [from, against, pick].some(value => value !== undefined)))
+    || (action !== 'share' && (from !== undefined || harnesses !== undefined || accounts !== undefined)) || ((action === 'diff' || action === 'backups') && expect !== undefined)) throw new Error('Invalid skills request');
+  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
 }
