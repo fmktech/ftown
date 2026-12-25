@@ -1,9 +1,20 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { HostResources } from '@/lib/host-resources';
 import { BridgesDialog } from './BridgesDialog';
 
 afterEach(cleanup);
+it('shows what a computer says about itself, only on its own card and while it is online', () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  const sample = { sampledAt: 1, cpuPercent: 1, freeRamBytes: 1, totalRamBytes: 2, freeDiskBytes: 1 }, notice = 'To correct the record, run: npx ftown@0.30.117 setup';
+  const resources = new Map<string, HostResources>([['a', { ...sample, notice }], ['b', sample], ['c', { ...sample, notice }]]), action = vi.fn();
+  render(<BridgesDialog computers={[{ id: 'a', label: 'Laptop', online: true, ready: true }, { id: 'b', label: 'Build', online: true, ready: true }, { id: 'c', label: 'Away', online: false, ready: false }]}
+    resources={resources} create={action} updates={action} security={action} routing={action} instructions={action} close={action} />);
+  expect(screen.getAllByRole('note').map(note => note.textContent)).toEqual([notice]);
+  expect(within(screen.getByRole('region', { name: 'Laptop' })).getByRole('note')).toBeTruthy();
+});
 it('shows the private computer in the total and reserves Connect for browser-reachable computers', () => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };

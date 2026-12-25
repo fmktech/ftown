@@ -17,7 +17,7 @@ import { installFtownSkill, linkFtownSkillForAccount } from './install-ftown-ski
 import { createSkillSharing } from './skill-sharing.js';
 import { writeHarnessAgentGuide } from './harness-installer.js';
 import { ensureFtownOnPath } from './ensure-ftown-path.js';
-import { readSetupState, writeSetupState, assertSetupReady, acquireSetupLock, assertSetupVersion } from './setup-state.js';
+import { readSetupState, writeSetupState, assertSetupReady, acquireSetupLock, assertSetupVersion, setupNotice } from './setup-state.js';
 import { runSetupMigrations } from './setup-migrations.js';
 import { accountEnv, loadAccounts, type AccountHarness, type HarnessAccount } from './accounts.js';
 import { accountDirs, realFolder } from './skill-roots.js';
@@ -182,7 +182,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   const state = readSetupState();
   let installedVersion = state.packageVersion;
   try { installedVersion = packageVersion(join(homedir(), '.ftown', 'cli')); } catch { /* Fresh runtime; durable ready version still applies. */ }
-  assertSetupVersion(version, state.packageVersion);
+  // A record with a newer number over files of this version, and nothing else of a newer one: this setup corrects it.
+  if (setupNotice(version) === null) assertSetupVersion(version, state.packageVersion);
   assertSetupVersion(version, installedVersion);
   if (!options.repair && state.packageVersion === version && loadAccounts().accounts.length === 0) {
     // Explicit repair is the recovery path for missing assets or new integrations.

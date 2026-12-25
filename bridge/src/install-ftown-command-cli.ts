@@ -22,6 +22,8 @@ export function installFtownCommandCli(packageRoot: string, home = homedir()): s
     const packageInfo = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as { version: string };
     if (typeof packageInfo.version !== 'string') throw new Error('Package version is missing');
     const files = ['package.json'];
+    // First: without it a half-copied runtime never passes for a complete one.
+    rmSync(join(runtime, RUNTIME_INVENTORY_FILE), { force: true });
     for (const asset of [...RUNTIME_DIRECTORIES, 'node_modules']) rmSync(join(runtime, asset), { recursive: true, force: true });
     for (const directory of RUNTIME_DIRECTORIES) {
       files.push(...copyRuntimeTree(join(packageRoot, directory), join(runtime, directory), runtime));

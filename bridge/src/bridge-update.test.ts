@@ -16,7 +16,7 @@ function fixture() {
   const deps: BridgeUpdateDependencies = {
     bridgeId: 'bridge', currentVersion: '1.0.0', stagingRoot: '/tmp/updates',
     restart: { mode: 'local', home: '/home', dataDir: '/home/.ftown/data', cwd: '/home', apiUrl: '', bridgeId: 'bridge', ownerId: 'owner', endpointId: 'endpoint' },
-    support: () => null, busy: async () => busy,
+    support: () => null, setupRefusal: () => null, busy: async () => busy,
     authorize: async (_p, permission) => { if (!authorized && permission === 'control') throw new Error('revoked'); },
     resolve: async () => release,
     reserve: async () => { effects.push('reserve'); return { release: async () => { effects.push('release'); } }; },
@@ -192,6 +192,25 @@ test('automatic checks defer while busy and share a single handoff when eligible
   f.setBusy(false);
   await Promise.all([coordinator.checkAutomaticUpdate(), coordinator.checkAutomaticUpdate()]);
   assert.equal(f.effects.filter(effect => effect === 'shutdown').length, 1);
+});
+
+test('no update runs to a version whose setup would refuse, also when that shows after the download, and the command corrects it', async () => {
+  const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps), asked: string[] = [];
+  const refuse = (target: string) => { asked.push(target); return 'npx ftown@3.0.0 setup --repair'; };
+  f.deps.setupRefusal = refuse;
+  const { blockedReason, canUpdate, manualCommand } = await coordinator.snapshot(principal);
+  assert.deepEqual([blockedReason, canUpdate, manualCommand], ['setup_record', false, 'npx ftown@3.0.0 setup --repair']);
+  await assert.rejects(coordinator.request(principal, '2.0.0', id), { code: 'updates_disabled' });
+  await coordinator.checkAutomaticUpdate();
+  assert.deepEqual([f.effects, [...new Set(asked)]], [[], ['2.0.0']]);
+  const prepare = f.deps.prepare, prepareHandoff = f.deps.prepareHandoff;
+  for (const late of ['prepare', 'prepareHandoff'] as const) {
+    f.deps.setupRefusal = () => null;
+    f.deps.prepare = async (...args) => { if (late === 'prepare') f.deps.setupRefusal = refuse; return prepare(...args); };
+    f.deps.prepareHandoff = async (...args) => { if (late === 'prepareHandoff') f.deps.setupRefusal = refuse; return prepareHandoff(...args); };
+    await coordinator.checkAutomaticUpdate();
+    assert.ok(!f.effects.includes('commit') && !f.effects.includes('shutdown'), `the bridge goes on: ${late}`);
+  }
 });
 
 test('disabled automatic updates do not contact the registry', async () => {

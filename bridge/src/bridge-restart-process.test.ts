@@ -256,6 +256,35 @@ test('a bridge and its tmux sessions end when the test process that started them
   await f.until('bridge and tmux ended', () => ![pid, pane].some(alive));
 });
 
+test('a bridge starts and restarts with a notice when the setup record names a newer version, until its command corrects that', { skip, timeout: 240_000 }, async t => {
+  const f = await installation(t);
+  const record = join(f.ftown, 'setup-state.json'), { packageVersion: version, ...rest } = JSON.parse(readFileSync(record, 'utf8')) as { packageVersion: string; completedMigrations: string[] };
+  writeFileSync(record, JSON.stringify({ ...rest, packageVersion: '999.0.0' }), { mode: 0o600 });
+  const notice = `The setup record of ftown names version 999.0.0, but ${version} is installed, complete and running. Until the record is corrected, an update to a version before 999.0.0 is refused. Run: npx ftown@${version} setup`;
+  const told = async () => {
+    const listed = await f.cli(['bridges', '--resources', '--json']);
+    assert.equal(listed.code, 0, listed.output);
+    return (JSON.parse(listed.output) as { resources: { notice?: string } }).resources.notice;
+  };
+  const started = await f.cli(['start', '--background', ...LOCAL]);
+  assert.equal(started.code, 0, started.output);
+  await f.settled();
+  assert.ok(f.log().includes(`[Bridge] ${notice}`));
+  assert.equal(await told(), notice);
+  const restarted = await f.cli(['restart']);
+  assert.equal(restarted.code, 0, restarted.output);
+  assert.equal(await told(), notice);
+  const setup = await f.cli(['setup']);
+  assert.equal(setup.code, 0, setup.output);
+  assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), { ...rest, packageVersion: version });
+  assert.equal(await told(), undefined);
+
+  // A migration that this version does not know: a newer one changed something here.
+  writeFileSync(record, JSON.stringify({ packageVersion: '999.0.0', ...rest, completedMigrations: [...rest.completedMigrations, 'a-later-one-v1'] }), { mode: 0o600 });
+  assert.match((await f.cli(['restart'])).output, /missing, incomplete or outdated.*This bridge keeps running/);
+  assert.match((await f.cli(['setup'])).output, /999\.0\.0 is newer than/);
+});
+
 test('a bridge attached to a terminal is not restarted', { skip, timeout: 120_000 }, async t => {
   const f = await installation(t);
   const child = spawn(process.execPath, [built, 'start', '--foreground', ...LOCAL], { cwd: f.root, env: f.env, stdio: 'ignore' });

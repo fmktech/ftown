@@ -823,6 +823,7 @@ body {
 [data-high=true] > .computer-meter span { background:var(--status-pending); }
 .computer-load [data-high=true] dd { color:var(--status-pending); }
 .computer-load-empty { margin:16px 0; }
+.computer-notice { margin:12px 0; padding-left:12px; border-left:2px solid var(--status-pending); font-size:12px; overflow-wrap:anywhere; user-select:text; }
 .computer-sessions { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:6px; min-height:36px; font-size:13px; color:var(--text-secondary); }
 .computer-sessions[data-needs=true] { color:var(--status-pending); }
 .computer-sessions button { flex:none; min-height:44px; margin:-4px -8px; padding:0 8px; color:var(--accent); cursor:pointer; }

@@ -62,7 +62,7 @@ import { BrowserAccess } from './browser-access.js';
 import { registerLocalBrowserCommands } from './local-pair-cli.js';
 import type { CommandResponse, Session } from './types.js';
 import { TerminalManager } from './terminal-manager.js';
-import { assertSetupReady } from './setup-state.js';
+import { assertSetupStartable, setupNotice, setupRefusal } from './setup-state.js';
 import { canonicalNotifyPath } from './install-notify-script.js';
 import { unregisterSession, configureSessionRegistryHome } from './session-registry.js';
 import { checkSessionAccount, createFtownSession, type CreateFtownSessionDeps, type CreateFtownSessionInput } from './create-ftown-session.js';
@@ -254,7 +254,8 @@ program
     }
 
     // Explicit setup must finish before any migration, identity, network or auth side effect.
-    assertSetupReady(BRIDGE_VERSION);
+    const startNotice = assertSetupStartable(BRIDGE_VERSION);
+    if (startNotice) console.warn(`[Bridge] ${startNotice}`);
 
     // Read-only default resolution; explicit setup owns legacy data migration.
     const defaultDataDir = resolveDefaultDataDir();
@@ -1211,6 +1212,7 @@ program
         apiUrl: opts.apiUrl, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id },
       support: () => launch.support({ declined: networkLocalOnly || stopping || restart.pending, supported: () => process.platform !== 'win32' && !opts.solo &&
         canonicalLaunch && realpathSync(dataDir) === realpathSync(defaultDataDir) }),
+      setupRefusal: target => setupRefusal(target, BRIDGE_VERSION),
       busy: async () => {
         const { direct, settled } = await sessionsAtRestart();
         return direct > 0 || !settled;
@@ -1407,7 +1409,8 @@ program
     }, 30_000);
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
-    const hostResources = hostResourceSampler(dataDir);
+    const sampleResources = hostResourceSampler(dataDir);
+    const hostResources = async () => { const notice = setupNotice(BRIDGE_VERSION); return { ...await sampleResources(), ...(notice && { notice }) }; };
     const sharing = createSkillSharing({ bridgeId, onChange: () => skills.changed() });
     // A crash can leave a harness without a skill for the moment. Nothing else is changed in harness folders at the start.
     void sharing.resume().then(ended => { if (ended) console.log(`[Bridge] Interrupted change of a shared skill: ${ended}`); },

@@ -50,7 +50,7 @@ describe("authenticated bridge update controller", () => {
     waiting.resolve(success(status("a"))); await pending; expect(c.get("a").status).toBeNull();
   });
   it("never mutates for busy, read-only or unsupported statuses", async () => {
-    for (const blockedReason of ["busy", "permission_denied", "unsupported_launch", "node_incompatible"] as const) {
+    for (const blockedReason of ["busy", "permission_denied", "unsupported_launch", "node_incompatible", "setup_record"] as const) {
       const send = vi.fn(async () => success(status("a", { canUpdate: false, blockedReason })));
       const c = new BridgeUpdatesController(send, () => {}, () => "r"); c.setActive(["a"]); await c.check("a"); await c.update("a");
       expect(send).toHaveBeenCalledTimes(1);

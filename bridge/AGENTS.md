@@ -44,6 +44,19 @@ npm run harness -- status
 npm run build   # builds canonical ftown command and compatible launchers
 ```
 
+### Formats on disk
+
+A user can go back to an older version, and a bridge starts when only the number in `~/.ftown/setup-state.json` differs.
+Change a format in `~/.ftown` or in the data folder in a way that an older version cannot read only together with a new
+migration id in `src/setup-migrations.ts` and `SETUP_MIGRATION_IDS`: an older version refuses to start when it finds an id
+that it does not know. Most stores have no version number of their own and do not notice it themselves.
+
+### Home folder in tests
+
+`src/home.ts` is the only place that asks for the home folder, and refuses the real one in a test. `npm test` gives each test
+file a temporary home; run single files with `npm run test:file -- src/<file>.test.ts`. A test that starts a bridge or
+another program that outlives a command uses `scripts/test-env/with-test.mjs`, so that it ends when the test is killed.
+
 ### Tests before PR
 
 ```bash
