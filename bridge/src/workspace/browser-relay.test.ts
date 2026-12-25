@@ -11,9 +11,10 @@ import { generateEndpoint } from '../security/crypto.js';
 import { createSoftPasskey } from '../security/ledger/testing.js';
 import { activeWriter, createSigningKey, readWorkspace, signPq, transaction } from './authority.js';
 import { createBrowserSessionAuthority } from './browser-authority.js';
+import type { BrowserSessionAuthority } from './browser-session.js';
 import { ENDED_PER_MINUTE, startBrowserRelay } from './browser-relay.js';
 import { authorizeBrowserDevices, initializeWorkspace } from './device.js';
-import { cancelWorkspaceInvite, createWorkspaceInvite } from './enrollment.js';
+import { approveWorkspaceJoin, cancelWorkspaceInvite, createWorkspaceInvite, workspaceJoinReceipt } from './enrollment.js';
 import { resetBrokerGates } from './pq/broker-gate.js';
 import { inviteRelayId } from './pq/relay-identity.js';
 import { parseBrokerRequest, rendezvousAddress } from './rendezvous-wire.js';
@@ -70,6 +71,20 @@ function age(dir: string, ids: string[], ms: number) {
     const update = db.prepare("UPDATE invitations SET data = json_set(data, '$.issuedAt', json_extract(data, '$.issuedAt') - ?1, '$.expiresAt', json_extract(data, '$.expiresAt') - ?1) WHERE id = ?2");
     for (const id of ids) update.run(ms, id);
   });
+}
+
+/** A device that enrolls as it should, up to the owner's approval: its three requests, and the code to compare. */
+async function enrolling(dir: string, pairing: BrowserSessionAuthority['pairing'], invite: { inviteId: string; secret: string }) {
+  const query = { inviteId: invite.inviteId, secret: invite.secret }, random = () => randomBytes(32).toString('base64url');
+  const passkey = await createSoftPasskey({ origin: 'https://workspace.example', rpId: 'workspace.example' }), key = createSigningKey();
+  const { endpoint } = await generateEndpoint(readWorkspace(dir)!.workspaceId, 'browser');
+  const begin = { ...query, nonce: random(), credential: { credentialId: passkey.credentialId, publicKey: passkey.publicKey },
+    member: { role: 'pq-browser', id: endpoint.id, label: 'Browser', endpoint, publicKey: key.publicKey, keyProtection: 'wrapped', appContext: 'browser',
+      account: random(), rendezvousGrantDigest: random() } };
+  const started = await pairing.request('begin', begin, invite.inviteId) as { requestId: string; challenge: string; comparison: string };
+  const receipt = { ...query, requestId: started.requestId }, challenge = Buffer.from(started.challenge, 'base64url');
+  const proof = { ...receipt, proof: { account: await passkey.sign(challenge), device: signPq(key.privateKey, challenge), credentialId: passkey.credentialId } };
+  return { requests: [['begin', begin], ['proof', proof], ['receipt', receipt]] as const, comparison: started.comparison };
 }
 
 test('after a restart open and ended invitations do not wait for each other', async t => {
@@ -163,17 +178,7 @@ test('an ended invitation is refused by the bridge itself while the broker has n
   const service = f.start();
   await waitUntil(() => f.received.length === 1);
   f.answer();
-  // A device that enrolls as it should, up to the owner's approval.
-  const query = { inviteId: invite.inviteId, secret: invite.secret }, random = () => randomBytes(32).toString('base64url');
-  const passkey = await createSoftPasskey({ origin: 'https://workspace.example', rpId: 'workspace.example' }), key = createSigningKey();
-  const { endpoint } = await generateEndpoint(readWorkspace(f.dir)!.workspaceId, 'browser');
-  const begin = { ...query, nonce: random(), credential: { credentialId: passkey.credentialId, publicKey: passkey.publicKey },
-    member: { role: 'pq-browser', id: endpoint.id, label: 'Browser', endpoint, publicKey: key.publicKey, keyProtection: 'wrapped', appContext: 'browser',
-      account: random(), rendezvousGrantDigest: random() } };
-  const started = await pairing.request('begin', begin, invite.inviteId) as { requestId: string; challenge: string };
-  const receipt = { ...query, requestId: started.requestId }, challenge = Buffer.from(started.challenge, 'base64url');
-  const proof = { ...receipt, proof: { account: await passkey.sign(challenge), device: signPq(key.privateKey, challenge), credentialId: passkey.credentialId } };
-  const requests = [['begin', begin], ['proof', proof], ['receipt', receipt]] as const;
+  const { requests } = await enrolling(f.dir, pairing, invite);
   for (const [op, body] of requests) await pairing.request(op, body, invite.inviteId);
   assert.equal(pairing.inviteActive(invite.inviteId), true);
   // The broker takes nothing any more: for it the invitation stays open.
@@ -184,6 +189,24 @@ test('an ended invitation is refused by the bridge itself while the broker has n
   assert.equal(pairing.inviteActive(invite.inviteId), false);
   // The very requests that were accepted before.
   for (const [op, body] of requests) await assert.rejects(pairing.request(op, body, invite.inviteId), /refused/, op);
+});
+
+test('a used invitation is refused by the bridge itself once its last collection time is over', async t => {
+  const f = await fixture(t);
+  const invite = createWorkspaceInvite(f.dir, { role: 'pq-browser' });
+  const { pairing } = createBrowserSessionAuthority(f.dir, f.writerId, () => () => {});
+  const { requests, comparison } = await enrolling(f.dir, pairing, invite);
+  for (const [op, body] of requests) await pairing.request(op, body, invite.inviteId);
+  approveWorkspaceJoin(f.dir, invite.inviteId, comparison);
+  const [, , [, receipt]] = requests;
+  assert.equal((await pairing.request('receipt', receipt, invite.inviteId) as { status: string }).status, 'approved');
+  transaction(f.dir, db => {
+    activeWriter(db);
+    db.prepare("UPDATE invitations SET data = json_set(data, '$.approvedAt', json_extract(data, '$.approvedAt') - 3600000) WHERE id = ?").run(invite.inviteId);
+  });
+  // The enrollment itself would still hand out this receipt: only the bridge's look at the invitation refuses it.
+  assert.equal(workspaceJoinReceipt(f.dir, receipt).status, 'approved');
+  await assert.rejects(pairing.request('receipt', receipt, invite.inviteId), /refused/);
 });
 
 test('a new invitation is announced as soon as the broker takes messages again, and the wait is logged once', async t => {
