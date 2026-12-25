@@ -2,6 +2,8 @@ name: Bridge version bump
 
 on:
   pull_request:
+    # "edited" too: a changed base can make a version that was new an old one.
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'bridge/**'
       - '.github/workflows/bridge-version-bump.yml'

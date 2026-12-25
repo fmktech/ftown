@@ -64,13 +64,20 @@ test('bridge-version rejects either collision and registry failures', t => {
   }
 });
 
-const unbumped = /main already has the version/;
+const unbumped = /is not a plain number higher than/;
+/** A PR on main that takes the version from the first to the second. */
+const direct = (from, to) => ({ commits: { start: { version: from }, head: { on: 'start', version: to } } });
 for (const [name, graph, refusal] of [
   ['a PR on main without a bump is refused', { commits: { start: { version: '1.2.3' }, head: { on: 'start', version: '1.2.3' } } }, unbumped],
   ['a layer above the bump needs no bump of its own', { commits: { start: { version: '1.2.2' }, below: { on: 'start', version: '1.2.3' }, head: { on: 'below', version: '1.2.3' } }, base: 'below' }],
   ['a stack without any bump is refused', { commits: { start: { version: '1.2.3' }, below: { on: 'start', version: '1.2.3' }, head: { on: 'below', version: '1.2.3' } }, base: 'below' }, unbumped],
   ['a version that main has got in the meantime is refused', { commits: { start: { version: '1.2.2' }, newer: { on: 'start', version: '1.2.3' }, below: { on: 'start', version: '1.2.3' }, head: { on: 'below', version: '1.2.3' } }, main: 'newer', base: 'below' }, unbumped],
   ['a stack without a bump is refused also when main has moved on', { commits: { start: { version: '1.2.3' }, newer: { on: 'start', version: '1.2.4' }, below: { on: 'start', version: '1.2.3' }, head: { on: 'below', version: '1.2.3' } }, main: 'newer', base: 'below' }, unbumped],
+  ['a lower version is refused', direct('1.2.4', '1.2.3'), unbumped],
+  ['a version that is lower as a number but not as a text is refused', direct('1.10.0', '1.9.0'), unbumped],
+  ['a pre-release is refused', direct('1.2.2', '1.2.3-beta.1'), unbumped],
+  ['a broken version is refused', direct('1.2.2', '1.2'), unbumped],
+  ['a higher first number counts more than the others', direct('0.9.9', '1.2.3')],
   ['without main nothing is accepted', { main: null }, /Cannot find origin\/main/],
 ]) test(`bridge-version: ${name}`, t => {
   const result = runFixture(t, 'absent', graph);
