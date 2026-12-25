@@ -467,10 +467,10 @@ test('an end by a computer that shared only with itself leaves no question behin
   await A.now();
   await B.edit('of B');
   await B.now();
-  away.clear();
-  await rounds();
-  // A sharing that B has not heard of joins that of A, so a list of A cannot take B out.
+  // A sharing that B has not heard of joins that of A, so a list of A cannot take B out. B stays away until then: met first, it would join too.
   await C.share('all');
+  await rounds();
+  away.clear();
   await rounds();
   await A.share('here');
   await rounds();
