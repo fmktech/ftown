@@ -126,7 +126,6 @@ test('stopping the listener stops the port and ignores later requests', () => {
   assert.equal(f.connections.length, 0);
 });
 
-/** A UDP port that was free a moment ago. */
 test('a real connection opens with no signaling: the client knows only the address, port and fingerprint', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'ftown-addressed-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -73,23 +73,8 @@ done
 # run_isolated drops every inherited variable that names a real configuration
 # folder. HOME alone is not enough: those variables do not follow it.
 source "$REPO/scripts/test-env/real-config-env.sh"
-# Reserve distinct ephemeral ports before creating the signed LAN addresses.
-# There is a brief handoff between releasing the sockets and starting the bridges.
-workspace_ports=($(node --input-type=module <<'JS'
-import { createServer } from 'node:net';
-import { once } from 'node:events';
-const servers = Array.from({ length: 6 }, () => createServer());
-await Promise.all(servers.map(async server => {
-  server.listen(0, '::');
-  await once(server, 'listening');
-}));
-for (const server of servers) {
-  // A string: with FORCE_COLOR, console.log adds colour codes to a number.
-  console.log(String(server.address().port));
-  server.close();
-}
-JS
-))
+# Six free ports for the signed LAN addresses.
+workspace_ports=($(node "$E2E_DIR/scripts/free-ports.mjs" 6))
 [ "${#workspace_ports[@]}" = 6 ] || { echo "[start] could not allocate workspace ports"; exit 1; }
 prepare_bridge() { # <home> <pid name> <lan port> <enrollment port> <native port>
   local home="$1" name="$2" tmuxdir
