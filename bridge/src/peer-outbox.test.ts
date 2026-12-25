@@ -216,7 +216,8 @@ test('an attempt that fails while the outbox closes leaves nothing behind that r
   answer.resolve({ status: 503, body: { error: 'Bridge is starting', code: 'peer_unavailable' } });
   await closing;
   assert.equal((await sending).state, 'queued');
-  t.mock.timers.tick(6_000);
+  assert.equal((w.outbox as unknown as { timers: Set<unknown> }).timers.size, 0);
+  t.mock.timers.tick(6_000); // a timer that is still there would use the closed database
   assert.equal(w.attempts.length, 1);
 });
 

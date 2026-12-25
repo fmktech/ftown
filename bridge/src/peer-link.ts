@@ -12,6 +12,7 @@ import { privateHost } from './peer-lan-address.js';
 import { FrameAssembler, MAX_MESSAGE_CHARS, frameMessage } from './direct-transport/framing.js';
 import type { PeerForwarder } from './peer-forward.js';
 import type { PortForwarder } from './port-forward.js';
+import { retainChannel } from './webrtc-channels.js';
 
 export { FrameAssembler, frameMessage };
 
@@ -345,7 +346,7 @@ class PeerLink {
         raw.onOpen(() => { this.rawOpened = true; openListener?.(); });
         if (raw.isOpen()) this.rawOpened = true;
       },
-      onClosed: cb => raw.onClosed(cb),
+      onClosed: cb => retainChannel(raw, cb),
       onError: cb => raw.onError(cb),
       onMessage: cb => raw.onMessage(cb),
     };
@@ -1021,6 +1022,7 @@ export class PeerLinks {
     if (this.links.size >= MAX_LINKS) return fail('no-signal');
     const pairId = randomUUID();
     let link: PeerLink | undefined;
+    let channel: LinkDataChannel | undefined;
     let stage: 'identity' | 'setup' | 'signal' | 'description' | 'negotiate' | 'ice' = 'identity';
     let answerSrflx = false;
     try {
@@ -1030,7 +1032,8 @@ export class PeerLinks {
       link = new PeerLink(this, pc, peer, pairId, 'webrtc');
       this.links.add(link);
       const gathered = this.gathered(link);
-      const dc = pc.createDataChannel(PEER_LINK_LABEL);
+      const dc = channel = pc.createDataChannel(PEER_LINK_LABEL);
+      retainChannel(dc); // most failed dials end before the channel is bound
       const offer = await gathered;
       if (link.isClosed || !offer || offer.type !== 'offer') return fail('no-signal');
       const localSdp = publicIce ? offer.sdp : localOnlyDescription(offer.sdp);
@@ -1060,7 +1063,11 @@ export class PeerLinks {
       if (stage === 'signal') return fail('no-signal', true);
       return fail('no-signal');
     } finally {
-      if (link && !link.isOpen) link.close();
+      if (link && !link.isOpen) {
+        // A channel that was never bound reports its end only if it is closed itself.
+        try { channel?.close(); } catch { /* gone */ }
+        link.close();
+      }
     }
   }
 
@@ -1080,7 +1087,7 @@ export class PeerLinks {
     const link = new PeerLink(this, pc, peer, pairId, 'webrtc');
     this.links.add(link);
     try {
-      pc.onDataChannel(dc => link.bind(dc, true, tls));
+      pc.onDataChannel(dc => { retainChannel(dc); link.bind(dc, true, tls); });
       const gathered = this.gathered(link);
       pc.setRemoteDescription(publicIce ? remote.sdp : retainPrivateHosts(remote.sdp), 'offer');
       const answer = await gathered;
