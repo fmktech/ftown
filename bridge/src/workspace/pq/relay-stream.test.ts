@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import {
-  decodeBase64Url, encodeBase64Url, MAX_RELAY_PAYLOAD_BYTES, RELAY_FAST_SEND_WINDOW, RELAY_SEND_WINDOW, RelayConfirmationLate, RelayStreamMux, type RelayFrame, type RelayStream,
+  decodeBase64Url, encodeBase64Url, MAX_RELAY_PAYLOAD_BYTES, MAX_RELAY_FRAMES_ON_THE_WAY, RELAY_FAST_SEND_WINDOW_BYTES, RELAY_SEND_WINDOW_BYTES, RelayConfirmationLate, RelayStreamMux, type RelayFrame, type RelayStream,
 } from './relay-stream.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -31,6 +31,9 @@ function collect(stream: RelayStream) {
   stream.onData(bytes => chunks.push(bytes));
   return { bytes: () => Buffer.concat(chunks), closed };
 }
+
+// In full frames.
+const WINDOW = RELAY_SEND_WINDOW_BYTES / MAX_RELAY_PAYLOAD_BYTES, FAST_WINDOW = RELAY_FAST_SEND_WINDOW_BYTES / MAX_RELAY_PAYLOAD_BYTES;
 
 test('base64url round-trips and rejects aliases', () => {
   for (const size of [0, 1, 2, 3, 16, 100]) {
@@ -111,14 +114,14 @@ test('write applies back-pressure once the window is full', async () => {
   const opener = ch.join();
   const stream = opener.open();
   let done = false;
-  const write = stream.write(randomBytes(MAX_RELAY_PAYLOAD_BYTES * (RELAY_SEND_WINDOW + 2))).then(() => { done = true; });
+  const write = stream.write(randomBytes(MAX_RELAY_PAYLOAD_BYTES * (WINDOW + 2))).then(() => { done = true; });
   await tick();
-  assert.equal(ch.held.length, RELAY_SEND_WINDOW);
+  assert.equal(ch.held.length, 1 + WINDOW, 'the empty open frame and a full window');
   assert.equal(done, false);
   for (let i = 0; i < 3; i++) { ch.held.shift()!(); await tick(); await tick(); }
   await write;
   assert.equal(done, true);
-  assert.equal(ch.held.length, RELAY_SEND_WINDOW);
+  assert.equal(ch.held.length, WINDOW);
   stream.close();
 });
 
@@ -259,7 +262,7 @@ test('late frames keep their place in the window; a relay that proves nothing fo
   await tick();
   await link.pass(29);
   assert.equal(link.end(), undefined);
-  assert.equal(link.sent.length, RELAY_SEND_WINDOW);
+  assert.equal(link.sent.length, WINDOW);
   await link.pass(1);
   assert.match(String(link.end()?.error), /no longer confirms/);
   await write;
@@ -271,15 +274,15 @@ test('a returned frame frees its place and those before it, once', async t => {
   await link.pass(6);
   link.mux.receive(link.sent[2]);
   await tick();
-  assert.equal(link.sent.length, RELAY_SEND_WINDOW + 3);
+  assert.equal(link.sent.length, WINDOW + 3);
   // The same frames again, by echo and by confirmation, free nothing more.
   link.mux.receive(link.sent[1]);
   link.mux.receiveEcho(link.sent[2]);
   await tick();
-  assert.equal(link.sent.length, RELAY_SEND_WINDOW + 3);
+  assert.equal(link.sent.length, WINDOW + 3);
   link.confirm.get(link.sent[4].n)!();
   await tick();
-  assert.equal(link.sent.length, RELAY_SEND_WINDOW + 5);
+  assert.equal(link.sent.length, WINDOW + 5);
 });
 
 test('any proof of delivery starts the 30 s again, and silence after it still ends the stream', async t => {
@@ -300,15 +303,41 @@ test('only a full frame behind a full window that returns fast widens the window
   void link.write(200).catch(() => {});
   await tick();
   const waiting = () => link.sent.length - settled;
-  let settled = link.sent.length - RELAY_SEND_WINDOW;
+  let settled = link.sent.length - WINDOW;
   await link.pass(1);
   settled = link.sent.length; await answer();
-  assert.equal(waiting(), RELAY_SEND_WINDOW, 'one second is not fast');
+  assert.equal(waiting(), WINDOW, 'one second is not fast');
   settled = link.sent.length; await answer();
-  assert.equal(waiting(), RELAY_FAST_SEND_WINDOW);
+  assert.equal(waiting(), FAST_WINDOW);
   await link.pass(3);
   settled = link.sent.length; await answer();
-  assert.equal(waiting(), RELAY_SEND_WINDOW);
+  assert.equal(waiting(), WINDOW);
+});
+
+test('the pieces of 16 KiB that the dashboard writes fill and widen the window like full frames', async t => {
+  const link = await silentRelay(t);
+  for (let i = 0; i < 200; i++) void link.stream.write(new Uint8Array(16 * 1024)).catch(() => {});
+  await tick();
+  assert.equal(link.sent.length, WINDOW * 3);
+  link.mux.receive(link.sent.at(-1));
+  await tick();
+  assert.equal(link.sent.length, WINDOW * 3 + FAST_WINDOW * 3);
+});
+
+test('tiny frames are limited in number and do not widen the window', async t => {
+  const link = await silentRelay(t);
+  for (let i = 0; i < 200; i++) void link.stream.write(new Uint8Array(1)).catch(() => {});
+  await tick();
+  assert.equal(link.sent.length, MAX_RELAY_FRAMES_ON_THE_WAY);
+  link.mux.receive(link.sent.at(-1));
+  await tick();
+  assert.equal(link.sent.length, 2 * MAX_RELAY_FRAMES_ON_THE_WAY);
+  void link.write(20).catch(() => {});
+  link.mux.receive(link.sent.at(-1)); await tick();
+  link.mux.receive(link.sent.at(-1)); await tick();
+  const small = link.sent.filter(frame => frame.p!.length < 10).length;
+  assert.equal(small, 200);
+  assert.equal(link.sent.length - small, WINDOW - 1, 'the last tiny frames still take a little of the window');
 });
 
 test('one single late frame with nothing after it is watched too, and settled by its echo', async t => {

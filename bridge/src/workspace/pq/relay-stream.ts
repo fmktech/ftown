@@ -4,9 +4,14 @@
 
 export const RELAY_FRAME_VERSION = 1;
 export const MAX_RELAY_PAYLOAD_BYTES = 48 * 1024;
-/** Full frames on their way at once. On a slow line the relay's ping waits behind them, so only a line that proved fast gets more. */
-export const RELAY_SEND_WINDOW = 4;
-export const RELAY_FAST_SEND_WINDOW = 8;
+/**
+ * Payload on its way at once. On a slow line the relay's ping waits behind it, so only a line that proved fast gets more.
+ * Counted in bytes, because the dashboard's TLS writes pieces of at most 16 KiB and each is a frame of its own.
+ */
+export const RELAY_SEND_WINDOW_BYTES = 4 * MAX_RELAY_PAYLOAD_BYTES;
+export const RELAY_FAST_SEND_WINDOW_BYTES = 8 * MAX_RELAY_PAYLOAD_BYTES;
+/** Bounds the overhead of tiny frames. */
+export const MAX_RELAY_FRAMES_ON_THE_WAY = 64;
 const FAST_MS = 1_000;
 const SLOW_MS = 2_000;
 const MAX_PAYLOAD_TEXT = Math.ceil(MAX_RELAY_PAYLOAD_BYTES * 4 / 3);
@@ -120,8 +125,9 @@ class Stream implements RelayStream {
   private sent = 0;
   private expected = 0;
   /** Sent frames that the relay has neither confirmed nor returned. They may still wait on a slow line, so they fill the window. */
-  private readonly unproven = new Map<number, { at: number; tellsSpeed: boolean }>();
-  private window = RELAY_SEND_WINDOW;
+  private readonly unproven = new Map<number, { at: number; bytes: number; tellsSpeed: boolean }>();
+  private bytesOnTheWay = 0;
+  private window = RELAY_SEND_WINDOW_BYTES;
   private waiters: (() => void)[] = [];
   private queue: Promise<void> = Promise.resolve();
   private buffered: Uint8Array[] = [];
@@ -143,8 +149,10 @@ class Stream implements RelayStream {
   send(t: RelayFrameType, payload?: Uint8Array): Promise<void> {
     const frame: RelayFrame = { v: 1, s: this.id, d: this.direction, n: this.sent++, t };
     if (payload) frame.p = encodeBase64Url(payload);
-    // A small frame is fast on any line; a full one behind a full window is not.
-    this.unproven.set(frame.n, { at: performance.now(), tellsSpeed: payload?.length === MAX_RELAY_PAYLOAD_BYTES && this.unproven.size >= RELAY_SEND_WINDOW - 1 });
+    const bytes = payload?.length ?? 0;
+    this.bytesOnTheWay += bytes;
+    // A little data is fast on any line; the last frame of a nearly full window is not.
+    this.unproven.set(frame.n, { at: performance.now(), bytes, tellsSpeed: this.bytesOnTheWay >= RELAY_SEND_WINDOW_BYTES * 3 / 4 });
     const sent = this.mux.publishFrame(frame).then(() => this.proven(frame.n), error => {
       // Not sent again: if a late frame was lost after all, the other party sees the gap at the next one.
       if (error instanceof RelayConfirmationLate) return this.watchSilence();
@@ -156,12 +164,13 @@ class Stream implements RelayStream {
 
   /** The relay confirmed or returned this frame. It takes and delivers frames in order, so the ones before it are settled too. */
   proven(n: number): void {
-    for (const [sent, { at, tellsSpeed }] of this.unproven) {
+    for (const [sent, { at, bytes, tellsSpeed }] of this.unproven) {
       if (sent > n) break;
       const took = performance.now() - at;
-      if (took > SLOW_MS) this.window = RELAY_SEND_WINDOW;
-      else if (tellsSpeed && took < FAST_MS) this.window = RELAY_FAST_SEND_WINDOW;
+      if (took > SLOW_MS) this.window = RELAY_SEND_WINDOW_BYTES;
+      else if (tellsSpeed && took < FAST_MS) this.window = RELAY_FAST_SEND_WINDOW_BYTES;
       this.unproven.delete(sent);
+      this.bytesOnTheWay -= bytes;
       this.waiters.shift()?.();
     }
     if (!this.silence) return;
@@ -179,8 +188,9 @@ class Stream implements RelayStream {
     }, SILENCE_CHECK_MS);
   }
 
-  private async slot(): Promise<void> {
-    while (this.unproven.size >= this.window && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
+  private async room(bytes: number): Promise<void> {
+    const full = () => this.bytesOnTheWay + bytes > this.window || this.unproven.size >= MAX_RELAY_FRAMES_ON_THE_WAY;
+    while (full() && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
     if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
   }
 
@@ -189,8 +199,9 @@ class Stream implements RelayStream {
     const run = this.queue.then(async () => {
       if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
       for (let offset = 0; offset < bytes.length; offset += MAX_RELAY_PAYLOAD_BYTES) {
-        await this.slot();
-        void this.send('data', bytes.subarray(offset, offset + MAX_RELAY_PAYLOAD_BYTES)).catch(() => {});
+        const part = bytes.subarray(offset, offset + MAX_RELAY_PAYLOAD_BYTES);
+        await this.room(part.length);
+        void this.send('data', part).catch(() => {});
       }
     });
     this.queue = run.catch(() => {});
