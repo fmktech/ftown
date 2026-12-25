@@ -55,8 +55,23 @@ async function installation(t: TestContext) {
   };
   /** The sessions of the running bridge are attached again, so a restart is allowed. */
   const settled = () => until('sessions restored', () => (log().match(/Session resurrection finished/g)?.length ?? 0) >= (log().match(/Listening on port/g)?.length ?? 0));
+  /** The bridges of this home that still run: the current one, and the one a restart has announced. Never another process with a reused PID. */
+  const bridges = () => ['bridge.json', 'bridge-restart.json'].flatMap(name => {
+    try {
+      const { pid } = JSON.parse(readFileSync(join(ftown, name), 'utf8')) as { pid: number };
+      const args = execFileSync('ps', ['-ww', '-o', 'args=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      return args.includes(installed) || args.includes(built) ? [pid] : [];
+    } catch { return []; }
+  });
   t.after(async () => {
-    await cli(['stop']);
+    const running = bridges();
+    // A failed test can end in the middle of a restart, and then `ftown stop` refuses.
+    if ((await cli(['stop'])).code !== 0) await until('bridge killed', () => {
+      const left = bridges();
+      for (const pid of left) { running.push(pid); try { process.kill(pid, 'SIGKILL'); } catch { /* It has just ended. */ } }
+      return !left.length;
+    });
+    await until('bridge ended', () => !running.some(alive));
     try { execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { env: { ...process.env, TMUX_TMPDIR: env.TMUX_TMPDIR }, stdio: 'ignore' }); } catch { /* No tmux session. */ }
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
@@ -199,6 +214,26 @@ test('a direct session is ended only with --force, and a bridge that cannot star
   assert.match(failed.output, /stopped before it was ready, so no bridge is running now\. Run ftown start.*bridge\.log/);
   assert.match(f.log(), /fails at start/);
   assert.equal(alive(second.pid), false);
+});
+
+test('the cleanup of these tests also ends a bridge that is just restarting', { skip, timeout: 120_000 }, async t => {
+  let pids: number[] = [], root = '';
+  t.after(() => { for (const pid of pids.filter(alive)) process.kill(pid, 'SIGKILL'); });
+  await t.test('left in the middle of a restart', async t => {
+    const f = await installation(t);
+    root = f.root;
+    assert.equal((await f.cli(['start', '--background', ...LOCAL])).code, 0);
+    const first = f.pointer()!;
+    await f.settled();
+    const accepted = await f.request(first, { method: 'POST', body: '{"action":"restart"}' });
+    assert.equal(accepted.status, 202);
+    const { pid: next } = await accepted.json() as { pid: number };
+    pids = [first.pid, next];
+    // Paused while it starts, so that `ftown stop` cannot end it.
+    await f.until('next bridge starting', () => f.log().match(/ftown-bridge starting/g)?.length === 2);
+    process.kill(next, 'SIGSTOP');
+  });
+  assert.deepEqual([pids.length, pids.filter(alive), existsSync(root)], [2, [], false]);
 });
 
 test('a bridge attached to a terminal is not restarted', { skip, timeout: 120_000 }, async t => {
