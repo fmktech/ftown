@@ -54,7 +54,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
   const last = status?.operation;
   const recorded = last?.phase === "failed" && installedSince(status!.currentVersion, last.targetVersion) ? null : last;
   const phase = !view.operation || (recorded?.id === view.operation.id && recorded.targetVersion === view.operation.target) ? recorded?.phase : undefined;
-  const operationLabel = phase === "succeeded" ? (view.complete ? "Update completed" : "Previous operation recorded") : phase ? `Update ${phaseLabel[phase].toLowerCase()}` : view.operation ? "Update in progress" : null;
+  const operationLabel = phase === "succeeded" ? (view.complete ? "Update completed" : view.operation ? "Update in progress" : null) : phase ? `Update ${phaseLabel[phase].toLowerCase()}` : view.operation ? "Update in progress" : null;
   const headline = view.loading ? "Checking for updates" : operationLabel ?? (!status ? (view.message ? "Couldn’t check for updates" : "Not checked yet") : status.availability === "current" ? "Up to date" : status.availability === "available" ? "Update available" : "Update status unavailable");
   const managed = status?.blockedReason === "unsupported_launch" && status.serviceManager === true;
   const restart = restartOf(status?.restartCommand);

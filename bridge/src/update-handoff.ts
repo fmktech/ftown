@@ -453,7 +453,7 @@ async function helperMain(): Promise<void> {
   const running = startPlain(start, times.again);
   await outcome('failed', (back === 'data'
     ? `${p.targetVersion} ${what}. It had already changed data that ${from} cannot read, so ftown repaired it instead of going back. If ftown does not run: npx ftown@${p.targetVersion} setup --repair, then ftown start.`
-    : `${p.targetVersion} ${what}. ${typeof back === 'object' ? back.version : 'The installed version'} is running again.${child ? ` ${p.targetVersion} had started and may have changed data; if something is missing, nothing was deleted: update again when there is a newer version.` : ''}`) + log);
+    : `${p.targetVersion} ${what}. ${typeof back === 'object' ? back.version : 'The installed version'} is running again.${child ? ' Going back deleted nothing. If something looks wrong, wait for a newer version and update.' : ''}`) + log);
   (await running).unref();
 }
 /** The download of this very update, never another folder and never through a link. */

@@ -129,7 +129,7 @@ test('an update that works leaves the new bridge, the version before it to go ba
 for (const [what, broken, reason, times] of [
   ['the setup fails', { setup: 'process.exit(1);' }, /could not be set up/, {}],
   ['the setup hangs, with a child of its own', { setup: `const { spawn } = await import('node:child_process'); spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); await new Promise(() => setInterval(() => {}, 1000));` }, /could not be set up/, { setup: 1_500 }],
-  ['the new bridge ends at once', { start: 'process.exit(1);' }, /did not get ready.*may have changed data/, {}],
+  ['the new bridge ends at once', { start: 'process.exit(1);' }, /did not get ready.*Going back deleted nothing/, {}],
   ['the new bridge never gets ready and does not listen', { start: `process.on('SIGTERM', () => {}); await new Promise(() => setInterval(() => {}, 1000));` }, /did not get ready/, { ready: 2_000 }],
 ] as const) test(`the old bridge runs again when ${what}`, limit, async t => {
   const f = await updated(t);

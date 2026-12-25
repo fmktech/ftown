@@ -60,7 +60,13 @@ it("shows operation state instead of a misleading current status", () => {
   rerender(<BridgeUpdatesDialog {...props} view={{ ...view, complete: true, status: { ...view.status!, operation: { ...operation, phase: "succeeded" } } }} />);
   expect(screen.getByText("Update completed")).toBeTruthy();
   rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...view.status!, operation: { ...operation, phase: "succeeded" } } }} />);
-  expect(screen.getByText("Previous operation recorded")).toBeTruthy();
+  // Later there is a newer one: what succeeded before says nothing about it.
+  expect(screen.getByText("Update available")).toBeTruthy(); expect(screen.getByRole("button", { name: "Update and restart" })).toBeTruthy();
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...view.status!, currentVersion: "1.1.0", availability: "current", canUpdate: false, operation: { ...operation, phase: "succeeded" } } }} />);
+  expect(screen.getByText("Up to date")).toBeTruthy();
+  // The new version has said that it is ready, and this page has not seen it yet.
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, operation: { id: "op", target: "1.1.0" }, status: { ...view.status!, operation: { ...operation, phase: "succeeded" } } }} />);
+  expect(screen.getByText("Update in progress")).toBeTruthy();
 });
 
 it("does not show a previous operation while a different update is pending", () => {
@@ -69,7 +75,7 @@ it("does not show a previous operation while a different update is pending", () 
   const { rerender } = render(<BridgeUpdatesDialog {...props} view={pending} />);
   expect(screen.getByText("Update in progress")).toBeTruthy(); expect(screen.queryByText("Update failed")).toBeNull();
   rerender(<BridgeUpdatesDialog {...props} view={{ ...pending, status: { ...pending.status, operation: { ...previous, phase: "succeeded" } } }} />);
-  expect(screen.getByText("Update in progress")).toBeTruthy(); expect(screen.queryByText("Previous operation recorded")).toBeNull();
+  expect(screen.getByText("Update in progress")).toBeTruthy(); expect(screen.queryByText("Update available")).toBeNull();
   rerender(<BridgeUpdatesDialog {...props} view={{ ...pending, status: { ...pending.status, operation: { ...previous, id: "new", targetVersion: "1.1.0", phase: "restarting" } } }} />);
   expect(screen.getByText("Update restarting")).toBeTruthy();
 });
