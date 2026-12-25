@@ -35,12 +35,12 @@ export async function selectAccount(invite: WorkspacePairingLink, label: string,
   const credential = await createPasskey({ rpId, rpName: 'FTown workspace', userName: label, handle });
   return { inviteId: invite.inviteId, accountId: toBase64Url(handle), credentialId: credential.credentialId, credential, nonce };
 }
-export async function beginPair(invite: WorkspacePairingLink, device: StoredDevice, pending: PendingPair, signal: AbortSignal) {
+export async function beginPair(invite: WorkspacePairingLink, device: StoredDevice, pending: PendingPair, signal: AbortSignal, onWaiting?: () => void) {
   const wasm = await loadPageWasm();
   const member = { role: 'pq-browser', label: device.label, id: device.endpoint.endpoint.id, endpoint: device.endpoint.endpoint,
     publicKey: device.publicKey, keyProtection: device.signing.backend, appContext: device.appContext,
     rendezvousGrantDigest: relayCapabilityDigest(wasm, device.relaySecret), account: pending.accountId };
-  const link = await openPair(invite, signal);
+  const link = await openPair(invite, signal, onWaiting);
   try {
     const { result } = await link.session.request('begin', { inviteId: invite.inviteId, secret: invite.secret, nonce: pending.nonce, member,
       ...(pending.credential ? { credential: pending.credential } : {}) });
@@ -54,10 +54,10 @@ export async function beginPair(invite: WorkspacePairingLink, device: StoredDevi
     return { ...pending, writerPublicKey: reply.writerPublicKey, challenge: reply.challenge, comparison: reply.comparison, requestId: reply.requestId };
   } finally { await link.close(); }
 }
-export async function provePair(invite: WorkspacePairingLink, device: StoredDevice, pending: PendingPair, signal: AbortSignal) {
+export async function provePair(invite: WorkspacePairingLink, device: StoredDevice, pending: PendingPair, signal: AbortSignal, onWaiting?: () => void) {
   const account = await confirmWorkspacePasskey({ rpId: new URL(invite.origin).hostname, credentialId: pending.credentialId, challenge: pending.challenge! });
   const signature = await deviceSigner(device, await loadPageWasm()).sign(fromBase64Url(pending.challenge, 32));
-  const link = await openPair(invite, signal);
+  const link = await openPair(invite, signal, onWaiting);
   try {
     const { result } = await link.session.request('proof', { inviteId: invite.inviteId, secret: invite.secret, requestId: pending.requestId,
       proof: { account, device: toBase64Url(signature), credentialId: pending.credentialId } });

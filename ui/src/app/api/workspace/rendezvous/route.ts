@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { BoundedJsonError, readBoundedJson } from '@/lib/bounded-json';
 import { rateLimitKeyIp } from '@/lib/client-ip';
-import { consumeRateLimit, type RateLimitConfig } from '@/lib/login-rate-limit';
+import { consumeRateLimit, type RateLimitConfig, type RateLimitResult } from '@/lib/login-rate-limit';
 import { signWorkspaceRelayTokens } from '@/lib/relay-jwt';
 import { getRequiredSecret } from '@/lib/secrets';
 import {
@@ -13,15 +13,18 @@ import { authorizeRelay, enqueueSignal, getGrant, readSignals, updateGrant, type
 
 export const runtime = 'nodejs';
 const headers = { 'Cache-Control': 'no-store' };
-const reply = (status: number, body: object) => NextResponse.json(body, { status, headers });
+const reply = (status: number, body: object, extra?: Record<string, string>) => NextResponse.json(body, { status, headers: { ...headers, ...extra } });
 const error = (status: number, code: string) => reply(status, { error: code });
+/** Says when the window ends, so that the caller need not guess. */
+const limited = (retryAfterMs = 60_000) => reply(429, { error: 'rate_limited' }, { 'Retry-After': String(Math.max(1, Math.ceil(retryAfterMs / 1000))) });
 
 // A caller over its limit stays refused until its window ends. Remembering that here keeps the excess off the database.
 const refused = new Map<string, number>();
-async function admit(scope: string, key: string, config: RateLimitConfig): Promise<{ allowed: boolean }> {
+async function admit(scope: string, key: string, config: RateLimitConfig): Promise<RateLimitResult> {
   const id = `${scope}\0${key}`;
   const now = Date.now();
-  if ((refused.get(id) ?? 0) > now) return { allowed: false };
+  const until = refused.get(id) ?? 0;
+  if (until > now) return { allowed: false, retryAfterMs: until - now };
   const result = await consumeRateLimit(scope, key, config);
   refused.delete(id);
   if (!result.allowed && result.retryAfterMs) {
@@ -80,15 +83,15 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     if (message.type === 'grant' || message.type === 'credential' || message.type === 'relay') {
       const ip = await admit('workspace-rendezvous-ip', rateLimitKeyIp(request).slice(0, 128), { maxAttempts: 180, lockoutMs: 60_000 });
-      if (!ip.allowed) return error(429, 'rate_limited');
+      if (!ip.allowed) return limited(ip.retryAfterMs);
       if (message.type === 'grant') {
         const admin = await admit('workspace-rendezvous-admin', rendezvousNamespace(message.authority), { maxAttempts: 90, lockoutMs: 60_000 });
-        if (!admin.allowed) return error(429, 'rate_limited');
+        if (!admin.allowed) return limited(admin.retryAfterMs);
         return await updateGrant(message) ? reply(200, { accepted: true }) : error(409, 'stale_grant');
       }
       if (message.type === 'relay') {
         const caller = await admit('workspace-rendezvous-relay', `${message.namespace}:${message.peer}`, { maxAttempts: 60, lockoutMs: 60_000 });
-        if (!caller.allowed) return error(429, 'rate_limited');
+        if (!caller.allowed) return limited(caller.retryAfterMs);
         return await relay(message);
       }
       const grant = await getGrant(message);
@@ -102,11 +105,11 @@ export async function POST(request: Request): Promise<NextResponse> {
     const limit = await admit(`workspace-rendezvous-${message.type}`, `${grant.namespace}:${grant.peer}`, {
       maxAttempts: message.type === 'poll' ? 150 : 32, lockoutMs: 60_000,
     });
-    if (!limit.allowed) return error(429, 'rate_limited');
+    if (!limit.allowed) return limited(limit.retryAfterMs);
     if (message.type === 'signal') {
       if (message.frame.from !== grant.peer) return error(401, 'unauthorized');
       const workspace = await admit('workspace-rendezvous-publish', grant.namespace, { maxAttempts: 120, lockoutMs: 60_000 });
-      if (!workspace.allowed) return error(429, 'rate_limited');
+      if (!workspace.allowed) return limited(workspace.retryAfterMs);
       const result = await enqueueSignal(grant, message.frame);
       if (result === 'accepted') return reply(200, { accepted: true });
       return result === 'unauthorized' ? error(401, 'unauthorized') : error(409, 'signal_unavailable');
