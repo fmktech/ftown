@@ -948,7 +948,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       return request.action === 'diff' ? request.backup === undefined ? diff(request.name) : diffWithBackup(request.name, request.backup) : exclusively(() => change(request));
     },
     resume: async () => {
-      if (!await exists(journalPath(home))) return null;
+      if (!await exists(journalPath(home)) && !(await unfinishedPaths(home)).length) return null;
       return exclusively(async () => { const { recovered: ended } = await recover(); return ended ? `${ended.action} ${ended.name} was ${ended.result}${ended.kept ? `; what was edited meanwhile is in ${ended.kept}` : ''}` : null; });
     },
     catchUp: async () => {
@@ -976,6 +976,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   };
 
   async function backups(name: string): Promise<SkillBackupsAnswer> {
+    // What had to wait is missing in this list. That it still cannot be written is no reason to show nothing.
+    if ((await unfinishedPaths(home)).length) await exclusively(recover).catch(() => undefined);
     const view = await look();
     const named = (name: string) => view.located.filter(entry => entry.skill.source === 'user' && (entry.skill.name === name || entry.places.some(place => basename(place.path) === name)));
     if (!name) return { bridgeId, name, ...await backupNames(home, name => named(name).length > 0), versions: [], more: 0 };

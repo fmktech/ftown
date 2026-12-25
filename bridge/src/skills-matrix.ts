@@ -94,9 +94,9 @@ function stepText(to: SkillChangeAnswer['steps'][number]['to'], was: SkillChange
   if (to === 'copy' && was === 'nothing' && back) return 'comes back here';
   return to === 'link' ? `link to the shared copy${old}` : was === 'own-link' ? 'its own copy instead of the link' : `the shared copy${old}`;
 }
-export const skillDoneText = ({ action, name, backup, sync, back }: SkillChangeAnswer): string =>
-  `${back ? `${name} is back where it was.` : action === 'share' ? `${name} is shared.${sync?.computers ? ' It goes to the other computers as soon as they are connected.' : ''}` : `${action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is deleted.`}${sync?.everywhere ? ' The other computers follow as soon as they are connected.' : ''}`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
-export const SKILL_UNFINISHED_TEXT = 'Some old folders are not in the backup yet. They are kept beside the new ones; the next change of a shared skill moves them.';
+export const skillDoneText = ({ action, name, backup, sync, back, copies }: SkillChangeAnswer): string =>
+  `${back ? `${name} is back where it was.` : action === 'share' ? `${name} is shared.${sync?.computers ? ' It goes to the other computers as soon as they are connected.' : ''}` : `${action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is deleted${copies?.some(copy => !copy.chosen) ? ' from the places you chose' : ''}.`}${sync?.everywhere ? ' The other computers follow as soon as they are connected.' : ''}`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
+export const SKILL_UNFINISHED_TEXT = 'Some old folders are not in the backup yet. They are kept beside the new ones; ftown tries again when it starts, when you open the list of skills, and with the next change.';
 export const skillRecoveredText = ({ action, name, result, kept }: NonNullable<SkillChangeAnswer['recovered']>): string =>
   `An interrupted change was ${result}: ${action} ${name}.${kept ? ` What was edited meanwhile is in ${kept}.` : ''}`;
 /** The copy that was changed last, when that is known for certain. */
