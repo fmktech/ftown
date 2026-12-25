@@ -1,4 +1,4 @@
-import { InputConfirmation } from './input-confirmation';
+import { InputConfirmation, isTypedInput } from './input-confirmation';
 import { PeerHeartbeat } from './peer-heartbeat';
 import { applicationJson, type SecureEndpointRuntime } from "../secure-endpoint-runtime";
 import type { ApplicationJson, ApplicationRoute } from "@security/protocol";
@@ -16,6 +16,7 @@ import {
   type DirectMessage,
   type SignalMessage,
   type TerminalDataHandlers,
+  type TerminalInputEvent,
   COMMANDS_ANNOUNCE_MS,
   DirectUnsentError,
   type DirectCommandHandle,
@@ -83,7 +84,7 @@ export interface WebRtcPeerApi {
   probe(): Promise<boolean>;
   attach(sessionId: string, handlers: TerminalDataHandlers): void;
   detach(sessionId: string): void;
-  sendInput(sessionId: string, data: string): void;
+  sendInput(sessionId: string, data: string, typed?: boolean): void;
   inputSettled?(): Promise<boolean>;
   sendResize(sessionId: string, cols: number, rows: number): void;
   handleSignal(msg: SignalMessage): void;
@@ -128,7 +129,9 @@ export class WebRtcPeer implements WebRtcPeerApi {
 
   private pairTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
-  private readonly inputs = new InputConfirmation(onReply => this.heartbeat.ping(onReply));
+  private readonly inputs = new InputConfirmation(onReply => this.heartbeat.ping(onReply), (event, sessionId) => {
+    for (const [id, listener] of this.inputListeners) if (sessionId === undefined || id === sessionId) listener(event);
+  });
 
   private remoteSet = false;
   private readonly pendingIce: RTCIceCandidateInit[] = [];
@@ -136,6 +139,8 @@ export class WebRtcPeer implements WebRtcPeerApi {
   private closed = false;
 
   private readonly handlers = new Map<string, TerminalDataHandlers>();
+  /** Outlives detach: input typed before the person looked at another session can still be confirmed or lost. */
+  private readonly inputListeners = new Map<string, (event: TerminalInputEvent) => void>();
   private readonly closeCbs = new Set<() => void>();
 
   constructor(opts: WebRtcPeerOptions) {
@@ -242,6 +247,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
   private secureChannel(): string { return `direct:webrtc:${this.bridgeId}:${this.pairId}`; }
 
   private onFrame(raw: unknown): void {
+    if (!this.closed) this.inputs.received();
     this.incoming = this.incoming.then(async () => {
       if (this.closed || !this.securityRuntime || typeof raw !== 'string') return;
       // Large answers arrive as frames; anything else is one JSON envelope.
@@ -335,6 +341,8 @@ export class WebRtcPeer implements WebRtcPeerApi {
 
   attach(sessionId: string, handlers: TerminalDataHandlers): void {
     this.handlers.set(sessionId, handlers);
+    if (handlers.onInputEvent) this.inputListeners.set(sessionId, handlers.onInputEvent);
+    if (this.inputs.isStalled) handlers.onInputEvent?.('stalled');
     this.send({ kind: 'attach', sessionId });
   }
 
@@ -343,9 +351,9 @@ export class WebRtcPeer implements WebRtcPeerApi {
     this.send({ kind: 'detach', sessionId });
   }
 
-  sendInput(sessionId: string, data: string): void {
+  sendInput(sessionId: string, data: string, typed?: boolean): void {
     this.send({ kind: 'input', sessionId, data });
-    if (!this.closed) this.inputs.sent();
+    if (!this.closed) this.inputs.sent(sessionId, typed ?? isTypedInput(data));
   }
 
   inputSettled(): Promise<boolean> { return this.inputs.settled(); }
@@ -412,6 +420,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
     }
     this.heartbeat.stop();
     this.inputs.end();
+    this.inputListeners.clear();
 
     if (this.channel) {
       try {

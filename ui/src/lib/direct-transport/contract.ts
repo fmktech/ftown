@@ -1,6 +1,19 @@
-import type { TerminalDataHandlers } from '@ftown/protocol/direct-transport';
+import type { TerminalDataHandlers as TerminalDataEvents } from '@ftown/protocol/direct-transport';
 
 export * from '@ftown/protocol/direct-transport';
+
+/**
+ * What became of typed input. `stalled`: input waits and nothing arrives from the computer; `responding`: something does again.
+ * `confirmed`: all input so far arrived. `lost`: the connection ended before the computer confirmed the last input, which may or may
+ * not have arrived. `unsent`: there was no connection, so the input went nowhere. Never carries the input: it can be a password.
+ */
+export type TerminalInputEvent = 'stalled' | 'responding' | 'confirmed' | 'lost' | 'unsent';
+
+export type TerminalInputNotice = 'lost' | 'unsent';
+
+export interface TerminalDataHandlers extends TerminalDataEvents {
+  onInputEvent?: (event: TerminalInputEvent) => void;
+}
 
 /** How long a connection to a remembered address may take. The address either answers at once or is not reachable from here. */
 export const ADDRESSED_TIMEOUT_MS = 2_500;
@@ -40,10 +53,17 @@ export interface TerminalTransportApi {
     bridgeId: string,
     handlers: TerminalDataHandlers,
   ): () => void;
-  sendInput(sessionId: string, data: string): void;
+  /** `typed` false: the terminal made this input itself, for example out of scrolling, so nobody misses it. Default: judged by its content. */
+  sendInput(sessionId: string, data: string, typed?: boolean): void;
   sendResize(sessionId: string, cols: number, rows: number): void;
-  /** True as soon as no typed input to this bridge waits for its confirmation; false when the connection ended before. */
+  /** What the person still has to be told about input to this session, also after the terminal was mounted anew. */
+  getInputNotice?(sessionId: string): TerminalInputNotice | null;
+  /** True as soon as all input to this bridge has arrived; false when the connection ended before. */
   inputSettled?(bridgeId: string): Promise<boolean>;
+  /** Input was typed while the computer was offline and not attached: `getInputNotice` returns it from now on. */
+  noteUnsentInput?(sessionId: string): void;
+  /** The person closed the line about lost input. */
+  dismissInputNotice?(sessionId: string): void;
   getMode(sessionId: string): TerminalTransportMode;
   onModeChange(cb: (sessionId: string, mode: TerminalTransportMode) => void): () => void;
   /** Bridge ids with a currently attached Local or P2P transport. */

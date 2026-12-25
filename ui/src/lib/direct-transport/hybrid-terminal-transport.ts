@@ -15,6 +15,7 @@ import {
   type TerminalTransportApi,
   type TerminalTransportMode,
 } from './contract';
+import { isTypedInput } from './input-confirmation';
 import {
   WebRtcPeer,
   type WebRtcPeerApi,
@@ -282,6 +283,8 @@ interface SessionEntry {
   /** FIFO input buffered while the ladder runs (mode 'connecting'). */
   pendingInput: string[];
   pendingInputChars: number;
+  /** Whether a person typed any of it. */
+  pendingTyped: boolean;
   /** Latest resize buffered while the ladder runs; coalesced to newest only. */
   pendingResize: PendingResize | null;
   /**
@@ -440,6 +443,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       reason: null,
       pendingInput: [],
       pendingInputChars: 0,
+      pendingTyped: false,
       pendingResize: null,
       pendingSwitchPeer: null,
       switchWatchdog: null,
@@ -464,13 +468,16 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     return () => this.unsubscribe(sessionId);
   }
 
-  sendInput(sessionId: string, data: string): void {
+  sendInput(sessionId: string, data: string, typed = isTypedInput(data)): void {
     const entry = this.sessions.get(sessionId);
     if (!entry || entry.disposed) return;
     if (this.hasActivePath(entry)) {
-      this.dispatchInput(entry, data);
+      this.dispatchInput(entry, data, typed);
     } else if (!this.localOnly && entry.mode === 'connecting') {
       this.bufferInput(entry, data);
+      entry.pendingTyped ||= typed;
+    } else if (typed) {
+      entry.handlers.onInputEvent?.('unsent');
     }
   }
 
@@ -1350,6 +1357,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
         // seen here is always post-switch.
         entry.handlers.onOutput(data);
       },
+      onInputEvent: (event) => entry.handlers.onInputEvent?.(event),
     });
   }
 
@@ -1374,7 +1382,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     this.setMode(entry, mode);
     // Replay onto the now-active new peer (entry.direct is true).
     for (const frame of replay) {
-      if (frame.type === 'input') this.dispatchInput(entry, frame.data);
+      if (frame.type === 'input') this.dispatchInput(entry, frame.data, isTypedInput(frame.data));
       else this.dispatchResize(entry, frame.cols, frame.rows);
     }
 
@@ -1527,6 +1535,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     peer.attach(entry.sessionId, {
       onScreen: (data) => entry.handlers.onScreen(data),
       onOutput: (data) => entry.handlers.onOutput(data),
+      onInputEvent: (event) => entry.handlers.onInputEvent?.(event),
     });
     this.setMode(entry, mode);
     // Flush the connecting-window buffer onto the freshly-attached peer.
@@ -1537,6 +1546,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     entry.reason = reason;
     if (!this.soloHub) {
       entry.direct = false;
+      if (entry.pendingTyped) entry.handlers.onInputEvent?.('unsent');
+      entry.pendingTyped = false;
       entry.pendingInput = [];
       entry.pendingInputChars = 0;
       this.setMode(entry, this.localOnly ? 'connecting' : 'unavailable');
@@ -1618,6 +1629,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private flushPending(entry: SessionEntry): void {
     const resize = entry.pendingResize;
     const input = entry.pendingInput;
+    const typed = entry.pendingTyped;
+    entry.pendingTyped = false;
     entry.pendingResize = null;
     entry.pendingInput = [];
     entry.pendingInputChars = 0;
@@ -1629,13 +1642,13 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       if (resize.cols > 1) this.dispatchResize(entry, resize.cols - 1, resize.rows);
       this.dispatchResize(entry, resize.cols, resize.rows);
     }
-    for (const data of input) this.dispatchInput(entry, data);
+    for (const data of input) this.dispatchInput(entry, data, typed);
   }
 
-  private dispatchInput(entry: SessionEntry, data: string): void {
+  private dispatchInput(entry: SessionEntry, data: string, typed: boolean): void {
     if (entry.direct) {
       // Direct/loopback frames are synchronous sends — already FIFO.
-      this.peers.get(entry.bridgeId)?.peer?.sendInput(entry.sessionId, data);
+      this.peers.get(entry.bridgeId)?.peer?.sendInput(entry.sessionId, data, typed);
     } else if (entry.inputSub) {
       const tail = entry.outQueue[entry.outQueue.length - 1];
       if (tail && tail.type === 'input') {

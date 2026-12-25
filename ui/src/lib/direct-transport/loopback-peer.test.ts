@@ -102,6 +102,23 @@ describe('encrypted loopback peer', () => {
     await vi.waitFor(() => expect(f.received.some(app => app.route.kind === 'terminal' && app.route.frameType === 'detach')).toBe(true));
     f.peer.close(); f.runtime.dispose();
   });
+  it('confirms typed input with a ping behind it, and reports input the bridge never confirmed when the connection ends', async () => {
+    const f = await fixture(); f.socket.open(); await f.connecting;
+    const events = vi.fn(), sibling = vi.fn();
+    f.peer.attach('session-one', { onOutput: vi.fn(), onScreen: vi.fn(), onInputEvent: events });
+    f.peer.attach('session-two', { onOutput: vi.fn(), onScreen: vi.fn(), onInputEvent: sibling });
+    f.peer.sendInput('session-one', 'first');
+    await vi.waitFor(() => expect(f.received.map(app => app.route.kind === 'terminal' && app.route.frameType)).toEqual(['attach', 'attach', 'input', 'ping']));
+    expect(events).not.toHaveBeenCalled();
+    await f.respond({ type: 'application', route: { kind: 'terminal', sessionId: '', frameType: 'pong', pairId: f.pairId }, data: { kind: 'pong' }, mcp: null }, 'application');
+    await vi.waitFor(() => expect(events.mock.calls).toEqual([['confirmed']]));
+    f.peer.sendInput('session-one', 'second');
+    f.peer.sendInput('session-two', '\x1b[A', false); // made out of scrolling
+    f.peer.detach('session-one'); // the person looks at another session meanwhile
+    f.socket.close();
+    expect(events.mock.calls).toEqual([['confirmed'], ['lost']]);
+    expect(sibling).not.toHaveBeenCalled(); f.runtime.dispose();
+  });
   it('checks the resumed encrypted connection with one fresh ping even with a buffered heartbeat reply', async () => {
     vi.useFakeTimers();
     const f = await fixture();

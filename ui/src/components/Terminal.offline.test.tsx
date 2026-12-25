@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createRef } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { TerminalHandle } from "@/components/Terminal";
 import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
@@ -27,6 +27,8 @@ function makeTransport() {
     subscribeTerminal: vi.fn(() => () => {}),
     sendInput: vi.fn(),
     sendResize: vi.fn(),
+    noteUnsentInput: vi.fn(),
+    dismissInputNotice: vi.fn(),
     getMode: vi.fn(() => "centrifugo"),
     onModeChange: vi.fn(() => () => {}),
     getDirectlyReachableBridgeIds: vi.fn(() => []),
@@ -47,8 +49,13 @@ it("does not attach to an offline computer, blocks input, and attaches once it r
 
   expect(screen.getByText(notice)).toBeTruthy();
   expect(transport.subscribeTerminal).not.toHaveBeenCalled();
+  act(() => { ref.current?.paste("ls"); }); // the way of the keyboard, through xterm
+  expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   act(() => { ref.current?.sendInput("ls\r"); });
   expect(transport.sendInput).not.toHaveBeenCalled();
+  expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy();
+  expect(transport.noteUnsentInput).toHaveBeenCalledWith("s1");
 
   rerender(<Terminal {...props} isRunning offlineNotice={null} />);
   expect(screen.queryByText(notice)).toBeNull();

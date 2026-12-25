@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { openSession } from "../helpers/app";
+import { E2E_DIR } from "../helpers/config";
 import { test } from "../helpers/fixtures";
 import { controlBroker, controlDirect, expectTerminalPath, terminalRoundTrip, withShells } from "../helpers/pq-transport";
 import { loginWorkspace } from "../helpers/pq-workspace";
 import { slowRelay } from "../helpers/slow-relay";
+
+const inputNotice = (page: Page) => page.getByTestId("terminal-input-notice");
 
 async function terminalInput(page: Page, command: string) {
   await page.locator(".xterm:visible").click();
@@ -53,12 +58,44 @@ test("a disconnected workspace terminal reconnects without replaying offline inp
     await expect(writer.getByText("Reconnecting", { exact: true })).toBeVisible();
     await computers.getByRole("button", { name: "Close computers" }).click();
     await terminalInput(page, "export E2E_OFFLINE=replayed");
+    await expect(inputNotice(page)).toContainText("Not connected: your input was not sent");
 
     await broker.reconnect();
     await expectTerminalPath(page, "Encrypted relay");
     await terminalRoundTrip(page);
     await terminalInput(page, 'printf "AFTER%s\\n" "${E2E_OFFLINE:-paused}"');
     await expect(page.locator(".xterm:visible .xterm-rows")).toContainText("AFTERpaused");
+    await expect(inputNotice(page)).toBeHidden();
+  });
+});
+
+test("input typed while the computer stands still is reported, and never shown", async ({ page }) => {
+  test.setTimeout(180_000);
+  await controlDirect(page, true);
+  const name = "Frozen shell " + randomUUID().slice(0, 8);
+  const bridge = Number(readFileSync(join(E2E_DIR, ".bridge.pid"), "utf8"));
+  await withShells([name], async () => {
+    await loginWorkspace(page, { bridge: "writer" });
+    await openSession(page, name);
+    await expectTerminalPath(page, "Encrypted relay");
+    await terminalRoundTrip(page);
+    const header = page.getByTestId("terminal-header");
+    await expect(header.getByText("Not responding", { exact: true })).toBeHidden();
+
+    process.kill(bridge, "SIGSTOP");
+    try {
+      await terminalInput(page, "secret-input");
+      await expect(header.getByText("Not responding", { exact: true })).toBeVisible();
+      // The connection ends once the relay has heard nothing from the computer for about 30 s.
+      await expect(inputNotice(page)).toHaveText(/^Your last input may not have arrived/, { timeout: 90_000 });
+      await expect(inputNotice(page)).not.toContainText("secret-input");
+    } finally {
+      process.kill(bridge, "SIGCONT");
+    }
+    await expectTerminalPath(page, "Encrypted relay");
+    await expect(inputNotice(page)).toBeVisible(); // also after the reconnect, until later input is confirmed
+    await terminalRoundTrip(page);
+    await expect(inputNotice(page)).toBeHidden();
   });
 });
 
@@ -87,5 +124,6 @@ test("text typed while a direct connection replaces a slow relay arrives complet
     await page.keyboard.type("' | tr a-z A-Z");
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await page.locator(".xterm:visible .xterm-rows").innerText()).replace(/\s+/g, "")).toContain(typed.toUpperCase());
+    await expect(inputNotice(page)).toBeHidden();
   });
 });

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalTransportApi } from '../direct-transport/contract';
+import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-transport';
+import { NOTICE_MIN_MS } from './input-notices';
 import { HANDOVER_MS, WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 function connectedBridge(id: string) {
@@ -58,21 +60,82 @@ it('restores the selected owner after loss without sending stale input or interr
   for (const child of [a, b, replacement]) expect(child.dispose).toHaveBeenCalledTimes(1);
 });
 
+it('keeps what became of typed input with its session, also while another one is shown, until later input is confirmed', () => {
+  vi.useFakeTimers();
+  const router = new WorkspaceTerminalTransport();
+  const bridge = connectedBridge('a');
+  router.add('a', bridge);
+  const show = (id: string) => { const onInputEvent = vi.fn(); return { onInputEvent, cancel: router.subscribeTerminal(id, 'a', { onScreen: vi.fn(), onOutput: vi.fn(), onInputEvent }) }; };
+  const first = show('one');
+  const fromPeer = bridge.subscribeTerminal.mock.lastCall![2].onInputEvent!;
+  first.cancel(); const second = show('two');
+  fromPeer('lost'); // typed in "one", which nobody looks at when the connection ends
+  expect(router.getInputNotice('one')).toBe('lost'); expect(router.getInputNotice('two')).toBeNull();
+  expect(second.onInputEvent).not.toHaveBeenCalled();
+  router.remove('a');
+  router.sendInput('two', '\x1b[I'); router.sendInput('two', '\x1b[A', false); // focus report, scrolling
+  expect(router.getInputNotice('two')).toBeNull();
+  router.sendInput('two', 'x');
+  expect(second.onInputEvent.mock.calls).toEqual([['unsent']]); expect(router.getInputNotice('two')).toBe('unsent');
+  const replacement = connectedBridge('a'); router.add('a', replacement);
+  replacement.subscribeTerminal.mock.lastCall![2].onInputEvent!('confirmed');
+  expect(router.getInputNotice('two')).toBe('unsent'); // stays long enough to be read
+  vi.advanceTimersByTime(NOTICE_MIN_MS);
+  expect(second.onInputEvent).toHaveBeenLastCalledWith('confirmed');
+  expect(router.getInputNotice('two')).toBeNull(); expect(router.getInputNotice('one')).toBe('lost');
+  router.dismissInputNotice('one'); expect(router.getInputNotice('one')).toBeNull();
+  router.noteUnsentInput('one'); expect(router.getInputNotice('one')).toBe('unsent');
+  router.dispose();
+  vi.useRealTimers();
+});
+
+it('shows the line for some seconds although typing goes on and is confirmed, counted from when the session is on the page', () => {
+  vi.useFakeTimers();
+  const router = new WorkspaceTerminalTransport(), bridge = connectedBridge('a');
+  router.add('a', bridge);
+  const onInputEvent = vi.fn(), show = () => router.subscribeTerminal('one', 'a', { onScreen: vi.fn(), onOutput: vi.fn(), onInputEvent });
+  const leave = show(), fromPeer = bridge.subscribeTerminal.mock.lastCall![2].onInputEvent!;
+  const typeOn = (ms: number) => { for (let at = 0; at < ms; at += 100) { fromPeer('confirmed'); vi.advanceTimersByTime(100); } };
+  fromPeer('unsent');
+  typeOn(NOTICE_MIN_MS - 100); expect(router.getInputNotice('one')).toBe('unsent');
+  leave(); vi.advanceTimersByTime(60_000); expect(router.getInputNotice('one')).toBe('unsent'); // nobody sees it now
+  show(); vi.advanceTimersByTime(NOTICE_MIN_MS - 1); expect(onInputEvent.mock.calls).toEqual([['unsent']]);
+  vi.advanceTimersByTime(1); expect(onInputEvent.mock.calls).toEqual([['unsent'], ['confirmed']]); expect(router.getInputNotice('one')).toBeNull();
+  fromPeer('lost'); vi.advanceTimersByTime(60_000); expect(router.getInputNotice('one')).toBe('lost'); // nothing confirmed yet
+  fromPeer('confirmed'); expect(router.getInputNotice('one')).toBeNull();
+  fromPeer('lost'); router.dismissInputNotice('one'); expect(router.getInputNotice('one')).toBeNull();
+  router.dispose();
+  vi.useRealTimers();
+});
+
+it('reports input that was still open on a real connection when its bridge is taken away', async () => {
+    let listener: ((event: 'lost') => void) | undefined;
+  const transport = new HybridTerminalTransport({ centrifuge: {} as never, userId: 'u', clientId: 'c', localOnly: true, publishCommand: () => {}, getLocalAdvert: async () => ({ localPort: 1 }),
+    loopbackPeerFactory: () => ({ connect: async () => {}, probe: async () => true, attach: (_id, handlers) => { listener = handlers.onInputEvent; }, detach() {},
+      sendInput() {}, sendResize() {}, onClose() {}, close: () => listener?.('lost') }) });
+  const router = new WorkspaceTerminalTransport(); router.add('a', transport);
+  router.subscribeTerminal('one', 'a', { onScreen() {}, onOutput() {} });
+  await vi.waitFor(() => expect(listener).toBeDefined());
+  router.remove('a');
+  expect(router.getInputNotice('one')).toBe('lost');
+  router.dispose();
+});
+
 describe('a planned change of connection', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
   function planned() {
-    const router = new WorkspaceTerminalTransport(), settled = Promise.withResolvers<boolean>(), wire: string[] = [];
+    const router = new WorkspaceTerminalTransport(), settled = Promise.withResolvers<boolean>(), wire: string[] = [], onInputEvent = vi.fn();
     const bridge = (name: string) => {
       let mode: 'connecting' | 'local' = name === 'old' ? 'local' : 'connecting', changed: (id: string, mode: 'local') => void = () => {};
       return { ...connectedBridge('a'), sendInput: vi.fn((_id: string, data: string) => { wire.push(`${name} ${data}`); }), getMode: () => mode,
         onModeChange: (cb: typeof changed) => { changed = cb; return () => {}; }, attached: () => { mode = 'local'; changed('s', 'local'); } };
     };
     const old = { ...bridge('old'), inputSettled: () => settled.promise }, next = bridge('new');
-    router.add('a', old); router.subscribeTerminal('s', 'a', { onScreen() {}, onOutput() {} });
+    router.add('a', old); router.subscribeTerminal('s', 'a', { onScreen() {}, onOutput() {}, onInputEvent });
     const change = vi.fn(() => router.add('a', next));
-    return { router, settled, wire, old, next, bridge, change, type: (...input: string[]) => { for (const data of input) router.sendInput('s', data); } };
+    return { router, settled, wire, onInputEvent, old, next, bridge, change, type: (...input: string[]) => { for (const data of input) router.sendInput('s', data); } };
   }
 
   it('sends each input once and in order: first over the old connection, then over the new one', async () => {
@@ -88,7 +151,7 @@ describe('a planned change of connection', () => {
     const all = ['old 1', 'new 2', ...pieces.map(piece => `new ${piece}`), 'new \x03', 'new 3', 'new 4', 'new 5']; // Ctrl-C at its place, at the same moment
     expect(c.wire).toEqual(all);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(c.wire).toEqual(all);
+    expect(c.wire).toEqual(all); expect(c.onInputEvent).not.toHaveBeenCalled();
     c.router.dispose();
   });
 
@@ -98,7 +161,7 @@ describe('a planned change of connection', () => {
     ['the new terminal does not attach in time', async (c: ReturnType<typeof planned>) => { c.settled.resolve(true); await vi.advanceTimersByTimeAsync(HANDOVER_MS); }],
     ['the new connection is gone before it was used', async (c: ReturnType<typeof planned>) => { c.change.mockImplementation(() => {}); c.settled.resolve(true); await vi.advanceTimersByTimeAsync(1); }],
     ['the new connection fails and another one follows', async (c: ReturnType<typeof planned>) => { c.settled.resolve(true); await vi.advanceTimersByTimeAsync(1); const third = c.bridge('third'); c.router.add('a', third); third.attached(); }],
-  ] as const)('drops held input and never sends it later when %s', async (_name, fail) => {
+  ] as const)('drops held input with the line and never sends it later when %s', async (_name, fail) => {
     const c = planned();
     const done = c.router.handover('a', c.change);
     c.type('x', 'paste');
@@ -106,6 +169,7 @@ describe('a planned change of connection', () => {
     c.next.attached();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(c.wire).toEqual([]);
+    expect(c.onInputEvent).toHaveBeenCalledWith('unsent'); expect(c.router.getInputNotice('s')).toBe('unsent');
     c.type('y'); expect(c.wire).toHaveLength(1); // later input is normal again
     c.router.dispose();
   });
@@ -113,6 +177,7 @@ describe('a planned change of connection', () => {
   it('holds nothing when a connection is lost instead of changed', () => {
     const c = planned();
     c.router.remove('a'); c.type('x');
+    expect(c.onInputEvent).toHaveBeenLastCalledWith('unsent');
     c.router.add('a', c.next); c.next.attached();
     expect(c.wire).toEqual([]);
     c.router.dispose();

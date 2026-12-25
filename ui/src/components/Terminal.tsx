@@ -10,6 +10,7 @@ import { ShellType, SessionUsage } from "@/types";
 import { useTerminal } from "@/hooks/useTerminal";
 import { FallbackReason, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 import { formatTokens, formatUsage, formatUsageDetail } from "@/lib/format-usage";
+import { isTypedInput } from "@/lib/direct-transport/input-confirmation";
 import { terminalBufferText } from "@/lib/terminal-text";
 import { findTerminalLinks } from "@/lib/terminal-links";
 import { copyText } from "@/lib/copy-text";
@@ -112,6 +113,17 @@ const CENTRIFUGO_REASON_TITLES: Record<Exclude<FallbackReason, null>, string> = 
   peer_lost: "Direct connection lost. Terminal connected through your Solo hub.",
 };
 
+const STALLED_BADGE: TransportModeBadgeConfig = {
+  label: "Not responding",
+  title: "The session’s computer has not answered your last input yet, and nothing arrives from it.",
+  color: "var(--status-pending)",
+};
+
+const INPUT_NOTICES = {
+  lost: "Your last input may not have arrived",
+  unsent: "Not connected: your input was not sent",
+};
+
 const transportModeBadge = (mode: TerminalTransportMode, workspacePath?: string): TransportModeBadgeConfig => mode === 'local' && workspacePath
   ? { ...TRANSPORT_MODE_BADGES.local, label: workspacePath, title: 'Authenticated workspace terminal' }
   : TRANSPORT_MODE_BADGES[mode];
@@ -120,15 +132,17 @@ function TransportModeBadge({
   mode,
   fallbackReason,
   workspacePath,
+  stalled,
 }: {
+  stalled: boolean;
   workspacePath?: string;
   mode: TerminalTransportMode | null;
   fallbackReason?: FallbackReason;
 }) {
   if (!mode) return null;
-  const config = transportModeBadge(mode, workspacePath);
+  const config = stalled ? STALLED_BADGE : transportModeBadge(mode, workspacePath);
   const title =
-    mode === "centrifugo" && fallbackReason
+    !stalled && mode === "centrifugo" && fallbackReason
       ? CENTRIFUGO_REASON_TITLES[fallbackReason]
       : config.title;
 
@@ -200,12 +214,19 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     term.write(data, () => { replayingRef.current = false; });
   }, []);
 
-  const { subscribe, sendInput, sendResize, mode, fallbackReason } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen);
+  const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
+  /** True while a wheel or touch movement is handled: whatever keys it is turned into, nobody typed them. */
+  const scrollingRef = useRef(false);
   const sendInputRef = useRef(sendInput);
   sendInputRef.current = (data) => {
-    if (!transport || !sessionId || transport.getMode(sessionId) === "unavailable") return;
-    sendInput(data);
-    if (isLoneInterrupt(data)) onInterruptRef.current?.();
+    const scrolled = scrollingRef.current;
+    if (offlineNotice && !scrolled && isTypedInput(data)) noteUnsentInput();
+    if (!transport || !sessionId) return;
+    const connected = transport.getMode(sessionId) !== "unavailable";
+    // Without a connection the transport sends nothing and says so.
+    if (scrolled) sendInput(data, false);
+    else sendInput(data);
+    if (connected && isLoneInterrupt(data)) onInterruptRef.current?.();
   };
   const sendResizeRef = useRef(sendResize);
   sendResizeRef.current = sendResize;
@@ -322,7 +343,6 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   useEffect(() => { onMobileTapRef.current = onMobileTap; }, [onMobileTap]);
   useEffect(() => { onInterruptRef.current = onInterrupt; }, [onInterrupt]);
   useEffect(() => { shellTypeRef.current = shellType; }, [shellType]);
-  useEffect(() => { if (xtermRef.current) xtermRef.current.options.disableStdin = !!offlineNotice; }, [offlineNotice]);
   // Initialize xterm once
   useEffect(() => {
     if (!containerRef.current) return;
@@ -429,6 +449,17 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       event.stopImmediatePropagation();
       pasteRef.current(choice);
     };
+    // Programs on the full screen (less, vim) get arrow keys for the wheel, from xterm or from the listeners below.
+    let scrollEnd: number | undefined;
+    const onScrollStart = () => {
+      scrollingRef.current = true;
+      window.clearTimeout(scrollEnd);
+      scrollEnd = window.setTimeout(onScrollEnd);
+    };
+    const onScrollEnd = () => { scrollingRef.current = false; };
+    container.addEventListener("wheel", onScrollStart, { capture: true, passive: true });
+    container.addEventListener("touchmove", onScrollStart, { capture: true, passive: true });
+    container.addEventListener("keydown", onScrollEnd, { capture: true });
     container.addEventListener("pointerdown", onPointerDown, { capture: true });
     container.addEventListener("pointerup", onUse, { capture: true });
     container.addEventListener("keydown", onUse, { capture: true });
@@ -521,6 +552,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     }
 
     return () => {
+      window.clearTimeout(scrollEnd);
+      container.removeEventListener("wheel", onScrollStart, { capture: true });
+      container.removeEventListener("touchmove", onScrollStart, { capture: true });
+      container.removeEventListener("keydown", onScrollEnd, { capture: true });
       container.removeEventListener("pointerdown", onPointerDown, { capture: true });
       container.removeEventListener("pointerup", onUse, { capture: true });
       container.removeEventListener("keydown", onUse, { capture: true });
@@ -602,7 +637,16 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     };
   }, [transport, sessionId, bridgeId, subscribe]);
 
-  const connection = mode && (mode === "connecting" ? "Connecting" : transportModeBadge(mode, workspacePath).label);
+  // An offline computer is not attached to, but whoever types must learn that it goes nowhere. So xterm keeps taking input
+  // (no disableStdin); sendInputRef drops it.
+  const offline = !!offlineNotice;
+  useEffect(() => {
+    if (!offline) return;
+    const typed = xtermRef.current?.onData((data) => sendInputRef.current(data));
+    return () => typed?.dispose();
+  }, [offline]);
+
+  const connection = mode && (mode === "connecting" ? "Connecting" : (stalled ? STALLED_BADGE : transportModeBadge(mode, workspacePath)).label);
   const tokens = usage && (usage.inputTokens > 0 || usage.outputTokens > 0) ? `${formatTokens(usage.inputTokens)} in · ${formatTokens(usage.outputTokens)} out`
     : persistedUsage ? formatUsage(persistedUsage) : null;
 
@@ -616,7 +660,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         <div data-testid="terminal-header" className="relative z-20 flex h-11 shrink-0 items-center gap-2 pl-3 has-[[aria-expanded=true]]:z-[45]" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
           <span className="inline-flex shrink-0 items-center justify-center" style={{ minWidth: 14 }}>{phoneBar.status}</span>
           <span className="min-w-0 flex-1 truncate" style={{ fontSize: 13, color: "var(--text-primary)" }}>{sessionName}</span>
-          {mode === "unavailable" && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>Not connected</span>}
+          {(mode === "unavailable" || stalled) && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>{mode === "unavailable" ? "Not connected" : STALLED_BADGE.label}</span>}
           <PullRequestLink url={pullRequestUrl} />
           {phoneBar.menu([sessionName, [bridgeIdentity?.name, connection].filter(Boolean).join(" · "), tokens].filter(line => !!line) as string[])}
         </div>
@@ -659,7 +703,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
               </div>
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 max-w-full py-1">
-                <TransportModeBadge workspacePath={workspacePath} mode={mode} fallbackReason={fallbackReason} />
+                <TransportModeBadge stalled={stalled} workspacePath={workspacePath} mode={mode} fallbackReason={fallbackReason} />
                 {usage && (usage.inputTokens > 0 || usage.outputTokens > 0) ? (
                   <span
                     title="Input tokens / Output tokens (live)"
@@ -720,8 +764,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
           className="scanlines"
           style={{ position: "absolute", inset: 0, touchAction: "none" }}
         />
-        {sessionId && clipboard && <TerminalClipboardNotices paste={clipboard.pasteNotice} copy={copyNotice}
-          onHidePaste={hidePasteNotice} onHideCopy={hideCopyNotice} onCopy={text => void copyFromTerminal(text)} />}
+        {sessionId && <TerminalClipboardNotices input={inputNotice && INPUT_NOTICES[inputNotice]} paste={clipboard?.pasteNotice ?? null} copy={clipboard ? copyNotice : null}
+          onHideInput={dismissInputNotice} onHidePaste={hidePasteNotice} onHideCopy={hideCopyNotice} onCopy={text => void copyFromTerminal(text)} />}
         {scrolledUp && (
           <button
             onClick={() => {
