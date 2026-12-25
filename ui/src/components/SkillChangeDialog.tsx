@@ -184,8 +184,10 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   const change = useCallback(async (more: Record<string, unknown>) => {
     const answer = skillChangeSchema.safeParse(await ask(picking ? { action: "share", pick: keep === "here" ? "here" : other!.id, ...more } : { action: kind, ...(backup && { backup: backup.id }), ...more }));
     if (!answer.success || answer.data.bridgeId !== computer.id || (!picking && answer.data.action !== kind)) throw new Error("The computer gave an answer this page cannot read.");
+    // What is on the button is what happens: keeping one never removes it.
+    if (picking && answer.data.action !== kind) throw new Error(`${computer.name} would ${kind === "remove" ? "keep" : "remove"} it instead. Nothing was changed. Refresh the list and look again`);
     return answer.data;
-  }, [ask, computer.id, kind, picking, keep, other, backup]);
+  }, [ask, computer.id, computer.name, kind, picking, keep, other, backup]);
   const look = useCallback((source?: string, audience?: { harnesses: SkillChoice; accounts: SkillChoice }, more?: { computers?: Reach; everywhere?: true }) => run("looking", async current => {
     // An earlier plan is not what was just chosen.
     setGap(planBox.current?.offsetHeight ?? 0);

@@ -127,3 +127,39 @@ it('does not redial the relay while the page is hidden and resumes when it becom
     expect(reconnect).toHaveBeenCalledOnce();
   } finally { controller.abort(); visibility.mockRestore(); }
 });
+
+/** A relay with one open direct session on offer; `settle` confirms the typed input. */
+async function switching() {
+  vi.useFakeTimers();
+  const controller = new AbortController(), input = Promise.withResolvers<void>(), changed = vi.fn(), ends: Array<() => void> = [];
+  vi.mocked(openDirectCarrier).mockResolvedValueOnce({} as never).mockReturnValue(new Promise(() => {}));
+  const session = (rpc: () => Promise<unknown>) => ({ rpc: vi.fn(rpc), close: vi.fn(), unlockState: { unlocked: true, until: Date.now() + 900_000 }, onLocked() {} });
+  const reply = async () => ({ status: 200, body: 'reply' });
+  const relay = { ...session(reply), onClose() {} }, direct = { ...session(reply), onClose: (end: () => void) => { ends.push(end); } };
+  const transport = workspaceDashboardTransport({ close: vi.fn(), session: relay, authenticate: async () => direct } as unknown as DeviceConnection, controller.signal,
+    { reconnect: vi.fn(), changed, locked: vi.fn(), unavailable: vi.fn(), handover: async change => { await input.promise; change(); } });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ends).toHaveLength(1);
+  return { controller, changed, relay, direct, transport, settle: input.resolve, end: () => { for (const end of ends) end(); } };
+}
+
+it('leaves the relay only after the typed input on it has arrived', async () => {
+  const s = await switching();
+  try {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(s.changed).not.toHaveBeenCalled();
+    await s.transport.request('/api/security/envelope', {});
+    expect(s.relay.rpc).toHaveBeenCalledOnce(); expect(s.direct.rpc).not.toHaveBeenCalled();
+    s.settle(); await vi.advanceTimersByTimeAsync(0);
+    expect(s.changed.mock.calls).toEqual([['Direct connection']]);
+  } finally { s.controller.abort(); }
+});
+
+it('stays on the relay when the direct connection ends during the wait', async () => {
+  const s = await switching();
+  try {
+    s.end(); s.settle(); await vi.advanceTimersByTimeAsync(5);
+    expect(s.changed).not.toHaveBeenCalled();
+    await s.transport.request('/api/security/envelope', {}); expect(s.relay.rpc).toHaveBeenCalledOnce();
+  } finally { s.controller.abort(); }
+});

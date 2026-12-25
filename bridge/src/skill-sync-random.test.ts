@@ -3,13 +3,14 @@ import { test } from 'node:test';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { network } from './skill-sync-network.test.js';
-import type { SkillChangeRequest } from './skills-protocol.js';
+import type { SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js';
 
 /**
  * Three computers used at random, some of the time without a network. After every step:
  * - a text is only replaced by one that was made from it, and only removed by someone who knew it;
  * - a computer that was taken out has the skill again only after a user chose it;
- * - a skill a user has just shared stays until a user ends it.
+ * - a skill a user has just shared stays until a user ends it;
+ * - whoever answers a question with keeping a version has it afterwards.
  * A backup of ftown's folder is put back now and then.
  * More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
@@ -88,10 +89,15 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       const pick = random(2) ? 'here' : other;
       const all = await Promise.all(ids.map(async x => [x, await net[x].has()] as const));
       fresh.clear(); out.clear();
-      try { await net[id].pick(pick); say(`${id} picks ${pick}`); }
+      const had = await net[id].has(), theirs = pick === 'here' ? null : await net[pick].has();
+      let done: SkillChangeAnswer | undefined;
+      try { done = await net[id].pick(pick) as SkillChangeAnswer; say(`${id} picks ${pick} (${done.action})`); }
       catch (error) { say(`${id} picks ${pick}: ${(error as Error).message}`); }
       // What the user chose may replace all the others, here and there.
       const kept = await net[id].has();
+      // Keeping keeps: the one here when it is there, or else the one of the other computer.
+      if (done && pick === 'here' && had !== null && (done.action !== 'share' || kept !== had)) assert.fail(`${id} kept ${had}, but did ${done.action} and has ${kept}\n${log.join('\n')}`);
+      if (done?.action === 'share' && pick !== 'here' && kept !== theirs) assert.fail(`${id} took ${theirs} of ${pick}, but has ${kept}\n${log.join('\n')}`);
       if (kept === null) for (const [, text] of all) if (text !== null) gone.add(text);
       if (kept !== null) for (const [, text] of all) if (text !== null && text !== kept) { after.get(kept)!.add(text); for (const older of after.get(text)!) if (older !== kept) after.get(kept)!.add(older); }
       last[id] = await net[id].has();

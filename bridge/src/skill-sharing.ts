@@ -641,7 +641,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     } };
   }
 
-  /** Keeps a removal that another computer changed the skill against. */
+  /** Keeps a removal that another computer changed the skill against. Only while no skill of that name is here: a new one is what the user keeps then. */
   async function planStayRemoved(view: View, name: string, over: SkillVersion[]): Promise<Plan> {
     const synced = syncedAs(view.record, name)!;
     const answer = await base(view, 'remove', name, null);
@@ -657,7 +657,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over })
       : theirs ? await planShare(view, { ...request, harnesses: theirs.harnesses, accounts: theirs.accounts, computers: theirs.computers === 'all' ? 'all' : theirs.computers },
         { mode: 'user', over, tree: await withIgnored(view, name, tree!) })
-        : syncedAs(view.record, name)?.state === 'removed' ? await planStayRemoved(view, name, over)
+        : syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over)
           : await planShare(view, request, { mode: 'user', over });
     if (plan.answer.sync) plan.answer.sync.picked = theirs ? 'there' : 'here';
     return plan;

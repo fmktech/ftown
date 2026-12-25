@@ -29,6 +29,8 @@ export function questionsOf(row: SkillRow, usable: (id: string) => boolean = () 
   for (const { id, sync } of all) for (const { id: other, state, removed, reach } of sync.states) {
     // It sees both sides itself, and says more about them.
     if (state === "different" && all.find(item => item.id === other)?.sync.states.some(item => item.id === id && item.state === "conflict")) continue;
+    // That one removed it, but has a new skill of this name now, and asks about it.
+    if (removed === "there" && all.find(item => item.id === other)?.sync.states.some(item => item.id === id && item.state === "here")) continue;
     // `different` is known only by name here: the other computer can see both.
     const question = state === "conflict" ? { at: id, other, kind: "both" as const, ...(removed && { removed }), ...(reach && { reach }) } : state === "here" ? { at: id, other, kind: "own" as const }
       : state === "different" ? { at: other, other: id, kind: "own" as const } : undefined;

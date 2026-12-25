@@ -21,7 +21,7 @@ const answer = (request: Record<string, unknown>, bridgeId: string): SkillChange
   backup: null, files: [], fileCount: 0, bytes: 0, steps: [{ path: "~/.ftown/shared-skills/pdf", to: "copy", was: "nothing" }],
   sync: { computers: request.action === "share" ? request.computers === "here" ? null : Array.isArray(request.computers) ? [bridgeId, ...request.computers as string[]] : "all" : null, before: "all", everywhere: request.everywhere === true, ...(request.pick !== undefined && { picked: request.pick === "here" ? "here" : "there" }) } } as SkillChangeAnswer);
 
-function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Partial<SkillsComputer>>> = {}, refuse = false, hold?: (request: Record<string, unknown>) => Promise<void> | undefined) {
+function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Partial<SkillsComputer>>> = {}, refuse = false, hold?: (request: Record<string, unknown>) => Promise<void> | undefined, does?: "remove") {
   const requests: Array<Record<string, unknown>> = [];
   let taken = 0;
   const send = async (command: Command): Promise<CommandResponse> => {
@@ -30,7 +30,7 @@ function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Par
     await hold?.(payload);
     if (refuse && payload.against) return { requestId: "r", success: false, error: "Invalid", data: { code: "invalid_command" } } as CommandResponse;
     const data = (command.type as string) === "list_skills" ? { bridgeId: id, takenAt: ++taken, incomplete: false, issues: [], total: skills[id].length, nextCursor: null, skills: skills[id], harnesses: [{ id: "claude", known: true, installed: true }] }
-      : payload.action === "diff" ? { bridgeId: id, name: "pdf", versions: [{ letter: "A", paths: ["here"], shared: true, modifiedAt: null }, { letter: "B", paths: ["on Desk"], shared: true, modifiedAt: null }], unreadable: [], comparisons: [] } : answer(payload, id);
+      : payload.action === "diff" ? { bridgeId: id, name: "pdf", versions: [{ letter: "A", paths: ["here"], shared: true, modifiedAt: null }, { letter: "B", paths: ["on Desk"], shared: true, modifiedAt: null }], unreadable: [], comparisons: [] } : { ...answer(payload, id), ...(does && payload.pick !== undefined && { action: does }) };
     return { requestId: "r", success: true, data } as CommandResponse;
   };
   render(<SkillsPage computers={Object.keys(skills).map(id => ({ id, name: NAMES[id], ready: true, control: true, version: "9.0.0", ...extra[id] }))} send={send} close={vi.fn()} />);
@@ -244,6 +244,26 @@ it("stops following when the page is closed", async () => {
   cleanup();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(lists).toBe(before);
+});
+
+it.each([["a", "b"], ["b", "a"]])("asks about two skills when the computer that removed it has a new one (%s removed it)", async (gone, changed) => {
+  const of: Record<string, Skill[]> = { [gone]: [skill("1", sync([{ id: changed, state: "here" }], { computers: null }))], [changed]: [skill("2", sync([{ id: gone, state: "conflict", removed: "there" }]))] };
+  const requests = open({ a: of.a, b: of.b });
+  const computers = { a: "Laptop", b: "Desk" } as Record<string, string>;
+  await openSkill();
+  expect(screen.queryByText(/^Removed on/)).toBeNull();
+  expect(screen.getByText(new RegExp(`^${computers[gone]} has another skill of this name than the one on ${computers[changed]}`))).toBeTruthy();
+  press(`Keep the one of ${computers[gone]}`);
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: gone, pick: "here" }));
+});
+
+it("never carries out a removal under a button that keeps", async () => {
+  open({ a: [skill("1", sync([{ id: "b", state: "here" }]))], b: [skill("2", sync([]))] }, {}, false, undefined, "remove");
+  await openSkill();
+  press("Keep the one of Laptop");
+  const dialog = within(await screen.findByRole("dialog", { name: /^Keep the “pdf” of Laptop/ }));
+  expect((await dialog.findByRole("alert")).textContent).toMatch(/^Laptop would remove it instead\. Nothing was changed/);
+  expect((dialog.queryByRole("button", { name: "Keep this version" }) as HTMLButtonElement | null)?.disabled ?? true).toBe(true);
 });
 
 it("does not say 'choose a version' when one computer removed the skill", async () => {
