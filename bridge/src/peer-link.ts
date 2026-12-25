@@ -1022,6 +1022,7 @@ export class PeerLinks {
     if (this.links.size >= MAX_LINKS) return fail('no-signal');
     const pairId = randomUUID();
     let link: PeerLink | undefined;
+    let channel: LinkDataChannel | undefined;
     let stage: 'identity' | 'setup' | 'signal' | 'description' | 'negotiate' | 'ice' = 'identity';
     let answerSrflx = false;
     try {
@@ -1031,7 +1032,7 @@ export class PeerLinks {
       link = new PeerLink(this, pc, peer, pairId, 'webrtc');
       this.links.add(link);
       const gathered = this.gathered(link);
-      const dc = pc.createDataChannel(PEER_LINK_LABEL);
+      const dc = channel = pc.createDataChannel(PEER_LINK_LABEL);
       retainChannel(dc); // most failed dials end before the channel is bound
       const offer = await gathered;
       if (link.isClosed || !offer || offer.type !== 'offer') return fail('no-signal');
@@ -1062,7 +1063,11 @@ export class PeerLinks {
       if (stage === 'signal') return fail('no-signal', true);
       return fail('no-signal');
     } finally {
-      if (link && !link.isOpen) link.close();
+      if (link && !link.isOpen) {
+        // A channel that was never bound reports its end only if it is closed itself.
+        try { channel?.close(); } catch { /* gone */ }
+        link.close();
+      }
     }
   }
 

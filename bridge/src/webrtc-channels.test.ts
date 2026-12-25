@@ -8,6 +8,7 @@ import { AddressedListener, type AddressedConnection } from './direct-transport/
 import { ADDRESSED_UFRAG_PREFIX } from './direct-transport/contract.js';
 import { PEER_LINK_LABEL, PeerLinks } from './peer-link.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
+import { heldChannels } from './webrtc-channels.js';
 import { remoteEnrollmentPeer } from './workspace/remote-enrollment-peer.js';
 
 const COUNT = 10;
@@ -82,6 +83,7 @@ const scenarios: Record<string, () => Promise<void>> = {
 const self = fileURLToPath(import.meta.url), child = process.argv.indexOf('--drop-channels');
 if (child > 0) {
   await scenarios[process.argv[child + 1]]();
+  await until(`${heldChannels()} channels are still held`, () => heldChannels() === 0);
   for (let i = 0; i < 10; i++) { (globalThis as unknown as { gc(): void }).gc(); await delay(10); }
   cleanup();
   console.log('cleaned up');

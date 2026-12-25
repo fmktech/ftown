@@ -10,7 +10,11 @@ interface ClosableChannel { onClosed(cb: () => void): void }
  * listener: to set another one, call this again instead of `onClosed`.
  */
 const liveChannels = new Set<ClosableChannel>();
+
 export function retainChannel(dc: ClosableChannel, onClosed: () => void = () => undefined): void {
   dc.onClosed(() => { liveChannels.delete(dc); onClosed(); });
   liveChannels.add(dc);
 }
+
+/** How many channels have not reported their end yet. */
+export function heldChannels(): number { return liveChannels.size; }
