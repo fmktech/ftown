@@ -115,9 +115,14 @@ const isNewer = (version: string, than: string): boolean => version.localeCompar
 export function setupRefusal(target: string, running: string, home = homedir()): string | null {
   let installed: unknown;
   try { installed = (JSON.parse(readFileSync(join(home, '.ftown', 'cli', 'package.json'), 'utf8')) as { version?: unknown }).version; } catch { /* Setup goes by the record then. */ }
-  const newest = [readSetupState(home).packageVersion, typeof installed === 'string' ? installed : undefined].reduce((a, b) => a && b ? isNewer(b, a) ? b : a : a ?? b, undefined);
-  if (!newest || !isNewer(newest, target)) return null;
-  return setupNotice(running, home) ? setupHint(running) : `${setupHint(newest)} --repair`;
+  const recorded = readSetupState(home).packageVersion;
+  const newest = [recorded, typeof installed === 'string' ? installed : undefined].reduce((a, b) => a && b ? isNewer(b, a) ? b : a : a ?? b, undefined);
+  if (!newest || !isNewer(newest, target)) {
+    if (recorded !== target) return null;
+    // With its own number in the record, a setup changes nothing: it only looks whether everything is there.
+    try { assertSetupReady(target, home); return null; } catch { /* It would refuse. */ }
+  }
+  return setupNotice(running, home) ? setupHint(running) : `${setupHint(newest ?? target)} --repair`;
 }
 
 /** Reject stale npm-cache setup rather than overwrite a newer installed runtime. */
