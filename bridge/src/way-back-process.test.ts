@@ -213,6 +213,9 @@ for (const [way, args, background] of [
   await f.run({ background, from: '999.0.1', to: '999.0.2', broken: { start: 'process.exit(1);' } });
   await running('999.0.1');
   assert.equal(f.receipt().phase, 'failed');
+  // The log is there and has the reason, also when the first bridge wrote to a terminal.
+  assert.match(f.receipt().error!, /The log is on the selected computer: ~\/\.ftown\/logs\/bridge\.log$/);
+  assert.match(f.log(), /\[Update\] 999\.0\.2 did not get ready/);
   await f.run({ background, from: '999.0.1', to: '999.0.3' });
   await running('999.0.3');
   assert.deepEqual([f.receipt().phase, f.folders(), f.attempt()], ['succeeded', { cli: '999.0.3', 'cli-saved': '999.0.1' }, null]);

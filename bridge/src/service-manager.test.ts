@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { isManaged, managedNotice, serviceOf, type Launch } from './service-manager.js';
+import { isManaged, managedNotice, restartCommand, serviceOf, type Launch } from './service-manager.js';
 
 const launch = (more: Partial<Launch> = {}): Launch => ({ background: true, terminal: false, pid: 50, ppid: 40, platform: 'linux', cgroup: '0::/user.slice/user-1000.slice/session-3.scope', show: async () => { throw new Error('not asked'); }, ...more });
 
@@ -28,8 +28,24 @@ test('in a unit it asks which process is the main one; no answer is no proof', a
   assert.equal(serviceOf('0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-1.scope'), null);
   assert.deepEqual(serviceOf('12:cpu:/\n1:name=systemd:/system.slice/cron.service'), { unit: 'cron.service', user: false });
   assert.equal(serviceOf('0::/'), null);
-  assert.match(managedNotice('2.0.0')!, /2\.0\.0 is available.*npx ftown@2\.0\.0 setup, then restart the service/);
+  assert.match(managedNotice('2.0.0')!, /2\.0\.0 is available.*no terminal.*npx ftown@2\.0\.0 setup, then restart ftown or its service/);
   assert.equal(managedNotice(null), null);
+});
+
+test('the command to restart names the unit of this bridge, or there is none', async () => {
+  const user = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/', system = '0::/system.slice/', state = (pid: number, active = 'active') => async () => `MainPID=${pid}\nActiveState=${active}\n`;
+  for (const [cgroup, show, command] of [
+    [`${system}ftown-bridge.service`, state(50), 'sudo systemctl restart ftown-bridge'], [`${user}ftown.service`, state(50), 'systemctl --user restart ftown'],
+    // A script of the unit started it.
+    [`${system}ftown.service`, state(40), 'sudo systemctl restart ftown'], [`${system}ftown@one.service`, state(50), 'sudo systemctl restart ftown@one'],
+    [`${system}a.socket.service`, state(50), 'sudo systemctl restart a.socket.service'],
+    // A job of another service, a unit that is not running, no answer, a terminal, and no unit at all.
+    [`${system}cron.service`, state(7), null], [`${system}ftown.service`, state(50, 'activating'), null], [`${system}ftown.service`, async () => { throw new Error('no answer'); }, null],
+    [`${user}run-1.scope`, state(50), null], ['0::/user.slice/user-1000.slice/user@1000.service', state(40), null], ['', state(50), null],
+    ...['a b', '-x', 'a;reboot', '$(x)', 'a`x`', "a'b", 'a\\x2db', 'a:b', `${'a'.repeat(201)}`].map(name => [`${system}${name}.service`, state(50), null] as const),
+  ] as const) assert.equal(await restartCommand(launch({ cgroup, show })), command, cgroup);
+  assert.equal(await restartCommand(launch({ platform: 'darwin', cgroup: `${system}ftown.service`, show: state(50) })), null);
+  assert.match(managedNotice('2.0.0', 'sudo systemctl restart ftown')!, /npx ftown@2\.0\.0 setup, then sudo systemctl restart ftown\.$/);
 });
 
 const env = { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}` };
@@ -42,11 +58,11 @@ test('real units: every one that ends the helper with the bridge is recognised',
   writeFileSync(bridge, `import { appendFileSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { setTimeout as delay } from 'node:timers/promises';
     const [name, background, fork] = process.argv.slice(2);
     if (fork) { spawn(process.execPath, [...process.execArgv, process.argv[1], name, background], { detached: true, stdio: 'ignore' }).unref(); await delay(1500); process.exit(0); }
-    const { isManaged, thisLaunch } = await import(${JSON.stringify(module)});
+    const { isManaged, restartCommand, thisLaunch } = await import(${JSON.stringify(module)});
     const first = await isManaged(thisLaunch({ FTOWN_BACKGROUND_BRIDGE: background }));
     // A unit that is still starting is asked again, as before every update.
     await delay(3000); const managed = await isManaged(thisLaunch({ FTOWN_BACKGROUND_BRIDGE: background }));
-    appendFileSync(${JSON.stringify(out)}, name + ' first ' + first + '\\n' + name + ' managed ' + managed + '\\n');
+    appendFileSync(${JSON.stringify(out)}, name + ' first ' + first + '\\n' + name + ' managed ' + managed + '\\n' + name + ' command ' + await restartCommand(thisLaunch()) + '\\n');
     spawn('sh', ['-c', 'sleep 3; echo "' + name + ' helper lives" >> ${out}'], { detached: true, stdio: 'ignore' }).unref();
     await delay(200);`);
   const node = [process.execPath, '--import', import.meta.resolve('tsx'), bridge];
@@ -64,5 +80,7 @@ test('real units: every one that ends the helper with the bridge is recognised',
   await delay(4_000); // Nothing announces a helper that was ended.
   const found = Object.fromEntries(['direct', 'script', 'forking', 'process', 'restart', 'scope'].map(name => [name, [lines().includes(`${name} managed true`), lines().includes(`${name} helper lives`)]]));
   assert.deepEqual(found, { direct: [true, false], script: [true, false], forking: [true, false], process: [true, true], restart: [true, false], scope: [false, true] }, lines().join('\n'));
+  for (const name of ['direct', 'script', 'forking', 'process', 'restart']) assert.ok(lines().includes(`${name} command systemctl --user restart ftown-test-${id}-${name}`), `${name}\n${lines().join('\n')}`);
+  assert.ok(lines().includes('scope command null'));
   assert.ok(lines().includes('forking first true'), 'also while it starts');
 });

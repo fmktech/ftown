@@ -1215,7 +1215,7 @@ program
         apiUrl: opts.apiUrl, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id },
       support: () => launch.support({ declined: networkLocalOnly || stopping || restart.pending, managed: manager.managed, supported: () => process.platform !== 'win32' && !opts.solo &&
         canonicalLaunch && realpathSync(dataDir) === realpathSync(defaultDataDir) }),
-      refreshSupport: () => manager.refresh(), managed: () => manager.managed, tried: version => wasTried(version),
+      refreshSupport: () => manager.refresh(), managed: () => manager.managed, restartCommand: () => manager.restart, tried: version => wasTried(version),
       setupRefusal: target => setupRefusal(target, BRIDGE_VERSION),
       busy: async () => {
         const { direct, settled } = await sessionsAtRestart();
@@ -1414,7 +1414,7 @@ program
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
     const sampleResources = hostResourceSampler(dataDir);
-    const hostResources = async () => { const notice = runningNotice(BRIDGE_VERSION) ?? managedNotice(updates.waiting); return { ...await sampleResources(), ...(notice && { notice }) }; };
+    const hostResources = async () => { const notice = runningNotice(BRIDGE_VERSION) ?? managedNotice(updates.waiting, manager.restart); return { ...await sampleResources(), ...(notice && { notice }) }; };
     const sharing = createSkillSharing({ bridgeId, onChange: () => skills.changed() });
     // A crash can leave a harness without a skill for the moment. Nothing else is changed in harness folders at the start.
     void sharing.resume().then(ended => { if (ended) console.log(`[Bridge] Interrupted change of a shared skill: ${ended}`); },

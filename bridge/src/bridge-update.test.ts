@@ -238,15 +238,15 @@ test('an automatic update waits for a newer version when this one was tried; by 
 test('a bridge that a service manager runs does not update itself, but tells of the new version', async () => {
   const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps);
   let managed = true, asked = 0;
-  Object.assign(f.deps, { managed: () => managed, support: () => managed ? 'unsupported_launch' : null, refreshSupport: async () => { asked++; } });
+  Object.assign(f.deps, { managed: () => managed, restartCommand: () => 'sudo systemctl restart ftown', support: () => managed ? 'unsupported_launch' : null, refreshSupport: async () => { asked++; } });
   assert.equal(coordinator.waiting, null);
   await coordinator.checkAutomaticUpdate();
   assert.deepEqual([coordinator.waiting, f.effects, asked], ['2.0.0', [], 1]);
   const status = await coordinator.snapshot(principal);
-  assert.deepEqual([status.canUpdate, status.blockedReason, status.serviceManager, status.manualCommand], [false, 'unsupported_launch', true, 'npx ftown@2.0.0 setup']);
+  assert.deepEqual([status.canUpdate, status.blockedReason, status.serviceManager, status.restartCommand, status.manualCommand], [false, 'unsupported_launch', true, 'sudo systemctl restart ftown', 'npx ftown@2.0.0 setup']);
   await assert.rejects(coordinator.request(principal, '2.0.0', id), { code: 'updates_disabled' });
   managed = false;
-  assert.deepEqual([coordinator.waiting, 'serviceManager' in await coordinator.snapshot(principal)], [null, false]);
+  assert.deepEqual([coordinator.waiting, Object.keys(await coordinator.snapshot(principal)).filter(key => ['serviceManager', 'restartCommand'].includes(key))], [null, []]);
   // Updates that are switched off stay silent.
   managed = true; f.deps.support = () => 'not_enabled';
   assert.equal(coordinator.waiting, null);
@@ -258,4 +258,7 @@ test('an update that cannot be undone is not begun, and says why', async () => {
   await coordinator.checkAutomaticUpdate();
   assert.deepEqual([f.receipt()!.operation.phase, f.receipt()!.operation.error], ['failed', 'Not enough free space: x']);
   assert.ok(!f.effects.includes('shutdown') && f.effects.includes('release'));
+  const long = fixture(); long.deps.prepare = async () => { throw new UpdateNotBegun('x'.repeat(2_000)); };
+  await new BridgeUpdateCoordinator(long.deps).checkAutomaticUpdate();
+  assert.equal(long.receipt()!.operation.error!.length, 500);
 });

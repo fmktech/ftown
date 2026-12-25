@@ -263,7 +263,13 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
   const source = fileURLToPath(import.meta.url); const bytes = readFileSync(source);
   if (!source.endsWith('.js')) throw new Error('Update helper requires installed runtime');
   const fd = openSync(helperPath, 'wx', 0o500); try { writeFileSync(fd, bytes); } finally { closeSync(fd); } chmodSync(helperPath, 0o500);
-  const helper = fork(helperPath, ['--ftown-update-helper'], { detached: true, cwd: prepared.jobDir, env: { HOME: restart.home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, stdio: ['ignore', restart.background ? 'inherit' : 'ignore', restart.background ? 'inherit' : 'ignore', 'ipc'] });
+  // A bridge in the background writes to its log already. One at a terminal gives the update and its successor that log: nobody reads them elsewhere.
+  let log: number | undefined;
+  if (!restart.background) try { log = (await import('./bridge-lifecycle.js')).openLog(join(restart.home, '.ftown', 'logs', 'bridge.log')); }
+  catch (error) { console.warn(`[Update] There is no log: ${error instanceof Error ? error.message : String(error)}`); }
+  const output = restart.background ? 'inherit' as const : log ?? 'ignore' as const;
+  const helper = fork(helperPath, ['--ftown-update-helper'], { detached: true, cwd: prepared.jobDir, env: { HOME: restart.home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, stdio: ['ignore', output, output, 'ipc'] });
+  if (log !== undefined) closeSync(log);
   helper.on('error', () => undefined);
   if (!helper.pid) throw new Error('Update helper failed to start');
   try {
@@ -277,7 +283,7 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
     atomic(join(prepared.jobDir, 'context.json'), context);
     const pending = awaitMessage(helper, 'prepared', prepared.operationId, lock.token, signal);
     const launchEnv = selectUpdateLaunchEnvironment(process.env);
-    await Promise.all([pending, sendMessage(helper, { type: 'prepare', prepared, restart, oldPid: process.pid, token: lock.token, launchEnv, times })]);
+    await Promise.all([pending, sendMessage(helper, { type: 'prepare', prepared, restart, oldPid: process.pid, token: lock.token, launchEnv, times, logged: output !== 'ignore' })]);
     let cancelled = false;
     return {
       async commit() {
@@ -387,7 +393,7 @@ async function helperMain(): Promise<void> {
   plain.HOME = restart.home; plain.PATH ??= `${dirname(process.execPath)}:/usr/bin:/bin`;
   const env: NodeJS.ProcessEnv = { ...plain, FTOWN_UPDATE_CONTEXT: join(p.jobDir, 'context.json'), FTOWN_UPDATE_CAPABILITY: token };
   const mark = restart.background ? { FTOWN_BACKGROUND_BRIDGE: '1' } : { FTOWN_STARTED_BY_UPDATE: '1' };
-  const output = restart.background ? 'inherit' as const : 'ignore' as const;
+  const output = 'inherit' as const, log = initial.logged ? ' The log is on the selected computer: ~/.ftown/logs/bridge.log' : '';
   // The folder the bridge was started in can be gone, for example a worktree.
   const cwd = () => existsSync(restart.cwd) ? restart.cwd : restart.home;
   const args = ['start', '--allow-updates', '--data-dir', restart.dataDir, '--api-url', restart.apiUrl, ...restart.mode !== 'workspace' ? ['--bridge-id', restart.bridgeId] : [], ...restart.mode === 'local' ? ['--local'] : []];
@@ -404,7 +410,7 @@ async function helperMain(): Promise<void> {
   const outcome = (phase: 'succeeded' | 'failed', error: string | null) => quietly('The outcome could not be written', async () => {
     const receipt = await readUpdateReceipt(dirname(p.jobDir));
     if (receipt?.bridgeId !== restart.bridgeId || receipt.operation.id !== p.operationId || receipt.operation.targetVersion !== p.targetVersion) return;
-    await writeUpdateReceipt(dirname(p.jobDir), { ...receipt, operation: { ...receipt.operation, phase, updatedAt: new Date().toISOString(), error } });
+    await writeUpdateReceipt(dirname(p.jobDir), { ...receipt, operation: { ...receipt.operation, phase, updatedAt: new Date().toISOString(), error: error && error.slice(0, 500) } });
   });
 
   let child: ChildProcess | undefined, what = 'could not be set up';
@@ -443,9 +449,9 @@ async function helperMain(): Promise<void> {
   const start = () => spawn(process.execPath, [installed, args[0], '--foreground', '--no-update', ...args.slice(1)],
     { cwd: cwd(), env: { ...plain, ...mark }, detached: true, stdio: ['ignore', output, output] });
   const running = startPlain(start, times.again);
-  await outcome('failed', back === 'data'
-    ? `${p.targetVersion} ${what}. It had already changed data that ${from} cannot read, so ftown repaired it instead of going back. If no bridge runs: npx ftown@${p.targetVersion} setup --repair, then ftown start.`
-    : `${p.targetVersion} ${what}. ${typeof back === 'object' ? back.version : 'The installed version'} is running again.${child ? ` ${p.targetVersion} had started and may have changed data; if something is missing, nothing was deleted: update again when there is a newer version.` : ''}`);
+  await outcome('failed', (back === 'data'
+    ? `${p.targetVersion} ${what}. It had already changed data that ${from} cannot read, so ftown repaired it instead of going back. If ftown does not run: npx ftown@${p.targetVersion} setup --repair, then ftown start.`
+    : `${p.targetVersion} ${what}. ${typeof back === 'object' ? back.version : 'The installed version'} is running again.${child ? ` ${p.targetVersion} had started and may have changed data; if something is missing, nothing was deleted: update again when there is a newer version.` : ''}`) + log);
   (await running).unref();
 }
 /** The download of this very update, never another folder and never through a link. */

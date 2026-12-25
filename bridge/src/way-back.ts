@@ -36,7 +36,7 @@ function assertRoom(copies: number, cache: boolean, home: string, room: Room): v
 
 function assertCanGoBack(version: string, home: string): void {
   try { accessSync(process.execPath, constants.X_OK); }
-  catch { throw new UpdateNotBegun(`The Node program that runs this bridge is gone: ${process.execPath}. Restart the bridge with the present one first.`); }
+  catch { throw new UpdateNotBegun(`The Node program that runs ftown is gone: ${process.execPath}. Restart ftown with the present one first.`); }
   if (wholeVersion(runtimeFolder('cli', home)) !== version) throw new UpdateNotBegun(`The installed files are not a whole ${version}, so there would be no way back. Run: npx ftown@${version} setup --repair`);
   try { assertSetupStartable(version, home); } catch (error) { throw new UpdateNotBegun((error as Error).message); }
   // It is exchanged by its name; a disk of its own has none to change.

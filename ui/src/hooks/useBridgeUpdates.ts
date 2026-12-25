@@ -18,6 +18,8 @@ function atLeast(current: string, latest: string): boolean {
 export function supportsNestedSessionsAndProjectMoves(current: unknown): boolean {
   return version(current) && atLeast(current, "0.30.72");
 }
+/** The version of a failed update, or a newer one, has been installed since. */
+export const installedSince = (current: string, target: string): boolean => version(current) && atLeast(current, target);
 const id = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(v);
 const date = (v: unknown) => typeof v === "string" && v.length < 80 && Number.isFinite(Date.parse(v));
 const phases = ["staging", "prepared", "restarting", "succeeded", "failed"];
@@ -37,6 +39,8 @@ export function parseBridgeUpdateStatus(value: unknown, bridgeId: string): Bridg
     || !(value.requiredNodeEngine === undefined || typeof value.requiredNodeEngine === "string" && value.requiredNodeEngine.length <= 256 && value.requiredNodeEngine.trim().length > 0 && !/[\x00-\x1f\x7f-\x9f]/.test(value.requiredNodeEngine))
     || !["current", "available", "unknown"].includes(String(value.availability)) || typeof value.canUpdate !== "boolean"
     || !(value.blockedReason === null || typeof value.blockedReason === "string" && blocks.includes(value.blockedReason))
+    || !(value.serviceManager === undefined || value.serviceManager === true)
+    || !(value.restartCommand === undefined || typeof value.restartCommand === "string" && value.restartCommand.length <= 300)
     || typeof value.manualCommand !== "string" || value.manualCommand.length > 200 || parseOperation(value.operation) === undefined) return null;
   if (value.availability === "current" && (!version(value.currentVersion) || !version(value.latestVersion) || !atLeast(value.currentVersion, value.latestVersion))) return null;
   if (value.availability === "available" && value.latestVersion === null) return null;
@@ -107,7 +111,7 @@ export class BridgeUpdatesController {
         const complete = Boolean(match && status.operation?.phase === "succeeded" && status.currentVersion === op?.target);
         const failed = Boolean(match && status.operation?.phase === "failed");
         this.put(bridgeId, { status, lastKnownVersion: status.currentVersion, loading: false, operation: complete || failed ? null : op, complete,
-          message: complete ? "Update completed and the computer reconnected." : failed ? "Update failed. Follow the manual setup instructions below." : op ? "Checking the update and reconnection." : null });
+          message: complete ? "Update completed and the computer reconnected." : failed ? (status.operation?.error ? null : "Update failed. Follow the manual setup instructions below.") : op ? "Checking the update and reconnection." : null });
       } catch {
         if (!this.disposed && this.active.has(bridgeId) && this.epochs.get(bridgeId) === epoch) this.put(bridgeId, { ...this.get(bridgeId), status: null, loading: false, message: "Update information unavailable. The selected computer may need a manual ftown upgrade." });
       }

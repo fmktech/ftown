@@ -31,6 +31,8 @@ export interface BridgeUpdateDependencies {
   refreshSupport?(): Promise<void>;
   /** A service manager runs this bridge: updates are on, but only that manager can restart it. */
   managed?(): boolean;
+  /** The command that restarts its service, when that is known. */
+  restartCommand?(): string | null;
   /** Whether this version was tried here and did not get ready. */
   tried?(version: string): boolean;
   /** The command that corrects the setup here when the setup of `target` would refuse, or null. */
@@ -110,7 +112,7 @@ export class BridgeUpdateCoordinator {
     return { schema: 1, bridgeId: this.deps.bridgeId, currentVersion: this.deps.currentVersion,
       latestVersion: latest?.version ?? null, ...(latest ? { currentNodeVersion: this.deps.nodeVersion ?? process.versions.node, requiredNodeEngine: latest.nodeEngine } : {}), checkedAt: this.checkedAt === null ? null : new Date(this.checkedAt).toISOString(),
       availability: latest ? available ? 'available' : 'current' : 'unknown', canUpdate: available && blockedReason === null,
-      blockedReason, ...(blockedReason === 'unsupported_launch' && this.deps.managed?.() && { serviceManager: true as const }), operation: this.operation && { ...this.operation }, manualCommand: correct ?? `npx ftown@${available ? latest.version : this.deps.currentVersion} setup` };
+      blockedReason, ...(blockedReason === 'unsupported_launch' && this.deps.managed?.() && { serviceManager: true as const, ...(this.deps.restartCommand?.() && { restartCommand: this.deps.restartCommand()! }) }), operation: this.operation && { ...this.operation }, manualCommand: correct ?? `npx ftown@${available ? latest.version : this.deps.currentVersion} setup` };
   }
   async request(principal: VerifiedPrincipal, targetVersion: string, operationId: string): Promise<{ accepted: BridgeUpdateAccepted; ticket: UpdateResponseTicket | null }> {
     if (!versionPattern.test(targetVersion) || !uuidPattern.test(operationId)) throw failure('invalid_update_request', 'Invalid update request');
@@ -152,9 +154,10 @@ export class BridgeUpdateCoordinator {
   private async persist(): Promise<void> {
     if (this.operation) await this.deps.writeReceipt({ schema: 1, bridgeId: this.deps.bridgeId, operation: { ...this.operation } });
   }
+  /** The dashboard drops the whole status when the text is longer than 500 characters. */
   private async transition(operation: BridgeUpdateOperation, phase: BridgeUpdateOperation['phase'], error: string | null = null): Promise<void> {
     if (this.operation !== operation) return;
-    operation.phase = phase; operation.error = error; operation.updatedAt = new Date(this.now()).toISOString();
+    operation.phase = phase; operation.error = error && error.slice(0, 500); operation.updatedAt = new Date(this.now()).toISOString();
     await this.persist();
   }
   private async fail(operation: BridgeUpdateOperation, message: string): Promise<void> { await this.transition(operation, 'failed', message).catch(() => undefined); }

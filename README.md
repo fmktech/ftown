@@ -562,11 +562,19 @@ Initialize the first bridge or join an existing workspace, then run `ftown start
 A bridge started with `ftown start` upgrades itself from the stable npm release
 channel. Supported bridges check every 30 minutes. Run with
 `--no-allow-updates` to disable automatic and dashboard upgrades. A workspace
-bridge run with `--foreground` upgrades only with `--allow-updates`, so a service
-manager keeps control of its own process.
+bridge run with `--foreground` upgrades only with `--allow-updates`.
+
+A bridge that a service manager such as systemd or launchd runs never upgrades
+itself, whatever its options: the manager would end the update halfway or start a
+second bridge. The same applies to a foreground bridge without a terminal, for
+example one started with `nohup`. Computers shows when there is a new version.
+Then run `npx ftown@<version> setup` and restart the service. Computers names both
+commands when the bridge runs in a systemd unit of its own. A bridge started with `ftown start` in the
+background needs no service manager and does upgrade itself.
+
 You can also start an update from Computers. Running tmux sessions stay active while
 the bridge restarts and reattaches. Updates wait for direct sessions to finish. Windows, Solo, development builds, custom
-instances and service-managed bridges use their normal manager or manual setup
+instances use their normal manager or manual setup
 instructions. If the latest release requires a newer Node version, upgrade Node
 on that computer before updating the bridge.
 
@@ -581,10 +589,17 @@ Fireworks, Kimi and DeepSeek tokens with `ftown env set`. Anything else lasts on
 until the next automatic update: if the bridge needs it, start the bridge with
 `--no-allow-updates` from a shell that has the variable, and upgrade it yourself.
 
-If setup or restart fails, FTown does not promise an automatic rollback. Run
-`npx ftown@<exact-version> setup --repair` with the target version shown in the
-update status, then start the bridge with its usual nonsecret options. The private
-operation receipt is `~/.ftown/updates/operation.json`. Application updates are
+Before an automatic or dashboard upgrade, ftown saves the installed version in
+`~/.ftown/cli-saved` (about 80 MB, one version). If the new version cannot be set
+up or its bridge does not get ready, the version before comes back and starts
+again. Computers shows what happened and where the log is, and automatic upgrades then wait for a newer
+version. Your data is never set back. If the new version had already changed data
+that the old one cannot read, ftown repairs the new version instead.
+
+To go back yourself, without a network, run `ftown setup --previous` and then
+`ftown restart`. If neither version starts, run
+`npx ftown@<exact-version> setup --repair`, then start the bridge with its usual
+options. The private operation receipt is `~/.ftown/updates/operation.json`. Application updates are
 separate: reload the page only when ready to reconnect and lose any unsent input.
 
 Factory and recurring interval/cron automation was retired in bridge 0.19.38.
