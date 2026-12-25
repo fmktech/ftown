@@ -35,6 +35,15 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const [dashboard, setDashboard] = useState<WorkspaceDashboard | null>(null);
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  /** The server does not know the invitation yet. */
+  const [unknown, setUnknown] = useState(false);
+  /** For so long that the invitation itself may be the reason. */
+  const [doubtful, setDoubtful] = useState(false);
+  useEffect(() => {
+    if (!unknown) return;
+    const timer = setTimeout(() => setDoubtful(true), 10_000);
+    return () => { clearTimeout(timer); setDoubtful(false); };
+  }, [unknown]);
   const [receiptAttempt, setReceiptAttempt] = useState(0);
   const [shellSaved, setShellSaved] = useState(false);
   useEffect(() => {
@@ -159,10 +168,10 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     reset();
     const controller = new AbortController();
     current.current = controller;
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setUnknown(false);
     try { await work(controller.signal); }
     catch (err) { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Workspace unavailable'); }
-    finally { if (!controller.signal.aborted) { setBusy(false); } }
+    finally { if (!controller.signal.aborted) { setBusy(false); setUnknown(false); } }
   }
   async function persist(next: PendingPair) {
     await updateDevice(invite!.workspaceId, { state: 'pending', pending: next });
@@ -240,7 +249,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
             {(pending ? [!!pending.credential] : [false, true]).map(newAccount => <button key={String(newAccount)} disabled={busy} className={button}
               onClick={() => void run(async signal => {
                 const account = pending ?? await persist(await selectAccount(invite, device.label, !newAccount));
-                await persist(await beginPair(invite, device, account, signal));
+                await persist(await beginPair(invite, device, account, signal, setUnknown));
               })}>{pending ? 'Resume enrollment' : newAccount ? 'Create workspace passkey' : 'Use existing workspace passkey'}</button>)}
           </> : <>
             {pending.verified ? <>
@@ -249,7 +258,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
               {waiting ? <p role="status">Waiting for writer approval…</p> :
                 <button className={button} onClick={() => setReceiptAttempt(n => n + 1)}>Check approval</button>}
             </> : <button className={button} disabled={busy} onClick={() => void run(async signal => {
-              await persist(await provePair(invite, device, pending, signal));
+              await persist(await provePair(invite, device, pending, signal, setUnknown));
             })}>Confirm with passkey</button>}
           </>}
         </>}
@@ -288,7 +297,10 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={acceptRoster}
           onConnected={openDashboard} onCancel={cancelSelection} />}
       </>}
-      {busy && !waiting && <p role="status">Connecting…</p>}
+      {busy && !waiting && <p role="status">{!unknown ? 'Connecting…' : <>
+        Waiting until the server knows this invitation. After a restart of the computer that created it, this can take a minute…
+        {doubtful && ' It may also have been used, cancelled or expired. In that case, create a new invitation.'}
+      </>}</p>}
     </section>
   </main>;
 }

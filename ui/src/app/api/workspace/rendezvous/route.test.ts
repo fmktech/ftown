@@ -107,11 +107,14 @@ describe('relay tokens', () => {
     const queries = () => mocks.consumeRateLimit.mock.calls.filter(([scope]) => scope === 'workspace-rendezvous-relay').length;
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      expect((await post(caller)).status).toBe(429);
-      expect((await post(caller)).status).toBe(429);
+      const first = await post(caller);
+      expect([first.status, first.headers.get('Retry-After')]).toEqual([429, '20']);
+      vi.setSystemTime(Date.now() + 5_000);
+      const second = await post(caller);
+      expect([second.status, second.headers.get('Retry-After')]).toEqual([429, '15']);
       expect(queries()).toBe(1);
       mocks.consumeRateLimit.mockResolvedValue({ allowed: true });
-      vi.setSystemTime(Date.now() + 20_001);
+      vi.setSystemTime(Date.now() + 15_001);
       expect((await post(caller)).status).toBe(200);
       expect(queries()).toBe(2);
     } finally { vi.useRealTimers(); }
