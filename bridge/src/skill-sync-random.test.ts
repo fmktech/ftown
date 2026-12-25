@@ -94,8 +94,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         what = `${id} ${had === null ? 'brings back' : `replaces ${had} by`} the earlier ${text}, ${all ? 'shares it with all' : 'for whom it was'}`;
         await one.share(all ? 'all' : undefined, { backup });
         // Whoever brings it back knows what it had, and what was removed on purpose.
-        const same = [...knew[id]].filter(name => textOf(name) === text), name = `${text}#${++n}`;
-        // The version it has, or had until the removal, is no edit: what was made from it goes on.
+        const same = had === text ? [...names[id]] : [], name = `${text}#${++n}`;
+        // The version it has is no edit: what was made from it goes on.
         if (!same.length) after.set(name, had === null ? new Set([...olderThan(knew[id]), ...gone]) : olderThan(names[id]));
         holds(id, await one.has(), same.length ? same : [name]);
         if (all) { out.clear(); if (!was) fresh.add(id); } else out.delete(id);

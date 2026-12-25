@@ -442,6 +442,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const next = new Set(contentFiles(tree!).map(file => file.path));
       answer.gone = contentFiles(inUse).filter(file => !next.has(file.path)).slice(0, 500).map(file => file.path.split(sep).join('/'));
     }
+    // An earlier version in place of other files, or of none.
+    const restored = request.backup !== undefined && (current ? current !== syncHash(tree!) : !copies.some(copy => copy.skill.skill.hash === tree!.hash));
     if (current !== undefined && current !== syncHash(tree!)) {
       steps.push({ path: own, next: view.hold(own), ...(current !== null && { aside: view.hold(own), old: { backup: 'shared' } }) });
       answer.steps.push({ path: shown(own), to: 'copy', was: current === null ? 'nothing' : 'folder', ...(current !== null && { note: DIFFERENT }) });
@@ -505,7 +507,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       ...folders.flatMap(folder => readersOfFolder(folder.root))]);
     answer.alsoRead = [...reached].filter(id => installed.has(id) && harnesses !== 'all' && !harnesses.includes(id)).sort();
     const synced = syncedAs(view.record, name);
-    const sync = how.sync ?? (mode === 'later' ? synced : sharedSync(view, request, tree!, harnesses, accounts, how.over ?? []));
+    const sync = how.sync ?? (mode === 'later' ? synced : sharedSync(view, request, tree!, harnesses, accounts, how.over ?? [], restored));
     const computersOf = (value: SyncedEntry | undefined) => value?.state === 'shared' ? value.computers : null;
     if (computersOf(sync) || computersOf(synced)) answer.sync = { computers: computersOf(sync), before: computersOf(synced), everywhere: false };
     answer.nothing = !steps.length && !!entry && sameChoice(entry.harnesses, harnesses) && sameChoice(entry.accounts, accounts) && entry.hash === tree!.hash && sync === synced;
@@ -558,8 +560,11 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       await writeRecord(home, record);
     });
   }
-  /** The version a share by the user makes; the present one when nothing about it changes. */
-  function sharedSync(view: View, request: SkillChangeRequest, tree: SkillTree, harnesses: SkillChoice, accounts: SkillChoice, over: SkillVersion[]): SyncedEntry | undefined {
+  /**
+   * The version a share by the user makes; the present one when nothing about it changes. `restored`: the user chose an
+   * earlier version. That is an edit, also when its files are those of the synced version and only an edit in between is undone.
+   */
+  function sharedSync(view: View, request: SkillChangeRequest, tree: SkillTree, harnesses: SkillChoice, accounts: SkillChoice, over: SkillVersion[], restored: boolean): SyncedEntry | undefined {
     const synced = syncedAs(view.record, request.name);
     const active = synced?.state === 'shared';
     const wanted = request.computers ?? (active ? synced.computers : over.find(version => version.state === 'shared')?.computers ?? 'here');
@@ -567,7 +572,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     if (!synced && Object.keys(view.record.sync ?? {}).length >= MAX_SYNCED) throw new SkillRefused(`More than ${MAX_SYNCED.toLocaleString('en')} skills were synced from this computer; ftown cannot follow more`);
     const computers = wanted === 'all' ? wanted : [...new Set([...wanted === 'here' ? [] : wanted, bridgeId])].sort();
     const hash = syncHash(tree);
-    if (active && !over.length && synced.hash === hash && sameChoice(synced.computers, computers) && sameChoice(synced.harnesses, harnesses) && sameChoice(synced.accounts, accounts)) return synced;
+    if (active && !over.length && !restored && synced.hash === hash && sameChoice(synced.computers, computers) && sameChoice(synced.harnesses, harnesses) && sameChoice(synced.accounts, accounts)) return synced;
     const scripts = scriptsOf(tree);
     // It must not claim the files of the version that ended the syncing here; numbers of its old key may be in use without its knowing.
     const ended = synced?.state === 'out' || synced?.state === 'stopped';
@@ -575,7 +580,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const next = counted(ended ? { ...renewed(synced), version: files!.version } : synced, ...over.map(version => version.version));
     // Also after leaving or an end: one that was away then may still sync the earlier version.
     const former = union(...synced ? [synced.former, synced.computers] : [], ...over.flatMap(other => other.state === 'shared' ? [other.former, other.computers] : []));
-    return fitting({ ...synced, ...next, former, state: 'shared', edited: files && !over.length && files.hash === hash ? files.version : next.version, base: undefined, start: active ? synced.start : next.version,
+    return fitting({ ...synced, ...next, former, state: 'shared', edited: files && !over.length && !restored && files.hash === hash ? files.version : next.version, base: undefined, start: active ? synced.start : next.version,
       hash, content: tree.hash, computers, harnesses, accounts,
       by: bridgeId, at: 0, scripts, brought: synced ? newScripts(synced.scripts, scripts) : [] });
   }

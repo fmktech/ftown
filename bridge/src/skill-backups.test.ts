@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, readdir, rm, symlink } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { skillChangeRequest } from './skill-sharing.js';
@@ -154,4 +154,40 @@ test('the same version has the same hash on every computer, and the size of all 
   assert.equal(ofA.by, 'C');
   const all = await versions(A, '');
   assert.ok(all.bytes >= 2 * Buffer.byteLength(skill('one')), String(all.bytes));
+});
+
+// Choosing an earlier version is a decision, also when it is the one that was there before an edit nobody has heard of yet.
+for (const how of ['after an edit', 'after an edit that was counted', 'after an end', 'after a removal'] as const) test(`going back to an earlier version is asked about when another computer changed the skill meanwhile: ${how}`, async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  const back = async (computer: Computer, text: string) => {
+    for (const { id, path } of (await versions(computer)).versions) if ((await readFile(join(computer.home, path.slice(2), 'SKILL.md'), 'utf8')).includes(text)) return computer.share('all', { backup: id });
+    assert.fail(`no earlier version with ${text}`);
+  };
+  await A.share('all');
+  await rounds();
+  const removed = how === 'after a removal';
+  if (removed) { await B.edit('two'); await rounds(); await A.end('remove', true); await rounds(); }
+  if (how === 'after an end') { await A.end('unshare', true); await rounds(); }
+  away.add('A');
+  // The other one. A removed skill is brought back there too, in another version.
+  if (removed) await back(B, 'two');
+  else { await B.edit('three'); if (how === 'after an end') await B.share('all'); else await B.now(); await A.edit('four'); }
+  if (how === 'after an edit that was counted') await A.now();
+  await back(A, 'one');
+  if (removed) { await A.edit('five'); await back(A, 'two'); await A.edit('six'); await back(A, 'one'); }
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has()], ['one', removed ? 'two' : 'three']);
+  assert.ok(['conflict', 'here'].includes((await A.states()).B), JSON.stringify(await A.states()));
+  await A.pick('here');
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has()], ['one', 'one']);
+});
+
+test('using the version that is there already is no edit: there is nothing to do', async t => {
+  const { A, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  const plan = await A.plan({ action: 'share', computers: 'all', backup: (await versions(A)).versions[0].id });
+  assert.deepEqual([plan.nothing, plan.steps], [true, []]);
 });
