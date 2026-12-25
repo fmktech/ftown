@@ -21,7 +21,7 @@ export const nextCounters = (key: string, ...all: Counters[]): Counters => {
 };
 const contains = (a: Counters, b: Counters) => ['equal', 'newer'].includes(compareCounters(a, b));
 /** A version of this computer. `retired`: keys it counted under before; what others count under them says nothing about its record any more. */
-export type OwnVersion = SkillVersion & { retired?: readonly string[] };
+export type OwnVersion = SkillVersion & { retired?: readonly string[]; /** Taken off the list by whom, and since when. */ off?: { by: string; at: number } };
 /** Whether they know of changes of this computer that its own record does not: it was put back from a backup. */
 export const recordIsOld = (me: string, { version, retired = [] }: Pick<OwnVersion, 'version' | 'retired'>, theirs: Counters): boolean =>
   Object.keys(theirs).some(key => key.slice(0, key.lastIndexOf('.')) === me && !retired.includes(key) && theirs[key] > at(version, key));

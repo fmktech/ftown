@@ -529,7 +529,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   /** With the retired keys, once a version was counted under the present one: only who has seen that version can be newer than it. */
   const ownVersion = (name: string, synced: SyncedEntry): OwnVersion => {
     const key = synced.keys?.[bridgeId];
-    return { ...versionOf(name, synced), ...(synced.retired && key && synced.version[key] && { retired: synced.retired }) };
+    return { ...versionOf(name, synced), ...(synced.retired && key && synced.version[key] && { retired: synced.retired }), ...(synced.state === 'out' && synced.off && { off: synced.off }) };
   };
   async function heard(skills: SkillVersion[]): Promise<void> {
     const old = (record: SharedRecord) => skills.flatMap(({ name, version }) => {
@@ -766,7 +766,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     }
     let plan: Plan;
     if (target.state !== 'shared' || !isFor(target, bridgeId)) {
-      const sync: SyncedEntry = target.state === 'shared' ? { ...synced!, base: baseOf(synced!), state: 'out', version: theirs.version } : { ...synced!, base: baseOf(synced!), ...target };
+      const sync: SyncedEntry = target.state === 'shared' ? { ...synced!, base: baseOf(synced!), state: 'out', version: theirs.version, off: { by: theirs.by, at: clock() } } : { ...synced!, base: baseOf(synced!), ...target };
       if (!active) {
         setSync(view.record, name, sync);
         await writeRecord(home, view.record);

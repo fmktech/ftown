@@ -365,6 +365,12 @@ for (const everywhere of [false, true]) test(`a computer that was away hears tha
   await rounds();
   assert.deepEqual([await A.shared(), await B.shared(), await C.shared(), await C.has()], ['one', 'one', null, 'one']);
   assert.deepEqual([await A.states(), await C.states()], [{ B: 'same' }, {}]);
+  const { by, at } = (await C.off())!;
+  assert.ok(by === 'A' && Math.abs(Date.now() - at) < 60_000);
+  // Chosen again, it is synced like before.
+  await A.share(['B', 'C']);
+  await rounds();
+  assert.deepEqual([await C.shared(), await C.off()], ['one', undefined]);
 });
 
 test('a question about the skill of one computer stays when another one answers later', async t => {

@@ -119,7 +119,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   /** What one computer is told: nothing of a skill that is not for it, except that it was taken off the list. */
   async function saidTo(id: string, own: Said): Promise<Said> {
     const theirs = (await known()).get(id)?.skills ?? [];
-    const skills = own.skills.flatMap(({ retired: _retired, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
+    const skills = own.skills.flatMap(({ retired: _retired, off: _off, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
     const names = new Set([...skills, ...theirs].map(skill => skill.name));
     const problems = own.problems.filter(problem => names.has(problem.name));
     // It would wait for a version of its own to be taken here.
@@ -524,11 +524,11 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         done.add(skill.name);
         const problem = own.problems.find(item => item.name === skill.name);
         const states = statesOf(skill.name, version, problem, all);
-        if (!active && !states.length) return skill;
+        if (!active && !states.length && !version?.off) return skill;
         const brought = details.get(skill.name) ?? [];
         const accounts = active && version.accounts !== 'all' ? version.accounts.filter(id => !inventory.harnesses.some(harness => harness.accounts?.some(account => account.id === id))) : [];
         const text = active && problem ? problem.text : accounts.length ? `These accounts do not exist on this computer: ${accounts.join(', ')}` : undefined;
-        return { ...skill, sync: { computers: active ? version.computers : null, ...(version && { by: version.by, at: version.at }), brought: active ? brought.slice(0, 20) : [], more: active ? Math.max(0, brought.length - 20) : 0,
+        return { ...skill, sync: { computers: active ? version.computers : null, ...(version && { by: version.by, at: version.at }), ...(version?.off && { off: version.off }), brought: active ? brought.slice(0, 20) : [], more: active ? Math.max(0, brought.length - 20) : 0,
           states, ...(text && { problem: text }) } };
       });
       const questions = [...names].filter(name => !done.has(name)).map(name => ({ name, states: statesOf(name, own.skills.find(skill => skill.name === name), own.problems.find(item => item.name === name), all)

@@ -46,6 +46,7 @@ export async function network(t: TestContext, ...ids: string[]) {
       /** Computers this one syncs it with. */ list: async (): Promise<'all' | string[]> => { const entry = JSON.parse(await readFile(join(home, '.ftown/shared-skills.json'), 'utf8').catch(() => '{}')).sync?.pdf; return entry?.state === 'shared' ? entry.computers : []; },
       has: () => read('.claude/skills/pdf/SKILL.md'), shared: () => read(own),
       states: async () => { const list = await syncs.get(id)!.annotate(await scanSkills(scan)); /* A folder that is not part of the sharing may hold a copy of its own. */ const found = list.skills.find(item => item.name === 'pdf' && item.sync)?.sync?.states ?? list.syncQuestions?.find(item => item.name === 'pdf')?.states ?? []; return Object.fromEntries(found.map(({ id: other, state }) => [other, state])); },
+      off: async () => (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.sync?.off)?.sync?.off,
       restart: async (change: () => Promise<void>) => { await syncs.get(id)!.close(); await change(); boot(); } };
   };
   const all = Object.fromEntries(await Promise.all(ids.map(async id => [id, await make(id)] as const)));

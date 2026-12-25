@@ -35,6 +35,7 @@ const syncedSchema = z.looseObject({ ...versionFields,
   /** After the end of syncing: the version of the files that stayed here, which need not be those of the version that ended it. */
   base: z.object({ version: countersSchema, hash: z.string() }).optional(),
   /** The key each bridge of this home counts under; see `countersSchema`. */ keys: z.record(z.string(), z.string()).optional(),
+  /** With `out`: which computer's list is without this one, and since when that is known here. */ off: z.object({ by: z.string(), at: time }).optional(),
   /** Keys it counted under before. */ retired: z.array(z.string()).optional(),
   /** Scripts that are new or changed since the version this computer had before. */ brought: z.array(z.string()),
 });

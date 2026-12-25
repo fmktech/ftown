@@ -66,7 +66,7 @@ const skillSchema = z.object({
   shared: z.object({ harnesses: choice, accounts: choice, changed: z.array(text(SKILL_PATH_CHARS)).max(500) }).optional(),
   /** Set for a skill that several computers sync. `computers` null: others do, this computer does not. `brought`: scripts its last version added or changed. */
   sync: z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]).nullable(), by: computerId.optional(), at: count.optional(),
-    brought: z.array(text(SKILL_PATH_CHARS)).max(20), more: count, states: syncStates, problem: text(500).optional() }).optional(),
+    brought: z.array(text(SKILL_PATH_CHARS)).max(20), more: count, states: syncStates, /** Taken off the list: `by` shares it without this computer. */ off: z.object({ by: computerId, at: count }).optional(), problem: text(500).optional() }).optional(),
 });
 const harnessSchema = z.object({
   id, /** False: ftown could not confirm which folders this harness reads. */ known: z.boolean(),
