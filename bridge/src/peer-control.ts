@@ -331,8 +331,8 @@ export class PeerControl {
   /** Why the last direct dial failed, while that is recent enough to act on. */
   private recentOutcome(peer: LedgerBridge): PeerDialResult['outcome'] | undefined {
     const dial = this.direct?.lastDial?.(peer.bridgeId);
-    const age = dial ? Date.now() - dial.at : -1;
-    return dial && age >= 0 && age < DIAL_OUTCOME_MS ? dial.outcome : undefined;
+    // A clock that was set back a little leaves the attempt slightly in the future.
+    return dial && Math.abs(Date.now() - dial.at) < DIAL_OUTCOME_MS ? dial.outcome : undefined;
   }
 
   connectionError(target: string): string {

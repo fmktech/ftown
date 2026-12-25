@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createSkillSharing } from './skill-sharing.js';
 import { createSkillSync, type SkillSync } from './skill-sync.js';
-import type { SyncRequest } from './skill-sync-protocol.js';
+import { SYNC_PIECE_BYTES, type SyncRequest } from './skill-sync-protocol.js';
+import { readRecord, writeRecord } from './shared-skills-record.js';
 import { network } from './skill-sync-network.test.js';
 import type { SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js';
 
@@ -380,6 +381,46 @@ test('an edit that a computer hears of before the end of the sharing stays there
   assert.equal((await A.states()).B, 'conflict');
 });
 
+test('sharing again after an end does not claim an edit that never came here', async t => {
+  const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  // C gets the end only, not the edit before it.
+  away.add('C');
+  await A.edit('of A');
+  await rounds();
+  await A.end('unshare', true);
+  await rounds();
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], ['of A', 'of A', 'one']);
+  // Both share again before they hear of each other.
+  away.add('C');
+  await A.share('all');
+  await rounds();
+  await C.share('all');
+  away.clear();
+  await rounds();
+  // C has no edit of its own: it gets the one of A, and its earlier text replaces nothing.
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], ['of A', 'of A', 'of A']);
+  assert.deepEqual([await A.states(), await C.states()], [{ B: 'same', C: 'same' }, { A: 'same', B: 'same' }]);
+});
+
+for (const removed of [false, true]) test(`a computer that was taken off is not told that the others still share${removed ? ', after they removed it' : ''}`, async t => {
+  const { A, B, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  await A.share(['C']);
+  await rounds();
+  if (removed) { await A.end('remove', true); await rounds(); }
+  await B.edit('of B');
+  await B.share('all');
+  await rounds();
+  const said = JSON.stringify([(await B.listed()).skills.map(skill => skill.sync), await A.serve('B', { action: 'list' })]);
+  assert.doesNotMatch(said, /shared there/);
+  assert.match(said, /This computer is not on the list there/);
+});
+
 for (const everywhere of [false, true]) test(`a computer that was away hears that a sharing begun again after ${everywhere ? 'its end' : 'leaving'} is not for it`, async t => {
   const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
   await A.share('all');
@@ -565,4 +606,143 @@ for (const edited of [false, true]) test(`a version that a crash left half taken
   const backups = join(A.home, '.ftown/skill-backups');
   const texts = await Promise.all((await readdir(backups, { recursive: true })).filter(path => path.endsWith('SKILL.md')).map(path => readFile(join(backups, path), 'utf8')));
   assert.equal(texts.some(text => text.includes('after the crash')), edited);
+});
+
+for (const way of ['a computer that only received it', 'the same backup twice'] as const) test(`one answer is enough after a restore: ${way}`, async t => {
+  const { A, B, C, rounds } = await network(t, 'A', 'B', 'C');
+  const [one, other] = way === 'the same backup twice' ? [A, B] : [B, A];
+  const files = ['.ftown/shared-skills.json', own].map(path => join(one.home, path));
+  await A.share('all');
+  await rounds();
+  const old = await Promise.all(files.map(path => readFile(path, 'utf8')));
+  const restore = () => one.restart(async () => { for (const [index, path] of files.entries()) await writeFile(path, old[index]); });
+  for (let time = 0; time < (one === A ? 2 : 1); time++) {
+    for (const body of ['two', 'three']) { await one.edit(`${body} ${time}`); await rounds(); }
+    await restore();
+    await rounds();
+    await one.edit(`new ${time}`);
+    await rounds();
+    assert.notEqual(await one.has(), await other.has());
+    await other.pick('here');
+    await rounds();
+    assert.deepEqual([await A.has(), await B.has(), await C.has()], Array(3).fill(`three ${time}`));
+    assert.deepEqual([await A.states(), await B.states(), await C.states()], [{ B: 'same', C: 'same' }, { A: 'same', C: 'same' }, { A: 'same', B: 'same' }]);
+  }
+});
+
+test('a record that lacks numbers of a later key of its own is an old one', async t => {
+  const { A, B, rounds } = await network(t, 'A', 'B');
+  const record = join(A.home, '.ftown/shared-skills.json');
+  await A.share('all');
+  await rounds();
+  const old = await Promise.all([record, join(A.home, own)].map(path => readFile(path, 'utf8')));
+  // Ended and shared again: from here on it counts under another key.
+  await A.end('unshare', true);
+  await rounds();
+  await A.share('all');
+  await rounds();
+  await A.edit('newest');
+  await rounds();
+  await A.restart(async () => { await writeFile(record, old[0]); await writeFile(join(A.home, own), old[1]); });
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has()], ['one', 'newest']);
+  assert.equal((await A.states()).B, 'conflict');
+});
+
+test('the files for one computer stay ready while another one fetches', async t => {
+  const { A, hooks, rounds } = await network(t, 'A', 'B', 'C');
+  await A.write('.claude/skills/pdf/big.bin', 'x'.repeat(SYNC_PIECE_BYTES * 2));
+  await A.share('all');
+  await rounds();
+  const { skills: [{ hash }] } = await A.serve('B', { action: 'list' }) as { skills: Array<{ hash: string }> };
+  const packed: string[] = [];
+  hooks.packed = (_from, to) => { packed.push(to); };
+  await A.restart(async () => {});
+  for (const offset of [0, SYNC_PIECE_BYTES]) for (const to of ['B', 'C']) await A.serve(to, { action: 'get', name: 'pdf', hash, offset });
+  assert.deepEqual(packed, ['B', 'C']);
+});
+
+test('the rounds of one computer do not wait for each other', async t => {
+  const { A, C, hooks } = await network(t, 'A', 'B', 'C');
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  hooks.asked = async (from, _body, to) => { if (from === 'A' && to === 'B') await release.promise; };
+  await A.share('all');
+  void A.tick();
+  await C.now();
+  await A.edit('two');
+  // Only A begins here, while its exchange with B hangs.
+  void A.tick();
+  for (const until = Date.now() + 20_000; await C.has() !== 'two';) { assert.ok(Date.now() < until, 'C never got it'); await new Promise(resolve => setImmediate(resolve)); }
+});
+
+test('a record that could not be read again is not written', async t => {
+  const { A } = await network(t, 'A', 'B');
+  await A.share('all');
+  const path = join(A.home, '.ftown/shared-skills.json'), before = await readFile(path, 'utf8');
+  const record = await readRecord(A.home);
+  await assert.rejects(writeRecord(A.home, { ...record, sync: { pdf: { ...record.sync!.pdf, version: { 'A.x': 1e13 } } } }), /nothing was changed/);
+  assert.equal(await readFile(path, 'utf8'), before);
+});
+
+test('one answer is enough after a lost record', async t => {
+  const { A, B, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  for (const body of ['two', 'three']) { await B.edit(body); await rounds(); }
+  await B.restart(() => rm(join(B.home, '.ftown/shared-skills.json')));
+  await B.edit('new');
+  await B.share('all');
+  await rounds();
+  assert.equal((await A.states()).B, 'conflict');
+  await A.pick('here');
+  await rounds();
+  assert.deepEqual([await B.has(), await A.states(), await B.states()], ['three', { B: 'same' }, { A: 'same' }]);
+});
+
+// After an end for everyone, a computer can have a new skill of that name. It is weighed like any other, and "keep" keeps it.
+for (const how of ['shared', 'folder'] as const) for (const meanwhile of ['made', 'changed'] as const) for (const keep of ['here', 'A'] as const)
+  test(`a new ${how === 'shared' ? 'shared skill' : 'folder'} after a removal is not taken for the removal: A ${meanwhile} its own, B keeps ${keep === 'here' ? 'its own' : 'that of A'}`, async t => {
+    const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
+    await A.share('all');
+    await rounds();
+    if (meanwhile === 'changed') { away.add('A'); await A.edit('of A'); await A.now(); }
+    await B.end('remove', true);
+    await rounds();
+    await B.write('.claude/skills/pdf/SKILL.md', skill('of B'));
+    if (how === 'shared') await B.share();
+    await rounds();
+    if (meanwhile === 'made') { await A.write('.claude/skills/pdf/SKILL.md', skill('of A')); await A.share('all'); }
+    away.clear();
+    await rounds();
+    assert.deepEqual([await A.has(), await B.has()], ['of A', 'of B']);
+    assert.equal((await B.states()).A, 'here');
+    const found = (await B.listed()).skills.find(item => item.name === 'pdf' && item.sync)!.sync!.states.find(item => item.id === 'A')!;
+    assert.equal(found.removed, undefined);
+    const plan = await B.plan({ action: 'share', pick: keep });
+    assert.deepEqual([plan.action, plan.sync?.picked, plan.sync?.computers], ['share', keep === 'here' ? 'here' : 'there', 'all']);
+    await B.pick(keep);
+    await rounds();
+    const kept = keep === 'here' ? 'of B' : 'of A';
+    assert.deepEqual([await A.has(), await B.has(), await C.has()], [kept, kept, kept]);
+    assert.deepEqual([await A.states(), await B.states(), await C.states()], [{ B: 'same', C: 'same' }, { A: 'same', C: 'same' }, { A: 'same', B: 'same' }]);
+  });
+
+for (const keep of ['here', 'B'] as const) test(`asked on the computer that changed it: ${keep === 'here' ? 'keep it' : 'remove it'}, while the one that removed it has a new one`, async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  away.add('A');
+  await A.edit('of A');
+  await A.now();
+  await B.end('remove', true);
+  await B.write('.claude/skills/pdf/SKILL.md', skill('of B'));
+  away.clear();
+  await rounds();
+  const plan = await A.plan({ action: 'share', pick: keep });
+  assert.equal(plan.action, keep === 'here' ? 'share' : 'remove');
+  await A.pick(keep);
+  await rounds();
+  // The new one of B is nobody else's to decide.
+  assert.deepEqual([await A.has(), await B.has()], [keep === 'here' ? 'of A' : null, 'of B']);
 });

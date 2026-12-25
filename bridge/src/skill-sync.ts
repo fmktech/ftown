@@ -126,7 +126,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     for (const version of theirs) {
       const here = own.skills.find(skill => skill.name === version.name);
       if (here && !isFor(here, id) && decide(here, version, bridgeId, id) === 'conflict' && !problems.some(problem => problem.name === version.name))
-        problems.push({ name: version.name, kind: 'different', text: 'It is shared there with other computers' });
+        problems.push({ name: version.name, kind: 'different', text: 'This computer is not on the list there' });
     }
     return { ...own, skills, problems: problems.slice(0, 200) };
   }
@@ -431,7 +431,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
 
   /** The view of one skill for the list. */
-  function statesOf(name: string, own: OwnVersion | undefined, ownProblem: SyncProblem | undefined, all: Map<string, Heard>): NonNullable<Skill['sync']>['states'] {
+  /** `present`: a skill of that name is in a folder here, also when the synced one was removed. */
+  function statesOf(name: string, own: OwnVersion | undefined, ownProblem: SyncProblem | undefined, all: Map<string, Heard>, present: boolean): NonNullable<Skill['sync']>['states'] {
     return peers.list().flatMap(peer => {
       const other = all.get(peer.bridgeId);
       const version = other?.skills.find(skill => skill.name === name);
@@ -445,8 +446,10 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (decision === 'none') return meant && version?.state === 'out' ? is('left') : [];
       if (decision === 'same') return is('same');
       if (decision === 'conflict') {
+        // It was removed, and a new one made since: that is another skill, not a removal.
+        if (own!.state === 'removed' && present) return is('here');
         const removed = own!.state === 'removed' ? 'here' as const : version!.state === 'removed' ? 'there' as const : undefined;
-        if (isHidden(version!)) return is('different', 'It is shared there with other computers; choose there');
+        if (isHidden(version!)) return is('different', 'This computer is not on the list there; choose there');
         const reachOf = ({ computers, harnesses, accounts }: SkillVersion) => ({ computers, harnesses, accounts });
         const reach = !removed && !sameSettings(own!, version!) ? { here: reachOf(own!), there: reachOf(version!), only: own!.hash === version!.hash } : undefined;
         return [{ id: peer.bridgeId, state: 'conflict' as const, ...(reach && { reach }), ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];
@@ -523,7 +526,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         if (active && !skill.shared) return skill;
         done.add(skill.name);
         const problem = own.problems.find(item => item.name === skill.name);
-        const states = statesOf(skill.name, version, problem, all);
+        const states = statesOf(skill.name, version, problem, all, true);
         if (!active && !states.length && !version?.off) return skill;
         const brought = details.get(skill.name) ?? [];
         const accounts = active && version.accounts !== 'all' ? version.accounts.filter(id => !inventory.harnesses.some(harness => harness.accounts?.some(account => account.id === id))) : [];
@@ -531,7 +534,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         return { ...skill, sync: { computers: active ? version.computers : null, ...(version && { by: version.by, at: version.at }), ...(version?.off && { off: version.off }), brought: active ? brought.slice(0, 20) : [], more: active ? Math.max(0, brought.length - 20) : 0,
           states, ...(text && { problem: text }) } };
       });
-      const questions = [...names].filter(name => !done.has(name)).map(name => ({ name, states: statesOf(name, own.skills.find(skill => skill.name === name), own.problems.find(item => item.name === name), all)
+      const questions = [...names].filter(name => !done.has(name)).map(name => ({ name, states: statesOf(name, own.skills.find(skill => skill.name === name), own.problems.find(item => item.name === name), all, false)
         .filter(({ state }) => state === 'conflict' || state === 'refused') })).filter(({ states }) => states.length).slice(0, 50);
       return { ...inventory, skills, ...(questions.length && { syncQuestions: questions }) };
     },

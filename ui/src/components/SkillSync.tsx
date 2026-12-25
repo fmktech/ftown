@@ -29,6 +29,8 @@ export function questionsOf(row: SkillRow, usable: (id: string) => boolean = () 
   for (const { id, sync } of all) for (const { id: other, state, removed, reach } of sync.states) {
     // It sees both sides itself, and says more about them.
     if (state === "different" && all.find(item => item.id === other)?.sync.states.some(item => item.id === id && item.state === "conflict")) continue;
+    // That one removed it, but has a new skill of this name now, and asks about it.
+    if (removed === "there" && all.find(item => item.id === other)?.sync.states.some(item => item.id === id && item.state === "here")) continue;
     // `different` is known only by name here: the other computer can see both.
     const question = state === "conflict" ? { at: id, other, kind: "both" as const, ...(removed && { removed }), ...(reach && { reach }) } : state === "here" ? { at: id, other, kind: "own" as const }
       : state === "different" ? { at: other, other: id, kind: "own" as const } : undefined;
@@ -99,7 +101,7 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
       {lead.sync.brought.length > 0 && <p className="skill-brought"><strong>New or changed scripts in this version:</strong> {lead.sync.brought.map(path => <code key={path}>{path}</code>)}{lead.sync.more > 0 && ` and ${lead.sync.more} more`}</p>}
       <ul className="skill-sync">
         {lead.sync.states.map(({ id, state, text, removed, reach }) => <li key={id} data-state={state}><span aria-hidden="true">{MARK[state] ?? "…"}</span><strong>{nameOf(id)}</strong><span>{reach?.only ? "has another choice of who gets it" : removed ? removed === "there" ? "removed it" : `changed it after ${nameOf(lead.id)} removed it` : (state === "sending" || state === "waiting") && !online(id) ? "gets it when it is back online" : state === "receiving" ? `has a newer version, on its way to ${nameOf(lead.id)}` : SKILL_SYNC_TEXT[state]}{text && state !== "conflict" && `: ${text}`}</span></li>)}</ul></>}
-    {off.map(({ id, sync }) => <p key={`off ${id}`} className="skills-facts">{nameOf(id)}: no longer synced since <time dateTime={new Date(sync.off!.at).toISOString()}>{new Date(sync.off!.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>. {nameOf(sync.off!.by)} shares it, but not with this computer. The copy stays.</p>)}
+    {off.map(({ id, sync }) => <p key={`off ${id}`} className="skills-facts">{nameOf(id)}: no longer synced since <time dateTime={new Date(sync.off!.at).toISOString()}>{new Date(sync.off!.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>. It was taken off the list; its copy stays.</p>)}
     {problems.map(({ id, sync }) => <p key={id} className="skills-facts">{nameOf(id)}: {sync.problem}</p>)}
   </section>;
 }

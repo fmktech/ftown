@@ -118,11 +118,13 @@ describe('relay tokens', () => {
   });
 
   test('token lifetime is capped at five minutes', async () => {
-    mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 3_600_000 });
-    const response = await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] });
-    const body = await response.json() as { expiresAt: number };
-    expect(body.expiresAt).toBeLessThanOrEqual(Date.now() + 300_000);
-    expect(body.expiresAt).toBeGreaterThan(Date.now() + 290_000);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-01-02T03:04:05Z') }); // tokens end on a full second
+    try {
+      mocks.authorizeRelay.mockResolvedValue({ expiresAt: Date.now() + 3_600_000 });
+      const response = await post({ type: 'relay', namespace, peer, secret: id(), peers: [id()] });
+      const { expiresAt } = await response.json() as { expiresAt: number };
+      expect(expiresAt).toBe(Date.now() + 300_000);
+    } finally { vi.useRealTimers(); }
   });
 
   test('a refused authorization reveals nothing about which condition failed', async () => {

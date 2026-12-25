@@ -120,6 +120,21 @@ function signalUntil(expiresAt: number, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
+/** The broker measures expiry by its own clock and grants no more than its limit. Asking for less leaves room for a clock that is ahead. */
+const CLOCK_ROOM_MS = 10_000;
+/** An offer lives only 30 seconds: what a clock that is ahead gains here, a clock that is behind loses. */
+const OFFER_CLOCK_ROOM_MS = 5_000;
+
+/** The broker answers 400 to a time it does not accept. A slot that was cancelled or has expired gets another answer. */
+function clockProblem(response: Response): string | undefined {
+  if (response.status !== 400) return undefined;
+  const brokerTime = Date.parse(response.headers.get('date') ?? '');
+  const ahead = Date.now() - brokerTime;
+  if (!(Math.abs(ahead) >= OFFER_CLOCK_ROOM_MS)) return undefined;
+  const seconds = Math.round(Math.abs(ahead) / 1000), minutes = Math.round(seconds / 60);
+  return `This computer's clock is about ${seconds < 90 ? `${seconds} seconds` : `${minutes} minutes`} ${ahead > 0 ? 'ahead' : 'behind'}. Set it and try again.`;
+}
+
 async function broker(origin: string, message: RemoteInviteSignal, signal: AbortSignal): Promise<unknown> {
   const response = await fetch(new URL(REMOTE_INVITE_PATH, origin), {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(message),
@@ -130,7 +145,7 @@ async function broker(origin: string, message: RemoteInviteSignal, signal: Abort
   });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new Error('Remote enrollment signal slot is unavailable');
+    throw new Error(clockProblem(response) ?? 'Remote enrollment signal slot is unavailable');
   }
   const parts: Uint8Array[] = [];
   let size = 0;
@@ -168,7 +183,7 @@ async function poll(
     if (response.frame !== null) {
       const frame = parseSignal(response.frame);
       if (frame?.type !== kind || frame.from !== from || frame.to !== to || frame.id !== invite.slot ||
-          frame.expiresAt > invite.expiresAt) throw new Error('Remote enrollment received an invalid or expired signal');
+          frame.expiresAt > invite.expiresAt) throw new Error('Remote enrollment received an invalid or expired signal. Check that the clocks of both computers are right.');
       return frame;
     }
     await delay(1000, undefined, { signal });
@@ -232,7 +247,7 @@ export async function serveRemoteWorkspaceInvite(
     version: 1, role: previous?.role ?? options.role ?? 'bridge', broker: origin,
     workspaceId: membership.workspaceId, inviteId: membership.inviteId,
     certificate: local.cert, applicantPin, kem: writerSignal.publicKey, secret: membership.secret,
-    expiresAt: previous ? Date.now() + REMOTE_INVITE_TTL_MS : membership.expiresAt, signalKey: newSignalId(),
+    expiresAt: Math.min(previous ? Infinity : membership.expiresAt, Date.now() + REMOTE_INVITE_TTL_MS - CLOCK_ROOM_MS), signalKey: newSignalId(),
     slot: rendezvousNamespace(adminKey), writer: newSignalId(), applicant: newSignalId(),
   };
   const revoked = new AbortController();
@@ -292,7 +307,8 @@ export async function joinRemoteWorkspace(dir: string, file: string, options: Na
   requireRemoteCrypto();
   const invite = inviteFile(file);
   remoteBrokerOrigin(invite.broker);
-  if (invite.expiresAt > Date.now() + REMOTE_INVITE_TTL_MS + 30_000) throw new Error('Invalid remote signal expiry');
+  if (invite.expiresAt > Date.now() + REMOTE_INVITE_TTL_MS + 30_000) throw new Error(
+    "This computer's clock is behind the clock of the computer that issued the invitation. Set it and try again.");
   const local = loadPeerPqIdentity(dir);
   const keys = pendingSignalKeys(dir, false);
   const writer = certificate(invite.certificate);
@@ -307,7 +323,7 @@ export async function joinRemoteWorkspace(dir: string, file: string, options: Na
   try {
     const sdp = await peer.gather('offer');
     const pairId = randomUUID();
-    const expiresAt = Math.min(invite.expiresAt, Date.now() + SIGNAL_TTL_MS - 1000);
+    const expiresAt = Math.min(invite.expiresAt, Date.now() + SIGNAL_TTL_MS - OFFER_CLOCK_ROOM_MS);
     const offer = sealRendezvousDescription(invite.workspaceId, {
       type: 'offer', from: invite.applicant, to: invite.writer, id: invite.slot, expiresAt,
     }, { pairId, sdp }, local.key, invite.kem);

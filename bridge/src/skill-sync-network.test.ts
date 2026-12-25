@@ -18,7 +18,7 @@ export async function network(t: TestContext, ...ids: string[]) {
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
   /** Lets a test change something between two pages of a list. */
-  const hooks: { asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
+  const hooks: { asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; packed?: (from: string, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
   /** Computers that are paired no more. */ const gone = new Set<string>();
   const make = async (id: string) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
@@ -27,7 +27,9 @@ export async function network(t: TestContext, ...ids: string[]) {
     await write('bin/codex', '#!/bin/sh\n', 0o755);
     const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: [], systemFolders: false };
     const boot = () => {
-      const sync = createSkillSync({ bridgeId: id, home, sharing: createSkillSharing({ ...scan, settleMs: 0, checkpoint: step => hooks.step?.(id, step) }), ...limits,
+      const sharing = createSkillSharing({ ...scan, settleMs: 0, checkpoint: step => hooks.step?.(id, step) }), { pack } = sharing.sync;
+      sharing.sync.pack = (name, hash, to) => { hooks.packed?.(id, to); return pack(name, hash, to); };
+      const sync = createSkillSync({ bridgeId: id, home, sharing, ...limits,
         peers: { list: () => ids.filter(other => other !== id && !gone.has(other)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
           connect: async peer => !away.has(id) && !away.has(peer.bridgeId), linked: peer => !away.has(id) && !away.has(peer.bridgeId), turn: () => () => {},
           ask: async (peer, body) => { await hooks.asked?.(id, body, peer.bridgeId); const answer = JSON.parse(JSON.stringify(await syncs.get(peer.bridgeId)!.serve(id, body))); hooks.answered?.(id, body, answer, peer.bridgeId); return { status: 200, body: answer }; } } });
@@ -46,6 +48,7 @@ export async function network(t: TestContext, ...ids: string[]) {
       /** Computers this one syncs it with. */ list: async (): Promise<'all' | string[]> => { const entry = JSON.parse(await readFile(join(home, '.ftown/shared-skills.json'), 'utf8').catch(() => '{}')).sync?.pdf; return entry?.state === 'shared' ? entry.computers : []; },
       has: () => read('.claude/skills/pdf/SKILL.md'), shared: () => read(own),
       states: async () => { const list = await syncs.get(id)!.annotate(await scanSkills(scan)); /* A folder that is not part of the sharing may hold a copy of its own. */ const found = list.skills.find(item => item.name === 'pdf' && item.sync)?.sync?.states ?? list.syncQuestions?.find(item => item.name === 'pdf')?.states ?? []; return Object.fromEntries(found.map(({ id: other, state }) => [other, state])); },
+      /** What the page and the command line get. */ listed: async () => syncs.get(id)!.annotate(await scanSkills(scan)),
       off: async () => (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.sync?.off)?.sync?.off,
       restart: async (change: () => Promise<void>) => { await syncs.get(id)!.close(); await change(); boot(); } };
   };

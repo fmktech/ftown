@@ -192,6 +192,34 @@ test('mail to a bridge that is still starting is retried shortly, without a main
   assert.deepEqual(await w.bodies('parent'), ['hello']);
 });
 
+test('a retry runs when its wait is over, although the computer\'s clock was set back meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = await world(t);
+  w.answer = () => ({ status: 503, body: { error: 'bridge starting' } });
+  const first = await w.outbox.sendMail('B', 'parent', mailInput('soon'));
+  await w.outbox.flush(); // the first attempt is over
+  assert.deepEqual([first.state, w.attempts.length], ['queued', 1]);
+  w.answer = undefined; w.now -= 1_000;
+  t.mock.timers.tick(5_050);
+  await w.outbox.close();
+  assert.deepEqual([w.attempts.length, await w.bodies('parent')], [2, ['soon']]);
+});
+
+test('an attempt that fails while the outbox closes leaves nothing behind that runs later', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = await world(t);
+  const answer = Promise.withResolvers<Reply>();
+  w.answer = () => answer.promise;
+  const sending = w.outbox.sendMail('B', 'parent', mailInput('late'));
+  while (!w.attempts.length) await new Promise(resolve => setImmediate(resolve));
+  const closing = w.outbox.close();
+  answer.resolve({ status: 503, body: { error: 'Bridge is starting', code: 'peer_unavailable' } });
+  await closing;
+  assert.equal((await sending).state, 'queued');
+  t.mock.timers.tick(6_000);
+  assert.equal(w.attempts.length, 1);
+});
+
 test('a refusal is returned to a waiting sender and is not mailed as well', async t => {
   const w = await world(t);
   w.answer = () => ({ status: 404, body: { error: 'Session not found' } });

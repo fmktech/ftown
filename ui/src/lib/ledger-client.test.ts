@@ -417,10 +417,11 @@ const rateLimited = (seconds?: number): Response => json({ error: "rate_limited"
 const ledgerGets = (server: FakeServer): number => server.requests.filter(item => item === "GET /api/account/ledger").length;
 /**
  * Fake clock for setTimeout and Date only (WebCrypto and setImmediate stay real; see advance() and quiet()). It starts on a whole
- * second, after everything signed so far, so an HTTP-date Retry-After (whole seconds) is exact. Returns that start.
+ * second, so an HTTP-date Retry-After (whole seconds) is exact, and some seconds ahead: after everything signed so far, also when the
+ * computer's clock was set back meanwhile. Returns that start.
  */
 function fakeTime(): number {
-  const start = (Math.floor(Date.now() / 1000) + 1) * 1000;
+  const start = (Math.floor(Date.now() / 1000) + 10) * 1000;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: start });
   return start;
 }

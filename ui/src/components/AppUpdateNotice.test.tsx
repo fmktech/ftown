@@ -12,6 +12,7 @@ describe("application build notice", () => {
   it("checks once per page load and at most once per interval across app switches", async () => {
     const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ buildId: "same" }) }));
     vi.stubGlobal("fetch", fetcher);
+    const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now);
     render(<AppUpdateNotice buildId="same" />);
     await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
     for (let i = 0; i < 5; i++) fireEvent(document, new Event("visibilitychange"));
@@ -22,7 +23,7 @@ describe("application build notice", () => {
     fireEvent(document, new Event("visibilitychange"));
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(fetcher).toHaveBeenCalledTimes(2);
-    const now = Date.now(); vi.spyOn(Date, "now").mockReturnValue(now + 61 * 60_000);
+    clock.mockReturnValue(now + 61 * 60_000);
     fireEvent(document, new Event("visibilitychange"));
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
     vi.restoreAllMocks();

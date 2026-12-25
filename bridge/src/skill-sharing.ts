@@ -532,15 +532,22 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     return { ...versionOf(name, synced), ...(synced.retired && key && synced.version[key] && { retired: synced.retired }), ...(synced.state === 'out' && synced.off && { off: synced.off }) };
   };
   async function heard(skills: SkillVersion[]): Promise<void> {
+    /** Keys of this computer that they count higher than the record here, and that it does not know as retired. */
     const old = (record: SharedRecord) => skills.flatMap(({ name, version }) => {
-      const synced = syncedAs(record, name), key = synced?.keys?.[bridgeId];
-      return key && Object.hasOwn(version, key) && version[key] > (synced.version[key] ?? 0) ? [name] : [];
+      const synced = syncedAs(record, name);
+      const higher = synced ? Object.keys(version).filter(key => key.slice(0, key.lastIndexOf('.')) === bridgeId && !synced.retired?.includes(key) && version[key] > (synced.version[key] ?? 0)) : [];
+      return higher.length ? [{ name, version, higher }] : [];
     });
     if (!old(await readRecord(home)).length) return;
     await exclusively(async () => {
       await recover();
       const record = await readRecord(home);
-      for (const name of old(record)) setSync(record, name, renewed(record.sync![name]));
+      for (const { name, version, higher } of old(record)) {
+        const synced = record.sync![name], key = synced.keys?.[bridgeId];
+        // A key they have never heard of is newer than all of these. Any other one may come from the same old record.
+        const next = key && synced.version[key] && !Object.hasOwn(version, key) ? synced : renewed(synced);
+        setSync(record, name, { ...next, retired: [...new Set([...next.retired ?? [], ...higher])].slice(-100) });
+      }
       await writeRecord(home, record);
     });
   }
@@ -627,7 +634,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     } };
   }
 
-  /** Keeps a removal that another computer changed the skill against. */
+  /** Keeps a removal that another computer changed the skill against. Only while no skill of that name is here: a new one is what the user keeps then. */
   async function planStayRemoved(view: View, name: string, over: SkillVersion[]): Promise<Plan> {
     const synced = syncedAs(view.record, name)!;
     const answer = await base(view, 'remove', name, null);
@@ -643,7 +650,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over })
       : theirs ? await planShare(view, { ...request, harnesses: theirs.harnesses, accounts: theirs.accounts, computers: theirs.computers === 'all' ? 'all' : theirs.computers },
         { mode: 'user', over, tree: await withIgnored(view, name, tree!) })
-        : syncedAs(view.record, name)?.state === 'removed' ? await planStayRemoved(view, name, over)
+        : syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over)
           : await planShare(view, request, { mode: 'user', over });
     if (plan.answer.sync) plan.answer.sync.picked = theirs ? 'there' : 'here';
     return plan;
