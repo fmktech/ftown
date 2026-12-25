@@ -334,11 +334,12 @@ test('the end of a sharing does not make a later one claim edits it never had', 
   const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
   await A.share('all');
   await rounds();
-  // A edits while B ends it: everyone keeps its files.
+  // A edits while B ends it: everyone keeps its files. C hears of the end before it meets A; the other way round it would get the edit first.
   away.add('A');
   await A.edit('of A');
   await A.now();
   await B.end('unshare', true);
+  await rounds();
   away.clear();
   await rounds();
   assert.deepEqual([await A.has(), await B.has(), await C.has()], ['of A', 'one', 'one']);
@@ -349,6 +350,33 @@ test('the end of a sharing does not make a later one claim edits it never had', 
   await B.share('all');
   await rounds();
   assert.deepEqual([await A.has(), await B.has()], ['of A', 'of B']);
+  assert.equal((await A.states()).B, 'conflict');
+});
+
+test('an edit that a computer hears of before the end of the sharing stays there, and later work is still asked about', async t => {
+  const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  away.add('A');
+  await A.edit('of A');
+  await A.now();
+  // B ends it while it reaches nobody. C meets A first, and gets its edit.
+  away.add('B');
+  await B.end('unshare', true);
+  away.delete('A');
+  await rounds();
+  assert.deepEqual([await C.has(), await C.shared()], ['of A', 'of A']);
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], ['of A', 'one', 'of A']);
+  assert.deepEqual([await A.shared(), await B.shared(), await C.shared()], [null, null, null]);
+  await A.share('all');
+  await rounds();
+  await B.restart(() => rm(join(B.home, '.ftown/shared-skills.json')));
+  await B.edit('of B');
+  await B.share('all');
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], ['of A', 'of B', 'of A']);
   assert.equal((await A.states()).B, 'conflict');
 });
 
