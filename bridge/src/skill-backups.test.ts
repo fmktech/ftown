@@ -156,13 +156,14 @@ test('the same version has the same hash on every computer, and the size of all 
   assert.ok(all.bytes >= 2 * Buffer.byteLength(skill('one')), String(all.bytes));
 });
 
+const back = async (computer: Computer, text: string) => {
+  for (const { id, path } of (await versions(computer)).versions) if ((await readFile(join(computer.home, path.slice(2), 'SKILL.md'), 'utf8')).includes(text)) return computer.share('all', { backup: id });
+  assert.fail(`no earlier version with ${text}`);
+};
+
 // Choosing an earlier version is a decision, also when it is the one that was there before an edit nobody has heard of yet.
 for (const how of ['after an edit', 'after an edit that was counted', 'after an end', 'after a removal'] as const) test(`going back to an earlier version is asked about when another computer changed the skill meanwhile: ${how}`, async t => {
   const { A, B, away, rounds } = await network(t, 'A', 'B');
-  const back = async (computer: Computer, text: string) => {
-    for (const { id, path } of (await versions(computer)).versions) if ((await readFile(join(computer.home, path.slice(2), 'SKILL.md'), 'utf8')).includes(text)) return computer.share('all', { backup: id });
-    assert.fail(`no earlier version with ${text}`);
-  };
   await A.share('all');
   await rounds();
   const removed = how === 'after a removal';
@@ -190,4 +191,28 @@ test('using the version that is there already is no edit: there is nothing to do
   await rounds();
   const plan = await A.plan({ action: 'share', computers: 'all', backup: (await versions(A)).versions[0].id });
   assert.deepEqual([plan.nothing, plan.steps], [true, []]);
+});
+
+for (const removed of [false, true]) test(`two computers that go back to the same version while apart are not asked${removed ? ', also when it was removed' : ''}`, async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  // Each has a backup of version three in the end.
+  await B.edit('two');
+  await rounds();
+  await A.edit('three');
+  await rounds();
+  await back(B, 'two');
+  await rounds();
+  if (removed) { await A.end('remove', true); await rounds(); }
+  away.add('A');
+  await back(A, 'three');
+  await back(B, 'three');
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await A.states(), await B.states()], ['three', 'three', { B: 'same' }, { A: 'same' }]);
+  // And the next edit goes on from there, without a question.
+  await A.edit('four');
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await A.states()], ['four', 'four', { B: 'same' }]);
 });
