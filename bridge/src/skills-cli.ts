@@ -12,7 +12,7 @@ export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-br
        ftown skills share <name> [--all | --bridge <peer>,… | --only-here] [--from <folder> | --backup <id>] [--harness a,b] [--account x,y]
        ftown skills unshare <name> [--all]
        ftown skills remove <name> [--all]
-       ftown skills pick <name> here|<peer>
+       ftown skills pick <name> here|<peer> [--from <folder>]
        ftown skills sync
 
 list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state

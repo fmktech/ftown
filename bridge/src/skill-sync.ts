@@ -403,14 +403,14 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
 
   async function pick(request: SkillChangeRequest): Promise<SkillChangeAnswer> {
-    const { pick: choice, name, expect } = request;
+    const { pick: choice, name, from, expect } = request;
     // `here` twice, for a computer that carries this name.
     const chosen = choice === 'here' || choice === bridgeId ? null : find(choice!);
     if (chosen) await exchange(chosen, true);
     const others = await against(name);
     if (!others.length) throw new SkillRefused(`There is nothing to pick for ${name}: no other computer has a version that stands against the one here`);
     const over = others.map(other => other.version);
-    const change: SkillChangeRequest = { action: 'share', name, ...(expect !== undefined && { expect }) };
+    const change: SkillChangeRequest = { action: 'share', name, /* Which copy, when several here differ. */ ...(!chosen && from !== undefined && { from }), ...(expect !== undefined && { expect }) };
     if (!chosen) return sharing.sync.pick(change, { over });
     const theirs = others.find(other => other.peer.bridgeId === chosen.bridgeId)?.version;
     if (!theirs) throw new SkillRefused(`${chosen.label} has no version of ${name} to pick`);

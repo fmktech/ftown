@@ -31,7 +31,7 @@ function parse(raw: string[], cwd: string): Options {
     else if (rest[index] === '--all' && action === 'share') computers.add('all');
     else if (rest[index] === '--only-here' && action === 'share') computers.add('here');
     else if (rest[index] === '--all' && (action === 'unshare' || action === 'remove')) request.everywhere = true;
-    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (name === '--backup' && (action === 'share' || action === 'diff'))) {
+    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (name === '--from' && action === 'pick') || (name === '--backup' && (action === 'share' || action === 'diff'))) {
       const given = value();
       if (name === '--backup') request.backup = given;
       else if (name === '--from') request.from = given;
@@ -46,6 +46,7 @@ function parse(raw: string[], cwd: string): Options {
   if (action === 'pick') {
     if (names.length !== 2) throw new Error('Expected: ftown skills pick <name> here|<computer>');
     request.pick = names.pop()!;
+    if (request.from !== undefined && request.pick !== 'here') throw new Error('Use --from only with "here": it says which copy of this computer to keep');
   }
   if (action === 'backups' && !names.length) names.push('');
   if (names.length !== 1) throw new Error(`Expected: ftown skills ${action} <name>`);
@@ -222,7 +223,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
         }
         const pick = plan.conflict.find(copy => copy.readable)?.paths[0];
         err(`Compare them: ftown skills diff ${plan.name}`);
-        if (pick) err(`Pick the one to keep, the others go to the backup: ftown skills share ${plan.name} --from ${pick}`);
+        if (pick) err(`Pick the one to keep, the others go to the backup: ftown skills ${picking ? `pick ${plan.name} here` : `share ${plan.name}`} --from ${pick}`);
       }
       return 1;
     }

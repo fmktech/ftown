@@ -923,7 +923,7 @@ export function skillChangeRequest(value: unknown): SkillChangeRequest {
   if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
     || (everywhere !== undefined && (everywhere !== true || (action !== 'unshare' && action !== 'remove'))) || (action !== 'share' && (computers !== undefined || pick !== undefined))
     || (against !== undefined && (action !== 'diff' || !computer(against)))
-    || (pick !== undefined && (!computer(pick) || [from, harnesses, accounts, computers].some(value => value !== undefined)))) throw new Error('Invalid skills request');
+    || (pick !== undefined && (!computer(pick) || (from !== undefined && pick !== 'here') || [harnesses, accounts, computers].some(value => value !== undefined)))) throw new Error('Invalid skills request');
   if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff', 'backups'].includes(action as string) || typeof name !== 'string'
     || (from !== undefined && (typeof from !== 'string' || !from || from.length > 4_096 || from.includes('\0')))
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
