@@ -6,6 +6,7 @@ import { homedir as systemHome, tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { homedir, homeOf, refuseRealHome } from './home.js';
 import { writeSetupState } from './setup-state.js';
 
@@ -49,6 +50,17 @@ for (const how of ['--test', 'without --test']) test(`one test file started with
   assert.equal(stdout.match(/REFUSED A test must not use the real home folder/g)?.length, 2, stdout + stderr);
   assert.doesNotMatch(stdout, /WROTE/);
   assert.equal(existsSync(join(home, '.ftown')), false);
+});
+
+test('the standalone client starts: bundled into one CommonJS file there is no import.meta.url, and it never counts as a test', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-home-bundle-')), file = join(dir, 'client.cjs');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // As scripts/release/build-native-client.mjs does it, with the whole client: any module of it may ask while it loads.
+  await build({ stdin: { contents: "import './workspace/native-client-cli.ts'; import { homedir } from './home.ts'; console.log(homedir());", sourcefile: 'entry.ts', resolveDir: source },
+    bundle: true, platform: 'node', format: 'cjs', target: 'node24', outfile: file, logLevel: 'silent' });
+  const { stdout, stderr, status } = spawnSync(process.execPath, [file], { env: { HOME: account, NODE_TEST_CONTEXT: 'child-v8', FTOWN_IN_TEST: '1' }, encoding: 'utf8' });
+  assert.equal(status, 0, stderr);
+  assert.equal(stdout.trim(), account);
 });
 
 test('only home.ts asks the system for the home folder', () => {

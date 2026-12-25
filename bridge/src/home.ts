@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
  * check it; an installed ftown is compiled, also when somebody runs it in tests of their own.
  */
 const MARK = 'FTOWN_IN_TEST';
-const source = import.meta.url.endsWith('.ts');
+// The standalone client is one CommonJS file, where import.meta.url is undefined.
+const source = import.meta.url?.endsWith('.ts') === true;
 // A test file that is started without --test has no context that its child processes would inherit.
 if (source && /\.test\.[cm]?ts$/.test(process.argv[1] ?? '')) process.env[MARK] = '1';
 const inTest = () => source && (process.env.NODE_TEST_CONTEXT !== undefined || process.env[MARK] !== undefined);
