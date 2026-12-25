@@ -1,4 +1,5 @@
 import { generateEndpoint, exportPublicKey, importPublicKey, SecurityError } from "@security/crypto";
+import { answered } from "./storage-wait";
 import type { ApprovedBridge, BridgeInvitation, EndpointIdentity, EndpointPublic } from "@security/protocol";
 
 const DATABASE = "ftown-endpoint-security";
@@ -13,7 +14,7 @@ function requireStorage(): void {
 }
 export async function openBrowserSecurityDatabase(): Promise<IDBDatabase> {
   requireStorage();
-  return new Promise((resolve, reject) => {
+  return answered(new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DATABASE, VERSION);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains("identities")) request.result.createObjectStore("identities", { keyPath: "endpoint.ownerId" });
@@ -28,7 +29,7 @@ export async function openBrowserSecurityDatabase(): Promise<IDBDatabase> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(new SecurityError("storage_unavailable", "Browser key storage is unavailable"));
     request.onblocked = () => reject(new SecurityError("storage_unavailable", "Close older FTown tabs to open browser key storage"));
-  });
+  }), db => db.close());
 }
 const database = openBrowserSecurityDatabase;
 

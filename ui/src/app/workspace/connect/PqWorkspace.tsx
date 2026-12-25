@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { Opening } from '@/components/StartGuard';
+import { startGuard } from '@/lib/start-guard';
+import { StorageSilentError } from '@/lib/storage-wait';
 import { PasteInvitation } from './PasteInvitation';
 import { BridgeConnectionDialog, ConnectedWorkspace } from './ConnectedWorkspace';
 import type { WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
@@ -52,6 +55,8 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     void enableWorkspaceShell().catch(() => {});
   }, [device?.state]);
   const [error, setError] = useState('');
+  /** What this device knows is read, or could not be. */
+  const [opened, setOpened] = useState(false);
   const [warning, setWarning] = useState('');
   const current = useRef<AbortController | null>(null);
   const entryAttempt = useRef<string | null>(null);
@@ -66,6 +71,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   useEffect(() => () => { current.current?.abort(); active.current?.dispose(); }, []);
   useEffect(() => {
     let live = true;
+    setOpened(false);
     const load = async () => {
       if (invite) {
         const stored = await loadDevice(invite.workspaceId);
@@ -77,14 +83,22 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       } else {
         const enrolled = (await listDevices()).flatMap(row => row.ok && row.device.state === 'enrolled' ? [row.device] : []);
         if (!live) return;
+        startGuard()?.step('storage');
         setDevices(enrolled);
         if (enrolled.length === 1) {
           const state = await loadRoster(enrolled[0].workspaceId, await loadPageWasm());
-          if (live) { setDevice(enrolled[0]); setRoster(state); }
+          if (live) { startGuard()?.step('computers'); setDevice(enrolled[0]); setRoster(state); }
         }
       }
     };
-    void load().catch(err => { if (live) setError(err.message); });
+    void load().then(() => { if (live) setOpened(true); }, err => {
+      if (!live) return;
+      setError(err.message); setOpened(true);
+      if (!(err instanceof StorageSilentError)) return;
+      startGuard()?.note('storage', err);
+      // A device name may be half typed.
+      if (invite) startGuard()?.show('storage'); else startGuard()?.recover('storage');
+    });
     return () => { live = false; };
   }, [invite]);
   const acceptRoster = useCallback((next: WorkspaceSnapshot) => {
@@ -235,6 +249,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     <section className="w-full max-w-md space-y-4 rounded-xl border border-[var(--border-muted)] bg-[var(--bg-surface)] p-6">
       <h1 className="text-xl font-semibold">{invite ? 'Pair this installation' : 'Your workspaces'}</h1>
       {error && <p role="alert">{error}</p>}
+      {!opened && !error && <Opening>Opening…</Opening>}
       {!error && warning && <p role="status">{warning}</p>}
       {invite ? <>
         <p>Pair each browser profile and installed app separately. The workspace owner reviews this installation before it can open a terminal.</p>

@@ -7,6 +7,7 @@ import type { ApprovedBridge, EndpointIdentity } from "@security/protocol";
 import { SecureEndpointRuntime } from "@/lib/secure-endpoint-runtime";
 import { clearKey } from "@/lib/solo-client";
 import { Dashboard } from "@/components/Dashboard";
+import { Opening } from "@/components/StartGuard";
 
 interface DashboardClientProps {
   ownerId: string;
@@ -29,7 +30,7 @@ export function BrowserSecurityUnavailable({ code }: { code: string }) {
 }
 
 function OpeningIdentity() {
-  return <main className="flex min-h-dvh items-center justify-center p-4"><p role="status" className="text-sm text-[var(--text-muted)]">Opening this browser's encryption identity…</p></main>;
+  return <main className="flex min-h-dvh items-center justify-center p-4"><Opening>Opening this browser's encryption identity…</Opening></main>;
 }
 
 export function DashboardClient(props: DashboardClientProps) {

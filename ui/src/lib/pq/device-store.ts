@@ -3,6 +3,7 @@ import type { EndpointIdentity } from "@security/protocol";
 import { validatePublicEndpoint } from "@/lib/browser-identity";
 import { fromBase64Url, toBase64Url, utf8, concatBytes, equalBytes } from "../../../../bridge/src/workspace/pq/bytes";
 import { mlDsa87Spki } from "../../../../bridge/src/workspace/pq/ledger-core";
+import { answered } from "../storage-wait";
 import { appContext, type AppContext, type DeviceBackend } from "./capabilities";
 import {
   ML_DSA_87, SEALED_SEED_BYTES, SEED_IV_BYTES, generateNativeSigning, generateWrappedSigning, rawFromSpki, withSeed,
@@ -160,7 +161,7 @@ export async function validateStoredDevice(value: unknown, workspaceId: string, 
 export function openDeviceDatabase(): Promise<IDBDatabase> {
   if (typeof window !== "undefined" && !window.isSecureContext) return Promise.reject(new DeviceStoreError("unavailable", "Workspace devices require a secure context"));
   if (!globalThis.crypto?.subtle || typeof indexedDB === "undefined") return Promise.reject(new DeviceStoreError("unavailable", "Browser key storage is unavailable"));
-  return new Promise((resolve, reject) => {
+  return answered(new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DEVICE_DATABASE, DEVICE_DATABASE_VERSION);
     request.onupgradeneeded = () => {
       for (const name of [DEVICES, ROSTERS]) if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name, { keyPath: "key" });
@@ -172,7 +173,7 @@ export function openDeviceDatabase(): Promise<IDBDatabase> {
     };
     request.onerror = () => reject(new DeviceStoreError("unavailable", "Browser key storage is unavailable"));
     request.onblocked = () => reject(new DeviceStoreError("unavailable", "Close older FTown tabs to open browser key storage"));
-  });
+  }), db => db.close());
 }
 export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
@@ -189,7 +190,7 @@ async function withDatabase<T>(use: (db: IDBDatabase) => Promise<T>): Promise<T>
   try { return await use(db); } finally { db.close(); }
 }
 async function readRaw(db: IDBDatabase, key: string): Promise<unknown> {
-  return requestResult(db.transaction(DEVICES).objectStore(DEVICES).get(key));
+  return answered(requestResult(db.transaction(DEVICES).objectStore(DEVICES).get(key)));
 }
 
 export interface CreatedDevice {
@@ -299,7 +300,7 @@ export type ListedDevice = { workspaceId: string; ok: true; device: StoredDevice
 /** Devices of the current app context. Invalid records are reported, never returned as usable devices. */
 export async function listDevices(wasm?: FtownTls): Promise<ListedDevice[]> {
   const context = appContext();
-  const records = await withDatabase(db => requestResult(db.transaction(DEVICES).objectStore(DEVICES).getAll()));
+  const records = await withDatabase(db => answered(requestResult(db.transaction(DEVICES).objectStore(DEVICES).getAll())));
   const listed: ListedDevice[] = [];
   for (const record of records as unknown[]) {
     if (!plainObject(record) || typeof record.key !== "string" || !record.key.endsWith(`:${context}`)) continue;

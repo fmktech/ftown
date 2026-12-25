@@ -4,6 +4,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { PqWorkspace } from './PqWorkspace';
 import { refreshDeviceRoster } from '@/lib/pq/workspace-connection';
+import { listDevices, loadDevice } from '@/lib/pq/device-store';
+import { StorageSilentError } from '@/lib/storage-wait';
+import type { StartGuard } from '@/lib/start-guard';
 
 const device = { workspaceId: 'workspace', key: 'w', state: 'enrolled', label: 'Browser' };
 function roster(labels: string[], revision: number) {
@@ -11,11 +14,11 @@ function roster(labels: string[], revision: number) {
     members: labels.map(label => ({ role: 'bridge', bridgeId: label, id: label, label, rendezvousGrantDigest: label === 'Mac Studio' ? undefined : label })) } as WorkspaceSnapshot;
 }
 vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel }: { onCancel(): void }) => <dialog open><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
-vi.mock('@/lib/pq/device-store', () => ({ listDevices: async () => [{ ok: true, device }] }));
+vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: async () => roster(['Laptop', 'Desktop', 'Server'], 1) }));
 vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; });
 
 it('opens a reachable bridge when connectivity returns and respects cancellation on later roster refreshes', async () => {
   const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
@@ -39,7 +42,7 @@ it('keeps the roster on a transient refresh failure and re-enters after a later 
     vi.mocked(refreshDeviceRoster).mockReset().mockRejectedValueOnce(new Error('relay unreachable'))
       .mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'));
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
-    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(await screen.findByText(/Could not refresh the workspace roster/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Laptop' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
@@ -74,4 +77,25 @@ it('spaces roster refreshes so app switches and the periodic check stay rare', a
     // Without an open bridge session: at most one broker refresh per 20 minutes.
     expect(vi.mocked(refreshDeviceRoster).mock.calls.length).toBeLessThanOrEqual(4);
   } finally { vi.useRealTimers(); }
+});
+
+it('says that it opens while the storage of the device has not answered', async () => {
+  vi.mocked(listDevices).mockReturnValueOnce(new Promise(() => {}));
+  render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  expect(screen.getByRole('status').textContent).toBe('Opening…');
+});
+
+it('reloads for a storage that stays silent, but not over an invitation with a half typed name', async () => {
+  const page = { note: vi.fn(), recover: vi.fn(), show: vi.fn(), step: vi.fn() };
+  window.__ftownStart = page as unknown as StartGuard;
+  vi.mocked(listDevices).mockRejectedValueOnce(new StorageSilentError());
+  const { unmount } = render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  await vi.waitFor(() => expect(page.recover).toHaveBeenCalledWith('storage'));
+  expect(screen.queryByText('Opening…')).toBeNull();
+  unmount();
+  page.recover.mockClear();
+  vi.mocked(loadDevice).mockRejectedValueOnce(new StorageSilentError());
+  render(<PqWorkspace savedGateway={false} invitation={{ workspaceId: 'workspace', inviteId: 'i' } as never} onInvitation={vi.fn()} />);
+  await vi.waitFor(() => expect(page.show).toHaveBeenCalledWith('storage'));
+  expect(page.recover).not.toHaveBeenCalled();
 });

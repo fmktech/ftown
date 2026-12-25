@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BridgeSecurityInfo } from "@security/protocol";
 import { BrowserSecurityUnavailable, DashboardClient } from "@/components/DashboardClient";
 import { KeyEntry } from "@/components/local/KeyEntry";
+import { Opening } from "@/components/StartGuard";
 import { StartingState } from "@/components/local/StartingState";
 import {
   SoloAuthError,
@@ -167,9 +168,7 @@ export default function SoloLocalPage() {
   return (
     <main className="min-h-dvh flex items-center justify-center bg-[var(--bg-base)] px-4 py-8">
       {phase === "connecting" && (
-        <p className="text-sm text-[var(--text-faint)] font-[family-name:var(--font-mono)]" role="status">
-          Connecting to ftown Solo…
-        </p>
+        <Opening>Connecting to ftown Solo…</Opening>
       )}
       {phase === "needs-key" && (
         <KeyEntry onSubmit={handleSubmit} submitting={submitting} error={keyError} />

@@ -4,9 +4,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { workspaceBrowserLink } from '../../../../../bridge/src/workspace/browser-invitation';
 import { WorkspaceConnect } from './WorkspaceConnect';
 import * as browser from '@/lib/workspace-browser';
+import { createWorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
+import { pairStorageKey } from './PqWorkspace';
+import { loadDevice } from '@/lib/pq/device-store';
+import { StorageSilentError } from '@/lib/storage-wait';
+import type { StartGuard } from '@/lib/start-guard';
 
 const router = { replace: (url: string) => window.history.replaceState(null, '', url) };
 vi.mock('next/navigation', () => ({ useRouter: () => router }));
+vi.mock('@/lib/pq/device-store', async original => ({ ...await original<object>(), loadDevice: vi.fn() }));
 vi.mock('@/components/LocalDashboard', () => ({ LocalDashboard: ({ workspacePeer }: { workspacePeer: { bridgeId: string } }) =>
   <div>Connected dashboard for {workspacePeer.bridgeId}</div> }));
 vi.mock('@/lib/workspace-browser', () => ({
@@ -101,4 +107,21 @@ it('returns to the unlock page when the unlock ends, also after the clock was se
     await act(() => vi.advanceTimersByTimeAsync(140));
     expect(screen.queryByText(/Connected dashboard/)).toBeNull();
   } finally { vi.useRealTimers(); }
+});
+
+it('keeps an invitation in progress when the storage of the browser does not answer', async () => {
+  const recover = vi.fn();
+  window.__ftownStart = { note: vi.fn(), recover } as unknown as StartGuard;
+  try {
+    const id = 'A'.repeat(43);
+    // Expired, but this device may still collect its approval.
+    const raw = new URL(createWorkspacePairingLink({ version: 1, workspaceId: id, namespace: id, writerId: id, writerKeyDigest: id, secret: id,
+      inviteId: crypto.randomUUID(), expiresAt: Date.now() - 60_000, origin: window.location.origin })).hash;
+    sessionStorage.setItem(pairStorageKey(), raw);
+    vi.mocked(loadDevice).mockRejectedValue(new StorageSilentError());
+    render(<WorkspaceConnect />);
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledWith('storage'));
+    expect(sessionStorage.getItem(pairStorageKey())).toBe(raw);
+    expect(screen.queryByRole('alert')).toBeNull();
+  } finally { delete window.__ftownStart; }
 });

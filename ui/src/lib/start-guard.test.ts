@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { START_NOTE_KEY, START_RELOADED_KEY, START_RELOAD_PAUSE_MS, startGuard, startGuardScript } from "./start-guard";
+
+const reload = vi.fn();
+let visibility: DocumentVisibilityState = "visible";
+let listeners: AbortController;
+
+/** The script as a page runs it. Its listeners and its timer end with the test. */
+function open() {
+  delete window.__ftownStart;
+  const listen = (type: string, listener: EventListener, capture = false) => window.addEventListener(type, listener, { capture, signal: listeners.signal });
+  new Function("location", "addEventListener", startGuardScript("build-1"))({ reload }, listen);
+  return startGuard()!;
+}
+const box = () => document.getElementById("ftown-start-problem");
+const press = (name: string) => { [...box()!.querySelectorAll("button")].find(button => button.textContent === name)!.click(); };
+const settle = () => vi.advanceTimersByTimeAsync(0);
+function scriptFails(path = "/_next/static/chunks/page-1.js") {
+  const script = document.createElement("script");
+  script.src = new URL(path, location.href).href;
+  // Not loaded: jsdom fetches no scripts, the browser's event is what counts.
+  document.head.append(script);
+  script.dispatchEvent(new Event("error"));
+}
+function show(next: DocumentVisibilityState) { visibility = next; document.dispatchEvent(new Event("visibilitychange")); }
+
+beforeEach(() => {
+  vi.useFakeTimers(); listeners = new AbortController(); visibility = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
+});
+afterEach(() => {
+  listeners.abort(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); reload.mockReset();
+  box()?.remove(); document.head.innerHTML = ""; localStorage.clear(); sessionStorage.clear();
+});
+
+it("reloads once by itself when a script did not arrive, and shows the sentence the second time", async () => {
+  open(); scriptFails(); scriptFails();
+  startGuard()!.crashed(Object.assign(new Error("gone"), { name: "ChunkLoadError" })); await settle();
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(box()).toBeNull();
+  open(); scriptFails(); await settle();
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(box()!.textContent).toContain("ftown could not be opened");
+  press("Reload"); await settle();
+  expect(reload).toHaveBeenCalledTimes(2);
+});
+
+it("may reload by itself again after ten minutes, also when the clock was set back", async () => {
+  sessionStorage.setItem(START_RELOADED_KEY, String(Date.now() - START_RELOAD_PAUSE_MS));
+  open(); scriptFails(); await settle();
+  expect(reload).toHaveBeenCalledTimes(1);
+  sessionStorage.setItem(START_RELOADED_KEY, String(Date.now() + 3_600_000));
+  open(); scriptFails(); await settle();
+  expect(reload).toHaveBeenCalledTimes(2);
+});
+
+it("does not reload by itself when it cannot remember that it did", async () => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+  open(); scriptFails(); await settle();
+  expect(reload).not.toHaveBeenCalled();
+  expect(box()).not.toBeNull();
+});
+
+it("never leaves the page for a server that cannot be reached", async () => {
+  vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+  open(); scriptFails(); await settle();
+  expect(box()!.textContent).toContain("Check the connection");
+  press("Reload"); await settle();
+  expect(reload).not.toHaveBeenCalled();
+  expect(box()!.textContent).toContain("No connection");
+  expect(sessionStorage.getItem(START_RELOADED_KEY)).toBeNull();
+});
+
+it("waits with the reload until someone looks at the page", async () => {
+  open(); show("hidden"); scriptFails(); await settle();
+  expect(reload).not.toHaveBeenCalled();
+  show("visible"); await settle();
+  expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it("says after ten visible seconds that it still loads, and takes that away when the app is there", async () => {
+  const guard = open();
+  show("hidden"); await vi.advanceTimersByTimeAsync(60_000);
+  show("visible"); await vi.advanceTimersByTimeAsync(9_000);
+  expect(box()).toBeNull();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(box()!.textContent).toContain("ftown is still loading");
+  guard.started();
+  expect(box()).toBeNull();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(box()).toBeNull();
+});
+
+it("shows the sentence in a page that has no body yet", async () => {
+  const body = document.body;
+  body.remove();
+  try {
+    open(); await vi.advanceTimersByTimeAsync(10_000);
+    expect(box()!.parentElement).toBe(document.documentElement);
+  } finally { document.documentElement.append(body); }
+});
+
+it("keeps the sentence of a crash although the error page starts the app", () => {
+  const guard = open();
+  guard.crashed(new TypeError("secret name"));
+  guard.started();
+  expect(box()!.textContent).toContain("ftown has stopped");
+});
+
+it("reloads once when the app crashed because a file of an older version is gone", async () => {
+  const guard = open();
+  guard.started();
+  guard.crashed(Object.assign(new Error("gone"), { name: "ChunkLoadError" })); await settle();
+  expect(reload).toHaveBeenCalledTimes(1);
+});
+
+it("hears its buttons although React stops every click while it waits for a file", async () => {
+  const swallow = (event: Event) => event.stopPropagation();
+  document.addEventListener("click", swallow, true);
+  try {
+    open().show("failed"); press("Reload"); await settle();
+    expect(reload).toHaveBeenCalledTimes(1);
+  } finally { document.removeEventListener("click", swallow, true); }
+});
+
+it("leaves the app alone when a script fails after the start", async () => {
+  open().started(); scriptFails(); await vi.advanceTimersByTimeAsync(60_000);
+  expect(reload).not.toHaveBeenCalled();
+  expect(box()).toBeNull();
+});
+
+it("notes the last five starts without any text of an error or address, and copies them", async () => {
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  for (let start = 0; start < 6; start++) open().step("dashboard");
+  const guard = open();
+  guard.step("computers");
+  const error = new TypeError("Anna's laptop");
+  error.stack = `TypeError: Anna's laptop\n at https://private.example/_next/static/chunks/app/page-1a2b.js:12:345\n at https://private.example/Anna.js:1:1`;
+  window.dispatchEvent(new ErrorEvent("error", { error }));
+  guard.show("crashed"); press("Copy details"); await settle();
+  expect(writeText).toHaveBeenCalledWith(guard.details());
+  const notes = JSON.parse(guard.details());
+  expect(notes).toHaveLength(5);
+  expect(notes[0]).toMatchObject({ build: "build-1", step: "computers",
+    errors: [{ kind: "error", name: "TypeError", places: ["/_next/static/chunks/app/page-1a2b.js:12:345"] }] });
+  expect(localStorage.getItem(START_NOTE_KEY)).not.toMatch(/Anna|private\.example/);
+});

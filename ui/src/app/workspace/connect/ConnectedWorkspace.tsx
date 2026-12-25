@@ -9,6 +9,7 @@ import type { StoredDevice } from '@/lib/pq/device-store';
 import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
 import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
+import { startGuard } from '@/lib/start-guard';
 import { InviteDevice } from './InviteDevice';
 
 export function ConnectedWorkspace({ workspace, onDisconnect }: {
@@ -18,6 +19,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: {
   const computers = useSyncExternalStore(workspace.subscribe, workspace.snapshot, workspace.snapshot);
   const roster = useSyncExternalStore(workspace.subscribe, workspace.getRoster, workspace.getRoster);
   const [member, setMember] = useState<WorkspaceMember | null>(null);
+  useEffect(() => { startGuard()?.step('dashboard'); }, []);
   const connect = useCallback((id: string) => setMember(workspace.member(id) ?? null), [workspace]);
   const close = useCallback(() => setMember(null), []);
   const connected = useCallback(() => { close(); workspace.connectAvailable(); }, [close, workspace]);
