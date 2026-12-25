@@ -260,7 +260,7 @@ test('a bridge starts and restarts with a notice when the setup record names a n
   const f = await installation(t);
   const record = join(f.ftown, 'setup-state.json'), { packageVersion: version, ...rest } = JSON.parse(readFileSync(record, 'utf8')) as { packageVersion: string; completedMigrations: string[] };
   writeFileSync(record, JSON.stringify({ ...rest, packageVersion: '999.0.0' }), { mode: 0o600 });
-  const notice = `The setup record of ftown names version 999.0.0, but ${version} is installed, complete and running. Until the record is corrected, an update to a version before 999.0.0 is refused. Run: npx ftown@${version} setup`;
+  const notice = `The setup record of ftown names version 999.0.0, but ${version} is installed, complete and running. Until the record is corrected, an update to version 999.0.0 or an older one is refused. Run: npx ftown@${version} setup`;
   const told = async () => {
     const listed = await f.cli(['bridges', '--resources', '--json']);
     assert.equal(listed.code, 0, listed.output);

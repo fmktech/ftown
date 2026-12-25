@@ -29,7 +29,7 @@ function installed(t: TestContext, number: string | undefined, files = '0.30.117
 test('a bridge starts with a notice when only the number of the setup record is another one: 0.30.125 with the files of 0.30.117', t => {
   const home = installed(t, '0.30.125');
   assert.throws(() => assertSetupReady('0.30.117', home), /outdated/, 'an upgrade stays strict');
-  assert.equal(assertSetupStartable('0.30.117', home), 'The setup record of ftown names version 0.30.125, but 0.30.117 is installed, complete and running. Until the record is corrected, an update to a version before 0.30.125 is refused. Run: npx ftown@0.30.117 setup');
+  assert.equal(assertSetupStartable('0.30.117', home), 'The setup record of ftown names version 0.30.125, but 0.30.117 is installed, complete and running. Until the record is corrected, an update to version 0.30.125 or an older one is refused. Run: npx ftown@0.30.117 setup');
 });
 
 test('an older or missing number is a notice as well, and the right one is none', t => {

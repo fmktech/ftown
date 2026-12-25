@@ -88,7 +88,7 @@ export function setupNotice(version: string, home = homedir()): string | null {
   const { packageVersion, completedMigrations } = readSetupState(home);
   const known: readonly string[] = SETUP_MIGRATION_IDS;
   if (packageVersion === version || !known.every(id => completedMigrations.includes(id)) || !completedMigrations.every(id => known.includes(id)) || !setupFilesComplete(version, home)) return null;
-  return `${packageVersion ? `The setup record of ftown names version ${packageVersion}, but` : 'The last setup of ftown did not finish, but'} ${version} is installed, complete and running.${packageVersion && isNewer(packageVersion, version) ? ` Until the record is corrected, an update to a version before ${packageVersion} is refused.` : ''} Run: ${setupHint(version)}`;
+  return `${packageVersion ? `The setup record of ftown names version ${packageVersion}, but` : 'The last setup of ftown did not finish, but'} ${version} is installed, complete and running.${packageVersion && isNewer(packageVersion, version) ? ` Until the record is corrected, an update to version ${packageVersion} or an older one is refused.` : ''} Run: ${setupHint(version)}`;
 }
 
 /** For starting a bridge: none at all is the worst outcome, so it starts when only the number differs. Returns the notice. */
