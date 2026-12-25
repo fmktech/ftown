@@ -60,8 +60,9 @@ async function advance(ms: number): Promise<void> {
     await quiet();
   }
 }
+/** Some seconds ahead: after everything signed so far, also when the computer's clock was set back meanwhile. */
 function fakeTime(): number {
-  const start = (Math.floor(Date.now() / 1000) + 1) * 1000;
+  const start = (Math.floor(Date.now() / 1000) + 10) * 1000;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: start });
   return start;
 }

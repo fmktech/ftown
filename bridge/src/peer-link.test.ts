@@ -331,6 +331,9 @@ test('fallback eligibility, diagnostic categories, redaction and local-only ICE'
   let fallback = 0;
   await refused.links.ensure(peer, async () => ({ sdp: description }), { remoteFallback: async () => { fallback++; return { sdp: description }; } });
   assert.equal(fallback, 0); assert.equal(refused.links.lastDial(peer.bridgeId)?.outcome, 'refused');
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now - 1_000); // set back: the refusal is still recent
+  refused.links.noteNoSignal(peer.bridgeId); assert.equal(refused.links.lastDial(peer.bridgeId)?.outcome, 'refused');
 });
 
 test('an introduced dial records its outcome before the broker repeat starts', async t => {

@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { MARKER, cut, openLan, options, trio, type Bridge } from './peer-trio-fixtures.test.js';
 import { freePort, hasIPv6, listen } from './port-forward-fixtures.test.js';
 import { PORT_FORWARD_MAX_REQUESTS } from './port-forward-links.js';
+import { steadyClock } from './steady-clock.test.js';
 import {
   PORT_FORWARD_LOCAL, PORT_FORWARD_RESET, PORT_FORWARD_WIRE, type PortForwardAdded, type PortForwardList, type PortForwardOpen,
   type PortForwardTimings,
@@ -415,6 +416,7 @@ test('a forward returns after a restart and dials once a connection arrives', op
 });
 
 test('the command names the reason when the other bridge cannot be reached', options, async t => {
+  steadyClock(t);
   const { a, b } = await trio(t, false);
   const command = await commandLine(t, a), localPort = await freePort();
   const failed = await command('3000', '--bridge', 'Desk', '--local-port', String(localPort));

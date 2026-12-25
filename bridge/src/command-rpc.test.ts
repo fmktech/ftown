@@ -106,24 +106,26 @@ test('get_attention_summary adds each live session\'s last activity and the brid
   const dir = await mkdtemp(join(tmpdir(), 'activity-summary-rpc-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const id of ['idle', 'untouched', 'stopped']) await mkdir(join(dir, id));
+  // The computer's clock can be set back at any time, so the test sets it.
+  const active = Date.parse('2026-01-02T03:04:05.678Z'), answered = active - 130;
+  t.mock.timers.enable({ apis: ['Date'], now: active });
   let resolved: string[] = [];
   const attentionStore = new AttentionStore(id => { resolved.push(id); return join(dir, id); });
-  const earliest = Date.now();
   await attentionStore.record('idle', 'Stop', {});
   await attentionStore.record('stopped', 'Stop', {});
   await attentionStore.explicitSnapshot('untouched');
   resolved = [];
   await attentionStore.explicitSnapshot('idle'); const readsBefore = resolved.length;
   resolved = [];
+  t.mock.timers.setTime(answered);
   const responses: CommandResponse[] = [];
   await createCommandHandler({ bridgeId: 'owner', attentionStore,
     sessionController: { get: async (id: string) => ({ id, bridgeId: 'owner', status: id === 'stopped' ? 'completed' : 'running' }) } as unknown as SessionController,
     publishCommandResponse: async response => { responses.push(response); },
   })({ type: 'get_attention_summary', requestId: 'r', payload: { bridgeId: 'owner', sessionIds: ['idle', 'untouched', 'stopped'] } } as unknown as Command);
   const data = responses.at(-1)?.data as { lastActivity: Record<string, string>; now: string };
-  assert.deepEqual(Object.keys(data.lastActivity), ['idle'], 'unknown and ended sessions are left out');
-  const at = Date.parse(data.lastActivity.idle), now = Date.parse(data.now);
-  assert.ok(at >= earliest && at <= now && now <= Date.now());
+  assert.deepEqual(data.lastActivity, { idle: new Date(active).toISOString() }, 'unknown and ended sessions are left out');
+  assert.equal(data.now, new Date(answered).toISOString());
   assert.equal(resolved.length, readsBefore * 2, 'one record read for each live session, as before');
 });
 

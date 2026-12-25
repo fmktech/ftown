@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ import { createCommandHandler, type CommandRpcDeps } from './command-rpc.js';
 import type { Command, CommandResponse } from './types.js';
 import { runSessions } from './sessions-commands.js';
 import { secureFixture } from './security/bridge/fixtures.test.js';
+import { steadyClock } from './steady-clock.test.js';
 import { waitUntil } from './wait-until.test.js';
 
 function makeFakeStore(initial: Session[] = []): SessionStoreLike & { sessions: Map<string, Session>; saved: Session[] } {
@@ -650,7 +651,8 @@ function held(controller: object, count: number): Promise<void> {
 }
 
 /** A registered single-file preview and the revision a browser would already hold. */
-async function waitingPreview(t: { after(fn: () => unknown): void }) {
+async function waitingPreview(t: TestContext) {
+  steadyClock(t);
   const root = await mkdtemp(join(await realpath(tmpdir()), 'ftown-preview-wait-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = join(root, 'page.html');
