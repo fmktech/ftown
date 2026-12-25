@@ -2,9 +2,9 @@ import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { localSyncSchema, SKILLS_SYNC_PATH, SKILLS_SYNC_SINCE, syncResultSchema } from './skill-sync-protocol.js';
-import { newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText } from './skills-matrix.js';
+import { newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText, SKILL_BACKUP_TEXT } from './skills-matrix.js';
 import { errorText, skillsUsage, type SkillsAsk } from './skills-cli.js';
-import { plainText, SKILL_NAME_CHARS, skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
+import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
 interface Options { /** Where it runs; null: here. */ target: string | null; /** For diff: the computer to compare with. */ against: string | null; request: SkillChangeRequest; dryRun: boolean; yes: boolean; json: boolean }
 
@@ -15,6 +15,7 @@ function parse(raw: string[], cwd: string): Options {
   const listed = (text: string) => [...new Set(text.split(',').map(item => item.trim()).filter(Boolean))];
   const names: string[] = [], bridges: string[] = [];
   const computers = new Set<string>();
+  const changes = action !== 'diff' && action !== 'backups';
   for (let index = 0; index < rest.length; index++) {
     const [name, inline] = rest[index].split(/=(.*)/s);
     const value = () => {
@@ -23,14 +24,14 @@ function parse(raw: string[], cwd: string): Options {
       return given;
     };
     if (rest[index] === '--json') options.json = true;
-    else if (rest[index] === '--dry-run' && action !== 'diff') options.dryRun = true;
-    else if (rest[index] === '--yes' && action !== 'diff') options.yes = true;
+    else if (rest[index] === '--dry-run' && changes) options.dryRun = true;
+    else if (rest[index] === '--yes' && changes) options.yes = true;
     else if (name === '--on') { if (options.target) throw new Error('Use --on once'); options.target = value(); }
     else if (name === '--bridge') { const list = listed(value()); if (!list.length) throw new Error('--bridge needs a value'); bridges.push(...list); }
     else if (rest[index] === '--all' && action === 'share') computers.add('all');
     else if (rest[index] === '--only-here' && action === 'share') computers.add('here');
     else if (rest[index] === '--all' && (action === 'unshare' || action === 'remove')) request.everywhere = true;
-    else if (action === 'share' && ['--from', '--harness', '--account'].includes(name)) {
+    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (action === 'diff' && name === '--from')) {
       const given = value();
       if (name === '--from') request.from = given;
       else {
@@ -45,6 +46,7 @@ function parse(raw: string[], cwd: string): Options {
     if (names.length !== 2) throw new Error('Expected: ftown skills pick <name> here|<computer>');
     request.pick = names.pop()!;
   }
+  if (action === 'backups' && !names.length) names.push('');
   if (names.length !== 1) throw new Error(`Expected: ftown skills ${action} <name>`);
   request.name = names[0];
   if (action === 'share') {
@@ -59,6 +61,7 @@ function parse(raw: string[], cwd: string): Options {
     else options.target = bridges[0];
   }
   if (options.against && options.target) throw new Error('Use --on or --bridge, not both');
+  if (options.against && request.from) throw new Error('Use --bridge or --from, not both');
   if (request.from && !request.from.startsWith('~/')) {
     if (options.target && !isAbsolute(request.from)) throw new Error('--from needs a full path or one that starts with ~/ for another computer');
     if (!options.target) request.from = resolve(cwd, request.from);
@@ -68,11 +71,11 @@ function parse(raw: string[], cwd: string): Options {
 
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 const two = (value: number) => String(value).padStart(2, '0');
-function day(time: number | null): string {
-  if (time === null) return '';
+function stamp(time: number): string {
   const at = new Date(time);
-  return `, changed ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
 }
+const day = (time: number | null, what = 'changed') => time === null ? '' : `, ${what} ${stamp(time)}`;
 
 function planText(plan: SkillChangeAnswer, names: ReadonlyMap<string, string>): string {
   const lines = plan.fileCount === 0 ? [] : [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
@@ -102,6 +105,18 @@ export function diffLines(diff: SkillDiffAnswer): string {
     if (more) lines.push('  … and more files');
   }
   return lines.join('\n');
+}
+
+export function backupLines({ name, skills, versions, more }: SkillBackupsAnswer, target: string | null, nameOf: (id: string) => string): string {
+  const on = target === null ? '' : ` --on ${target}`;
+  if (!name) return skills.length ? [...skills.map(skill => `${skill.name}: ${skill.count} earlier version${skill.count === 1 ? '' : 's'}${day(skill.at, 'the last from')}${skill.here ? '' : '; the skill is not here any more'}`),
+    '', `Look at them: ftown skills backups <name>${on}`].join('\n') : 'No earlier versions of any skill.';
+  if (!versions.length) return `No earlier versions of ${name}.`;
+  const usable = versions.find(version => !version.current);
+  return [`Earlier versions of ${name}, newest first:`, ...versions.flatMap(({ path, at, action, by, files, bytes, current }) => [
+    `  ${stamp(at)}  ${SKILL_BACKUP_TEXT(action, by && nameOf(by))} (${files} file${files === 1 ? '' : 's'}, ${size(bytes)})${current ? ', the same files as now' : ''}`, `    ${path}`]),
+    ...more ? [`  … and ${more} more in ~/.ftown/skill-backups`] : [],
+    ...usable ? ['', `Compare with the one here: ftown skills diff ${name} --from ${usable.path}${on}`, `Use one again: ftown skills share ${name} --from ${usable.path}${on}`] : []].join('\n');
 }
 
 function question({ action, name, sync, bridgeId }: SkillChangeAnswer, nameOf: (id: string) => string): string {
@@ -165,10 +180,18 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       if (answer.status === 403) throw new Error(`${target ?? 'The bridge of this computer'} does not accept this: its ftown is older than ${SKILLS_CHANGE_SINCE}, or it does not let this computer make changes`);
       const text = answer.status === 200 ? '' : errorText(answer.body, answer.status);
       if (text === 'Invalid skills request' && (body.computers !== undefined || body.everywhere || body.pick !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot sync skills yet: its ftown is older than ${SKILLS_SYNC_SINCE}`);
+      if (text === 'Invalid skills request' && (body.action === 'backups' || (body.action === 'diff' && body.from !== undefined))) throw new Error(`${target ?? 'The bridge of this computer'} cannot show earlier versions yet: its ftown is older than ${SKILLS_BACKUPS_SINCE}`);
       if (text.startsWith('No skill named') && Array.isArray(body.computers) && !target) throw new Error(`${text}. --bridge names the computers that get the skill of this one; to share a skill of another computer use --on`);
       if (text) throw new Error(text);
       return answer.body;
     };
+    if (request.action === 'backups') {
+      const parsed = skillBackupsSchema.safeParse(await send(request));
+      if (!parsed.success || parsed.data.name !== request.name) throw new Error('Invalid skills answer');
+      const names = parsed.data.versions.some(({ by }) => by) && !json ? await computerNames(ask) : new Map<string, string>();
+      out(json ? JSON.stringify(parsed.data, null, 2) : backupLines(parsed.data, target, id => names.get(id) ?? id));
+      return 0;
+    }
     if (request.action === 'diff') {
       const compared = options.against === null ? null : await ask('POST', SKILLS_SYNC_PATH, localSyncSchema.parse({ action: 'compare', name: request.name, with: options.against }));
       if (compared && compared.status !== 200) throw new Error(errorText(compared.body, compared.status));

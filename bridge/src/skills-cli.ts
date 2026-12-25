@@ -7,7 +7,8 @@ import { compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillCompu
 import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, type Skill } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
-       ftown skills diff <name> [--bridge <peer>]
+       ftown skills diff <name> [--bridge <peer> | --from <folder>]
+       ftown skills backups [<name>]
        ftown skills share <name> [--all | --bridge <peer>,… | --only-here] [--from <folder>] [--harness a,b] [--account x,y]
        ftown skills unshare <name> [--all]
        ftown skills remove <name> [--all]
@@ -15,7 +16,9 @@ export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-br
        ftown skills sync
 
 list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state
-diff     Compare the copies of a skill on this computer, or with --bridge the one here with the one another computer syncs
+diff     Compare the copies of a skill on this computer, or with --bridge the one here with the one another computer syncs,
+         or with --from the one here with an earlier version
+backups  Earlier versions of a skill on this computer, newest first; without a name every skill that has some, also removed ones
 share    Keep one copy in ~/.ftown/shared-skills and link it into the folder of every installed harness and account,
          or only the chosen ones. Copies that differ: nothing happens until --from names the one to keep.
          With --all or --bridge other computers get it too, and later every edit made on any of them, scripts included
@@ -26,7 +29,7 @@ sync     Exchange changes with the other computers now; the bridge does it by it
 
 Without a terminal to ask on, a change needs --yes; otherwise the plan is shown and nothing is changed.
 What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it. To take back an edit, share again with
---from and a folder in there. --dry-run and --json work with every change; --on <peer> makes it on another computer.
+--from and a folder that ftown skills backups shows. --dry-run and --json work with every change; --on <peer> makes it on another computer.
 
   --bridge <peer>    Another computer of this account (id, id prefix or name; see ftown bridges)
                      With share: the computers that get the skill of this one. With diff: the one to compare with.
@@ -160,7 +163,7 @@ export async function runSkills(raw: string[], deps: Deps = {}): Promise<number>
   const err = deps.err ?? console.error;
   if (!raw.length || raw.includes('--help') || raw.includes('-h')) { out(skillsUsage); return 0; }
   if (raw[0] === 'sync') return (await import('./skills-change-cli.js')).runSkillSync(raw, deps, out, err);
-  if (['share', 'unshare', 'remove', 'diff', 'pick'].includes(raw[0])) return (await import('./skills-change-cli.js')).runSkillChange(raw, deps, out, err);
+  if (['share', 'unshare', 'remove', 'diff', 'pick', 'backups'].includes(raw[0])) return (await import('./skills-change-cli.js')).runSkillChange(raw, deps, out, err);
   let options: Options;
   try { options = parse(raw); }
   catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }

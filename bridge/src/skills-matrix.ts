@@ -1,4 +1,4 @@
-import type { Skill, SkillSyncState, SkillChangeAnswer, SkillInventory, SkillSource, SkillState, SkillReach } from './skills-protocol.js';
+import type { Skill, SkillSyncState, SkillChange, SkillChangeAnswer, SkillInventory, SkillSource, SkillState, SkillReach } from './skills-protocol.js';
 
 /** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
 export interface SkillComputer {
@@ -141,3 +141,9 @@ export const SKILL_SYNC_TEXT: Record<SkillSyncState, string> = {
 };
 /** Whether the user has to choose between two versions. */
 export const needsPick = (state: SkillSyncState): boolean => state === 'conflict' || state === 'different' || state === 'here';
+
+/** Why an earlier version is not in use any more. `by`: name of the computer whose version came instead. */
+export const SKILL_BACKUP_TEXT = (action: SkillChange | undefined, by: string | undefined): string => {
+  const what = action === 'remove' ? 'removed' : action === 'unshare' ? 'replaced when sharing ended' : by ? 'replaced' : action === 'share' ? 'replaced when it was shared here' : 'replaced';
+  return !by ? what : action === 'share' ? `replaced by the version of ${by}` : `${what}, by ${by}`;
+};

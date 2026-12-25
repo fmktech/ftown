@@ -10,7 +10,7 @@ import { SkillRefused, type SkillTree } from './skill-tree.js';
 import { compareCounters, decide, endedApart, isFor, isHidden, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
-import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
+import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillBackupsAnswer, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
 
 export interface SyncPeer { bridgeId: string; label: string }
 /** The paired computers and the links to them. */
@@ -478,7 +478,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       clearTimeout(end);
     },
     /** Every change by the user goes through here: names become ids, and the other computers hear of it at once. */
-    async request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer> {
+    async request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer | SkillBackupsAnswer> {
+      if (request.action === 'backups') return sharing.request(request);
       if (request.action === 'diff') return request.against === undefined ? sharing.request(request) : compare(request.name, request.against);
       const listed = Array.isArray(request.computers) ? (await sharing.sync.current('look')).skills.find(skill => skill.name === request.name)?.computers : undefined;
       // One that is not paired any more can stay on the list, so that the others can still be changed.

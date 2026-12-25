@@ -251,10 +251,25 @@ test('two computers from the command line: share with all, who changed it, a que
   await b.cli('sync');
   assert.match((await a.cli('list')).out, /pdf is synced with laptop, studio\.[^]*studio: in sync/);
 
+  // Studio took the version of laptop with the pick above, and once an edit of it before.
+  await a.write('.ftown/shared-skills/pdf/SKILL.md', text('five'));
+  await a.cli('sync');
+  const earlier = (await b.cli('backups', 'pdf')).out;
+  assert.match(earlier, /^Earlier versions of pdf, newest first:\n {2}\d{4}-\d\d-\d\d \d\d:\d\d {2}replaced by the version of laptop \(2 files, \d+ B\)\n {4}~\/\.ftown\/skill-backups\/pdf\/[^/]+\/shared\n/);
+  const [, path] = /--from (\S+)$/.exec(earlier)!;
+  assert.match((await b.cli('diff', 'pdf', '--from', path)).out, /-five\n.*\+four/s);
+  assert.match((await b.cli('share', 'pdf', '--from', path)).err, /use --yes to share it/);
+  assert.equal((await b.cli('share', 'pdf', '--from', path, '--yes')).status, 0);
+  await b.cli('sync');
+  assert.match((await a.cli('backups', 'pdf')).out, /replaced by the version of studio/);
+  assert.match((await b.cli('backups', 'nothing')).out, /^No earlier versions of nothing\.$/);
+  for (const bad of [['backups', 'pdf', '--yes'], ['backups', 'pdf', '--from', '~/x'], ['backups', 'a', 'b'], ['diff', 'pdf', '--from', '~/x', '--bridge', 'laptop']]) assert.equal((await b.cli(...bad)).status, 1, bad.join(' '));
+
   const end = await a.cli('remove', 'pdf', '--all', '--yes');
   assert.match(end.out, /This deletes pdf on every computer that syncs it[^]*pdf is removed\. The other computers follow/);
   await a.cli('sync');
   assert.match((await b.cli('list')).out, /No skills found/);
+  assert.match((await b.cli('backups')).out, /^pdf: \d+ earlier versions, the last from .*; the skill is not here any more\n/);
   assert.match((await b.cli('pick', 'pdf', 'here')).err, /nothing to pick/);
 });
 
