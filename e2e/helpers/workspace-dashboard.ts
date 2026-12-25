@@ -2,31 +2,16 @@ import { expect } from "@playwright/test";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { CENTRIFUGO_WS_URL, E2E_DIR, UI_BASE_URL } from "./config";
+import { freePorts } from "../scripts/free-ports.mjs";
 
 const execute = promisify(execFile);
 const cli = join(process.env.E2E_WORKSPACE_BRIDGE_PACKAGE ?? join(E2E_DIR, "../bridge"), "dist/ftown-cli.js");
-
-async function ports(count: number) {
-  const servers = Array.from({ length: count }, () => createServer());
-  try {
-    return await Promise.all(servers.map(async server => {
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      const address = server.address();
-      if (!address || typeof address === "string") throw new Error("Missing fixture port");
-      return address.port;
-    }));
-  } finally {
-    await Promise.all(servers.filter(s => s.listening).map(s => new Promise<void>(resolve => s.close(() => resolve()))));
-  }
-}
 
 async function stop(proc: ChildProcess) {
   if (proc.exitCode !== null || proc.signalCode !== null) return;
@@ -53,7 +38,7 @@ export async function withWorkspaceBridges(run: (fixture: {
   const processes: ChildProcess[] = [];
   const sockets: NodeJS.ProcessEnv[] = [];
   try {
-    const reserved = await ports(6);
+    const reserved = await freePorts(6);
     async function owner(label: string, index: number) {
       const home = join(root, String(index));
       const tmux = join(home, "tmux");

@@ -3,13 +3,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync, readdirSync } from 'node:fs';
+import { createServer } from 'node:net';
 import * as nodeCrypto from 'node:crypto';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
 import * as realConfigEnv from '../../scripts/test-env/real-config-env.mjs';
+import { freePorts } from './free-ports.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const require = createRequire(path.join(repo, 'ui/package.json'));
@@ -147,10 +150,23 @@ function fragment(file, from, to) {
 }
 
 test('start-services reads plain port numbers when the caller forces colour', () => {
-  const ports = fragment('e2e/scripts/start-services.sh', 'workspace_ports=(', '\nJS\n))');
+  const ports = fragment('e2e/scripts/start-services.sh', 'workspace_ports=(', ' 6))');
   const output = execFileSync('bash', ['-c', `set -euo pipefail\n${ports}\nprintf '%s\\n' "\${workspace_ports[@]}"`],
-    { encoding: 'utf8', env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, FORCE_COLOR: '1' } });
+    { encoding: 'utf8', env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, FORCE_COLOR: '1', E2E_DIR: path.join(repo, 'e2e') } });
   assert.match(output, /^(\d+\n){6}$/);
+  const numbers = output.trim().split('\n').map(Number);
+  assert.equal(new Set(numbers).size, 6);
+  assert.ok(numbers.every(port => port >= 10_100 && port < 20_000), output);
+});
+
+test('freePorts goes on after a taken port and reports any other error', async t => {
+  const [taken, free] = await freePorts(2);
+  const server = createServer().listen(taken);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const picks = [taken, free];
+  assert.deepEqual(await freePorts(1, () => picks.shift()), [free]);
+  await assert.rejects(freePorts(1, () => 70_000), { code: 'ERR_SOCKET_BAD_PORT' });
 });
 
 test('capture settings survive env.sh and the Playwright config', () => {
