@@ -16,12 +16,13 @@ async function world(t: TestContext) {
   const base = mkdtempSync(join(tmpdir(), 'ftown-remote-clock-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const brokerNow = Math.floor(Date.now() / 1000) * 1000;
-  const w = { ahead: 0, accepted: [] as string[], refused: 0 };
+  const w = { ahead: 0, accepted: [] as string[], refused: 0, cancelled: false };
   t.mock.method(Date, 'now', () => brokerNow + w.ahead);
   t.mock.method(globalThis, 'fetch', async (_url: URL, init: RequestInit) => {
     const message = parseRemoteInviteSignal(JSON.parse(String(init.body)), brokerNow);
     const headers = { date: new Date(brokerNow).toUTCString() };
     if (!message) { w.refused++; return Response.json({ error: 'invalid_request' }, { status: 400, headers }); }
+    if (w.cancelled) return Response.json({ error: 'signal_unavailable' }, { status: 409, headers });
     if (!w.accepted.includes(message.type)) w.accepted.push(message.type);
     return Response.json(message.type.startsWith('read-') ? { frame: null } : { accepted: true }, { headers });
   });
@@ -43,11 +44,12 @@ async function world(t: TestContext) {
   });
 }
 
-for (const ahead of [1_000, 5_000, 9_000, -5_000, -15_000]) {
-  test(`a remote invitation works when the computers' clocks are ${Math.abs(ahead) / 1000} s ${ahead > 0 ? 'ahead of' : 'behind'} the broker`, options, async t => {
+// The inviting computer may be up to 10 s ahead; the joining one from 25 s behind to 5 s ahead.
+for (const [inviting, joining] of [[1_000, 1_000], [5_000, 5_000], [9_000, 0], [0, -20_000], [-60_000, -24_000]]) {
+  test(`a remote invitation works with the inviting clock ${inviting / 1000} s and the joining clock ${joining / 1000} s from the broker's`, options, async t => {
     const w = await world(t);
-    w.ahead = ahead;
-    await w.invite(); await w.join();
+    w.ahead = inviting; await w.invite();
+    w.ahead = joining; await w.join();
     assert.equal(w.refused, 0);
     assert.deepEqual(w.accepted.filter(type => type !== 'cancel'), ['open', 'read-offer', 'offer', 'read-answer']);
   });
@@ -66,4 +68,11 @@ test('a clock that is behind is named to the person who joins', options, async t
   await assert.rejects(w.join(), { message: "This computer's clock is about 30 seconds behind. Set it and try again." });
   w.ahead = -4 * 60_000;
   await assert.rejects(w.join(), /clock is behind the clock of the computer that issued the invitation/);
+});
+
+test('a clock is not blamed for an invitation that was cancelled', options, async t => {
+  const w = await world(t);
+  await w.invite();
+  w.ahead = -15_000; w.cancelled = true;
+  await assert.rejects(w.join(), { message: 'Remote enrollment signal slot is unavailable' });
 });

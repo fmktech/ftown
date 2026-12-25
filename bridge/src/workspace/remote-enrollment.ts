@@ -122,12 +122,15 @@ function signalUntil(expiresAt: number, signal?: AbortSignal): AbortSignal {
 
 /** The broker measures expiry by its own clock and grants no more than its limit. Asking for less leaves room for a clock that is ahead. */
 const CLOCK_ROOM_MS = 10_000;
+/** An offer lives only 30 seconds: what a clock that is ahead gains here, a clock that is behind loses. */
+const OFFER_CLOCK_ROOM_MS = 5_000;
 
-/** The usual cause of a refusal while the network works, and the only one the person can fix. */
+/** The broker answers 400 to a time it does not accept. A slot that was cancelled or has expired gets another answer. */
 function clockProblem(response: Response): string | undefined {
+  if (response.status !== 400) return undefined;
   const brokerTime = Date.parse(response.headers.get('date') ?? '');
   const ahead = Date.now() - brokerTime;
-  if (!(Math.abs(ahead) > CLOCK_ROOM_MS)) return undefined;
+  if (!(Math.abs(ahead) >= OFFER_CLOCK_ROOM_MS)) return undefined;
   const seconds = Math.round(Math.abs(ahead) / 1000), minutes = Math.round(seconds / 60);
   return `This computer's clock is about ${seconds < 90 ? `${seconds} seconds` : `${minutes} minutes`} ${ahead > 0 ? 'ahead' : 'behind'}. Set it and try again.`;
 }
@@ -320,7 +323,7 @@ export async function joinRemoteWorkspace(dir: string, file: string, options: Na
   try {
     const sdp = await peer.gather('offer');
     const pairId = randomUUID();
-    const expiresAt = Math.min(invite.expiresAt, Date.now() + SIGNAL_TTL_MS - CLOCK_ROOM_MS);
+    const expiresAt = Math.min(invite.expiresAt, Date.now() + SIGNAL_TTL_MS - OFFER_CLOCK_ROOM_MS);
     const offer = sealRendezvousDescription(invite.workspaceId, {
       type: 'offer', from: invite.applicant, to: invite.writer, id: invite.slot, expiresAt,
     }, { pairId, sdp }, local.key, invite.kem);
