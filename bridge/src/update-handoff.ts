@@ -349,11 +349,13 @@ interface WayBack { goBack(version: string, home: string): { version: string } |
 async function quietly(what: string, action: () => unknown): Promise<void> {
   try { await action(); } catch (error) { console.error(`[Update] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
 }
+/** Ended by `ftown stop`, or by a signal with which people and programs stop one, whether it listened already (130 and 143 are its answer to a second one) or not. */
+const wasStopped = ({ exitCode, signalCode }: ChildProcess): boolean => [0, 130, 143].includes(exitCode ?? -1) || ['SIGINT', 'SIGTERM', 'SIGHUP'].includes(signalCode ?? '');
 /** The same bridge again, like any start by hand: it has no part in this update, so nobody waits for it or ends it for being slow. */
 async function startPlain(start: () => ChildProcess, again: number): Promise<ChildProcess> {
   const child = start();
   child.once('error', () => undefined);
-  if (!await endsWithin(child, again)) return child;
+  if (!await endsWithin(child, again) || wasStopped(child)) return child;
   console.error('[Update] The bridge ended at once; it is started one more time.');
   return start();
 }

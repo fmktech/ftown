@@ -17,6 +17,9 @@ interface Options { broken?: Broken; /** Code of the old bridge between the comm
 
 /** The real helper between a stand-in for the old bridge, which has its files, and the real bridges it starts. The package is this one with another number. */
 async function updated(t: TestContext) {
+  let helpers = (): number[] => [];
+  // Before the bridges are ended: a helper that lives on would start one more.
+  t.after(() => { for (const pid of helpers()) try { process.kill(pid, 'SIGKILL'); } catch { /* It has just ended. */ } });
   const f = await installation(t);
   // Everything here finds this one: no test bridge may see the tmux server of the computer.
   writeFileSync(join(f.bin, 'tmux'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -34,8 +37,10 @@ async function updated(t: TestContext) {
   assert.equal((await f.cli(['stop'])).code, 0);
   const updates = join(f.ftown, 'updates'), folders = () => Object.fromEntries(['', '-next', '-previous', '-saving', '-saved', '-failed'].flatMap(name => { const version = wholeVersion(join(f.ftown, `cli${name}`)); return existsSync(join(f.ftown, `cli${name}`)) ? [[`cli${name}`, version]] : []; }));
   const receipt = () => (JSON.parse(readFileSync(join(updates, 'operation.json'), 'utf8')) as UpdateReceipt).operation;
-  const helpers = () => execFileSync('ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\n').filter(line => line.includes(`${updates}/`)).map(line => Number.parseInt(line, 10));
-  t.after(() => { for (const pid of helpers()) try { process.kill(pid, 'SIGKILL'); } catch { /* It has just ended. */ } });
+  const processes = (...parts: string[]) => execFileSync('ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\n').filter(line => parts.every(part => line.includes(part))).map(line => Number.parseInt(line, 10));
+  helpers = () => processes(`${updates}/`);
+  /** The bridge that a way back starts; the one of the new version has other options. */
+  const backAgain = () => processes(f.installed, '--foreground --no-update --allow-updates')[0];
   const run = async ({ broken = {}, ending = '', times = {}, cwd = f.root, background = true, from = old, to = NEW, cancel = false }: Options) => {
     const operationId = randomUUID(), jobDir = join(updates, operationId), modules = join(jobDir, 'install/node_modules'), packageRoot = join(modules, 'ftown'), code = join(f.ftown, 'cli/dist');
     const bridge = join(f.root, 'old-bridge.mjs');
@@ -100,7 +105,7 @@ async function updated(t: TestContext) {
     assert.equal(again.code, 0, again.output);
     assert.equal((await ready()).version, version);
   };
-  return { ...f, old, run, ready, good, done, folders, receipt, helpers, launches: (): { pid: number; managed: boolean; background: boolean }[] => existsSync(launches) ? readFileSync(launches, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [], attempt: () => { try { return JSON.parse(readFileSync(join(f.ftown, 'update-attempt.json'), 'utf8')) as { version: string; starts?: number }; } catch { return null; } } };
+  return { ...f, old, run, ready, good, done, folders, receipt, helpers, backAgain, launches: (): { pid: number; managed: boolean; background: boolean }[] => existsSync(launches) ? readFileSync(launches, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [], attempt: () => { try { return JSON.parse(readFileSync(join(f.ftown, 'update-attempt.json'), 'utf8')) as { version: string; starts?: number }; } catch { return null; } } };
 }
 const limit = { skip, timeout: 300_000 };
 
@@ -134,6 +139,29 @@ for (const [what, broken, reason, times] of [
   assert.match(f.receipt().error!, reason);
   assert.match(f.receipt().error!, new RegExp(`${f.old.replaceAll('.', '\\.')} is running again`));
   assert.equal(f.attempt()!.version, NEW);
+});
+
+test('a bridge that is back is started once more when it crashes, and never when somebody stops it', limit, async t => {
+  const f = await updated(t), again = /it is started one more time/g, broken = { start: 'process.exit(1);' }, times = { again: 60_000 };
+  await f.run({ broken, times });
+  let { pid } = await f.ready(); await f.settled();
+  assert.equal(f.helpers().length, 1, 'it is still watched');
+  process.kill(pid, 'SIGKILL');
+  ({ pid } = await f.ready(pid)); await f.done(); await f.settled();
+  assert.equal((await f.cli(['stop'])).code, 0);
+  for (const [how, stop] of [
+    ['ftown stop', async () => { await f.settled(); assert.equal((await f.cli(['stop'])).code, 0); }],
+    ['SIGTERM', async () => { process.kill((await f.ready(pid)).pid, 'SIGTERM'); }],
+    ['SIGINT', async () => { process.kill((await f.ready(pid)).pid, 'SIGINT'); }],
+    // It has just begun and does not listen to signals yet, so they end it directly.
+    ...(['SIGTERM', 'SIGINT', 'SIGHUP'] as const).map(signal => [`${signal} before it is ready`, async () => { process.kill(await f.until('it begins', f.backAgain), signal); }] as const),
+  ] as const) {
+    await f.run({ broken, times });
+    if (how === 'ftown stop') await f.ready(pid);
+    await stop();
+    await f.done();
+    assert.deepEqual([f.bridges(), f.log().match(again)?.length], [[], 1], how);
+  }
 });
 
 test('the old bridge is told to end when it hangs, and its folder may be gone', limit, async t => {
