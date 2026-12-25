@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Opening, ReloadButton } from '@/components/StartGuard';
+import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
 import { startGuard } from '@/lib/start-guard';
 import { StorageSilentError } from '@/lib/storage-wait';
 import { PasteInvitation } from './PasteInvitation';
@@ -323,6 +323,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
               await deleteDevice(device.workspaceId); location.replace(location.pathname);
             });
           }}>Remove local enrollment</button>
+          <CopyStartDetails />
         </details>}
         {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={acceptRoster}
           onConnected={openDashboard} onCancel={cancelSelection} />}

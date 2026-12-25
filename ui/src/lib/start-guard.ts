@@ -7,6 +7,11 @@
  *
  * It also keeps a small note on this device about the last starts: when, how far, which kind of error. No text of an
  * error, no names, no addresses. Nothing sends it anywhere; the user can copy it.
+ *
+ * To read it: `step` is how far a start came. `away` later than `back`, or without it: the page never came back from the
+ * background. `back` later than `away`: it came back and was left while in front. `drawn: false`: the browser did not
+ * draw the page after the start, or after it came back. `drawn: true` only says that frames ran, not that something was
+ * to be seen: the screen can still have been dark.
  */
 export type StartStep = "page" | "app" | "storage" | "computers" | "dashboard";
 export type StartProblem = "slow" | "failed" | "storage" | "crashed";
@@ -51,7 +56,7 @@ export const startGuardScript = (build: string) => `(() => {
   let standalone = false;
   try { standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches; } catch {}
   const mine = { id, at: time(), build: ${JSON.stringify(build)}, app: standalone ? 'installed' : 'browser',
-    saved: !!(navigator.serviceWorker && navigator.serviceWorker.controller), step: 'page', errors: [] };
+    saved: !!(navigator.serviceWorker && navigator.serviceWorker.controller), step: 'page', drawn: false, errors: [] };
   const read = () => { try { const list = JSON.parse(localStorage.getItem(NOTE)); return Array.isArray(list) ? list : []; } catch { return []; } };
   const write = () => { try { localStorage.setItem(NOTE, JSON.stringify([mine, ...read().filter(item => item && item.id !== id)].slice(0, 5))); } catch {} };
   const note = (kind, error) => {
@@ -156,6 +161,16 @@ export const startGuardScript = (build: string) => `(() => {
     } else if (!(from instanceof Element)) note('error', event.error);
   }, true);
   addEventListener('unhandledrejection', event => note('promise', event.reason));
-  document.addEventListener('visibilitychange', () => { mine[document.visibilityState === 'hidden' ? 'away' : 'back'] = time(); write(); });
-  write();
+  // The second frame begins only when the first one is done.
+  let turn = 0;
+  const drawing = () => {
+    const now = ++turn;
+    mine.drawn = false; write();
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (now === turn) { mine.drawn = true; write(); } }));
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { mine.away = time(); write(); }
+    else { mine.back = time(); drawing(); }
+  });
+  drawing();
 })();`;

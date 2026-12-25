@@ -29,6 +29,10 @@ beforeEach(() => {
   vi.useFakeTimers(); listeners = new AbortController(); visibility = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
+  // A page that was left hears nothing any more.
+  const listen = document.addEventListener.bind(document);
+  vi.spyOn(document, "addEventListener").mockImplementation((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) =>
+    listen(type, listener, { ...(typeof options === "object" ? options : { capture: options }), signal: listeners.signal }));
 });
 afterEach(() => {
   listeners.abort(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); reload.mockReset();
@@ -189,4 +193,27 @@ it("notes the last five starts without any text of an error or address, and copi
   expect(notes[0]).toMatchObject({ build: "build-1", step: "computers",
     errors: [{ kind: "error", name: "TypeError", places: ["/_next/static/chunks/app/page-1a2b.js:12:345"] }] });
   expect(localStorage.getItem(START_NOTE_KEY)).not.toMatch(/Anna|private\.example/);
+});
+
+it("tells a start that was left in the dark from a good one, after a later start that works", async () => {
+  const leave = () => { listeners.abort(); listeners = new AbortController(); vi.clearAllTimers(); visibility = "visible"; };
+  const later = (ms = 1_000) => vi.advanceTimersByTimeAsync(ms);
+  const good = (guard: ReturnType<typeof open>) => { guard.started(); guard.step("dashboard"); };
+
+  open(); await later(); leave(); // Dark from the beginning.
+  good(open()); await later(); show("hidden"); leave(); // Thrown out in the background.
+  good(open()); await later(); show("hidden"); await later(); show("visible"); leave(); // Came back, and was never drawn.
+  good(open()); await later(); show("hidden"); await later(); show("visible"); await later(); leave(); // Came back well.
+  const guard = open(); good(guard); await later();
+
+  const [now, cameBack, dark, thrownOut, never] = JSON.parse(guard.details());
+  expect(never).toMatchObject({ step: "page", drawn: true });
+  expect(never).not.toHaveProperty("away");
+  expect(thrownOut).toMatchObject({ step: "dashboard", drawn: true, away: expect.any(String) });
+  expect(thrownOut).not.toHaveProperty("back");
+  expect(dark).toMatchObject({ step: "dashboard", drawn: false });
+  expect(dark.back > dark.away).toBe(true);
+  expect(cameBack).toMatchObject({ step: "dashboard", drawn: true });
+  expect(cameBack.back > cameBack.away).toBe(true);
+  expect(now).toMatchObject({ step: "dashboard", drawn: true, errors: [] });
 });

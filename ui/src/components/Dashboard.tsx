@@ -23,6 +23,7 @@ import { CreateSessionOptions, useSessions } from "@/hooks/useSessions";
 import { useBridgeRpc } from "@/hooks/useBridgeRpc";
 import { useSessionClipboard } from "@/hooks/useSessionClipboard";
 import { CopyModeSetting } from "./TerminalClipboardNotices";
+import { CopyStartDetails } from "./StartGuard";
 import { useBridges } from "@/hooks/useBridges";
 import { deriveOfflineBridges, offlineNotice, reachableBridgeIds } from "@/lib/session-reachability";
 import { sessionLineage } from "@/lib/session-lineage";
@@ -1173,6 +1174,7 @@ PY`;
             </HeaderTooltip>}
             <p className="text-xs text-[var(--text-muted)] md:hidden">{workspaceStatus ?? (localMode ? `This computer: ${connectionStatus}` : `Cloud: ${connectionStatus}`)} · Selected terminal: {workspacePath && selectedTransportMode === "local" ? "Workspace session" : selectedTransportMode === "local" ? "Local" : selectedTransportMode === "direct" ? "P2P" : selectedTransportMode === "centrifugo" ? "Solo hub" : selectedTransportMode === "unavailable" ? "no data connection" : "none / connecting"}{connectionError ? ` · ${connectionError}` : ""}</p>
             <CopyModeSetting clipboard={sessionClipboard} className="min-h-11 md:hidden" />
+            <CopyStartDetails className="md:hidden" />
             <HeaderTooltip label="FTown on GitHub" className="hidden md:flex">          <a
             href="https://github.com/fmktech/ftown"
             target="_blank"

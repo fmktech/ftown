@@ -36,6 +36,23 @@ export function ReloadButton() {
   </>;
 }
 
+/** The note about the last starts, also after a restart that worked. */
+export function CopyStartDetails({ className = "" }: { className?: string }) {
+  const [status, setStatus] = useState("");
+  const [text, setText] = useState("");
+  const copy = async () => {
+    const details = startGuard()?.details() ?? "[]";
+    try { await navigator.clipboard.writeText(details); setText(""); setStatus("Copied."); }
+    catch { setText(details); setStatus("Could not copy. Select the text below."); }
+  };
+  return <div className={className}>
+    <button type="button" className="btn-ghost min-h-11" onClick={() => void copy()}>Copy start details</button>
+    <p className="text-xs text-[var(--text-muted)]">The last starts: times, steps, version, browser or installed app, and the kind and place of errors in ftown. No names or content. They stay on this device until you paste them.</p>
+    {status && <p role="status" className="text-xs">{status}</p>}
+    {text && <pre className="max-h-40 select-text overflow-auto whitespace-pre-wrap text-xs">{text}</pre>}
+  </div>;
+}
+
 /** What a screen shows while it waits. It never stays without a way out. */
 export function Opening({ children }: { children: string }) {
   const slow = useVisibleSeconds(10);
