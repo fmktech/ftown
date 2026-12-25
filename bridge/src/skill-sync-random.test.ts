@@ -43,6 +43,11 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   /** Texts that were known where the skill was removed. */ const gone = new Set<string>();
   /** Deleted by its user while no other computer offered it, and shared by nobody since. */ const deleted = new Set<string>();
   /** Lost its record and has not left since: a new computer for the others, so it gets what is shared with all. */ const unknown = new Set<string>();
+  /**
+   * A copy that no other computer has any more is shared with them again as it is: its files are those of the version with this text that ended here, and what was made
+   * from that one goes on. Chosen from the backups and shared in one step it is a new choice, and keeps its own name only.
+   */
+  const sharedAgain = (id: string) => { names[id] = new Set([...names[id], ...called(last[id]!).filter(name => [...names[id]].some(mine => after.get(mine)!.has(name)))]); knew[id] = names[id]; };
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
   /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string; names: string[] }> = {};
   /** With whom it shared when it left: sharing again goes on from there, so whoever is not chosen then is off the list. */ const before: Record<string, 'all' | string[]> = {};
@@ -87,8 +92,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     let what = '';
     try {
       if (op < 4) { const has = await one.has(); if (has === null) continue; const text = `t${++n}`; what = `${id} edits ${has} -> ${text}`; await one.edit(text); after.set(text, olderThan(names[id])); holds(id, text, [text]); if (random(2)) await one.now().catch(() => {}); }
-      else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { if (!ids.some(by => unheard[by].has(id))) out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); unheard[id].clear(); if (!was) fresh.add(id); }
-      else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; await one.share('all'); chosenByAll(id); if (!was) fresh.add(id); }
+      else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { if (!ids.some(by => unheard[by].has(id))) out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); unheard[id].clear(); if (!was) fresh.add(id); if (to !== 'here' && !list.length) sharedAgain(id); }
+      else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; const list = await one.list(); await one.share('all'); chosenByAll(id); if (!was) fresh.add(id); if (!list.length) sharedAgain(id); }
       else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); unheard[id].clear(); before[id] = list; fresh.delete(id); unknown.delete(id); }
       else if (op === 7) { what = `${id} ends everywhere`; const action = random(2) ? 'unshare' : 'remove'; what = `${id} ends everywhere (${action})`; const has = await one.has(); await one.end(action, true); unheard[id].clear(); fresh.clear(); if (action === 'remove' && has !== null) { for (const name of olderThan(names[id])) gone.add(name); back = true; } }
       else if (op === 8) { what = `${id} away or back`; net.away.has(id) ? net.away.delete(id) : net.away.add(id); }
@@ -126,7 +131,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       else if (op >= 12) {
         const { versions } = await one.ask({ action: 'backups', name: 'pdf' }) as SkillBackupsAnswer;
         if (!versions.length) continue;
-        const { id: backup, path } = versions[random(versions.length)], had = await one.has(), was = await one.shared() !== null;
+        const { id: backup, path } = versions[random(versions.length)], had = await one.has(), was = await one.shared() !== null, list = await one.list();
         const text = (await readFile(join(one.home, path.slice(2), 'SKILL.md'), 'utf8')).replace(/^---[^]*---\n/, '').trim();
         const all = random(2) === 1;
         what = `${id} ${had === null ? 'brings back' : `replaces ${had} by`} the earlier ${text}, ${all ? 'shares it with all' : 'for whom it was'}`;
@@ -136,7 +141,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         // The version it has is no edit: what was made from it goes on.
         if (!same.length) after.set(name, had === null ? new Set([...olderThan(knew[id]), ...gone]) : olderThan(names[id]));
         holds(id, await one.has(), same.length ? same : [name]);
-        if (all) { chosenByAll(id); if (!was) fresh.add(id); } else out.delete(id);
+        if (all) { chosenByAll(id); if (!was) fresh.add(id); if (had === text && !list.length) sharedAgain(id); } else out.delete(id);
         used[had === null ? 'back' : 'earlier']++;
       }
       else { what = `exchange`; }
