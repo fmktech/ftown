@@ -33,8 +33,9 @@ for (const [name, sequence, cursor] of [
   // Files of a session are found by its id, also by another run on this computer.
   const id = randomUUID();
   const root = await mkdtemp(join(tmpdir(), 'ftown-redraw-'));
-  const previous = process.env.TMUX_TMPDIR;
-  process.env.TMUX_TMPDIR = root;
+  // The runner writes tmux's options into the home folder, which must not be the real one.
+  const previous = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, HOME: process.env.HOME };
+  Object.assign(process.env, { TMUX_TMPDIR: root, HOME: root });
   const runner = new ProcessRunner(), manager = new TerminalManager(), viewers: InstanceType<typeof xterm.Terminal>[] = [];
   const toViewers = (_id: string, data: string) => { for (const viewer of viewers) viewer.write(data); };
   let raw = '';
@@ -48,7 +49,7 @@ for (const [name, sequence, cursor] of [
   t.after(async () => {
     await output.stop();
     try { execFileSync('tmux', ['-L', 'ftown', 'kill-server'], { env: process.env, stdio: 'ignore' }); } catch { /* It never started. */ }
-    if (previous === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = previous;
+    for (const [name, value] of Object.entries(previous)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     await rm(root, { recursive: true, force: true });
   });
   // Mouse with movement in the SGR format. A change of size would be written on the screen.
