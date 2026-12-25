@@ -70,37 +70,44 @@ test('a version that was replaced is kept while no setup ended well: a second at
   assert.deepEqual(f.folders(), { cli: '3.0.0', previous: '1.0.0', failed: '2.0.0' });
 });
 
-/** Every combination of the folders. `n`: not there, `b`: not whole, `w`: whole. */
-test('which folder wins, for every combination', t => {
-  const f = fixture(t); f.install('1.0.0');
-  const versions = { cli: '1.0.1', next: '1.0.2', previous: '1.0.3', saved: '1.0.4', failed: '1.0.5' }, template = f.folder('cli');
-  renameSync(template, join(f.root, 'template'));
-  const make = (name: RuntimeFolder, state: string) => {
+/** Every combination of the folders, `n`: not there, `b`: not whole, `w`: whole; each with data that all can read, that none can, and that only one can. */
+test('which folder wins, for every combination, and that the winner is there afterwards', t => {
+  const f = fixture(t); mkdirSync(f.ftown, { recursive: true });
+  const names = ['cli', 'next', 'previous', 'saved', 'failed'] as const, versions = { cli: '1.0.1', next: '1.0.2', previous: '1.0.3', saved: '1.0.4', failed: '1.0.5' };
+  const known = [...SETUP_MIGRATION_IDS], later = [...known, 'later-v1'];
+  const make = (name: RuntimeFolder & keyof typeof versions, state: string, migrations: string[]) => {
     if (state === 'n') return;
     mkdirSync(join(f.folder(name), 'dist'), { recursive: true });
     writeFileSync(join(f.folder(name), 'package.json'), JSON.stringify({ version: versions[name] }));
     if (state === 'w') writeFileSync(join(f.folder(name), 'dist/ftown-cli.js'), 'x');
-    writeFileSync(join(f.folder(name), 'installation.json'), JSON.stringify({ schema: 1, packageVersion: versions[name], files: ['package.json', 'dist/ftown-cli.js'] }));
+    writeFileSync(join(f.folder(name), 'installation.json'), JSON.stringify({ schema: 1, packageVersion: versions[name], files: ['package.json', 'dist/ftown-cli.js'], migrations }));
   };
   let checked = 0;
-  for (const cli of 'nbw') for (const next of 'nbw') for (const previous of 'nbw') for (const saved of 'nbw') for (const failed of 'nbw') {
-    const states = { cli, next, previous, saved, failed };
-    for (const [name, state] of Object.entries(states)) make(name as RuntimeFolder, state);
-    const before = f.folders(), winner = cli === 'w' ? null : previous === 'w' ? 'previous' : saved === 'w' ? 'saved' : null;
-    assert.equal(finishExchange(f.home), winner && versions[winner], JSON.stringify(states));
-    const after = f.folders();
-    if (!winner) assert.deepEqual(after, before, JSON.stringify(states));
-    else {
-      assert.equal(after.cli, versions[winner]);
-      assert.equal(after[winner], undefined);
-      assert.equal(after.failed, cli === 'b' ? 'broken' : before.failed, 'what was put aside is still there');
-      assert.equal(after.next, before.next);
+  for (const reader of ['all', 'none', 'next', 'previous', 'saved', 'failed'] as const) {
+    writeSetupState({ schema: 1, completedMigrations: reader === 'all' ? known : later }, f.home);
+    for (const cli of 'nbw') for (const next of 'nbw') for (const previous of 'nbw') for (const saved of 'nbw') for (const failed of 'nbw') {
+      const states = { cli, next, previous, saved, failed }, what = JSON.stringify({ reader, ...states });
+      for (const name of names) make(name, states[name], name === reader ? later : known);
+      const before = f.folders(), reads = (name: string) => reader === 'all' || reader === name;
+      const good = (['previous', 'saved'] as const).filter(name => states[name] === 'w');
+      const winner = cli === 'w' || !good.length ? null : [...good, ...(['failed', 'next'] as const).filter(name => states[name] === 'w')].find(reads) ?? good[0];
+      assert.equal(finishExchange(f.home), winner && versions[winner], what);
+      const after = f.folders();
+      if (!winner) assert.deepEqual(after, before, what);
+      else {
+        // It has moved, the broken one is put aside, and no other whole version is gone except the one put aside before.
+        const expected: Record<string, string> = { ...before, cli: versions[winner] };
+        delete expected[winner];
+        if (cli === 'b') expected.failed = 'broken';
+        assert.deepEqual(after, expected, what);
+      }
+      assert.equal(finishExchange(f.home), null, 'a second time there is nothing to do');
+      assert.deepEqual(readdirSync(f.ftown).filter(name => name.startsWith('cli')).sort(), Object.keys(after).map(name => name === 'cli' ? name : `cli-${name}`).sort(), what);
+      for (const name of names) rmSync(f.folder(name), { recursive: true, force: true });
+      checked++;
     }
-    assert.equal(finishExchange(f.home), null, 'a second time there is nothing to do');
-    for (const name of Object.keys(states)) rmSync(f.folder(name as RuntimeFolder), { recursive: true, force: true });
-    checked++;
   }
-  assert.equal(checked, 243);
+  assert.equal(checked, 6 * 243);
 });
 
 test('a version is whole by its own list, which may be of another version of ftown', t => {

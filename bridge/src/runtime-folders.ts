@@ -9,9 +9,10 @@ import { assertUpdateReservationAllowed } from './update-handoff.js';
 /**
  * The folders of the installed version, all beside each other in ~/.ftown, so that one becomes the other by its name only:
  * `cli` is the installed one, `next` is being filled by a setup, `previous` is the one a setup has just replaced, until that setup
- * has worked, `saved` is the one an update can go back to, and `failed` is one that was put aside.
+ * has worked, `saved` is the one an update can go back to, and `failed` is one that was put aside
+ * (`broken` while `failed` itself is needed).
  */
-export type RuntimeFolder = 'cli' | 'next' | 'previous' | 'saved' | 'failed';
+export type RuntimeFolder = 'cli' | 'next' | 'previous' | 'saved' | 'failed' | 'broken';
 export const runtimeFolder = (folder: RuntimeFolder, home = homedir()): string => join(home, '.ftown', folder === 'cli' ? 'cli' : `cli-${folder}`);
 /** Where to look for a whole version when `cli` is none, best first. The others were never known to work. */
 export const FALLBACK_FOLDERS = ['previous', 'saved'] as const;
@@ -77,8 +78,12 @@ export function finishExchange(home = homedir()): string | null {
   const cli = runtimeFolder('cli', home);
   const found = unfinishedExchange(home);
   if (!found) return null;
-  if (statOf(cli)) { clearFolder(runtimeFolder('failed', home)); renameSync(cli, runtimeFolder('failed', home)); }
+  const failed = runtimeFolder('failed', home), broken = runtimeFolder('broken', home);
+  // The best one can be the one that was put aside: then its name is free only after it has become `cli`.
+  const aside = found.path === failed ? broken : failed;
+  if (statOf(cli)) { clearFolder(aside); renameSync(cli, aside); }
   renameSync(found.path, cli);
+  if (statOf(broken)) { clearFolder(failed); renameSync(broken, failed); }
   return found.version;
 }
 export function unfinishedExchange(home = homedir()): { path: string; version: string } | null {
