@@ -173,8 +173,22 @@ test('share, diff, unshare and remove from the command line: shown first, asked,
   assert.equal((await lstat(join(home, '.claude/skills/pdf'))).isSymbolicLink(), true);
   assert.match((await run(['unshare', 'pdf', '--yes'], ask)).out, /every place has its own copy/);
   await run(['share', 'pdf', '--yes'], ask);
-  assert.match((await run(['remove', 'pdf', '--yes'], ask)).out, /pdf is removed\. Backup, kept/);
+  assert.match((await run(['remove', 'pdf', '--yes'], ask)).out, /pdf is deleted\. Backup, kept/);
   await assert.rejects(lstat(join(home, '.claude/skills/pdf')), /ENOENT/);
+
+  // One that is not shared: from every place or from the named one, and back again.
+  for (const folder of ['.claude', '.codex']) await write(`${folder}/skills/note/SKILL.md`, '---\nname: note\ndescription: d\n---\none\n');
+  const plan = await run(['remove', 'note', '--dry-run'], ask);
+  assert.match(plan.out, /~\/\.claude\/skills\/note: goes to the backup\n {2}~\/\.codex\/skills\/note: goes to the backup/);
+  assert.match((await run(['remove', 'note', '--copy', '.codex/skills/note', '--yes'], ask)).err, /note is not at .*work\/\.codex\/skills\/note|note is not at/);
+  assert.match((await run(['remove', 'note', '--copy', '~/.codex/skills/note', '--yes'], ask)).out, /Left as they are:\n {2}~\/\.claude\/skills\/note: you did not choose it[^]*note is deleted\. Backup/);
+  await run(['remove', 'note', '--yes'], ask);
+  await assert.rejects(lstat(join(home, '.claude/skills/note')), /ENOENT/);
+  const id = /ftown skills restore note --backup (\S+)/.exec((await run(['backups', 'note'], ask)).out)![1];
+  assert.match((await run(['restore', 'note', '--backup', id, '--yes'], ask)).out, /~\/\.claude\/skills\/note: comes back here[^]*note is back where it was\./);
+  assert.equal((await lstat(join(home, '.claude/skills/note'))).isDirectory(), true);
+  assert.match((await run(['restore', 'note'], ask)).err, /--backup is missing; ftown skills backups note shows the ids/);
+  assert.match((await run(['remove', 'note', '--all', '--copy', '~/x'], ask)).err, /Use --copy or --all, not both/);
 });
 
 test('an older computer is named; the peer gets the same request', async () => {
@@ -269,7 +283,7 @@ test('two computers from the command line: share with all, who changed it, a que
   for (const bad of [['backups', 'pdf', '--yes'], ['backups', 'pdf', '--backup', 'x'], ['backups', 'a', 'b'], ['diff', 'pdf', '--backup', 'x', '--bridge', 'laptop'], ['share', 'pdf', '--backup', 'x', '--from', '~/x']]) assert.equal((await b.cli(...bad)).status, 1, bad.join(' '));
 
   const end = await a.cli('remove', 'pdf', '--all', '--yes');
-  assert.match(end.out, /This deletes pdf on every computer that syncs it[^]*pdf is removed\. The other computers follow/);
+  assert.match(end.out, /This deletes pdf on every computer that syncs it[^]*pdf is deleted\. The other computers follow/);
   await a.cli('sync');
   assert.match((await b.cli('list')).out, /No skills found/);
   assert.match((await b.cli('backups')).out, /^pdf: \d+ earlier versions, the last from .*; the skill is not here any more\n/);

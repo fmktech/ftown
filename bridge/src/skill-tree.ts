@@ -10,7 +10,7 @@ const SCRIPT = new Set(['.sh', '.bash', '.zsh', '.fish', '.py', '.js', '.mjs', '
 
 export class SkillRefused extends Error {}
 export interface TreeFile { path: string; bytes: number; script: boolean; mode: number; mtimeMs: number; /** Link text for the copy. */ link?: string }
-export interface SkillTree { root: string; folders: Array<{ path: string; mode: number }>; files: TreeFile[]; bytes: number; hash: string; modifiedAt: number | null; /** Path and hash line of everything that counts as content. */ lines: Array<[path: string, line: string]> }
+export interface SkillTree { root: string; /** Of the folder itself. */ mode: number; /** Pipes, sockets and devices: no copy has them. */ special: string[]; folders: Array<{ path: string; mode: number }>; files: TreeFile[]; bytes: number; hash: string; modifiedAt: number | null; /** Path and hash line of everything that counts as content. */ lines: Array<[path: string, line: string]> }
 
 /** Example files say which settings exist, not what they are. */
 export const isSecretFile = (name: string) => /^\.env(\..+)?$/i.test(name) && !/\.(example|sample|template|dist)$/i.test(name);
@@ -39,7 +39,7 @@ async function hashFile(path: string): Promise<{ hash: string; bytes: number; st
  */
 export async function readTree(path: string, strict: boolean | 'content'): Promise<SkillTree> {
   const root = await realpath(path);
-  const tree: SkillTree = { root, folders: [], files: [], bytes: 0, hash: '', modifiedAt: null, lines: [] };
+  const tree: SkillTree = { root, mode: (await lstat(root)).mode & 0o777, special: [], folders: [], files: [], bytes: 0, hash: '', modifiedAt: null, lines: [] };
   const content: Array<[string, string]> = [];
   const count = (path: string, shown: string, line: string) => { content.push([shown.normalize('NFC'), line]); tree.lines.push([path, line]); };
   const refuse = (text: string) => { if (strict) throw new SkillRefused(text); };
@@ -73,7 +73,7 @@ export async function readTree(path: string, strict: boolean | 'content'): Promi
         tree.files.push({ path: name, bytes: 0, script: false, mode: 0, mtimeMs: info.mtimeMs, link });
         continue;
       }
-      if (!info.isFile()) { refuse(`${shown} is not a file or folder`); continue; }
+      if (!info.isFile()) { refuse(`${shown} is not a file or folder`); tree.special.push(shown); continue; }
       if (tree.bytes + info.size > SHARE_LIMITS.bytes) refuse(`It is larger than ${SHARE_LIMITS.bytes / 1024 ** 2} MB`);
       const { hash, bytes, start } = await hashFile(full);
       tree.bytes += bytes;
@@ -111,9 +111,10 @@ export async function fingerprint(path: string, everything = false): Promise<str
   return `folder ${createHash('sha256').update(lines.sort().join('')).digest('hex')}`;
 }
 
-/** Writes a complete copy to disk before it returns, and compares its content with the original. */
-export async function copyTree(tree: SkillTree, to: string): Promise<void> {
-  await mkdir(to, { mode: 0o755 });
+/** Writes a complete copy to disk before it returns, and compares its content with the original. `mode`: of the folder, when another one than the original's. */
+export async function copyTree(tree: SkillTree, to: string, mode = tree.mode): Promise<void> {
+  // Nobody else looks in before everything has its own mode.
+  await mkdir(to, { mode: 0o700 });
   // A parent comes before what is in it.
   for (const folder of [...tree.folders].sort((a, b) => a.path < b.path ? -1 : 1)) await mkdir(join(to, folder.path), { mode: folder.mode | 0o700 });
   for (const file of tree.files) {
@@ -125,5 +126,8 @@ export async function copyTree(tree: SkillTree, to: string): Promise<void> {
     const handle = await open(target, 'r');
     try { await handle.sync(); } finally { await handle.close(); }
   }
+  // Not left to the umask.
+  for (const folder of tree.folders) await chmod(join(to, folder.path), folder.mode | 0o700);
+  await chmod(to, mode | 0o700);
   if ((await readTree(to, false)).hash !== tree.hash) throw new Error('The skill changed while it was copied; try again');
 }

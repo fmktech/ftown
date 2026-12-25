@@ -64,9 +64,9 @@ export function useBackups(computers: readonly SkillsComputer[], name: string, f
 
 type Kinds = ReturnType<typeof useBackups>;
 interface Props { name: string; computers: readonly SkillsComputer[]; fresh: unknown; send: Send; later: Later; nameOf: (id: string) => string; act: (action: SkillAction) => void;
-  /** How the skill is shared on a computer now. */ sharing: (id: string) => Pick<SkillAction, "shared" | "synced">; /** Whether it is on a computer now. */ here: (id: string) => boolean; /** It is on none. */ removed?: boolean }
+  /** How the skill is shared on a computer now. */ sharing: (id: string) => Pick<SkillAction, "shared" | "synced">; /** Whether it is on a computer now. */ here: (id: string) => boolean; /** Where it is on a computer now. */ placesOn?: (id: string) => readonly string[]; /** It is on none. */ removed?: boolean }
 
-function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing, here, removed, heading }: Props & { heading: (count: number, waiting: boolean) => React.ReactNode }) {
+function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing, here, placesOn, removed, heading }: Props & { heading: (count: number, waiting: boolean, links: number) => React.ReactNode }) {
   const [unfolded, setUnfolded] = useState(false);
   const { known, failed, waiting } = useBackups(computers, name, fresh, send, later, unfolded);
   const [all, setAll] = useState(false);
@@ -79,25 +79,33 @@ function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing
     else if (!same.holders.some(holder => holder.id === id)) same.holders.push({ id, version });
   }
   const versions = [...kept.values()], more = known.reduce((sum, { answer }) => sum + answer.more, 0);
+  const links = known.flatMap(({ id, answer }) => (answer.links ?? []).map(link => ({ id, ...link }))).sort((a, b) => b.at - a.at);
   if (!computers.length) return null;
-  return <details className="skill-earlier" onToggle={event => setUnfolded(event.currentTarget.open)}><summary>{heading(versions.length, waiting)}</summary>
-    {waiting ? <p className="skills-facts" role="status">Looking for earlier versions…</p> : !versions.length && !failed.length && <p className="skills-facts">There are none any more.</p>}
+  return <details className="skill-earlier" onToggle={event => setUnfolded(event.currentTarget.open)}><summary>{heading(versions.length, waiting, links.length)}</summary>
+    {waiting ? <p className="skills-facts" role="status">Looking for earlier versions…</p> : !versions.length && !links.length && !failed.length && <p className="skills-facts">There are none any more.</p>}
     <ul>{versions.slice(0, all ? undefined : FIRST).map(({ version, holders }) => {
       const date = when(version.at);
       // Where the skill is in use now, so that it changes for everyone who has it.
       const synced = holders.find(({ id }) => sharing(id).synced);
       const at = synced ?? holders.find(({ id }) => id === chosen.get(version.hash)) ?? holders.find(({ id }) => here(id)) ?? holders[0];
       const inUse = holders.some(({ version }) => version.current);
-      const go = (kind: "diff" | "share") => act({ kind, name, computer: { id: at.id, name: nameOf(at.id) }, ...sharing(at.id), backup: { id: at.version.id, date, removed } });
+      const go = (kind: "diff" | "share", back = false, on = at) => act({ kind, name, computer: { id: on.id, name: nameOf(on.id) }, ...sharing(on.id), backup: { id: on.version.id, date, removed, ...(back && { back }) } });
+      // Deleted on one computer or in one folder, while the skill is still somewhere else.
+      const lost = removed || !placesOn ? [] : holders.filter(({ id, version }) => version.places && !version.places.some(path => placesOn(id).includes(path)));
+      const own = !!at.version.places;
       return <li key={version.hash}><div><strong><time dateTime={new Date(version.at).toISOString()}>{date}</time></strong>
         <span>{SKILL_BACKUP_TEXT(version.action, version.by && nameOf(version.by)).replace(/^./, first => first.toUpperCase())} · <span className="skill-size">{version.files.toLocaleString()} {version.files === 1 ? "file" : "files"}, {formatBytes(version.bytes)}</span></span>
+        {own && <span>Was in {and(at.version.places!)}</span>}
         <span>Kept on {and(holders.map(({ id }) => nameOf(id)))}</span></div>
-        {inUse ? <span className="skills-changed">Same files as now</span> : <div>
+        {inUse && !lost.length ? <span className="skills-changed">Same files as now</span> : <div>
+          {lost.map(holder => <button key={holder.id} type="button" className="btn-ghost" aria-label={`Bring back ${name} of ${date} on ${nameOf(holder.id)}`} onClick={() => go("share", true, holder)}>Bring back on {nameOf(holder.id)}</button>)}
+          {inUse ? <span className="skills-changed">Same files as now</span> : <>
           {!synced && holders.length > 1 && <select aria-label={`Computer for the version of ${date}`} value={at.id} onChange={event => { const { value } = event.target; setChosen(before => new Map(before).set(version.hash, value)); }}>
             {holders.map(({ id }) => <option key={id} value={id}>{nameOf(id)}</option>)}</select>}
           {here(at.id) && <button type="button" className="btn-ghost" aria-label={`Compare the version of ${date} with the present one`} onClick={() => go("diff")}>Compare</button>}
-          <button type="button" className="btn-ghost" aria-label={removed ? `Bring back ${name} of ${date}` : `Use the version of ${date}`} onClick={() => go("share")}>{removed ? "Bring back" : "Use this version"}</button></div>}</li>;
+          <button type="button" className="btn-ghost" aria-label={removed ? `Bring back ${name} of ${date}` : `Use the version of ${date}`} onClick={() => go("share", removed && own)}>{removed ? "Bring back" : "Use this version"}</button></>}</div>}</li>;
     })}</ul>
+    {!waiting && links.map(({ id, path, link, at }) => <p key={`${id} ${path} ${at}`} className="skills-facts">Deleted link on {nameOf(id)}, {when(at)}: <code>{path}</code> led to <code>{link}</code>, which was not touched.</p>)}
     {!all && versions.length > FIRST && <button type="button" className="btn-ghost" onClick={() => setAll(true)}>Show all {versions.length}</button>}
     {(all || versions.length <= FIRST) && more > 0 && <p className="skills-facts">{more.toLocaleString()} older ones are in ~/.ftown/skill-backups on the computers.</p>}
     {failed.length > 0 && <p className="skills-facts">Not known for {and(failed.map(nameOf))}: it did not answer.</p>}
@@ -116,9 +124,9 @@ export function RemovedSkills({ present, kept, ...props }: Omit<Props, "name" | 
   const names = [...new Set(known.flatMap(({ answer }) => answer.skills.map(skill => skill.name)))].filter(name => !present.has(name) && !known.some(({ answer }) => answer.skills.some(skill => skill.name === name && skill.here))).sort((a, b) => a.localeCompare(b));
   const sizes = known.filter(({ answer }) => answer.bytes > 0);
   return <>
-    {names.length > 0 && <details className="skills-removed"><summary>Removed skills ({names.length})</summary>
+    {names.length > 0 && <details className="skills-removed"><summary>Deleted skills ({names.length})</summary>
       <ul>{names.map(name => <li key={name}><VersionList {...props} name={name} computers={computers.filter(({ id }) => known.some(item => item.id === id && item.answer.skills.some(skill => skill.name === name)))}
-        removed sharing={() => ({})} here={() => false} heading={(count, waiting) => <><span className="skills-name">{name}</span>{!waiting && <span className="skills-changed"> · {count} {count === 1 ? "version" : "versions"}</span>}</>} /></li>)}</ul></details>}
+        removed sharing={() => ({})} here={() => false} heading={(count, waiting, links) => <><span className="skills-name">{name}</span>{!waiting && <span className="skills-changed"> · {!count && links ? links === 1 ? "a link" : `${links} links` : `${count} ${count === 1 ? "version" : "versions"}`}</span>}</>} /></li>)}</ul></details>}
     {sizes.length > 0 && <p className="skills-note">Earlier versions take {and(sizes.map(({ id, answer }) => `${formatBytes(answer.bytes)} on ${nameOf(id)}`))}. ftown deletes none of them.</p>}
   </>;
 }

@@ -11,7 +11,8 @@ export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-br
        ftown skills backups [<name>]
        ftown skills share <name> [--all | --bridge <peer>,… | --only-here] [--from <folder> | --backup <id>] [--harness a,b] [--account x,y]
        ftown skills unshare <name> [--all]
-       ftown skills remove <name> [--all]
+       ftown skills remove <name> [--all | --copy <path>]
+       ftown skills restore <name> --backup <id>
        ftown skills pick <name> here|<peer> [--from <folder>]
        ftown skills sync
 
@@ -23,7 +24,9 @@ share    Keep one copy in ~/.ftown/shared-skills and link it into the folder of 
          or only the chosen ones. Copies that differ: nothing happens until --from names the one to keep.
          With --all or --bridge other computers get it too, and later every edit made on any of them, scripts included
 unshare  Put a real copy back in every place that has the link. This computer stops syncing it; with --all every computer does
-remove   Delete a shared skill and its links, here or with --all on every computer that syncs it
+remove   Delete a skill: a shared one with its links, here or with --all on every computer that syncs it; any other one of
+         yours from every folder of this computer, or only from the places --copy names. Of a link only the link goes
+restore  Put a skill that was not shared back where it was deleted; ftown skills backups shows the ids
 pick     After changes on two computers: keep the version here or that of the named computer, on all of them
 sync     Exchange changes with the other computers now; the bridge does it by itself every 30 seconds
 
@@ -40,6 +43,7 @@ What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it
   --project <folder> Include the skills of this project folder. For this computer alone the current folder is the default;
                      for other computers give an absolute path
   --from <folder>    The copy to share; the others go to the backup
+  --copy <path>      Delete only this copy or link; can be given several times
   --backup <id>      An earlier version, as ftown skills backups names it
   --account <ids>    Only these Claude and Codex accounts (default: all; see ftown accounts list)
   --dry-run          Show what would change, and change nothing
@@ -164,7 +168,7 @@ export async function runSkills(raw: string[], deps: Deps = {}): Promise<number>
   const err = deps.err ?? console.error;
   if (!raw.length || raw.includes('--help') || raw.includes('-h')) { out(skillsUsage); return 0; }
   if (raw[0] === 'sync') return (await import('./skills-change-cli.js')).runSkillSync(raw, deps, out, err);
-  if (['share', 'unshare', 'remove', 'diff', 'pick', 'backups'].includes(raw[0])) return (await import('./skills-change-cli.js')).runSkillChange(raw, deps, out, err);
+  if (['share', 'unshare', 'remove', 'restore', 'diff', 'pick', 'backups'].includes(raw[0])) return (await import('./skills-change-cli.js')).runSkillChange(raw, deps, out, err);
   let options: Options;
   try { options = parse(raw); }
   catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }

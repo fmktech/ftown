@@ -85,16 +85,17 @@ export const SKILL_SOURCE_TEXT: Record<SkillSource, string> = {
 };
 
 /** What a change does at one place; the same words in the CLI and on the page. */
-export function skillStepText({ to, was, note }: SkillChangeAnswer['steps'][number]): string {
-  return `${stepText(to, was)}${note ? ` (${note})` : ''}`;
+export function skillStepText({ to, was, note }: SkillChangeAnswer['steps'][number], back = false): string {
+  return `${stepText(to, was, back)}${note ? ` (${note})` : ''}`;
 }
-function stepText(to: SkillChangeAnswer['steps'][number]['to'], was: SkillChangeAnswer['steps'][number]['was']): string {
+function stepText(to: SkillChangeAnswer['steps'][number]['to'], was: SkillChangeAnswer['steps'][number]['was'], back: boolean): string {
   const old = was === 'folder' || was === 'link' ? `; the ${was} there now goes to the backup` : '';
-  if (to === 'nothing') return was === 'own-link' ? 'the link goes' : 'goes to the backup';
+  if (to === 'nothing') return was === 'own-link' ? 'the link goes' : was === 'link' ? 'only the link goes' : 'goes to the backup';
+  if (to === 'copy' && was === 'nothing' && back) return 'comes back here';
   return to === 'link' ? `link to the shared copy${old}` : was === 'own-link' ? 'its own copy instead of the link' : `the shared copy${old}`;
 }
-export const skillDoneText = ({ action, name, backup, sync }: SkillChangeAnswer): string =>
-  `${action === 'share' ? `${name} is shared.${sync?.computers ? ' It goes to the other computers as soon as they are connected.' : ''}` : `${action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is removed.`}${sync?.everywhere ? ' The other computers follow as soon as they are connected.' : ''}`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
+export const skillDoneText = ({ action, name, backup, sync, back }: SkillChangeAnswer): string =>
+  `${back ? `${name} is back where it was.` : action === 'share' ? `${name} is shared.${sync?.computers ? ' It goes to the other computers as soon as they are connected.' : ''}` : `${action === 'unshare' ? `${name} is no longer shared; every place has its own copy.` : `${name} is deleted.`}${sync?.everywhere ? ' The other computers follow as soon as they are connected.' : ''}`}${backup ? ` Backup, kept until you delete it: ${backup}` : ''}`;
 export const SKILL_UNFINISHED_TEXT = 'Some old folders are not in the backup yet. They are kept beside the new ones; the next change of a shared skill moves them.';
 export const skillRecoveredText = ({ action, name, result, kept }: NonNullable<SkillChangeAnswer['recovered']>): string =>
   `An interrupted change was ${result}: ${action} ${name}.${kept ? ` What was edited meanwhile is in ${kept}.` : ''}`;
@@ -144,6 +145,6 @@ export const needsPick = (state: SkillSyncState): boolean => state === 'conflict
 
 /** Why an earlier version is not in use any more. `by`: name of the computer whose version came instead. */
 export const SKILL_BACKUP_TEXT = (action: SkillChange | undefined, by: string | undefined): string => {
-  const what = action === 'remove' ? 'removed' : action === 'unshare' ? 'replaced when sharing ended' : by ? 'replaced' : action === 'share' ? 'replaced when it was shared here' : 'replaced';
+  const what = action === 'remove' ? 'deleted' : action === 'unshare' ? 'replaced when sharing ended' : by ? 'replaced' : action === 'share' ? 'replaced when it was shared here' : 'replaced';
   return !by ? what : action === 'share' ? `replaced by the version of ${by}` : `${what} by ${by}`;
 };

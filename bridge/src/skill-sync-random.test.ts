@@ -12,11 +12,12 @@ import type { SkillBackupsAnswer, SkillChangeAnswer, SkillChangeRequest } from '
  * - a skill a user has just shared stays until a user ends it;
  * - whoever answers a question with keeping a version has it afterwards, and naming a folder to keep never plans a removal.
  * A backup of ftown's folder is put back now and then, and an earlier version is used again or a removed skill brought back.
+ * A copy that is not shared is deleted now and then and put back: no other computer loses anything by it, and it does not come back by itself.
  * The same text can come twice that way, so what a computer has is followed by name: `one` is the first, `one#3` the one brought back third.
  * More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 6)];
-/** How often the runs did it: a run that never does proves nothing. */ const used = { earlier: 0, back: 0 };
+/** How often the runs did it: a run that never does proves nothing. */ const used = { earlier: 0, back: 0, deleted: 0, returned: 0 };
 for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async t => {
   let state = seed * 2654435761 >>> 0;
   const random = (n: number) => { state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state % n; };
@@ -40,6 +41,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   /** Taken out by a user, and not chosen by one since. */ const out = new Set<string>();
   /** Shared by its user, with no end by anyone since. */ const fresh = new Set<string>();
   /** Texts that were known where the skill was removed. */ const gone = new Set<string>();
+  /** Deleted by its user while no other computer offered it, and shared by nobody since. */ const deleted = new Set<string>();
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
   /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string; names: string[] }> = {};
   /** With whom it shared when it left: sharing again goes on from there, so whoever is not chosen then is off the list. */ const before: Record<string, 'all' | string[]> = {};
@@ -62,6 +64,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       const before = last[id];
       if (now !== before && id !== by && before !== null && now !== null && !called(now).some(name => [...names[id]].some(old => after.get(name)!.has(old)))) assert.fail(`${what}: ${id} lost ${before} to ${now}\n${log.join('\n')}`);
       if (now === null && before !== null && id !== by && ![...names[id]].some(name => gone.has(name))) assert.fail(`${what}: ${before} was removed from ${id}\n${log.join('\n')}`);
+      if (now !== null && before === null && id !== by && deleted.has(id)) assert.fail(`${what}: ${id} had deleted it and has it again\n${log.join('\n')}`);
       holds(id, now);
       const has = await net[id].shared() !== null;
       if (has && !synced[id] && id !== by && out.has(id)) assert.fail(`${what}: ${id} was taken out and has it again\n${log.join('\n')}`);
@@ -72,9 +75,13 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   await net.A.share('all'); say('A shares with all');
   synced.A = true; fresh.add('A');
   await rounds(1); await check('first share');
+  /** Has deleted its own copy and not put it back. */ let emptied: string | undefined;
   for (let step = 0; step < 14; step++) {
-    const id = ids[random(3)], one = net[id];
-    const op = back && random(2) ? 12 : random(14);
+    let id = ids[random(3)], op = back && random(2) ? 12 : random(17);
+    // Few computers have a copy of their own: take one that has, and put it back there, sometimes at once and sometimes later.
+    if (op === 14 || op === 16) for (const x of ids) if (last[x] !== null && await net[x].shared() === null) { id = x; op = 14; break; }
+    if (emptied && random(2)) { id = emptied; op = 15; }
+    const one = net[id];
     back = false;
     let what = '';
     try {
@@ -96,6 +103,23 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         say(what); await check(what, id); await rounds(1); say('  round'); await check('round');
         continue;
       }
+      else if (op === 14 && last[id] !== null && await one.shared() === null) {
+        what = `${id} deletes its own ${last[id]}`;
+        const offered = net.away.size > 0 || (await Promise.all(ids.filter(x => x !== id).map(x => net[x].states()))).some(states => ![undefined, 'left'].includes(states[id]));
+        await one.end('remove'); emptied = id; used.deleted++;
+        if (await one.has() !== null) assert.fail(`${what}: it is still there`);
+        if (!offered) deleted.add(id);
+      }
+      else if (op === 15) {
+        const { versions } = await one.ask({ action: 'backups', name: 'pdf' }) as SkillBackupsAnswer, own = versions.filter(version => version.places);
+        if (!own.length) continue;
+        const { id: backup, path } = own[random(own.length)], text = (await readFile(join(one.home, path.slice(2), 'SKILL.md'), 'utf8')).replace(/^---[^]*---\n/, '').trim();
+        what = `${id} puts back its own ${text}`;
+        await one.share(undefined, { backup, back: true });
+        if (await one.has() !== text || await one.shared() !== null) assert.fail(`${what}: it has ${await one.has()}`);
+        const name = `${text}#${++n}`; after.set(name, new Set([...olderThan(knew[id]), ...gone]));
+        holds(id, text, [name]); deleted.delete(id); emptied = undefined; used.returned++;
+      }
       else if (op >= 12) {
         const { versions } = await one.ask({ action: 'backups', name: 'pdf' }) as SkillBackupsAnswer;
         if (!versions.length) continue;
@@ -115,6 +139,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       else { what = `exchange`; }
     } catch (error) { what += ` (refused: ${(error as Error).message.slice(0, 70)})`; }
     say(what);
+    if (/shares|brings|replaces|picks|loses|restored|harnesses/.test(what)) deleted.clear();
     // What a user does on one computer may change that one.
     await check(what, id);
     // Sharing and ending begin an exchange by themselves; wait for its end.
@@ -170,4 +195,4 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   }
   assert.fail(`questions without end\n${log.join('\n')}`);
 });
-test('the runs did use earlier versions and bring back removed skills', { skip: count < 25 && 'too few runs to expect both' }, t => { t.diagnostic(JSON.stringify(used)); assert.ok(used.earlier && used.back, JSON.stringify(used)); });
+test('the runs did use earlier versions and bring back removed skills', { skip: count < 25 && 'too few runs to expect both' }, t => { t.diagnostic(JSON.stringify(used)); assert.ok(Object.values(used).every(Boolean), JSON.stringify(used)); });

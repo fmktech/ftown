@@ -95,8 +95,8 @@ it("offers to keep or remove a skill that was removed on one computer and change
   press("Keep it");
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "here" }));
   press("Cancel");
-  press("Remove it everywhere");
-  await screen.findByRole("dialog", { name: "Remove “pdf” everywhere?" });
+  press("Delete it everywhere");
+  await screen.findByRole("dialog", { name: "Delete “pdf” everywhere?" });
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "a" }));
 });
 
@@ -134,13 +134,13 @@ it("keeps an older computer from syncing, with the version it needs", async () =
 it("removes a synced skill only here unless everywhere is chosen", async () => {
   const requests = open({ a: [skill("1", sync([{ id: "b", state: "same" }]))], b: [skill("1", sync([{ id: "a", state: "same" }]))] });
   await openSkill();
-  press("Remove pdf on Laptop");
+  press("Delete pdf on Laptop");
   await screen.findByText("Only Laptop stops syncing it; the others go on.");
   expect(last(requests).everywhere).toBeUndefined();
   fireEvent.click(screen.getByRole("radio", { name: "On every computer that syncs it" }));
   await screen.findByText(/^This deletes pdf on every computer/);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Remove" }).getAttribute("aria-disabled")).toBe("false"));
-  press("Remove");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Delete" }).getAttribute("aria-disabled")).toBe("false"));
+  press("Delete");
   await waitFor(() => expect(last(requests)).toMatchObject({ action: "remove", everywhere: true, expect: "d".repeat(64) }));
 });
 
@@ -190,11 +190,11 @@ it("shows no plan of an earlier choice when removing either", async () => {
   let slow = false;
   const requests = open({ a: [skill("1", sync([{ id: "b", state: "same" }]))], b: [skill("1", sync([{ id: "a", state: "same" }]))] }, {}, false, () => slow ? new Promise<void>(() => {}) : undefined);
   await openSkill();
-  press("Remove pdf on Laptop");
+  press("Delete pdf on Laptop");
   await screen.findByText("Only Laptop stops syncing it; the others go on.");
   slow = true;
   fireEvent.click(screen.getByRole("radio", { name: "On every computer that syncs it" }));
-  press("Remove");
+  press("Delete");
   expect(screen.queryByText("What changes")).toBeNull();
   expect(requests.some(request => request.expect)).toBe(false);
 });
@@ -263,7 +263,7 @@ it("never carries out a removal under a button that keeps", async () => {
   await openSkill();
   press("Keep the one of Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Keep the “pdf” of Laptop/ }));
-  expect((await dialog.findByRole("alert")).textContent).toMatch(/^Laptop would remove it instead\. Nothing was changed/);
+  expect((await dialog.findByRole("alert")).textContent).toMatch(/^Laptop would delete it instead\. Nothing was changed/);
   expect((dialog.queryByRole("button", { name: "Keep this version" }) as HTMLButtonElement | null)?.disabled ?? true).toBe(true);
 });
 
@@ -286,7 +286,7 @@ it("does not say 'choose a version' when one computer removed the skill", async 
   open({ a: [], b: [skill("2", sync([{ id: "a", state: "conflict", removed: "there" }]))] });
   await openSkill();
   expect(screen.getAllByText(/Your choice needed/).length).toBe(2);
-  expect(screen.getByText("Keep it or remove it?")).toBeTruthy();
+  expect(screen.getByText("Keep it or delete it?")).toBeTruthy();
   expect(screen.queryByText(/Choose a version/)).toBeNull();
 });
 

@@ -44,7 +44,7 @@ it("lists a version kept on several computers once, folded, newest first", async
   await openSkill();
   const list = await rows(3);
   const text = list.getAllByRole("listitem", { hidden: true }).map(item => item.textContent!);
-  expect(text[0]).toMatch(/Jan 6.*Removed · 1 file, 10 B.*Kept on Desk/);
+  expect(text[0]).toMatch(/Jan 6.*Deleted · 1 file, 10 B.*Kept on Desk/);
   expect(text[1]).toMatch(/Jan 5.*Replaced by the version of Desk.*Kept on Laptop and Desk/);
   expect(text[2]).toMatch(/Jan 3.*Same files as now/);
   expect(list.getAllByText("Use this version")).toHaveLength(2);
@@ -81,8 +81,8 @@ it("shows five, then all", async () => {
 
 it("offers removed skills at the end of the list, and nothing when there are none", async () => {
   const requests = open({ a: { pdf: [version("2", 5)], old: [version("4", 2, { action: "remove" })] }, b: { old: [version("4", 2, { action: "remove" })] } });
-  fireEvent.click(await screen.findByText("Removed skills (1)"));
-  const group = within(screen.getByText("Removed skills (1)").closest("details")!);
+  fireEvent.click(await screen.findByText("Deleted skills (1)"));
+  const group = within(screen.getByText("Deleted skills (1)").closest("details")!);
   await unfold("old");
   await group.findByText(/1 version$/);
   expect(group.queryByText("Compare")).toBeNull();
@@ -97,7 +97,7 @@ it("offers removed skills at the end of the list, and nothing when there are non
   cleanup();
   open({ a: { pdf: [version("2", 5)] } });
   await screen.findByText(/^Earlier versions take/);
-  expect(screen.queryByText(/^Removed skills/)).toBeNull();
+  expect(screen.queryByText(/^Deleted skills/)).toBeNull();
 });
 
 it("asks no older computer, and says which one did not answer", async () => {
@@ -114,7 +114,7 @@ it("asks no older computer, and says which one did not answer", async () => {
 it("asks each computer once for the whole list, and for the versions of a skill only when they are unfolded", async () => {
   const old = Object.fromEntries(Array.from({ length: 45 }, (_, index) => [`old-${index}`, [version("4", 2, { action: "remove" })]]));
   const requests = open({ a: { pdf: [version("2", 5)], ...old }, b: old });
-  await unfold("Removed skills (45)");
+  await unfold("Deleted skills (45)");
   await openSkill();
   const box = (await screen.findByText("Earlier versions")).closest("details")!;
   expect(box.open).toBe(false);
@@ -138,7 +138,7 @@ it("asks a computer only a few things at a time, however many skills are unfolde
   const old = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`old-${index}`, [version("4", 2, { action: "remove" })]]));
   let waiting: Array<() => void> = [], most = 0, answered = 0, held = false;
   const requests = open({ a: old }, { hold: () => held ? new Promise(resolve => { waiting.push(resolve); most = Math.max(most, waiting.length); }) : Promise.resolve() });
-  const group = (await screen.findByText("Removed skills (60)")).closest("details")!;
+  const group = (await screen.findByText("Deleted skills (60)")).closest("details")!;
   held = true;
   for (const box of group.querySelectorAll("details")) { box.open = true; fireEvent(box, new Event("toggle")); }
   while (answered < 60) { await waitFor(() => expect(waiting.length).toBeGreaterThan(0)); const now = waiting; waiting = []; answered += now.length; now.forEach(go => go()); }

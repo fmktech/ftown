@@ -4,13 +4,13 @@ import { apiResponse, loadPointer } from './cli-client.js';
 import { localSyncSchema, SKILLS_SYNC_PATH, SKILLS_SYNC_SINCE, syncResultSchema } from './skill-sync-protocol.js';
 import { newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText, SKILL_BACKUP_TEXT } from './skills-matrix.js';
 import { errorText, skillsUsage, type SkillsAsk } from './skills-cli.js';
-import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
+import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
 interface Options { /** Where it runs; null: here. */ target: string | null; /** For diff: the computer to compare with. */ against: string | null; request: SkillChangeRequest; dryRun: boolean; yes: boolean; json: boolean }
 
 function parse(raw: string[], cwd: string): Options {
   const [action, ...rest] = raw;
-  const request: SkillChangeRequest = { action: (action === 'pick' ? 'share' : action) as SkillChangeRequest['action'], name: '' };
+  const request: SkillChangeRequest = { action: (action === 'pick' || action === 'restore' ? 'share' : action) as SkillChangeRequest['action'], name: '' };
   const options: Options = { target: null, against: null, request, dryRun: false, yes: false, json: false };
   const listed = (text: string) => [...new Set(text.split(',').map(item => item.trim()).filter(Boolean))];
   const names: string[] = [], bridges: string[] = [];
@@ -31,7 +31,8 @@ function parse(raw: string[], cwd: string): Options {
     else if (rest[index] === '--all' && action === 'share') computers.add('all');
     else if (rest[index] === '--only-here' && action === 'share') computers.add('here');
     else if (rest[index] === '--all' && (action === 'unshare' || action === 'remove')) request.everywhere = true;
-    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (name === '--from' && action === 'pick') || (name === '--backup' && (action === 'share' || action === 'diff'))) {
+    else if (name === '--copy' && action === 'remove') (request.copies ??= []).push(value());
+    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (name === '--from' && action === 'pick') || (name === '--backup' && (action === 'share' || action === 'diff' || action === 'restore'))) {
       const given = value();
       if (name === '--backup') request.backup = given;
       else if (name === '--from') request.from = given;
@@ -51,6 +52,11 @@ function parse(raw: string[], cwd: string): Options {
   if (action === 'backups' && !names.length) names.push('');
   if (names.length !== 1) throw new Error(`Expected: ftown skills ${action} <name>`);
   request.name = names[0];
+  if (action === 'restore') {
+    if (!request.backup) throw new Error(`--backup is missing; ftown skills backups ${request.name} shows the ids`);
+    request.back = true;
+  }
+  if (request.copies && request.everywhere) throw new Error('Use --copy or --all, not both');
   if (action === 'share') {
     if (computers.size + (bridges.length ? 1 : 0) > 1) throw new Error('Use one of --all, --bridge and --only-here');
     if (bridges.length) request.computers = bridges;
@@ -69,6 +75,8 @@ function parse(raw: string[], cwd: string): Options {
     if (options.target && !isAbsolute(request.from)) throw new Error('--from needs a full path or one that starts with ~/ for another computer');
     if (!options.target) request.from = resolve(cwd, request.from);
   }
+  if (request.copies?.some(path => !path.startsWith('~/') && !isAbsolute(path)) && options.target) throw new Error('--copy needs a full path or one that starts with ~/ for another computer');
+  if (request.copies) request.copies = request.copies.map(path => path.startsWith('~/') ? path : resolve(cwd, path));
   return options;
 }
 
@@ -83,7 +91,7 @@ const day = (time: number | null, what = 'changed') => time === null ? '' : `, $
 function planText(plan: SkillChangeAnswer, names: ReadonlyMap<string, string>): string {
   const lines = plan.fileCount === 0 ? [] : [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
   if (plan.fileCount > plan.files.length) lines.push(`  … and ${plan.fileCount - plan.files.length} more`);
-  if (plan.steps.length) lines.push('', plan.done ? 'Changed:' : 'Changes:', ...plan.steps.map(step => `  ${step.path}: ${skillStepText(step)}`));
+  if (plan.steps.length) lines.push('', plan.done ? 'Changed:' : 'Changes:', ...plan.steps.map(step => `  ${step.path}: ${skillStepText(step, plan.back)}`));
   if (plan.gone?.length) lines.push('', `Files that go away: ${plan.gone.join(', ')}`);
   if (plan.brought?.length) lines.push('', `New or changed scripts: ${plan.brought.join(', ')}`);
   return [...lines, ...leftText(plan), ...skillSyncPlanText(plan, id => names.get(id) ?? id).flatMap(line => ['', line]),
@@ -112,19 +120,23 @@ export function diffLines(diff: SkillDiffAnswer): string {
   return lines.join('\n');
 }
 
-export function backupLines({ name, skills, bytes, versions, more }: SkillBackupsAnswer, target: string | null, nameOf: (id: string) => string): string {
+export function backupLines({ name, skills, bytes, versions, more, links }: SkillBackupsAnswer, target: string | null, nameOf: (id: string) => string): string {
   const on = target === null ? '' : ` --on ${target}`;
   if (!name) return skills.length ? [...skills.map(skill => `${skill.name}: ${skill.count} earlier version${skill.count === 1 ? '' : 's'}${day(skill.at, 'the last from')}${skill.here ? '' : '; the skill is not here any more'}`),
     '', `All of them take ${size(bytes)} in ~/.ftown/skill-backups. ftown deletes none.`, `Look at them: ftown skills backups <name>${on}`].join('\n') : 'No earlier versions of any skill.';
-  if (!versions.length) return `No earlier versions of ${name}.`;
-  const usable = versions.find(version => !version.current);
+  const gone = links?.length ? ['', 'Deleted links; what they led to was not touched:', ...links.map(({ path, link, at }) => `  ${stamp(at)}  ${path} -> ${link}`)] : [];
+  if (!versions.length) return [`No earlier versions of ${name}.`, ...gone].join('\n');
+  const usable = versions.find(version => !version.current), deleted = versions.find(version => version.places);
   return [`Earlier versions of ${name}, newest first:`, ...versions.flatMap(({ id, at, action, by, files, bytes, current }) => [
     `  ${stamp(at)}  ${SKILL_BACKUP_TEXT(action, by && nameOf(by))} (${files} file${files === 1 ? '' : 's'}, ${size(bytes)})${current ? ', the same files as now' : ''}`, `    ${id}`]),
+    ...gone,
     ...more ? [`  … and ${more} more in ~/.ftown/skill-backups`] : [],
+    ...deleted ? ['', `Put it back where it was deleted: ftown skills restore ${name} --backup ${deleted.id}${on}`] : [],
     ...usable ? ['', `Compare with the one here: ftown skills diff ${name} --backup ${usable.id}${on}`, `Use one again: ftown skills share ${name} --backup ${usable.id}${on}`] : []].join('\n');
 }
 
-function question({ action, name, sync, bridgeId }: SkillChangeAnswer, nameOf: (id: string) => string): string {
+function question({ action, name, sync, bridgeId, back }: SkillChangeAnswer, nameOf: (id: string) => string): string {
+  if (back) return `Put ${name} back?`;
   const everywhere = sync?.everywhere ? ' on every computer' : '';
   if (action !== 'share') return `${action === 'unshare' ? 'Stop sharing' : 'Remove'} ${name}${everywhere}?`;
   const others = sync?.computers === 'all' ? ['all your other computers'] : (sync?.computers ?? []).filter(id => id !== bridgeId).map(nameOf);
@@ -175,7 +187,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
   catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }
   const { request, target, json } = options;
   const picking = request.pick !== undefined;
-  const verb = picking ? 'pick' : request.action;
+  const verb = picking ? 'pick' : request.back ? 'restore' : request.action;
   try {
     const pointer = deps.ask ? null : loadPointer();
     const ask: SkillsAsk = deps.ask ?? ((method, path, body) => apiResponse(pointer!, method, path, body));
@@ -185,6 +197,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       if (answer.status === 403) throw new Error(`${target ?? 'The bridge of this computer'} does not accept this: its ftown is older than ${SKILLS_CHANGE_SINCE}, or it does not let this computer make changes`);
       const text = answer.status === 200 ? '' : errorText(answer.body, answer.status);
       if (text === 'Invalid skills request' && (body.computers !== undefined || body.everywhere || body.pick !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot sync skills yet: its ftown is older than ${SKILLS_SYNC_SINCE}`);
+      if (text === 'Invalid skills request' && (body.back || body.copies)) throw new Error(`${target ?? 'The bridge of this computer'} cannot do this yet: its ftown is older than ${SKILLS_DELETE_SINCE}`);
       if (text === 'Invalid skills request' && (body.action === 'backups' || body.backup !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot show earlier versions yet: its ftown is older than ${SKILLS_BACKUPS_SINCE}`);
       if (text.startsWith('No skill named') && Array.isArray(body.computers) && !target) throw new Error(`${text}. --bridge names the computers that get the skill of this one; to share a skill of another computer use --on`);
       if (text) throw new Error(text);
