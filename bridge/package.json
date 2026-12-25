@@ -52,7 +52,7 @@
     "@hpke/core": "1.9.0",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
-    "centrifuge": "^5.2.2",
+    "centrifuge": "^5.8.0",
     "commander": "^13.1.0",
     "css-tree": "^3.2.1",
     "es-module-lexer": "^3.0.5",
