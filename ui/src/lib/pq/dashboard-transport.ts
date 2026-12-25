@@ -13,6 +13,8 @@ export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnect
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
 export function workspaceDashboardTransport(initial: DeviceConnection, signal: AbortSignal, options: {
   reconnect(): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void; unavailable(): void;
+  /** Runs `change` once typed input has arrived over the old connection, and keeps newer input back for the new one. */
+  handover?(change: () => void): Promise<void>;
 }) {
   let relay: DeviceConnection | undefined;
   let direct: BrowserSession | undefined;
@@ -85,14 +87,23 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         const carrier = await openDirectCarrier(source.session, signal, local);
         const next = await source.authenticate(carrier);
         if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
-        direct = next; hostOnly = true;
+        // The relay still works, so the input on it arrives first: closing it at once could lose some, and newer input could overtake it.
+        let ended = false;
         next.onClose(() => {
+          ended = true;
           if (direct !== next || signal.aborted) return;
           direct = undefined; options.changed(relay ? 'Encrypted relay' : 'Reconnecting'); schedule(1000);
         });
-        next.onLocked(options.locked);
-        for (const close of [...sockets]) close();
-        options.changed('Direct connection');
+        const change = () => {
+          if (ended) return;
+          if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
+          direct = next; hostOnly = true;
+          next.onLocked(options.locked);
+          for (const close of [...sockets]) close();
+          options.changed('Direct connection');
+        };
+        if (options.handover) await options.handover(change); else change();
+        if (direct !== next) { if (signal.aborted) return; throw new Error('Direct connection ended before use'); }
       }
       retryMs = 1000;
     } catch (error) {

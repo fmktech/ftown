@@ -251,6 +251,7 @@ export class WorkspaceDashboard {
       },
       locked,
       unavailable: detach,
+      handover: change => this.terminals.handover(id, change),
       changed: path => {
         if (signal.aborted) return;
         if (owner.path === path) return;

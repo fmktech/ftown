@@ -6,7 +6,8 @@ const WAKE_PROBE_TIMEOUT_MS = 5_000;
 export class PeerHeartbeat {
   private interval: ReturnType<typeof setInterval> | null = null;
   private missedPongs = 0;
-  private outstandingPings = 0;
+  /** One entry per ping on its way. The wire protocol has no ping ID, but the channel keeps order: each pong answers the oldest. */
+  private replies: Array<(() => void) | undefined> = [];
   private pending: { result: Promise<boolean>; finish: (alive: boolean) => void } | null = null;
 
   constructor(private readonly sendPing: () => void, private readonly onUnresponsive: () => void) {}
@@ -25,8 +26,9 @@ export class PeerHeartbeat {
     }, PING_INTERVAL_MS);
   }
 
-  private ping(): void {
-    this.outstandingPings++;
+  /** `onReply` runs once the computer has answered this very ping, and so has received everything sent before it. */
+  ping(onReply?: () => void): void {
+    this.replies.push(onReply);
     this.sendPing();
   }
 
@@ -44,22 +46,20 @@ export class PeerHeartbeat {
       };
     });
     this.pending = { result, finish };
-    this.ping();
+    // Replies to pings from before the wake-up come first, so replaying buffered traffic cannot certify the current path.
+    this.ping(() => finish(true));
     return result;
   }
 
   onPong(): void {
     this.missedPongs = 0;
-    // The wire protocol has no ping ID. Consume replies to pre-wake pings
-    // first, so replaying buffered traffic cannot certify the current path.
-    if (this.outstandingPings === 0) return;
-    this.outstandingPings--;
-    if (this.outstandingPings === 0) this.pending?.finish(true);
+    this.replies.shift()?.();
   }
 
   stop(): void {
     if (this.interval) clearInterval(this.interval);
     this.interval = null;
+    this.replies = [];
     this.pending?.finish(false);
   }
 }

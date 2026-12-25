@@ -1,17 +1,24 @@
 "use client";
 
 import { useEffect, useRef, useCallback, useState } from "react";
-import { FallbackReason, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { FallbackReason, TerminalInputEvent, TerminalInputNotice, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 
 interface UseTerminalResult {
   subscribe: () => void;
-  sendInput: (data: string) => void;
+  /** `typed` false: made by the terminal out of scrolling, not missed when it is lost. */
+  sendInput: (data: string, typed?: boolean) => void;
   sendResize: (cols: number, rows: number) => void;
   /** Current data-path for this session; null until subscribed. Exposed for
    *  future UI badges — no visual consumer yet. */
   mode: TerminalTransportMode | null;
   /** Why `mode` is 'centrifugo' (pairing failed vs peer lost); null otherwise. */
   fallbackReason: FallbackReason;
+  /** Typed input waits and the computer sends nothing at all. */
+  stalled: boolean;
+  /** The last typed input may be lost, or was certainly not sent; null once later input is confirmed. */
+  inputNotice: TerminalInputNotice | null;
+  noteUnsentInput: () => void;
+  dismissInputNotice: () => void;
 }
 
 /**
@@ -26,7 +33,9 @@ export function useTerminal(
   sessionId: string | null,
   bridgeId: string | null,
   onOutput: (data: string) => void,
-  onScreen: (data: string) => void
+  onScreen: (data: string) => void,
+  /** Remembers input notices, also while `transport` is withheld because the computer is offline. */
+  notices: TerminalTransportApi | null = transport
 ): UseTerminalResult {
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const onOutputRef = useRef(onOutput);
@@ -35,6 +44,8 @@ export function useTerminal(
   onScreenRef.current = onScreen;
   const [mode, setMode] = useState<TerminalTransportMode | null>(null);
   const [fallbackReason, setFallbackReason] = useState<FallbackReason>(null);
+  // Kept per session: input to one session must never be reported on another.
+  const [inputStates, setInputStates] = useState<Record<string, { stalled?: boolean; notice?: TerminalInputNotice | null }>>({});
 
   const cleanup = useCallback(() => {
     if (unsubscribeRef.current) {
@@ -42,6 +53,19 @@ export function useTerminal(
       unsubscribeRef.current = null;
     }
   }, []);
+
+  const setInputState = useCallback((id: string, change: { stalled?: boolean; notice?: TerminalInputNotice | null }) => {
+    setInputStates(states => ({ ...states, [id]: { ...states[id], ...change } }));
+  }, []);
+  const onInputEvent = useCallback((id: string, event: TerminalInputEvent) => {
+    if (event === "stalled" || event === "responding") setInputState(id, { stalled: event === "stalled" });
+    else setInputState(id, { notice: event === "confirmed" ? null : event });
+  }, [setInputState]);
+
+  // A terminal mounted anew, or back from another session, learns what happened meanwhile.
+  useEffect(() => {
+    if (sessionId && notices?.getInputNotice) setInputState(sessionId, { notice: notices.getInputNotice(sessionId) });
+  }, [notices, sessionId, setInputState]);
 
   const subscribe = useCallback(() => {
     cleanup();
@@ -51,13 +75,16 @@ export function useTerminal(
       return;
     }
 
+    // It may have recovered while another session was shown. A connection that still stands says so again right away.
+    setInputState(sessionId, { stalled: false });
     unsubscribeRef.current = transport.subscribeTerminal(sessionId, bridgeId, {
       onOutput: (data) => onOutputRef.current(data),
       onScreen: (data) => onScreenRef.current(data),
+      onInputEvent: (event) => onInputEvent(sessionId, event),
     });
     setMode(transport.getMode(sessionId));
     setFallbackReason(transport.getFallbackReason(sessionId));
-  }, [transport, sessionId, bridgeId, cleanup]);
+  }, [transport, sessionId, bridgeId, cleanup, onInputEvent, setInputState]);
 
   // Track mode transitions (e.g. direct <-> centrifugo fallback) for this session.
   useEffect(() => {
@@ -77,9 +104,10 @@ export function useTerminal(
   }, [cleanup]);
 
   const sendInput = useCallback(
-    (data: string) => {
+    (data: string, typed?: boolean) => {
       if (!transport || !sessionId) return;
-      transport.sendInput(sessionId, data);
+      if (typed === undefined) transport.sendInput(sessionId, data);
+      else transport.sendInput(sessionId, data, typed);
     },
     [transport, sessionId]
   );
@@ -92,5 +120,18 @@ export function useTerminal(
     [transport, sessionId]
   );
 
-  return { subscribe, sendInput, sendResize, mode, fallbackReason };
+  const noteUnsentInput = useCallback(() => {
+    if (!sessionId) return;
+    setInputState(sessionId, { notice: "unsent" });
+    notices?.noteUnsentInput?.(sessionId);
+  }, [notices, sessionId, setInputState]);
+  const dismissInputNotice = useCallback(() => {
+    if (!sessionId) return;
+    setInputState(sessionId, { notice: null });
+    notices?.dismissInputNotice?.(sessionId);
+  }, [notices, sessionId, setInputState]);
+  const inputState = sessionId ? inputStates[sessionId] : undefined;
+  const stalled = !!inputState?.stalled && mode !== "unavailable", inputNotice = inputState?.notice ?? null;
+
+  return { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, noteUnsentInput, dismissInputNotice };
 }

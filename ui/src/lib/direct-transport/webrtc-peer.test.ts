@@ -66,8 +66,8 @@ describe('encrypted WebRTC peer', () => {
   it('preserves encrypted terminal ordering and binds output to the negotiated pair', async () => {
     const f = await fixture(); f.connection.channel.open(); await f.connecting;
     const output = vi.fn(); f.peer.attach('session-one', { onOutput: output, onScreen: vi.fn() }); f.peer.sendInput('session-one', 'PRIVATE-INPUT');
-    await vi.waitFor(() => expect(f.received).toHaveLength(2));
-    expect(f.received.map(value => value.route.kind === 'terminal' && value.route.frameType)).toEqual(['attach', 'input']);
+    await vi.waitFor(() => expect(f.received).toHaveLength(3));
+    expect(f.received.map(value => value.route.kind === 'terminal' && value.route.frameType)).toEqual(['attach', 'input', 'ping']);
     expect(JSON.stringify(f.connection.channel.sent)).not.toContain('PRIVATE-INPUT');
     await f.respond({ type: 'application', route: { kind: 'terminal', sessionId: 'session-one', frameType: 'output', pairId: 'wrong-pair' }, data: { kind: 'output', sessionId: 'session-one', data: 'wrong' }, mcp: null }, 'application');
     await f.respond({ type: 'application', route: { kind: 'terminal', sessionId: 'session-one', frameType: 'output', pairId: f.pairId }, data: { kind: 'output', sessionId: 'session-one', data: 'right' }, mcp: null }, 'application');

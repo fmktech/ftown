@@ -61,8 +61,8 @@ describe('encrypted loopback peer', () => {
     expect(new URL(f.socket.url).origin).toBe(gateway ? 'wss://bridge.vpn.example' : 'ws://127.0.0.1:43127'); f.socket.open(); await f.connecting;
     const output = vi.fn(); f.peer.attach('session-one', { onOutput: output, onScreen: vi.fn() });
     f.peer.sendInput('session-one', 'PRIVATE-INPUT'); f.peer.sendResize('session-one', 90, 30);
-    await vi.waitFor(() => expect(f.received).toHaveLength(3));
-    expect(f.received.map(value => value.route.kind === 'terminal' && value.route.frameType)).toEqual(['attach', 'input', 'resize']);
+    await vi.waitFor(() => expect(f.received).toHaveLength(4));
+    expect(f.received.map(value => value.route.kind === 'terminal' && value.route.frameType)).toEqual(['attach', 'input', 'ping', 'resize']);
     expect(JSON.stringify(f.socket.sent)).not.toContain('PRIVATE-INPUT');
     const encrypted = await f.respond({ type: 'application', route: { kind: 'terminal', sessionId: 'session-one', frameType: 'output', pairId: f.pairId }, data: { kind: 'output', sessionId: 'session-one', data: 'PRIVATE-OUTPUT' }, mcp: null }, 'application');
     await vi.waitFor(() => expect(output).toHaveBeenCalledExactlyOnceWith('PRIVATE-OUTPUT'));
@@ -101,6 +101,23 @@ describe('encrypted loopback peer', () => {
     await vi.waitFor(() => expect(other).toHaveBeenCalledExactlyOnceWith('sibling')); expect(frames).toHaveLength(2);
     await vi.waitFor(() => expect(f.received.some(app => app.route.kind === 'terminal' && app.route.frameType === 'detach')).toBe(true));
     f.peer.close(); f.runtime.dispose();
+  });
+  it('confirms typed input with a ping behind it, and reports input the bridge never confirmed when the connection ends', async () => {
+    const f = await fixture(); f.socket.open(); await f.connecting;
+    const events = vi.fn(), sibling = vi.fn();
+    f.peer.attach('session-one', { onOutput: vi.fn(), onScreen: vi.fn(), onInputEvent: events });
+    f.peer.attach('session-two', { onOutput: vi.fn(), onScreen: vi.fn(), onInputEvent: sibling });
+    f.peer.sendInput('session-one', 'first');
+    await vi.waitFor(() => expect(f.received.map(app => app.route.kind === 'terminal' && app.route.frameType)).toEqual(['attach', 'attach', 'input', 'ping']));
+    expect(events).not.toHaveBeenCalled();
+    await f.respond({ type: 'application', route: { kind: 'terminal', sessionId: '', frameType: 'pong', pairId: f.pairId }, data: { kind: 'pong' }, mcp: null }, 'application');
+    await vi.waitFor(() => expect(events.mock.calls).toEqual([['confirmed']]));
+    f.peer.sendInput('session-one', 'second');
+    f.peer.sendInput('session-two', '\x1b[A', false); // made out of scrolling
+    f.peer.detach('session-one'); // the person looks at another session meanwhile
+    f.socket.close();
+    expect(events.mock.calls).toEqual([['confirmed'], ['lost']]);
+    expect(sibling).not.toHaveBeenCalled(); f.runtime.dispose();
   });
   it('checks the resumed encrypted connection with one fresh ping even with a buffered heartbeat reply', async () => {
     vi.useFakeTimers();
@@ -186,9 +203,9 @@ describe('dashboard commands on the encrypted loopback peer', () => {
     f.peer.sendInput('session-one', 'x');
     const second = f.peer.command({ ...route('order-two'), command: 'stop_session', sessionId: 'session-one' }, { type: 'stop_session', requestId: 'order-two', payload: { sessionId: 'session-one' } });
     await Promise.all([first.sent, second.sent]);
-    await vi.waitFor(() => expect(f.received).toHaveLength(4));
+    await vi.waitFor(() => expect(f.received).toHaveLength(5));
     expect(f.received.map(app => app.route.kind === 'terminal' ? app.route.frameType : app.route.kind === 'command' ? app.route.requestId : '?'))
-      .toEqual(['attach', 'order-one', 'input', 'order-two']);
+      .toEqual(['attach', 'order-one', 'input', 'ping', 'order-two']);
     first.answer.catch(() => {}); second.answer.catch(() => {});
     f.peer.close(); f.runtime.dispose();
   });
