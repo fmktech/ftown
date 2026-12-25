@@ -90,7 +90,7 @@ test('a computer\'s name and message are printed as plain text, and an answer fo
 
 test('wrong options are explained', async () => {
   const never: SkillsAsk = async () => assert.fail('no request expected');
-  for (const [args, expected] of [[['copy'], /Unknown skills command/], [['share'], /Expected: ftown skills share <name>/], [['share', 'pdf', '--all', '--bridge', 'a'], /Use one of --all, --bridge and --only-here/], [['pick', 'pdf'], /pick <name> here\|<computer>/], [['sync', 'pdf'], /Expected: ftown skills sync/],
+  for (const [args, expected] of [[['copy'], /Unknown skills command/], [['share'], /Expected: ftown skills share <name>/], [['share', 'pdf', '--all', '--bridge', 'a'], /Use one of --all, --bridge and --only-here/], [['pick', 'pdf'], /pick <name> here\|<computer>/], [['pick', 'pdf', 'laptop', '--from', 'x'], /--from only with "here"/], [['sync', 'pdf'], /Expected: ftown skills sync/],
     [['diff', 'pdf', '--bridge', 'a', '--on', 'b'], /not both/], [['share', 'pdf', '--bridge', ','], /needs a value/],
     [['remove', 'pdf', '--bridge', 'a', '--bridge', 'b'], /Use --bridge once/], [['share', 'pdf', '--from', 'x', '--on', 'a'], /full path/], [['unshare', 'pdf', '--harness', 'claude'], /Unknown option/], [['diff', 'pdf', '--yes'], /Unknown option/],
     [['share', 'pdf', '--harness', ','], /needs a value/], [['list', '--bridge', 'a', '--all-bridges'], /not both/], [['list', '--harness', 'x'], /Unknown harness/],
@@ -251,11 +251,44 @@ test('two computers from the command line: share with all, who changed it, a que
   await b.cli('sync');
   assert.match((await a.cli('list')).out, /pdf is synced with laptop, studio\.[^]*studio: in sync/);
 
+  // Studio took the version of laptop with the pick above, and once an edit of it before.
+  await a.write('.ftown/shared-skills/pdf/SKILL.md', text('five'));
+  await a.cli('sync');
+  const earlier = (await b.cli('backups', 'pdf')).out;
+  assert.match(earlier, /^Earlier versions of pdf, newest first:\n {2}\d{4}-\d\d-\d\d \d\d:\d\d {2}replaced by the version of laptop \(2 files, \d+ B\)\n {4}[^/ ]+\/shared\n/);
+  const [, path] = /--backup (\S+)$/.exec(earlier)!;
+  assert.match((await b.cli('diff', 'pdf', '--backup', path)).out, /-five\n.*\+four/s);
+  await b.write('.ftown/shared-skills/pdf/extra.md', 'x');
+  const again = await b.cli('share', 'pdf', '--backup', path);
+  assert.match(again.err, /use --yes to share it/);
+  assert.match(again.out, /Files that go away: extra\.md/);
+  assert.equal((await b.cli('share', 'pdf', '--backup', path, '--yes')).status, 0);
+  await b.cli('sync');
+  assert.match((await a.cli('backups', 'pdf')).out, /replaced by the version of studio/);
+  assert.match((await b.cli('backups', 'nothing')).out, /^No earlier versions of nothing\.$/);
+  for (const bad of [['backups', 'pdf', '--yes'], ['backups', 'pdf', '--backup', 'x'], ['backups', 'a', 'b'], ['diff', 'pdf', '--backup', 'x', '--bridge', 'laptop'], ['share', 'pdf', '--backup', 'x', '--from', '~/x']]) assert.equal((await b.cli(...bad)).status, 1, bad.join(' '));
+
   const end = await a.cli('remove', 'pdf', '--all', '--yes');
   assert.match(end.out, /This deletes pdf on every computer that syncs it[^]*pdf is removed\. The other computers follow/);
   await a.cli('sync');
   assert.match((await b.cli('list')).out, /No skills found/);
+  assert.match((await b.cli('backups')).out, /^pdf: \d+ earlier versions, the last from .*; the skill is not here any more\n/);
   assert.match((await b.cli('pick', 'pdf', 'here')).err, /nothing to pick/);
+
+  // Two copies of its own there: the suggested command says which one, and is the whole answer.
+  await b.write('.claude/skills/pdf/SKILL.md', text('six'));
+  await b.write('.codex/skills/pdf/SKILL.md', text('seven'));
+  await a.write('.claude/skills/pdf/SKILL.md', text('eight'));
+  await a.cli('share', 'pdf', '--all', '--yes');
+  await a.cli('sync');
+  await b.cli('sync');
+  const which = await b.cli('pick', 'pdf', 'here', '--yes');
+  assert.match(which.err, /pdf has 2 different versions here\. Nothing was changed\./);
+  const [, folder] = /ftown skills pick pdf here --from (\S+)$/m.exec(which.err)!;
+  assert.equal((await b.cli('pick', 'pdf', 'here', '--from', folder, '--yes')).status, 0);
+  await b.cli('sync');
+  await a.cli('sync');
+  assert.match((await a.cli('list')).out, /studio: in sync/);
 });
 
 test('the list says since when a skill is not synced here any more, and names nobody who may not have done it', async () => {

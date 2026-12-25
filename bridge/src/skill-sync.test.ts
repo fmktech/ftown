@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { createSkillSharing } from './skill-sharing.js';
+import { createSkillSharing, skillChangeRequest } from './skill-sharing.js';
 import { createSkillSync, type SkillSync } from './skill-sync.js';
 import { SYNC_PIECE_BYTES, type SyncRequest } from './skill-sync-protocol.js';
 import { readRecord, writeRecord } from './shared-skills-record.js';
@@ -745,4 +745,48 @@ for (const keep of ['here', 'B'] as const) test(`asked on the computer that chan
   await rounds();
   // The new one of B is nobody else's to decide.
   assert.deepEqual([await A.has(), await B.has()], [keep === 'here' ? 'of A' : null, 'of B']);
+});
+
+test('keeping the one here also works with two different copies here: the answer names the copy', async t => {
+  const { A, B, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  await B.end('remove', true);
+  await rounds();
+  await B.write('.claude/skills/pdf/SKILL.md', skill('of B'));
+  await B.write('.codex/skills/pdf/SKILL.md', skill('other of B'));
+  await A.write('.claude/skills/pdf/SKILL.md', skill('of A'));
+  await A.share('all');
+  await rounds();
+  const asked = await B.plan({ action: 'share', pick: 'here' });
+  assert.equal(asked.conflict.length, 2);
+  const from = asked.conflict.flatMap(copy => copy.paths).find(path => path.includes('.codex'))!;
+  // What the page and the command line send is checked first.
+  const request = { action: 'share', name: 'pdf', pick: 'here', from };
+  assert.deepEqual(skillChangeRequest(request), request);
+  assert.throws(() => skillChangeRequest({ ...request, pick: 'A' }), /Invalid skills request/);
+  assert.equal((await B.plan({ action: 'share', pick: 'A' })).conflict.length, 0);
+  const plan = await B.plan({ action: 'share', pick: 'here', from });
+  assert.deepEqual([plan.action, plan.conflict.length, plan.sync?.picked, plan.sync?.computers], ['share', 0, 'here', 'all']);
+  await B.ask({ action: 'share', name: 'pdf', pick: 'here', from, expect: plan.digest });
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has()], ['other of B', 'other of B']);
+});
+
+test('keeping a named folder never confirms the removal: a computer without the skill shares that folder', async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  away.add('A');
+  await A.edit('of A');
+  await B.end('remove', true);
+  away.clear();
+  await rounds();
+  await B.write('mine/pdf/SKILL.md', skill('of B'));
+  const plan = await B.plan({ action: 'share', pick: 'here', from: join(B.home, 'mine/pdf') });
+  assert.deepEqual([plan.action, plan.sync?.picked, plan.sync?.computers], ['share', 'here', 'all']);
+  await assert.rejects(B.plan({ action: 'share', pick: 'here', from: join(B.home, 'nothing') }));
+  await B.ask({ action: 'share', name: 'pdf', pick: 'here', from: join(B.home, 'mine/pdf'), expect: plan.digest });
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has()], ['of B', 'of B']);
 });

@@ -223,7 +223,7 @@ test('a version fits into the record, with room for later changes', async t => {
 });
 
 test('requests about computers are checked', () => {
-  assert.deepEqual(skillChangeRequest({ action: 'share', name: 'pdf', computers: ['Studio'] }), { action: 'share', name: 'pdf', computers: ['Studio'] });
+  for (const good of [{ computers: ['Studio'] }, { pick: 'here' }, { pick: 'Studio' }, { pick: 'here', from: '~/x' }]) assert.deepEqual(skillChangeRequest({ action: 'share', name: 'pdf', ...good }), { action: 'share', name: 'pdf', ...good });
   for (const bad of [{ action: 'share', computers: [] }, { action: 'share', computers: 'some' }, { action: 'share', everywhere: true }, { action: 'remove', everywhere: false }, { action: 'remove', computers: 'all' },
-    { action: 'share', pick: 'here', from: '~/x' }, { action: 'unshare', pick: 'here' }, { action: 'diff', everywhere: true }, { action: 'share', against: 'B' }]) assert.throws(() => skillChangeRequest({ name: 'pdf', ...bad }), /Invalid/, JSON.stringify(bad));
+    { action: 'share', pick: 'Studio', from: '~/x' }, { action: 'share', pick: 'here', from: '~/x', computers: 'all' }, { action: 'share', from: '~/x', backup: 'x/shared' }, { action: 'share', pick: 'here', backup: 'x/shared' }, { action: 'unshare', pick: 'here' }, { action: 'diff', everywhere: true }, { action: 'share', against: 'B' }]) assert.throws(() => skillChangeRequest({ name: 'pdf', ...bad }), /Invalid/, JSON.stringify(bad));
 });

@@ -21,7 +21,7 @@ const answer = (request: Record<string, unknown>, bridgeId: string): SkillChange
   backup: null, files: [], fileCount: 0, bytes: 0, steps: [{ path: "~/.ftown/shared-skills/pdf", to: "copy", was: "nothing" }],
   sync: { computers: request.action === "share" ? request.computers === "here" ? null : Array.isArray(request.computers) ? [bridgeId, ...request.computers as string[]] : "all" : null, before: "all", everywhere: request.everywhere === true, ...(request.pick !== undefined && { picked: request.pick === "here" ? "here" : "there" }) } } as SkillChangeAnswer);
 
-function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Partial<SkillsComputer>>> = {}, refuse = false, hold?: (request: Record<string, unknown>) => Promise<void> | undefined, does?: "remove") {
+function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Partial<SkillsComputer>>> = {}, refuse = false, hold?: (request: Record<string, unknown>) => Promise<void> | undefined, does?: "remove" | "copies") {
   const requests: Array<Record<string, unknown>> = [];
   let taken = 0;
   const send = async (command: Command): Promise<CommandResponse> => {
@@ -30,7 +30,8 @@ function open(skills: Record<string, Skill[]>, extra: Partial<Record<string, Par
     await hold?.(payload);
     if (refuse && payload.against) return { requestId: "r", success: false, error: "Invalid", data: { code: "invalid_command" } } as CommandResponse;
     const data = (command.type as string) === "list_skills" ? { bridgeId: id, takenAt: ++taken, incomplete: false, issues: [], total: skills[id].length, nextCursor: null, skills: skills[id], harnesses: [{ id: "claude", known: true, installed: true }] }
-      : payload.action === "diff" ? { bridgeId: id, name: "pdf", versions: [{ letter: "A", paths: ["here"], shared: true, modifiedAt: null }, { letter: "B", paths: ["on Desk"], shared: true, modifiedAt: null }], unreadable: [], comparisons: [] } : { ...answer(payload, id), ...(does && payload.pick !== undefined && { action: does }) };
+      : payload.action === "diff" ? { bridgeId: id, name: "pdf", versions: [{ letter: "A", paths: ["here"], shared: true, modifiedAt: null }, { letter: "B", paths: ["on Desk"], shared: true, modifiedAt: null }], unreadable: [], comparisons: [] } : { ...answer(payload, id), ...(does === "remove" && payload.pick !== undefined && { action: does }),
+        ...(does === "copies" && payload.pick !== undefined && !payload.from && { steps: [], conflict: ["~/.claude/skills/pdf", "~/.codex/skills/pdf"].map(path => ({ paths: [path], readers: [], files: 1, bytes: 10, modifiedAt: 1_700_000_000_000, readable: true })) }) };
     return { requestId: "r", success: true, data } as CommandResponse;
   };
   render(<SkillsPage computers={Object.keys(skills).map(id => ({ id, name: NAMES[id], ready: true, control: true, version: "9.0.0", ...extra[id] }))} send={send} close={vi.fn()} />);
@@ -264,6 +265,21 @@ it("never carries out a removal under a button that keeps", async () => {
   const dialog = within(await screen.findByRole("dialog", { name: /^Keep the “pdf” of Laptop/ }));
   expect((await dialog.findByRole("alert")).textContent).toMatch(/^Laptop would remove it instead\. Nothing was changed/);
   expect((dialog.queryByRole("button", { name: "Keep this version" }) as HTMLButtonElement | null)?.disabled ?? true).toBe(true);
+});
+
+it("asks which copy to keep when the computer that is kept has two", async () => {
+  const requests = open({ a: [skill("1", sync([{ id: "b", state: "conflict" }]))], b: [skill("2", sync([{ id: "a", state: "conflict" }]))] }, {}, false, undefined, "copies");
+  await openSkill();
+  press("Keep the one of Laptop");
+  const dialog = within(await screen.findByRole("dialog", { name: /^Keep the “pdf” of Laptop/ }));
+  await dialog.findByText(/Laptop has 2 different versions/);
+  fireEvent.click(dialog.getByRole("radio", { name: /codex/ }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "a", action: "share", pick: "here", from: "~/.codex/skills/pdf" }));
+  await waitFor(() => expect((dialog.getByRole("button", { name: "Keep this version" }) as HTMLButtonElement).disabled).toBe(false));
+  // Nothing else goes along: the bridge refuses a choice of computers or harnesses here.
+  expect(Object.keys(last(requests)).sort()).toEqual(["action", "bridgeId", "from", "name", "pick"]);
+  fireEvent.click(dialog.getByRole("button", { name: "Keep this version" }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ pick: "here", from: "~/.codex/skills/pdf", expect: "d".repeat(64) }));
 });
 
 it("does not say 'choose a version' when one computer removed the skill", async () => {

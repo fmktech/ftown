@@ -92,6 +92,8 @@ export const skillsPageSchema = z.object({
 export const SKILLS_CHANGE_PATH = '/api/skills/change';
 /** First bridge version that answers a change request. */
 export const SKILLS_CHANGE_SINCE = '0.30.125';
+/** First bridge version that lists earlier versions and compares with one. */
+export const SKILLS_BACKUPS_SINCE = '0.30.133';
 const place = text(SKILL_PATH_CHARS);
 const computers = z.union([z.literal('all'), z.array(computerId).max(1_000)]);
 const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']),
@@ -105,6 +107,8 @@ export const skillChangeSchema = z.object({
     /** Installed harnesses and accounts that use this copy now. */ readers: z.array(readerSchema).max(50) })).max(500),
   files: z.array(z.object({ path: place, bytes: count, script: z.boolean() })).max(500), fileCount: count, bytes: count,
   steps: z.array(z.object({ path: place, to: z.enum(['link', 'copy', 'nothing']), was: z.enum(['nothing', 'folder', 'link', 'own-link']), /** What to know about it before saying yes. */ note: text(200).optional() })).max(1_000),
+  /** Scripts that are new or changed against the shared copy that this replaces. */ brought: z.array(place).max(500).optional(),
+  /** Files of that copy which the new version does not have. */ gone: z.array(place).max(500).optional(),
   /** Places that stay as they are, and why. */ left: z.array(z.object({ path: place, reason: text(500) })).max(1_000),
   /** Harnesses that were not chosen but read one of the folders. */ alsoRead: z.array(id).max(50),
   /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),
@@ -122,8 +126,20 @@ export const skillDiffSchema = z.object({
   /** Copies that cannot be read or compared. */ unreadable: z.array(place).max(500),
 });
 export type SkillDiffAnswer = z.infer<typeof skillDiffSchema>;
+/** Versions of a skill that changes replaced on this computer. */
+export const skillBackupsSchema = z.object({
+  bridgeId: z.string().max(200), /** Empty: asked for `skills` instead. */ name: text(SKILL_NAME_CHARS),
+  /** Every name with a backup. `here`: this computer has a skill of that name now. */ skills: z.array(z.object({ name: text(SKILL_NAME_CHARS), count, at: count, here: z.boolean() })).max(1_000),
+  /** Newest first. `action`: the change that replaced it; `by`: the computer whose version came instead. Both can be unknown. */
+  /** Size of all kept versions of every skill; only without a name. */ bytes: count,
+  versions: z.array(z.object({ /** Names it in a request. */ id: z.string().max(400), path: place, hash: z.string().regex(/^[a-f0-9]{64}$/), at: count, action: z.enum(SKILL_CHANGES).optional(), by: computerId.optional(), files: count, bytes: count,
+    /** Same files as the one in use. */ current: z.boolean() })).max(50), more: count,
+});
+export type SkillBackupsAnswer = z.infer<typeof skillBackupsSchema>;
 export interface SkillChangeRequest {
-  action: SkillChange | 'diff'; name: string; from?: string; harnesses?: SkillChoice; accounts?: SkillChoice;
+  /** `backups` with an empty name: all names with a backup. */
+  action: SkillChange | 'diff' | 'backups'; name: string; from?: string;
+  /** Id of an earlier version of this skill: with `share` it comes into use again, with `diff` it is compared with the one here. */ backup?: string; harnesses?: SkillChoice; accounts?: SkillChoice;
   /** Computers that sync it: this one alone, all, or these and this one. */ computers?: 'here' | 'all' | string[];
   /** For `diff`: another computer whose synced version is compared with the one here. */ against?: string;
   /** End it on every computer that syncs it, not only here. */ everywhere?: true;

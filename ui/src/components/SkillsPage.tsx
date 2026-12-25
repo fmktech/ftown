@@ -3,12 +3,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
-import { SKILLS_CHANGE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
+import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
 import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
   skillRecoveredText, type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
 import { isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
+import { EarlierVersions, formatBytes, RemovedSkills, useBackups, useTurns } from "./SkillVersions";
 import { SKILLS_SYNC_SINCE } from "../../../bridge/src/skill-sync-protocol";
 
 interface Props {
@@ -19,11 +20,6 @@ interface Props {
 
 const harnessName = (id: string): string => harnessLabel(id as ShellType) ?? id;
 const plural = (count: number, word: string): string => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const [value, unit] = bytes < 1024 ** 2 ? [bytes / 1024, "KB"] : [bytes / 1024 ** 2, "MB"];
-  return `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unit}`;
-}
 
 const CELL: Record<SkillCell["state"], { mark: string; text: string }> = {
   same: { mark: "✓", text: "Same" }, single: { mark: "✓", text: "Only here" }, differs: { mark: "≠", text: "Differs" }, broken: { mark: "!", text: "Broken" },
@@ -70,6 +66,10 @@ function blockedReason(computer: SkillsComputer | undefined): string | undefined
   if (isOlder(computer.version, SKILLS_CHANGE_SINCE)) return `${computer.name} needs ftown ${SKILLS_CHANGE_SINCE} or later to share skills (it has ${computer.version}). Update it in Computers.`;
   return computer.control === false ? `This browser may look at ${computer.name}, but not change it.` : undefined;
 }
+
+/** Computers whose earlier versions this browser may see now. */
+const withBackups = (known: readonly SkillsComputer[]) => known.filter(computer => computer.version && !isOlder(computer.version, SKILLS_BACKUPS_SINCE) && !blockedReason(computer));
+const nameIn = (known: readonly SkillsComputer[]) => (id: string) => known.find(computer => computer.id === id)?.name ?? "a computer that is not in this list";
 
 function SkillActions({ cell, computer, name, synced, act }: { cell: SkillCell; computer: SkillsComputer; name: string; synced: SkillAction["synced"]; act: (action: SkillAction) => void }) {
   const reason = useId();
@@ -133,7 +133,7 @@ function CopyDetails({ copy, inventory }: { copy: Skill; inventory?: SkillInvent
   </div>;
 }
 
-function SkillDetails({ row, computers, known, act, close }: { row: SkillRow; computers: readonly SkillComputer[]; known: readonly SkillsComputer[]; act: (action: SkillAction) => void; close: () => void }) {
+function SkillDetails({ row, computers, known, kept, later, fresh, send, act, close }: { kept: ReturnType<typeof useBackups>; later: ReturnType<typeof useTurns>; fresh: unknown; send: Props["send"]; row: SkillRow; computers: readonly SkillComputer[]; known: readonly SkillsComputer[]; act: (action: SkillAction) => void; close: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
   useEffect(() => { heading.current?.focus(); }, [row.key]);
@@ -145,6 +145,7 @@ function SkillDetails({ row, computers, known, act, close }: { row: SkillRow; co
   const names = (test: (cell: SkillCell) => boolean) => row.cells.filter(test).map(cell => computers.find(computer => computer.id === cell.computerId)?.name ?? cell.computerId);
   const holders = names(cell => cell.copies.some(copy => copy.hash));
   const missing = names(cell => cell.state === "missing");
+  const copiesOn = (id: string) => row.cells.find(cell => cell.computerId === id)?.copies ?? [];
   return <section className="skills-details" aria-labelledby={id}>
     <header><button type="button" className="btn-ghost skills-back" onClick={close}>← All skills</button>
       <button type="button" className="btn-ghost skills-details-close" aria-label={`Close ${row.name}`} onClick={close}>×</button>
@@ -168,6 +169,8 @@ function SkillDetails({ row, computers, known, act, close }: { row: SkillRow; co
         {known.some(candidate => candidate.id === cell.computerId) && <SkillActions cell={cell} name={row.name} synced={syncedComputers(row, cell.computerId)} computer={known.find(candidate => candidate.id === cell.computerId)!} act={act} />}
       </section>;
     })}</div>
+    {!isManaged(row.source) && <EarlierVersions key={row.name} kept={kept} later={later} name={row.name} computers={withBackups(known)} fresh={fresh} send={send} nameOf={nameIn(known)} act={act} here={id => copiesOn(id).length > 0}
+      sharing={id => ({ shared: copiesOn(id).find(copy => copy.shared)?.shared, synced: syncedComputers(row, id) })} />}
   </section>;
 }
 
@@ -205,6 +208,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   // Comparing hundreds of skills on every key press would be wasted work: the inputs change only with the signature.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const all = useMemo(() => compareSkills(compared), [signature]);
+  /** Changes with every new list, also after a change by the user. */
+  const taken = inventories.map(inventory => `${inventory.bridgeId} ${inventory.takenAt}`).join();
   const words = search.trim().toLowerCase();
   // A computer that gave no list has a notice above the table; a column of "not known" would say nothing more.
   const shown = computers.filter(computer => (!only || computer.id === only) && (computer.inventory || computer.status === "loading"));
@@ -216,6 +221,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   ].filter(group => group.rows.length);
   const open = all.find(row => row.key === openKey);
   const loading = computers.some(computer => computer.status === "loading");
+  /** One question to each computer for the whole list; the versions of a skill only when they are unfolded. */
+  const later = useTurns(), kept = useBackups(withBackups(known), "", taken, send, later, !loading);
   const underway = !!follow && all.some(row => row.name === follow.name && !isManaged(row.source) && isUnderway(row, id => computers.find(computer => computer.id === id)?.status === "ready", follow.ended));
   const again = useRef(refresh);
   useEffect(() => { again.current = refresh; });
@@ -287,10 +294,11 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                 })}
               </tbody>)}
             </table>}
+        {!filtered && <RemovedSkills kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
       </div>
-      {open && <SkillDetails row={open} computers={computers} known={known} act={setAction} close={closeDetails} />}
+      {open && <SkillDetails row={open} computers={computers} known={known} kept={kept} later={later} fresh={taken} send={send} act={setAction} close={closeDetails} />}
     </div>
-    {action && <SkillChangeDialog harnesses={computers.find(computer => computer.id === action.computer.id)?.inventory?.harnesses} key={`${action.kind} ${action.computer.id} ${action.name}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
+    {action && <SkillChangeDialog harnesses={computers.find(computer => computer.id === action.computer.id)?.inventory?.harnesses} key={`${action.kind} ${action.computer.id} ${action.name} ${action.backup?.id}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
       canSync={!isOlder(known.find(computer => computer.id === action.computer.id)?.version, SKILLS_SYNC_SINCE)}
       others={known.filter(computer => computer.id !== action.computer.id).map(({ id, name, ready, version }) => ({ id, name, ...(!ready ? { note: "offline, gets it later" } : isOlder(version, SKILLS_SYNC_SINCE) && { note: `needs ftown ${SKILLS_SYNC_SINCE}` }) }))}
       changed={ended => { setFollow({ name: action.name, ended: !!ended }); setRounds(0); void refresh(true); }} close={() => setAction(null)} />}
