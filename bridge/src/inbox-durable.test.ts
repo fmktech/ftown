@@ -183,6 +183,28 @@ describe('mail nudge vs open attention (real handleHook + store)', () => {
     assert.equal(resolved.events.find((e) => e.id === req.id)?.resolution, undefined, 'agent_needs_input must stay open');
   });
 
+  it('the end of one background agent leaves the question of another one open', async (t) => {
+    const f = await fixture(t);
+    const send = (hook_event_name: string, data: Record<string, unknown>) =>
+      hook(f.port, f.token, { ftown_session_id: 's1', ftown_session_source: 'env', hook_event_name, ...data });
+    const call = (event: string, id: string, agent_id: string) => send(event, { tool_name: 'Bash', tool_use_id: id, agent_id });
+    const last = () => f.events.at(-1)!.data;
+    const open = async () => (await f.attention.list('s1')).events.length;
+    // As recorded from Claude Code 2.1.358: y asks, then x finishes and Claude starts a turn by itself.
+    await call('PreToolUse', 'call-x', 'x');
+    await call('PreToolUse', 'call-y', 'y');
+    await send('Stop', { background_tasks: [{ id: 'x', type: 'subagent', status: 'running' }, { id: 'y', type: 'subagent', status: 'running' }] });
+    await send('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission' });
+    await call('PostToolUse', 'call-x', 'x');
+    await send('UserPromptSubmit', { prompt: '<task-notification>\n<task-id>x</task-id>\n<status>completed</status>\n</task-notification>' });
+    assert.equal(await open(), 1);
+    assert.equal(last().injected, true, 'the dashboard keeps it as well');
+    await send('Stop', { background_tasks: [{ id: 'y', type: 'subagent', status: 'running' }] });
+    assert.equal(await open(), 1);
+    await call('PostToolUse', 'call-y', 'y');
+    assert.equal(await open(), 0);
+  });
+
   it('preview-conversation mail and child-idle style mail nudge as injected (resolve nothing)', async (t) => {
     const f = await fixture(t);
     await openTwo(f);

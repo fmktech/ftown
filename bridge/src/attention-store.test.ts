@@ -1062,7 +1062,8 @@ test('a permission question that was refused or lapsed closes with the end of th
   assert.equal(await openAfter(f.store, stop()), 1, 'a version that does not list its tasks proves nothing');
   assert.equal(await openAfter(f.store, stop([{ id: 'a', type: 'subagent', status: 'running' }])), 1, 'a background agent may be the one that asks');
   assert.equal(await openAfter(f.store, stop([{ id: 'a', type: 'something new' }])), 1);
-  assert.equal(await openAfter(f.store, stop([{ id: 'b', type: 'shell', status: 'running' }])), 0);
+  assert.equal(await openAfter(f.store, stop([{ id: 'b', type: 'shell', status: 'running' }])), 1);
+  assert.equal(await openAfter(f.store, stop([])), 0);
   assert.equal((await f.store.list('s1', { includeResolved: true })).events[0].resolution, 'tool_complete');
 });
 
@@ -1093,4 +1094,28 @@ test('a bridge that starts in the middle of a turn closes no question before the
   assert.equal(await openAfter(store, call('PreToolUse', 'other'), asks, call('PostToolUse', 'other')), 1);
   assert.equal(await openAfter(store, stop([])), 0);
   assert.equal(await openAfter(store, call('PreToolUse', 'e'), asks, call('PostToolUse', 'e')), 0);
+});
+
+test('a late end of the turn before does not make the bridge forget calls of the new turn', async t => {
+  const f = await fixture(t);
+  const inTurn = (hook: Hook, prompt_id: string) => [hook[0], { ...hook[1], prompt_id }] as const;
+  assert.equal(await openAfter(f.store, inTurn(call('PreToolUse', 'refused'), 'one'), inTurn(call('PreToolUse', 'waits'), 'two'), inTurn(stop([]), 'one'),
+    inTurn(call('PreToolUse', 'other'), 'two'), asks, inTurn(stop([]), 'one'), inTurn(call('PostToolUse', 'other'), 'two')), 1);
+  assert.equal(await openAfter(f.store, inTurn(call('PostToolUse', 'waits'), 'two')), 0, 'the refused call of the turn before no longer counts');
+  assert.equal(await openAfter(f.store, inTurn(call('PreToolUse', 'refused too'), 'two'), inTurn(call('PreToolUse', 'asks'), 'three'), asks,
+    inTurn(stop([]), 'two'), inTurn(call('PostToolUse', 'asks'), 'three')), 0, 'also for a question that came before the late end');
+});
+
+test('a call that reports its end before its start does not go on', async t => {
+  const f = await fixture(t);
+  assert.equal(await openAfter(f.store, call('PostToolUse', 'quick'), call('PreToolUse', 'quick'), call('PreToolUse', 'a'), asks, call('PostToolUse', 'a')), 0);
+});
+
+test('with too many calls to follow only the end of the turn closes a question', async t => {
+  const f = await fixture(t);
+  const store = new AttentionStore(f.resolve, 500, undefined, { maxOpenCalls: 2 });
+  assert.equal(await openAfter(store, call('PreToolUse', 'a'), call('PreToolUse', 'b'), call('PreToolUse', 'waits'), call('PostToolUse', 'a'), asks,
+    call('PostToolUse', 'b')), 1);
+  assert.equal(await openAfter(store, stop([])), 0);
+  assert.equal(await openAfter(store, call('PreToolUse', 'c'), asks, call('PostToolUse', 'c')), 0);
 });

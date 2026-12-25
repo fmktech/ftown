@@ -131,8 +131,12 @@ describe("current attention lifecycle", () => {
     expect(clearsManualInputNotice("Notification", { notification_type }, notice("agent_needs_input"))).toBe(false);
   });
 
+  it("keeps a permission question when Claude goes on by itself after a background agent", () => {
+    expect(clearsManualInputNotice("UserPromptSubmit", { prompt: "<task-notification>", injected: true }, notice("permission_prompt"))).toBe(false);
+  });
+
   it("closes a permission question with a turn that leaves nothing which can ask", () => {
-    const over = { background_tasks: [{ id: "b", type: "shell" }] };
+    const over = { background_tasks: [] };
     expect(clearsManualInputNotice("Stop", over, notice("permission_prompt"))).toBe(true);
     expect(clearsManualInputNotice("Stop", { background_tasks: [{ id: "a", type: "subagent" }] }, notice("permission_prompt"))).toBe(false);
     expect(clearsManualInputNotice("Stop", {}, notice("permission_prompt"))).toBe(false);
