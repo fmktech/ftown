@@ -19,6 +19,7 @@ import type { SessionClipboard } from "@/hooks/useSessionClipboard";
 import { TerminalClipboardNotices, type CopyNotice } from "./TerminalClipboardNotices";
 import { HarnessIcon } from "./HarnessIcon";
 import { PullRequestLink } from "./PullRequestLink";
+import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
 import "@xterm/xterm/css/xterm.css";
 
 export interface TerminalHandle {
@@ -207,11 +208,38 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     const term = xtermRef.current;
     if (!term) return;
     term.reset();
+    if (screenDueRef.current) {
+      screenDueRef.current = false;
+      if (!data.startsWith(SCREEN_RESET + SCREEN_REDRAWN)) redrawBySizeRef.current();
+    }
     if (!data) return;
     // Writes are parsed later and in order, so the marks travel with them.
     term.write("", () => { replayingRef.current = true; });
     term.write(data, () => { replayingRef.current = false; });
   }, []);
+
+  /** The next screen is the first one after opening the terminal. */
+  const screenDueRef = useRef(false);
+  const redrawTimerRef = useRef<number | null>(null);
+  const cancelRedraw = () => {
+    if (redrawTimerRef.current !== null) window.clearTimeout(redrawTimerRef.current);
+    redrawTimerRef.current = null;
+  };
+  /**
+   * Only for a screen whose bridge does not have it drawn again: hidden cursor and mouse format are missing until the size
+   * changes. The program inside sees that change too, and bash erases a line of output above a prompt that ends at the edge.
+   */
+  const redrawBySizeRef = useRef(() => {});
+  redrawBySizeRef.current = () => {
+    const term = xtermRef.current;
+    if (!term || term.cols <= 2) return;
+    cancelRedraw();
+    sendResizeRef.current(term.cols - 1, term.rows);
+    redrawTimerRef.current = window.setTimeout(() => {
+      redrawTimerRef.current = null;
+      if (xtermRef.current === term && sessionIdRef.current) sendResizeRef.current(term.cols, term.rows);
+    }, 120);
+  };
 
   const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
   /** True while a wheel or touch movement is handled: whatever keys it is turned into, nobody typed them. */
@@ -286,8 +314,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const ctrlVPastesHereRef = useRef<() => boolean>(() => false);
   ctrlVPastesHereRef.current = () => !!shellType && CLAUDE_CODE_SHELLS.has(shellType) && !!bridgeId && clipboard?.hostClipboard(bridgeId) === false;
 
-  // Always the real size. A size sent for a moment only to provoke a redraw is a change the program inside sees too:
-  // bash erases a line of output above a prompt that ends at the edge, editors scroll.
+  // Always the real size, see redrawBySize for the one exception.
   const fitAndSyncResize = () => {
     fitAddonRef.current?.fit();
     const term = xtermRef.current;
@@ -587,8 +614,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
     // subscribe() tears down any previous subscription itself; the transport
     // attaches and delivers a full `screen` resync before incremental output.
+    screenDueRef.current = true;
     subscribe();
-    // If tmux has another size it redraws; if not, that screen is already right.
     fitAndSyncResize();
 
     // Wire xterm input to the transport
@@ -603,6 +630,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     return () => {
       dataDisposable.dispose();
       resizeDisposable.dispose();
+      cancelRedraw();
     };
   }, [transport, sessionId, bridgeId, subscribe]);
 
