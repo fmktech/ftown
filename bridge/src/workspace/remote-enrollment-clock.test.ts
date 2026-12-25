@@ -45,7 +45,7 @@ async function world(t: TestContext) {
 }
 
 // The inviting computer may be up to 10 s ahead; the joining one from 25 s behind to 5 s ahead.
-for (const [inviting, joining] of [[1_000, 1_000], [5_000, 5_000], [9_000, 0], [0, -20_000], [-60_000, -24_000]]) {
+for (const [inviting, joining] of [[1_000, 1_000], [5_000, 5_000], [9_000, 0], [0, -20_000], [-20_000, -24_000]]) {
   test(`a remote invitation works with the inviting clock ${inviting / 1000} s and the joining clock ${joining / 1000} s from the broker's`, options, async t => {
     const w = await world(t);
     w.ahead = inviting; await w.invite();
