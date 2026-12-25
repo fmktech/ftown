@@ -9,7 +9,8 @@ Every change to bridge runtime, shipped assets or build inputs needs a new versi
 and `bridge/package-lock.json`. Tests, agent docs and external release tooling
 do not require a package version or publication; the shared
 `scripts/release/package-changes.mjs` classifier gates both bump checks and
-automatic publication. The PR bridge-version check also requires the proposed exact version to be
+automatic publication. The PR check compares the version with the one on `main`, so in a
+stack of PRs one bump in the lowest layer is enough. The PR bridge-version check also requires the proposed exact version to be
 absent from both npm package names at check time. It fails closed on registry
 errors. This is not an atomic reservation: concurrent PRs can pass before either
 version is published. Require current-base checks and serialize merges (for

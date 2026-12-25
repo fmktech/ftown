@@ -24,11 +24,18 @@ case "$job" in
     changes=$(node scripts/release/package-changes.mjs "$BASE" "$HEAD")
     echo "$changes"
     if [[ $(printf '%s' "$changes" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>process.stdout.write(String(JSON.parse(s).packageChanged)))') == true ]]; then
-      base_version=$(git show "$BASE:bridge/package.json" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')
+      # The version must be new to main, not to the base: in a stack the layer below may have the bump already.
+      # Both main as it is now and main as this work started from it count, so neither a newer main nor an older branch slips through.
+      # For a PR on main the second one is the base itself. The workflow fetches all branches; without main nothing can be said.
+      main=refs/remotes/origin/main
+      start=$(git merge-base "$main" "$BASE") || { echo "::error::Cannot find origin/main or its common commit with the base" >&2; exit 1; }
+      version_at() { git show "$1:bridge/package.json" | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).version'; }
+      main_version=$(version_at "$main")
+      start_version=$(version_at "$start")
       head_version=$(node -p 'require("./bridge/package.json").version')
       lock_version=$(node -p 'require("./bridge/package-lock.json").packages[""].version')
-      echo "base bridge version: $base_version"; echo "head bridge version: $head_version"
-      [[ "$base_version" != "$head_version" ]] || { echo "::error::This PR changes bridge package/build inputs but does not bump bridge/package.json version." >&2; exit 1; }
+      echo "main bridge version: $main_version (where this work started: $start_version)"; echo "head bridge version: $head_version"
+      [[ "$head_version" != "$main_version" && "$head_version" != "$start_version" ]] || { echo "::error::This PR changes bridge package/build inputs, but main already has the version $head_version of bridge/package.json. Bump it here or in a layer below." >&2; exit 1; }
       [[ "$head_version" == "$lock_version" ]] || { echo "::error::bridge/package-lock.json root version does not match bridge/package.json" >&2; exit 1; }
       node scripts/release/publish-packages.mjs check-version
     fi
