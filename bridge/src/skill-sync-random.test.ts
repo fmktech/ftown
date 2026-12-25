@@ -47,7 +47,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
    * A copy that no other computer has any more is shared with them again as it is: its files are those of the version with this text that ended here, and what was made
    * from that one goes on. Chosen from the backups and shared in one step it is a new choice, and keeps its own name only.
    */
-  const sharedAgain = (id: string) => { names[id] = new Set([...names[id], ...called(last[id]!).filter(name => [...names[id]].some(mine => after.get(mine)!.has(name)))]); knew[id] = names[id]; };
+  /** The text its sharing ended with. */ const endedWith: Record<string, string | null> = {};
+  const sharedAgain = (id: string) => { if (endedWith[id] !== last[id]) return; names[id] = new Set([...names[id], ...called(last[id]!).filter(name => [...names[id]].some(mine => after.get(mine)!.has(name)))]); knew[id] = names[id]; };
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
   /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string; names: string[] }> = {};
   /** With whom it shared when it left: sharing again goes on from there, so whoever is not chosen then is off the list. */ const before: Record<string, 'all' | string[]> = {};
@@ -73,6 +74,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       if (now !== null && before === null && id !== by && deleted.has(id)) assert.fail(`${what}: ${id} had deleted it and has it again\n${log.join('\n')}`);
       holds(id, now);
       const has = await net[id].shared() !== null;
+      if (!has && synced[id]) endedWith[id] = now ?? before;
       if (has && !synced[id] && id !== by && out.has(id)) assert.fail(`${what}: ${id} was taken out and has it again\n${log.join('\n')}`);
       if (!has && synced[id] && id !== by && fresh.has(id)) assert.fail(`${what}: what ${id} had just shared is gone\n${log.join('\n')}`);
       synced[id] = has;
