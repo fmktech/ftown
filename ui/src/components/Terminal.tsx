@@ -1,7 +1,7 @@
 "use client";
 
 import { BridgeBadge, type BridgeIdentity } from "./BridgeBadge";
-import { useEffect, useRef, useState, useCallback, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -55,6 +55,9 @@ interface TerminalProps {
   /** Clipboard of the computer the person sits at. Without it, text pastes work and images and copy requests do nothing. */
   clipboard?: SessionClipboard;
 }
+
+/** The session whose terminal had the keyboard when it was mounted anew for a new connection: the next one takes it over. */
+let keyboardLeftAt: { sessionId: string | null; at: number } | null = null;
 
 /** A program may copy by itself only this long after the person last used the terminal. */
 const RECENT_USE_MS = 5_000;
@@ -541,6 +544,16 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       xtermRef.current = null;
       fitAddonRef.current = null;
     };
+  }, []);
+
+  // Runs before the old terminal leaves the page, while it still has the focus.
+  useLayoutEffect(() => () => {
+    if (containerRef.current?.contains(document.activeElement)) keyboardLeftAt = { sessionId: sessionIdRef.current, at: Date.now() };
+  }, []);
+  useEffect(() => {
+    const left = keyboardLeftAt;
+    keyboardLeftAt = null;
+    if (left && left.sessionId === sessionIdRef.current && Date.now() - left.at < 1_000 && document.activeElement === document.body) xtermRef.current?.focus();
   }, []);
 
   const prevSessionIdRef = useRef<string | null>(null);

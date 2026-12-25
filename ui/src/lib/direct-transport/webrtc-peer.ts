@@ -1,3 +1,4 @@
+import { InputConfirmation } from './input-confirmation';
 import { PeerHeartbeat } from './peer-heartbeat';
 import { applicationJson, type SecureEndpointRuntime } from "../secure-endpoint-runtime";
 import type { ApplicationJson, ApplicationRoute } from "@security/protocol";
@@ -83,6 +84,7 @@ export interface WebRtcPeerApi {
   attach(sessionId: string, handlers: TerminalDataHandlers): void;
   detach(sessionId: string): void;
   sendInput(sessionId: string, data: string): void;
+  inputSettled?(): Promise<boolean>;
   sendResize(sessionId: string, cols: number, rows: number): void;
   handleSignal(msg: SignalMessage): void;
   close(): void;
@@ -126,6 +128,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
 
   private pairTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
+  private readonly inputs = new InputConfirmation(onReply => this.heartbeat.ping(onReply));
 
   private remoteSet = false;
   private readonly pendingIce: RTCIceCandidateInit[] = [];
@@ -342,7 +345,10 @@ export class WebRtcPeer implements WebRtcPeerApi {
 
   sendInput(sessionId: string, data: string): void {
     this.send({ kind: 'input', sessionId, data });
+    if (!this.closed) this.inputs.sent();
   }
+
+  inputSettled(): Promise<boolean> { return this.inputs.settled(); }
 
   sendResize(sessionId: string, cols: number, rows: number): void {
     this.send({ kind: 'resize', sessionId, cols, rows });
@@ -405,6 +411,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
       this.pairTimer = null;
     }
     this.heartbeat.stop();
+    this.inputs.end();
 
     if (this.channel) {
       try {

@@ -1,4 +1,5 @@
 import { workspaceGatewayOrigin } from '../../../../bridge/src/workspace/browser-invitation';
+import { InputConfirmation } from './input-confirmation';
 import { PeerHeartbeat } from './peer-heartbeat';
 import { applicationJson, type SecureEndpointRuntime } from "../secure-endpoint-runtime";
 import type { ApplicationJson, ApplicationRoute } from "@security/protocol";
@@ -59,6 +60,7 @@ export interface LoopbackPeerApi {
   attach(sessionId: string, handlers: TerminalDataHandlers): void;
   detach(sessionId: string): void;
   sendInput(sessionId: string, data: string): void;
+  inputSettled?(): Promise<boolean>;
   sendResize(sessionId: string, cols: number, rows: number): void;
   close(): void;
   onClose(cb: () => void): void;
@@ -108,6 +110,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
+  private readonly inputs = new InputConfirmation(onReply => this.heartbeat.ping(onReply));
 
   private closed = false;
 
@@ -225,7 +228,10 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   sendInput(sessionId: string, data: string): void {
     this.send({ kind: 'input', sessionId, data });
+    if (!this.closed) this.inputs.sent();
   }
+
+  inputSettled(): Promise<boolean> { return this.inputs.settled(); }
 
   sendResize(sessionId: string, cols: number, rows: number): void {
     this.send({ kind: 'resize', sessionId, cols, rows });
@@ -288,6 +294,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
       this.connectTimer = null;
     }
     this.heartbeat.stop();
+    this.inputs.end();
 
     if (this.ws) {
       try {

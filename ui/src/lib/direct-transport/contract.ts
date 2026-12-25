@@ -42,6 +42,8 @@ export interface TerminalTransportApi {
   ): () => void;
   sendInput(sessionId: string, data: string): void;
   sendResize(sessionId: string, cols: number, rows: number): void;
+  /** True as soon as no typed input to this bridge waits for its confirmation; false when the connection ended before. */
+  inputSettled?(bridgeId: string): Promise<boolean>;
   getMode(sessionId: string): TerminalTransportMode;
   onModeChange(cb: (sessionId: string, mode: TerminalTransportMode) => void): () => void;
   /** Bridge ids with a currently attached Local or P2P transport. */

@@ -4,6 +4,7 @@ import { openSession } from "../helpers/app";
 import { test } from "../helpers/fixtures";
 import { controlBroker, controlDirect, expectTerminalPath, terminalRoundTrip, withShells } from "../helpers/pq-transport";
 import { loginWorkspace } from "../helpers/pq-workspace";
+import { slowRelay } from "../helpers/slow-relay";
 
 async function terminalInput(page: Page, command: string) {
   await page.locator(".xterm:visible").click();
@@ -58,5 +59,33 @@ test("a disconnected workspace terminal reconnects without replaying offline inp
     await terminalRoundTrip(page);
     await terminalInput(page, 'printf "AFTER%s\\n" "${E2E_OFFLINE:-paused}"');
     await expect(page.locator(".xterm:visible .xterm-rows")).toContainText("AFTERpaused");
+  });
+});
+
+test("text typed while a direct connection replaces a slow relay arrives complete and in order", async ({ page }) => {
+  test.setTimeout(180_000);
+  const direct = await controlDirect(page, true);
+  await slowRelay(page, 250);
+  const name = "Changed path " + randomUUID().slice(0, 8);
+  await withShells([name], async () => {
+    await loginWorkspace(page, { bridge: "writer" });
+    await openSession(page, name);
+    await expectTerminalPath(page, "Encrypted relay");
+    await terminalRoundTrip(page);
+    const directPath = page.getByTestId("terminal-header").getByText("Direct connection", { exact: true });
+    await page.keyboard.type("echo '");
+    let typed = "", changedAt = -1;
+    const type = async () => { const key = String.fromCharCode(97 + typed.length % 26); typed += key; await page.keyboard.type(key, { delay: 100 }); };
+    while (typed.length < 5) await type();
+    await direct.reconnect();
+    // Nobody clicks into the terminal again: it must keep the keyboard. Stops 10 keys after the change.
+    while (changedAt < 0 || typed.length < changedAt + 10) {
+      expect(typed.length, "keys typed before the direct connection").toBeLessThan(400);
+      await type();
+      if (changedAt < 0 && await directPath.isVisible()) changedAt = typed.length;
+    }
+    await page.keyboard.type("' | tr a-z A-Z");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await page.locator(".xterm:visible .xterm-rows").innerText()).replace(/\s+/g, "")).toContain(typed.toUpperCase());
   });
 });
