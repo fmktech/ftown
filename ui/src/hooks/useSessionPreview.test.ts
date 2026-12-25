@@ -738,3 +738,73 @@ it('stops asking a bridge to wait after a failed request, until the bridge offer
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
   expect(bridge.statuses.at(-1)!.payload).toHaveProperty('waitMs');
 });
+
+/** A preview whose file can go away and come back. `kinds` holds what was shown, one entry for each change. */
+function missingFileHarness(failure: 'missing' | 'error' = 'missing') {
+  const html = '<p>back</p>'; const digest = createHash('sha256').update(html).digest(); const revision = digest.toString('hex');
+  Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: { digest: async () => Uint8Array.from(digest).buffer } });
+  const file = { present: false }; const kinds: string[] = []; let renders = 0;
+  const sendCommand = vi.fn(async (command: Command): Promise<CommandResponse> => {
+    // An answer takes a moment, as in a browser: whatever is shown meanwhile is seen.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (!file.present) return failure === 'error' ? { requestId: 'x', success: false } : { requestId: 'x', success: true, data: { state: 'unavailable', previewId: id, fileId, reason: 'missing' } };
+    return { requestId: 'x', success: true, data: command.type === 'session_preview_chunk'
+      ? { state: 'chunk', previewId: id, fileId, revision, totalBytes: html.length, offset: 0, dataBase64: btoa(html), done: true }
+      : { state: 'knownRevision' in command.payload ? 'unchanged' : 'ready', previewId: id, fileId, revision, totalBytes: html.length } };
+  });
+  const hook = renderHook(() => {
+    const result = useSessionPreview({ client, userId: 'user', target, visible: true, readable: true, securityGeneration: 0, sendCommand });
+    renders++; if (kinds.at(-1) !== result.state.kind) kinds.push(result.state.kind);
+    return result;
+  });
+  return { hook, file, kinds, sendCommand, renders: () => renders, 
+    // In small steps: one long act() would show only the last of all the changes in it.
+    pass: async (ms: number) => { for (let passed = 0; passed < ms; passed += 10) await act(async () => { await vi.advanceTimersByTimeAsync(10); }); } };
+}
+
+it.each([['missing', 'unavailable'], ['error', 'error']] as const)('stands still while the file stays away, asks less often, and shows the page when it is back: %s', async (failure, kind) => {
+  const h = missingFileHarness(failure);
+  await h.pass(20);
+  expect(h.kinds).toEqual(['loading', kind]);
+  const renders = h.renders();
+  await h.pass(60_000);
+  expect(h.kinds).toEqual(['loading', kind]);
+  expect(h.renders()).toBe(renders);
+  // After 1, 2, 4 and 8 seconds, then every ten.
+  expect(h.sendCommand.mock.calls.length).toBeGreaterThanOrEqual(7);
+  expect(h.sendCommand.mock.calls.length).toBeLessThanOrEqual(10);
+  h.file.present = true;
+  await h.pass(10_100);
+  expect(h.kinds).toEqual(['loading', kind, 'ready']);
+  // The usual pace again, and a file that goes away again is asked for quickly at first.
+  h.file.present = false; await h.pass(1_100);
+  expect(h.kinds.at(-1)).toBe(kind);
+  h.file.present = true; await h.pass(1_100);
+  expect(h.kinds.at(-1)).toBe('ready');
+});
+
+it('shows loading once after Retry, and then stands still again', async () => {
+  const h = missingFileHarness();
+  await h.pass(30_000);
+  act(() => h.hook.result.current.refresh());
+  expect(h.hook.result.current.state.kind).toBe('loading');
+  await h.pass(60_000);
+  expect(h.kinds).toEqual(['loading', 'unavailable', 'loading', 'unavailable']);
+});
+
+it('answers Retry at once while a quiet check is still open', async () => {
+  const answers: Array<(value: CommandResponse) => void> = [];
+  const missing = { requestId: 'x', success: true, data: { state: 'unavailable', previewId: id, fileId, reason: 'missing' } };
+  const sendCommand = vi.fn(() => new Promise<CommandResponse>(resolve => { answers.push(resolve); }));
+  const hook = renderHook(() => useSessionPreview({ client, userId: 'user', target, visible: true, readable: true, securityGeneration: 0, sendCommand }));
+  await act(async () => { answers.shift()!(missing); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(sendCommand).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.state.kind).toBe('unavailable');
+  act(() => hook.result.current.refresh());
+  expect(hook.result.current.state.kind).toBe('loading');
+  await act(async () => { answers.shift()!(missing); });
+  expect(sendCommand).toHaveBeenCalledTimes(3);
+  await act(async () => { answers.shift()!(missing); });
+  expect(hook.result.current.state.kind).toBe('unavailable');
+});

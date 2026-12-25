@@ -8,6 +8,9 @@ import type { BridgeRpc } from '@/hooks/useBridgeRpc';
 import { isPreviewDescriptor, parseChunk, parseStatus, verifyPreview } from '@/lib/session-preview';
 import { sessionAuthority } from '@/lib/session-authority';
 
+/** Nothing to show: checks start at the usual pace and slow down to this one. */
+const PREVIEW_ABSENT_POLL_MS = 10_000;
+
 export type SessionPreviewAuthoritySubscriber = (listener: () => void) => () => void;
 type PreviewState =
   | { kind: 'loading' | 'offline' | 'unregistered' | 'error' }
@@ -22,7 +25,15 @@ interface Store {
   complete: Complete | null; status: PreviewState; fingerprint: string | null;
   /** The bridge said it can hold a status request until the file changes. Learned from its answers, forgotten on any failure. */
   waitable: boolean;
+  /** Checks in a row that found nothing to show. */
+  absent: number;
+  /** The last manual refresh for which "loading" was shown. */
+  loadingShown: number;
 }
+
+/** The last check ended without a page, and this is what the panel says until something changes. */
+const isAbsent = (state: PreviewState) => state.kind === 'unavailable' || state.kind === 'unregistered' || state.kind === 'error';
+const sameAbsence = (a: PreviewState, b: PreviewState) => a.kind === b.kind && (a.kind !== 'unavailable' || b.kind !== 'unavailable' || a.reason === b.reason);
 
 function isTransient(value: unknown): boolean {
   return typeof value === 'object' && value !== null && 'code' in value
@@ -45,9 +56,9 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
   const refreshRef = useRef<() => void>(() => {});
   const authorityCheckRef = useRef<() => void>(() => {});
   const storeRef = useRef<Store>({ identity, client, runtime: client?.securityRuntime, userId, readable, subscriber: subscribeAuthority, visible, documentVisible, securityGeneration,
-    epoch: 0, nonce: 0, manualRequested: 0, manualApplied: 0, hardEpoch: 0, complete: null, status: { kind: 'loading' }, fingerprint: null, waitable: false });
+    epoch: 0, nonce: 0, manualRequested: 0, manualApplied: 0, hardEpoch: 0, complete: null, status: { kind: 'loading' }, fingerprint: null, waitable: false, absent: 0, loadingShown: 0 });
   const store = storeRef.current;
-  const clear = () => { store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.fingerprint = null; store.status = { kind: 'loading' }; store.waitable = false; };
+  const clear = () => { store.hardEpoch++; store.epoch++; store.manualApplied = store.manualRequested; store.complete = null; store.fingerprint = null; store.status = { kind: 'loading' }; store.waitable = false; store.absent = 0; };
   if (store.identity !== identity || store.client !== client || store.runtime !== client?.securityRuntime || store.userId !== userId || store.subscriber !== subscribeAuthority) {
     clear(); store.identity = identity; store.client = client; store.runtime = client?.securityRuntime; store.userId = userId; store.subscriber = subscribeAuthority;
   }
@@ -139,7 +150,13 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
       return true;
     };
     const render = () => { if (isActive()) redraw(value => value + 1); };
-    const schedule = () => { if (isActive()) timer = setTimeout(() => void poll(), PREVIEW_POLL_MS); };
+    const schedule = () => { if (isActive()) timer = setTimeout(() => void poll(), Math.min(PREVIEW_POLL_MS * 2 ** Math.max(0, store.absent - 1), PREVIEW_ABSENT_POLL_MS)); };
+    /** Nothing to show. The same answer again leaves everything as it is, so the panel stands still. */
+    const settle = (status: PreviewState) => {
+      store.absent++;
+      if (!store.complete && sameAbsence(store.status, status)) return;
+      store.hardEpoch++; store.complete = null; store.status = status;
+    };
     const command = async (type: 'session_preview_status' | 'session_preview_chunk', payload: Record<string, unknown>) => {
       const response = await sendCommand({ type, payload, requestId: uuidv4() });
       if (!response.success) {
@@ -153,10 +170,12 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
       busy = true;
       const manualVersion = store.manualRequested;
       const manual = manualVersion > store.manualApplied;
+      let shown = store.status;
       try {
         let complete = store.complete;
         if (complete && manual) { store.status = { kind: 'ready', ...complete, updating: true }; render(); }
-        else if (!complete) { store.status = { kind: 'loading' }; render(); }
+        else if (!complete && (!isAbsent(store.status) || manualVersion > store.loadingShown)) { store.loadingShown = manualVersion; store.status = { kind: 'loading' }; render(); }
+        shown = store.status;
         const base = { bridgeId: target.bridgeId, sessionId: target.sessionId, previewId: target.preview.id, fileId: target.file.id };
         // With content already shown and a bridge that can wait, the request stays open until the file changes (or the wait ends):
         // an idle preview then costs one request per wait instead of one per second.
@@ -172,9 +191,8 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
         const status = parseStatus(raw, target.preview.id, target.file.id);
         store.waitable = (status.state === 'ready' || status.state === 'unchanged') && status.wait === true;
         if (status.state === 'unregistered' || status.state === 'unavailable') {
-          store.hardEpoch++; store.complete = null;
           if (status.state === 'unregistered') store.manualApplied = manualVersion;
-          store.status = status.state === 'unregistered' ? { kind: 'unregistered' } : { kind: 'unavailable', reason: status.reason };
+          settle(status.state === 'unregistered' ? { kind: 'unregistered' } : { kind: 'unavailable', reason: status.reason });
         } else if (status.state === 'unchanged') {
           if (!complete || complete.revision !== status.revision || complete.totalBytes !== status.totalBytes) throw new Error('Invalid unchanged response');
           if (manual) { complete = { ...complete, key: `${identity}:${status.revision}:${++store.nonce}` }; store.manualApplied = manualVersion; }
@@ -190,8 +208,8 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
             const rawChunk = await command('session_preview_chunk', { ...base, revision: status.revision, offset, ...(encoding && { encoding }) });
             if (!mayCommit()) return;
             const chunk = parseChunk(rawChunk, target.preview.id, target.file.id, status.revision, transferBytes, offset, encoding);
-            if (chunk.state === 'stale_revision') { abandoned = true; break; }
-            if (chunk.state === 'unavailable') { store.hardEpoch++; store.complete = null; store.status = { kind: 'unavailable', reason: chunk.reason }; abandoned = true; break; }
+            if (chunk.state === 'stale_revision') { store.absent = 0; abandoned = true; break; }
+            if (chunk.state === 'unavailable') { settle({ kind: 'unavailable', reason: chunk.reason }); abandoned = true; break; }
             bytes.set(chunk.bytes, offset); offset += chunk.bytes.length;
             if (chunk.done) break;
           } while (offset < transferBytes);
@@ -200,10 +218,10 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
             if (!mayCommit()) return;
             complete = { html, revision: status.revision, totalBytes: status.totalBytes, key: `${identity}:${status.revision}:${++store.nonce}`, file: target.file };
             if (manual) store.manualApplied = manualVersion;
-            store.complete = complete; store.status = { kind: 'ready', ...complete, updating: false };
+            store.absent = 0; store.complete = complete; store.status = { kind: 'ready', ...complete, updating: false };
           } else if (store.complete) store.status = { kind: 'ready', ...store.complete, updating: false };
         }
-        render();
+        if (store.status !== shown) render();
       } catch (error) {
         abandonWait = null;
         // An older bridge refuses the wait field; ask plainly until a bridge offers it again.
@@ -218,16 +236,21 @@ export function useSessionPreview({ client, userId, target: requestedTarget, vis
           if (retain && store.complete) store.status = { kind: 'ready', ...store.complete, updating: false };
           else {
             if (isAuthorityDenial(error)) store.manualApplied = store.manualRequested;
-            store.hardEpoch++; store.complete = null; store.status = { kind: 'error' };
+            settle({ kind: 'error' });
           }
-          render();
+          if (store.status !== shown) render();
         }
       } finally {
         busy = false;
         if (isActive()) { if (store.manualRequested > manualVersion) void poll(); else schedule(); }
       }
     };
-    refreshRef.current = () => { store.manualRequested++; if (timer) clearTimeout(timer); if (!busy) void poll(); else abandonWait?.(); };
+    refreshRef.current = () => {
+      store.manualRequested++; store.absent = 0;
+      // A quiet check may still be open: the answer to the click must not wait for it.
+      if (busy && !store.complete && isAbsent(store.status)) { store.loadingShown = store.manualRequested; store.status = { kind: 'loading' }; render(); }
+      if (timer) clearTimeout(timer); if (!busy) void poll(); else abandonWait?.();
+    };
     void poll();
     return () => { active = false; abandonWait = null; clearTimeout(timer); refreshRef.current = () => {}; };
   }, [client, userId, identity, target?.bridgeId, target?.sessionId, target?.preview.id, target?.file.id, visible, readable, documentVisible, sendCommand, epoch, store]);
