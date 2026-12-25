@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Command, CommandResponse } from "@/types";
+import type { Skill, SkillBackupsAnswer } from "../../../bridge/src/skills-protocol";
+import { SkillsPage } from "./SkillsPage";
+
+afterEach(cleanup);
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
+
+const NAMES: Record<string, string> = { a: "Laptop", b: "Desk" };
+type Version = SkillBackupsAnswer["versions"][number];
+const version = (hash: string, day: number, extra: Partial<Version> = {}): Version => ({ id: `${day}/shared`, path: `~/x/${day}/shared`, hash: hash.repeat(64), at: Date.UTC(2026, 0, day, 12), files: 1, bytes: 10, current: false, action: "share", ...extra });
+const skill: Skill = { name: "pdf", description: "About", source: "user", state: "ok", hash: "1".repeat(64), files: 1, bytes: 10, modifiedAt: null, places: [{ path: "~/.claude/skills/pdf", readers: [{ harness: "claude" }] }],
+  shared: { harnesses: "all", accounts: "all", changed: [] }, sync: { computers: "all", by: "a", at: 1, brought: [], more: 0, states: [] } };
+
+function open(kept: Record<string, Record<string, Version[]>>, { versions = {}, skills = { a: [skill], b: [skill] }, broken = [] as string[] }: { versions?: Record<string, string>; skills?: Record<string, Skill[]>; broken?: string[] } = {}) {
+  const requests: Array<Record<string, unknown>> = [];
+  const send = async (command: Command): Promise<CommandResponse> => {
+    const request = command.payload as unknown as Record<string, unknown>, id = request.bridgeId as string, name = request.name as string;
+    const ok = (data: unknown) => ({ requestId: "r", success: true, data }) as CommandResponse;
+    if ((command.type as string) === "list_skills") return ok({ bridgeId: id, takenAt: 1, incomplete: false, issues: [], total: skills[id].length, nextCursor: null, skills: skills[id], harnesses: [{ id: "claude", known: true, installed: true }] });
+    requests.push(request);
+    if (broken.includes(id)) return { requestId: "r", success: false, error: "no" } as CommandResponse;
+    if (request.action === "backups") return ok({ bridgeId: id, name, skills: name ? [] : Object.entries(kept[id] ?? {}).map(([name, list]) => ({ name, count: list.length, at: 1, here: skills[id].some(skill => skill.name === name) })),
+      bytes: name ? 0 : 2048 * Object.keys(kept[id] ?? {}).length, versions: name ? kept[id]?.[name] ?? [] : [], more: 0 });
+    if (request.action === "diff") return ok({ bridgeId: id, name, versions: [], unreadable: [], comparisons: [] });
+    return ok({ bridgeId: id, action: "share", name, digest: "d".repeat(64), done: !!request.expect, nothing: false, conflict: [], left: [], alsoRead: [], unknown: [], backup: null, files: [], fileCount: 0, bytes: 0, brought: ["fill.py"],
+      steps: [{ path: "~/.ftown/shared-skills/pdf", to: "copy", was: "folder" }], sync: { computers: "all", before: "all", everywhere: false } });
+  };
+  render(<SkillsPage computers={Object.keys(skills).map(id => ({ id, name: NAMES[id], ready: true, control: true, version: versions[id] ?? "9.0.0" }))} send={send} close={vi.fn()} />);
+  return requests;
+}
+const openSkill = async () => fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+const rows = async (count: number) => { const heading = await screen.findByText(`Earlier versions (${count})`); return within(heading.closest("details")!); };
+
+it("lists a version kept on several computers once, folded, newest first", async () => {
+  open({ a: { pdf: [version("2", 5, { by: "b" }), version("1", 3, { current: true })] }, b: { pdf: [version("3", 6, { action: "remove" }), version("2", 4)] } });
+  await openSkill();
+  const list = await rows(3);
+  expect(screen.getByText("Earlier versions (3)").closest("details")!.open).toBe(false);
+  const text = list.getAllByRole("listitem", { hidden: true }).map(item => item.textContent!);
+  expect(text[0]).toMatch(/Jan 6.*Removed · 1 file, 10 B.*Kept on Desk/);
+  expect(text[1]).toMatch(/Jan 5.*Replaced by the version of Desk.*Kept on Laptop and Desk/);
+  expect(text[2]).toMatch(/Jan 3.*Same files as now/);
+  expect(list.getAllByText("Use this version")).toHaveLength(2);
+});
+
+it("uses an earlier version only after a yes that names its scripts and computers", async () => {
+  const requests = open({ a: { pdf: [version("2", 5)] } });
+  await openSkill();
+  const list = await rows(1);
+  fireEvent.click(list.getByText("Compare"));
+  await waitFor(() => expect(requests.at(-1)).toMatchObject({ bridgeId: "a", action: "diff", backup: "5/shared" }));
+  fireEvent.click(await screen.findByText("Close"));
+  fireEvent.click(list.getByText("Use this version"));
+  const dialog = within(await screen.findByRole("dialog", { name: /^Use the “pdf” of Jan 5/ }));
+  expect((await dialog.findByText("New or changed scripts:")).parentElement!.textContent).toContain("fill.py");
+  expect(dialog.getByText("Computers: all your computers, also ones you add later.")).toBeTruthy();
+  expect(requests.some(request => request.expect)).toBe(false);
+  // Who gets it stays as it is.
+  expect(dialog.queryByText("Who gets it?")).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Use this version" }));
+  await dialog.findByText("Shared");
+  expect(requests.find(request => request.expect)).toEqual({ bridgeId: "a", name: "pdf", action: "share", backup: "5/shared", expect: "d".repeat(64) });
+});
+
+it("shows five, then all", async () => {
+  open({ a: { pdf: Array.from({ length: 7 }, (_, index) => version(String(index + 2), 20 - index)) } });
+  await openSkill();
+  const list = await rows(7);
+  expect(list.getAllByRole("listitem", { hidden: true })).toHaveLength(5);
+  fireEvent.click(list.getByText("Show all 7"));
+  expect(list.getAllByRole("listitem", { hidden: true })).toHaveLength(7);
+});
+
+it("offers removed skills at the end of the list, and nothing when there are none", async () => {
+  const requests = open({ a: { pdf: [version("2", 5)], old: [version("4", 2, { action: "remove" })] }, b: { old: [version("4", 2, { action: "remove" })] } });
+  fireEvent.click(await screen.findByText("Removed skills (1)"));
+  const group = within(screen.getByText("Removed skills (1)").closest("details")!);
+  await group.findByText("old");
+  await group.findByText(/1 version$/);
+  expect(group.queryByText("Compare")).toBeNull();
+  expect(screen.getByText("Earlier versions take 4 KB on Laptop and 2 KB on Desk. ftown deletes none of them.")).toBeTruthy();
+  fireEvent.click(group.getByText("Use this version"));
+  await screen.findByRole("dialog", { name: /^Use the “old” of Jan 2/ });
+  await waitFor(() => expect(requests.at(-1)).toMatchObject({ bridgeId: "a", action: "share", name: "old", backup: "2/shared" }));
+  // Here the user says who gets it.
+  expect(await screen.findByText("Who gets it?")).toBeTruthy();
+  cleanup();
+  open({ a: { pdf: [version("2", 5)] } });
+  await screen.findByText(/^Earlier versions take/);
+  expect(screen.queryByText(/^Removed skills/)).toBeNull();
+});
+
+it("asks no older computer, and says which one did not answer", async () => {
+  const requests = open({ a: { pdf: [version("2", 5)] } }, { versions: { b: "0.30.131" } });
+  await openSkill();
+  await rows(1);
+  expect(requests.every(request => request.bridgeId === "a")).toBe(true);
+  cleanup();
+  open({ a: { pdf: [version("2", 5)] } }, { broken: ["b"] });
+  await openSkill();
+  expect((await rows(1)).getByText("Not known for Desk: it did not answer.")).toBeTruthy();
+});

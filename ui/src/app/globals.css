@@ -969,6 +969,17 @@ body {
 .skill-reach { display:grid; }
 .skill-reach > div label { margin-right:18px; }
 .skills-tag[data-question=true] { padding:0 5px; border:1px solid currentColor; border-radius:4px; color:var(--status-pending); }
+.skill-earlier summary,.skills-removed summary { min-height:44px; align-content:center; cursor:pointer; }
+.skill-earlier summary h4 { display:inline; margin:0; }
+.skills-computers + .skill-earlier { margin-top:16px; }
+.skill-earlier li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; padding:10px 0; border-top:1px solid var(--border-subtle); font-size:12px; color:var(--text-muted); overflow-wrap:anywhere; }
+.skill-earlier li > div:first-child { display:grid; gap:2px; min-width:0; }
+.skill-earlier li > div + div { display:flex; flex-wrap:wrap; gap:8px; }
+.skill-earlier li strong { font-size:13px; font-weight:600; color:var(--text-primary); }
+.skill-earlier button { min-height:44px; padding-inline:14px; }
+.skills-removed { margin:20px; font-size:13px; }
+.skills-removed > summary { font-weight:600; color:var(--text-muted); }
+.skills-removed > ul { padding-left:16px; }
 .skill-question { display:grid; gap:6px; margin-bottom:12px; padding:12px 14px; border:1px solid var(--status-pending); border-radius:var(--radius-md); }
 .skill-question strong { color:var(--text-primary); font-weight:600; }
 .skill-question > div { display:flex; flex-wrap:wrap; gap:8px; }
