@@ -7,6 +7,8 @@ import { SkillsPage } from "./SkillsPage";
 
 afterEach(cleanup);
 beforeEach(() => {
+  // Most of these tests look at every skill; hidden is the default.
+  localStorage.setItem("ftown:skillsManaged", "shown");
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
 });
@@ -57,7 +59,47 @@ it("filters by name, difference, harness and computer, and clears the filters", 
   expect(screen.queryByRole("columnheader", { name: "Laptop" })).toBeNull();
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "zzz" } });
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-  expect(names()).toHaveLength(4);
+  expect(names()).toHaveLength(3);
+});
+
+it("hides managed skills until asked, says so when only they match, and remembers the choice", async () => {
+  localStorage.clear();
+  const open = async (expected: string) => { const { unmount } = render(<SkillsPage computers={computers} send={send} close={vi.fn()} />); await screen.findByText(expected); return unmount; };
+  const names = () => screen.queryAllByRole("rowheader").map(row => row.querySelector(".skills-name")!.textContent);
+  const managed = () => screen.getByRole("button", { name: "Managed (1)" });
+  const search = (value: string) => fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+  let unmount = await open("3 skills on 2 computers · 1 differs");
+  expect(names()).toEqual(["bad", "notes", "pdf"]);
+  expect(managed().getAttribute("aria-pressed")).toBe("false");
+  search("doc");
+  expect(screen.getByText("None of your skills matches, but 1 managed skill does.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show managed skills" }));
+  expect(names()).toEqual(["docx"]);
+  expect(document.activeElement).toBe(managed());
+  expect(managed().getAttribute("aria-pressed")).toBe("true");
+  unmount();
+  unmount = await open("4 skills on 2 computers · 1 differs");
+  // Hiding them closes the details of one.
+  fireEvent.click(screen.getByRole("button", { name: /^docx/ }));
+  expect(screen.getByRole("region", { name: "docx" })).toBeTruthy();
+  fireEvent.click(managed());
+  expect(screen.queryByRole("region", { name: "docx" })).toBeNull();
+  fireEvent.click(managed());
+  search("zzz");
+  fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(names()).toEqual(["bad", "notes", "pdf"]);
+  unmount();
+  await open("3 skills on 2 computers · 1 differs");
+});
+
+it("says that a computer has managed skills only, and works without storage", async () => {
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
+  render(<SkillsPage computers={[computers[0]]} send={async () => ok(page("a", [lists.a[3]]))} close={vi.fn()} />);
+  await screen.findByText("No skills of your own. 1 managed skill is hidden.");
+  fireEvent.click(screen.getByRole("button", { name: "Show managed skills" }));
+  expect(screen.getByText("docx")).toBeTruthy();
+  vi.restoreAllMocks();
 });
 
 it("opens a skill with its places, accounts, size and matching computers, and returns focus", async () => {

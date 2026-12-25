@@ -198,6 +198,7 @@ it("disables the actions with the reason for an older, read-only or lost compute
 });
 
 it("offers nothing for skills that others manage", async () => {
+  localStorage.setItem("ftown:skillsManaged", "shown");
   open({ skills: [skill("docx", { source: "claude.ai" }), skill("lint", { source: "plugin", plugin: "x" })], answer: () => ok(plan()) });
   for (const name of ["docx", "lint"]) { await openSkill(name); expect(screen.queryByRole("button", { name: /^(Share|Remove|Compare|Stop sharing)/ })).toBeNull(); }
 });

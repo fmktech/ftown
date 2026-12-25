@@ -174,6 +174,10 @@ function SkillDetails({ row, computers, known, kept, later, fresh, send, act, cl
   </section>;
 }
 
+/** Whether managed skills are listed, remembered in this browser. */
+const MANAGED_KEY = "ftown:skillsManaged";
+function managedShown(): boolean { try { return localStorage.getItem(MANAGED_KEY) === "shown"; } catch { return false; } }
+
 export function SkillsPage({ computers: known, send, close }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
@@ -185,6 +189,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const [harness, setHarness] = useState("");
   const [differing, setDiffering] = useState(false);
   const [choosing, setChoosing] = useState(false);
+  const [managed, setManaged] = useState(managedShown);
+  const managedToggle = useRef<HTMLButtonElement>(null);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [action, setAction] = useState<SkillAction | null>(null);
   /** The skill that was changed last: the list follows it until every computer that is there has it. */
@@ -213,8 +219,10 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const words = search.trim().toLowerCase();
   // A computer that gave no list has a notice above the table; a column of "not known" would say nothing more.
   const shown = computers.filter(computer => (!only || computer.id === only) && (computer.inventory || computer.status === "loading"));
-  const rows = all.filter(row => (!words || row.name.toLowerCase().includes(words) || row.plugin?.toLowerCase().includes(words))
+  const matching = all.filter(row => (!words || row.name.toLowerCase().includes(words) || row.plugin?.toLowerCase().includes(words))
     && (!differing || row.differs) && (!choosing || questionsOf(row).length > 0) && (!only || row.cells.some(cell => cell.computerId === only && cell.copies.length)));
+  const listed = managed ? all : all.filter(row => !isManaged(row.source)), managedCount = all.filter(row => isManaged(row.source)).length;
+  const rows = managed ? matching : matching.filter(row => !isManaged(row.source)), hidden = matching.length - rows.length;
   const groups = [
     { name: "Your skills", rows: rows.filter(row => !isManaged(row.source)) },
     { name: "Managed by plugins, claude.ai or an administrator", rows: rows.filter(row => isManaged(row.source)) },
@@ -232,7 +240,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
     const timer = setTimeout(() => void again.current(true).then(() => setRounds(count => count + 1)), rounds < 10 ? 3_000 : 15_000);
     return () => clearTimeout(timer);
   }, [underway, loading, rounds]);
-  const differs = all.filter(row => row.differs).length;
+  const differs = listed.filter(row => row.differs).length;
   // A removed skill leaves the list, and its details with it.
   const vanished = openKey !== null && !open && !loading && !action;
   useEffect(() => { if (vanished) { setOpenKey(null); if (!document.activeElement || document.activeElement === document.body) heading.current?.focus(); } }, [vanished]);
@@ -240,6 +248,11 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const asked = new Set(questions.map(row => row.name));
   const filtered = !!(words || only || harness || differing || choosing);
   const closeDetails = () => { setOpenKey(null); requestAnimationFrame(() => opener.current?.focus()); };
+  const showManaged = (show: boolean) => {
+    setManaged(show);
+    try { localStorage.setItem(MANAGED_KEY, show ? "shown" : "hidden"); } catch { /* It then counts for this page only. */ }
+    if (!show && open && isManaged(open.source)) setOpenKey(null);
+  };
   const back = () => { if (open) closeDetails(); else close(); };
   const notices = computers.filter(computer => computer.status !== "ready" || computer.inventory?.incomplete || computer.inventory?.interrupted || computer.inventory?.recovered || computer.inventory?.unfinished || computer.inventory?.sharedUnreadable || computer.inventory?.syncQuestions?.some(question => !asked.has(question.name)));
 
@@ -248,7 +261,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
     onKeyDown={event => { if (event.key !== "Escape" || (event.target === field.current && search)) return; event.preventDefault(); back(); }}
     onClose={() => { if (!ref.current?.open) close(); }}>
     <header className="skills-heading">
-      <div><h2 id={title} ref={heading} tabIndex={-1}>Skills</h2><p role="status">{inventories.length ? `${plural(all.length, "skill")} on ${plural(inventories.length, "computer")}${differs ? ` · ${differs} ${differs === 1 ? "differs" : "differ"}` : ""}` : loading ? "Loading…" : "No computer has answered"}</p></div>
+      <div><h2 id={title} ref={heading} tabIndex={-1}>Skills</h2><p role="status">{inventories.length ? `${plural(listed.length, "skill")} on ${plural(inventories.length, "computer")}${differs ? ` · ${differs} ${differs === 1 ? "differs" : "differ"}` : ""}` : loading ? "Loading…" : "No computer has answered"}</p></div>
       <button type="button" className="btn-ghost" disabled={loading || !known.some(computer => computer.ready)} onClick={() => void refresh()}>Refresh</button>
       <button type="button" className="btn-ghost" aria-label="Close skills" onClick={close}>×</button>
     </header>
@@ -261,6 +274,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
           <select aria-label="Harness" value={harness} onChange={event => setHarness(event.target.value)}><option value="">All harnesses</option>
             {harnesses.map(id => <option key={id} value={id}>{harnessName(id)}</option>)}</select>
           <button type="button" className="skills-toggle" aria-pressed={differing} onClick={() => setDiffering(value => !value)}><span aria-hidden="true">≠</span> Differs{differs ? ` (${differs})` : ""}</button>
+          {(managedCount > 0 || managed) && <button ref={managedToggle} type="button" className="skills-toggle" aria-pressed={managed} title="Skills that a plugin, claude.ai or an administrator manages" onClick={() => showManaged(!managed)}>Managed ({managedCount})</button>}
           {(questions.length > 0 || choosing) && <button type="button" className="skills-toggle" aria-pressed={choosing} onClick={() => setChoosing(value => !value)}><span aria-hidden="true">?</span> Your choice needed ({questions.length})</button>}
         </div>
         {notices.length > 0 && <ul className="skills-notices" aria-label="Computers that need attention">{notices.map(computer => <ComputerNotice key={computer.id} computer={computer} listed={asked}
@@ -268,17 +282,19 @@ export function SkillsPage({ computers: known, send, close }: Props) {
         {unknownHarnesses.length > 0 && <p className="skills-note">{unknownHarnesses.map(harnessName).join(", ")}: which folders it reads skills from is not known.</p>}
         {!known.length ? <p className="skills-empty">No computers yet.</p>
           : !rows.length ? loading && !inventories.length ? <div className="skills-loading" aria-hidden="true">{[0, 1, 2, 3, 4].map(index => <div key={index} className="skeleton" />)}</div>
-            : <div className="skills-empty">{filtered && all.length + Number(!!harness) > 0 ? <><p>No skill matches.</p>
-              <button type="button" className="btn-ghost" onClick={() => { setSearch(""); setOnly(""); setHarness(""); setDiffering(false); setChoosing(false); }}>Clear filters</button></>
+            : <div className="skills-empty">{hidden > 0 ? <><p>{filtered ? `None of your skills matches, but ${plural(hidden, "managed skill")} ${hidden === 1 ? "does" : "do"}.` : `No skills of your own. ${plural(hidden, "managed skill")} ${hidden === 1 ? "is" : "are"} hidden.`}</p>
+              <button type="button" className="btn-ghost" onClick={() => { showManaged(true); managedToggle.current?.focus(); }}>Show managed skills</button></>
+              : filtered && all.length + Number(!!harness) > 0 ? <><p>No skill matches.</p>
+              <button type="button" className="btn-ghost" onClick={() => { setSearch(""); setOnly(""); setHarness(""); setDiffering(false); setChoosing(false); showManaged(false); }}>Clear filters</button></>
               : inventories.length ? <p>No skills found{loading ? " yet" : ""}.</p> : !loading && <p>Skills appear here when a computer is online and up to date.</p>}</div>
             : <table role="table" className="skills-table"><caption className="sr-only">Skills by computer</caption>
               <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Skill</th>{shown.map(computer => <th role="columnheader" scope="col" key={computer.id} title={computer.name}>{computer.name}</th>)}</tr></thead>
               {groups.map(group => <tbody role="rowgroup" key={group.name}>
                 <tr role="row" className="skills-group"><th role="columnheader" scope="colgroup" colSpan={shown.length + 1}>{group.name} <span>{group.rows.length}</span></th></tr>
                 {group.rows.map(row => {
-                  const managed = isManaged(row.source);
+                  const foreign = isManaged(row.source);
                   const alone = shown.length > 1 && !loading && row.cells.filter(cell => cell.copies.length).length === 1;
-                  const absent = managed ? [] : shown.filter(computer => row.cells.some(cell => cell.computerId === computer.id && cell.state === "missing"));
+                  const absent = foreign ? [] : shown.filter(computer => row.cells.some(cell => cell.computerId === computer.id && cell.state === "missing"));
                   return <tr role="row" key={row.key} data-open={row.key === openKey}>
                   <th role="rowheader" scope="row"><button type="button" aria-expanded={row.key === openKey} onClick={event => { opener.current = event.currentTarget; setOpenKey(row.key); }}>
                     <span className="skills-name">{row.name}</span>{row.cells.some(cell => cell.copies.some(copy => copy.shared)) && <span className="skills-tag" data-shared="true">{isSynced(row) ? "Synced" : "Shared"}</span>}{questionsOf(row).length > 0 && <span className="skills-tag" data-question="true">Your choice needed</span>}{row.source !== "user" && <span className="skills-tag">{row.plugin ?? SKILL_SOURCE_TEXT[row.source]}</span>}</button>
@@ -286,7 +302,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                   {shown.map(computer => {
                     const cell = row.cells.find(candidate => candidate.computerId === computer.id)!;
                     return <td role="cell" key={computer.id} data-state={cell.state}><span className="skills-cell-name" aria-hidden="true">{computer.name}</span>
-                      <span className="skills-cell"><StateLabel cell={cell} managed={managed} alone={alone} /><Harnesses copies={cell.copies} computer={computer} /></span></td>;
+                      <span className="skills-cell"><StateLabel cell={cell} managed={foreign} alone={alone} /><Harnesses copies={cell.copies} computer={computer} /></span></td>;
                   })}
                   {/* Phones show this line instead of one line per computer. */}
                   {absent.length > 0 && <td role="cell" className="skills-absent">Missing on {absent.map(computer => computer.name).join(", ")}</td>}
