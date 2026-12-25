@@ -8,7 +8,7 @@ import { createSkillSync, type SkillSync } from './skill-sync.js';
 import { SYNC_PIECE_BYTES, type SyncRequest } from './skill-sync-protocol.js';
 import { readRecord, writeRecord } from './shared-skills-record.js';
 import { network } from './skill-sync-network.test.js';
-import type { SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js';
+import type { SkillBackupsAnswer, SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js';
 
 const skill = (body: string) => `---\nname: pdf\ndescription: d\n---\n${body}\n`;
 const own = '.ftown/shared-skills/pdf/SKILL.md';
@@ -789,4 +789,22 @@ test('keeping a named folder never confirms the removal: a computer without the 
   await B.ask({ action: 'share', name: 'pdf', pick: 'here', from: join(B.home, 'mine/pdf'), expect: plan.digest });
   await rounds();
   assert.deepEqual([await A.has(), await B.has()], ['of B', 'of B']);
+});
+
+test('a version chosen after the end is not replaced by an older one that others shared again meanwhile', async t => {
+  const { A, B, C, rounds } = await network(t, 'A', 'B', 'C');
+  const earlier = async (one: typeof A, text: string) => {
+    const { versions } = await one.ask({ action: 'backups', name: 'pdf' }) as SkillBackupsAnswer;
+    for (const { id, path } of versions) if ((await readFile(join(one.home, path.slice(2), 'SKILL.md'), 'utf8')).includes(text)) return one.share(undefined, { backup: id });
+    assert.fail(`no backup with ${text}`);
+  };
+  await A.share('all'); await rounds();
+  await A.edit('newer text'); await rounds();
+  await earlier(C, 'one'); await rounds();
+  await A.end('unshare', true); await rounds();
+  await earlier(B, 'newer text'); await rounds();
+  await A.restart(async () => { await rm(join(A.home, '.ftown/shared-skills.json'), { force: true }); });
+  await C.share('all'); await rounds();
+  await B.share('all'); await rounds();
+  assert.equal(await B.has(), 'newer text');
 });

@@ -181,7 +181,7 @@ test('share, diff, unshare and remove from the command line: shown first, asked,
   const plan = await run(['remove', 'note', '--dry-run'], ask);
   assert.match(plan.out, /~\/\.claude\/skills\/note: goes to the backup\n {2}~\/\.codex\/skills\/note: goes to the backup/);
   assert.match((await run(['remove', 'note', '--copy', '.codex/skills/note', '--yes'], ask)).err, /note is not at .*work\/\.codex\/skills\/note|note is not at/);
-  assert.match((await run(['remove', 'note', '--copy', '~/.codex/skills/note', '--yes'], ask)).out, /Left as they are:\n {2}~\/\.claude\/skills\/note: you did not choose it[^]*note is deleted\. Backup/);
+  assert.match((await run(['remove', 'note', '--copy', '~/.codex/skills/note', '--yes'], ask)).out, /Left as they are:\n {2}~\/\.claude\/skills\/note: you did not choose it[^]*note is deleted from the places you chose\. Backup/);
   await run(['remove', 'note', '--yes'], ask);
   await assert.rejects(lstat(join(home, '.claude/skills/note')), /ENOENT/);
   const id = /ftown skills restore note --backup (\S+)/.exec((await run(['backups', 'note'], ask)).out)![1];
