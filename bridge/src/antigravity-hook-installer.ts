@@ -15,7 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { dirname, join } from 'node:path';
 
 const LOG_PREFIX = '[AntigravityHookInstaller]';

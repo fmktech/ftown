@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { homedir } from 'node:os';
+import { homedir, homeOf } from './home.js';
 import { join, resolve, sep } from 'node:path';
 
 import { claudeConfigDir, codexHome, xdgDataHome } from './config-dirs.js';
@@ -125,7 +125,7 @@ export async function collectSessionUsage(
 ): Promise<SessionUsage | null> {
   try {
     const env = { ...process.env, ...options.env, ...session.env };
-    const home = typeof env.HOME === 'string' && env.HOME.trim() !== '' ? env.HOME : homedir();
+    const home = env.HOME?.trim() ? homeOf(env)! : homedir();
     options = {
       ...options,
       claudeProjectsDir: options.claudeProjectsDir ?? join(claudeConfigDir(home, env), 'projects'),

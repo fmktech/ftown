@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join } from 'node:path';
 
 /**
@@ -95,9 +95,25 @@ export function getProviderToken(key: string): string | undefined {
   return loadProviderEnv()[key];
 }
 
+/** For a change: the file as a whole, or an error. What cannot be read must not be written over, it would drop every other token. */
+function storeToChange(): Record<string, string> {
+  const path = envJsonPath();
+  let value: unknown;
+  try { value = JSON.parse(readFileSync(path, 'utf8')); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    // The message of the parser can quote the file.
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.values(value).every(token => typeof token === 'string')) {
+    throw new Error(`${path} cannot be read, so nothing was changed. It is damaged or was written by another version of ftown. Repair it, or move it away and set the tokens again`);
+  }
+  return value as Record<string, string>;
+}
+
 /** Atomic write: mkdir 0o700 -> write `${path}.tmp` mode 0o600 -> renameSync. */
 export function setProviderToken(key: string, value: string): void {
-  const store = loadProviderEnv();
+  const store = storeToChange();
   store[key] = value;
   const path = envJsonPath();
   mkdirSync(join(homedir(), '.ftown'), { recursive: true, mode: 0o700 });
@@ -108,7 +124,7 @@ export function setProviderToken(key: string, value: string): void {
 
 /** Removes a key, persisting atomically. Returns whether the key existed. */
 export function removeProviderToken(key: string): boolean {
-  const store = loadProviderEnv();
+  const store = storeToChange();
   if (!(key in store)) return false;
   delete store[key];
   const path = envJsonPath();

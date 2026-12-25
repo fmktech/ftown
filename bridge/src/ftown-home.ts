@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, renameSync, lstatSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { dirname, join, resolve } from 'node:path';
 
 /** Resolve the default without migrating data or touching global state. */

@@ -8,6 +8,8 @@ export type BridgeUpdateBlock =
   | 'busy'
   | 'in_progress'
   | 'node_incompatible'
+  /** A newer version than the release was set up here: the setup of the release would refuse after this bridge has ended. */
+  | 'setup_record'
   | 'release_unavailable'
   | null;
 

@@ -7,7 +7,7 @@
  * outside its BEGIN..END markers, and runs only during explicit ftown setup.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { dirname, join } from 'node:path';
 
 const BEGIN = '# >>> ftown (managed by ftown-bridge) >>>';

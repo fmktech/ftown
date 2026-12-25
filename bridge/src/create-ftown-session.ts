@@ -4,7 +4,7 @@ import { assertSessionCanLaunch } from './retired-automation.js';
 import { v4 as uuidv4 } from 'uuid';
 import { existsSync, lstatSync, mkdirSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 
 import { buildPiCommand, buildSessionCommand } from './agent-commands.js';

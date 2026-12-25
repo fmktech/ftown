@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { dirname, join } from 'node:path';
 
 export const CLAUDE_MOD_FILES = ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/register.js'] as const;

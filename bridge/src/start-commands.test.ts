@@ -72,6 +72,13 @@ test('standalone help is discoverable without setup, while option values cannot 
   assert.deepEqual(argvSeen, [['--help'], ['-h'], ['--data-dir', '--help'], []]);
 });
 
+test('with a notice about the setup record the bridge starts without an upgrade', async () => {
+  const unexpected = () => { throw new Error('unexpected upgrade'); };
+  assert.equal(await runStart(['--local'], {
+    env: {}, version: () => '1.2.3', fetchLatest: async () => '1.3.0', beginUpgrade: unexpected, spawn: unexpected,
+    assertReady: () => 'the record names another version', loadBridge: async () => ({ runBridge: async argv => { assert.deepEqual(argv, ['--local']); return 4; } }),
+  }), 4);
+});
 test('upgrade installs exact latest then starts installed copy with original arguments and loop guard', async () => {
   const calls: Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
   const args = ['--solo', '--port', '8041'];

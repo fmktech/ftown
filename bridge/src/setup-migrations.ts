@@ -1,5 +1,5 @@
 import { migrateLegacyDataDir } from './ftown-home.js';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { retireBundledAutomationAssets, retireBundledAgentAssets, removeFtownSkill } from './install-ftown-skill.js';
 import { readSetupState, writeSetupState } from './setup-state.js';
 

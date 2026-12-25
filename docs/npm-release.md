@@ -9,7 +9,8 @@ Every change to bridge runtime, shipped assets or build inputs needs a new versi
 and `bridge/package-lock.json`. Tests, agent docs and external release tooling
 do not require a package version or publication; the shared
 `scripts/release/package-changes.mjs` classifier gates both bump checks and
-automatic publication. The PR bridge-version check also requires the proposed exact version to be
+automatic publication. The PR check requires a plain version (`x.y.z`) higher than the one on `main`.
+The PR bridge-version check also requires the proposed exact version to be
 absent from both npm package names at check time. It fails closed on registry
 errors. This is not an atomic reservation: concurrent PRs can pass before either
 version is published. Require current-base checks and serialize merges (for
@@ -19,6 +20,12 @@ Explicit workflow dispatch remains available for release recovery. The publish w
 npm versions and the `bridge-vVERSION` tag before cutting the panel release.
 Only npm's structured E404 is treated as absence. Registry authentication,
 network and unexpected response errors stop the release.
+
+In a stack of PRs one bump in the lowest layer is enough, but only if all layers reach `main` together: each push
+to `main` publishes. Merge the whole stack with `gh stack merge <stack-number> --merge`, which lands all layers in one
+merge commit or none. If a layer is merged alone, its version is published, and every layer above it needs a new one.
+The check runs again when the base of a PR changes. Before you merge a PR whose base has changed, look whether it really
+did; if not, start it again by hand: it reads the current `main`.
 
 An existing version must have a `gitHead` matching the workflow checkout.
 Otherwise bump the version and merge again. A same-commit retry skips packages

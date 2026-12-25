@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants, appendFileSync, closeSync, fstatSync, futimesSync, renameSync, rmSync, utimesSync, mkdirSync, openSync, readSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { dirname, join } from 'node:path';
 import { codexHome, claudeConfigDir } from './config-dirs.js';
 

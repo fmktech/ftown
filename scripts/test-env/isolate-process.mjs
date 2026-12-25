@@ -9,7 +9,8 @@ const home = mkdtempSync(join(tmpdir(), 'ftown-test-home-'));
 // Keep a login zsh from asking first-run or insecure-directory questions.
 writeFileSync(join(home, '.zshenv'), 'skip_global_compinit=1\n');
 writeFileSync(join(home, '.zshrc'), '');
-dropRealConfigEnv();
+// What is meant for the tests stays, such as the path of the centrifugo that CI gives them: without it they would be skipped.
+dropRealConfigEnv(process.env, Object.keys(process.env).filter(name => name.startsWith('FTOWN_TEST_')));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 process.on('exit', () => rmSync(home, { recursive: true, force: true }));

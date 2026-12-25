@@ -14,7 +14,7 @@ import {
   symlinkSync,
   unlinkSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join, relative } from 'node:path';
 
 import { claudeConfigDir, opencodeConfigDir } from './config-dirs.js';

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
+import { homeOf } from './home.js';
 import {
   HOOK_REQUEST_TIMEOUT_MS,
   type HookAttemptError,
@@ -25,7 +26,7 @@ function nonEmpty(value: string | undefined): string | undefined {
 
 function readPointer(env: HookEnvironment): { port: number; token?: string } | undefined {
   const pointer = nonEmpty(env.FTOWN_BRIDGE_POINTER)
-    ?? (env.HOME ? join(env.HOME, '.ftown', 'bridge.json') : undefined);
+    ?? (homeOf(env) ? join(homeOf(env)!, '.ftown', 'bridge.json') : undefined);
   if (!pointer) return undefined;
   try {
     const parsed: unknown = JSON.parse(readFileSync(pointer, 'utf8'));

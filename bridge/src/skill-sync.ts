@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { writeJson } from './shared-skills-record.js';

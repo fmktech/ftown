@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join, sep } from 'node:path';
 import { CLI_LAUNCHERS, REQUIRED_RUNTIME_FILES, RUNTIME_DIRECTORIES, RUNTIME_INVENTORY_FILE, parseRuntimeInventory } from './installation-manifest.js';
 import { assertNoSymlinks, copyProductionDependencies, copyRuntimeTree } from './production-dependencies.js';
@@ -22,6 +22,8 @@ export function installFtownCommandCli(packageRoot: string, home = homedir()): s
     const packageInfo = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as { version: string };
     if (typeof packageInfo.version !== 'string') throw new Error('Package version is missing');
     const files = ['package.json'];
+    // First: without it a half-copied runtime never passes for a complete one.
+    rmSync(join(runtime, RUNTIME_INVENTORY_FILE), { force: true });
     for (const asset of [...RUNTIME_DIRECTORIES, 'node_modules']) rmSync(join(runtime, asset), { recursive: true, force: true });
     for (const directory of RUNTIME_DIRECTORIES) {
       files.push(...copyRuntimeTree(join(packageRoot, directory), join(runtime, directory), runtime));

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { codexHome } from './config-dirs.js';

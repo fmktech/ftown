@@ -65,3 +65,16 @@ test('a dangling launcher symlink cannot redirect setup writes', () => {
     assert.equal(existsSync(outside), false);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
+
+test('a setup that stops while it copies leaves no list that calls the mixed files complete', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ftown-half-')), home = join(root, 'home');
+  try {
+    const source = fixture(root);
+    mkdirSync(home); installFtownCommandCli(source, home);
+    const list = join(home, '.ftown/cli/installation.json');
+    assert.ok(existsSync(list));
+    writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'ftown', version: '9.9.9', dependencies: { 'not-there': '1.0.0' } }));
+    assert.throws(() => installFtownCommandCli(source, home));
+    assert.equal(existsSync(list), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

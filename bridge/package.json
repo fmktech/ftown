@@ -24,7 +24,8 @@
   ],
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc",
-    "test": "node --import tsx --test \"src/**/*.test.ts\"",
+    "test": "npm run test:file -- \"src/**/*.test.ts\"",
+    "test:file": "node --import ../scripts/test-env/isolate-process.mjs --import tsx --test",
     "prepublishOnly": "npm run build",
     "start": "tsx src/index.ts",
     "dev": "tsx watch src/index.ts",

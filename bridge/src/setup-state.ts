@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { REQUIRED_SETUP_ASSETS, RUNTIME_INVENTORY_FILE, parseRuntimeInventory } from './installation-manifest.js';
 export { REQUIRED_SETUP_ASSETS } from './installation-manifest.js';
 import { opencodeSkillsDir } from './install-ftown-skill.js';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join, relative } from 'node:path';
 
 export interface SetupState { schema: 1; packageVersion?: string; completedMigrations: string[] }
@@ -47,8 +47,11 @@ function ftownOpencodeSkillLinked(home: string): boolean {
   }
 }
 
-export function assertSetupReady(version: string, home = homedir()): void {
-  const state = readSetupState(home);
+/** Migrations of this version, in the order of setup-migrations.ts. Kept here because a start compares them without loading what they do. */
+export const SETUP_MIGRATION_IDS = ['legacy-cwd-data-v1', 'retired-factory-loop-assets-v1', 'retired-ticket-workflow-assets-v1', 'retired-split-skills-v1'] as const;
+
+/** Every file of exactly this version is installed. They are looked for, not compared. */
+function setupFilesComplete(version: string, home: string): boolean {
   let inventoryFiles: string[] = [];
   let validInventory = false;
   try {
@@ -73,15 +76,58 @@ export function assertSetupReady(version: string, home = homedir()): void {
     } catch { return true; }
     try { return !lstatSync(join(home, '.ftown', asset)).isFile(); } catch { return true; }
   });
-  if (state.packageVersion !== version || missing || !ftownOpencodeSkillLinked(home)) {
+  return !missing && ftownOpencodeSkillLinked(home);
+}
+
+/**
+ * What to tell the user when only the number in the setup record is another one, or null. The files are complete and of this
+ * version, every migration of it is done and there is no other one: a migration that this version does not know is the sign that
+ * a newer one changed something here, which this one may not be able to read.
+ */
+export function setupNotice(version: string, home = homedir()): string | null {
+  const { packageVersion, completedMigrations } = readSetupState(home);
+  const known: readonly string[] = SETUP_MIGRATION_IDS;
+  if (packageVersion === version || !known.every(id => completedMigrations.includes(id)) || !completedMigrations.every(id => known.includes(id)) || !setupFilesComplete(version, home)) return null;
+  return `${packageVersion ? `The setup record of ftown names version ${packageVersion}, but` : 'The last setup of ftown did not finish, but'} ${version} is installed, complete and running.${packageVersion && isNewer(packageVersion, version) ? ` Until the record is corrected, an update to version ${packageVersion} or an older one is refused.` : ''} Run: ${setupHint(version)}`;
+}
+
+/** For starting a bridge: none at all is the worst outcome, so it starts when only the number differs. Returns the notice. */
+export function assertSetupStartable(version: string, home = homedir()): string | null {
+  const notice = setupNotice(version, home);
+  if (notice === null) assertSetupReady(version, home);
+  return notice;
+}
+
+export function assertSetupReady(version: string, home = homedir()): void {
+  const state = readSetupState(home);
+  if (state.packageVersion !== version || !setupFilesComplete(version, home)) {
     const repair = state.packageVersion === version ? ' --repair' : '';
     throw new Error(`FTown setup is missing, incomplete or outdated. Run: ${setupHint(version)}${repair}`);
   }
 }
 
+const isNewer = (version: string, than: string): boolean => version.localeCompare(than, undefined, { numeric: true }) > 0;
+
+/**
+ * Whether the setup of `target` would refuse here, asked before the running bridge ends for that version: afterwards none might be
+ * able to start. It names the command that corrects this, or is null. Setup asks the same with assertSetupVersion.
+ */
+export function setupRefusal(target: string, running: string, home = homedir()): string | null {
+  let installed: unknown;
+  try { installed = (JSON.parse(readFileSync(join(home, '.ftown', 'cli', 'package.json'), 'utf8')) as { version?: unknown }).version; } catch { /* Setup goes by the record then. */ }
+  const recorded = readSetupState(home).packageVersion;
+  const newest = [recorded, typeof installed === 'string' ? installed : undefined].reduce((a, b) => a && b ? isNewer(b, a) ? b : a : a ?? b, undefined);
+  if (!newest || !isNewer(newest, target)) {
+    if (recorded !== target) return null;
+    // With its own number in the record, a setup changes nothing: it only looks whether everything is there.
+    try { assertSetupReady(target, home); return null; } catch { /* It would refuse. */ }
+  }
+  return setupNotice(running, home) ? setupHint(running) : `${setupHint(newest ?? target)} --repair`;
+}
+
 /** Reject stale npm-cache setup rather than overwrite a newer installed runtime. */
 export function assertSetupVersion(version: string, installed: string | undefined): void {
-  if (installed && installed.localeCompare(version, undefined, { numeric: true }) > 0) {
+  if (installed && isNewer(installed, version)) {
     throw new Error(`Installed FTown ${installed} is newer than ${version}. Run matching setup: ${setupHint(installed)} --repair`);
   }
 }

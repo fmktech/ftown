@@ -10,6 +10,7 @@ const reason: Record<string, string> = {
   permission_denied: "This device does not have control permission for the selected computer.",
   not_enabled: "Updates are disabled on the selected computer or its ftown version uses an older default. Start with ftown start; older versions may require ftown start --allow-updates.",
   unsupported_launch: "Automatic updates aren’t available for this installation. Use your service manager or manual setup.",
+  setup_record: "The selected computer was set up by a newer version than the latest release, or its setup record says so. The update would be refused. Run the manual setup below first.",
   in_progress: "Another update is already in progress.",
   release_unavailable: "The latest release could not be checked. Try again later.",
   node_incompatible: "Upgrade Node on the selected computer to a version supported by the latest release before updating ftown.",

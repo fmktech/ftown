@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -46,6 +46,18 @@ describe('provider-env-store', () => {
       assert.doesNotThrow(() => loadProviderEnv());
       assert.deepStrictEqual(loadProviderEnv(), {});
     });
+
+    // A damaged file, or one of a version that keeps the tokens in another form: writing would drop every other token.
+    for (const text of ['{ "ZAI_API_KEY": "a", ', '[]', 'null', '', '{ "ZAI_API_KEY": "a", "tokens": { "KIMI_API_KEY": "b" } }']) {
+      it(`leaves a file alone that it cannot read as a whole: ${text || '(empty)'}`, () => {
+        mkdirSync(envDir(), { recursive: true, mode: 0o700 });
+        writeFileSync(envPath(), text, { mode: 0o600 });
+        for (const change of [() => setProviderToken('KIMI_API_KEY', 'new'), () => removeProviderToken('ZAI_API_KEY')]) {
+          assert.throws(change, (error: Error) => error.message.includes(envPath()) && /nothing was changed/.test(error.message) && !/"a"/.test(error.message));
+        }
+        assert.strictEqual(readFileSync(envPath(), 'utf8'), text);
+      });
+    }
   });
 
   describe('setProviderToken', () => {

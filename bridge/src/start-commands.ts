@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join } from 'node:path';
 import { startupDataDir } from './ftown-home.js';
 import { debuglog } from 'node:util';
 import { reexec } from './identity-reset.js';
 import { assertUpdateReservationAllowed } from './update-handoff.js';
-import { acquireSetupLock, assertSetupReady, readSetupState } from './setup-state.js';
+import { acquireSetupLock, assertSetupReady, assertSetupStartable, readSetupState } from './setup-state.js';
 import { packageVersion } from './setup.js';
 
 interface BridgeEntry {
@@ -14,7 +14,7 @@ interface BridgeEntry {
 }
 
 export interface StartDependencies {
-  assertReady(): void;
+  /** Returns what is wrong when the bridge can start all the same. */ assertReady(): string | null | void;
   loadBridge(): Promise<BridgeEntry>;
   env?: NodeJS.ProcessEnv;
   version?: () => string;
@@ -183,7 +183,7 @@ function hasWorkspaceStartupState(dataDir: string): boolean {
 }
 
 const dependencies: StartDependencies = {
-  assertReady: () => { assertUpdateReservationAllowed(homedir()); assertSetupReady(packageVersion()); },
+  assertReady: () => { assertUpdateReservationAllowed(homedir()); return assertSetupStartable(packageVersion()); },
   loadBridge: () => import('./index.js'),
 };
 
@@ -213,8 +213,13 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
     if (latest && !hasWorkspaceStartupState(dataDir)) {
       // Setup can invalidate readiness or replace files even when it fails.
       // Load the current bridge first so it remains available for fallback.
-      deps.assertReady();
+      const notice = deps.assertReady();
       const currentBridge = await deps.loadBridge();
+      // An upgrade needs a complete setup to go back to. The bridge tells what to do.
+      if (notice) {
+        console.warn('ftown: not upgraded, because the setup record needs a correction first.');
+        return currentBridge.runBridge(args, 'ftown start');
+      }
       const transaction = await (deps.beginUpgrade ?? reserveStartupUpgrade)(args);
       const run = deps.spawn ?? spawnCommand;
       let setupSucceeded = false;

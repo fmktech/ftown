@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { freePort } from './port-forward-fixtures.test.js';
 import type { PortForwardList } from './port-forward-protocol.js';
 import { isTmuxAvailable } from './tmux.js';
+import { endsWithTest } from '../../scripts/test-env/with-test.mjs';
 
 // Real bridges in a temporary home with their own tmux socket. They run the built package, like an installed ftown.
 const built = fileURLToPath(new URL('../dist/ftown-cli.js', import.meta.url));
@@ -25,7 +26,7 @@ function executable(name: string): string | undefined {
   return (process.env.PATH ?? '').split(delimiter).map(directory => join(directory, name)).find(path => existsSync(path));
 }
 
-async function installation(t: TestContext) {
+async function installation(t: TestContext, owner = process.pid) {
   // A short path: tmux sockets have a length limit.
   const root = realpathSync(mkdtempSync('/tmp/ftown-restart-')), home = join(root, 'home'), bin = join(root, 'bin'), ftown = join(home, '.ftown');
   for (const directory of [home, bin, join(root, 'tmux')]) mkdirSync(directory);
@@ -38,8 +39,8 @@ async function installation(t: TestContext) {
     const recorded = () => { try { const record = JSON.parse(readFileSync(${JSON.stringify(join(ftown, 'bridge-restart.json'))}, 'utf8')); return record.pid === process.pid && Object.keys(record); } catch { return false; } };
     if (process.argv[2] === 'start' && process.argv[3] === '--foreground') appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ pid: process.pid, entry: process.argv[1], recorded: recorded(), args: process.argv.slice(3),
       settings: createHash('sha256').update([process.env.ZAI_API_KEY, process.env.HTTPS_PROXY, process.env.FTOWN_PEER_FORWARD, process.env.FTOWN_PORT_FORWARD].join()).digest('hex') }) + '\\n');`);
-  const env = { HOME: home, USERPROFILE: home, PATH: bin, SHELL: '/bin/sh', TERM: 'xterm-256color', TMUX_TMPDIR: join(root, 'tmux'), FTOWN_NO_AUTO_UPDATE: '1' };
-  const settings = { ZAI_API_KEY: SECRET, HTTPS_PROXY: PROXY, FTOWN_PEER_FORWARD: '0', FTOWN_PORT_FORWARD: '0', NODE_OPTIONS: `--import=${join(root, 'note.mjs')}` };
+  const env = { HOME: home, USERPROFILE: home, PATH: bin, SHELL: '/bin/sh', TERM: 'xterm-256color', TMUX_TMPDIR: join(root, 'tmux'), FTOWN_NO_AUTO_UPDATE: '1', NODE_OPTIONS: endsWithTest(owner) };
+  const settings = { ZAI_API_KEY: SECRET, HTTPS_PROXY: PROXY, FTOWN_PEER_FORWARD: '0', FTOWN_PORT_FORWARD: '0', NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${join(root, 'note.mjs')}` };
   const installed = join(ftown, 'cli', 'dist', 'ftown-cli.js');
   const cli = (args: string[], more: NodeJS.ProcessEnv = {}, entry = args[0] === 'start' ? installed : built) => new Promise<Result>(resolve => {
     execFile(process.execPath, [entry, ...args], { cwd: root, env: { ...env, ...more }, timeout: 90_000 },
@@ -231,6 +232,57 @@ test('the cleanup of these tests also ends a bridge that is just restarting', { 
     process.kill(next, 'SIGSTOP');
   });
   assert.deepEqual([pids.length, pids.filter(alive), existsSync(root)], [2, [], false]);
+});
+
+test('a bridge and its tmux sessions end when the test process that started them is gone', { skip, timeout: 120_000 }, async t => {
+  // Stands in for the test process, so that it can be killed.
+  const owner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }), exit = once(owner, 'exit');
+  t.after(() => { owner.kill('SIGKILL'); });
+  const f = await installation(t, owner.pid);
+  symlinkSync(executable('tmux')!, join(f.bin, 'tmux'));
+  assert.equal((await f.cli(['start', '--background', ...LOCAL])).code, 0);
+  await f.settled();
+  const created = await f.cli(['sessions', 'create', '--shell', 'shell', '--name', 'left', '--workdir', f.root, '--project', 'restart', '--new-project']);
+  assert.equal(created.code, 0, created.output);
+  const pane = Number(await f.until('tmux session', () => { try {
+    return execFileSync('tmux', ['-L', 'ftown', 'list-panes', '-a', '-F', '#{pane_pid}'], { env: { ...process.env, TMUX_TMPDIR: f.env.TMUX_TMPDIR }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch { return undefined; } }));
+  // After a restart it is another process, which nobody here has started.
+  assert.equal((await f.cli(['restart'])).code, 0);
+  const { pid } = f.pointer()!;
+  assert.deepEqual([pid, pane].map(alive), [true, true]);
+  owner.kill('SIGKILL');
+  await exit;
+  await f.until('bridge and tmux ended', () => ![pid, pane].some(alive));
+});
+
+test('a bridge starts and restarts with a notice when the setup record names a newer version, until its command corrects that', { skip, timeout: 240_000 }, async t => {
+  const f = await installation(t);
+  const record = join(f.ftown, 'setup-state.json'), { packageVersion: version, ...rest } = JSON.parse(readFileSync(record, 'utf8')) as { packageVersion: string; completedMigrations: string[] };
+  writeFileSync(record, JSON.stringify({ ...rest, packageVersion: '999.0.0' }), { mode: 0o600 });
+  const notice = `The setup record of ftown names version 999.0.0, but ${version} is installed, complete and running. Until the record is corrected, an update to version 999.0.0 or an older one is refused. Run: npx ftown@${version} setup`;
+  const told = async () => {
+    const listed = await f.cli(['bridges', '--resources', '--json']);
+    assert.equal(listed.code, 0, listed.output);
+    return (JSON.parse(listed.output) as { resources: { notice?: string } }).resources.notice;
+  };
+  const started = await f.cli(['start', '--background', ...LOCAL]);
+  assert.equal(started.code, 0, started.output);
+  await f.settled();
+  assert.ok(f.log().includes(`[Bridge] ${notice}`));
+  assert.equal(await told(), notice);
+  const restarted = await f.cli(['restart']);
+  assert.equal(restarted.code, 0, restarted.output);
+  assert.equal(await told(), notice);
+  const setup = await f.cli(['setup']);
+  assert.equal(setup.code, 0, setup.output);
+  assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), { ...rest, packageVersion: version });
+  assert.equal(await told(), undefined);
+
+  // A migration that this version does not know: a newer one changed something here.
+  writeFileSync(record, JSON.stringify({ packageVersion: '999.0.0', ...rest, completedMigrations: [...rest.completedMigrations, 'a-later-one-v1'] }), { mode: 0o600 });
+  assert.match((await f.cli(['restart'])).output, /missing, incomplete or outdated.*This bridge keeps running/);
+  assert.match((await f.cli(['setup'])).output, /999\.0\.0 is newer than/);
 });
 
 test('a bridge attached to a terminal is not restarted', { skip, timeout: 120_000 }, async t => {

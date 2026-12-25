@@ -44,6 +44,6 @@ describe('bundled agent surface contract', () => {
     assert.equal(pkg.bin['ftown-workflows'], undefined);
     const startup = bundled('src/bridge-runtime.ts');
     assert.doesNotMatch(startup, /installFtownSkill|installFtownWorkflowsCli|retireBundled/);
-    assert.ok(startup.indexOf('assertSetupReady(BRIDGE_VERSION)') < startup.indexOf('const defaultDataDir = resolveDefaultDataDir()'));
+    assert.ok(startup.indexOf('assertSetupStartable(BRIDGE_VERSION)') < startup.indexOf('const defaultDataDir = resolveDefaultDataDir()'));
   });
 });

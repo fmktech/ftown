@@ -1,10 +1,10 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { supportsNode } from './node-version.js';
-import { assertSetupReady, setupHint } from './setup-state.js';
+import { assertSetupStartable, setupHint } from './setup-state.js';
 
 export interface RestartOptions { allowUpdates?: boolean; force?: boolean }
 export interface ProcessReply { status: number; body: Record<string, unknown> }
@@ -52,7 +52,7 @@ export async function installedEntry(env: NodeJS.ProcessEnv, node = process.exec
   try { ({ version, engines: { node: engine } } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: unknown; engines: { node: unknown } }); }
   catch { /* Reported below. */ }
   if (typeof version !== 'string' || typeof engine !== 'string') throw new Error(`No usable ftown is installed in ${root}. Run: npx ftown setup --repair. ${KEEPS_RUNNING}`);
-  try { assertSetupReady(version); }
+  try { assertSetupStartable(version); }
   catch (error) { throw new Error(`${(error as Error).message}. ${KEEPS_RUNNING}`); }
   const run = (...args: string[]) => promisify(execFile)(node, args, { env, timeout: 30_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 });
   const otherNode = `Run ftown stop, then ftown start with your usual options, in a shell with Node.js ${engine}. ${KEEPS_RUNNING}`;

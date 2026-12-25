@@ -21,7 +21,7 @@ export function supportsNestedSessionsAndProjectMoves(current: unknown): boolean
 const id = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(v);
 const date = (v: unknown) => typeof v === "string" && v.length < 80 && Number.isFinite(Date.parse(v));
 const phases = ["staging", "prepared", "restarting", "succeeded", "failed"];
-const blocks = ["permission_denied", "not_enabled", "unsupported_launch", "busy", "in_progress", "release_unavailable", "node_incompatible"];
+const blocks = ["permission_denied", "not_enabled", "unsupported_launch", "busy", "in_progress", "release_unavailable", "node_incompatible", "setup_record"];
 const rejected = new Set(["invalid_update_request", "permission_denied", "updates_disabled", "bridge_busy", "update_in_progress", "release_unavailable", "update_target_changed", "node_incompatible"]);
 const responseCode = (response: CommandResponse) => obj(response.data) && typeof response.data.code === "string" ? response.data.code : "";
 

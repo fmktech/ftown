@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { access, lstat, open, opendir, readlink, realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir } from './home.js';
 import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadAccounts, type HarnessAccount } from './accounts.js';
 import { readFrontMatter } from './skill-front-matter.js';

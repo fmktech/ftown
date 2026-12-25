@@ -168,6 +168,7 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
         {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
         {workspace && !workspace.privateOnly && !workspace.connecting && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>{workspace.needsUnlock ? "Unlock with passkey" : "Connect"}</button>}
         {(!workspace || workspace.online) && <>
+          {sample?.notice && <p className="computer-notice" role="note">{sample.notice}</p>}
           {sample ? <Load sample={sample} /> : <p className="computer-load-empty">Load unavailable</p>}
           <p className="computer-version">{workspace?.online && workspace.path && <><span>{workspace.path}</span> · </>}<span>{version ? `ftown ${version}` : "ftown version unknown"}</span>{version && !runningVersion && " (last reported)"}</p>
           <div role="toolbar" aria-label={`Actions for ${spokenName}`} className="computer-toolbar"
