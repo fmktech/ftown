@@ -1,6 +1,6 @@
 import '../../scripts/test-env/isolate-process.mjs';
 import assert from 'node:assert/strict';
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -107,6 +107,21 @@ test('a start with nobody there tries the new version once more and then goes ba
   writeFileSync(join(f.home, '.ftown/update-attempt.json'), '{', { mode: 0o600 });
   assert.deepEqual([wasTried('3.0.0', f.home), start()], [true, false], 'a mark that nobody can read: no automatic update');
   readyNow(OLD, f.home); assert.equal(readAttempt(f.home), null);
+});
+
+test('a home that is reached through a link goes back like any other', t => {
+  const f = fixture(t), outer = mkdtempSync(join(tmpdir(), 'ftown-link-')), home = join(outer, 'home');
+  t.after(() => rmSync(outer, { recursive: true, force: true }));
+  symlinkSync(f.home, home);
+  f.updated();
+  const said: string[] = [], say = (line: string) => { said.push(line); };
+  assert.equal(backBeforeStart(false, home, say), false, 'one more chance');
+  assert.equal(backBeforeStart(false, home, say), true);
+  assert.deepEqual(said, [`ftown: ${NEW} did not get ready, so ${OLD} is installed again.`]);
+  assert.deepEqual(f.folders(), { cli: OLD, failed: NEW });
+  rmSync(f.folder('failed'), { recursive: true }); f.updated(); clearAttempt(home);
+  assert.equal(setupPrevious(home), OLD); assert.equal(wasTried(NEW, home), true);
+  readyNow(NEW, home); assert.equal(readAttempt(home), null);
 });
 
 test('by hand the version before comes back, run by its own code, and is not replaced again by itself', async t => {

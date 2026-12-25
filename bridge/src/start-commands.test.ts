@@ -166,7 +166,9 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
   const { beginUpgrade } = await import('./start-commands.js');
   const { REQUIRED_SETUP_ASSETS, assertSetupReady, writeSetupState, acquireSetupLock } = await import('./setup-state.js');
   const { REQUIRED_RUNTIME_FILES } = await import('./installation-manifest.js');
-  const home = mkdtempSync(join(tmpdir(), 'ftown-upgrade-'));
+  // Reached through a link, as every temporary folder on a Mac is.
+  const outer = mkdtempSync(join(tmpdir(), 'ftown-upgrade-')), home = join(outer, 'link');
+  mkdirSync(join(outer, 'home')); symlinkSync(join(outer, 'home'), home);
   const oldOpen = process.env.OPENCODE_CONFIG_DIR; const oldXdg = process.env.XDG_CONFIG_HOME;
   process.env.OPENCODE_CONFIG_DIR = join(home, 'opencode'); delete process.env.XDG_CONFIG_HOME;
   try {
@@ -218,7 +220,7 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
   } finally {
     if (oldOpen === undefined) delete process.env.OPENCODE_CONFIG_DIR; else process.env.OPENCODE_CONFIG_DIR = oldOpen;
     if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldXdg;
-    rmSync(home, { recursive: true, force: true });
+    rmSync(outer, { recursive: true, force: true });
   }
 });
 

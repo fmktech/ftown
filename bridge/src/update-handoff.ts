@@ -108,7 +108,8 @@ export function readAttempt(home: string): UpdateAttempt | null | 'unreadable' {
     return value?.schema === 1 && typeof value.version === 'string' && typeof value.from === 'string' ? value as UpdateAttempt : 'unreadable';
   } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable'; }
 }
-export function writeAttempt(home: string, attempt: UpdateAttempt): void { atomic(attemptPath(home), attempt); }
+/** The home may be reached through a link. */
+export function writeAttempt(home: string, attempt: UpdateAttempt): void { atomic(attemptPath(realpathSync(home)), attempt); }
 export function clearAttempt(home: string): void { rmSync(attemptPath(home), { force: true }); }
 
 let processContext: Context | null = null;
