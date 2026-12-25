@@ -4,7 +4,11 @@
 
 export const RELAY_FRAME_VERSION = 1;
 export const MAX_RELAY_PAYLOAD_BYTES = 48 * 1024;
-export const RELAY_SEND_WINDOW = 8;
+/** Full frames on their way at once. On a slow line the relay's ping waits behind them, so only a line that proved fast gets more. */
+export const RELAY_SEND_WINDOW = 4;
+export const RELAY_FAST_SEND_WINDOW = 8;
+const FAST_MS = 1_000;
+const SLOW_MS = 2_000;
 const MAX_PAYLOAD_TEXT = Math.ceil(MAX_RELAY_PAYLOAD_BYTES * 4 / 3);
 const STREAM_ID_BYTES = 16;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
@@ -116,7 +120,8 @@ class Stream implements RelayStream {
   private sent = 0;
   private expected = 0;
   /** Sent frames that the relay has neither confirmed nor returned. They may still wait on a slow line, so they fill the window. */
-  private readonly unproven = new Set<number>();
+  private readonly unproven = new Map<number, { at: number; tellsSpeed: boolean }>();
+  private window = RELAY_SEND_WINDOW;
   private waiters: (() => void)[] = [];
   private queue: Promise<void> = Promise.resolve();
   private buffered: Uint8Array[] = [];
@@ -138,7 +143,8 @@ class Stream implements RelayStream {
   send(t: RelayFrameType, payload?: Uint8Array): Promise<void> {
     const frame: RelayFrame = { v: 1, s: this.id, d: this.direction, n: this.sent++, t };
     if (payload) frame.p = encodeBase64Url(payload);
-    this.unproven.add(frame.n);
+    // A small frame is fast on any line; a full one behind a full window is not.
+    this.unproven.set(frame.n, { at: performance.now(), tellsSpeed: payload?.length === MAX_RELAY_PAYLOAD_BYTES && this.unproven.size >= RELAY_SEND_WINDOW - 1 });
     const sent = this.mux.publishFrame(frame).then(() => this.proven(frame.n), error => {
       // Not sent again: if a late frame was lost after all, the other party sees the gap at the next one.
       if (error instanceof RelayConfirmationLate) return this.watchSilence();
@@ -150,7 +156,14 @@ class Stream implements RelayStream {
 
   /** The relay confirmed or returned this frame. It takes and delivers frames in order, so the ones before it are settled too. */
   proven(n: number): void {
-    for (const sent of this.unproven) if (sent <= n) { this.unproven.delete(sent); this.waiters.shift()?.(); }
+    for (const [sent, { at, tellsSpeed }] of this.unproven) {
+      if (sent > n) break;
+      const took = performance.now() - at;
+      if (took > SLOW_MS) this.window = RELAY_SEND_WINDOW;
+      else if (tellsSpeed && took < FAST_MS) this.window = RELAY_FAST_SEND_WINDOW;
+      this.unproven.delete(sent);
+      this.waiters.shift()?.();
+    }
     if (!this.silence) return;
     clearTimeout(this.silence);
     this.silence = undefined;
@@ -167,7 +180,7 @@ class Stream implements RelayStream {
   }
 
   private async slot(): Promise<void> {
-    while (this.unproven.size >= RELAY_SEND_WINDOW && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
+    while (this.unproven.size >= this.window && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
     if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
   }
 
