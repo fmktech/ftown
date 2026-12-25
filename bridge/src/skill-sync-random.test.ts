@@ -25,6 +25,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   /** Texts that were known where the skill was removed. */ const gone = new Set<string>();
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
   /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string }> = {};
+  /** With whom it shared when it left: sharing again goes on from there, so whoever is not chosen then is off the list. */ const before: Record<string, 'all' | string[]> = {};
   const say = (text: string) => log.push(text);
   let n = 0;
   const check = async (what: string, by?: string) => {
@@ -49,9 +50,9 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     let what = '';
     try {
       if (op < 4) { const has = await one.has(); if (has === null) continue; const text = `t${++n}`; what = `${id} edits ${has} -> ${text}`; await one.edit(text); after.set(text, new Set([has, ...after.get(has)!])); last[id] = text; if (random(2)) await one.now().catch(() => {}); }
-      else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { out.add(o); fresh.delete(o); } if (!was) fresh.add(id); }
+      else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); if (!was) fresh.add(id); }
       else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; await one.share('all'); out.clear(); if (!was) fresh.add(id); }
-      else if (op === 6) { what = `${id} leaves`; await one.end('unshare'); fresh.delete(id); }
+      else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); before[id] = list; fresh.delete(id); }
       else if (op === 7) { what = `${id} ends everywhere`; const action = random(2) ? 'unshare' : 'remove'; what = `${id} ends everywhere (${action})`; const has = await one.has(); await one.end(action, true); fresh.clear(); if (action === 'remove' && has !== null) for (const text of [has, ...after.get(has)!]) gone.add(text); }
       else if (op === 8) { what = `${id} away or back`; net.away.has(id) ? net.away.delete(id) : net.away.add(id); }
       else if (op === 9) { what = `${id} changes harnesses`; await one.share(undefined, { harnesses: random(2) ? ['claude'] : 'all' } as Partial<SkillChangeRequest>); }
