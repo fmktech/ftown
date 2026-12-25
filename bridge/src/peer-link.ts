@@ -374,19 +374,10 @@ class PeerLink {
 
   private bindChannel(dc: LinkDataChannel, encrypted: boolean): void {
     dc.onMessage(message => {
-      this.received += 1;
-      this.lifeAt = this.owner.now();
-      if (!this.isOpen && !this.drainingRoster) return;
-      if (typeof message === 'string' && message.startsWith(ROSTER_PREFIX)) {
-        if (!this.roster || (!this.drainingRoster && !this.owner.isPeer(this.peer))) { this.close(); return; }
-        try { this.roster.receive(message); } catch { this.close('roster synchronization refused'); }
-      } else if (this.drainingRoster) { this.close(); return; }
-      else if (typeof message === 'string') this.receive(message);
-      else if (this.owner.isPeer(this.peer) && !this.closed) {
-        this.lastUsed = Date.now();
-        if (message.byteLength === KEEPALIVE.length) return;
-        this.owner.receiveBinary(this.peer.endpoint.id, this.inboundChannel,
-          Buffer.isBuffer(message) ? message : Buffer.from(message), this.physical);
+      try { this.incoming(message); }
+      catch (error) {
+        console.error(`[Peers] Handling a message from ${this.name} failed; its link is closed:`, error);
+        this.close('message handling failed');
       }
     });
     dc.onClosed(() => this.close('channel closed'));
@@ -415,6 +406,23 @@ class PeerLink {
       this.owner.notifyOpen(this.peer, this.physical);
     };
     if (dc.isOpen()) open(); else dc.onOpen(open);
+  }
+
+  private incoming(message: string | Buffer | ArrayBuffer): void {
+    this.received += 1;
+    this.lifeAt = this.owner.now();
+    if (!this.isOpen && !this.drainingRoster) return;
+    if (typeof message === 'string' && message.startsWith(ROSTER_PREFIX)) {
+      if (!this.roster || (!this.drainingRoster && !this.owner.isPeer(this.peer))) { this.close(); return; }
+      try { this.roster.receive(message); } catch { this.close('roster synchronization refused'); }
+    } else if (this.drainingRoster) { this.close(); return; }
+    else if (typeof message === 'string') this.receive(message);
+    else if (this.owner.isPeer(this.peer) && !this.closed) {
+      this.lastUsed = Date.now();
+      if (message.byteLength === KEEPALIVE.length) return;
+      this.owner.receiveBinary(this.peer.endpoint.id, this.inboundChannel,
+        Buffer.isBuffer(message) ? message : Buffer.from(message), this.physical);
+    }
   }
 
   /** Resolves true once the link is open, false if it closes first. */

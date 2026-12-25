@@ -365,3 +365,19 @@ test('public ICE policy is independent of broker availability', () => {
   assert.equal(node.publicIceAllowed, true);
   node.close();
 });
+
+test('a relayed signal that cannot be handled is logged and ends nothing', { skip: !workspaceRendezvousCryptoAvailable() }, async t => {
+  let receive: (frame: SignalFrame, peer: string) => void = () => {};
+  const rendezvous = new WorkspaceRendezvous({ dataDir: tmpdir(), snapshot: () => { throw new Error('unused'); }, memberId: 'self', signingKey: '',
+    brokerOrigin: 'https://broker.example', localOnly: false, linked: () => [], accept: async () => { throw new Error('unused'); },
+    introduce: async () => { throw new Error('unused'); },
+    signalRelay(onFrame) { receive = onFrame; return { ready: () => false, whenReady: async () => false, publish: async () => {}, update() {}, close() {} }; } });
+  t.after(() => rendezvous.close());
+  const fault = new Error('a fault of the handler');
+  t.mock.method(rendezvous as unknown as { relayed(): Promise<void> }, 'relayed', async () => { throw fault; });
+  const logged = t.mock.method(console, 'error', () => {});
+  receive({ type: 'offer', from: newSignalId(), to: newSignalId(), id: newSignalId(), expiresAt: Date.now() + 1_000, sealed: '' }, 'peer');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(logged.mock.callCount(), 1);
+  assert.equal(logged.mock.calls[0].arguments.at(-1), fault);
+});

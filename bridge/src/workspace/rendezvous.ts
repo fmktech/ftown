@@ -103,7 +103,9 @@ export class WorkspaceRendezvous {
       catch { /* An unavailable broker cannot prevent local bridge startup. */ }
     }
     if (this.broker && options.signalRelay !== null) {
-      const onFrame = (frame: SignalFrame) => { void this.relayed(frame); };
+      const onFrame = (frame: SignalFrame) => {
+        this.relayed(frame).catch((error: unknown) => { console.error('[Bridge] Handling a relayed signal failed:', error); });
+      };
       try { this.relay = options.signalRelay ? options.signalRelay(onFrame) : createSignalRelay({ brokerOrigin: options.brokerOrigin!, onFrame }); }
       catch { /* The broker mailbox remains available. */ }
     }
