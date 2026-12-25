@@ -381,6 +381,46 @@ test('an edit that a computer hears of before the end of the sharing stays there
   assert.equal((await A.states()).B, 'conflict');
 });
 
+test('sharing again after an end does not claim an edit that never came here', async t => {
+  const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  // C gets the end only, not the edit before it.
+  away.add('C');
+  await A.edit('of A');
+  await rounds();
+  await A.end('unshare', true);
+  await rounds();
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], ['of A', 'of A', 'one']);
+  // Both share again before they hear of each other.
+  away.add('C');
+  await A.share('all');
+  await rounds();
+  await C.share('all');
+  away.clear();
+  await rounds();
+  // C has no edit of its own: it gets the one of A, and its earlier text replaces nothing.
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], ['of A', 'of A', 'of A']);
+  assert.deepEqual([await A.states(), await C.states()], [{ B: 'same', C: 'same' }, { A: 'same', B: 'same' }]);
+});
+
+for (const removed of [false, true]) test(`a computer that was taken off is not told that the others still share${removed ? ', after they removed it' : ''}`, async t => {
+  const { A, B, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  await A.share(['C']);
+  await rounds();
+  if (removed) { await A.end('remove', true); await rounds(); }
+  await B.edit('of B');
+  await B.share('all');
+  await rounds();
+  const said = JSON.stringify([(await B.listed()).skills.map(skill => skill.sync), await A.serve('B', { action: 'list' })]);
+  assert.doesNotMatch(said, /shared there/);
+  assert.match(said, /This computer is not on the list there/);
+});
+
 for (const everywhere of [false, true]) test(`a computer that was away hears that a sharing begun again after ${everywhere ? 'its end' : 'leaving'} is not for it`, async t => {
   const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
   await A.share('all');

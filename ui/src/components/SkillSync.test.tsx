@@ -320,5 +320,5 @@ it("ends 'refreshing' also when the list is asked for quietly meanwhile", async 
 it("says on a computer that was taken off since when, and who shares the skill without it", async () => {
   open({ a: [skill("1", sync([], { computers: null, off: { by: "b", at: 1_700_000_000_000 } }))], b: [] });
   await openSkill();
-  expect(within(screen.getByRole("region", { name: "Sync of pdf" })).getByText(/^Laptop: no longer synced since/).textContent).toMatch(/2023.*\. Desk shares it, but not with this computer\. The copy stays\.$/);
+  expect(within(screen.getByRole("region", { name: "Sync of pdf" })).getByText(/^Laptop: no longer synced since/).textContent).toMatch(/2023.*\. Desk took this computer off the list\. The copy stays\.$/);
 });

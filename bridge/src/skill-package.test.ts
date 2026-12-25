@@ -72,6 +72,17 @@ test('a package that is not what was promised, or reaches outside, is refused', 
   await assert.rejects(open(made([{ path: 'x', bytes: 1 }, { path: 'x', bytes: 1 }], 'xy')), /same name/);
 });
 
+test('two names that a disk without upper and lower case takes for one are refused before anything is written', async t => {
+  const f = await folder(t);
+  for (const [index, [one, other]] of [['Notes.md', 'notes.md'], ['docs/A.md', 'docs/a.md'], ['\u00c9.md', 'e\u0301.md'], ['Docs', 'docs/a.md']].entries()) {
+    const head = Buffer.from(JSON.stringify([one, other].map(path => ({ path, bytes: 1 })))), size = Buffer.alloc(4);
+    size.writeUInt32BE(head.length);
+    const to = join(f.root, `case${index}`);
+    await assert.rejects(unpackSkill(Buffer.concat([size, head, Buffer.from('xy')]), to, { hash: '', content: '' }), /same name on this disk/, one);
+    await assert.rejects(lstat(to), /ENOENT/);
+  }
+});
+
 test('what stays on a computer moves into the new version, where its folder still exists', async t => {
   const f = await folder(t);
   await f.write('old/SKILL.md', 'old');

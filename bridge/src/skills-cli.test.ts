@@ -261,5 +261,5 @@ test('two computers from the command line: share with all, who changed it, a que
 test('the list says since when a skill is not synced here any more, and who shares it', async () => {
   const off = { ...skill('pdf', '1'), sync: { computers: null, off: { by: 'b', at: 1_700_000_000_000 }, brought: [], more: 0, states: [] } };
   const listed = await run(['list'], async (_method, path) => ({ status: 200, body: path.startsWith('/api/peers') ? { peers: [{ bridgeId: 'b', label: 'desk', online: true }] } : page('a', [off]) }));
-  assert.match(listed.out, /pdf is no longer synced here since 2023-11-1\d \d\d:\d\d: desk shares it, but not with this computer\./);
+  assert.match(listed.out, /pdf is no longer synced here since 2023-11-1\d \d\d:\d\d: desk took this computer off the list\./);
 });

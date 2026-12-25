@@ -126,7 +126,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     for (const version of theirs) {
       const here = own.skills.find(skill => skill.name === version.name);
       if (here && !isFor(here, id) && decide(here, version, bridgeId, id) === 'conflict' && !problems.some(problem => problem.name === version.name))
-        problems.push({ name: version.name, kind: 'different', text: 'It is shared there with other computers' });
+        problems.push({ name: version.name, kind: 'different', text: 'This computer is not on the list there' });
     }
     return { ...own, skills, problems: problems.slice(0, 200) };
   }
@@ -446,7 +446,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (decision === 'same') return is('same');
       if (decision === 'conflict') {
         const removed = own!.state === 'removed' ? 'here' as const : version!.state === 'removed' ? 'there' as const : undefined;
-        if (isHidden(version!)) return is('different', 'It is shared there with other computers; choose there');
+        if (isHidden(version!)) return is('different', 'This computer is not on the list there; choose there');
         const reachOf = ({ computers, harnesses, accounts }: SkillVersion) => ({ computers, harnesses, accounts });
         const reach = !removed && !sameSettings(own!, version!) ? { here: reachOf(own!), there: reachOf(version!), only: own!.hash === version!.hash } : undefined;
         return [{ id: peer.bridgeId, state: 'conflict' as const, ...(reach && { reach }), ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];

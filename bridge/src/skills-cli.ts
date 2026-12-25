@@ -144,7 +144,7 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
     seen.add(skill);
     if (sync.computers) lines.push(`${at}${skill} is synced with ${skillComputersText(sync.computers, nameOf)}. Last change: ${nameOf(sync.by!)}, ${stamp(sync.at!)}.`
       + (sync.brought.length ? ` It brought new or changed scripts: ${sync.brought.join(', ')}${sync.more ? ` and ${sync.more} more` : ''}.` : ''));
-    else lines.push(sync.off ? `${at}${skill} is no longer synced here since ${stamp(sync.off.at)}: ${nameOf(sync.off.by)} shares it, but not with ${all ? 'this one' : 'this computer'}.` : `${at}${skill} is not synced here.`);
+    else lines.push(sync.off ? `${at}${skill} is no longer synced here since ${stamp(sync.off.at)}: ${nameOf(sync.off.by)} took ${all ? 'this one' : 'this computer'} off the list.` : `${at}${skill} is not synced here.`);
     if (sync.problem) lines.push(`${at}  Here: ${sync.problem}`);
     say(skill, sync.states);
   }
