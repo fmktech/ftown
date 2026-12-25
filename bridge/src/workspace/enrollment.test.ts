@@ -236,8 +236,7 @@ test('invitation role, device proof, expiry and cancellation are enforced before
   cancelWorkspaceInvite(f.writer, p.invite.inviteId);
   assert.throws(() => workspaceJoinReceipt(f.writer, p.receipt), /unavailable/);
   const fresh = createWorkspaceInvite(f.writer, { role: 'bridge' });
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  t.mock.timers.tick(600_001);
+  t.mock.timers.enable({ apis: ['Date'], now: fresh.expiresAt });
   assert.throws(
     () => beginWorkspaceJoin(f.writer, { ...p.query, inviteId: fresh.inviteId, secret: fresh.secret }),
     /unavailable/,
