@@ -12,7 +12,7 @@ const VERSION = '1.2.3';
 const IDENTITY = { bridgeId: 'bridge', ownerId: 'owner', endpointId: 'endpoint' };
 const KEPT = {
   FTOWN_PEER_FORWARD: '0', FTOWN_DISABLE_BRIDGE_EXEC: '1', FTOWN_MAX_TERMINAL_LOG_BYTES: '1000', FTOWN_PROJECT_DIR: '/projects',
-  SSH_AUTH_SOCK: '/agent.sock', HTTPS_PROXY: 'http://user:proxy-secret@proxy.example:8080', no_proxy: 'localhost',
+  SSH_AUTH_SOCK: '/agent.sock', TMUX_TMPDIR: '/tmux', HTTPS_PROXY: 'http://user:proxy-secret@proxy.example:8080', no_proxy: 'localhost',
   CLAUDE_CONFIG_DIR: '/config/claude', CODEX_HOME: '/config/codex', OPENCODE_CONFIG_DIR: '/config/opencode', PI_CODING_AGENT_DIR: '/config/pi',
   XDG_CONFIG_HOME: '/config/xdg', XDG_DATA_HOME: '/data/xdg', XDG_CACHE_HOME: '/cache/xdg',
 };
@@ -52,6 +52,8 @@ async function update(t: { after(fn: () => void): void }, background: boolean) {
   writeFileSync(packageEntry, `import { writeFileSync } from 'node:fs';
 writeFileSync(${JSON.stringify(join(home, 'setup.json'))}, JSON.stringify(process.env));`);
   writeFileSync(join(cli, 'package.json'), JSON.stringify({ type: 'module', version: VERSION, ftownUpdateProtocol: 1 }));
+  // What the helper loads from the version it may go back to; way-back-process.test.ts goes back for real.
+  writeFileSync(join(cli, 'dist', 'way-back.js'), 'export const goBack = () => "nothing";');
   writeFileSync(join(cli, 'dist', 'ftown-cli.js'), `import { writeFileSync } from 'node:fs';
 import { reportUpdateReady } from ${JSON.stringify(module)};
 writeFileSync(${JSON.stringify(join(home, 'launch.json'))}, JSON.stringify({ env: process.env, args: process.argv.slice(2) }));
@@ -89,7 +91,7 @@ for (const background of [true, false]) {
   test(`an updated ${background ? 'background' : 'attached'} bridge starts with the settings and mode it had`,
     { skip: process.platform === 'win32', timeout: 120_000 }, async t => {
       const { home, env, setup, args } = await update(t, background);
-      assert.equal(env.FTOWN_BACKGROUND_BRIDGE, background ? '1' : undefined);
+      assert.deepEqual([env.FTOWN_BACKGROUND_BRIDGE, env.FTOWN_STARTED_BY_UPDATE], background ? ['1', undefined] : [undefined, '1']);
       for (const [name, value] of Object.entries(KEPT)) {
         assert.equal(env[name], value, name);
         assert.equal(setup[name], value, `${name} during setup`);

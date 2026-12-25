@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertUpdateReservationAllowed, finalizeUpdateReady, protectOrStopReplacement, readUpdateReceipt, reserveUpdate, selectUpdateLaunchEnvironment, waitForUpdateChild, writeUpdateReceipt } from './update-handoff.js';
+import { assertUpdateReservationAllowed, clearAttempt, readAttempt, writeAttempt, readUpdateReceipt, reserveUpdate, selectUpdateLaunchEnvironment, waitForUpdateChild, writeUpdateReceipt } from './update-handoff.js';
 
 describe('private update reservation and receipt', () => {
   it('enforces exclusive ownership and rejects setup in progress', async () => {
@@ -78,52 +78,16 @@ describe('private update reservation and receipt', () => {
     const exited = new EventEmitter() as ChildProcess;
     await assert.rejects(waitForUpdateChild(exited, () => { exited.emit('close', null); }, 5, 5), (e: unknown) => (e as { code?: string }).code !== 'update_process_uncertain');
   });
-  it('persists before ACK and releases only after ACK is confirmed', async () => {
-    const events: string[] = []; let releasePersist!: () => void; let releaseAck!: () => void;
-    const persisted = new Promise<void>(resolve => { releasePersist = resolve; });
-    const ack = new Promise<void>(resolve => { releaseAck = resolve; });
-    const done = finalizeUpdateReady({
-      persist: async () => { events.push('persist-start'); await persisted; events.push('persist-done'); },
-      markAckAttempted: () => { events.push('mark-attempt'); },
-      acknowledge: async () => { events.push('ack-start'); await ack; events.push('ack-done'); },
-      release: async () => { events.push('release'); },
-    });
-    assert.deepEqual(events, ['persist-start']);
-    releasePersist(); await new Promise<void>(resolve => setImmediate(resolve));
-    assert.deepEqual(events, ['persist-start', 'persist-done', 'mark-attempt', 'ack-start']);
-    releaseAck(); await done;
-    assert.deepEqual(events, ['persist-start', 'persist-done', 'mark-attempt', 'ack-start', 'ack-done', 'release']);
-  });
-  it('retains reservation and never kills replacement on uncertain ACK or release', async () => {
-    for (const failure of ['ack', 'release'] as const) {
-      let attempted = false; let reservation = true; let kills = 0; let retained = 0;
-      try {
-        await finalizeUpdateReady({
-          persist: async () => undefined,
-          markAckAttempted: () => { attempted = true; },
-          acknowledge: async () => { if (failure === 'ack') throw new Error('uncertain send'); },
-          release: async () => { if (failure === 'release') throw new Error('release failed'); reservation = false; },
-        });
-        assert.fail('expected failure');
-      } catch {
-        await protectOrStopReplacement(attempted, {
-          stop: async () => { kills++; throw new Error('child exit unproven'); },
-          retain: async () => { retained++; },
-        });
-      }
-      assert.equal(reservation, true, failure); assert.equal(kills, 0, failure); assert.equal(retained, 1, failure);
-    }
-    let attempted = false; let kills = 0; let retained = 0;
+  it('remembers the version that is being tried, apart from the receipt, and says when nobody can read that', () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'ftown-attempt-')));
     try {
-      await finalizeUpdateReady({
-        persist: async () => { throw new Error('receipt failed'); }, markAckAttempted: () => { attempted = true; },
-        acknowledge: async () => undefined, release: async () => undefined,
-      });
-      assert.fail('expected failure');
-    } catch {
-      await protectOrStopReplacement(attempted, { stop: async () => { kills++; }, retain: async () => { retained++; } });
-    }
-    assert.equal(attempted, false); assert.equal(kills, 1); assert.equal(retained, 0);
+      const file = join(home, '.ftown', 'update-attempt.json'), attempt = { schema: 1 as const, version: '2.0.0', from: '1.0.0', at: 'now' };
+      assert.equal(readAttempt(home), null);
+      mkdirSync(join(home, '.ftown'), { mode: 0o700 });
+      writeAttempt(home, attempt); assert.deepEqual(readAttempt(home), attempt);
+      for (const content of ['', '{}', 'null', '{"schema":2}']) { writeFileSync(file, content, { mode: 0o600 }); assert.equal(readAttempt(home), 'unreadable', content); }
+      clearAttempt(home); clearAttempt(home); assert.equal(readAttempt(home), null);
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
   it('preserves only the explicit trusted-LAN opt-in in addition to nonsecret launch settings', () => {
     const selected = selectUpdateLaunchEnvironment({ PATH: '/bin', FTOWN_ALLOW_INSECURE_API: '1', FTOWN_TOKEN: 'secret', NODE_OPTIONS: '--inspect', NPM_CONFIG_REGISTRY: 'unsafe', LANG: 'en_US' });

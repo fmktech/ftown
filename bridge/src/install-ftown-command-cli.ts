@@ -27,13 +27,16 @@ function copyRuntime(packageRoot: string, runtime: string): void {
 const quoted = (path: string) => `'${path.replace(/'/g, `'\\''`)}'`;
 /**
  * Hooks of every agent go through a launcher, also while a setup exchanges the files. So it takes the first folder with a list, which
- * a setup writes last, and names the installed one when there is none, for the error of Node.
+ * a setup writes last, and names the installed one when there is none, for the error of Node. The saved version puts itself back: the
+ * installed one may be what does not work.
  */
 const launcher = (ftown: string, group: string) => `#!/usr/bin/env bash
 # Managed by ftown setup
 set -euo pipefail
 root=${quoted(ftown)}
-for folder in ${['cli', ...FALLBACK_FOLDERS.map(folder => `cli-${folder}`)].join(' ')}; do
+folders='${['cli', ...FALLBACK_FOLDERS.map(folder => `cli-${folder}`)].join(' ')}'
+${group ? '' : `if [ "\${1:-} \${2:-}" = 'setup --previous' ]; then folders="cli-saved $folders"; fi
+`}for folder in $folders; do
   if [ -f "$root/$folder/${RUNTIME_INVENTORY_FILE}" ] && [ -f "$root/$folder/dist/ftown-cli.js" ]; then
     exec node "$root/$folder/dist/ftown-cli.js"${group ? ` ${group}` : ''} "$@"
   fi

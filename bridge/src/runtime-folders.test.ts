@@ -9,6 +9,7 @@ import { isolatedEnv } from '../../scripts/test-env/real-config-env.mjs';
 import { installFtownCommandCli } from './install-ftown-command-cli.js';
 import { CLI_LAUNCHERS, REQUIRED_RUNTIME_FILES, RUNTIME_DIRECTORIES } from './installation-manifest.js';
 import { canRead, clearFolder, entryAfterExchange, exchangeRuntime, finishExchange, freshNext, installedIsGood, runtimeFolder, tidyFolders, wholeVersion, type RuntimeFolder } from './runtime-folders.js';
+import { goBack } from './way-back.js';
 import { acquireSetupLock, SETUP_MIGRATION_IDS, writeSetupState } from './setup-state.js';
 
 const unix = { skip: process.platform === 'win32' };
@@ -128,6 +129,8 @@ for (const [what, action] of [
   ['a setup empties its folder', f => { freshNext(f.home); }],
   ['a setup cleans up', f => { tidyFolders(['next', 'previous', 'failed', 'broken'], f.home); }],
   ['a bridge is ready', f => { installedIsGood(VERSIONS.cli, f.home); }],
+  ['an update goes back', f => { goBack(VERSIONS.saved, f.home); }],
+  ['somebody goes back by hand', f => { goBack(undefined, f.home); }],
 ] satisfies [string, (f: ReturnType<typeof fixture>) => void][]) test(`the last whole version that can read the data never leaves the disk: ${what}`, t => combinations(t, (f, _states, _reader, combination) => {
   const there = () => readdirSync(f.ftown).filter(name => name.startsWith('cli')).some(name => wholeVersion(join(f.ftown, name)) !== null && canRead(join(f.ftown, name), f.home));
   if (!there()) return;

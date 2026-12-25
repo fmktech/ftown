@@ -34,6 +34,10 @@ export interface BridgeUpdateStatus {
   availability: 'current' | 'available' | 'unknown';
   canUpdate: boolean;
   blockedReason: BridgeUpdateBlock;
+  /** With `unsupported_launch`: a service manager runs the bridge, so after `manualCommand` the service has to be restarted. */
+  serviceManager?: true;
+  /** Display/copy only, with `serviceManager`: restarts exactly the unit of this bridge. Missing when it is not known for certain. */
+  restartCommand?: string;
   operation: BridgeUpdateOperation | null;
   /** Display/copy only. Fixed npm package, with a validated exact stable version when known. */
   manualCommand: string;

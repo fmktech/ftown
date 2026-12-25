@@ -159,14 +159,16 @@ test('version ordering uses semantic version precedence', async () => {
   assert.throws(() => isNewerVersion('1.0.0;bad', '1.0.0'));
 });
 
-test('filesystem rollback restores readiness and preserves a concurrent ready installation', async () => {
-  const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+for (const mode of [0o700, 0o755]) test(`filesystem rollback restores readiness and preserves a concurrent ready installation (~/.ftown ${mode.toString(8)})`, async t => {
+  const { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { dirname, join, relative } = await import('node:path');
   const { beginUpgrade } = await import('./start-commands.js');
   const { REQUIRED_SETUP_ASSETS, assertSetupReady, writeSetupState, acquireSetupLock } = await import('./setup-state.js');
   const { REQUIRED_RUNTIME_FILES } = await import('./installation-manifest.js');
-  const home = mkdtempSync(join(tmpdir(), 'ftown-upgrade-'));
+  // Reached through a link, as every temporary folder on a Mac is.
+  const outer = mkdtempSync(join(tmpdir(), 'ftown-upgrade-')), home = join(outer, 'link');
+  mkdirSync(join(outer, 'home')); symlinkSync(join(outer, 'home'), home);
   const oldOpen = process.env.OPENCODE_CONFIG_DIR; const oldXdg = process.env.XDG_CONFIG_HOME;
   process.env.OPENCODE_CONFIG_DIR = join(home, 'opencode'); delete process.env.XDG_CONFIG_HOME;
   try {
@@ -180,6 +182,7 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
     const statePath = join(home, '.ftown', 'setup-state.json');
     const entryPath = join(home, '.ftown', 'cli', 'dist', 'ftown-cli.js');
     const originalState = readFileSync(statePath, 'utf8');
+    chmodSync(join(home, '.ftown'), mode);
     let time = 0; let releaseHolder: (() => void) | undefined;
     const tx = beginUpgrade(home, '1.2.3', {
       now: () => time,
@@ -194,6 +197,19 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
     assert.equal(readFileSync(entryPath, 'utf8'), 'original');
     assert.deepEqual(JSON.parse(readFileSync(statePath, 'utf8')).completedMigrations, ['one', 'two']);
     assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).packageVersion, JSON.parse(originalState).packageVersion);
+    assert.equal(readdirSync(join(home, '.ftown')).filter(name => name.startsWith('.startup-upgrade-')).length, 0);
+    // Its bridge is not ready yet: the version before stays, and the new one counts as tried until it is.
+    const kept = beginUpgrade(home, '1.2.3'); kept.commit('1.2.4');
+    assert.equal(readFileSync(join(home, '.ftown', 'cli-saved', 'dist', 'ftown-cli.js'), 'utf8'), 'original');
+    const { from, version } = JSON.parse(readFileSync(join(home, '.ftown', 'update-attempt.json'), 'utf8'));
+    assert.deepEqual([from, version], ['1.2.3', '1.2.4']);
+    // Without the mark it is kept all the same, and each has its own words.
+    rmSync(join(home, '.ftown', 'update-attempt.json')); mkdirSync(join(home, '.ftown', 'update-attempt.json'));
+    const said = t.mock.method(console, 'warn', () => {});
+    beginUpgrade(home, '1.2.3').commit('1.2.4');
+    assert.match(said.mock.calls.map(call => String(call.arguments[0])).join('\n'), /^ftown: 1\.2\.3 is kept, but does not come back by itself: .*If 1\.2\.4 does not start, run: ftown setup --previous$/);
+    said.mock.restore(); rmSync(join(home, '.ftown', 'update-attempt.json'), { recursive: true });
+    assert.equal(readFileSync(join(home, '.ftown', 'cli-saved', 'dist', 'ftown-cli.js'), 'utf8'), 'original');
     assert.equal(readdirSync(join(home, '.ftown')).filter(name => name.startsWith('.startup-upgrade-')).length, 0);
     const next = beginUpgrade(home, '1.2.3');
     writeFileSync(entryPath, 'concurrent');
@@ -212,6 +228,20 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
   } finally {
     if (oldOpen === undefined) delete process.env.OPENCODE_CONFIG_DIR; else process.env.OPENCODE_CONFIG_DIR = oldOpen;
     if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldXdg;
-    rmSync(home, { recursive: true, force: true });
+    rmSync(outer, { recursive: true, force: true });
   }
+});
+
+test('a local start leaves out a version that was tried here and did not get ready', async t => {
+  const said = t.mock.method(console, 'log', () => {}), ran: string[] = [];
+  const start = (tried: string) => runStart(['--local'], {
+    env: {}, version: () => '1.0.0', fetchLatest: async () => '1.0.1', tried: version => version === tried, assertReady() {},
+    loadBridge: async () => ({ async runBridge() { ran.push('current'); return 0; } }),
+    beginUpgrade: () => ({ commit(installed) { ran.push(`commit ${installed}`); }, rollback: () => 'current' }), spawn: async (command, args) => { ran.push(`${command === 'npx' ? 'npx' : 'node'} ${args.at(-1)}`); return 0; },
+  });
+  await start('1.0.1');
+  assert.deepEqual(ran.splice(0), ['current']);
+  assert.match(String(said.mock.calls[0].arguments), /1\.0\.1 was tried here and did not get ready, so 1\.0\.0 starts.*npx ftown@1\.0\.1 setup/);
+  await start('1.0.2');
+  assert.deepEqual(ran, ['npx setup', 'commit 1.0.1', 'node --local']);
 });

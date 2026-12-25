@@ -18,7 +18,7 @@ Subcommands:
   join        Enroll this device in a workspace
   approve     Approve an enrollment after comparing both screens
   workspace   Inspect membership, revoke a device, sync or recover a writer
-  setup      Install or upgrade local CLI, hooks, plugins and skill (--repair to recheck)
+  setup      Install or upgrade local CLI, hooks, plugins and skill (--repair to recheck, --previous for the version before the last update)
   start      Start a workspace bridge in the background (--foreground to keep it in this terminal)
   stop       Gracefully stop the local bridge
   restart    Restart the background bridge with the options and environment it was started with
@@ -63,9 +63,13 @@ export async function runFtown(argv: string[], start?: (argv: string[]) => Promi
   }
   if ((startRequested && !start) || group === 'setup' || group === 'restart') {
     // Both before the exchange: afterwards the folder of this program has another name.
-    const [{ entryAfterExchange }, { runAgain }] = await Promise.all([import('./runtime-folders.js'), import('./start-commands.js')]);
+    const [{ entryAfterExchange, installedEntry }, { runAgain }, { backBeforeStart, putBackPrevious }] = await Promise.all([import('./runtime-folders.js'), import('./start-commands.js'), import('./way-back.js')]);
+    if (group === 'setup' && rawArgs.includes('--previous')) return putBackPrevious(rawArgs, runAgain);
     const entry = await entryAfterExchange();
     if (entry) return runAgain(entry, argv);
+    // A background start asks here and not again in the bridge it starts; an update looks after its own bridge.
+    const own = process.env.FTOWN_BACKGROUND_BRIDGE !== '1' && !process.env.FTOWN_UPDATE_CONTEXT && process.env.FTOWN_UPGRADE_DONE !== '1' && !argv.some(arg => ['--help', '-h'].includes(arg));
+    if (startRequested && own && backBeforeStart(process.stdin.isTTY === true || process.stdout.isTTY === true)) return runAgain(installedEntry(), argv);
   }
   if (startRequested) {
     const launch = start ?? (await import('./start-commands.js')).runStart;

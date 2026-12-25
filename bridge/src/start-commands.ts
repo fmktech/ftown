@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { startupDataDir } from './ftown-home.js';
 import { debuglog } from 'node:util';
 import { reexec } from './identity-reset.js';
-import { assertUpdateReservationAllowed } from './update-handoff.js';
+import { clearFolder, runtimeFolder } from './runtime-folders.js';
+import { assertUpdateReservationAllowed, writeAttempt } from './update-handoff.js';
+import { wasTried } from './way-back.js';
 import { acquireSetupLock, assertSetupReady, assertSetupStartable, readSetupState } from './setup-state.js';
 import { packageVersion } from './setup.js';
 
@@ -19,12 +21,13 @@ export interface StartDependencies {
   env?: NodeJS.ProcessEnv;
   version?: () => string;
   fetchLatest?: () => Promise<string>;
+  tried?: (version: string) => boolean;
   spawn?: (command: string, args: string[], env: NodeJS.ProcessEnv) => Promise<number>;
   debug?: (message: string) => void;
   beginUpgrade?: (args: string[]) => UpgradeTransaction | Promise<UpgradeTransaction>;
 }
 
-export interface UpgradeTransaction { commit(): void; rollback(): Promise<'current' | 'installed'> | 'current' | 'installed' }
+export interface UpgradeTransaction { /** `installed`: the version that is there now, which has not been ready yet. */ commit(installed?: string): void; rollback(): Promise<'current' | 'installed'> | 'current' | 'installed' }
 
 /** Snapshot the runtime while leaving the live installation in place. */
 export function beginUpgrade(home = homedir(), version = packageVersion(), clock: { now(): number; wait(ms: number): Promise<void> } = {
@@ -67,7 +70,18 @@ export function beginUpgrade(home = homedir(), version = packageVersion(), clock
     } catch { console.warn(`ftown: preserved upgrade recovery data at ${backup}`); }
   };
   return {
-    commit: cleanup,
+    commit(installed) {
+      const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
+      let kept = false;
+      if (installed) try {
+        clearFolder(runtimeFolder('saved', home));
+        renameSync(savedRuntime, runtimeFolder('saved', home));
+        kept = true;
+      } catch (error) { console.warn(`ftown: the version before could not be kept: ${reason(error)}`); }
+      if (installed && kept) try { writeAttempt(home, { schema: 1, version: installed, from: version, at: new Date().toISOString() }); }
+      catch (error) { console.warn(`ftown: ${version} is kept, but does not come back by itself: ${reason(error)}. If ${installed} does not start, run: ftown setup --previous`); }
+      cleanup();
+    },
     async rollback() {
       // Another setup can begin after the child exits. Wait for its lock rather
       // than displacing it; an unknown owner or timeout remains a hard failure.
@@ -173,7 +187,7 @@ async function reserveStartupUpgrade(args: string[]): Promise<UpgradeTransaction
     if (hasWorkspaceStartupState(dataDir)) throw new Error('Workspace trust state requires a verified workspace upgrade');
     const upgrade = beginUpgrade();
     return {
-      commit() { try { upgrade.commit(); } finally { instance.close(); } },
+      commit(installed) { try { upgrade.commit(installed); } finally { instance.close(); } },
       async rollback() { try { return await upgrade.rollback(); } finally { instance.close(); } },
     };
   } catch (error) { instance.close(); throw error; }
@@ -207,7 +221,9 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
     try {
       const candidate = await (deps.fetchLatest ?? latestVersion)();
       const current = (deps.version ?? packageVersion)();
-      if (isNewerVersion(candidate, current)) {
+      if (isNewerVersion(candidate, current) && (deps.tried ?? wasTried)(candidate)) {
+        console.log(`ftown ${candidate} was tried here and did not get ready, so ${current} starts. To try it again: npx ftown@${candidate} setup`);
+      } else if (isNewerVersion(candidate, current)) {
         latest = candidate;
         console.log(`Upgrading ftown ${current} to ${latest} before starting.`);
       }
@@ -230,7 +246,7 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
       try { setupSucceeded = await run('npx', ['-y', `ftown@${latest}`, 'setup'], env) === 0; }
       catch { /* report below and continue with this version */ }
       if (setupSucceeded) {
-        transaction.commit();
+        transaction.commit(latest);
         return await run(process.execPath, [join(homedir(), '.ftown', 'cli', 'dist', 'ftown-cli.js'), 'start', ...argv], { ...env, FTOWN_UPGRADE_DONE: '1' });
       }
       let restored: 'current' | 'installed';

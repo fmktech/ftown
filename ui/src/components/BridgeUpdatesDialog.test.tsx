@@ -60,7 +60,13 @@ it("shows operation state instead of a misleading current status", () => {
   rerender(<BridgeUpdatesDialog {...props} view={{ ...view, complete: true, status: { ...view.status!, operation: { ...operation, phase: "succeeded" } } }} />);
   expect(screen.getByText("Update completed")).toBeTruthy();
   rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...view.status!, operation: { ...operation, phase: "succeeded" } } }} />);
-  expect(screen.getByText("Previous operation recorded")).toBeTruthy();
+  // Later there is a newer one: what succeeded before says nothing about it.
+  expect(screen.getByText("Update available")).toBeTruthy(); expect(screen.getByRole("button", { name: "Update and restart" })).toBeTruthy();
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...view.status!, currentVersion: "1.1.0", availability: "current", canUpdate: false, operation: { ...operation, phase: "succeeded" } } }} />);
+  expect(screen.getByText("Up to date")).toBeTruthy();
+  // The new version has said that it is ready, and this page has not seen it yet.
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, operation: { id: "op", target: "1.1.0" }, status: { ...view.status!, operation: { ...operation, phase: "succeeded" } } }} />);
+  expect(screen.getByText("Update in progress")).toBeTruthy();
 });
 
 it("does not show a previous operation while a different update is pending", () => {
@@ -69,9 +75,48 @@ it("does not show a previous operation while a different update is pending", () 
   const { rerender } = render(<BridgeUpdatesDialog {...props} view={pending} />);
   expect(screen.getByText("Update in progress")).toBeTruthy(); expect(screen.queryByText("Update failed")).toBeNull();
   rerender(<BridgeUpdatesDialog {...props} view={{ ...pending, status: { ...pending.status, operation: { ...previous, phase: "succeeded" } } }} />);
-  expect(screen.getByText("Update in progress")).toBeTruthy(); expect(screen.queryByText("Previous operation recorded")).toBeNull();
+  expect(screen.getByText("Update in progress")).toBeTruthy(); expect(screen.queryByText("Update available")).toBeNull();
   rerender(<BridgeUpdatesDialog {...props} view={{ ...pending, status: { ...pending.status, operation: { ...previous, id: "new", targetVersion: "1.1.0", phase: "restarting" } } }} />);
   expect(screen.getByText("Update restarting")).toBeTruthy();
+});
+
+it("tells what became of a failed update, until that version or a newer one is installed", () => {
+  const operation = { id: "op", targetVersion: "1.1.0", phase: "failed" as const, startedAt: "2026-01-01", updatedAt: "2026-01-01", error: "1.1.0 did not get ready. 1.0.0 is running again. The log is on the selected computer: ~/.ftown/logs/bridge.log" };
+  const status = { ...view.status!, operation };
+  const { rerender } = render(<BridgeUpdatesDialog {...props} view={{ ...view, status }} />);
+  expect(screen.getByText("Update failed")).toBeTruthy(); expect(screen.getByText("1.1.0 did not get ready. 1.0.0 is running again. The log is on Workstation: ~/.ftown/logs/bridge.log")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...status, latestVersion: "1.3.0" } }} />);
+  expect(screen.getByRole("button", { name: "Update and restart" })).toBeTruthy();
+  for (const currentVersion of ["1.1.0", "1.2.0"]) {
+    rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...status, currentVersion, latestVersion: currentVersion, availability: "current", canUpdate: false } }} />);
+    expect(screen.getByText("Up to date")).toBeTruthy(); expect(screen.queryByText(/did not get ready/)).toBeNull();
+  }
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...status, currentVersion: "dev" } }} />);
+  expect(screen.getByText("Update failed")).toBeTruthy();
+});
+
+it("names both steps for a bridge that does not update itself, and is calm when there is nothing to do", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined); vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const status = { ...view.status!, canUpdate: false, blockedReason: "unsupported_launch" as const, serviceManager: true as const, restartCommand: "sudo systemctl restart ftown-bridge" };
+  const { rerender } = render(<BridgeUpdatesDialog {...props} view={{ ...view, status }} />);
+  expect(screen.getByText(/ftown on Workstation does not update itself.*service manager.*no terminal/)).toBeTruthy();
+  const steps = within(screen.getByRole("list", { name: "Update by hand" })).getAllByRole("listitem");
+  expect(steps.map(step => step.textContent)).toEqual([expect.stringContaining("npx ftown@1.1.0 setup"), expect.stringContaining("sudo systemctl restart ftown-bridge")]);
+  expect(screen.getAllByText("npx ftown@1.1.0 setup")).toHaveLength(1);
+  for (const [index, command] of ["npx ftown@1.1.0 setup", "sudo systemctl restart ftown-bridge"].entries()) {
+    fireEvent.click(within(steps[index]).getByRole("button", { name: "Copy command" }));
+    await waitFor(() => expect(within(steps[index]).getByText("Copied.")).toBeTruthy()); expect(writeText).toHaveBeenLastCalledWith(command);
+  }
+  // Without a command, or with one that is not of this kind, only the sentence.
+  for (const restartCommand of [undefined, "sudo systemctl restart x; reboot", "sudo systemctl restart -x", "rm -r x"]) {
+    rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...status, restartCommand } }} />);
+    expect(within(screen.getByRole("list", { name: "Update by hand" })).getAllByRole("listitem")[1].textContent).toBe("Restart the service that runs ftown, or stop ftown and start it as before.");
+  }
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...status, availability: "current", currentVersion: "1.1.0" } }} />);
+  expect(screen.getByText("Up to date")).toBeTruthy(); expect(screen.queryByRole("list", { name: "Update by hand" })).toBeNull();
+  expect(screen.getByText(/does not update itself/)).toBeTruthy(); expect(screen.queryByTestId("update-warning")).toBeNull();
+  vi.unstubAllGlobals();
 });
 
 it("requires confirmation, cancels, and guards a change to ineligible before update", () => {

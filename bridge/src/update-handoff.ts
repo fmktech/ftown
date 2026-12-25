@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fork, spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { PreparedHandoff, PreparedRelease, RestartDescriptor, UpdateReceipt, UpdateReservation, UpdateRestartContext } from './update-runtime-contract.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -20,13 +20,18 @@ function privateDir(path: string): void {
   const s = lstatSync(path);
   if (!s.isDirectory() || s.isSymbolicLink() || (s.mode & 0o077) || (process.getuid && s.uid !== process.getuid()) || realpathSync(path) !== resolve(path)) throw new Error('Unsafe update directory');
 }
+/** What a start and a setup ask of ~/.ftown: a real folder of this user. The home may be reached through a link. */
+function assertOwnDir(path: string): void {
+  const s = lstatSync(path);
+  if (!s.isDirectory() || s.isSymbolicLink() || (process.getuid && s.uid !== process.getuid())) throw new Error('Unsafe update directory');
+}
 function privateRead(path: string): unknown {
   const s = lstatSync(path);
   if (!s.isFile() || s.isSymbolicLink() || (s.mode & 0o077) || (process.getuid && s.uid !== process.getuid()) || s.size > 65_536) throw new Error('Unsafe update file');
   return JSON.parse(readFileSync(path, 'utf8')) as unknown;
 }
-function atomic(path: string, value: unknown): void {
-  const dir = dirname(path); privateDir(dir);
+function atomic(path: string, value: unknown, assertDir = privateDir): void {
+  const dir = dirname(path); assertDir(dir);
   if (existsSync(path)) privateRead(path);
   const tmp = join(dir, `.update-${randomUUID()}.tmp`);
   const fd = openSync(tmp, 'wx', 0o600);
@@ -96,7 +101,25 @@ function parseContext(value: unknown): Context {
   if (resolve(c.home) !== c.home || c.jobDir !== join(c.home, '.ftown', 'updates', c.operationId)) throw new Error('Invalid update context');
   return c as Context;
 }
+/**
+ * The version that an update is installing, from before the old bridge ends until the new one is ready: so also one that failed. A file
+ * of its own, because the receipt is the one of the last attempt, whatever came of it.
+ */
+export interface UpdateAttempt { schema: 1; version: string; from: string; at: string; /** With nobody at a terminal. */ starts?: number }
+const attemptPath = (home: string) => join(home, '.ftown', 'update-attempt.json');
+export function readAttempt(home: string): UpdateAttempt | null | 'unreadable' {
+  try {
+    const value = privateRead(attemptPath(home)) as Partial<UpdateAttempt> | null;
+    return value?.schema === 1 && typeof value.version === 'string' && typeof value.from === 'string' ? value as UpdateAttempt : 'unreadable';
+  } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable'; }
+}
+/** It holds no secret, and every home that can be started from needs it. */
+export function writeAttempt(home: string, attempt: UpdateAttempt): void { atomic(attemptPath(realpathSync(home)), attempt, assertOwnDir); }
+export function clearAttempt(home: string): void { rmSync(attemptPath(home), { force: true }); }
+
 let processContext: Context | null = null;
+/** Whether the helper of an update started this process, also one of an older version, which gives no other mark. The variable is gone once it was read. */
+export const startedByUpdate = (): boolean => processContext !== null || !!process.env.FTOWN_UPDATE_CONTEXT;
 function authorizedContext(): Context | null {
   let c = processContext;
   if (!c) {
@@ -143,8 +166,7 @@ export function assertUpdateReservationAllowed(home: string): void {
     if (process.env.FTOWN_UPDATE_CONTEXT || process.env.FTOWN_UPDATE_CAPABILITY) throw new Error('Invalid update context');
     return;
   }
-  const directory = lstatSync(ftown);
-  if (!directory.isDirectory() || directory.isSymbolicLink() || (process.getuid && directory.uid !== process.getuid())) throw new Error('Unsafe update directory');
+  assertOwnDir(ftown);
   try { lstatSync(join(ftown, 'update-reservation.guard')); withLockGuard(actualHome, () => undefined); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const lock = readLock(actualHome); const context = authorizedContext();
@@ -207,6 +229,8 @@ const restartEnvironment = new Set([
   'FTOWN_QUOTA_GROK_NO_REFRESH', 'FTOWN_QUOTA_OPENCODE_PROVIDERS', 'FTOWN_SKIP_PATH_SETUP', 'FTOWN_WORKSPACE_BROWSER_BIND', 'FTOWN_WORKSPACE_BROWSER_CERT',
   'FTOWN_WORKSPACE_BROWSER_KEY', 'FTOWN_WORKSPACE_BROWSER_ORIGIN', 'FTOWN_WORKSPACE_ENROLLMENT_PORT',
   'FTOWN_WORKSPACE_NATIVE_PORT', 'FTOWN_WORKSPACE_PRESENCE',
+  // Without it the next bridge would not find the sessions.
+  'TMUX_TMPDIR',
   'SSH_AUTH_SOCK', 'NODE_EXTRA_CA_CERTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
   'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'OPENCODE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
 ]);
@@ -220,30 +244,15 @@ export function selectUpdateLaunchEnvironment(source: Record<string, unknown>): 
   }
   return result;
 }
-/** The ACK is an irreversible attempt: the replacement might receive it even if sending fails. */
-export async function finalizeUpdateReady(steps: {
-  persist: () => Promise<void>; markAckAttempted: () => void;
-  acknowledge: () => Promise<void>; release: () => Promise<void>;
-}): Promise<void> {
-  await steps.persist();
-  steps.markAckAttempted();
-  await steps.acknowledge();
-  await steps.release();
-}
-/** After an ACK attempt, preserve the replacement and reservation on any uncertainty. */
-export async function protectOrStopReplacement(ackAttempted: boolean, steps: {
-  stop: () => Promise<void>; retain: () => Promise<void>;
-}): Promise<void> {
-  if (ackAttempted) await steps.retain();
-  else await steps.stop();
-}
 function sendMessage(child: ChildProcess, message: object): Promise<void> {
   return new Promise((ok, fail) => {
     try { child.send(message, error => error ? fail(new Error('Update helper communication failed')) : ok()); }
     catch { fail(new Error('Update helper communication failed')); }
   });
 }
-export async function prepareHandoff(prepared: PreparedRelease, restart: RestartDescriptor, signal: AbortSignal): Promise<PreparedHandoff> {
+/** How long the helper waits: for the old bridge to end by itself and after it was told to, for the setup, for the new bridge, and before it starts the old one again. */
+export const HELPER_TIMES = { end: 120_000, stop: 10_000, setup: 300_000, ready: 60_000, again: 30_000 };
+export async function prepareHandoff(prepared: PreparedRelease, restart: RestartDescriptor, signal: AbortSignal, times = HELPER_TIMES): Promise<PreparedHandoff> {
   checkHome(restart.home);
   if (prepared.protocol !== 1 || !UUID.test(prepared.operationId) || !VERSION.test(prepared.targetVersion)
     || prepared.jobDir !== join(restart.home, '.ftown', 'updates', prepared.operationId)
@@ -259,7 +268,13 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
   const source = fileURLToPath(import.meta.url); const bytes = readFileSync(source);
   if (!source.endsWith('.js')) throw new Error('Update helper requires installed runtime');
   const fd = openSync(helperPath, 'wx', 0o500); try { writeFileSync(fd, bytes); } finally { closeSync(fd); } chmodSync(helperPath, 0o500);
-  const helper = fork(helperPath, ['--ftown-update-helper'], { detached: true, cwd: prepared.jobDir, env: { HOME: restart.home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, stdio: ['ignore', restart.background ? 'inherit' : 'ignore', restart.background ? 'inherit' : 'ignore', 'ipc'] });
+  // A bridge in the background writes to its log already. One at a terminal gives the update and its successor that log: nobody reads them elsewhere.
+  let log: number | undefined;
+  if (!restart.background) try { log = (await import('./bridge-lifecycle.js')).openLog(join(restart.home, '.ftown', 'logs', 'bridge.log')); }
+  catch (error) { console.warn(`[Update] There is no log: ${error instanceof Error ? error.message : String(error)}`); }
+  const output = restart.background ? 'inherit' as const : log ?? 'ignore' as const;
+  const helper = fork(helperPath, ['--ftown-update-helper'], { detached: true, cwd: prepared.jobDir, env: { HOME: restart.home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` }, stdio: ['ignore', output, output, 'ipc'] });
+  if (log !== undefined) closeSync(log);
   helper.on('error', () => undefined);
   if (!helper.pid) throw new Error('Update helper failed to start');
   try {
@@ -273,7 +288,7 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
     atomic(join(prepared.jobDir, 'context.json'), context);
     const pending = awaitMessage(helper, 'prepared', prepared.operationId, lock.token, signal);
     const launchEnv = selectUpdateLaunchEnvironment(process.env);
-    await Promise.all([pending, sendMessage(helper, { type: 'prepare', prepared, restart, oldPid: process.pid, token: lock.token, launchEnv })]);
+    await Promise.all([pending, sendMessage(helper, { type: 'prepare', prepared, restart, oldPid: process.pid, token: lock.token, launchEnv, times, logged: output !== 'ignore' })]);
     let cancelled = false;
     return {
       async commit() {
@@ -284,6 +299,8 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
       async cancel() {
         cancelled = true; if (helper.exitCode === null && helper.signalCode === null) helper.kill('SIGKILL');
         await waitChildExit(helper, PROOF_MS);
+        // This bridge goes on, so the version was not tried.
+        clearAttempt(restart.home);
       },
     };
   } catch (error) {
@@ -319,16 +336,33 @@ export function waitForUpdateChild(child: ChildProcess, stop: () => void, timeou
     child.once('error', onError); child.once('close', onClose);
   });
 }
-async function runSetup(entry: string, cwd: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const child = spawn(process.execPath, [entry, 'setup'], { cwd, env, stdio: 'ignore', shell: false, detached: true });
-  await waitForUpdateChild(child, () => {
-    try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); }
-    catch { try { child.kill('SIGKILL'); } catch {} }
-  }, 300_000, 5_000);
+const gone = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
+async function endsWithin(child: ChildProcess, ms: number): Promise<boolean> {
+  for (const until = Date.now() + ms; !gone(child) && Date.now() < until; await sleep(50));
+  return gone(child);
 }
-/** A possibly live child means this helper must remain the live lock owner. */
-async function holdUncertainReservation(): Promise<never> {
-  return await new Promise<never>(() => { setInterval(() => undefined, 60_000); });
+/** Ends a child and what it started, and returns when it is gone, however long that takes: two versions never work here at once. */
+async function endChild(child: ChildProcess, stop: number): Promise<void> {
+  const signal = (name: NodeJS.Signals) => { try { process.kill(-child.pid!, name); } catch { /* No process of its group is left. */ } };
+  if (!child.pid) return;
+  signal('SIGTERM');
+  await endsWithin(child, stop);
+  signal('SIGKILL');
+  while (!await endsWithin(child, 60_000)) signal('SIGKILL');
+}
+interface WayBack { goBack(version: string, home: string): { version: string } | 'data' | 'nothing' }
+async function quietly(what: string, action: () => unknown): Promise<void> {
+  try { await action(); } catch (error) { console.error(`[Update] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
+}
+/** Ended by `ftown stop`, or by a signal with which people and programs stop one, whether it listened already (130 and 143 are its answer to a second one) or not. */
+const wasStopped = ({ exitCode, signalCode }: ChildProcess): boolean => [0, 130, 143].includes(exitCode ?? -1) || ['SIGINT', 'SIGTERM', 'SIGHUP'].includes(signalCode ?? '');
+/** The same bridge again, like any start by hand: it has no part in this update, so nobody waits for it or ends it for being slow. */
+async function startPlain(start: () => ChildProcess, again: number): Promise<ChildProcess> {
+  const child = start();
+  child.once('error', () => undefined);
+  if (!await endsWithin(child, again) || wasStopped(child)) return child;
+  console.error('[Update] The bridge ended at once; it is started one more time.');
+  return start();
 }
 async function helperMain(): Promise<void> {
   const initial = await new Promise<Record<string, unknown>>((ok, fail) => {
@@ -336,83 +370,103 @@ async function helperMain(): Promise<void> {
     process.once('message', m => { clearTimeout(t); ok(m as Record<string, unknown>); });
   });
   const p = initial.prepared as PreparedRelease; const restart = initial.restart as RestartDescriptor; const token = initial.token as string; const oldPid = initial.oldPid as number;
+  const times = initial.times as typeof HELPER_TIMES;
   if (initial.type !== 'prepare' || !p || !restart || !TOKEN.test(token) || !Number.isSafeInteger(oldPid) || oldPid < 1) throw new Error('Invalid helper preparation');
   const c = parseContext(privateRead(join(p.jobDir, 'context.json'))); const lock = readLock(restart.home);
   if (c.token !== token || c.helperPid !== process.pid || c.operationId !== p.operationId || c.targetVersion !== p.targetVersion || !lock || lock.ownerPid !== process.pid || lock.token !== token || lock.operationId !== p.operationId) throw new Error('Invalid helper ownership');
+  // The code of the version to go back to, loaded as a whole while nothing has changed yet.
+  const cli = join(restart.home, '.ftown', 'cli'), installed = join(cli, 'dist', 'ftown-cli.js');
+  const { goBack } = await import(pathToFileURL(join(cli, 'dist', 'way-back.js')).href) as WayBack;
+  const installedVersion = () => (JSON.parse(readFileSync(join(cli, 'package.json'), 'utf8')) as { version: string }).version;
+  const from = installedVersion();
   process.send?.({ type: 'prepared', operationId: p.operationId, token });
   await new Promise<void>((ok, fail) => {
     const t = setTimeout(() => fail(new Error('Commit timeout')), PROOF_MS);
     process.once('message', m => { const v = m as Record<string, unknown> | null; clearTimeout(t); v?.type === 'commit' && v.operationId === p.operationId && v.token === token ? ok() : fail(new Error('Invalid commit')); });
   });
+  // Before anything ends: whatever happens from here on, this version was tried.
+  writeAttempt(restart.home, { schema: 1, version: p.targetVersion, from, at: new Date().toISOString() });
   process.send?.({ type: 'committed', operationId: p.operationId, token });
-  let child: ChildProcess | undefined;
-  let readyAckAttempted = false;
+
+  // The old bridge is the parent of this process until it has ended. Its number alone could belong to another program by then.
+  const since = Date.now(), sent = new Set<string>();
+  while (process.ppid === oldPid) {
+    const waited = Date.now() - since, signal = waited > times.end + times.stop ? 'SIGKILL' : waited > times.end ? 'SIGTERM' : null;
+    if (signal && !sent.has(signal)) { sent.add(signal); console.error(`[Update] The old bridge has not ended yet: ${signal}`); try { process.kill(oldPid, signal); } catch { /* It has just ended. */ } }
+    await sleep(50);
+  }
+  const supplied = initial.launchEnv as Record<string, unknown> | undefined;
+  const plain: NodeJS.ProcessEnv = supplied && typeof supplied === 'object' ? selectUpdateLaunchEnvironment(supplied) : {};
+  plain.HOME = restart.home; plain.PATH ??= `${dirname(process.execPath)}:/usr/bin:/bin`;
+  const env: NodeJS.ProcessEnv = { ...plain, FTOWN_UPDATE_CONTEXT: join(p.jobDir, 'context.json'), FTOWN_UPDATE_CAPABILITY: token };
+  const mark = restart.background ? { FTOWN_BACKGROUND_BRIDGE: '1' } : { FTOWN_STARTED_BY_UPDATE: '1' };
+  const output = 'inherit' as const, log = initial.logged ? ' The log is on the selected computer: ~/.ftown/logs/bridge.log' : '';
+  // The folder the bridge was started in can be gone, for example a worktree.
+  const cwd = () => existsSync(restart.cwd) ? restart.cwd : restart.home;
+  const args = ['start', '--allow-updates', '--data-dir', restart.dataDir, '--api-url', restart.apiUrl, ...restart.mode !== 'workspace' ? ['--bridge-id', restart.bridgeId] : [], ...restart.mode === 'local' ? ['--local'] : []];
+  const setup = async (...more: string[]) => {
+    const child = spawn(process.execPath, [p.packageEntry, 'setup', ...more], { cwd: cwd(), env, stdio: ['ignore', output, output], shell: false, detached: true });
+    try { await waitForUpdateChild(child, () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }, times.setup, 5_000); }
+    finally { await endChild(child, 0); }
+  };
+  const release = () => quietly('The reservation could not be released', () => {
+    const own = () => { const current = readLock(restart.home); if (current?.ownerPid === process.pid && current.token === token) unlinkSync(lockPath(restart.home)); };
+    // The guard is a new folder, which a full disk refuses; and a reservation that stays would refuse every start while this process lives.
+    try { withLockGuard(restart.home, own); } catch { own(); }
+  });
+  const outcome = (phase: 'succeeded' | 'failed', error: string | null) => quietly('The outcome could not be written', async () => {
+    const receipt = await readUpdateReceipt(dirname(p.jobDir));
+    if (receipt?.bridgeId !== restart.bridgeId || receipt.operation.id !== p.operationId || receipt.operation.targetVersion !== p.targetVersion) return;
+    await writeUpdateReceipt(dirname(p.jobDir), { ...receipt, operation: { ...receipt.operation, phase, updatedAt: new Date().toISOString(), error: error && error.slice(0, 500) } });
+  });
+
+  let child: ChildProcess | undefined, what = 'could not be set up';
   try {
-    const deadline = Date.now() + PROOF_MS; while (alive(oldPid) && Date.now() < deadline) await sleep(100);
-    if (alive(oldPid)) throw new Error('Old bridge did not exit');
-    const supplied = initial.launchEnv as Record<string, unknown> | undefined;
-    const env: NodeJS.ProcessEnv = supplied && typeof supplied === 'object' ? selectUpdateLaunchEnvironment(supplied) : {};
-    env.HOME = restart.home; env.PATH ??= `${dirname(process.execPath)}:/usr/bin:/bin`;
-    env.FTOWN_UPDATE_CONTEXT = join(p.jobDir, 'context.json'); env.FTOWN_UPDATE_CAPABILITY = token;
-    await runSetup(p.packageEntry, restart.cwd, env);
-    const installed = join(restart.home, '.ftown', 'cli', 'dist', 'ftown-cli.js');
-    const info = JSON.parse(readFileSync(join(restart.home, '.ftown', 'cli', 'package.json'), 'utf8')) as { version?: string; ftownUpdateProtocol?: number };
+    await setup();
+    const info = JSON.parse(readFileSync(join(cli, 'package.json'), 'utf8')) as { version?: string; ftownUpdateProtocol?: number };
     if (info.version !== p.targetVersion || info.ftownUpdateProtocol !== 1) throw new Error('Installed update mismatch');
-    const args = [installed, 'start', '--allow-updates', '--data-dir', restart.dataDir, '--api-url', restart.apiUrl];
-    if (restart.mode !== 'workspace') args.push('--bridge-id', restart.bridgeId);
-    if (restart.background) env.FTOWN_BACKGROUND_BRIDGE = '1';
-    if (restart.mode === 'local') args.push('--local');
-    child = fork(installed, args.slice(1), { cwd: restart.cwd, env, detached: true, stdio: ['ignore', restart.background ? 'inherit' : 'ignore', restart.background ? 'inherit' : 'ignore', 'ipc'] });
+    what = 'did not get ready';
+    child = fork(installed, args, { cwd: cwd(), env: { ...env, ...mark }, detached: true, stdio: ['ignore', output, output, 'ipc'] });
+    const bridge = child;
     const ready = await new Promise<boolean>((ok) => {
-      const t = setTimeout(() => ok(false), 60_000);
-      child!.on('message', m => { const v = m as Record<string, unknown> | null;
+      const t = setTimeout(() => ok(false), times.ready);
+      bridge.on('message', m => { const v = m as Record<string, unknown> | null;
         if (v?.type === 'ready' && v.operationId === p.operationId && v.token === token && v.version === p.targetVersion && v.bridgeId === restart.bridgeId && v.ownerId === restart.ownerId && v.endpointId === restart.endpointId) { clearTimeout(t); ok(true); } });
-      child!.once('exit', () => { clearTimeout(t); ok(false); }); child!.once('error', () => { clearTimeout(t); ok(false); });
+      bridge.once('exit', () => { clearTimeout(t); ok(false); }); bridge.once('error', () => { clearTimeout(t); ok(false); });
     });
     if (!ready) throw new Error('Replacement did not become ready');
-    const receipt = await readUpdateReceipt(dirname(p.jobDir));
-    if (!receipt || receipt.bridgeId !== restart.bridgeId || receipt.operation.id !== p.operationId || receipt.operation.targetVersion !== p.targetVersion) throw new Error('Update receipt mismatch');
-    await finalizeUpdateReady({
-      persist: () => writeUpdateReceipt(dirname(p.jobDir), { ...receipt, operation: { ...receipt.operation, phase: 'succeeded', updatedAt: new Date().toISOString(), error: null } }),
-      markAckAttempted: () => { readyAckAttempted = true; },
-      release: async () => withLockGuard(restart.home, () => {
-        const current = readLock(restart.home);
-        if (!current || current.ownerPid !== process.pid || current.operationId !== p.operationId || current.token !== token) throw new Error('Update reservation ownership lost');
-        unlinkSync(lockPath(restart.home));
-      }),
-      acknowledge: () => sendMessage(child!, { type: 'ready-ack', operationId: p.operationId, token }),
-    });
-    // Once acknowledged, do not turn an IPC disconnect race into a failed update.
-    try { if (child.connected) child.disconnect(); } catch { /* The child may already have disconnected. */ }
-    try { child.unref(); } catch { /* Acknowledged replacement must not be stopped. */ }
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'update_process_uncertain') await holdUncertainReservation();
-    await protectOrStopReplacement(readyAckAttempted, {
-      retain: async () => {
-        // Delivery or lock release may have succeeded: do not claim a final outcome.
-        try {
-          const current = await readUpdateReceipt(dirname(p.jobDir));
-          if (current && current.bridgeId === restart.bridgeId && current.operation.id === p.operationId && current.operation.targetVersion === p.targetVersion) {
-            await writeUpdateReceipt(dirname(p.jobDir), { ...current, operation: { ...current.operation, phase: 'restarting', updatedAt: new Date().toISOString(), error: 'Update readiness could not be confirmed.' } });
-          }
-        } catch { /* Retain the live helper and reservation even if the receipt cannot be updated. */ }
-        await holdUncertainReservation();
-      },
-      stop: async () => {
-        if (child && child.exitCode === null && child.signalCode === null) {
-          try { child.kill('SIGKILL'); await waitChildExit(child, 5_000); }
-          catch { await holdUncertainReservation(); }
-        }
-      },
-    });
-    const receipt = await readUpdateReceipt(dirname(p.jobDir));
-    if (receipt && receipt.operation.id === p.operationId && receipt.operation.targetVersion === p.targetVersion && receipt.bridgeId === restart.bridgeId) {
-      await writeUpdateReceipt(dirname(p.jobDir), { ...receipt, operation: { ...receipt.operation, phase: 'failed', updatedAt: new Date().toISOString(), error: 'Update did not complete. Run the exact-version setup --repair, then start the bridge.' } });
-    }
-    withLockGuard(restart.home, () => {
-      const current = readLock(restart.home); if (current?.ownerPid === process.pid && current.token === token) unlinkSync(lockPath(restart.home));
-    });
-  }
+    await outcome('succeeded', null);
+    // It may have the answer even when sending it fails. So from here on it is never ended; only when it ends by itself there is none.
+    const told = await sendMessage(bridge, { type: 'ready-ack', operationId: p.operationId, token }).then(() => true, () => false);
+    if (!told && await endsWithin(bridge, PROOF_MS + 5_000)) throw new Error('Replacement ended');
+    await release();
+    await quietly('The mark of the attempt could not be removed', () => clearAttempt(restart.home));
+    await quietly('The download could not be removed', () => removeOwnJob(p));
+    try { if (bridge.connected) bridge.disconnect(); } catch { /* The child may already have disconnected. */ }
+    try { bridge.unref(); } catch { /* It runs. */ }
+    return;
+  } catch (error) { console.error(`[Update] ${p.targetVersion} ${what}: ${error instanceof Error ? error.message : String(error)}`); }
+
+  // A running bridge comes first: end the new one, exchange the folders, start. Only then write what happened.
+  if (child) await endChild(child, times.stop);
+  let back = 'nothing' as ReturnType<WayBack['goBack']>;
+  await quietly('The version before could not be put back', () => { back = goBack(from, restart.home); });
+  if (back === 'data') await quietly('The repair failed', () => setup('--repair'));
+  await release();
+  const start = () => spawn(process.execPath, [installed, args[0], '--foreground', '--no-update', ...args.slice(1)],
+    { cwd: cwd(), env: { ...plain, ...mark }, detached: true, stdio: ['ignore', output, output] });
+  const running = startPlain(start, times.again);
+  await outcome('failed', (back === 'data'
+    ? `${p.targetVersion} ${what}. It had already changed data that ${from} cannot read, so ftown repaired it instead of going back. If ftown does not run: npx ftown@${p.targetVersion} setup --repair, then ftown start.`
+    : `${p.targetVersion} ${what}. ${typeof back === 'object' ? back.version : 'The installed version'} is running again.${child ? ' Going back deleted nothing. If something looks wrong, wait for a newer version and update.' : ''}`) + log);
+  (await running).unref();
+}
+/** The download of this very update, never another folder and never through a link. */
+function removeOwnJob(p: PreparedRelease): void {
+  privateDir(p.jobDir);
+  const owner = privateRead(join(p.jobDir, 'owner.json')) as { operationId?: string; version?: string };
+  if (basenameSafe(p.jobDir) !== p.operationId || owner.operationId !== p.operationId || owner.version !== p.targetVersion) throw new Error('Not the folder of this update');
+  rmSync(p.jobDir, { recursive: true, force: true });
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--ftown-update-helper') {
   void helperMain().then(() => process.exit(0), () => process.exit(1));

@@ -64,7 +64,7 @@ function assertNoRestart(paths: Locations): void {
     `If it never is, run kill ${pid}, then ftown start with your usual options. See ${paths.logPath}`);
 }
 
-function openLog(file: string) {
+export function openLog(file: string) {
   const directory = dirname(file);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!lstatSync(directory).isDirectory()) throw new Error('Unsafe bridge log directory');
