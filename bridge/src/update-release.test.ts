@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import type { ChildProcess } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, rm, access, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, access, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUpdateReleaseApi, createStagingEnvironment, waitForUpdateChild, supportsNode, validateStableMetadata, parseStableMetadata } from './update-release.js';
@@ -54,6 +54,22 @@ describe('bounded stable update release', () => {
       { ...metadata, dist: { ...metadata.dist, integrity: 'sha512-invalid' } },
       { ...metadata, engines: { node: '>=999.0.0' } },
     ]) assert.throws(() => validateStableMetadata(bad, '24.22.1'));
+  });
+  it('stages and discards in a home that is reached through a link, by its real path only', async () => {
+    const outer = await realpath(await mkdtemp(join(tmpdir(), 'ftown-update-unit-'))), home = join(outer, 'home'), link = join(outer, 'link'); const previous = process.env.HOME;
+    await mkdir(home); await symlink(home, link); process.env.HOME = link;
+    try {
+      const release = validateStableMetadata(metadata, '24.22.1'), signal = new AbortController().signal;
+      const api = createUpdateReleaseApi({ nowNode: '24.22.1', currentVersion: async () => '1.0.0', read: async () => tar, run: async (_binary, args, _env, cwd) => {
+        if (args[0] !== 'install') return;
+        const candidate = join(cwd, 'install', 'node_modules', 'ftown'); await mkdir(join(candidate, 'dist'), { recursive: true });
+        await writeFile(join(candidate, 'package.json'), JSON.stringify({ name: 'ftown', version: '1.2.3', ftownUpdateProtocol: 1 })); await writeFile(join(candidate, 'dist', 'ftown-cli.js'), '');
+      } });
+      const stage = await api.prepareRelease(release, { operationId: randomUUID(), stagingRoot: join(home, '.ftown', 'updates'), signal });
+      await access(stage.packageEntry); await api.discardPreparedRelease(stage); await assert.rejects(access(stage.jobDir));
+      for (const other of [join(link, '.ftown', 'updates'), join(outer, '.ftown', 'updates')])
+        await assert.rejects(api.prepareRelease(release, { operationId: randomUUID(), stagingRoot: other, signal }), /Invalid staging root/);
+    } finally { process.env.HOME = previous; await rm(outer, { recursive: true, force: true }); }
   });
   it('stages only verified bytes and candidate protocol, and removes its own stage on failures', async () => {
     const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-update-unit-'))); const previous = process.env.HOME; process.env.HOME = home;

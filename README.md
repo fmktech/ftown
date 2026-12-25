@@ -576,7 +576,9 @@ You can also start an update from Computers. Running tmux sessions stay active w
 the bridge restarts and reattaches. Updates wait for direct sessions to finish. Windows, Solo, development builds, custom
 instances use their normal manager or manual setup
 instructions. If the latest release requires a newer Node version, upgrade Node
-on that computer before updating the bridge.
+on that computer before updating the bridge. If other users of that computer can
+change `~/.ftown`, the bridge does not upgrade itself; Computers names the command
+that corrects this: `chmod 700 ~/.ftown`.
 
 `--allow-updates` and `--no-allow-updates` apply when a bridge starts. To change
 this for a background bridge, run `ftown restart` with the option.

@@ -57,6 +57,8 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
   const operationLabel = phase === "succeeded" ? (view.complete ? "Update completed" : view.operation ? "Update in progress" : null) : phase ? `Update ${phaseLabel[phase].toLowerCase()}` : view.operation ? "Update in progress" : null;
   const headline = view.loading ? "Checking for updates" : operationLabel ?? (!status ? (view.message ? "Couldn’t check for updates" : "Not checked yet") : status.availability === "current" ? "Up to date" : status.availability === "available" ? "Update available" : "Update status unavailable");
   const managed = status?.blockedReason === "unsupported_launch" && status.serviceManager === true;
+  /** The one command for it, whatever the computer says. */
+  const openFolder = status?.blockedReason === "setup_record" && status.openFolder === true;
   const restart = restartOf(status?.restartCommand);
   const steps = managed && status.availability === "available";
   // The same version again is worth a try after a network error, but nothing to recommend.
@@ -95,14 +97,15 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
         </ol>}
       </div>}
       {status?.blockedReason && !managed && <div className="mt-4 rounded-lg border border-[var(--status-pending)] bg-[var(--bg-elevated)] p-3 text-[var(--text-primary)]">
-        <p>{reason[status.blockedReason]&& nameComputer(reason[status.blockedReason], name)}</p>
+        {openFolder ? <><p className="mb-2">Other users of {name} can change ~/.ftown, so ftown does not update itself there. Run this on {name}, then check again:</p><CommandLine command="chmod 700 ~/.ftown" /></>
+          : <p>{reason[status.blockedReason]&& nameComputer(reason[status.blockedReason], name)}</p>}
         {nodeBlocked && <dl className="mt-2 space-y-1 text-xs text-[var(--text-muted)]">{runtime}</dl>}
       </div>}
       <details className="mt-4 rounded-lg border border-[var(--border-muted)]">
         <summary className="cursor-pointer rounded-lg px-3 py-2 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Setup &amp; runtime details</summary>
         <div className="space-y-3 border-t border-[var(--border-muted)] p-3 text-xs text-[var(--text-secondary)]">
           {!nodeBlocked && (status?.currentNodeVersion || status?.requiredNodeEngine) && <dl className="space-y-1">{runtime}</dl>}
-          {!steps && <div><p className="mb-1">Manual setup on {name}:</p><CommandLine key={command} command={command} /></div>}
+          {!steps && !openFolder && <div><p className="mb-1">Manual setup on {name}:</p><CommandLine key={command} command={command} /></div>}
           <p>For an unsupervised installation on one computer, start with <code className="font-[family-name:var(--font-mono)]">ftown start</code>. For managed installations, use the service manager.</p>
         </div>
       </details>

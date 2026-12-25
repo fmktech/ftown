@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { startedByUpdate } from './update-handoff.js';
+import { CLOSE_FOLDER, startedByUpdate } from './update-handoff.js';
 
 export interface Launch { background: boolean; terminal: boolean; pid: number; ppid: number; platform: NodeJS.Platform; cgroup: string; show(user: boolean, unit: string): Promise<string> }
 
@@ -62,5 +62,7 @@ export class ServiceManager {
 }
 
 /** For the list of computers. */
+export const openFolderNotice = (version: string | null): string | null => version === null ? null
+  : `ftown ${version} is available. It does not update itself here, because other users of this computer can change ~/.ftown. Run: ${CLOSE_FOLDER}`;
 export const managedNotice = (version: string | null, restart: string | null = null): string | null => version === null ? null
   : `ftown ${version} is available. It does not update itself here, because a service manager runs it or it has no terminal. Run: npx ftown@${version} setup, then ${restart ?? 'restart ftown or its service'}.`;

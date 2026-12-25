@@ -39,6 +39,7 @@ export function parseBridgeUpdateStatus(value: unknown, bridgeId: string): Bridg
     || !(value.requiredNodeEngine === undefined || typeof value.requiredNodeEngine === "string" && value.requiredNodeEngine.length <= 256 && value.requiredNodeEngine.trim().length > 0 && !/[\x00-\x1f\x7f-\x9f]/.test(value.requiredNodeEngine))
     || !["current", "available", "unknown"].includes(String(value.availability)) || typeof value.canUpdate !== "boolean"
     || !(value.blockedReason === null || typeof value.blockedReason === "string" && blocks.includes(value.blockedReason))
+    || !(value.openFolder === undefined || value.openFolder === true)
     || !(value.serviceManager === undefined || value.serviceManager === true)
     || !(value.restartCommand === undefined || typeof value.restartCommand === "string" && value.restartCommand.length <= 300)
     || typeof value.manualCommand !== "string" || value.manualCommand.length > 200 || parseOperation(value.operation) === undefined) return null;

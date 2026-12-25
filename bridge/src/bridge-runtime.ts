@@ -62,7 +62,7 @@ import { BrowserAccess } from './browser-access.js';
 import { registerLocalBrowserCommands } from './local-pair-cli.js';
 import type { CommandResponse, Session } from './types.js';
 import { TerminalManager } from './terminal-manager.js';
-import { managedNotice, ServiceManager, thisLaunch } from './service-manager.js';
+import { managedNotice, openFolderNotice, ServiceManager, thisLaunch } from './service-manager.js';
 import { prepareWithWayBack, readyNow, wasTried } from './way-back.js';
 import { assertSetupStartable, runningNotice, setupRefusal } from './setup-state.js';
 import { canonicalNotifyPath } from './install-notify-script.js';
@@ -112,7 +112,7 @@ import { UpdateEffects } from './update-effects.js';
 import { BridgeUpdateCoordinator } from './bridge-update.js';
 import { resolveStableRelease, prepareRelease, discardPreparedRelease } from './update-release.js';
 import { assertUpdateReservationAllowed, readUpdateRestartContext, reportUpdateReady, reserveUpdate,
-  prepareHandoff, readUpdateReceipt, writeUpdateReceipt } from './update-handoff.js';
+  isFolderOpen, prepareHandoff, readUpdateReceipt, writeUpdateReceipt } from './update-handoff.js';
 import type { UpdateRestartContext } from './update-runtime-contract.js';
 import { detectWsl2, soloBannerLines, type Wsl2Probe } from './wsl2.js';
 
@@ -1216,7 +1216,7 @@ program
       support: () => launch.support({ declined: networkLocalOnly || stopping || restart.pending, managed: manager.managed, supported: () => process.platform !== 'win32' && !opts.solo &&
         canonicalLaunch && realpathSync(dataDir) === realpathSync(defaultDataDir) }),
       refreshSupport: () => manager.refresh(), managed: () => manager.managed, restartCommand: () => manager.restart, tried: version => wasTried(version),
-      setupRefusal: target => setupRefusal(target, BRIDGE_VERSION),
+      setupRefusal: target => setupRefusal(target, BRIDGE_VERSION), folderOpen: () => isFolderOpen(updateHome),
       busy: async () => {
         const { direct, settled } = await sessionsAtRestart();
         return direct > 0 || !settled;
@@ -1414,7 +1414,7 @@ program
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
     const sampleResources = hostResourceSampler(dataDir);
-    const hostResources = async () => { const notice = runningNotice(BRIDGE_VERSION) ?? managedNotice(updates.waiting, manager.restart); return { ...await sampleResources(), ...(notice && { notice }) }; };
+    const hostResources = async () => { const notice = runningNotice(BRIDGE_VERSION) ?? managedNotice(updates.waiting, manager.restart) ?? openFolderNotice(updates.blockedByFolder); return { ...await sampleResources(), ...(notice && { notice }) }; };
     const sharing = createSkillSharing({ bridgeId, onChange: () => skills.changed() });
     // A crash can leave a harness without a skill for the moment. Nothing else is changed in harness folders at the start.
     void sharing.resume().then(ended => { if (ended) console.log(`[Bridge] Interrupted change of a shared skill: ${ended}`); },

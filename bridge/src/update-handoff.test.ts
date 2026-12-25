@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertUpdateReservationAllowed, clearAttempt, readAttempt, writeAttempt, readUpdateReceipt, reserveUpdate, selectUpdateLaunchEnvironment, waitForUpdateChild, writeUpdateReceipt } from './update-handoff.js';
+import { assertUpdateReservationAllowed, clearAttempt, isFolderOpen, readAttempt, writeAttempt, readUpdateReceipt, reserveUpdate, selectUpdateLaunchEnvironment, waitForUpdateChild, writeUpdateReceipt } from './update-handoff.js';
 
 describe('private update reservation and receipt', () => {
   it('enforces exclusive ownership and rejects setup in progress', async () => {
@@ -77,6 +77,19 @@ describe('private update reservation and receipt', () => {
     assert.equal(stopped, 1);
     const exited = new EventEmitter() as ChildProcess;
     await assert.rejects(waitForUpdateChild(exited, () => { exited.emit('close', null); }, 5, 5), (e: unknown) => (e as { code?: string }).code !== 'update_process_uncertain');
+  });
+  it('begins where others may read ~/.ftown, and not where they may change it', async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'ftown-rights-'))), ftown = join(home, '.ftown');
+    try {
+      mkdirSync(ftown); chmodSync(home, 0o750);
+      for (const [mode, open] of [[0o700, false], [0o755, false], [0o775, true], [0o707, true]] as const) {
+        chmodSync(ftown, mode);
+        assert.equal(isFolderOpen(home), open, mode.toString(8));
+        if (open) await assert.rejects(reserveUpdate(home, randomUUID()), { message: 'Other users of this computer can change ~/.ftown. Run: chmod 700 ~/.ftown' });
+        else await (await reserveUpdate(home, randomUUID())).release();
+        assert.equal(statSync(ftown).mode & 0o777, mode, 'nobody changes the rights but the user');
+      }
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
   it('remembers the version that is being tried, apart from the receipt, and says when nobody can read that', () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'ftown-attempt-')));
