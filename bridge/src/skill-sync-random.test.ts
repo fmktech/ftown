@@ -115,7 +115,10 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       }
       else if (op === 14 && last[id] !== null && await one.shared() === null) {
         what = `${id} deletes its own ${last[id]}`;
-        const offered = net.away.size > 0 || unknown.has(id) || (await Promise.all(ids.filter(x => x !== id).map(x => net[x].states()))).some(states => ![undefined, 'left'].includes(states[id]));
+        const offers = (await Promise.all(ids.filter(x => x !== id).map(x => net[x].states()))).some(states => ![undefined, 'left'].includes(states[id]));
+        const offered = net.away.size > 0 || unknown.has(id) || offers;
+        // One took it off the list of its own sharing, and another one wants it to have a version made apart from that: without a copy here nothing is left to ask.
+        if (offers) out.delete(id);
         await one.end('remove'); emptied = id; used.deleted++;
         if (await one.has() !== null) assert.fail(`${what}: it is still there`);
         if (!offered) deleted.add(id);
@@ -169,6 +172,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       asked = true;
       const pick = random(2) ? 'here' : other;
       fresh.clear(); out.clear();
+      // Keeping a version shares it with those on its list, also with one that had deleted its copy.
+      deleted.clear();
       // With a folder named, keeping is a share of that folder; it never confirms a removal.
       await net[id].write('mine/pdf/SKILL.md', skill('a folder of its own'));
       const named = await net[id].plan({ action: 'share', pick: 'here', from: join(net[id].home, 'mine/pdf') });
