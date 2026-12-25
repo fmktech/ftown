@@ -1,6 +1,7 @@
 /** What a viewer gets on opening a session that runs in a real tmux, on a server of its own. */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +30,8 @@ for (const [name, sequence, cursor] of [
   ['a hidden cursor', '\\x1b[?25l', { hidden: true, cursor: undefined }],
   ['a bar cursor', '\\x1b[6 q', { hidden: false, cursor: 'bar' }],
 ] as const) test(`opening a session at the size it has brings ${name} and the mouse state, and its program sees no change of size`, { skip, timeout: 60_000 }, async t => {
+  // Files of a session are found by its id, also by another run on this computer.
+  const id = randomUUID();
   const root = await mkdtemp(join(tmpdir(), 'ftown-redraw-'));
   const previous = process.env.TMUX_TMPDIR;
   process.env.TMUX_TMPDIR = root;
@@ -55,29 +58,33 @@ for (const [name, sequence, cursor] of [
     console.log('READY');
     setInterval(() => {}, 1e9);
   `);
-  manager.resize('s', 80, 24);
-  runner.run('s', `'${process.execPath}' '${join(root, 'program.cjs')}'`, { workingDir: root, cols: 80, rows: 24 });
+  manager.resize(id, 80, 24);
+  runner.run(id, `'${process.execPath}' '${join(root, 'program.cjs')}'`, { workingDir: root, cols: 80, rows: 24 });
   const wanted = { mouse: 'drag', format: 'SGR', ...cursor };
   const open = () => new xterm.Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+  // Opened while the tmux client is still starting: it draws everything for this viewer too.
+  const early = open(), earlyScreens: string[] = [];
+  output.attachScreen(id, screen => { earlyScreens.push(screen); early.write(screen); viewers.push(early); });
+  assert.deepEqual(earlyScreens, [SCREEN_RESET + SCREEN_REDRAWN]);
   const own = open();
   runner.on('data', (_id, data) => own.write(data));
-  await waitUntil(() => raw.includes('READY') && JSON.stringify(states(own)) === JSON.stringify(wanted));
+  await waitUntil(() => raw.includes('READY') && [own, early].every(viewer => JSON.stringify(states(viewer)) === JSON.stringify(wanted)));
 
   const direct = open(), screens: string[] = [];
-  output.attachScreen('s', screen => { screens.push(screen); direct.write(screen); viewers.push(direct); });
+  output.attachScreen(id, screen => { screens.push(screen); direct.write(screen); viewers.push(direct); });
   await waitUntil(() => screens.length === 1 && JSON.stringify(states(direct)) === JSON.stringify(wanted));
   assert.ok(screens[0].startsWith(SCREEN_RESET + SCREEN_REDRAWN));
 
   // A full screen for everyone replaces what this viewer had, and brings the same.
   const relayed = open();
   viewers.push(relayed);
-  output.publishScreenDump('s');
+  output.publishScreenDump(id);
   await waitUntil(() => [direct, relayed].every(viewer => JSON.stringify(states(viewer)) === JSON.stringify(wanted)));
   for (const viewer of [direct, relayed]) assert.equal(viewer.buffer.active.getLine(0)?.translateToString(true), 'READY');
 
   // Opened again, now that tmux has long finished what it draws when a client attaches.
   const again = open();
-  output.attachScreen('s', screen => { again.write(screen); viewers.push(again); });
+  output.attachScreen(id, screen => { again.write(screen); viewers.push(again); });
   await waitUntil(() => JSON.stringify(states(again)) === JSON.stringify(wanted));
   assert.doesNotMatch(raw, /RESIZED/);
 });

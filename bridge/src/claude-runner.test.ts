@@ -431,9 +431,10 @@ describe('ProcessRunner redraw', () => {
     assert.deepEqual(pty.kills, []);
     runner.getPreferredRuntime = () => 'tmux';
     runner.run('tmux', 'harmless fake command');
-    assert.equal(runner.redraws('tmux'), false, 'its client is not there yet');
+    assert.equal(runner.redraws('tmux'), true, 'the client that is starting draws everything');
+    runner.redraw('tmux');
+    assert.deepEqual(pty.kills, []);
     await new Promise<void>(resolve => { setImmediate(resolve); });
-    assert.equal(runner.redraws('tmux'), true);
     runner.redraw('tmux');
     assert.deepEqual(pty.kills, ['SIGWINCH']);
   });

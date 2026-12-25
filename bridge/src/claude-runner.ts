@@ -172,9 +172,9 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
     return true;
   }
 
-  /** Whether `redraw` works: only tmux draws on request. */
+  /** Whether tmux draws this session. It does so on request, and by itself for a client that is still starting. */
   redraws(sessionId: string): boolean {
-    return this.runtimes.get(sessionId) === 'tmux' && this.activeProcesses.has(sessionId);
+    return this.runtimes.get(sessionId) === 'tmux';
   }
 
   /**
@@ -182,7 +182,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
    * whose size stays the same, so the program inside notices nothing.
    */
   redraw(sessionId: string): void {
-    if (this.redraws(sessionId)) this.activeProcesses.get(sessionId)!.kill('SIGWINCH');
+    if (this.redraws(sessionId)) this.activeProcesses.get(sessionId)?.kill('SIGWINCH');
   }
 
   stop(sessionId: string): boolean {
