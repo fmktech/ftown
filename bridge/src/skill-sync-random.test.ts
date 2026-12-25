@@ -59,8 +59,10 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   const unheard: Record<string, Set<string>> = { A: new Set(), B: new Set(), C: new Set() };
   const chosenByAll = (id: string) => { out.clear(); unheard[id] = new Set(ids.filter(other => other !== id)); };
   const rounds = async (count: number) => {
-    await net.rounds(count);
     const here = ids.filter(id => !net.away.has(id));
+    // Without its record a computer cannot say which text was made from which. With a copy that equals the one of another computer it joins that one, and what was made from it goes on.
+    for (const id of here) if (unknown.has(id) && synced[id]) for (const other of here) if (other !== id && synced[other] && last[other] === last[id]) { names[id] = new Set([...names[id], ...names[other]]); knew[id] = names[id]; }
+    await net.rounds(count);
     for (const by of ids) if (here.some(id => id === by || !unheard[by].has(id))) for (const id of here) unheard[by].delete(id);
   };
   const say = (text: string) => log.push(text);
