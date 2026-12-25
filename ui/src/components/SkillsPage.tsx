@@ -106,7 +106,7 @@ function ComputerNotice({ computer, version, listed, retry }: { computer: SkillC
   const changes = <>
     {inventory?.interrupted && <li data-status="interrupted"><strong>{name}</strong><span>A change was interrupted ({inventory.interrupted.action} {inventory.interrupted.name}). Nothing is lost; the next start of ftown there or change of a shared skill finishes or undoes it.</span></li>}
     {inventory?.recovered && <li data-status="recovered"><strong>{name}</strong><span>{skillRecoveredText(inventory.recovered)}</span></li>}
-    {inventory?.unfinished && <li data-status="unfinished"><strong>{name}</strong><span>Old folders could not be moved to the backup yet: {inventory.unfinished.join(", ")}. The next change of a shared skill tries again.</span></li>}
+    {inventory?.unfinished && <li data-status="unfinished"><strong>{name}</strong><span>Old folders could not be moved to the backup yet: {inventory.unfinished.join(", ")}. ftown tries again when it starts and with the next change of a skill.</span></li>}
     {inventory?.syncQuestions?.filter(question => !listed.has(question.name)).map(question => <li key={question.name} data-status="question"><strong>{name}</strong><span>{question.states.some(({ removed }) => removed)
       ? `${question.name} was removed here, but changed on a computer that is not connected to this page. You can choose when it is.` : `${question.name} cannot be taken over here: ${question.states.find(({ text }) => text)?.text ?? "it was refused"}`}</span></li>)}
     {inventory?.sharedUnreadable && <li data-status="error"><strong>{name}</strong><span>ftown cannot read its record of shared skills (~/.ftown/shared-skills.json).</span></li>}

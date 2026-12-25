@@ -42,6 +42,12 @@ test('what two computers do with each pair of versions', () => {
   const without = v({ A: 2 }, { computers: ['A', 'C'] });
   assert.equal(decide(edited, without, 'B', 'A'), 'take');
   assert.equal(decide(without, edited, 'A', 'B'), 'none');
+  // The end reached it, and then the others began again without it: that is nothing it could take.
+  for (const state of ['stopped', 'removed'] as const) {
+    const ended = v({ A: 2 }, { state }), again = v({ A: 3 }, { start: { A: 3 }, computers: ['A', 'C'], former: ['B'] });
+    assert.equal(decide(ended, again, 'B', 'A'), 'none');
+    assert.equal(decide(ended, { ...again, computers: 'all' }, 'B', 'A'), 'take', 'with it on the list');
+  }
 });
 
 test('sharing again is a later wish than an end or a list that did not know of it', () => {

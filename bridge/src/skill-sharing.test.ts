@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import type { HarnessAccount } from './accounts.js';
 import { createSkillService, scanSkills } from './skill-inventory.js';
 import { createSkillSharing, skillChangeRequest, type SharingOptions } from './skill-sharing.js';
+import { copyTree, readTree } from './skill-tree.js';
+import { skillDoneText } from './skills-matrix.js';
 import { skillChangeSchema, skillDiffSchema, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
 const matter = (name: string, body = 'body') => `---\nname: ${name}\ndescription: About ${name}\n---\n${body}\n`;
@@ -708,6 +710,41 @@ test('a private skill folder is still private when it comes back, is shared, or 
   assert.equal(await modeOf(f, '.ftown/shared-skills/pdf'), '700');
   await f.run({ action: 'unshare', name: 'pdf' });
   assert.equal(await modeOf(f, '.claude/skills/pdf'), '700');
+});
+
+for (const how of ['the start of the bridge', 'a look at the deleted skills']) test(`a backup that had to wait is completed by ${how}`, { skip: process.getuid?.() === 0 }, async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  const backups = join(f.home, '.ftown/skill-backups/pdf');
+  const again = () => how.startsWith('the start') ? createSkillSharing(f.options).resume() : createSkillSharing(f.options).request({ action: 'backups', name: '' });
+  let folder = '';
+  try {
+    const done = await f.run({ action: 'remove', name: 'pdf' }, { checkpoint: async step => { if (step === 'switching') { folder = join(backups, (await readdir(backups))[0]); await chmod(folder, 0o555); } } });
+    assert.deepEqual([done.done, done.unfinished], [true, true]);
+    await again();
+    assert.equal((await f.scan()).unfinished?.length, 1, 'it still cannot be written, and that is no error');
+  } finally { if (folder) await chmod(folder, 0o755); }
+  await again();
+  assert.equal((await f.scan()).unfinished, undefined);
+  const list = await createSkillSharing(f.options).request({ action: 'backups', name: '' }) as SkillBackupsAnswer;
+  assert.deepEqual(list.skills.map(skill => [skill.name, skill.here]), [['pdf', false]]);
+  assert.equal((await kept(f)).versions.length, 1);
+});
+
+test('the result says so when a place was left out', async t => {
+  const f = await fixture(t);
+  await f.write('.claude/skills/pdf/SKILL.md', matter('pdf'));
+  await f.write('.codex/skills/pdf/SKILL.md', matter('pdf'));
+  assert.match(skillDoneText(await f.run({ action: 'remove', name: 'pdf', copies: ['~/.claude/skills/pdf'] })), /^pdf is deleted from the places you chose\. Backup/);
+  assert.match(skillDoneText(await f.run({ action: 'remove', name: 'pdf' })), /^pdf is deleted\. Backup/);
+});
+
+test('the owner can always write to a copy', async t => {
+  const f = await fixture(t);
+  await f.write('from/docs/a.md', 'a');
+  await chmod(join(f.home, 'from/docs'), 0o555);
+  try { await copyTree(await readTree(join(f.home, 'from'), false), join(f.home, 'to'), 0o555); } finally { await chmod(join(f.home, 'from/docs'), 0o755); }
+  assert.deepEqual([await modeOf(f, 'to'), await modeOf(f, 'to/docs')], ['755', '755']);
 });
 
 test('a copy with a pipe is not deleted, because the backup could not bring it back whole', { skip: process.platform === 'win32' }, async t => {

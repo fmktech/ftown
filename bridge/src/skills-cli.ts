@@ -211,7 +211,7 @@ export async function runSkills(raw: string[], deps: Deps = {}): Promise<number>
           ...shared.filter(skill => skill.shared!.changed.length).map(skill => `${at}${skill.name}: the link of ftown was changed or removed at ${skill.shared!.changed.join(', ')}.`),
           ...inventory!.interrupted ? [`${at}A change was interrupted (${inventory!.interrupted.action} ${inventory!.interrupted.name}). Nothing is lost; the next start of the bridge or change of a shared skill finishes or undoes it.`] : [],
           ...inventory!.recovered ? [`${at}${skillRecoveredText(inventory!.recovered)}`] : [],
-          ...inventory!.unfinished ? [`${at}Old folders could not be moved to the backup yet: ${inventory!.unfinished.join(', ')}. The next change of a shared skill tries again.`] : [],
+          ...inventory!.unfinished ? [`${at}Old folders could not be moved to the backup yet: ${inventory!.unfinished.join(', ')}. ftown tries again when it starts and with the next change of a skill.`] : [],
           ...inventory!.backups ? [`${at}What changes replaced is kept in ${inventory!.backups} until you delete it.`] : [],
           ...inventory!.sharedUnreadable ? [`${at}ftown cannot read its record of shared skills (~/.ftown/shared-skills.json).`] : [],
         ];
