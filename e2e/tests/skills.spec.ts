@@ -28,6 +28,11 @@ test("a skill is deleted on two computers and comes back to exactly the places i
   const files = { "SKILL.md": `---\nname: ${name}\ndescription: Checks deleting ${id}\n---\nBody of ${id}\n`, "scripts/run.sh": `#!/bin/sh\necho ${id}\n` };
   const folder = (home: string, skill = name) => join(home, ".claude/skills", skill);
   const link = join(BRIDGE_HOME, ".agents/skills", name);
+  const beside = join(folder(BRIDGE_HOME, neighbour), "SKILL.md"), stays = `---\nname: ${neighbour}\ndescription: Stays\n---\n`;
+  const linked = async () => {
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readlink(link)).toBe(folder(BRIDGE_HOME));
+  };
   const intact = async (home: string) => {
     for (const [path, content] of Object.entries(files)) expect(await readFile(join(folder(home), path), "utf8")).toBe(content);
     expect((await stat(join(folder(home), "scripts/run.sh"))).mode & 0o777).toBe(0o755);
@@ -43,7 +48,7 @@ test("a skill is deleted on two computers and comes back to exactly the places i
     await mkdir(join(BRIDGE_HOME, ".agents/skills"), { recursive: true });
     await symlink(folder(BRIDGE_HOME), link);
     await mkdir(folder(BRIDGE_HOME, neighbour));
-    await writeFile(join(folder(BRIDGE_HOME, neighbour), "SKILL.md"), `---\nname: ${neighbour}\ndescription: Stays\n---\n`);
+    await writeFile(beside, stays);
 
     await login(page);
     await waitForBridgeOnline(page);
@@ -60,11 +65,12 @@ test("a skill is deleted on two computers and comes back to exactly the places i
     await expect(onWriter).toContainText(`.agents/skills/${name}`);
     await expect(onMember).toContainText(`.claude/skills/${name}`);
     for (const home of [BRIDGE_HOME, memberHome]) await intact(home);
+    await linked();
     await erase.getByRole("button", { name: "Delete on 2 computers", exact: true }).click();
     const erased = page.getByRole("dialog", { name: "Deleted", exact: true });
     await expect(erased).toBeVisible({ timeout: 30_000 });
     for (const path of [folder(BRIDGE_HOME), link, folder(memberHome)]) expect(await exists(path), path).toBe(false);
-    expect(await exists(join(folder(BRIDGE_HOME, neighbour), "SKILL.md"))).toBe(true);
+    expect(await readFile(beside, "utf8")).toBe(stays);
     await erased.getByRole("button", { name: "Close", exact: true }).click();
     await expect(row).toHaveCount(0);
     await expect(skills.getByRole("rowheader").filter({ has: page.getByText(neighbour, { exact: true }) })).toBeVisible();
@@ -81,8 +87,7 @@ test("a skill is deleted on two computers and comes back to exactly the places i
     const returned = page.getByRole("dialog", { name: "Brought back", exact: true });
     await expect(returned).toBeVisible({ timeout: 30_000 });
     await intact(BRIDGE_HOME);
-    expect((await lstat(link)).isSymbolicLink()).toBe(true);
-    expect(await readlink(link)).toBe(folder(BRIDGE_HOME));
+    await linked();
     expect(await exists(folder(memberHome))).toBe(false);
     await returned.getByRole("button", { name: "Close", exact: true }).click();
 
@@ -96,6 +101,8 @@ test("a skill is deleted on two computers and comes back to exactly the places i
     await expect(returned).toBeVisible({ timeout: 30_000 });
     await intact(memberHome);
     await intact(BRIDGE_HOME);
+    await linked();
+    expect(await readFile(beside, "utf8")).toBe(stays);
   } finally {
     await rm(link, { force: true });
     for (const path of [folder(BRIDGE_HOME), folder(memberHome), folder(BRIDGE_HOME, neighbour)]) await rm(path, { recursive: true, force: true });

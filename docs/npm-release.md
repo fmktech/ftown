@@ -21,11 +21,12 @@ npm versions and the `bridge-vVERSION` tag before cutting the panel release.
 Only npm's structured E404 is treated as absence. Registry authentication,
 network and unexpected response errors stop the release.
 
-In a stack of PRs one bump in the lowest layer is enough, but only if all layers reach `main` together: each push
-to `main` publishes. Merge the whole stack with `gh stack merge <stack-number> --merge`, which lands all layers or
-none. It makes one merge commit for each layer but pushes them together, so the bridge is published once, from the top. If a layer is merged alone, its version is published, and every layer above it needs a new one.
-The check runs again when the base of a PR changes. Before you merge a PR whose base has changed, look whether it really
-did; if not, start it again by hand: it reads the current `main`.
+In a stack of PRs one bump in the lowest layer is enough, but only if all layers reach `main` together: each
+push to `main` publishes. Merge the whole stack with `gh stack merge <stack-number> --merge`, which lands all
+layers or none. It makes one merge commit for each layer but pushes them together, so the bridge is published
+once, from the top. If a layer is merged alone, its version is published, and every layer above it needs a new
+one. The check runs again when the base of a PR changes. Before you merge a PR whose base has changed, look
+whether it really did; if not, start it again by hand: it reads the current `main`.
 
 An existing version must have a `gitHead` matching the workflow checkout.
 Otherwise bump the version and merge again. A same-commit retry skips packages
