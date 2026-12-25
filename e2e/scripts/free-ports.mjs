@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
+import { realpathSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
@@ -25,6 +26,6 @@ export async function freePorts(count, pick = () => randomInt(10_100, 20_000)) {
   return [...ports];
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   process.stdout.write((await freePorts(Number(process.argv[2]))).join('\n') + '\n');
 }

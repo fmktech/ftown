@@ -81,7 +81,7 @@ export function cleanupBrowserTrust(paths = browserTrustPaths()) {
   // Call only after Playwright has closed its browser. rm never follows child symlinks.
   rmSync(checked.home, { recursive: true, force: true });
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const args = process.argv.slice(2);
     const paths = browserTrustPaths();
