@@ -70,6 +70,8 @@ function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing
   const [unfolded, setUnfolded] = useState(false);
   const { known, failed, waiting } = useBackups(computers, name, fresh, send, later, unfolded);
   const [all, setAll] = useState(false);
+  /** Version → the computer the user chose for it. */
+  const [chosen, setChosen] = useState<ReadonlyMap<string, string>>(new Map());
   const kept = new Map<string, Kept>();
   for (const { id, version } of known.flatMap(({ id, answer }) => answer.versions.map(version => ({ id, version }))).sort((a, b) => b.version.at - a.version.at)) {
     const same = kept.get(version.hash);
@@ -83,13 +85,16 @@ function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing
     <ul>{versions.slice(0, all ? undefined : FIRST).map(({ version, holders }) => {
       const date = when(version.at);
       // Where the skill is in use now, so that it changes for everyone who has it.
-      const at = holders.find(({ id }) => sharing(id).synced) ?? holders.find(({ id }) => here(id)) ?? holders[0];
+      const synced = holders.find(({ id }) => sharing(id).synced);
+      const at = synced ?? holders.find(({ id }) => id === chosen.get(version.hash)) ?? holders.find(({ id }) => here(id)) ?? holders[0];
       const inUse = holders.some(({ version }) => version.current);
       const go = (kind: "diff" | "share") => act({ kind, name, computer: { id: at.id, name: nameOf(at.id) }, ...sharing(at.id), backup: { id: at.version.id, date, removed } });
       return <li key={version.hash}><div><strong><time dateTime={new Date(version.at).toISOString()}>{date}</time></strong>
         <span>{SKILL_BACKUP_TEXT(version.action, version.by && nameOf(version.by)).replace(/^./, first => first.toUpperCase())} · <span className="skill-size">{version.files.toLocaleString()} {version.files === 1 ? "file" : "files"}, {formatBytes(version.bytes)}</span></span>
         <span>Kept on {and(holders.map(({ id }) => nameOf(id)))}</span></div>
         {inUse ? <span className="skills-changed">Same files as now</span> : <div>
+          {!synced && holders.length > 1 && <select aria-label={`Computer for the version of ${date}`} value={at.id} onChange={event => { const { value } = event.target; setChosen(before => new Map(before).set(version.hash, value)); }}>
+            {holders.map(({ id }) => <option key={id} value={id}>{nameOf(id)}</option>)}</select>}
           {here(at.id) && <button type="button" className="btn-ghost" aria-label={`Compare the version of ${date} with the present one`} onClick={() => go("diff")}>Compare</button>}
           <button type="button" className="btn-ghost" aria-label={removed ? `Bring back ${name} of ${date}` : `Use the version of ${date}`} onClick={() => go("share")}>{removed ? "Bring back" : "Use this version"}</button></div>}</li>;
     })}</ul>

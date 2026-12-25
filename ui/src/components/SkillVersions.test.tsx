@@ -147,3 +147,18 @@ it("asks a computer only a few things at a time, however many skills are unfolde
   // One for the list of each of the two computers.
   expect(requests).toHaveLength(62);
 });
+
+it("lets the user choose the computer when several have the version and none syncs the skill", async () => {
+  const lone = { ...skill, sync: undefined, shared: undefined } as Skill, both = { pdf: [version("2", 5)] };
+  const requests = open({ a: both, b: both }, { skills: { a: [lone], b: [lone] } });
+  await openSkill();
+  const list = await rows(1);
+  fireEvent.change(list.getByLabelText("Computer for the version of", { exact: false }), { target: { value: "b" } });
+  fireEvent.click(list.getByText("Use this version"));
+  await waitFor(() => expect(requests.at(-1)).toMatchObject({ bridgeId: "b", action: "share", backup: "5/shared" }));
+  cleanup();
+  // A synced skill changes on all of them: nothing to choose.
+  open({ a: both, b: both });
+  await openSkill();
+  expect((await rows(1)).queryByRole("combobox", { hidden: true })).toBeNull();
+});

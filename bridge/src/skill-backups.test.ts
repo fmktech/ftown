@@ -282,3 +282,24 @@ test('after sharing stopped, a version is in use only when every copy has its fi
   assert.deepEqual([await A.has(), await B.has()], ['one', 'of B']);
   assert.deepEqual([(await A.states()).B, (await B.states()).A], ['conflict', 'conflict']);
 });
+
+test('the plan says when more than one copy here has a .git: one stays, the others are only in the backup', async t => {
+  const { A } = await network(t, 'A');
+  await A.write('bin/codex', '#!/bin/sh\n', 0o755);
+  await A.share('here');
+  await A.end('unshare');
+  for (const root of ['.claude', '.agents']) { await A.write(`${root}/skills/pdf/SKILL.md`, skill('two')); await A.write(`${root}/skills/pdf/.git/HEAD`, `of ${root}`); }
+  await A.share('here');
+  await A.write('.ftown/shared-skills/pdf/SKILL.md', skill('three'));
+  await A.share();
+  await A.end('unshare');
+  await A.write('.claude/skills/pdf/.git/HEAD', 'of .claude'); await A.write('.agents/skills/pdf/.git/HEAD', 'of .agents');
+  const [{ id }] = (await versions(A)).versions;
+  const plan = await A.plan({ action: 'share', backup: id });
+  const notes = plan.steps.filter(step => step.path.endsWith('/skills/pdf')).map(step => /\.git/.test(step.note ?? ''));
+  assert.deepEqual(notes.sort(), [false, true]);
+  await A.share(undefined, { backup: id });
+  const kept = await readFile(join(A.home, '.ftown/shared-skills/pdf/.git/HEAD'), 'utf8');
+  const other = plan.steps.find(step => /\.git/.test(step.note ?? ''))!.path;
+  assert.equal(kept, other.includes('.claude') ? 'of .agents' : 'of .claude');
+});

@@ -479,6 +479,10 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     }
     // An earlier version is only what travels: the .git and node_modules of today stay, as with a version from another computer.
     const today = request.backup === undefined ? undefined : inUse ?? replaced.find(old => old.files.length > contentFiles(old).length) ?? replaced[0];
+    for (const old of replaced) if (today && old !== today && old.files.length > contentFiles(old).length) {
+      const step = answer.steps.find(step => step.path === shown(old.root));
+      if (step) step.note = [step.note, 'its .git, node_modules and the like are only in the backup afterwards'].filter(Boolean).join('; ');
+    }
     if (today) tree = { ...tree!, files: contentFiles(tree!), folders: tree!.folders.filter(folder => !folder.path.split(sep).some(part => CLUTTER.has(part))) };
     for (const { root, work: folder } of folders) {
       // A copy under another folder name already serves this folder.

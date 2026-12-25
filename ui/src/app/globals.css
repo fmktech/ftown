@@ -874,7 +874,7 @@ body {
 .skills-table tbody th button { flex-wrap:wrap; }
 .skills-main,.skills-details { min-width:0; overflow:auto; overscroll-behavior:contain; }
 .skills-filters { display:flex; flex-wrap:wrap; gap:8px; padding:12px 20px; }
-.skills-filters input,.skills-filters select,.skills-toggle { min-height:44px; padding:0 12px; border:1px solid var(--border-default); border-radius:var(--radius-md); background:var(--bg-surface); color:var(--text-primary); font:inherit; font-size:13px; }
+.skills-filters input,.skills-filters select,.skill-earlier select,.skills-toggle { min-height:44px; padding:0 12px; border:1px solid var(--border-default); border-radius:var(--radius-md); background:var(--bg-surface); color:var(--text-primary); font:inherit; font-size:13px; }
 .skills-filters input { flex:1 1 14rem; min-width:0; }
 .skills-filters select { max-width:14rem; }
 .skills-toggle { cursor:pointer; color:var(--text-secondary); }

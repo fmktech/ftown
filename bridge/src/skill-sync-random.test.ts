@@ -82,17 +82,17 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       else if (op === 4) { const others = ids.filter(o => o !== id && random(2)); const to = others.length ? others : 'here'; what = `${id} shares with ${to}`; const was = await one.shared() !== null, list = await one.list(); await one.share(to); for (const o of ids) if (o === id || to.includes(o)) out.delete(o); else if (list === 'all' || list.includes(o)) { if (!ids.some(by => unheard[by].has(id))) out.add(o); fresh.delete(o); } else if (!was && (before[id] === 'all' || before[id]?.includes(o))) fresh.delete(o); unheard[id].clear(); if (!was) fresh.add(id); }
       else if (op === 5) { what = `${id} shares with all`; const was = await one.shared() !== null; await one.share('all'); chosenByAll(id); if (!was) fresh.add(id); }
       else if (op === 6) { what = `${id} leaves`; const list = await one.list(); await one.end('unshare'); unheard[id].clear(); before[id] = list; fresh.delete(id); }
-      else if (op === 7) { what = `${id} ends everywhere`; const action = random(2) ? 'unshare' : 'remove'; what = `${id} ends everywhere (${action})`; const has = await one.has(); await one.end(action, true); fresh.clear(); if (action === 'remove' && has !== null) { for (const name of olderThan(names[id])) gone.add(name); back = true; } }
+      else if (op === 7) { what = `${id} ends everywhere`; const action = random(2) ? 'unshare' : 'remove'; what = `${id} ends everywhere (${action})`; const has = await one.has(); await one.end(action, true); unheard[id].clear(); fresh.clear(); if (action === 'remove' && has !== null) { for (const name of olderThan(names[id])) gone.add(name); back = true; } }
       else if (op === 8) { what = `${id} away or back`; net.away.has(id) ? net.away.delete(id) : net.away.add(id); }
       else if (op === 9) { what = `${id} changes harnesses`; await one.share(undefined, { harnesses: random(2) ? ['claude'] : 'all' } as Partial<SkillChangeRequest>); }
-      else if (op === 10 && random(2)) { what = `${id} loses its record`; await one.restart(async () => { await rm(join(one.home, '.ftown/shared-skills.json'), { force: true }); }); fresh.delete(id); out.delete(id); }
+      else if (op === 10 && random(2)) { what = `${id} loses its record`; await one.restart(async () => { await rm(join(one.home, '.ftown/shared-skills.json'), { force: true }); }); unheard[id].clear(); fresh.delete(id); out.delete(id); }
       else if (op === 11 && !saved[id] && await one.shared() !== null) { what = `${id} makes a backup`; const [record, file] = await Promise.all(['.ftown/shared-skills.json', '.ftown/shared-skills/pdf/SKILL.md'].map(path => readFile(join(one.home, path), 'utf8'))); saved[id] = { record, file, text: (await one.shared())!, names: [...names[id]] }; }
       // Numbers that were used again before any contact cannot be told from the first ones: so all are there, and meet before the next edit.
       else if (op === 11 && saved[id] && !net.away.size && (await Promise.all(ids.map(x => net[x].shared()))).every(text => text !== null)) {
         what = `${id} is restored to ${saved[id].text}`;
         await one.restart(async () => { await writeFile(join(one.home, '.ftown/shared-skills.json'), saved[id].record); await writeFile(join(one.home, '.ftown/shared-skills/pdf/SKILL.md'), saved[id].file); });
         holds(id, await one.has(), saved[id].names);
-        delete saved[id]; fresh.delete(id); out.delete(id);
+        delete saved[id]; unheard[id].clear(); fresh.delete(id); out.delete(id);
         say(what); await check(what, id); await rounds(1); say('  round'); await check('round');
         continue;
       }
