@@ -4,7 +4,16 @@
 
 export const RELAY_FRAME_VERSION = 1;
 export const MAX_RELAY_PAYLOAD_BYTES = 48 * 1024;
-export const RELAY_SEND_WINDOW = 8;
+/**
+ * Payload on its way at once. On a slow line the relay's ping waits behind it, so only a line that proved fast gets more.
+ * Counted in bytes, because the dashboard's TLS writes pieces of at most 16 KiB and each is a frame of its own.
+ */
+export const RELAY_SEND_WINDOW_BYTES = 4 * MAX_RELAY_PAYLOAD_BYTES;
+export const RELAY_FAST_SEND_WINDOW_BYTES = 8 * MAX_RELAY_PAYLOAD_BYTES;
+/** Bounds the overhead of tiny frames. */
+export const MAX_RELAY_FRAMES_ON_THE_WAY = 64;
+const FAST_MS = 1_000;
+const SLOW_MS = 2_000;
 const MAX_PAYLOAD_TEXT = Math.ceil(MAX_RELAY_PAYLOAD_BYTES * 4 / 3);
 const STREAM_ID_BYTES = 16;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
@@ -23,8 +32,9 @@ class OpenTimeout extends RelayStreamError {}
 export class RelayConfirmationLate extends Error {
   constructor() { super('The relay has not confirmed a frame yet'); this.name = 'RelayConfirmationLate'; }
 }
-/** Rounds of late confirmations in a row, each of at least the 5 s the client waits: after about 30 s the relay counts as gone. */
-const MAX_LATE_ROUNDS = 6;
+/** Without any proof of delivery for this long after a confirmation was late, about 30 s after the frame, the relay counts as gone. */
+const SILENCE_CHECK_MS = 5_000;
+const MAX_SILENT_CHECKS = 5;
 
 export interface RelayStream {
   readonly id: string;
@@ -114,7 +124,10 @@ function parseFrame(data: unknown): Parsed {
 class Stream implements RelayStream {
   private sent = 0;
   private expected = 0;
-  private inFlight = 0;
+  /** Sent frames that the relay has neither confirmed nor returned. They may still wait on a slow line, so they fill the window. */
+  private readonly unproven = new Map<number, { at: number; bytes: number; tellsSpeed: boolean }>();
+  private bytesOnTheWay = 0;
+  private window = RELAY_SEND_WINDOW_BYTES;
   private waiters: (() => void)[] = [];
   private queue: Promise<void> = Promise.resolve();
   private buffered: Uint8Array[] = [];
@@ -125,8 +138,7 @@ class Stream implements RelayStream {
   private timer?: ReturnType<typeof setTimeout>;
   private closing?: Promise<void>;
   private opened = false;
-  private lateRounds = 0;
-  private lateRoundEnd = 0;
+  private silence?: ReturnType<typeof setTimeout>;
 
   constructor(readonly id: string, readonly direction: 0 | 1, private readonly mux: RelayStreamMux, timeoutMs: number, private onAccepted?: (error?: Error) => void) {
     if (direction === 0) {
@@ -137,32 +149,48 @@ class Stream implements RelayStream {
   send(t: RelayFrameType, payload?: Uint8Array): Promise<void> {
     const frame: RelayFrame = { v: 1, s: this.id, d: this.direction, n: this.sent++, t };
     if (payload) frame.p = encodeBase64Url(payload);
-    this.inFlight++;
-    const sent = this.mux.publishFrame(frame).then(() => { this.lateRounds = 0; }, error => {
-      if (!(error instanceof RelayConfirmationLate) || !this.waitsOn(frame.n)) throw error;
-    }).finally(() => {
-      this.inFlight--;
-      this.waiters.shift()?.();
+    const bytes = payload?.length ?? 0;
+    this.bytesOnTheWay += bytes;
+    // A little data is fast on any line; the last frame of a nearly full window is not.
+    this.unproven.set(frame.n, { at: performance.now(), bytes, tellsSpeed: this.bytesOnTheWay >= RELAY_SEND_WINDOW_BYTES * 3 / 4 });
+    const sent = this.mux.publishFrame(frame).then(() => this.proven(frame.n), error => {
+      // Not sent again: if a late frame was lost after all, the other party sees the gap at the next one.
+      if (error instanceof RelayConfirmationLate) return this.watchSilence();
+      throw error;
     });
     sent.catch(() => this.fail(new RelayStreamError('The relay refused a stream frame')));
     return sent;
   }
 
-  /**
-   * A late frame is not sent again and gives its place in the window back. If it was lost after all, the other party sees the
-   * gap at the next frame; an idle session sends one with every keepalive. Frames sent together are late together: one round.
-   */
-  private waitsOn(late: number): boolean {
-    if (late < this.lateRoundEnd) return true;
-    this.lateRoundEnd = this.sent;
-    return ++this.lateRounds < MAX_LATE_ROUNDS;
+  /** The relay confirmed or returned this frame. It takes and delivers frames in order, so the ones before it are settled too. */
+  proven(n: number): void {
+    for (const [sent, { at, bytes, tellsSpeed }] of this.unproven) {
+      if (sent > n) break;
+      const took = performance.now() - at;
+      if (took > SLOW_MS) this.window = RELAY_SEND_WINDOW_BYTES;
+      else if (tellsSpeed && took < FAST_MS) this.window = RELAY_FAST_SEND_WINDOW_BYTES;
+      this.unproven.delete(sent);
+      this.bytesOnTheWay -= bytes;
+      this.waiters.shift()?.();
+    }
+    if (!this.silence) return;
+    clearTimeout(this.silence);
+    this.silence = undefined;
+    this.watchSilence();
   }
 
-  /** The relay returned a frame of this stream, so it still delivers, however slowly. */
-  delivered(): void { this.lateRounds = 0; }
+  /** Counts short waits instead of one long one: after this process itself stood still, the answers that wait are read first. */
+  private watchSilence(checks = 0): void {
+    if (this.closed || !this.unproven.size || (this.silence && !checks)) return;
+    this.silence = setTimeout(() => {
+      if (checks + 1 >= MAX_SILENT_CHECKS) this.fail(new RelayStreamError('The relay no longer confirms stream frames'));
+      else this.watchSilence(checks + 1);
+    }, SILENCE_CHECK_MS);
+  }
 
-  private async slot(): Promise<void> {
-    while (this.inFlight >= RELAY_SEND_WINDOW && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
+  private async room(bytes: number): Promise<void> {
+    const full = () => this.bytesOnTheWay + bytes > this.window || this.unproven.size >= MAX_RELAY_FRAMES_ON_THE_WAY;
+    while (full() && !this.closed) await new Promise<void>(resolve => this.waiters.push(resolve));
     if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
   }
 
@@ -171,8 +199,9 @@ class Stream implements RelayStream {
     const run = this.queue.then(async () => {
       if (this.closed) throw this.closed.error ?? new RelayStreamError('The relay stream is closed');
       for (let offset = 0; offset < bytes.length; offset += MAX_RELAY_PAYLOAD_BYTES) {
-        await this.slot();
-        void this.send('data', bytes.subarray(offset, offset + MAX_RELAY_PAYLOAD_BYTES)).catch(() => {});
+        const part = bytes.subarray(offset, offset + MAX_RELAY_PAYLOAD_BYTES);
+        await this.room(part.length);
+        void this.send('data', part).catch(() => {});
       }
     });
     this.queue = run.catch(() => {});
@@ -215,6 +244,7 @@ class Stream implements RelayStream {
     this.onAccepted?.(error ?? new RelayStreamError('The relay stream closed before opening'));
     this.onAccepted = undefined;
     clearTimeout(this.timer);
+    clearTimeout(this.silence);
     for (const wake of this.waiters.splice(0)) wake();
     this.mux.forget(this);
     this.closeListener?.(error);
@@ -302,7 +332,7 @@ export class RelayStreamMux {
     const { frame, payload } = parsed;
     // Our own frames come back as echoes: d = 0 on streams we opened, d = 1 on streams we accepted.
     const own = (frame.d === 0 ? this.local : this.remote).get(frame.s);
-    if (own) return own.delivered();
+    if (own) return own.proven(frame.n);
     if (this.closedIds.has(frame.s)) return;
     const owned = frame.d === 1 ? this.local.get(frame.s) : this.remote.get(frame.s);
     if (owned) return owned.receive(frame, payload);
@@ -321,7 +351,7 @@ export class RelayStreamMux {
   /** For a party that only dials and must not answer the streams of others: takes the echoes of its own frames, nothing else. */
   receiveEcho(data: unknown): void {
     const parsed = parseFrame(data);
-    if ('frame' in parsed && parsed.frame.d === 0) this.local.get(parsed.frame.s)?.delivered();
+    if ('frame' in parsed && parsed.frame.d === 0) this.local.get(parsed.frame.s)?.proven(parsed.frame.n);
   }
 
   forget(stream: Stream): void {

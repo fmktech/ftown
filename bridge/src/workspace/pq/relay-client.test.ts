@@ -92,3 +92,40 @@ test('one broker request renews the connection and every channel token together'
     assert.equal(calls, 3);
   } finally { relay.close(); }
 });
+
+test('publications arrive in order when the socket hands over several messages at once', async () => {
+  const [namespace, own, peer] = [id(), id(), id()];
+  const channel = client.relayPairChannel(namespace, own, peer);
+  let deliver = (_messages: object[]) => {};
+  // Node's WebSocket emits all messages of one read without a pause; each can hold several lines.
+  class Socket {
+    onopen?: (event: object) => void; onmessage?: (event: { data: string }) => void;
+    constructor() {
+      deliver = messages => this.onmessage!({ data: messages.map(message => JSON.stringify(message)).join('\n') });
+      setTimeout(() => this.onopen!({}));
+    }
+    send(text: string) {
+      for (const line of text.split('\n')) {
+        const command = JSON.parse(line) as { id: number; connect?: object; subscribe?: object };
+        if (command.connect) setTimeout(() => deliver([{ id: command.id, connect: { client: 'c', version: '6' } }]));
+        if (command.subscribe) setTimeout(() => deliver([{ id: command.id, subscribe: {} }]));
+      }
+    }
+    close() {}
+  }
+  const relay = new client.RelayClient({
+    brokerOrigin: 'https://broker.example', peers: [peer], identity: { namespace, peer: own, secret: id() }, websocket: Socket,
+    fetch: async () => Response.json({ url: 'wss://relay.example/connection/websocket', token: jwtLike, expiresAt: Date.now() + 60_000,
+      channels: [{ peer, channel, token: jwtLike }] }),
+  });
+  try {
+    const [ch] = await relay.connect();
+    const got: unknown[] = [];
+    ch.onPublication(data => got.push(data));
+    await ch.ready(5_000);
+    const publications = (...data: number[]) => data.map(n => ({ push: { channel, pub: { data: n } } }));
+    deliver(publications(1, 2, 3)); deliver(publications(4, 5, 6)); deliver(publications(7));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(got, [1, 2, 3, 4, 5, 6, 7]);
+  } finally { relay.close(); }
+});
