@@ -5,6 +5,7 @@
  */
 import { PeerConnection, type DataChannel } from 'node-datachannel';
 import { STUN_SERVERS } from '../direct-transport/contract.js';
+import { retainChannel } from '../webrtc-channels.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
 
@@ -39,18 +40,6 @@ export interface BrowserRtcAnswerer {
 export function validBrowserSdp(sdp: unknown): sdp is string {
   return typeof sdp === 'string' && Buffer.byteLength(sdp) <= MAX_SDP_BYTES && /^v=0\r?\n/.test(sdp) && !/\r(?!\n)/.test(sdp)
     && !/(?:^|\n)\s*a=candidate:[^\r\n]*\btyp\s+relay\b/i.test(sdp);
-}
-
-/**
- * node-datachannel (<= 0.33.7) keeps a raw pointer to every DataChannel wrapper in a static set and only removes it
- * when the channel's native close callback has run; the wrapper's destructor does not. A channel object that is
- * garbage-collected before then leaves a dangling pointer that `cleanup()` (called on bridge shutdown) dereferences,
- * crashing the process. Every channel is therefore held here, with a close listener, until that callback has fired.
- */
-const liveChannels = new Set<DataChannel>();
-function retainChannel(dc: DataChannel, onClosed: () => void = () => undefined): void {
-  liveChannels.add(dc);
-  dc.onClosed(() => { liveChannels.delete(dc); onClosed(); });
 }
 
 interface Entry { memberId: string; pc: PeerConnection; dc?: DataChannel; carrier?: DirectCarrier; timer?: ReturnType<typeof setTimeout>; closed: boolean }
