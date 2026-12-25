@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
-import { compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
 import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, type Skill } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
@@ -121,11 +121,21 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
   const at = all ? `${name}: ` : '';
   const lines: string[] = [];
   const say = (skill: string, states: NonNullable<Skill['sync']>['states']) => {
-    for (const { id, state, text } of states) if (!all || needsPick(state) || state === 'refused') lines.push(`${at}  ${nameOf(id)}: ${SKILL_SYNC_TEXT[state]}${text ? ` (${text})` : ''}`);
+    const shown = new Set<string>();
+    for (const { id, state, text, reach } of states) if (reach) {
+      // Computers that hold the same choice are one side of the question.
+      const key = JSON.stringify([reach.there, reach.only]);
+      if (shown.has(key)) continue;
+      shown.add(key);
+      const others = states.filter(item => item.reach && JSON.stringify([item.reach.there, item.reach.only]) === key).map(item => nameOf(item.id)).join(', ');
+      lines.push(`${at}  ${others}: ${reach.only ? 'same files, but another choice of who gets them' : `${SKILL_SYNC_TEXT[state]}, and another choice of who gets the skill`}`,
+        `${at}    ${nameOf(inventory!.bridgeId)}: ${skillReachText(reach.here, reach.there, nameOf)}`, `${at}    ${others}: ${skillReachText(reach.there, reach.here, nameOf)}`);
+    } else if (!all || needsPick(state) || state === 'refused') lines.push(`${at}  ${nameOf(id)}: ${SKILL_SYNC_TEXT[state]}${text ? ` (${text})` : ''}`);
     const open = states.find(({ state }) => needsPick(state));
     if (!open) return;
     // The other computer's own skill does not leave it: the choice is made where both can be seen.
     if (open.state === 'different') lines.push(`${at}  Pick on ${nameOf(open.id)}: ftown skills pick ${skill} here|${nameOf(inventory!.bridgeId)}`);
+    else if (open.reach?.only) lines.push(`${at}  Pick the choice that is right for all: ftown skills pick ${skill} here|${nameOf(open.id)}`);
     else lines.push(`${at}  Compare: ftown skills diff ${skill} --bridge ${nameOf(open.id)}. Pick: ftown skills pick ${skill} here|${nameOf(open.id)}`);
   };
   const seen = new Set<string>();

@@ -19,9 +19,9 @@ const skill = (name: string, hash: string, harness = 'claude', extra: Partial<Sk
 const page = (bridgeId: string, skills: Skill[]) => ({ bridgeId, takenAt: 5, incomplete: false, issues: [], skills, total: skills.length, nextCursor: null,
   harnesses: [{ id: 'claude', known: true, installed: true }, { id: 'codex', known: true, installed: false }] });
 
-function run(args: string[], ask: SkillsAsk, confirm?: () => Promise<boolean>) {
+function run(args: string[], ask: SkillsAsk, confirm?: () => Promise<boolean>, name = 'laptop') {
   const out: string[] = [], err: string[] = [];
-  return runSkills(args, { ask, confirm, name: 'laptop', cwd: '/work/app', out: text => out.push(text), err: text => err.push(text) })
+  return runSkills(args, { ask, confirm, name, cwd: '/work/app', out: text => out.push(text), err: text => err.push(text) })
     .then(status => ({ status, out: out.join('\n'), err: err.join('\n') }));
 }
 const several: SkillsAsk = async (method, path, body) => {
@@ -203,7 +203,7 @@ test('two computers from the command line: share with all, who changed it, a que
         : (body as { action: string }).action === 'now' ? sync.now() : sync.compare('pdf', (body as { with: string }).with);
       try { return { status: 200, body: JSON.parse(JSON.stringify(await answer())) }; } catch (error) { return { status: 400, body: { error: (error as Error).message } }; }
     };
-    return { write, cli: (...args: string[]) => run(args, ask), ask: (confirm: (question: string) => Promise<boolean>, ...args: string[]) => run(args, ask, confirm) };
+    return { write, cli: (...args: string[]) => run(args, ask, undefined, labels[id]), ask: (confirm: (question: string) => Promise<boolean>, ...args: string[]) => run(args, ask, confirm, labels[id]) };
   }));
   const [a, b] = made;
   const text = (body: string) => `---\nname: pdf\ndescription: d\n---\n${body}\n`;
@@ -230,7 +230,7 @@ test('two computers from the command line: share with all, who changed it, a que
   assert.match((await a.cli('list')).out, /studio: stopped syncing it/);
   await b.cli('share', 'pdf', '--bridge', 'laptop', '--yes');
   await b.cli('sync');
-  assert.match((await b.cli('list')).out, /laptop: changed on both sides\n {2}Compare: ftown skills diff pdf --bridge laptop\. Pick: ftown skills pick pdf here\|laptop/);
+  assert.match((await b.cli('list')).out, /laptop: changed on both sides, and another choice of who gets the skill\n {4}studio: for laptop, studio\n {4}laptop: for all your computers, also ones you add later\n {2}Compare: ftown skills diff pdf --bridge laptop\. Pick: ftown skills pick pdf here\|laptop/);
   assert.match((await b.cli('diff', 'pdf', '--bridge', 'laptop')).out, /-three\n.*\+four/);
   const pick = await b.cli('pick', 'pdf', 'laptop');
   assert.match(pick.out, /The one here goes to the backup/);
@@ -238,6 +238,18 @@ test('two computers from the command line: share with all, who changed it, a que
   assert.equal((await b.cli('pick', 'pdf', 'laptop', '--yes')).status, 0);
   await b.cli('sync');
   assert.match((await a.cli('list')).out, /studio: in sync/);
+
+  // The same files, for others: both sides are named, and there is nothing to compare.
+  await b.cli('unshare', 'pdf', '--yes');
+  await a.cli('share', 'pdf', '--harness', 'claude', '--yes');
+  await b.cli('share', 'pdf', '--bridge', 'laptop', '--yes');
+  await b.cli('sync');
+  const whom = (await b.cli('list')).out;
+  assert.match(whom, /laptop: same files, but another choice of who gets them\n {4}studio: for laptop, studio; in all harnesses\n {4}laptop: for all your computers, also ones you add later; only in claude\n {2}Pick the choice that is right for all: ftown skills pick pdf here\|laptop/);
+  assert.doesNotMatch(whom, /Compare/);
+  assert.equal((await b.cli('pick', 'pdf', 'here', '--yes')).status, 0);
+  await b.cli('sync');
+  assert.match((await a.cli('list')).out, /pdf is synced with laptop, studio\.[^]*studio: in sync/);
 
   const end = await a.cli('remove', 'pdf', '--all', '--yes');
   assert.match(end.out, /This deletes pdf on every computer that syncs it[^]*pdf is removed\. The other computers follow/);

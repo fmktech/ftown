@@ -42,13 +42,17 @@ const computerId = z.string().min(1).max(200);
  */
 export const SKILL_SYNC_STATES = ['same', 'sending', 'receiving', 'waiting', 'conflict', 'different', 'here', 'left', 'refused', 'outdated', 'same-folder'] as const;
 export type SkillSyncState = typeof SKILL_SYNC_STATES[number];
+/** Which harnesses or accounts a shared skill is for. */
+const choice = z.union([z.literal('all'), z.array(id).max(200)]);
+const reachSchema = z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]), harnesses: choice, accounts: choice });
+/** Whom a shared skill is for. */
+export type SkillReach = z.infer<typeof reachSchema>;
 const syncStates = z.array(z.object({ id: computerId, state: z.enum(SKILL_SYNC_STATES).catch('waiting'), text: text(500).optional(),
-  /** With `conflict`: one of the two removed the skill while the other changed it. */ removed: z.enum(['here', 'there']).optional() })).max(1_000);
+  /** With `conflict`: one of the two removed the skill while the other changed it. */ removed: z.enum(['here', 'there']).optional(),
+  /** With `conflict`: it is not for the same computers, harnesses or accounts on the two. */ reach: z.object({ here: reachSchema, there: reachSchema, /** Nothing else differs. */ only: z.boolean() }).optional() })).max(1_000);
 const readerSchema = z.object({ harness: id, accounts: z.array(id).max(200).optional() });
 /** One path a skill was found at. `link` is the folder a link leads to; absent for a real folder. */
 const placeSchema = z.object({ path: text(SKILL_PATH_CHARS), link: text(SKILL_PATH_CHARS).optional(), readers: z.array(readerSchema).max(50) });
-/** Which harnesses or accounts a shared skill is for. */
-const choice = z.union([z.literal('all'), z.array(id).max(200)]);
 export type SkillChoice = z.infer<typeof choice>;
 /** One folder with content. Links to the same folder are places of one skill, not copies. */
 const skillSchema = z.object({

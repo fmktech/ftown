@@ -7,7 +7,7 @@ import { writeJson } from './shared-skills-record.js';
 import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
-import { compareCounters, decide, endedApart, isFor, isHidden, seenBy, type OwnVersion } from './skill-versions.js';
+import { compareCounters, decide, endedApart, isFor, isHidden, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
 import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
@@ -447,8 +447,9 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (decision === 'conflict') {
         const removed = own!.state === 'removed' ? 'here' as const : version!.state === 'removed' ? 'there' as const : undefined;
         if (isHidden(version!)) return is('different', 'It is shared there with other computers; choose there');
-        if (!removed && own!.hash === version!.hash) return is('conflict', 'The files are the same, but the chosen computers, harnesses or accounts differ');
-        return [{ id: peer.bridgeId, state: 'conflict' as const, ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];
+        const reachOf = ({ computers, harnesses, accounts }: SkillVersion) => ({ computers, harnesses, accounts });
+        const reach = !removed && !sameSettings(own!, version!) ? { here: reachOf(own!), there: reachOf(version!), only: own!.hash === version!.hash } : undefined;
+        return [{ id: peer.bridgeId, state: 'conflict' as const, ...(reach && { reach }), ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];
       }
       const problem = decision === 'behind' ? other?.problems.find(item => item.name === name) : ownProblem;
       if (problem?.kind === 'different') return is(decision === 'behind' ? 'different' : 'here');

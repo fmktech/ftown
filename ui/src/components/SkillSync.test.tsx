@@ -254,13 +254,30 @@ it("does not say 'choose a version' when one computer removed the skill", async 
   expect(screen.queryByText(/Choose a version/)).toBeNull();
 });
 
-it("says so when two computers have the same files and differ in whom they are for", async () => {
-  const text = "The files are the same, but the chosen computers, harnesses or accounts differ";
-  open({ a: [skill("1", sync([{ id: "b", state: "conflict", text }], { computers: ["a", "b"] }))], b: [skill("1", sync([{ id: "a", state: "conflict", text }]))] });
+it("shows both sides once when the files are the same and only whom they are for differs", async () => {
+  const some = { computers: ["a", "b", "c"], harnesses: "all" as const, accounts: "all" as const }, all = { computers: "all" as const, harnesses: ["claude"], accounts: "all" as const };
+  // Laptop and Server hold the same choice; Desk has another one.
+  const against = (id: string) => ({ id, state: "conflict" as const, reach: { here: some, there: all, only: true } });
+  const requests = open({ a: [skill("1", sync([against("b"), { id: "c", state: "same" }], { computers: ["a", "b", "c"] }))],
+    b: [skill("1", sync(["a", "c"].map(id => ({ id, state: "conflict" as const, reach: { here: all, there: some, only: true } }))))],
+    c: [skill("1", sync([{ id: "a", state: "same" }, against("b")], { computers: ["c", "b", "a"] }))] });
   await openSkill();
   const question = within(screen.getByRole("group", { name: "Your choice for pdf" }));
-  expect(question.getByText(`Changed on Laptop and on Desk while they were apart. ${text}.`)).toBeTruthy();
-  expect(question.getByRole("button", { name: "Keep the one of Desk" })).toBeTruthy();
+  expect(question.getByText("Who gets this skill?")).toBeTruthy();
+  expect(question.getAllByRole("listitem").map(item => item.textContent)).toEqual(["Laptop and Server: for Laptop, Desk, Server; in all harnesses", "Desk: for all your computers, also ones you add later; only in Claude"]);
+  expect(question.queryByRole("button", { name: "Compare" })).toBeNull();
+  expect(screen.queryByText(/^Synced with/)).toBeNull();
+  fireEvent.click(question.getByRole("button", { name: "Use the choice of Desk" }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "a", action: "share", pick: "b" }));
+});
+
+it("names whom each version is for when the files differ as well, and asks once when one side knows more", async () => {
+  const reach = { here: { computers: ["a"], harnesses: "all" as const, accounts: "all" as const }, there: { computers: "all" as const, harnesses: "all" as const, accounts: "all" as const }, only: false };
+  open({ a: [skill("1", sync([{ id: "b", state: "conflict", reach }], { computers: ["a"] }))], b: [skill("2", sync([{ id: "a", state: "different" }]))] });
+  await openSkill();
+  const question = within(screen.getByRole("group", { name: "Your choice for pdf" }));
+  expect(question.getAllByRole("listitem").map(item => item.textContent)).toEqual(["Laptop: for Laptop", "Desk: for all your computers, also ones you add later"]);
+  expect(question.getByRole("button", { name: "Compare" })).toBeTruthy();
 });
 
 it("lets a computer that is no longer paired be taken off the list, and names it so", async () => {

@@ -972,6 +972,7 @@ body {
 .skill-question { display:grid; gap:6px; margin-bottom:12px; padding:12px 14px; border:1px solid var(--status-pending); border-radius:var(--radius-md); }
 .skill-question strong { color:var(--text-primary); font-weight:600; }
 .skill-question > div { display:flex; flex-wrap:wrap; gap:8px; }
+.skill-sides { display:grid; gap:4px; margin:0; padding:0; list-style:none; overflow-wrap:anywhere; }
 .skill-question button { min-height:44px; padding-inline:14px; }
 .skill-question button:disabled { opacity:.45; cursor:not-allowed; }
 .skill-sync { display:grid; gap:4px; margin-top:8px; }

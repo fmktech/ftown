@@ -1,4 +1,4 @@
-import type { Skill, SkillSyncState, SkillChangeAnswer, SkillInventory, SkillSource, SkillState } from './skills-protocol.js';
+import type { Skill, SkillSyncState, SkillChangeAnswer, SkillInventory, SkillSource, SkillState, SkillReach } from './skills-protocol.js';
 
 /** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
 export interface SkillComputer {
@@ -108,6 +108,14 @@ export function newestCopy<T extends { modifiedAt: number | null }>(copies: read
 type NameOf = (id: string) => string;
 export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf): string =>
   computers === 'all' ? 'all your computers, also ones you add later' : computers.map(nameOf).join(', ');
+/** Whom a skill is for on one of two computers that differ in it. Harnesses and accounts are named only when they differ. */
+export function skillReachText(reach: SkillReach, other: SkillReach, nameOf: NameOf, harnessOf: NameOf = id => id): string {
+  const differs = (a: 'all' | readonly string[], b: 'all' | readonly string[]) => a === 'all' || b === 'all' ? a !== b : [...a].sort().join() !== [...b].sort().join();
+  const { computers, harnesses, accounts } = reach;
+  return [`for ${skillComputersText(computers, nameOf)}`,
+    ...differs(harnesses, other.harnesses) ? [harnesses === 'all' ? 'in all harnesses' : `only in ${harnesses.map(harnessOf).join(', ')}`] : [],
+    ...differs(accounts, other.accounts) ? [accounts === 'all' ? 'with all accounts' : `only with the accounts ${accounts.join(', ')}`] : []].join('; ');
+}
 /** What a change means for other computers, before the user says yes. */
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
 export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {

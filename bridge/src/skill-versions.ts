@@ -40,7 +40,8 @@ export function seenBy(version: SkillVersion, id: string, asks = false): SkillVe
   if (listed && !away) return version;
   return listed || former || (away && asks) ? { ...version, state: away ? version.state : 'shared', hash: HIDDEN, content: HIDDEN, computers: [], former: [], harnesses: 'all', accounts: 'all' } : null;
 }
-const sameSettings = (a: SkillVersion, b: SkillVersion) => sameChoice(a.computers, b.computers) && sameChoice(a.harnesses, b.harnesses) && sameChoice(a.accounts, b.accounts);
+/** Whether it is for the same computers, harnesses and accounts. */
+export const sameSettings = (a: SkillVersion, b: SkillVersion) => sameChoice(a.computers, b.computers) && sameChoice(a.harnesses, b.harnesses) && sameChoice(a.accounts, b.accounts);
 
 /** Whether the end in `mine` has nothing to do with `theirs`: that computer was not on the list any more, and changed the skill apart from it. */
 export const endedApart = (mine: SkillVersion, theirs: SkillVersion, them: string): boolean =>
