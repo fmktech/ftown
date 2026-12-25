@@ -9,10 +9,10 @@ import { assertUpdateReservationAllowed } from './update-handoff.js';
 /**
  * The folders of the installed version, all beside each other in ~/.ftown, so that one becomes the other by its name only:
  * `cli` is the installed one, `next` is being filled by a setup, `previous` is the one a setup has just replaced, until that setup
- * has worked, `saved` is the one an update can go back to, and `failed` is one that was put aside
+ * has worked, `saved` is the one an update can go back to (`saving` until its copy is whole), and `failed` is one that was put aside
  * (`broken` while `failed` itself is needed).
  */
-export type RuntimeFolder = 'cli' | 'next' | 'previous' | 'saved' | 'failed' | 'broken';
+export type RuntimeFolder = 'cli' | 'next' | 'previous' | 'saving' | 'saved' | 'failed' | 'broken';
 export const runtimeFolder = (folder: RuntimeFolder, home = homedir()): string => join(home, '.ftown', folder === 'cli' ? 'cli' : `cli-${folder}`);
 /** Where to look for a whole version when `cli` is none, best first. The others were never known to work. */
 export const FALLBACK_FOLDERS = ['previous', 'saved'] as const;
@@ -159,8 +159,9 @@ export function freshNext(home = homedir()): string {
   return next;
 }
 
+export const installedEntry = (home = homedir()): string => join(runtimeFolder('cli', home), ENTRY);
 /** The folder that this program was started from. */
-function ownFolder(): string | null {
+export function ownFolder(): string | null {
   // The standalone client is one file and has none.
   const url: string | undefined = import.meta.url;
   if (!url) return null;
@@ -182,6 +183,6 @@ export async function entryAfterExchange(home = homedir(), own = ownFolder()): P
     try { finished = finishExchange(home) !== null; } finally { release(); }
     if (finished) console.warn('ftown: an interrupted setup was undone; the version from before it is installed.');
   }
-  const entry = join(runtimeFolder('cli', home), ENTRY);
+  const entry = installedEntry(home);
   return at >= 0 && (finished || at > 0) && existsSync(entry) ? entry : null;
 }

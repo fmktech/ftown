@@ -86,7 +86,7 @@ test('the running bridge offers updates according to how it was started', { skip
       constructor(readonly deps: { support(): string | null; restart: { background: boolean } }) {}
     }
     const { deps } = runtimeWith(['launch', 'updates'], 'updates', {
-      program, updateLaunch, BridgeUpdateCoordinator, opts: {}, workspaceConfigured: true, networkLocalOnly: false, stopping: false, restart: { pending: false }, canonicalLaunch: true,
+      program, updateLaunch, manager: { managed: false }, BridgeUpdateCoordinator, opts: {}, workspaceConfigured: true, networkLocalOnly: false, stopping: false, restart: { pending: false }, canonicalLaunch: true,
       process: { env: background ? { FTOWN_BACKGROUND_BRIDGE: '1' } : {}, platform: 'linux', cwd: () => '/' },
       realpathSync: (path: string) => path, join: () => '/', dataDir: '/data', defaultDataDir: '/data', ...known,
     }) as BridgeUpdateCoordinator;
@@ -98,7 +98,7 @@ test('the running bridge offers updates according to how it was started', { skip
   assert.deepEqual(wiring(['--no-allow-updates'], true), ['not_enabled', true]);
   assert.deepEqual(wiring([], false, { workspaceConfigured: false }), [null, false]);
   for (const known of [{ networkLocalOnly: true }, { stopping: true }, { restart: { pending: true } }]) assert.deepEqual(wiring([], true, known), ['not_enabled', true]);
-  for (const known of [{ canonicalLaunch: false }, { opts: { solo: true } }, { dataDir: '/other' }]) assert.deepEqual(wiring([], true, known), ['unsupported_launch', true]);
+  for (const known of [{ manager: { managed: true } }, { canonicalLaunch: false }, { opts: { solo: true } }, { dataDir: '/other' }]) assert.deepEqual(wiring([], true, known), ['unsupported_launch', true]);
 });
 
 test('the running bridge does not restart during an update or a shutdown', async t => {
@@ -133,7 +133,7 @@ test('the next bridge inherits the command line and the environment that this br
   }) as { deps: BridgeRestartDeps };
   assert.equal(deps.env, startEnvironment);
   assert.deepEqual([deps.argv, deps.dataDir, deps.background], [argv.slice(2), '/data', false]);
-  const env = { SECRET: 'value', FTOWN_BACKGROUND_BRIDGE: '1' };
+  const env = { SECRET: 'value', FTOWN_BACKGROUND_BRIDGE: '1', FTOWN_STARTED_BY_UPDATE: '1' };
   assert.deepEqual(runtimeWith(['startEnvironment'], 'startEnvironment', { process: { env } }), env);
 });
 

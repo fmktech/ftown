@@ -62,7 +62,8 @@ import { BrowserAccess } from './browser-access.js';
 import { registerLocalBrowserCommands } from './local-pair-cli.js';
 import type { CommandResponse, Session } from './types.js';
 import { TerminalManager } from './terminal-manager.js';
-import { installedIsGood } from './runtime-folders.js';
+import { managedNotice, ServiceManager, thisLaunch } from './service-manager.js';
+import { prepareWithWayBack, readyNow, wasTried } from './way-back.js';
 import { assertSetupStartable, runningNotice, setupRefusal } from './setup-state.js';
 import { canonicalNotifyPath } from './install-notify-script.js';
 import { unregisterSession, configureSessionRegistryHome } from './session-registry.js';
@@ -1189,6 +1190,7 @@ program
     })();
     let stopping = false;
     const launch = updateLaunch(program, workspaceConfigured, process.env);
+    const manager = new ServiceManager(thisLaunch());
     // `direct` sessions end with this process. Unless `settled`, another one is not safely detached or attached yet.
     const sessionsAtRestart = async () => {
       if (!resurrectionComplete || watchReattachInFlight.size) return { direct: 0, settled: false };
@@ -1211,8 +1213,9 @@ program
       restart: { mode: workspaceConfigured ? 'workspace' : opts.local ? 'local' : 'cloud',
         background: launch.background, home: updateHome, dataDir: join(updateHome, '.ftown', 'data'), cwd: process.cwd(),
         apiUrl: opts.apiUrl, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id },
-      support: () => launch.support({ declined: networkLocalOnly || stopping || restart.pending, supported: () => process.platform !== 'win32' && !opts.solo &&
+      support: () => launch.support({ declined: networkLocalOnly || stopping || restart.pending, managed: manager.managed, supported: () => process.platform !== 'win32' && !opts.solo &&
         canonicalLaunch && realpathSync(dataDir) === realpathSync(defaultDataDir) }),
+      refreshSupport: () => manager.refresh(), managed: () => manager.managed, tried: version => wasTried(version),
       setupRefusal: target => setupRefusal(target, BRIDGE_VERSION),
       busy: async () => {
         const { direct, settled } = await sessionsAtRestart();
@@ -1220,7 +1223,7 @@ program
       },
       authorize: async (principal, permission) => { await security.policy.revalidate(principal, permission); },
       resolve: resolveStableRelease,
-      prepare: (release, operationId, signal) => prepareRelease(release, { operationId, stagingRoot, signal }),
+      prepare: (release, operationId, signal) => prepareWithWayBack(BRIDGE_VERSION, () => prepareRelease(release, { operationId, stagingRoot, signal }), discardPreparedRelease),
       discard: discardPreparedRelease,
       reserve: operationId => reserveUpdate(updateHome, operationId),
       prepareHandoff, readReceipt: () => readUpdateReceipt(stagingRoot),
@@ -1411,7 +1414,7 @@ program
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
     const sampleResources = hostResourceSampler(dataDir);
-    const hostResources = async () => { const notice = runningNotice(BRIDGE_VERSION); return { ...await sampleResources(), ...(notice && { notice }) }; };
+    const hostResources = async () => { const notice = runningNotice(BRIDGE_VERSION) ?? managedNotice(updates.waiting); return { ...await sampleResources(), ...(notice && { notice }) }; };
     const sharing = createSkillSharing({ bridgeId, onChange: () => skills.changed() });
     // A crash can leave a harness without a skill for the moment. Nothing else is changed in harness folders at the start.
     void sharing.resume().then(ended => { if (ended) console.log(`[Bridge] Interrupted change of a shared skill: ${ended}`); },
@@ -1547,7 +1550,7 @@ program
       startupWork = (async () => {
         if (!updateRestart) {
           ready = true;
-          installedIsGood(BRIDGE_VERSION);
+          readyNow(BRIDGE_VERSION);
           console.log('[Bridge] Ready and listening for commands');
           retryPeerDeliveries();
           restorePortForwards();
@@ -1584,7 +1587,7 @@ program
             await finishUpdateRestartAdmission(updateAdmission, () => reportUpdateReady({ version: BRIDGE_VERSION, bridgeId, ownerId: auth.ownerId, endpointId: security.endpoint.id }));
             if (shutdownRun) return;
             ready = true;
-            installedIsGood(BRIDGE_VERSION);
+            readyNow(BRIDGE_VERSION);
             console.log('[Bridge] Update restart ready and listening for commands');
             retryPeerDeliveries();
             restorePortForwards();

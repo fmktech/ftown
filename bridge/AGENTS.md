@@ -61,6 +61,15 @@ of the new version is ready, and must never come back over a version that worked
 whole version that can read the data here never leaves the disk (`isLastReader`, `tidyFolders`; `runtime-folders.test.ts` tries it
 for every combination of the folders). Code that runs around the exchange loads its modules before it: afterwards its own folder can have another name.
 
+### The way back from an update
+
+`src/way-back.ts` saves the installed version as `cli-saved` before the old bridge ends; the helper in `src/update-handoff.ts` goes
+back when the setup fails or the new bridge does not get ready. Rules for every change there: a running bridge comes first (start
+first, write later; a receipt, log or clean-up that fails stops nothing), data is never set back, and nothing is deleted while it
+could still be needed. The helper is one copied file and loads the rest from the old version before anything changes.
+`update-attempt.json` names the version that is being tried, until it is ready. `src/way-back-process.test.ts` runs all of this with
+real bridges and needs `npm run build`.
+
 ### Home folder in tests
 
 `src/home.ts` is the only place that asks for the home folder, and refuses the real one in a test. `npm test` gives each test

@@ -225,7 +225,7 @@ export interface SetupCliDeps {
 
 export async function runSetup(argv: string[], deps: SetupCliDeps = {}): Promise<number> {
   if (argv.includes('--help') || argv.includes('-h')) {
-    console.log('Usage: ftown setup [--repair]\nInstall or upgrade local runtime, integrations, skill and PATH. --repair rechecks current setup and cleanup.\nChecks tmux, git, jq, curl, a usable shell and the Node version first: fails only on required checks, warns on the rest.');
+    console.log('Usage: ftown setup [--repair | --previous]\nInstall or upgrade local runtime, integrations, skill and PATH. --repair rechecks current setup and cleanup. --previous puts back the version before the last update, without a network.\nChecks tmux, git, jq, curl, a usable shell and the Node version first: fails only on required checks, warns on the rest.');
     return 0;
   }
   if (argv.some((arg) => arg !== '--repair')) { console.error('Usage: ftown setup [--repair]'); return 1; }

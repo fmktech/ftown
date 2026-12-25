@@ -195,6 +195,12 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
     assert.deepEqual(JSON.parse(readFileSync(statePath, 'utf8')).completedMigrations, ['one', 'two']);
     assert.equal(JSON.parse(readFileSync(statePath, 'utf8')).packageVersion, JSON.parse(originalState).packageVersion);
     assert.equal(readdirSync(join(home, '.ftown')).filter(name => name.startsWith('.startup-upgrade-')).length, 0);
+    // Its bridge is not ready yet: the version before stays, and the new one counts as tried until it is.
+    const kept = beginUpgrade(home, '1.2.3'); kept.commit('1.2.4');
+    assert.equal(readFileSync(join(home, '.ftown', 'cli-saved', 'dist', 'ftown-cli.js'), 'utf8'), 'original');
+    const { from, version } = JSON.parse(readFileSync(join(home, '.ftown', 'update-attempt.json'), 'utf8'));
+    assert.deepEqual([from, version], ['1.2.3', '1.2.4']);
+    assert.equal(readdirSync(join(home, '.ftown')).filter(name => name.startsWith('.startup-upgrade-')).length, 0);
     const next = beginUpgrade(home, '1.2.3');
     writeFileSync(entryPath, 'concurrent');
     writeFileSync(join(home, '.ftown', 'cli', 'installation.json'), JSON.stringify({ schema: 1, packageVersion: '1.2.4', files: [...new Set([...REQUIRED_RUNTIME_FILES, ...REQUIRED_SETUP_ASSETS.filter(asset => asset.startsWith('cli/') && asset !== 'cli/installation.json').map(asset => asset.slice(4))])] }));
@@ -214,4 +220,18 @@ test('filesystem rollback restores readiness and preserves a concurrent ready in
     if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldXdg;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('a local start leaves out a version that was tried here and did not get ready', async t => {
+  const said = t.mock.method(console, 'log', () => {}), ran: string[] = [];
+  const start = (tried: string) => runStart(['--local'], {
+    env: {}, version: () => '1.0.0', fetchLatest: async () => '1.0.1', tried: version => version === tried, assertReady() {},
+    loadBridge: async () => ({ async runBridge() { ran.push('current'); return 0; } }),
+    beginUpgrade: () => ({ commit(installed) { ran.push(`commit ${installed}`); }, rollback: () => 'current' }), spawn: async (command, args) => { ran.push(`${command === 'npx' ? 'npx' : 'node'} ${args.at(-1)}`); return 0; },
+  });
+  await start('1.0.1');
+  assert.deepEqual(ran.splice(0), ['current']);
+  assert.match(String(said.mock.calls[0].arguments), /1\.0\.1 was tried here and did not get ready, so 1\.0\.0 starts.*npx ftown@1\.0\.1 setup/);
+  await start('1.0.2');
+  assert.deepEqual(ran, ['npx setup', 'commit 1.0.1', 'node --local']);
 });

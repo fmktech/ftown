@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { BridgeUpdateCoordinator, type BridgeUpdateDependencies } from './bridge-update.js';
 import { UpdateAdmission } from './update-admission.js';
+import { UpdateNotBegun } from './way-back.js';
 import type { VerifiedPrincipal } from './security/protocol.js';
 import type { PreparedRelease, StableRelease, UpdateReceipt } from './update-runtime-contract.js';
 
@@ -219,4 +220,42 @@ test('disabled automatic updates do not contact the registry', async () => {
   f.deps.resolve = async () => assert.fail('unexpected registry request');
   await new BridgeUpdateCoordinator(f.deps).checkAutomaticUpdate();
   assert.deepEqual(f.effects, []);
+});
+
+test('an automatic update waits for a newer version when this one was tried; by hand it can be tried again', async () => {
+  const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps);
+  f.deps.tried = version => version === '2.0.0';
+  await coordinator.checkAutomaticUpdate();
+  assert.deepEqual(f.effects, []);
+  assert.equal((await coordinator.snapshot(principal)).canUpdate, true);
+  await coordinator.request(principal, '2.0.0', id);
+  assert.deepEqual(f.effects, ['receipt:staging']);
+  const next = fixture(); next.deps.tried = version => version === '1.9.0';
+  await new BridgeUpdateCoordinator(next.deps).checkAutomaticUpdate();
+  assert.equal(next.effects.at(-1), 'shutdown');
+});
+
+test('a bridge that a service manager runs does not update itself, but tells of the new version', async () => {
+  const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps);
+  let managed = true, asked = 0;
+  Object.assign(f.deps, { managed: () => managed, support: () => managed ? 'unsupported_launch' : null, refreshSupport: async () => { asked++; } });
+  assert.equal(coordinator.waiting, null);
+  await coordinator.checkAutomaticUpdate();
+  assert.deepEqual([coordinator.waiting, f.effects, asked], ['2.0.0', [], 1]);
+  const status = await coordinator.snapshot(principal);
+  assert.deepEqual([status.canUpdate, status.blockedReason, status.serviceManager, status.manualCommand], [false, 'unsupported_launch', true, 'npx ftown@2.0.0 setup']);
+  await assert.rejects(coordinator.request(principal, '2.0.0', id), { code: 'updates_disabled' });
+  managed = false;
+  assert.deepEqual([coordinator.waiting, 'serviceManager' in await coordinator.snapshot(principal)], [null, false]);
+  // Updates that are switched off stay silent.
+  managed = true; f.deps.support = () => 'not_enabled';
+  assert.equal(coordinator.waiting, null);
+});
+
+test('an update that cannot be undone is not begun, and says why', async () => {
+  const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps);
+  f.deps.prepare = async () => { throw new UpdateNotBegun('Not enough free space: x'); };
+  await coordinator.checkAutomaticUpdate();
+  assert.deepEqual([f.receipt()!.operation.phase, f.receipt()!.operation.error], ['failed', 'Not enough free space: x']);
+  assert.ok(!f.effects.includes('shutdown') && f.effects.includes('release'));
 });

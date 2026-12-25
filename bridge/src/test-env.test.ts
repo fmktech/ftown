@@ -32,6 +32,8 @@ const HARMLESS = new Set<string>([
   "create-ftown-session.ts: env[shellType ?? '']",
   // DISPLAY and WAYLAND_DISPLAY: the address of a screen, not a folder. The check only lists clipboard formats.
   'host-clipboard.ts: env[tool.display]',
+  // Where systemctl of the user answers. It is only asked which process is the main one of a unit.
+  'XDG_RUNTIME_DIR',
 ]);
 
 /** Names of environment variables that a source file mentions as a read or a name. */

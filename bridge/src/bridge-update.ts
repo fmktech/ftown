@@ -4,6 +4,7 @@ import type { BridgeUpdateAccepted, BridgeUpdateBlock, BridgeUpdateErrorCode, Br
 import type { PreparedHandoff, PreparedRelease, RestartDescriptor, StableRelease, UpdateReceipt, UpdateReservation } from './update-runtime-contract.js';
 import { UpdateAdmission, UpdateResponseTicket } from './update-admission.js';
 import { supportsNode } from './update-release.js';
+import { UpdateNotBegun } from './way-back.js';
 
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -26,6 +27,12 @@ export interface BridgeUpdateDependencies {
   restart: RestartDescriptor;
   /** Null means supported; otherwise a stable, non-secret block reason. */
   support(): 'not_enabled' | 'unsupported_launch' | null;
+  /** Finds out what `support` and `managed` answer from. */
+  refreshSupport?(): Promise<void>;
+  /** A service manager runs this bridge: updates are on, but only that manager can restart it. */
+  managed?(): boolean;
+  /** Whether this version was tried here and did not get ready. */
+  tried?(version: string): boolean;
   /** The command that corrects the setup here when the setup of `target` would refuse, or null. */
   setupRefusal(target: string): string | null;
   busy(): Promise<boolean>;
@@ -83,11 +90,16 @@ export class BridgeUpdateCoordinator {
       ['succeeded', 'failed'].includes(receipt.operation.phase)) this.operation = receipt.operation;
   }
   get inProgress(): boolean { return this.active() || this.deps.admission.isFrozen; }
+  /** A newer version that only the service manager of this bridge can start. */
+  get waiting(): string | null {
+    return this.deps.managed?.() && this.deps.support() === 'unsupported_launch' && this.latest && compareVersions(this.latest.version, this.deps.currentVersion) > 0 ? this.latest.version : null;
+  }
   private active(): boolean { return this.operation !== null && ['staging', 'prepared', 'restarting'].includes(this.operation.phase); }
   async snapshot(principal: VerifiedPrincipal, refresh = false): Promise<BridgeUpdateStatus> {
     await this.deps.authorize(principal, 'read');
     await this.initialize();
     await this.refreshOutcome();
+    await this.deps.refreshSupport?.();
     const [latest, busy] = await Promise.all([this.latestRelease(refresh), this.deps.busy()]);
     let control = true;
     try { await this.deps.authorize(principal, 'control'); } catch { control = false; }
@@ -98,7 +110,7 @@ export class BridgeUpdateCoordinator {
     return { schema: 1, bridgeId: this.deps.bridgeId, currentVersion: this.deps.currentVersion,
       latestVersion: latest?.version ?? null, ...(latest ? { currentNodeVersion: this.deps.nodeVersion ?? process.versions.node, requiredNodeEngine: latest.nodeEngine } : {}), checkedAt: this.checkedAt === null ? null : new Date(this.checkedAt).toISOString(),
       availability: latest ? available ? 'available' : 'current' : 'unknown', canUpdate: available && blockedReason === null,
-      blockedReason, operation: this.operation && { ...this.operation }, manualCommand: correct ?? `npx ftown@${available ? latest.version : this.deps.currentVersion} setup` };
+      blockedReason, ...(blockedReason === 'unsupported_launch' && this.deps.managed?.() && { serviceManager: true as const }), operation: this.operation && { ...this.operation }, manualCommand: correct ?? `npx ftown@${available ? latest.version : this.deps.currentVersion} setup` };
   }
   async request(principal: VerifiedPrincipal, targetVersion: string, operationId: string): Promise<{ accepted: BridgeUpdateAccepted; ticket: UpdateResponseTicket | null }> {
     if (!versionPattern.test(targetVersion) || !uuidPattern.test(operationId)) throw failure('invalid_update_request', 'Invalid update request');
@@ -110,6 +122,7 @@ export class BridgeUpdateCoordinator {
       return { accepted: { bridgeId: this.deps.bridgeId, operation: { ...this.operation } }, ticket: null };
     }
     if (this.active() || this.deps.admission.isFrozen) throw failure('update_in_progress', 'An update is already in progress');
+    await this.deps.refreshSupport?.();
     const reason = this.deps.support();
     if (reason) throw failure('updates_disabled', 'Assisted updates are unavailable for this bridge');
     const now = new Date(this.now()).toISOString();
@@ -147,14 +160,16 @@ export class BridgeUpdateCoordinator {
   private async fail(operation: BridgeUpdateOperation, message: string): Promise<void> { await this.transition(operation, 'failed', message).catch(() => undefined); }
   async checkAutomaticUpdate(): Promise<void> {
     const unavailable = () => this.deps.support() !== null || this.active() || this.deps.admission.isFrozen;
-    if (this.deps.support()) return;
+    await this.deps.refreshSupport?.();
+    // Nothing ends without a word: `waiting` tells of the version all the same.
+    if (this.deps.support()) { if (this.deps.managed?.()) await this.latestRelease(true); return; }
     await this.initialize();
     await this.refreshOutcome();
     if (unavailable()) return;
     const release = await this.latestRelease(true);
     if (!release || compareVersions(release.version, this.deps.currentVersion) <= 0 ||
         !supportsNode(release.nodeEngine, this.deps.nodeVersion ?? process.versions.node) ||
-        this.deps.setupRefusal(release.version) || await this.deps.busy() || unavailable()) return;
+        this.deps.tried?.(release.version) || this.deps.setupRefusal(release.version) || await this.deps.busy() || unavailable()) return;
     const now = new Date(this.now()).toISOString();
     const operation: BridgeUpdateOperation = { id: randomUUID(), targetVersion: release.version, phase: 'staging',
       startedAt: now, updatedAt: now, error: null };
@@ -215,7 +230,7 @@ export class BridgeUpdateCoordinator {
       if (!safeToReopen || committed) {
         await this.transition(operation, 'restarting', 'Update handoff outcome is uncertain').catch(() => undefined);
       } else {
-        await this.fail(operation, 'Update could not be started');
+        await this.fail(operation, error instanceof UpdateNotBegun ? error.message : 'Update could not be started');
       }
     }
   }
