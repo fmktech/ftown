@@ -699,3 +699,50 @@ test('one answer is enough after a lost record', async t => {
   await rounds();
   assert.deepEqual([await B.has(), await A.states(), await B.states()], ['three', { B: 'same' }, { A: 'same' }]);
 });
+
+// After an end for everyone, a computer can have a new skill of that name. It is weighed like any other, and "keep" keeps it.
+for (const how of ['shared', 'folder'] as const) for (const meanwhile of ['made', 'changed'] as const) for (const keep of ['here', 'A'] as const)
+  test(`a new ${how === 'shared' ? 'shared skill' : 'folder'} after a removal is not taken for the removal: A ${meanwhile} its own, B keeps ${keep === 'here' ? 'its own' : 'that of A'}`, async t => {
+    const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
+    await A.share('all');
+    await rounds();
+    if (meanwhile === 'changed') { away.add('A'); await A.edit('of A'); await A.now(); }
+    await B.end('remove', true);
+    await rounds();
+    await B.write('.claude/skills/pdf/SKILL.md', skill('of B'));
+    if (how === 'shared') await B.share();
+    await rounds();
+    if (meanwhile === 'made') { await A.write('.claude/skills/pdf/SKILL.md', skill('of A')); await A.share('all'); }
+    away.clear();
+    await rounds();
+    assert.deepEqual([await A.has(), await B.has()], ['of A', 'of B']);
+    assert.equal((await B.states()).A, 'here');
+    const found = (await B.listed()).skills.find(item => item.name === 'pdf' && item.sync)!.sync!.states.find(item => item.id === 'A')!;
+    assert.equal(found.removed, undefined);
+    const plan = await B.plan({ action: 'share', pick: keep });
+    assert.deepEqual([plan.action, plan.sync?.picked, plan.sync?.computers], ['share', keep === 'here' ? 'here' : 'there', 'all']);
+    await B.pick(keep);
+    await rounds();
+    const kept = keep === 'here' ? 'of B' : 'of A';
+    assert.deepEqual([await A.has(), await B.has(), await C.has()], [kept, kept, kept]);
+    assert.deepEqual([await A.states(), await B.states(), await C.states()], [{ B: 'same', C: 'same' }, { A: 'same', C: 'same' }, { A: 'same', B: 'same' }]);
+  });
+
+for (const keep of ['here', 'B'] as const) test(`asked on the computer that changed it: ${keep === 'here' ? 'keep it' : 'remove it'}, while the one that removed it has a new one`, async t => {
+  const { A, B, away, rounds } = await network(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  away.add('A');
+  await A.edit('of A');
+  await A.now();
+  await B.end('remove', true);
+  await B.write('.claude/skills/pdf/SKILL.md', skill('of B'));
+  away.clear();
+  await rounds();
+  const plan = await A.plan({ action: 'share', pick: keep });
+  assert.equal(plan.action, keep === 'here' ? 'share' : 'remove');
+  await A.pick(keep);
+  await rounds();
+  // The new one of B is nobody else's to decide.
+  assert.deepEqual([await A.has(), await B.has()], [keep === 'here' ? 'of A' : null, 'of B']);
+});
