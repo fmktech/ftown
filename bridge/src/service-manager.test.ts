@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { isManaged, managedNotice, restartCommand, serviceOf, type Launch } from './service-manager.js';
+import { isManaged, managedNotice, openFolderNotice, restartCommand, serviceOf, type Launch } from './service-manager.js';
 
 const launch = (more: Partial<Launch> = {}): Launch => ({ background: true, terminal: false, pid: 50, ppid: 40, platform: 'linux', cgroup: '0::/user.slice/user-1000.slice/session-3.scope', show: async () => { throw new Error('not asked'); }, ...more });
 
@@ -30,6 +30,8 @@ test('in a unit it asks which process is the main one; no answer is no proof', a
   assert.equal(serviceOf('0::/'), null);
   assert.match(managedNotice('2.0.0')!, /2\.0\.0 is available.*no terminal.*npx ftown@2\.0\.0 setup, then restart ftown or its service/);
   assert.equal(managedNotice(null), null);
+  assert.equal(openFolderNotice(null), null);
+  assert.equal(openFolderNotice('2.0.0'), 'ftown 2.0.0 is available. It does not update itself here, because other users of this computer can change ~/.ftown. Run: chmod 700 ~/.ftown');
 });
 
 test('the command to restart names the unit of this bridge, or there is none', async () => {

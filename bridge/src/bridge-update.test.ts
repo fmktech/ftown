@@ -214,6 +214,26 @@ test('no update runs to a version whose setup would refuse, also when that shows
   }
 });
 
+test('while others can change the folder of ftown there is a reason to read, no attempt, and it goes on once that is corrected', async () => {
+  const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps); let open = true;
+  f.deps.folderOpen = () => open;
+  for (let time = 0; time < 3; time++) await coordinator.checkAutomaticUpdate();
+  assert.deepEqual([f.effects, f.receipt(), coordinator.blockedByFolder], [[], null, '2.0.0']);
+  const status = await coordinator.snapshot(principal);
+  assert.deepEqual([status.blockedReason, status.openFolder, status.canUpdate, status.manualCommand, status.operation], ['setup_record', true, false, 'chmod 700 ~/.ftown', null]);
+  await assert.rejects(coordinator.request(principal, '2.0.0', id), { code: 'updates_disabled', message: /Other users of this computer can change ~\/\.ftown\. Run: chmod 700/ });
+  // Where the bridge does not update itself anyway, the command is the one for a setup by hand.
+  f.deps.support = () => 'unsupported_launch'; f.deps.managed = () => true; f.deps.setupRefusal = () => 'npx ftown@3.0.0 setup --repair';
+  const byHand = await coordinator.snapshot(principal);
+  assert.deepEqual([byHand.blockedReason, 'openFolder' in byHand, byHand.manualCommand], ['unsupported_launch', false, 'npx ftown@3.0.0 setup --repair']);
+  f.deps.support = () => null; f.deps.managed = () => false; f.deps.setupRefusal = () => null;
+  open = false;
+  const corrected = await coordinator.snapshot(principal);
+  assert.deepEqual([corrected.blockedReason, 'openFolder' in corrected, corrected.canUpdate, coordinator.blockedByFolder], [null, false, true, null]);
+  await coordinator.checkAutomaticUpdate();
+  assert.ok(f.effects.includes('shutdown'));
+});
+
 test('disabled automatic updates do not contact the registry', async () => {
   const f = fixture();
   f.deps.support = () => 'not_enabled';

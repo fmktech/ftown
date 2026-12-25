@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import * as pty from 'node-pty';
@@ -13,7 +13,7 @@ import type { UpdateReceipt } from './update-runtime-contract.js';
 const NEW = '999.0.0';
 /** What happens when the command of the new version is started: code before its own. */
 interface Broken { setup?: string; start?: string }
-interface Options { broken?: Broken; /** Code of the old bridge between the commit and its end. */ ending?: string; times?: Partial<Record<'end' | 'stop' | 'setup' | 'ready' | 'again', number>>; cwd?: string; background?: boolean; /** The old bridge changes its mind and goes on. */ cancel?: boolean; from?: string; to?: string }
+interface Options { broken?: Broken; /** Code of the old bridge between the commit and its end. */ ending?: string; times?: Partial<Record<'end' | 'stop' | 'setup' | 'ready' | 'again', number>>; cwd?: string; background?: boolean; /** HOME of the old bridge, when it is not the real path. */ link?: string; /** The old bridge changes its mind and goes on. */ cancel?: boolean; from?: string; to?: string }
 
 /** The real helper between a stand-in for the old bridge, which has its files, and the real bridges it starts. The package is this one with another number. */
 async function updated(t: TestContext) {
@@ -41,14 +41,14 @@ async function updated(t: TestContext) {
   helpers = () => processes(`${updates}/`);
   /** The bridge that a way back starts; the one of the new version has other options. */
   const backAgain = () => processes(f.installed, '--foreground --no-update --allow-updates')[0];
-  const run = async ({ broken = {}, ending = '', times = {}, cwd = f.root, background = true, from = old, to = NEW, cancel = false }: Options) => {
+  const run = async ({ broken = {}, ending = '', times = {}, cwd = f.root, background = true, from = old, to = NEW, cancel = false, link }: Options) => {
     const operationId = randomUUID(), jobDir = join(updates, operationId), modules = join(jobDir, 'install/node_modules'), packageRoot = join(modules, 'ftown'), code = join(f.ftown, 'cli/dist');
     const bridge = join(f.root, 'old-bridge.mjs');
     writeFileSync(bridge, `
-      import { cpSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { setTimeout as delay } from 'node:timers/promises';
+      import { cpSync, chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { setTimeout as delay } from 'node:timers/promises';
       const { prepareWithWayBack } = await import(${JSON.stringify(join(code, 'way-back.js'))});
       const { prepareHandoff, reserveUpdate, writeUpdateReceipt, HELPER_TIMES } = await import(${JSON.stringify(join(code, 'update-handoff.js'))});
-      const home = process.env.HOME, cli = join(home, '.ftown/cli'), now = new Date().toISOString();
+      const home = realpathSync(process.env.HOME), cli = join(home, '.ftown/cli'), now = new Date().toISOString();
       await reserveUpdate(home, ${JSON.stringify(operationId)});
       await writeUpdateReceipt(${JSON.stringify(updates)}, { schema: 1, bridgeId: ${JSON.stringify(bridgeId)}, operation: { id: ${JSON.stringify(operationId)}, targetVersion: '${to}', phase: 'restarting', startedAt: now, updatedAt: now, error: null } });
       const prepared = await prepareWithWayBack(${JSON.stringify(from)}, async () => {
@@ -79,7 +79,7 @@ async function updated(t: TestContext) {
       process.exit(0);`);
     mkdirSync(join(f.ftown, 'logs'), { recursive: true });
     const log = openSync(join(f.ftown, 'logs/bridge.log'), 'a', 0o600);
-    const child = fork(bridge, [], { cwd: f.root, execArgv: [], env: { ...f.env, NODE_OPTIONS: '', FTOWN_BACKGROUND_BRIDGE: '1' }, stdio: ['ignore', log, log, 'ipc'] });
+    const child = fork(bridge, [], { cwd: f.root, execArgv: [], env: { ...f.env, ...link && { HOME: link }, NODE_OPTIONS: '', FTOWN_BACKGROUND_BRIDGE: '1' }, stdio: ['ignore', log, log, 'ipc'] });
     const code_ = await new Promise(done => child.once('exit', (code, signal) => done(signal ?? code)));
     return { code: code_, jobDir };
   };
@@ -162,6 +162,21 @@ test('a bridge that is back is started once more when it crashes, and never when
     await f.done();
     assert.deepEqual([f.bridges(), f.log().match(again)?.length], [[], 1], how);
   }
+});
+
+test('in a home that is reached through a link, with a ~/.ftown that others may read, an update works and one that fails goes back', limit, async t => {
+  const f = await updated(t), link = join(f.root, 'link'), user = { HOME: link, USERPROFILE: link };
+  symlinkSync(join(f.root, 'home'), link); chmodSync(f.ftown, 0o755);
+  // Whoever uses this home finds the bridge with its own commands afterwards.
+  const stop = async () => { const stopped = await f.cli(['stop'], user); assert.deepEqual([stopped.code, f.bridges()], [0, []], stopped.output); };
+  await f.run({ link });
+  const { pid } = await f.ready(); await f.done(); await f.settled();
+  assert.deepEqual([f.folders().cli, f.receipt().phase], [NEW, 'succeeded']);
+  await stop();
+  await f.run({ link, from: NEW, to: '999.0.1', broken: { start: 'process.exit(1);' } });
+  assert.equal((await f.ready(pid)).version, NEW); await f.done(); await f.settled();
+  assert.deepEqual([f.folders().cli, f.receipt().phase], [NEW, 'failed']);
+  await stop();
 });
 
 test('the old bridge is told to end when it hangs, and its folder may be gone', limit, async t => {

@@ -96,6 +96,21 @@ it("tells what became of a failed update, until that version or a newer one is i
   expect(screen.getByText("Update failed")).toBeTruthy();
 });
 
+it("says that others can change the folder of ftown, with the one command that corrects it", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined); vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const status = { ...view.status!, canUpdate: false, blockedReason: "setup_record" as const, openFolder: true as const, manualCommand: "chmod 700 ~/.ftown" };
+  const { rerender } = render(<BridgeUpdatesDialog {...props} view={{ ...view, status }} />);
+  expect(screen.getByText("Update available")).toBeTruthy();
+  expect(screen.getByText("Other users of Workstation can change ~/.ftown, so ftown does not update itself there. Run this on Workstation, then check again:")).toBeTruthy();
+  expect(screen.getAllByText("chmod 700 ~/.ftown")).toHaveLength(1); expect(screen.queryByText(/npx ftown/)).toBeNull(); expect(screen.queryByText(/set up by a newer version/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Update and restart" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("chmod 700 ~/.ftown"));
+  // Only this one command is ever shown.
+  rerender(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...status, manualCommand: "chmod 777 ~/.ftown" } }} />);
+  expect(screen.queryByText(/chmod 777/)).toBeNull(); expect(screen.getByText("chmod 700 ~/.ftown")).toBeTruthy();
+});
+
 it("names both steps for a bridge that does not update itself, and is calm when there is nothing to do", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined); vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
   const status = { ...view.status!, canUpdate: false, blockedReason: "unsupported_launch" as const, serviceManager: true as const, restartCommand: "sudo systemctl restart ftown-bridge" };

@@ -40,6 +40,8 @@ async function readBounded(url: string, limit: number, signal: AbortSignal): Pro
   }
   return Buffer.concat(chunks);
 }
+/** By the real path of the home, which may be reached through a link. */
+const updatesFolder = async () => join(await realpath(process.env.HOME ?? ''), '.ftown', 'updates');
 async function secureDir(path: string): Promise<void> {
   const s = await lstat(path);
   if (!s.isDirectory() || s.isSymbolicLink() || (typeof process.getuid === 'function' && s.uid !== process.getuid()) || (s.mode & 0o077) !== 0) throw new Error('Unsafe update directory');
@@ -111,7 +113,7 @@ export function createUpdateReleaseApi(overrides: Partial<ReleaseDependencies> =
         dist: { tarball: release.tarballUrl, integrity: release.integrity }, engines: { node: release.nodeEngine } }, deps.nowNode);
       if (!UUID.test(options.operationId) || compareStableVersions(safe.version, await deps.currentVersion()) <= 0) throw new Error('Invalid update target');
       const root = resolve(options.stagingRoot);
-      if (root !== options.stagingRoot || root !== join(process.env.HOME ?? '', '.ftown', 'updates')) throw new Error('Invalid staging root');
+      if (root !== options.stagingRoot || root !== await updatesFolder()) throw new Error('Invalid staging root');
       await mkdir(root, { recursive: true, mode: 0o700 }); await secureDir(root);
       const jobDir = join(root, options.operationId); await mkdir(jobDir, { mode: 0o700 });
       try {
@@ -145,7 +147,7 @@ export function createUpdateReleaseApi(overrides: Partial<ReleaseDependencies> =
     },
     async discardPreparedRelease(prepared) {
       const job = resolve(prepared.jobDir); const root = dirname(job);
-      if (job !== prepared.jobDir || root !== join(process.env.HOME ?? '', '.ftown', 'updates') || !UUID.test(prepared.operationId)
+      if (job !== prepared.jobDir || root !== await updatesFolder() || !UUID.test(prepared.operationId)
         || job !== join(root, prepared.operationId)) throw new Error('Invalid staging ownership');
       await secureDir(root); await secureDir(job);
       const owner = JSON.parse(await readFile(join(job, 'owner.json'), 'utf8')) as { operationId?: string; version?: string };

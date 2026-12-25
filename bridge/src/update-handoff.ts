@@ -25,6 +25,18 @@ function assertOwnDir(path: string): void {
   const s = lstatSync(path);
   if (!s.isDirectory() || s.isSymbolicLink() || (process.getuid && s.uid !== process.getuid())) throw new Error('Unsafe update directory');
 }
+/** The one command that corrects it; nobody but the user changes the rights. */
+export const CLOSE_FOLDER = 'chmod 700 ~/.ftown';
+const OPEN_FOLDER = `Other users of this computer can change ~/.ftown. Run: ${CLOSE_FOLDER}`;
+/** Whether others may write to ~/.ftown, where the program lies. That they may read it is fine: what is private there has rights of its own. */
+export function isFolderOpen(home: string): boolean {
+  try { return process.platform !== 'win32' && (lstatSync(join(realpathSync(home), '.ftown')).mode & 0o022) !== 0; } catch { return false; }
+}
+/** What an update asks of ~/.ftown. */
+function assertUpdateDir(path: string): void {
+  assertOwnDir(path);
+  if (isFolderOpen(dirname(path))) throw new Error(OPEN_FOLDER);
+}
 function privateRead(path: string): unknown {
   const s = lstatSync(path);
   if (!s.isFile() || s.isSymbolicLink() || (s.mode & 0o077) || (process.getuid && s.uid !== process.getuid()) || s.size > 65_536) throw new Error('Unsafe update file');
@@ -46,7 +58,7 @@ function parseLock(value: unknown): Lock {
 function lockPath(home: string): string { return join(home, '.ftown', 'update-reservation.json'); }
 function checkHome(home: string): void {
   if (!home || resolve(home) !== home || realpathSync(home) !== home) throw new Error('Invalid update home');
-  privateDir(join(home, '.ftown'));
+  mkdirSync(join(home, '.ftown'), { recursive: true, mode: 0o700 }); assertUpdateDir(join(home, '.ftown'));
 }
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false; throw new Error('Cannot verify update owner'); }
@@ -281,14 +293,14 @@ export async function prepareHandoff(prepared: PreparedRelease, restart: Restart
     withLockGuard(restart.home, () => {
       const current = readLock(restart.home);
       if (!current || current.ownerPid !== process.pid || current.operationId !== lock.operationId || current.token !== lock.token) throw new Error('Update reservation ownership lost');
-      atomic(lockPath(restart.home), { ...lock, ownerPid: helper.pid! });
+      atomic(lockPath(restart.home), { ...lock, ownerPid: helper.pid! }, assertUpdateDir);
     });
     const context: Context = { protocol: 1, operationId: prepared.operationId, targetVersion: prepared.targetVersion, bridgeId: restart.bridgeId,
       ownerId: restart.ownerId, endpointId: restart.endpointId, token: lock.token, helperPid: helper.pid, home: restart.home, jobDir: prepared.jobDir };
     atomic(join(prepared.jobDir, 'context.json'), context);
     const pending = awaitMessage(helper, 'prepared', prepared.operationId, lock.token, signal);
     const launchEnv = selectUpdateLaunchEnvironment(process.env);
-    await Promise.all([pending, sendMessage(helper, { type: 'prepare', prepared, restart, oldPid: process.pid, token: lock.token, launchEnv, times, logged: output !== 'ignore' })]);
+    await Promise.all([pending, sendMessage(helper, { type: 'prepare', prepared, restart, oldPid: process.pid, token: lock.token, launchEnv, userHome: process.env.HOME, times, logged: output !== 'ignore' })]);
     let cancelled = false;
     return {
       async commit() {
@@ -350,6 +362,7 @@ async function endChild(child: ChildProcess, stop: number): Promise<void> {
   signal('SIGKILL');
   while (!await endsWithin(child, 60_000)) signal('SIGKILL');
 }
+const sameFolder = (path: unknown, real: string): path is string => { try { return typeof path === 'string' && realpathSync(path) === real; } catch { return false; } };
 interface WayBack { goBack(version: string, home: string): { version: string } | 'data' | 'nothing' }
 async function quietly(what: string, action: () => unknown): Promise<void> {
   try { await action(); } catch (error) { console.error(`[Update] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
@@ -397,13 +410,14 @@ async function helperMain(): Promise<void> {
   }
   const supplied = initial.launchEnv as Record<string, unknown> | undefined;
   const plain: NodeJS.ProcessEnv = supplied && typeof supplied === 'object' ? selectUpdateLaunchEnvironment(supplied) : {};
-  plain.HOME = restart.home; plain.PATH ??= `${dirname(process.execPath)}:/usr/bin:/bin`;
+  // As the user has it, also when it is a link: `ftown stop` looks for the bridge of that path, and ftown knows its own links by it.
+  plain.HOME = sameFolder(initial.userHome, restart.home) ? initial.userHome : restart.home; plain.PATH ??= `${dirname(process.execPath)}:/usr/bin:/bin`;
   const env: NodeJS.ProcessEnv = { ...plain, FTOWN_UPDATE_CONTEXT: join(p.jobDir, 'context.json'), FTOWN_UPDATE_CAPABILITY: token };
   const mark = restart.background ? { FTOWN_BACKGROUND_BRIDGE: '1' } : { FTOWN_STARTED_BY_UPDATE: '1' };
   const output = 'inherit' as const, log = initial.logged ? ' The log is on the selected computer: ~/.ftown/logs/bridge.log' : '';
   // The folder the bridge was started in can be gone, for example a worktree.
   const cwd = () => existsSync(restart.cwd) ? restart.cwd : restart.home;
-  const args = ['start', '--allow-updates', '--data-dir', restart.dataDir, '--api-url', restart.apiUrl, ...restart.mode !== 'workspace' ? ['--bridge-id', restart.bridgeId] : [], ...restart.mode === 'local' ? ['--local'] : []];
+  const args = ['start', '--allow-updates', '--data-dir', join(plain.HOME, '.ftown', 'data'), '--api-url', restart.apiUrl, ...restart.mode !== 'workspace' ? ['--bridge-id', restart.bridgeId] : [], ...restart.mode === 'local' ? ['--local'] : []];
   const setup = async (...more: string[]) => {
     const child = spawn(process.execPath, [p.packageEntry, 'setup', ...more], { cwd: cwd(), env, stdio: ['ignore', output, output], shell: false, detached: true });
     try { await waitForUpdateChild(child, () => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }, times.setup, 5_000); }

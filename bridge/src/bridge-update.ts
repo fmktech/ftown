@@ -4,6 +4,7 @@ import type { BridgeUpdateAccepted, BridgeUpdateBlock, BridgeUpdateErrorCode, Br
 import type { PreparedHandoff, PreparedRelease, RestartDescriptor, StableRelease, UpdateReceipt, UpdateReservation } from './update-runtime-contract.js';
 import { UpdateAdmission, UpdateResponseTicket } from './update-admission.js';
 import { supportsNode } from './update-release.js';
+import { CLOSE_FOLDER } from './update-handoff.js';
 import { UpdateNotBegun } from './way-back.js';
 
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -37,6 +38,8 @@ export interface BridgeUpdateDependencies {
   tried?(version: string): boolean;
   /** The command that corrects the setup here when the setup of `target` would refuse, or null. */
   setupRefusal(target: string): string | null;
+  /** Whether others can change ~/.ftown. */
+  folderOpen?(): boolean;
   busy(): Promise<boolean>;
   authorize(principal: VerifiedPrincipal, permission: 'read' | 'control'): Promise<void>;
   resolve(signal: AbortSignal): Promise<StableRelease>;
@@ -96,6 +99,12 @@ export class BridgeUpdateCoordinator {
   get waiting(): string | null {
     return this.deps.managed?.() && this.deps.support() === 'unsupported_launch' && this.latest && compareVersions(this.latest.version, this.deps.currentVersion) > 0 ? this.latest.version : null;
   }
+  /** A newer version that waits until others can no longer change ~/.ftown. */
+  get blockedByFolder(): string | null {
+    return !this.deps.support() && this.deps.folderOpen?.() && this.latest && compareVersions(this.latest.version, this.deps.currentVersion) > 0 ? this.latest.version : null;
+  }
+  /** The command without which an update to this version would be refused. */
+  private correction(version: string): string | null { return this.deps.folderOpen?.() ? CLOSE_FOLDER : this.deps.setupRefusal(version); }
   private active(): boolean { return this.operation !== null && ['staging', 'prepared', 'restarting'].includes(this.operation.phase); }
   async snapshot(principal: VerifiedPrincipal, refresh = false): Promise<BridgeUpdateStatus> {
     await this.deps.authorize(principal, 'read');
@@ -106,13 +115,13 @@ export class BridgeUpdateCoordinator {
     let control = true;
     try { await this.deps.authorize(principal, 'control'); } catch { control = false; }
     const available = !!latest && compareVersions(latest.version, this.deps.currentVersion) > 0;
-    const correct = available ? this.deps.setupRefusal(latest.version) : null;
+    const correct = !available ? null : this.deps.support() ? this.deps.setupRefusal(latest.version) : this.correction(latest.version);
     const blockedReason: BridgeUpdateBlock = !control ? 'permission_denied' : this.deps.support() ??
       (this.active() || this.deps.admission.isFrozen ? 'in_progress' : latest && !supportsNode(latest.nodeEngine, this.deps.nodeVersion ?? process.versions.node) ? 'node_incompatible' : correct ? 'setup_record' : busy ? 'busy' : !latest ? 'release_unavailable' : null);
     return { schema: 1, bridgeId: this.deps.bridgeId, currentVersion: this.deps.currentVersion,
       latestVersion: latest?.version ?? null, ...(latest ? { currentNodeVersion: this.deps.nodeVersion ?? process.versions.node, requiredNodeEngine: latest.nodeEngine } : {}), checkedAt: this.checkedAt === null ? null : new Date(this.checkedAt).toISOString(),
       availability: latest ? available ? 'available' : 'current' : 'unknown', canUpdate: available && blockedReason === null,
-      blockedReason, ...(blockedReason === 'unsupported_launch' && this.deps.managed?.() && { serviceManager: true as const, ...(this.deps.restartCommand?.() && { restartCommand: this.deps.restartCommand()! }) }), operation: this.operation && { ...this.operation }, manualCommand: correct ?? `npx ftown@${available ? latest.version : this.deps.currentVersion} setup` };
+      blockedReason, ...(blockedReason === 'setup_record' && correct === CLOSE_FOLDER && { openFolder: true as const }), ...(blockedReason === 'unsupported_launch' && this.deps.managed?.() && { serviceManager: true as const, ...(this.deps.restartCommand?.() && { restartCommand: this.deps.restartCommand()! }) }), operation: this.operation && { ...this.operation }, manualCommand: correct ?? `npx ftown@${available ? latest.version : this.deps.currentVersion} setup` };
   }
   async request(principal: VerifiedPrincipal, targetVersion: string, operationId: string): Promise<{ accepted: BridgeUpdateAccepted; ticket: UpdateResponseTicket | null }> {
     if (!versionPattern.test(targetVersion) || !uuidPattern.test(operationId)) throw failure('invalid_update_request', 'Invalid update request');
@@ -134,7 +143,9 @@ export class BridgeUpdateCoordinator {
       const release = await this.latestRelease(true);
       if (!release) throw failure('release_unavailable', 'Stable release is unavailable');
       if (!supportsNode(release.nodeEngine, this.deps.nodeVersion ?? process.versions.node)) throw failure('node_incompatible', 'This release requires a different Node version');
-      if (this.deps.setupRefusal(release.version)) throw failure('updates_disabled', 'A newer version was set up on this computer; correct its setup first');
+      const correct = this.correction(release.version);
+      if (correct === CLOSE_FOLDER) throw failure('updates_disabled', `Other users of this computer can change ~/.ftown. Run: ${correct}`);
+      if (correct) throw failure('updates_disabled', 'A newer version was set up on this computer; correct its setup first');
       if (await this.deps.busy()) throw failure('bridge_busy', 'Waiting for sessions to be safe to restart');
       if (release.version !== targetVersion || compareVersions(targetVersion, this.deps.currentVersion) <= 0)
         throw failure('update_target_changed', 'The selected release is no longer available');
@@ -172,7 +183,7 @@ export class BridgeUpdateCoordinator {
     const release = await this.latestRelease(true);
     if (!release || compareVersions(release.version, this.deps.currentVersion) <= 0 ||
         !supportsNode(release.nodeEngine, this.deps.nodeVersion ?? process.versions.node) ||
-        this.deps.tried?.(release.version) || this.deps.setupRefusal(release.version) || await this.deps.busy() || unavailable()) return;
+        this.deps.tried?.(release.version) || this.correction(release.version) || await this.deps.busy() || unavailable()) return;
     const now = new Date(this.now()).toISOString();
     const operation: BridgeUpdateOperation = { id: randomUUID(), targetVersion: release.version, phase: 'staging',
       startedAt: now, updatedAt: now, error: null };
@@ -202,11 +213,11 @@ export class BridgeUpdateCoordinator {
       this.deps.admission.freeze();
       await this.deps.admission.drain(15_000);
       await authorize();
-      if (this.deps.support() || this.deps.setupRefusal(operation.targetVersion) || await this.deps.busy()) throw new Error('Bridge is unavailable');
+      if (this.deps.support() || this.correction(operation.targetVersion) || await this.deps.busy()) throw new Error('Bridge is unavailable');
       handoff = await this.deps.prepareHandoff(prepared, this.deps.restart, AbortSignal.timeout(15_000));
       await this.transition(operation, 'prepared');
       await authorize();
-      if (this.deps.support() || this.deps.setupRefusal(operation.targetVersion) || await this.deps.busy()) throw new Error('Bridge is unavailable');
+      if (this.deps.support() || this.correction(operation.targetVersion) || await this.deps.busy()) throw new Error('Bridge is unavailable');
       await this.transition(operation, 'restarting');
       await authorize();
       await handoff.commit();

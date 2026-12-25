@@ -34,6 +34,8 @@ export interface BridgeUpdateStatus {
   availability: 'current' | 'available' | 'unknown';
   canUpdate: boolean;
   blockedReason: BridgeUpdateBlock;
+  /** With `setup_record`: not the setup is the reason, but that others can change ~/.ftown; `manualCommand` corrects it. */
+  openFolder?: true;
   /** With `unsupported_launch`: a service manager runs the bridge, so after `manualCommand` the service has to be restarted. */
   serviceManager?: true;
   /** Display/copy only, with `serviceManager`: restarts exactly the unit of this bridge. Missing when it is not known for certain. */
