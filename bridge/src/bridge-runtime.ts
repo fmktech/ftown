@@ -1638,9 +1638,11 @@ program
           for (const result of drained) if (result.status === 'rejected') throw result.reason;
         } finally {
           cleanupPointer();
-          // node-datachannel module-level cleanup — avoids the native crash-on-exit race.
-          try { ndcCleanup(); } catch { /* native lib already torn down */ }
-          await security.close();
+          // Last, because a crash in the native library would skip everything after it.
+          try { await security.close(); } finally {
+            // node-datachannel module-level cleanup — avoids the native crash-on-exit race.
+            try { ndcCleanup(); } catch { /* native lib already torn down */ }
+          }
         }
       })();
       return shutdownRun;

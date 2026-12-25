@@ -268,11 +268,20 @@ export class PeerOutbox {
   private retryLater(row: Row, reason: 'unconfirmed' | 'waiting'): void {
     const delay = Math.min(RETRY_MIN_MS * 2 ** Math.min(row.attempts, 10), RETRY_MAX_MS);
     this.db.prepare('UPDATE outbox SET attempts=attempts+1, next_at=? WHERE id=?').run(this.now() + delay, row.id);
-    const timer = setTimeout(() => { this.timers.delete(timer); this.pump(row.owner); }, delay + 50);
-    timer.unref();
-    this.timers.add(timer);
+    if (!this.stopped) this.pumpAfter(row, delay + 50); // close() waits for attempts, and no timer may outlive it
     this.settle(waiter => waiter.row === row.id, { state: 'queued', reason });
     this.settle(waiter => waiter.lane === row.lane, { state: 'queued', reason: 'waiting' });
+  }
+
+  private pumpAfter(row: Row, delay: number): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      // The wait is over, whatever the computer's clock says: it may have been set back meanwhile.
+      this.db.prepare('UPDATE outbox SET next_at=0 WHERE id=? AND attempts=?').run(row.id, row.attempts + 1);
+      this.pump(row.owner);
+    }, delay);
+    timer.unref();
+    this.timers.add(timer);
   }
 
   private async attempt(row: Row): Promise<void> {

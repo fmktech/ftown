@@ -11,6 +11,7 @@ import {
   type DirectMessage,
   type SignalMessage,
 } from './contract.js';
+import { retainChannel } from '../webrtc-channels.js';
 
 /** Minimal structural view of a node-datachannel DataChannel (injectable for tests). */
 export interface DirectDataChannel {
@@ -239,6 +240,7 @@ class DirectPeer {
 
   private bindDataChannel(dc: DirectDataChannel): void {
     this.dc = dc;
+    retainChannel(dc, () => this.manager.teardown(this.pairId));
     if (!this.manager.security) { this.manager.teardown(this.pairId); return; }
     this.secure = new EncryptedPeerChannel(this.manager.security, { transport: 'webrtc', channel: `direct:webrtc:${this.manager.bridgeId}:${this.pairId}`,
       bridgeId: this.manager.bridgeId, pairId: this.pairId }, json => { if (dc.isOpen()) dc.sendMessage(json); },
@@ -247,7 +249,6 @@ class DirectPeer {
       if (typeof msg !== 'string') return;
       return this.secure?.receive(msg);
     });
-    dc.onClosed(() => this.manager.teardown(this.pairId));
     dc.onError(() => this.manager.teardown(this.pairId));
     if (dc.isOpen()) this.startKeepalive();
     else dc.onOpen(() => this.startKeepalive());

@@ -4,10 +4,16 @@ import { PeerConnection, type DataChannel } from 'node-datachannel';
 import { STUN_SERVERS } from '../direct-transport/contract.js';
 import type { PeerPqIdentity } from '../peer-pq-identity.js';
 import { openPeerDataStream } from '../peer-tls-channel.js';
+import { retainChannel } from '../webrtc-channels.js';
 import { nativePeerCertificate, nativeTlsProfile, NativeWire } from './native-client-tls.js';
 
 const channelName = 'ftown-remote-enrollment';
 const enrollmentAlpn = 'ftown-native-enrollment/1';
+
+function discard(channel: DataChannel): void {
+  retainChannel(channel);
+  channel.close();
+}
 
 export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: boolean, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -32,7 +38,7 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
       : 'No direct path. Public ICE is disabled. Use a private VPN or opt in on both devices.'));
     const bind = (candidate: DataChannel) => {
       if (dc || candidate.getLabel() !== channelName) {
-        candidate.close();
+        discard(candidate);
         return;
       }
       dc = candidate;
@@ -50,7 +56,7 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
       }
     });
     if (server) pc.onDataChannel(bind);
-    else pc.onDataChannel(candidate => candidate.close());
+    else pc.onDataChannel(discard);
     if (!server) {
       // Create the channel after registering the gathering callback below.
       queueMicrotask(() => {
