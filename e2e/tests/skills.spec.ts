@@ -1,0 +1,103 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, lstat, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, type Page } from "@playwright/test";
+import { login, waitForBridgeOnline } from "../helpers/app";
+import { BRIDGE_HOME, E2E_DIR } from "../helpers/config";
+import { test } from "../helpers/fixtures";
+
+const memberHome = process.env.E2E_SECOND_BRIDGE_HOME ?? join(E2E_DIR, ".bridge-home-2");
+const exists = (path: string) => lstat(path).then(() => true, () => false);
+
+/** The Skills page, with both computers answered. */
+async function openSkills(page: Page) {
+  await page.getByRole("button", { name: "Computers", exact: true }).click();
+  const computers = page.getByRole("dialog", { name: "Computers" });
+  for (const name of ["E2E Writer", "E2E Member"]) {
+    await expect(computers.getByRole("region", { name, exact: true }).getByText("Direct connection", { exact: true })).toBeVisible({ timeout: 45_000 });
+  }
+  await computers.getByRole("button", { name: "Skills", exact: true }).click();
+  const skills = page.getByRole("dialog", { name: "Skills", exact: true });
+  await expect(skills.getByRole("status").first()).toContainText("on 2 computers", { timeout: 30_000 });
+  return skills;
+}
+
+test("a skill is deleted on two computers and comes back to exactly the places it was in", async ({ page }) => {
+  test.setTimeout(180_000);
+  const id = randomUUID().slice(0, 8), name = `e2e-delete-${id}`, neighbour = `e2e-stays-${id}`;
+  const files = { "SKILL.md": `---\nname: ${name}\ndescription: Checks deleting ${id}\n---\nBody of ${id}\n`, "scripts/run.sh": `#!/bin/sh\necho ${id}\n` };
+  const folder = (home: string, skill = name) => join(home, ".claude/skills", skill);
+  const link = join(BRIDGE_HOME, ".agents/skills", name);
+  const intact = async (home: string) => {
+    for (const [path, content] of Object.entries(files)) expect(await readFile(join(folder(home), path), "utf8")).toBe(content);
+    expect((await stat(join(folder(home), "scripts/run.sh"))).mode & 0o777).toBe(0o755);
+  };
+  const write = async (path: string) => {
+    await mkdir(join(path, "scripts"), { recursive: true });
+    await writeFile(join(path, "SKILL.md"), files["SKILL.md"]);
+    await writeFile(join(path, "scripts/run.sh"), files["scripts/run.sh"], { mode: 0o755 });
+  };
+  try {
+    // The writer reads it from a second place too, through a link; another skill lies beside it.
+    for (const home of [BRIDGE_HOME, memberHome]) await write(folder(home));
+    await mkdir(join(BRIDGE_HOME, ".agents/skills"), { recursive: true });
+    await symlink(folder(BRIDGE_HOME), link);
+    await mkdir(folder(BRIDGE_HOME, neighbour));
+    await writeFile(join(folder(BRIDGE_HOME, neighbour), "SKILL.md"), `---\nname: ${neighbour}\ndescription: Stays\n---\n`);
+
+    await login(page);
+    await waitForBridgeOnline(page);
+    const skills = await openSkills(page);
+    const row = skills.getByRole("rowheader").filter({ has: page.getByText(name, { exact: true }) });
+    await expect(row).toBeVisible();
+
+    // The confirmation names every folder on every computer. Until the button is pressed, nothing happens.
+    await skills.getByRole("button", { name: `Delete ${name}`, exact: true }).click();
+    const erase = page.getByRole("dialog", { name: `Delete “${name}”?`, exact: true });
+    const onWriter = erase.getByRole("region", { name: "E2E Writer", exact: true }), onMember = erase.getByRole("region", { name: "E2E Member", exact: true });
+    await expect(onWriter.getByRole("listitem")).toHaveCount(2);
+    await expect(onWriter).toContainText(`.claude/skills/${name}`);
+    await expect(onWriter).toContainText(`.agents/skills/${name}`);
+    await expect(onMember).toContainText(`.claude/skills/${name}`);
+    for (const home of [BRIDGE_HOME, memberHome]) await intact(home);
+    await erase.getByRole("button", { name: "Delete on 2 computers", exact: true }).click();
+    const erased = page.getByRole("dialog", { name: "Deleted", exact: true });
+    await expect(erased).toBeVisible({ timeout: 30_000 });
+    for (const path of [folder(BRIDGE_HOME), link, folder(memberHome)]) expect(await exists(path), path).toBe(false);
+    expect(await exists(join(folder(BRIDGE_HOME, neighbour), "SKILL.md"))).toBe(true);
+    await erased.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await expect(skills.getByRole("rowheader").filter({ has: page.getByText(neighbour, { exact: true }) })).toBeVisible();
+
+    // Back on one computer, from the list of deleted skills.
+    await skills.getByText(/^Deleted skills \(\d+\)$/).click();
+    const deleted = skills.locator("details.skill-earlier").filter({ hasText: name });
+    await deleted.getByText(name, { exact: true }).click();
+    await deleted.getByRole("combobox", { name: /^Computer for the version of / }).selectOption({ label: "E2E Writer" });
+    await deleted.getByRole("button", { name: new RegExp(`^Bring back ${name} of `) }).click();
+    const back = page.getByRole("dialog", { name: new RegExp(`^Bring back the “${name}” of `) });
+    await expect(back).toContainText(`.agents/skills/${name}`);
+    await back.getByRole("button", { name: "Bring back", exact: true }).click();
+    const returned = page.getByRole("dialog", { name: "Brought back", exact: true });
+    await expect(returned).toBeVisible({ timeout: 30_000 });
+    await intact(BRIDGE_HOME);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readlink(link)).toBe(folder(BRIDGE_HOME));
+    expect(await exists(folder(memberHome))).toBe(false);
+    await returned.getByRole("button", { name: "Close", exact: true }).click();
+
+    // The other computer gets its own back from the details of the skill, which is in the list again.
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    await row.getByRole("button").click();
+    const details = skills.getByRole("region", { name, exact: true });
+    await details.getByText(/^Earlier versions/).click();
+    await details.getByRole("button", { name: new RegExp(`^Bring back ${name} of .* on E2E Member$`) }).click();
+    await back.getByRole("button", { name: "Bring back", exact: true }).click();
+    await expect(returned).toBeVisible({ timeout: 30_000 });
+    await intact(memberHome);
+    await intact(BRIDGE_HOME);
+  } finally {
+    await rm(link, { force: true });
+    for (const path of [folder(BRIDGE_HOME), folder(memberHome), folder(BRIDGE_HOME, neighbour)]) await rm(path, { recursive: true, force: true });
+  }
+});
