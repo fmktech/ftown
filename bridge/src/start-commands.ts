@@ -104,8 +104,9 @@ export function beginUpgrade(home = homedir(), version = packageVersion(), clock
         // Preserve failed content until it has been verified for safe cleanup.
         if (existsSync(runtime)) renameSync(runtime, join(backup, 'failed-cli'));
         cpSync(savedRuntime, runtime, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
-        const previous = JSON.parse(readFileSync(join(backup, 'setup-state.json'), 'utf8')) as { schema: 1; packageVersion?: string; completedMigrations: string[] };
+        const previous = JSON.parse(readFileSync(join(backup, 'setup-state.json'), 'utf8')) as { schema: 1; packageVersion?: string; completedMigrations: string[]; startedMigrations?: string[] };
         previous.completedMigrations = [...new Set([...previous.completedMigrations, ...after.completedMigrations])];
+        if (after.startedMigrations) previous.startedMigrations = after.startedMigrations;
         const temporary = join(backup, 'restore-state.json');
         writeFileSync(temporary, JSON.stringify(previous, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
         renameSync(temporary, state);
@@ -160,6 +161,9 @@ async function spawnCommand(command: string, args: string[], env: NodeJS.Process
     child.once('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
   });
 }
+
+/** The same command by the installed version, with the same process id where that is possible. */
+export const runAgain = (entry: string, argv: string[]): Promise<number> => spawnCommand(process.execPath, [entry, ...argv], process.env);
 
 async function reserveStartupUpgrade(args: string[]): Promise<UpgradeTransaction> {
   const dataDir = startupDataDir(args);
@@ -217,7 +221,7 @@ export async function runStart(argv: string[], deps: StartDependencies = depende
       const currentBridge = await deps.loadBridge();
       // An upgrade needs a complete setup to go back to. The bridge tells what to do.
       if (notice) {
-        console.warn('ftown: not upgraded, because the setup record needs a correction first.');
+        console.warn('ftown: not upgraded, because the setup needs a correction first.');
         return currentBridge.runBridge(args, 'ftown start');
       }
       const transaction = await (deps.beginUpgrade ?? reserveStartupUpgrade)(args);

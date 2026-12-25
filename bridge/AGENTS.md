@@ -50,6 +50,13 @@ A user can go back to an older version, and a bridge starts when only the number
 Change a format in `~/.ftown` or in the data folder in a way that an older version cannot read only together with a new
 migration id in `src/setup-migrations.ts` and `SETUP_MIGRATION_IDS`: an older version refuses to start when it finds an id
 that it does not know. Most stores have no version number of their own and do not notice it themselves.
+A test in `src/setup-migrations.test.ts` fails when the number of a stored format goes up without a new id.
+
+### Folders of the installed version
+
+`src/runtime-folders.ts` is the only place that gives the folders beside `~/.ftown/cli` a name. A setup fills `cli-next` and
+exchanges it for `cli` by two renames, so `~/.ftown` always holds a whole version. The launchers and a start find it when a setup
+was killed in between. Code that runs around the exchange loads its modules before it: afterwards its own folder can have another name.
 
 ### Home folder in tests
 

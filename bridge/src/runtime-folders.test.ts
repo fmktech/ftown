@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { isolatedEnv } from '../../scripts/test-env/real-config-env.mjs';
+import { installFtownCommandCli } from './install-ftown-command-cli.js';
+import { CLI_LAUNCHERS, REQUIRED_RUNTIME_FILES, RUNTIME_DIRECTORIES } from './installation-manifest.js';
+import { clearFolder, entryAfterExchange, finishExchange, runtimeFolder, wholeVersion, type RuntimeFolder } from './runtime-folders.js';
+import { acquireSetupLock } from './setup-state.js';
+
+const unix = { skip: process.platform === 'win32' };
+function fixture(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ftown-folders-'))), home = join(root, "user's home"), ftown = join(home, '.ftown');
+  mkdirSync(home);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  /** A package whose command prints its version and what it was asked. */
+  const release = (version: string) => {
+    const at = join(root, `package-${version}`);
+    for (const file of REQUIRED_RUNTIME_FILES) { mkdirSync(join(at, file, '..'), { recursive: true }); writeFileSync(join(at, file), `export const NAME = 1;`); }
+    for (const folder of RUNTIME_DIRECTORIES) { mkdirSync(join(at, folder), { recursive: true }); writeFileSync(join(at, folder, 'asset'), version); }
+    writeFileSync(join(at, 'package.json'), JSON.stringify({ name: 'ftown', version, type: 'module' }));
+    writeFileSync(join(at, 'dist/ftown-cli.js'), `console.log([${JSON.stringify(version)}, ...process.argv.slice(2)].join(' '));`);
+    return at;
+  };
+  const folder = (name: RuntimeFolder) => runtimeFolder(name, home);
+  const run = (launcher = 'ftown', ...args: string[]) => execFileSync(join(ftown, launcher), args, { encoding: 'utf8', env: isolatedEnv(home, { PATH: `${join(process.execPath, '..')}:${process.env.PATH}` }), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  /** What every folder holds: a version, 'broken' or nothing. */
+  const folders = () => Object.fromEntries((['cli', 'next', 'previous', 'saved', 'failed'] as const).filter(name => existsSync(folder(name))).map(name => [name, wholeVersion(folder(name)) ?? 'broken']));
+  return { root, home, ftown, release, folder, folders, run, install: (version: string, checkpoint?: (step: string) => void) => installFtownCommandCli(release(version), home, checkpoint) };
+}
+const stop = (at: string) => (step: string) => { if (step === at) throw new Error(`stopped at ${at}`); };
+
+test('a setup that stops while it copies leaves the installed version as it was', t => {
+  const f = fixture(t); f.install('1.0.0');
+  const next = f.release('2.0.0');
+  writeFileSync(join(next, 'package.json'), JSON.stringify({ name: 'ftown', version: '2.0.0', dependencies: { 'not-there': '1' } }));
+  assert.throws(() => installFtownCommandCli(next, f.home), /Missing production dependency/);
+  assert.deepEqual(f.folders(), { cli: '1.0.0' });
+});
+
+for (const [step, during, after] of [
+  ['copied', { cli: '1.0.0', next: '2.0.0' }, '1.0.0'],
+  ['away', { next: '2.0.0', previous: '1.0.0' }, '1.0.0'],
+  ['there', { cli: '2.0.0', previous: '1.0.0' }, '2.0.0'],
+] as const) test(`stopped at "${step}" every launcher still runs a whole version, and the next setup goes on from there`, unix, t => {
+  const f = fixture(t); f.install('1.0.0');
+  assert.throws(() => f.install('2.0.0', stop(step)), /stopped/);
+  assert.deepEqual(f.folders(), during);
+  for (const { path, group } of CLI_LAUNCHERS) assert.equal(f.run(path, 'a b'), [after, ...group ? [group] : [], 'a b'].join(' '));
+  finishExchange(f.home);
+  assert.equal(wholeVersion(f.folder('cli')), after);
+  f.install('3.0.0');
+  assert.equal(f.run(), '3.0.0');
+});
+
+test('launchers never exist half written: a failure leaves the old ones, and a setup writes them beside', unix, t => {
+  const f = fixture(t); f.install('1.0.0');
+  const before = statSync(join(f.ftown, 'bin/ftown-harness')).ino;
+  f.install('2.0.0');
+  assert.notEqual(statSync(join(f.ftown, 'bin/ftown-harness')).ino, before, 'renamed over the old one, not written into it');
+  assert.deepEqual(readdirSync(f.ftown).filter(name => name.endsWith('.tmp')), []);
+  assert.equal(statSync(join(f.ftown, 'bin/ftown-harness')).mode & 0o777, 0o755);
+});
+
+test('a version that was replaced is kept while no setup ended well: a second attempt puts its own failed one aside', t => {
+  const f = fixture(t); f.install('1.0.0'); f.install('2.0.0'); f.install('3.0.0');
+  assert.deepEqual(f.folders(), { cli: '3.0.0', previous: '1.0.0', failed: '2.0.0' });
+});
+
+/** Every combination of the folders. `n`: not there, `b`: not whole, `w`: whole. */
+test('which folder wins, for every combination', t => {
+  const f = fixture(t); f.install('1.0.0');
+  const versions = { cli: '1.0.1', next: '1.0.2', previous: '1.0.3', saved: '1.0.4', failed: '1.0.5' }, template = f.folder('cli');
+  renameSync(template, join(f.root, 'template'));
+  const make = (name: RuntimeFolder, state: string) => {
+    if (state === 'n') return;
+    mkdirSync(join(f.folder(name), 'dist'), { recursive: true });
+    writeFileSync(join(f.folder(name), 'package.json'), JSON.stringify({ version: versions[name] }));
+    if (state === 'w') writeFileSync(join(f.folder(name), 'dist/ftown-cli.js'), 'x');
+    writeFileSync(join(f.folder(name), 'installation.json'), JSON.stringify({ schema: 1, packageVersion: versions[name], files: ['package.json', 'dist/ftown-cli.js'] }));
+  };
+  let checked = 0;
+  for (const cli of 'nbw') for (const next of 'nbw') for (const previous of 'nbw') for (const saved of 'nbw') for (const failed of 'nbw') {
+    const states = { cli, next, previous, saved, failed };
+    for (const [name, state] of Object.entries(states)) make(name as RuntimeFolder, state);
+    const before = f.folders(), winner = cli === 'w' ? null : previous === 'w' ? 'previous' : saved === 'w' ? 'saved' : null;
+    assert.equal(finishExchange(f.home), winner && versions[winner], JSON.stringify(states));
+    const after = f.folders();
+    if (!winner) assert.deepEqual(after, before, JSON.stringify(states));
+    else {
+      assert.equal(after.cli, versions[winner]);
+      assert.equal(after[winner], undefined);
+      assert.equal(after.failed, cli === 'b' ? 'broken' : before.failed, 'what was put aside is still there');
+      assert.equal(after.next, before.next);
+    }
+    assert.equal(finishExchange(f.home), null, 'a second time there is nothing to do');
+    for (const name of Object.keys(states)) rmSync(f.folder(name as RuntimeFolder), { recursive: true, force: true });
+    checked++;
+  }
+  assert.equal(checked, 243);
+});
+
+test('a version is whole by its own list, which may be of another version of ftown', t => {
+  const f = fixture(t); f.install('1.0.0');
+  const cli = f.folder('cli'), list = join(cli, 'installation.json'), data = JSON.parse(readFileSync(list, 'utf8')) as { files: string[] };
+  const save = (value: object) => writeFileSync(list, JSON.stringify(value));
+  // An older version does not have a file that this code needs, and a newer one has others.
+  rmSync(join(cli, 'dist/runtime-folders.js')); writeFileSync(join(cli, 'dist/later.js'), 'x');
+  save({ ...data, files: [...data.files.filter(file => file !== 'dist/runtime-folders.js'), 'dist/later.js'] });
+  assert.equal(wholeVersion(cli), '1.0.0');
+  save(data); assert.equal(wholeVersion(cli), null, 'a file of its list is missing');
+  save({ ...data, files: ['package.json'] }); assert.equal(wholeVersion(cli), null, 'nothing to start');
+  for (const path of ['../outside', '/etc/hosts', 'dist//x', 'a\\b']) { save({ ...data, files: ['package.json', 'dist/ftown-cli.js', path] }); assert.equal(wholeVersion(cli), null, path); }
+  save({ schema: 1, packageVersion: '1.0.0', files: ['package.json', 'dist/ftown-cli.js'] }); assert.equal(wholeVersion(cli), '1.0.0');
+  writeFileSync(join(cli, 'dist/ftown-cli.js'), ''); assert.equal(wholeVersion(cli), null, 'a power cut left only its name');
+});
+
+test('nothing is deleted through a link, and what ftown did not put there stays', unix, t => {
+  const f = fixture(t); f.install('1.0.0');
+  const outside = join(f.root, 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'mine.txt'), 'mine');
+  const said: string[] = [], log = (line: string) => { said.push(line); };
+  symlinkSync(outside, f.folder('previous'));
+  clearFolder(f.folder('previous'), log);
+  assert.equal(readFileSync(join(outside, 'mine.txt'), 'utf8'), 'mine');
+  writeFileSync(join(f.folder('cli'), 'notes.txt'), 'mine');
+  f.install('2.0.0');
+  symlinkSync(outside, join(f.folder('previous'), 'linked'));
+  clearFolder(f.folder('previous'), log);
+  assert.deepEqual(readdirSync(join(f.ftown, 'cli-previous-kept-2')).sort(), ['linked', 'notes.txt']);
+  assert.equal(readFileSync(join(outside, 'mine.txt'), 'utf8'), 'mine');
+  assert.equal(said.length, 2);
+});
+
+test('a start finishes an interrupted exchange once, and only when nobody else works on it', async t => {
+  const f = fixture(t); f.install('1.0.0');
+  assert.throws(() => f.install('2.0.0', stop('away')), /stopped/);
+  const release = acquireSetupLock(f.home);
+  await assert.rejects(entryAfterExchange(f.home, null), /Another ftown setup owns the lock/);
+  release();
+  const entry = join(f.folder('cli'), 'dist/ftown-cli.js');
+  // The launcher took the folder that has another name now.
+  assert.equal(await entryAfterExchange(f.home, f.folder('previous')), entry);
+  assert.deepEqual(f.folders(), { cli: '1.0.0', next: '2.0.0' });
+  assert.equal(await entryAfterExchange(f.home, f.folder('cli')), null, 'no circle');
+  // The exchange ended between the launcher and here: the folder will have another name soon.
+  f.install('3.0.0');
+  assert.equal(await entryAfterExchange(f.home, f.folder('previous')), entry);
+  assert.equal(await entryAfterExchange(f.home, f.release('9.0.0')), null, 'npx runs its own files');
+});
+
+test('where the folder cannot be renamed, as a disk of its own, its files are replaced one by one', t => {
+  const f = fixture(t); f.install('1.0.0');
+  const next = f.release('2.0.0'), rename = fs.renameSync, said = t.mock.method(console, 'warn', () => {});
+  const refused = t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    if (from === f.folder('cli')) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { installFtownCommandCli(next, f.home); } finally { refused.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(refused.mock.calls.filter(call => call.arguments[0] === f.folder('cli')).length, 1);
+  assert.match(String(said.mock.calls[0].arguments), /cannot be renamed/);
+  assert.deepEqual(f.folders(), { cli: '2.0.0' });
+});

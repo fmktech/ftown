@@ -19,9 +19,12 @@ export function runSetupMigrations(repair = false, migrations: readonly SetupMig
   const ran: string[] = [];
   for (const migration of migrations) {
     if (!repair && completed.has(migration.id)) continue;
-    migration.run(); // A failed migration is deliberately not recorded.
+    // Killed half way it has changed something all the same: a version that does not know it must not start on that.
+    const others = (readSetupState(home).startedMigrations ?? []).filter(id => id !== migration.id);
+    writeSetupState({ ...state, completedMigrations: [...completed], startedMigrations: [...others, migration.id] }, home);
+    migration.run(); // A failed migration is deliberately not recorded as completed.
     completed.add(migration.id);
-    writeSetupState({ ...state, completedMigrations: [...completed] }, home);
+    writeSetupState({ ...state, completedMigrations: [...completed], startedMigrations: others }, home);
     ran.push(migration.id);
   }
   return ran;

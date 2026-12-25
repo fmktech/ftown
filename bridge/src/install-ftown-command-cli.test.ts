@@ -34,7 +34,7 @@ test('one copied runtime owns every group, assets and dependency; aliases are de
     assert.equal(readFileSync(join(runtime, 'node_modules/commander/index.js'), 'utf8'), 'module.exports = {};');
     for (const [relative, group] of [['ftown', ''], ['ftown-sessions', 'sessions'], ['ftown-env', 'env'], ['bin/ftown-harness', 'harness']]) {
       const path = join(home, '.ftown', relative); const body = readFileSync(path, 'utf8');
-      assert.match(body, /cli\/dist\/ftown-cli\.js/);
+      assert.match(body, /\/dist\/ftown-cli\.js/);
       if (group) assert.ok(body.includes(` ${group} "$@"`));
       assert.equal(statSync(path).mode & 0o777, 0o755);
     }
@@ -64,17 +64,4 @@ test('a dangling launcher symlink cannot redirect setup writes', () => {
     assert.throws(() => installFtownCommandCli(source, home), /launcher symlink/);
     assert.equal(existsSync(outside), false);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
-});
-
-test('a setup that stops while it copies leaves no list that calls the mixed files complete', () => {
-  const root = mkdtempSync(join(tmpdir(), 'ftown-half-')), home = join(root, 'home');
-  try {
-    const source = fixture(root);
-    mkdirSync(home); installFtownCommandCli(source, home);
-    const list = join(home, '.ftown/cli/installation.json');
-    assert.ok(existsSync(list));
-    writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'ftown', version: '9.9.9', dependencies: { 'not-there': '1.0.0' } }));
-    assert.throws(() => installFtownCommandCli(source, home));
-    assert.equal(existsSync(list), false);
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });

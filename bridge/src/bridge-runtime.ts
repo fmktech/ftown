@@ -62,7 +62,7 @@ import { BrowserAccess } from './browser-access.js';
 import { registerLocalBrowserCommands } from './local-pair-cli.js';
 import type { CommandResponse, Session } from './types.js';
 import { TerminalManager } from './terminal-manager.js';
-import { assertSetupStartable, setupNotice, setupRefusal } from './setup-state.js';
+import { assertSetupStartable, runningNotice, setupRefusal } from './setup-state.js';
 import { canonicalNotifyPath } from './install-notify-script.js';
 import { unregisterSession, configureSessionRegistryHome } from './session-registry.js';
 import { checkSessionAccount, createFtownSession, type CreateFtownSessionDeps, type CreateFtownSessionInput } from './create-ftown-session.js';
@@ -1410,7 +1410,7 @@ program
     ticketTimer.unref();
     partialStartup.push(() => clearInterval(ticketTimer));
     const sampleResources = hostResourceSampler(dataDir);
-    const hostResources = async () => { const notice = setupNotice(BRIDGE_VERSION); return { ...await sampleResources(), ...(notice && { notice }) }; };
+    const hostResources = async () => { const notice = runningNotice(BRIDGE_VERSION); return { ...await sampleResources(), ...(notice && { notice }) }; };
     const sharing = createSkillSharing({ bridgeId, onChange: () => skills.changed() });
     // A crash can leave a harness without a skill for the moment. Nothing else is changed in harness folders at the start.
     void sharing.resume().then(ended => { if (ended) console.log(`[Bridge] Interrupted change of a shared skill: ${ended}`); },

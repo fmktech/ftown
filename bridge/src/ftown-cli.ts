@@ -61,6 +61,12 @@ export async function runFtown(argv: string[], start?: (argv: string[]) => Promi
     }
     assertBridgeRuntime();
   }
+  if ((startRequested && !start) || group === 'setup' || group === 'restart') {
+    // Both before the exchange: afterwards the folder of this program has another name.
+    const [{ entryAfterExchange }, { runAgain }] = await Promise.all([import('./runtime-folders.js'), import('./start-commands.js')]);
+    const entry = await entryAfterExchange();
+    if (entry) return runAgain(entry, argv);
+  }
   if (startRequested) {
     const launch = start ?? (await import('./start-commands.js')).runStart;
     const args = group === 'start' ? rawArgs : argv;

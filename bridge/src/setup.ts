@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from './home.js';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { clearFolderQuietly, finishExchange, runtimeFolder } from './runtime-folders.js';
 import { installFtownCommandCli } from './install-ftown-command-cli.js';
 import { canonicalNotifyPath, canonicalNotifyReady, installNotifyScript } from './install-notify-script.js';
 import { installPiExtensions } from './pi-extension-installer.js';
@@ -179,6 +180,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   const release = acquireSetupLock();
   try {
   assertUpdateReservationAllowed(homedir());
+  // What an interrupted setup left is no version to compare with.
+  finishExchange();
   const state = readSetupState();
   let installedVersion = state.packageVersion;
   try { installedVersion = packageVersion(join(homedir(), '.ftown', 'cli')); } catch { /* Fresh runtime; durable ready version still applies. */ }
@@ -194,7 +197,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   }
   const deps = options.dependencies ?? defaultDependencies();
   // Invalidate readiness BEFORE changing any integration; a failure remains retryable.
-  writeSetupState({ schema: 1, completedMigrations: state.completedMigrations });
+  const { packageVersion: _ready, ...unfinished } = state;
+  writeSetupState(unfinished);
   const migrations = deps.migrate(!!options.repair);
   deps.installRuntime(root);
   const installedRoot = join(homedir(), '.ftown', 'cli');
@@ -202,6 +206,8 @@ export async function performSetup(options: { root?: string; repair?: boolean; d
   deps.skillAndPath(installedRoot);
   await deps.sharedSkills?.();
   writeSetupState({ ...readSetupState(), packageVersion: version });
+  // Now this version is the one to come back to.
+  for (const folder of ['next', 'previous', 'failed'] as const) clearFolderQuietly(runtimeFolder(folder));
   return { version, action: 'installed', migrations, integrations };
   } finally { release(); }
 }
