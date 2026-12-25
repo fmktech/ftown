@@ -27,7 +27,7 @@ async function cacheShell() {
   const html = await response.clone().text();
   if (!html.includes('<meta name="ftown-workspace-build" content="' + build + '"')) throw new Error('Workspace build changed');
   const resources = new Set([wasm, ...workspaceAssets].map(path => new URL(path, origin).href));
-  for (const match of html.matchAll(/\b(?:src|href)=["']([^"']+)["']/g)) {
+  for (const match of html.matchAll(/(?<![\w-])(?:src|href)=["']([^"']+)["']/g)) {
     const url = asset(match[1], origin);
     if (url) resources.add(url);
   }
@@ -38,9 +38,10 @@ async function cacheShell() {
     // A marker (the shell document) becomes visible only after every required asset has arrived.
     await cache.addAll(Array.from(resources, request));
     const fonts = new Set();
-    for (const stylesheet of resources) {
-      if (!new URL(stylesheet).pathname.endsWith('.css')) continue;
-      const css = await (await cache.match(stylesheet)).text();
+    // The styles are in the page itself, or in files of their own.
+    const styles = [[html, origin]];
+    for (const url of resources) if (new URL(url).pathname.endsWith('.css')) styles.push([await (await cache.match(url)).text(), url]);
+    for (const [css, stylesheet] of styles) {
       for (const match of css.matchAll(/url\(\s*["']?([^\s)'"]+)/g)) {
         const url = asset(match[1], stylesheet);
         if (url && /\.woff2?$/.test(new URL(url).pathname)) fonts.add(url);
@@ -55,6 +56,37 @@ async function cacheShell() {
   }
 }
 
+/** The page is the same one with the gateway selected or, from a notification, with a session to open. */
+function known(url) {
+  const names = [...url.searchParams.keys()];
+  return new Set(names).size === names.length && names.every(name => name === 'gateway' ? url.searchParams.get(name) === '1'
+    : (name === 'session' || name === 'attention') && /^[A-Za-z0-9_-]{1,200}$/.test(url.searchParams.get(name)));
+}
+function sorry() {
+  return new Response('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>ftown</title></head>' +
+    '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a0a0d;color:#e8e8f0;font:16px/1.5 system-ui,-apple-system,sans-serif">' +
+    '<main style="padding:24px;max-width:400px"><h1 style="margin:0 0 8px;font-size:20px">ftown could not be opened</h1><p style="margin:0 0 20px">Check the connection, then load the page again.</p>' +
+    '<button onclick="location.reload()" style="min-height:44px;padding:0 20px;border:0;border-radius:8px;background:#00ff88;color:#000;font:inherit;font-weight:600">Reload</button></main></body></html>',
+    { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'" } });
+}
+/** The whole page within the limit. The limit also cuts a body that is still on its way, and half a page stays dark. */
+async function whole(req, limit) {
+  const live = await fetch(req, { signal: AbortSignal.timeout(limit) });
+  if (!live.ok) throw new Error('Workspace page unavailable');
+  const body = await live.arrayBuffer();
+  const headers = new Headers(live.headers);
+  // The body is already unpacked.
+  headers.delete('content-encoding'); headers.delete('content-length');
+  return new Response(body, { status: live.status, headers });
+}
+async function openShell(req) {
+  let saved;
+  try { saved = await (await caches.open(cacheName)).match(shell); } catch { /* Without a saved page there is only the network. */ }
+  try { return saved ? await whole(req, 2500) : await fetch(req); }
+  catch { /* The UI host can be offline while the private bridge is reachable. */ }
+  return saved ?? sorry();
+}
+
 self.addEventListener('install', event => event.waitUntil(cacheShell().then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil((async () => {
   for (const name of await caches.keys()) {
@@ -66,14 +98,8 @@ self.addEventListener('fetch', event => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== origin) return;
-  if (req.mode === 'navigate' && url.pathname === shell && (!url.search || url.search === '?gateway=1')) {
-    event.respondWith((async () => {
-      try {
-        const live = await fetch(req, { signal: AbortSignal.timeout(2500) });
-        if (live.ok) return live;
-      } catch { /* The UI host can be offline while the private bridge is reachable. */ }
-      return (await (await caches.open(cacheName)).match(shell)) ?? Response.error();
-    })());
+  if (req.mode === 'navigate' && url.pathname === shell && known(url)) {
+    event.respondWith(openShell(req));
   } else if (asset(req.url, origin)) {
     event.respondWith((async () => (await (await caches.open(cacheName)).match(req.url)) ?? fetch(req))());
   }
