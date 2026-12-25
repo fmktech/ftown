@@ -20,9 +20,11 @@ export const nextCounters = (key: string, ...all: Counters[]): Counters => {
   return joinCounters(joined, { [key]: at(joined, key) + 1 });
 };
 const contains = (a: Counters, b: Counters) => ['equal', 'newer'].includes(compareCounters(a, b));
+/** A version of this computer. `retired`: keys it counted under before; what others count under them says nothing about its record any more. */
+export type OwnVersion = SkillVersion & { retired?: readonly string[] };
 /** Whether they know of changes of this computer that its own record does not: it was put back from a backup. */
-export const recordIsOld = (me: string, mine: Counters, theirs: Counters): boolean =>
-  Object.keys(theirs).some(key => key.slice(0, key.lastIndexOf('.')) === me && theirs[key] > at(mine, key));
+export const recordIsOld = (me: string, { version, retired = [] }: Pick<OwnVersion, 'version' | 'retired'>, theirs: Counters): boolean =>
+  Object.keys(theirs).some(key => key.slice(0, key.lastIndexOf('.')) === me && !retired.includes(key) && theirs[key] > at(version, key));
 
 export const isFor = ({ computers }: Pick<SkillVersion, 'computers'>, id: string): boolean => computers === 'all' || computers.includes(id);
 export const sameChoice = (a: 'all' | readonly string[], b: 'all' | readonly string[]): boolean =>
@@ -40,6 +42,9 @@ export function seenBy(version: SkillVersion, id: string, asks = false): SkillVe
 }
 const sameSettings = (a: SkillVersion, b: SkillVersion) => sameChoice(a.computers, b.computers) && sameChoice(a.harnesses, b.harnesses) && sameChoice(a.accounts, b.accounts);
 
+/** Whether the end in `mine` has nothing to do with `theirs`: that computer was not on the list any more, and changed the skill apart from it. */
+export const endedApart = (mine: SkillVersion, theirs: SkillVersion, them: string): boolean =>
+  mine.state === 'stopped' && theirs.state === 'shared' && !isFor(mine, them) && compareCounters(mine.version, theirs.version) === 'apart' && contains(mine.version, theirs.start);
 /** Whether a computer that was taken off the list with `out` is on it again, and not only in the eyes of one that has not heard of it. */
 const isBack = (out: SkillVersion, shared: SkillVersion) => compareCounters(shared.version, out.version) === 'newer' || !contains(out.version, shared.start);
 
@@ -48,15 +53,16 @@ const isBack = (out: SkillVersion, shared: SkillVersion) => compareCounters(shar
  * `conflict`: only the user can say.
  */
 export type SyncDecision = 'none' | 'same' | 'take' | 'join' | 'behind' | 'conflict';
-export function decide(mine: SkillVersion | undefined, theirs: SkillVersion | undefined, me: string, them: string): SyncDecision {
+export function decide(mine: OwnVersion | undefined, theirs: SkillVersion | undefined, me: string, them: string): SyncDecision {
   if (mine?.state === 'left' || theirs?.state === 'left') return 'none';
   if (!mine || mine.state === 'out') return theirs?.state === 'shared' && isFor(theirs, me) && (!mine || isBack(mine, theirs)) ? 'take' : 'none';
   if (!theirs || theirs.state === 'out') return mine.state === 'shared' && isFor(mine, them) && (!theirs || isBack(theirs, mine)) ? 'behind' : 'none';
+  if (endedApart(mine, theirs, them)) return 'none';
   const order = compareCounters(mine.version, theirs.version);
   const same = mine.state === theirs.state && mine.hash === theirs.hash;
   if (order === 'older') {
     if (mine.state !== 'shared' && theirs.state === 'shared' && !isFor(theirs, me)) return 'none';
-    return mine.state === 'shared' && isFor(theirs, me) && !same && recordIsOld(me, mine.version, theirs.version) ? 'conflict' : 'take';
+    return mine.state === 'shared' && isFor(theirs, me) && !same && recordIsOld(me, mine, theirs.version) ? 'conflict' : 'take';
   }
   const gives = mine.state !== 'shared' || isFor(mine, them), gets = theirs.state !== 'shared' || isFor(theirs, me);
   if (order === 'newer') return gives && (gets || mine.state === 'shared') ? 'behind' : 'none';

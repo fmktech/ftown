@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { network } from './skill-sync-network.test.js';
 import type { SkillChangeRequest } from './skills-protocol.js';
@@ -10,6 +10,7 @@ import type { SkillChangeRequest } from './skills-protocol.js';
  * - a text is only replaced by one that was made from it, and only removed by someone who knew it;
  * - a computer that was taken out has the skill again only after a user chose it;
  * - a skill a user has just shared stays until a user ends it.
+ * A backup of ftown's folder is put back now and then.
  * More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 6)];
@@ -23,6 +24,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   /** Shared by its user, with no end by anyone since. */ const fresh = new Set<string>();
   /** Texts that were known where the skill was removed. */ const gone = new Set<string>();
   const synced: Record<string, boolean> = { A: false, B: false, C: false };
+  /** A copy of ~/.ftown, made while the skill was shared. */ const saved: Record<string, { record: string; file: string; text: string }> = {};
   const say = (text: string) => log.push(text);
   let n = 0;
   const check = async (what: string, by?: string) => {
@@ -54,6 +56,16 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       else if (op === 8) { what = `${id} away or back`; net.away.has(id) ? net.away.delete(id) : net.away.add(id); }
       else if (op === 9) { what = `${id} changes harnesses`; await one.share(undefined, { harnesses: random(2) ? ['claude'] : 'all' } as Partial<SkillChangeRequest>); }
       else if (op === 10 && random(2)) { what = `${id} loses its record`; await one.restart(async () => { await rm(join(one.home, '.ftown/shared-skills.json'), { force: true }); }); fresh.delete(id); out.delete(id); }
+      else if (op === 11 && !saved[id] && await one.shared() !== null) { what = `${id} makes a backup`; const [record, file] = await Promise.all(['.ftown/shared-skills.json', '.ftown/shared-skills/pdf/SKILL.md'].map(path => readFile(join(one.home, path), 'utf8'))); saved[id] = { record, file, text: (await one.shared())! }; }
+      // Numbers that were used again before any contact cannot be told from the first ones: so all are there, and meet before the next edit.
+      else if (op === 11 && saved[id] && !net.away.size && (await Promise.all(ids.map(x => net[x].shared()))).every(text => text !== null)) {
+        what = `${id} is restored to ${saved[id].text}`;
+        await one.restart(async () => { await writeFile(join(one.home, '.ftown/shared-skills.json'), saved[id].record); await writeFile(join(one.home, '.ftown/shared-skills/pdf/SKILL.md'), saved[id].file); });
+        last[id] = await one.has();
+        delete saved[id]; fresh.delete(id); out.delete(id);
+        say(what); await check(what, id); await net.rounds(1); say('  round'); await check('round');
+        continue;
+      }
       else { what = `exchange`; }
     } catch (error) { what += ` (refused: ${(error as Error).message.slice(0, 70)})`; }
     say(what);

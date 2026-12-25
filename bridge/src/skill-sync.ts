@@ -7,7 +7,7 @@ import { writeJson } from './shared-skills-record.js';
 import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
-import { compareCounters, decide, isFor, isHidden, seenBy } from './skill-versions.js';
+import { compareCounters, decide, endedApart, isFor, isHidden, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
 import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
@@ -23,7 +23,7 @@ export interface SyncPeers {
   /** Null: not due over this link. Otherwise called after success. */ turn(peer: SyncPeer, needed: boolean): (() => void) | null;
   ask(peer: SyncPeer, body: SyncRequest): Promise<{ status: number; body: unknown }>;
 }
-type Said = Pick<SkillListing, 'run' | 'turn' | 'place' | 'skills' | 'problems'>;
+type Said = Pick<SkillListing, 'run' | 'turn' | 'place' | 'problems'> & { skills: OwnVersion[] };
 type Contact = 'ok' | 'waiting' | 'outdated' | 'same-folder' | 'failed';
 
 const ROUND_MS = 30_000;
@@ -88,6 +88,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   async function believe(peer: SyncPeer, said: Said): Promise<void> {
     const before = latest.get(peer.bridgeId);
     if (before?.run === said.run && before.turn > said.turn) return;
+    await sharing.sync.heard(said.skills);
     latest.set(peer.bridgeId, { run: said.run, turn: said.turn });
     await hear(peer, { contact: 'ok', text: undefined, skills: said.skills, problems: said.problems });
   }
@@ -118,7 +119,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   /** What one computer is told: nothing of a skill that is not for it, except that it was taken off the list. */
   async function saidTo(id: string, own: Said): Promise<Said> {
     const theirs = (await known()).get(id)?.skills ?? [];
-    const skills = own.skills.flatMap(skill => seenBy(skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
+    const skills = own.skills.flatMap(({ retired: _retired, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
     const names = new Set([...skills, ...theirs].map(skill => skill.name));
     const problems = own.problems.filter(problem => names.has(problem.name));
     // It would wait for a version of its own to be taken here.
@@ -430,7 +431,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
 
   /** The view of one skill for the list. */
-  function statesOf(name: string, own: SkillVersion | undefined, ownProblem: SyncProblem | undefined, all: Map<string, Heard>): NonNullable<Skill['sync']>['states'] {
+  function statesOf(name: string, own: OwnVersion | undefined, ownProblem: SyncProblem | undefined, all: Map<string, Heard>): NonNullable<Skill['sync']>['states'] {
     return peers.list().flatMap(peer => {
       const other = all.get(peer.bridgeId);
       const version = other?.skills.find(skill => skill.name === name);

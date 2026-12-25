@@ -419,3 +419,65 @@ test('a computer with very many synced skills takes no more, and says so', async
   await rounds();
   assert.deepEqual([await B.has(), await A.states()], [null, { B: 'refused' }]);
 });
+
+// The backup is two edits behind: as many edits after it, and more.
+for (const [edits, pick] of [[2, 'A'], [2, 'B'], [4, 'A'], [4, 'B']] as const) test(`a question about a restored record stays open after ${edits} edits, until ${pick} is picked`, async t => {
+  const { A, B, C, rounds } = await network(t, 'A', 'B', 'C');
+  const record = join(A.home, '.ftown/shared-skills.json'), file = join(A.home, own);
+  await A.share('all');
+  await rounds();
+  const old = await Promise.all([record, file].map(path => readFile(path, 'utf8')));
+  for (const body of ['two', 'newest']) { await A.edit(body); await rounds(); }
+  await A.restart(async () => { await writeFile(record, old[0]); await writeFile(file, old[1]); });
+  await rounds();
+  for (let edit = 1; edit <= edits; edit++) {
+    assert.ok(['conflict', 'different', 'here'].includes((await A.states()).B), `before edit ${edit}`);
+    await A.edit(`later ${edit}`);
+    await rounds();
+    assert.deepEqual([await A.has(), await B.has(), await C.has()], [`later ${edit}`, 'newest', 'newest']);
+  }
+  await B.edit('of B');
+  await rounds();
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], [`later ${edits}`, 'of B', 'of B']);
+  assert.equal((await B.states()).A, 'conflict');
+  // The answer counts everywhere, whichever computer gives it.
+  await B.pick(pick === 'B' ? 'here' : 'A');
+  await rounds();
+  const kept = pick === 'B' ? 'of B' : `later ${edits}`;
+  assert.deepEqual([await A.has(), await B.has(), await C.has()], [kept, kept, kept]);
+  assert.deepEqual([await A.states(), await B.states(), await C.states()], [{ B: 'same', C: 'same' }, { A: 'same', C: 'same' }, { A: 'same', B: 'same' }]);
+  await A.edit('after it');
+  await rounds();
+  assert.equal(await C.has(), 'after it');
+});
+
+test('an end by a computer that shared only with itself leaves no question behind that nobody can answer', async t => {
+  const { A, B, C, away, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  await C.end('unshare');
+  away.add('B');
+  await A.edit('of A');
+  await A.now();
+  await B.edit('of B');
+  await B.now();
+  away.clear();
+  await rounds();
+  // A sharing that B has not heard of joins that of A, so a list of A cannot take B out.
+  await C.share('all');
+  await rounds();
+  await A.share('here');
+  await rounds();
+  assert.deepEqual([(await A.states()).B, (await B.states()).A], ['conflict', 'different']);
+  await A.end('unshare', true);
+  await rounds();
+  assert.deepEqual([await A.states(), await B.states()], [{}, { A: 'left', C: 'left' }]);
+  assert.deepEqual([await A.has(), await B.shared()], ['of A', 'of B']);
+  // Shared again, it is a question that both can answer.
+  await A.share('all');
+  await rounds();
+  assert.equal((await B.states()).A, 'conflict');
+  await B.pick('A');
+  await rounds();
+  assert.deepEqual([await A.shared(), await B.shared(), (await A.states()).B], ['of A', 'of A', 'same']);
+});
