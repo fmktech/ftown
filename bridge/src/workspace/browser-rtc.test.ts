@@ -95,6 +95,34 @@ test('an oversized inbound message closes the carrier', async t => {
   assert.equal(rtc.size(), 0);
 });
 
+test('data that cannot be handled closes only its own connection', async t => {
+  const { rtc, carriers } = answerer(t);
+  const logged = t.mock.method(console, 'error', () => {});
+  const connect = async (member: string) => {
+    const peer = await device(t);
+    const answer = await rtc.acceptOffer(session(member), 'offer', peer.offer);
+    assert.ok(answer);
+    peer.pc.setRemoteDescription(answer.sdp, 'answer');
+    await waitUntil(() => carriers.some(entry => entry.memberId === member));
+    return { dc: peer.dcs[0], carrier: carriers.find(entry => entry.memberId === member)!.carrier };
+  };
+  const broken = await connect('member-a'), healthy = await connect('member-b');
+  const fault = new Error('a fault of the handler');
+  broken.carrier.onData(() => { throw fault; });
+  let closed = false;
+  broken.carrier.onClose(() => { closed = true; });
+  const got: Uint8Array[] = [];
+  healthy.carrier.onData(bytes => got.push(bytes));
+  broken.dc.sendMessageBinary(Buffer.from('a'));
+  await waitUntil(() => closed);
+  healthy.dc.sendMessageBinary(Buffer.from('b'));
+  await waitUntil(() => got.length === 1);
+  assert.deepEqual(Buffer.from(got[0]), Buffer.from('b'));
+  assert.equal(rtc.size(), 1);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.equal(logged.mock.calls[0].arguments.at(-1), fault);
+});
+
 test('invalid offers are refused', async t => {
   const { rtc } = answerer(t);
   const peer = await device(t);
