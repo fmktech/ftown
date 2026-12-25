@@ -9,8 +9,18 @@ import type { StoredDevice } from '@/lib/pq/device-store';
 import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
 import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
+import { ReloadButton, useVisibleSeconds } from '@/components/StartGuard';
 import { startGuard } from '@/lib/start-guard';
 import { InviteDevice } from './InviteDevice';
+
+/** Mounted while no computer is connected. The dashboard stays: something may be typed in it. */
+function NoComputerAnswers() {
+  if (!useVisibleSeconds(20)) return null;
+  return <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">
+    <p role="status" className="text-sm">No computer answers. ftown keeps trying.</p>
+    <ReloadButton />
+  </div>;
+}
 
 export function ConnectedWorkspace({ workspace, onDisconnect }: {
   workspace: WorkspaceDashboard;
@@ -30,6 +40,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: {
       token=""
       centrifugoUrl=""
       localMode onDisconnect={onDisconnect}
+      notice={!computers.some(computer => computer.online || computer.needsUnlock) && <NoComputerAnswers />}
       workspaceComputers={computers} onConnectWorkspaceBridge={connect}
       workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={<InviteDevice workspace={workspace} />} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}

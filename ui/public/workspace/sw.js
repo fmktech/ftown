@@ -22,6 +22,9 @@ function request(url) {
 }
 async function cacheShell() {
   if (!build || !/^[a-zA-Z0-9._-]{1,100}$/.test(build)) throw new Error('Invalid workspace build');
+  const cache = await caches.open(cacheName);
+  // The browser also brings a newer version of this file to a page of an older build. That page is saved already, and is gone from the host.
+  if (await cache.match(shell)) return;
   const response = await fetch(request(shell));
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/html')) throw new Error('Workspace shell unavailable');
   const html = await response.clone().text();
@@ -32,8 +35,6 @@ async function cacheShell() {
     if (url) resources.add(url);
   }
   if (!Array.from(resources).some(url => new URL(url).pathname.endsWith('.js')) || resources.size > 200) throw new Error('Missing workspace assets');
-  const cache = await caches.open(cacheName);
-  if (await cache.match(shell)) return;
   try {
     // A marker (the shell document) becomes visible only after every required asset has arrived.
     await cache.addAll(Array.from(resources, request));

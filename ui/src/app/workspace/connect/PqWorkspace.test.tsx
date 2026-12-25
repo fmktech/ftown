@@ -22,7 +22,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; }
 
 it('opens a reachable bridge when connectivity returns and respects cancellation on later roster refreshes', async () => {
   const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
-  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2), 'Laptop'));
+  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2), 'Laptop'); return true; });
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
   await screen.findByRole('button', { name: 'Laptop' });
   expect(refreshDeviceRoster).not.toHaveBeenCalled();
@@ -40,9 +40,9 @@ it('keeps the roster on a transient refresh failure and re-enters after a later 
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     vi.mocked(refreshDeviceRoster).mockReset().mockRejectedValueOnce(new Error('relay unreachable'))
-      .mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'));
+      .mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); return true; });
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
-    expect(await screen.findByText(/Could not refresh the workspace roster/)).toBeTruthy();
+    expect(await screen.findByText('Connecting to your computers…')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Laptop' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
@@ -64,7 +64,7 @@ it('spaces roster refreshes so app switches and the periodic check stay rare', a
   vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish) => publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'));
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); return true; });
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
     await screen.findByRole('button', { name: 'Laptop' });
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
@@ -98,4 +98,28 @@ it('reloads for a storage that stays silent, but not over an invitation with a h
   render(<PqWorkspace savedGateway={false} invitation={{ workspaceId: 'workspace', inviteId: 'i' } as never} onInvitation={vi.fn()} />);
   await vi.waitFor(() => expect(page.show).toHaveBeenCalledWith('storage'));
   expect(page.recover).not.toHaveBeenCalled();
+});
+
+it('ends its tries with a sentence and a button when no computer answers, and goes on when one does', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue(false);
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    expect(await screen.findByText('Connecting to your computers…')).toBeTruthy();
+    for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
+    // One hosted request per computer and try: the tries stay few.
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole('status').textContent).toMatch(/No computer answered/);
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Laptop' })).toBeTruthy();
+    online.mockReturnValue(false);
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(20 * 60_000); });
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(4);
+    online.mockReturnValue(true);
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop'], 2), 'Laptop'); return true; });
+    await act(async () => { fireEvent(window, new Event('online')); });
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText(/No computer answered/)).toBeNull();
+  } finally { vi.useRealTimers(); }
 });

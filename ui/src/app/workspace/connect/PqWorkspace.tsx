@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Opening } from '@/components/StartGuard';
+import { Opening, ReloadButton } from '@/components/StartGuard';
 import { startGuard } from '@/lib/start-guard';
 import { StorageSilentError } from '@/lib/storage-wait';
 import { PasteInvitation } from './PasteInvitation';
@@ -58,6 +58,8 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   /** What this device knows is read, or could not be. */
   const [opened, setOpened] = useState(false);
   const [warning, setWarning] = useState('');
+  /** Whether a computer answers, while no dashboard is open. */
+  const [reach, setReach] = useState<'' | 'trying' | 'silent'>('');
   const current = useRef<AbortController | null>(null);
   const entryAttempt = useRef<string | null>(null);
   const active = useRef<WorkspaceDashboard | null>(null);
@@ -67,7 +69,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     entryAttempt.current = null;
     setSelection(null); setDashboard(null); setBusy(false);
   }, []);
-  const leave = useCallback(() => { reset(); setError(''); }, [reset]);
+  const leave = useCallback(() => { reset(); setError(''); setReach(''); }, [reset]);
   useEffect(() => () => { current.current?.abort(); active.current?.dispose(); }, []);
   useEffect(() => {
     let live = true;
@@ -116,6 +118,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     let retryTimer: number | undefined;
     const refresh = async (retry = false) => {
       // Phones fire visibilitychange and pageshow on every app switch; a broker refresh is a hosted request per bridge.
+      if (navigator.onLine === false && !document.hidden && !active.current && !refreshing) setReach('silent');
       if (refreshing || document.hidden || navigator.onLine === false) return;
       const open = active.current?.hasOpenSession() ? active.current : null;
       if (!retry && (open ? Date.now() - lastSessionRefresh < ROSTER_SESSION_REFRESH_MS : Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS)) return;
@@ -131,8 +134,10 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           if (!retry && Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS) return;
         }
         lastRefresh = Date.now();
-        await refreshDeviceRoster(device, signal, (next, respondingBridgeId) => {
+        if (!active.current) setReach('trying');
+        const answered = await refreshDeviceRoster(device, signal, (next, respondingBridgeId) => {
           if (signal.aborted) return;
+          setReach('');
           acceptRoster(next);
           if (!active.current && entryAttempt.current !== device.key) {
             const member = workspaceBridges(next).find(m => m.id === respondingBridgeId && m.rendezvousGrantDigest);
@@ -142,14 +147,16 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
             }
           }
         });
+        if (answered === false && !active.current) throw new Error('No computer answered');
         failures = 0;
-        setWarning('');
+        setWarning(''); setReach('');
       } catch (cause) {
         if (controller.signal.aborted) return;
         const message = cause instanceof Error ? cause.message : 'Workspace roster unavailable';
         if (cause instanceof Error && AUTHORITATIVE_ROSTER_ERRORS.has(cause.name)) {
           reset();
           setRoster(null);
+          setReach('');
           setWarning('');
           setError(message);
           return;
@@ -158,7 +165,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         setWarning('Could not refresh the workspace roster; retrying.');
         if (failures < REFRESH_RETRY_DELAYS_MS.length) {
           retryTimer = window.setTimeout(() => void refresh(true), REFRESH_RETRY_DELAYS_MS[failures++]);
-        }
+        } else setReach(active.current ? '' : 'silent');
       } finally { refreshing = false; }
     };
     const onEvent = () => void refresh();
@@ -250,7 +257,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
       <h1 className="text-xl font-semibold">{invite ? 'Pair this installation' : 'Your workspaces'}</h1>
       {error && <p role="alert">{error}</p>}
       {!opened && !error && <Opening>Opening…</Opening>}
-      {!error && warning && <p role="status">{warning}</p>}
+      {!error && warning && !reach && <p role="status">{warning}</p>}
       {invite ? <>
         <p>Pair each browser profile and installed app separately. The workspace owner reviews this installation before it can open a terminal.</p>
         {!device ? <>
@@ -293,6 +300,11 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           entryAttempt.current = null;
           const state = await loadRoster(d.workspaceId, await loadPageWasm()); if (!signal.aborted) { setDevice(d); setRoster(state); }
         })}>{d.label} · {d.workspaceId.slice(0, 8)}</button>)}
+        {reach === 'trying' && !selection && !error && <Opening>Connecting to your computers…</Opening>}
+        {reach === 'silent' && !selection && !error && <>
+          <p role="status">No computer answered. Check the connection and that ftown is running there.</p>
+          <ReloadButton />
+        </>}
         {roster && <><h2 className="font-semibold">Computers</h2>{workspaceBridges(roster).map(m =>
           !m.rendezvousGrantDigest ? <p key={m.id} className="px-4 py-2">{m.label} · Private network only</p> :
           <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => { entryAttempt.current = device?.key ?? null; setError(''); setSelection(m); }}>{m.label}</button>)}</>}

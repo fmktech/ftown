@@ -118,3 +118,13 @@ it('opens the saved page also for the link of a notification', async () => {
   }
   for (const query of ['?session=..%2Fbad', '?session=a&session=b', '?gateway=2']) expect(w.navigate(shell + query), query).toBeUndefined();
 });
+
+it('takes a newer version of the worker for a saved page whose build is gone from the host', async () => {
+  const w = worker();
+  await w.install();
+  w.files.set(shell, html.replace('fixture', 'next'));
+  w.files.delete(js);
+  await w.install();
+  w.files.clear();
+  expect(await (await w.navigate(shell))?.text()).toBe(html);
+});
