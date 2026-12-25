@@ -131,6 +131,48 @@ it("leaves the app alone when a script fails after the start", async () => {
   expect(box()).toBeNull();
 });
 
+it("does not touch an app that got going while the reload was being prepared", async () => {
+  let answer!: (response: Response) => void;
+  vi.mocked(fetch).mockReturnValue(new Promise(resolve => { answer = resolve; }));
+  const guard = open(); scriptFails(); await settle();
+  guard.started();
+  answer(new Response("{}")); await settle();
+  expect(reload).not.toHaveBeenCalled();
+  expect(box()).toBeNull();
+  expect(sessionStorage.getItem(START_RELOADED_KEY)).toBeNull();
+});
+
+it("does not cover an app that got going while the server did not answer or nobody looked", async () => {
+  let refuse!: (error: Error) => void;
+  vi.mocked(fetch).mockReturnValue(new Promise((_resolve, reject) => { refuse = reject; }));
+  let guard = open(); scriptFails(); await settle();
+  guard.started();
+  refuse(new TypeError("offline")); await settle();
+  expect(box()).toBeNull();
+  guard = open(); show("hidden"); scriptFails(); guard.started(); show("visible"); await settle();
+  expect(reload).not.toHaveBeenCalled();
+  expect(box()).toBeNull();
+});
+
+it("leaves the focus where someone types while the page is only slow", async () => {
+  const input = document.body.appendChild(document.createElement("input"));
+  try {
+    input.focus();
+    const guard = open(); await vi.advanceTimersByTimeAsync(10_000);
+    expect(box()).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+    guard.show("failed");
+    expect(document.activeElement?.textContent).toBe("Reload");
+  } finally { input.remove(); }
+});
+
+it("keeps a crash in the note when many promises are rejected", () => {
+  const guard = open();
+  guard.note("file"); guard.crashed(new TypeError("x"));
+  for (let i = 0; i < 5; i++) guard.note("promise");
+  expect(JSON.parse(guard.details())[0].errors.map((error: { kind: string }) => error.kind)).toEqual(["file", "crash", "promise"]);
+});
+
 it("notes the last five starts without any text of an error or address, and copies them", async () => {
   const writeText = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText } });

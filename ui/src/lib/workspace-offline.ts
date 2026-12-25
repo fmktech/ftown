@@ -2,9 +2,9 @@ const enabledKey = 'ftown.workspace.shell.enabled';
 export function offlineShellEnabled(): boolean {
   try { return localStorage.getItem(enabledKey) === '1'; } catch { return false; }
 }
-export async function enableWorkspaceShell(): Promise<void> {
+/** `build`: another one than that of this page when the host already has a newer page to save. */
+export async function enableWorkspaceShell(build = process.env.FTOWN_UI_BUILD_ID): Promise<void> {
   if (!navigator.serviceWorker || !window.isSecureContext) throw new Error('This browser cannot save the workspace for offline use.');
-  const build = process.env.FTOWN_UI_BUILD_ID;
   if (!build) throw new Error('This workspace build cannot be saved.');
   const url = '/workspace/sw.js?build=' + encodeURIComponent(build);
   const reg = await navigator.serviceWorker.register(url, { scope: '/workspace/', updateViaCache: 'none' });

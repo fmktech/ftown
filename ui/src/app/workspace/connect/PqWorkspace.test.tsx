@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { PqWorkspace } from './PqWorkspace';
 import { refreshDeviceRoster } from '@/lib/pq/workspace-connection';
+import { loadRoster } from '@/lib/pq/ledger-store';
 import { listDevices, loadDevice } from '@/lib/pq/device-store';
 import { StorageSilentError } from '@/lib/storage-wait';
 import type { StartGuard } from '@/lib/start-guard';
@@ -16,7 +17,7 @@ function roster(labels: string[], revision: number) {
 vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel }: { onCancel(): void }) => <dialog open><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
-vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: async () => roster(['Laptop', 'Desktop', 'Server'], 1) }));
+vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
 vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; });
 
@@ -122,4 +123,28 @@ it('ends its tries with a sentence and a button when no computer answers, and go
     expect(await screen.findByRole('dialog')).toBeTruthy();
     expect(screen.queryByText(/No computer answered/)).toBeNull();
   } finally { vi.useRealTimers(); }
+});
+
+it('does not reload by itself once an invitation can be pasted next to the list', async () => {
+  const page = { note: vi.fn(), recover: vi.fn(), show: vi.fn(), step: vi.fn() };
+  window.__ftownStart = page as unknown as StartGuard;
+  vi.mocked(loadRoster).mockRejectedValueOnce(new StorageSilentError());
+  render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  await vi.waitFor(() => expect(page.show).toHaveBeenCalledWith('storage'));
+  expect(page.recover).not.toHaveBeenCalled();
+});
+
+it('says that the device is offline only while it is', async () => {
+  const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop'], 2), 'Laptop'); return true; });
+  render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  online.mockReturnValue(false);
+  await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+  expect(screen.getByRole('status').textContent).toMatch(/This device is offline/);
+  online.mockReturnValue(true);
+  await act(async () => { fireEvent(window, new Event('online')); });
+  expect(screen.queryByRole('status')).toBeNull();
+  // The answer from before is still fresh.
+  expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
 });

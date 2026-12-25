@@ -58,7 +58,10 @@ export const startGuardScript = (build: string) => `(() => {
     const name = error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : '';
     const from = error && typeof error.stack === 'string' ? error.stack : '';
     const places = (from.match(/\\/_next\\/static\\/[\\w./%()-]+?\\.js(?::\\d+){0,2}/g) || []).slice(0, 3);
-    mine.errors = [...mine.errors, { at: time(), kind, name, places }].slice(-3);
+    const errors = [...mine.errors, { at: time(), kind, name, places }];
+    // Rejected promises are the least telling, and the first error often leads to the others.
+    if (errors.length > 3) { const promise = errors.findIndex(item => item.kind === 'promise'); errors.splice(promise < 0 ? 1 : promise, 1); }
+    mine.errors = errors;
     write();
   };
   const details = () => JSON.stringify(read().map(({ id, ...item }) => item), null, 1);
@@ -96,7 +99,8 @@ export const startGuardScript = (build: string) => `(() => {
     box.append(card);
     // Half a page may have no body yet.
     document.documentElement.append(box);
-    again.focus();
+    // Someone may already type in a page that is only slow.
+    if (problem !== 'slow') again.focus();
   };
   // A page that cannot be fetched again would leave a Home Screen app with nothing at all.
   const reachable = async () => {
@@ -106,18 +110,21 @@ export const startGuardScript = (build: string) => `(() => {
   const reload = async () => { if (!await reachable()) return false; location.reload(); return true; };
   // A missing file reports itself and also stops the app: one of the two is enough.
   let recovering = false;
+  // The file came at a second try while this waited: the app is there, and something may be typed in it.
+  const arrived = problem => problem === 'failed' && live && !stopped;
   const recover = async (problem = 'failed') => {
     if (recovering) return;
     recovering = true;
     if (document.visibilityState === 'hidden') { document.addEventListener('visibilitychange', () => { recovering = false; recover(problem); }, { once: true }); return; }
+    if (arrived(problem)) { recovering = false; return; }
     let allowed = false;
     try {
       const last = Number(sessionStorage.getItem(RELOADED)), now = Date.now();
       allowed = !(last > now - ${START_RELOAD_PAUSE_MS} && last <= now);
-      if (allowed && await reachable()) { sessionStorage.setItem(RELOADED, String(now)); location.reload(); return; }
+      if (allowed && await reachable() && !arrived(problem)) { sessionStorage.setItem(RELOADED, String(now)); location.reload(); return; }
     } catch {}
     recovering = false;
-    show(problem);
+    if (!arrived(problem)) show(problem);
   };
   window.__ftownStart = {
     crashed(error) {
