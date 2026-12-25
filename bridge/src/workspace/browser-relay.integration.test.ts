@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -28,6 +27,7 @@ import { advanceWorkspaceView } from './pq/ledger-core.js';
 import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
 import { WorkspaceRendezvous } from './rendezvous.js';
 import { parseBrokerRequest, relayPairChannel, rendezvousAddress, rendezvousCapabilityDigest, rendezvousNamespace, type BrokerGrant } from './rendezvous-wire.js';
+import { startWithTest } from '../../../scripts/test-env/with-test.mjs';
 
 const binary = process.env.FTOWN_TEST_CENTRIFUGO_BIN;
 const random = () => randomBytes(32).toString('base64url');
@@ -47,7 +47,7 @@ test('writer approval, replica sessions and independent live revocation over a r
   config.client.token.hmac_secret_key = random();
   const configPath = join(root, 'centrifugo.json');
   await writeFile(configPath, JSON.stringify(config));
-  const child = spawn(binary!, ['--config', configPath], { stdio: 'ignore' });
+  const child = startWithTest(binary!, ['--config', configPath]); child.stdout.resume(); child.stderr.resume();
   cleanup.push(async () => { if (child.exitCode === null && child.signalCode === null) { const done = once(child, 'exit'); child.kill(); await done; } });
   const url = `ws://127.0.0.1:${port}/connection/websocket`;
   const grants = new Map<string, BrokerGrant | null>();

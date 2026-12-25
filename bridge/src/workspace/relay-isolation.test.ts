@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 import { freePort } from '../free-port.test.js';
 import { RelayClient, type RelayChannel } from './pq/relay-client.js';
 import { RelayStreamMux, type RelayStream } from './pq/relay-stream.js';
+import { startWithTest } from '../../../scripts/test-env/with-test.mjs';
 import {
   parseRelayResponse as wireParse, relayPairChannel, RELAY_TOKEN_TTL_MS,
 } from './rendezvous-wire.js';
@@ -83,7 +84,7 @@ test.before(async () => {
   config.http_server = { address: '127.0.0.1', port };
   dir = await mkdtemp(join(tmpdir(), 'ftown-relay-isolation-'));
   await writeFile(join(dir, 'config.json'), JSON.stringify(config));
-  child = spawn(binary, ['--config', join(dir, 'config.json')], { stdio: ['ignore', 'pipe', 'pipe'] });
+  child = startWithTest(binary, ['--config', join(dir, 'config.json')]);
   let output = '';
   child.stdout!.on('data', chunk => { output += chunk; });
   child.stderr!.on('data', chunk => { output += chunk; });

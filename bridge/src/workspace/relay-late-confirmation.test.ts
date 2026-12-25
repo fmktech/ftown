@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -13,6 +12,7 @@ import { freePort } from '../free-port.test.js';
 import { RelayClient, type RelayChannel } from './pq/relay-client.js';
 import { RelayConfirmationLate, RelayStreamMux, type RelayFrame, type RelayStream } from './pq/relay-stream.js';
 import { relayPairChannel } from './rendezvous-wire.js';
+import { startWithTest } from '../../../scripts/test-env/with-test.mjs';
 
 const binary = process.env.FTOWN_TEST_CENTRIFUGO_BIN;
 const id = () => randomBytes(32).toString('base64url');
@@ -28,11 +28,11 @@ test('a relay that stands still for 6 s during a large transfer costs neither th
   // This test is about confirmations; a ping that is under way when the relay stops would end the connection instead.
   config.client.ping_interval = '60s';
   await writeFile(join(dir, 'config.json'), JSON.stringify(config));
-  const relay = spawn(binary!, ['--config', join(dir, 'config.json')], { stdio: 'ignore' });
+  const relay = startWithTest(binary!, ['--config', join(dir, 'config.json')]); relay.stdout.resume(); relay.stderr.resume();
   const clients: RelayClient[] = [];
   t.after(async () => {
     for (const client of clients) client.close();
-    if (relay.exitCode === null && relay.signalCode === null) { const done = once(relay, 'exit'); relay.kill('SIGCONT'); relay.kill(); await done; }
+    if (relay.exitCode === null && relay.signalCode === null) { const done = once(relay, 'exit'); relay.kill(); await done; }
     await rm(dir, { recursive: true, force: true });
   });
   for (;;) {
@@ -74,9 +74,9 @@ test('a relay that stands still for 6 s during a large transfer costs neither th
   const stream = await sender.openWhenReady();
   const writing = stream.write(data);
   await halfway.promise;
-  relay.kill('SIGSTOP');
+  await relay.signal('SIGSTOP');
   await delay(6_000); // Longer than the 5 s the client waits for a confirmation.
-  relay.kill('SIGCONT');
+  await relay.signal('SIGCONT');
   await writing;
   await stream.close();
   assert.equal(await ended.promise, undefined);
