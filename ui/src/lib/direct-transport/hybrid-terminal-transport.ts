@@ -265,6 +265,23 @@ type OutboundInputFrame =
  * drop-oldest kicks in (an oversized single chunk keeps its tail instead).
  */
 const MAX_PENDING_INPUT_CHARS = 64 * 1024;
+/**
+ * One message of a workspace connection holds 200,000 characters, and a larger one ends the connection. Escaped as JSON a character
+ * takes up to six, sealed and encoded another third.
+ */
+export const MAX_INPUT_PIECE_CHARS = 16_000;
+
+/** A large paste in pieces that fit. No character is cut in two. */
+export function* inputPieces(data: string): Generator<string> {
+  let start = 0;
+  while (data.length - start > MAX_INPUT_PIECE_CHARS) {
+    let end = start + MAX_INPUT_PIECE_CHARS;
+    if (/[\uD800-\uDBFF]/.test(data[end - 1])) end--;
+    yield data.slice(start, end);
+    start = end;
+  }
+  yield data.slice(start);
+}
 
 interface SessionEntry {
   sessionId: string;
@@ -1655,7 +1672,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
   private dispatchInput(entry: SessionEntry, data: string, typed: boolean): void {
     if (entry.direct) {
       // Direct/loopback frames are synchronous sends — already FIFO.
-      this.peers.get(entry.bridgeId)?.peer?.sendInput(entry.sessionId, data, typed);
+      for (const piece of inputPieces(data)) this.peers.get(entry.bridgeId)?.peer?.sendInput(entry.sessionId, piece, typed);
     } else if (entry.inputSub) {
       const tail = entry.outQueue[entry.outQueue.length - 1];
       if (tail && tail.type === 'input') {
