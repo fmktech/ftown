@@ -1,13 +1,11 @@
 import xtermHeadless, { type Terminal as TerminalType } from '@xterm/headless';
 import serializeAddon from '@xterm/addon-serialize';
 
+import { storedScreen } from './stored-screen.js';
 import { FTOWN_XTERM_THEME } from './xterm-theme.js';
 
 const { Terminal } = xtermHeadless;
 const { SerializeAddon } = serializeAddon;
-
-/** How the serializer begins the second screen, the one of full-screen programs. */
-const SECOND_SCREEN = '\x1b[?1049h\x1b[H';
 
 export interface ScreenData {
   lines: string[];
@@ -126,10 +124,7 @@ export class TerminalManager {
   serialize(sessionId: string, scrollback?: number): string {
     const managed = this.terminals.get(sessionId);
     if (!managed) return '';
-    // The switch to the second screen fills it with the current colour, and the
-    // serializer leaves a colour set there. Cells are plain text, so the switch
-    // can only be the serializer's own.
-    return managed.serializer.serialize({ scrollback }).replace(SECOND_SCREEN, `\x1b[m${SECOND_SCREEN}`);
+    return storedScreen(managed.terminal, managed.serializer, scrollback);
   }
 
   getScreen(sessionId: string, offset = 0, limit = 1000): ScreenData {

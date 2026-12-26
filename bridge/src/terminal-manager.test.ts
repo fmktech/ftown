@@ -131,3 +131,38 @@ it('the current colour does not fill the screen of a full-screen program', async
   manager.destroy('s');
   viewer.dispose();
 });
+
+const FULL = '\x1b[?1049h', LAST = '\x1b[1;120H';
+const cells = (terminal: InstanceType<typeof xtermHeadless.Terminal>): string[] => Array.from({ length: 40 }, (_, y) => {
+  const line = terminal.buffer.active.getLine(terminal.buffer.active.baseY + y)!;
+  return Array.from({ length: 120 }, (__, x) => {
+    const cell = line.getCell(x)!;
+    return [cell.getChars() || ' ', cell.getWidth(), cell.getFgColorMode(), cell.getFgColor(), cell.getBgColorMode(), cell.getBgColor(), cell.isBold(), cell.isInverse(), cell.isUnderline()].join();
+  }).join(' ');
+});
+
+/** The stored screen must look the same when it is drawn, and go on the same way with the next output. */
+for (const [name, output, next] of [
+  ['a painted screen, text at the top, colour still set', `sh\r\n${FULL}\x1b[44m\x1b[2J\x1b[Htop`, 'x'],
+  ['a painted screen, text at the top, colour reset', `sh\r\n${FULL}\x1b[44m\x1b[2J\x1b[Htop\x1b[m`, 'x'],
+  ['a painted screen with text at the bottom', `sh\r\n${FULL}\x1b[44m\x1b[2J\x1b[Htop\x1b[40;1Hstatus\x1b[m`, 'x'],
+  ['a painted normal screen', '\x1b[48;5;236m\x1b[2J\x1b[Htop\x1b[1;32m', 'x'],
+  ['empty rows in two colours', `${FULL}\x1b[48;2;1;2;3m\x1b[2J\x1b[20;50H\x1b[41m\x1b[1J\x1b[H\x1b[mtop`, 'x'],
+  ['a full row above other text', `${FULL}\r\nlow\x1b[H${'x'.repeat(120)}`, 'Y'],
+  ['a full row, its last letter red, the program bold by now', `${FULL}\r\nlow\x1b[H${'x'.repeat(119)}\x1b[31;7mE\x1b[0;1m`, 'Y'],
+  ['a full row that ends with a wide letter', `${FULL}\r\nlow\x1b[H${'x'.repeat(118)}\u4e2d`, 'Y'],
+  ['the last letter of a full row changed later, cursor elsewhere', `${FULL}\r\nlow${LAST}E\x1b[5;5H`, 'Y'],
+] as const) {
+  it(`the stored screen is complete: ${name}`, async () => {
+    const manager = new TerminalManager();
+    manager.write('s', output);
+    await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+    const [program, viewer] = [0, 1].map(() => new xtermHeadless.Terminal({ cols: 120, rows: 40, allowProposedApi: true }));
+    const write = (terminal: typeof program, data: string) => new Promise<void>(resolve => terminal!.write(data, resolve));
+    await write(program, output); await write(viewer, '\x1bc' + manager.serialize('s', 1000));
+    assert.deepEqual(cells(viewer!), cells(program!));
+    await write(program, next); await write(viewer, next);
+    assert.deepEqual(cells(viewer!), cells(program!));
+    manager.destroy('s'); program!.dispose(); viewer!.dispose();
+  });
+}
