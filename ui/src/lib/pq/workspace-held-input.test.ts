@@ -110,8 +110,17 @@ it("forgets everything typed for a computer that is locked or enrolled anew", ()
   expect(next.sent).toEqual([]); expect(term.view).toBeNull(); expect(term.events).toContain("unsent");
 });
 
+/** A change is about to happen: what is typed now is held for the new connection. */
+async function holding(change: () => void) {
+  const asked: ((settled: boolean) => void)[] = [];
+  Object.assign(first.api, { inputSettled: () => new Promise<boolean>(resolve => { asked.push(resolve); }) });
+  const settle = async (settled: boolean) => { asked.shift()!(settled); await vi.advanceTimersByTimeAsync(0); };
+  void router.handover("b", change); await settle(true);
+  return { settle };
+}
+
 const DROPPED: [string, () => void | Promise<void>][] = [
-  ["in a planned change", async () => { void router.handover("b", () => { router.remove("b"); }); type("rm -r build/"); router.remove("b"); await vi.advanceTimersByTimeAsync(0); }],
+  ["in a planned change", async () => { const { settle } = await holding(() => { router.remove("b"); }); type("rm -r build/"); await settle(true); }],
   ["by a lock", () => { router.remove("b"); type("rm -r build/"); router.forgetHeld("b"); }],
   ["by the connection itself", () => { first.handlers.onInputEvent?.("unsent"); router.remove("b"); }],
   ["by the person", () => { router.remove("b"); type("rm -r build/"); router.discardHeld("s"); }],
@@ -158,8 +167,8 @@ it("does not take a screen for the new one that is drawn only after the next sil
 async function plannedChange() {
   let mode = "connecting"; const modes: ((id: string, mode: "local") => void)[] = [], next = connection();
   Object.assign(next.api, { getMode: () => mode, onModeChange: (cb: (id: string, mode: "local") => void) => { modes.push(cb); return () => {}; } });
-  const done = router.handover("b", () => { router.add("b", next.api); });
-  type("a"); await done; type("b");
+  const { settle } = await holding(() => { router.add("b", next.api); });
+  type("a"); await settle(true); type("b");
   return { next, open: () => { mode = "local"; for (const cb of modes) cb("s", "local"); } };
 }
 it.each(["question 1", "question 1 (spinner moved)"])("keeps the order in a planned change and stops nothing, new screen: %s", async text => {
@@ -178,6 +187,23 @@ it("goes on after a planned change although its screen takes long", async () => 
   const { next, open } = await plannedChange(); open(); await vi.advanceTimersByTimeAsync(HANDOVER_MS * 2); type("c");
   expect(next.sent).toEqual(["a", "b", "c"]);
   router.setSilent("b", true); type("d"); expect(next.sent).toEqual(["a", "b", "c"]); expect(term.view?.state).toBe("holding");
+});
+
+it.each([[true, "question 1"], [false, "question 1"], [true, "question 2"]])("offers what was held for a change when the old connection ends, all before it confirmed: %s, screen: %s", async (confirmed, screen) => {
+  const { settle } = await holding(() => {}); type("l", "s");
+  if (!confirmed) first.handlers.onInputEvent?.("lost");
+  first.handlers.onOutput(" and more"); term.draw(); // the screen of the first key counts, not a later one
+  router.remove("b"); await settle(false); if (confirmed) type("x");
+  const next = reconnect(screen); term.draw();
+  if (confirmed && screen === "question 1") { expect(next.sent).toEqual(["l", "s", "x"]); return; }
+  expect(next.sent).toEqual([]); expect(router.heldText("s").startsWith("ls")).toBe(true); expect(term.view?.state).toBe("waiting");
+  router.sendHeld("s"); expect(next.sent.slice(0, 2)).toEqual(["l", "s"]);
+});
+
+it("drops what is held for a change when the computer is locked", async () => {
+  const { settle } = await holding(() => {}); type("secret"); router.remove("b"); router.forgetHeld("b"); await settle(false);
+  expect(router.heldText("s")).toBe(""); expect(term.events).toContain("unsent");
+  const next = reconnect("question 1"); term.draw(); expect(next.sent).toEqual([]);
 });
 
 it("sends what was held before a planned change first, not newer keys", async () => {

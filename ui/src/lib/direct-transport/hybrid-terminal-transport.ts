@@ -531,6 +531,14 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     }
   }
 
+  /** Opens the connection before a terminal needs it. False: it did not open. */
+  async open(bridgeId: string): Promise<boolean> {
+    if (this.disposed) return false;
+    const pe = this.ensurePeer(bridgeId);
+    if (pe.status === 'connecting') await new Promise<void>(resolve => { pe.settleWaiters.push(resolve); });
+    return !this.disposed && pe.status === 'attached';
+  }
+
   /** A newly advertised gateway can serve requests immediately while the owner's own connection recovers. */
   preferOwner(bridgeId: string): void {
     if (this.disposed || this.localOnly || this.soloHub || documentHidden()) return;
@@ -617,6 +625,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       pe.upgradePeer?.close();
       pe.localProbe?.close();
       pe.peer?.close();
+      for (const done of pe.settleWaiters.splice(0)) done();
     }
     for (const peer of this.retiringPeers.keys()) peer.close();
     this.retiringPeers.clear();

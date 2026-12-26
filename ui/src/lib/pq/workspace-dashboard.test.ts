@@ -7,6 +7,9 @@ import { openDeviceSession, type DeviceConnection } from './workspace-connection
 import { WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
+import { openDirectCarrier } from './direct-carrier';
+
+vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
 
 vi.mock('./workspace-connection', async actual => ({ ...await actual<typeof import('./workspace-connection')>(), openDeviceSession: vi.fn() }));
 
@@ -89,6 +92,34 @@ it('keeps an expired bridge marked for passkey confirmation until a fresh unlock
     start.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it('uses the terminal connection that was opened over the direct one, and changes only when it is open', async () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000005';
+  const device = { workspaceId, endpoint: await generateEndpoint(workspaceId, 'browser') } as StoredDevice;
+  const { endpoint } = await generateEndpoint(workspaceId, 'bridge');
+  const member: WorkspaceMember = { role: 'bridge', id: endpoint.id, endpoint, bridgeId: 'air', label: 'Air',
+    publicKey: endpoint.publicKey, rendezvousGrantDigest: endpoint.id };
+  const roster: WorkspaceSnapshot = { workspaceId, head: 'h', generation: 1, revision: 1, policy: 'strict',
+    writerId: member.id, leaseUntil: Date.now() + 3_600_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
+  const dashboard = new WorkspaceDashboard(device, roster), opened = Promise.withResolvers<void>(), carrier = Promise.withResolvers<never>();
+  const session = (ready: Promise<void>) => ({ unlockState: { unlocked: true, until: Date.now() + 900_000 }, onClose() {}, onLocked() {}, close() {},
+    openSocket: vi.fn(async () => { await ready; return { send: async () => {}, onMessage() {}, onClose() {}, close() {} }; }) });
+  const relay = session(Promise.resolve()), direct = session(opened.promise);
+  const spies = [vi.spyOn(SecureEndpointRuntime.prototype, 'handshake').mockResolvedValue(), vi.spyOn(LocalBrowserClient.prototype, 'start').mockImplementation(() => {}),
+    vi.spyOn(SecureEndpointRuntime.prototype, 'sealApplication').mockResolvedValue({} as never)];
+  vi.mocked(openDirectCarrier).mockReturnValueOnce(carrier.promise);
+  vi.useFakeTimers();
+  try {
+    await dashboard.attach(member, { snapshot: roster, close() {}, session: relay, authenticate: async () => direct } as unknown as DeviceConnection, new AbortController());
+    await vi.advanceTimersByTimeAsync(1);
+    carrier.resolve({ onInterrupted() {} } as never); await vi.advanceTimersByTimeAsync(1_000);
+    expect(direct.openSocket).toHaveBeenCalledOnce(); expect(dashboard.snapshot()[0].path).toBe('Encrypted relay');
+    opened.resolve(); await vi.advanceTimersByTimeAsync(1);
+    expect(dashboard.snapshot()[0].path).toBe('Direct connection');
+    dashboard.terminals.subscribeTerminal('s', 'air', { onScreen() {}, onOutput() {} }); await vi.advanceTimersByTimeAsync(1);
+    expect(dashboard.terminals.getMode('s')).toBe('local'); expect(direct.openSocket).toHaveBeenCalledOnce();
+  } finally { dashboard.dispose(); for (const spy of spies) spy.mockRestore(); vi.useRealTimers(); }
 });
 
 it('backs off automatic dials to a bridge that failed or stayed locked instead of redialing on every roster refresh', async () => {

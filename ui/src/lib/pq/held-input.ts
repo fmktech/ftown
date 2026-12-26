@@ -56,6 +56,18 @@ export class HeldInput {
     return true;
   }
 
+  /**
+   * Takes input that was held elsewhere, with the screen its first key was typed for and that key's time. When something before it may
+   * be lost, it waits for the person. False: it is not held and has to be reported as not sent.
+   */
+  takeOver(parts: string[], screen: string | null, since: number): boolean {
+    if (this.phase !== 'idle' || screen === null) return false;
+    this.parts = [...parts]; this.seen = screen; this.phase = 'holding';
+    this.limit(since + HOLD_MS);
+    if (this.refused) this.wait(since); else this.report();
+    return true;
+  }
+
   /** The terminal has drawn something. Any difference counts, also one that would be gone again later. */
   screenChanged(): void {
     this.look();
