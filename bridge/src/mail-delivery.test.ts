@@ -568,6 +568,26 @@ describe('MailDeliveryService long poll', () => {
     assert.deepEqual(await result.messages, []);
   });
 
+  // Marked as delivered, but not yet with its reader: an empty answer now would lose it for good.
+  for (const how of ['new mail', 'the end of the wait'] as const) it(`mail that ${how} is just handing over reaches its reader when all waits end`, async () => {
+    const { clock, store, mailStore, service } = setup();
+    const session = participatingSession('s1');
+    store.add(session);
+    const held = await service.readMail(session, { wait: 30, peek: false, all: false, limit: 50 });
+    if (held.kind !== 'longpoll') return assert.fail('not waiting');
+    const mark = mailStore.markDelivered.bind(mailStore);
+    let go!: () => void, marking!: () => void;
+    const gate = new Promise<void>(resolve => { go = resolve; }), began = new Promise<void>(resolve => { marking = resolve; });
+    mailStore.markDelivered = async (...args: Parameters<typeof mark>) => { marking(); await gate; return mark(...args); };
+    await mailStore.append({ id: 'm1', ts: new Date(0).toISOString(), from: 'x', to: 's1', type: 'message', body: 'kept' });
+    const handedOver = how === 'new mail' ? service.notifyCommittedMail(session, 'x') : clock.advance(30_000);
+    await began;
+    service.setWaitGate(() => false); service.endWaits(); go();
+    await handedOver;
+    assert.deepEqual((await held.messages).map(message => message.body), ['kept']);
+    assert.equal((await mailStore.listUndelivered('s1')).length, 0);
+  });
+
   it('ends every wait at once while its gate is closed, without marking mail delivered', async () => {
     const { store, mailStore, service } = setup();
     const session = participatingSession('s1');

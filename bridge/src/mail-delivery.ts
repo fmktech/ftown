@@ -680,7 +680,12 @@ export class MailDeliveryService {
   private waitGate: () => boolean = () => true;
   /** While closed nobody waits: a long poll answers at once. */
   setWaitGate(open: () => boolean): void { this.waitGate = open; }
-  endWaits(): void { for (const waiter of [...this.mailWaiters.values()]) waiter.deliver([]); }
+  /** In turn with whoever hands mail over: mail already marked as delivered must reach its reader. */
+  endWaits(): void {
+    for (const [sessionId, waiter] of [...this.mailWaiters]) void this.withSelection(sessionId, async () => {
+      if (this.mailWaiters.get(sessionId) === waiter) waiter.deliver([]);
+    });
+  }
 
   /**
    * Read a session's inbox: peek, drain, or long poll. A long poll returns a
@@ -780,9 +785,9 @@ export class MailDeliveryService {
         if (settled || this.mailWaiters.get(session.id) !== waiter) return;
         void this.withSelection(session.id, async () => {
           const pending = await mailStore.listUndelivered(session.id);
-          if (settled || this.mailWaiters.get(session.id) !== waiter || pending.length === 0) return [] as MailMessage[];
-          return mailStore.markDelivered(session.id, pending.map(m => m.id), 'poll');
-        }).then(marked => waiter.deliver(marked)).catch(() => waiter.deliver([]));
+          if (settled || this.mailWaiters.get(session.id) !== waiter || pending.length === 0) return waiter.deliver([]);
+          waiter.deliver(await mailStore.markDelivered(session.id, pending.map(m => m.id), 'poll'));
+        }).catch(() => waiter.deliver([]));
       }, effectiveWait * 1000);
       this.mailWaiters.set(session.id, waiter);
 
