@@ -507,6 +507,9 @@ async function overLink(t: TestContext, bytes: number, link: { rate: number; del
    */
   const asking: (() => void)[] = [];
   let sending = link.copies ?? 1;
+  const ended = new Set<string>();
+  /** A copy that verifies or gives up sends no more, also when that request itself fails. */
+  const end = (id: string) => { if (ended.has(id)) return; ended.add(id); sending--; answerOldest(); };
   const answerOldest = () => { if (sending > 0 && asking.length === sending) asking.shift()!(); };
   /** When the last byte so far has left the link, and what was handed to it. */
   let busyUntil = 0, handed = 0, sentBytes = 0;
@@ -525,21 +528,22 @@ async function overLink(t: TestContext, bytes: number, link: { rate: number; del
     },
     directHttp: async (_target: string, _path: string, { action, bytes: total, id }: { action: string; bytes?: number; id: string }, _channel?: string, signal?: AbortSignal) => {
       waits.push({ action, signal });
-      await link.before?.(action, signal);
-      signal?.throwIfAborted();
-      const job = copy(id.replaceAll('-', '')), arrivesAt = busyUntil + (link.delayMs ?? 0);
-      if (action === 'flush') {
-        assert.equal(total, job.total);
-        if (link.others) hand(link.others);
-        if (link.copies) await new Promise<void>((resolve, reject) => {
-          asking.push(resolve); answerOldest();
-          signal?.addEventListener('abort', () => { const at = asking.indexOf(resolve); if (at >= 0) asking.splice(at, 1); reject(signal.reason); }, { once: true });
-        });
-        now.ms = Math.max(now.ms, arrivesAt);
-        parts.push({ id, bytes: job.waiting, ms: now.ms - job.startedAt }); job.waiting = 0;
-      } else now.ms = Math.max(now.ms, arrivesAt);
-      if (action === 'verify' || action === 'cancel') { sending--; answerOldest(); }
-      return { status: 200, body: { state: action === 'verify' ? link.installing ? 'installing' : 'installed' : action === 'status' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
+      try {
+        await link.before?.(action, signal);
+        signal?.throwIfAborted();
+        const job = copy(id.replaceAll('-', '')), arrivesAt = busyUntil + (link.delayMs ?? 0);
+        if (action === 'flush') {
+          assert.equal(total, job.total);
+          if (link.others) hand(link.others);
+          if (link.copies) await new Promise<void>((resolve, reject) => {
+            asking.push(resolve); answerOldest();
+            signal?.addEventListener('abort', () => { const at = asking.indexOf(resolve); if (at >= 0) asking.splice(at, 1); reject(signal.reason); }, { once: true });
+          });
+          now.ms = Math.max(now.ms, arrivesAt);
+          parts.push({ id, bytes: job.waiting, ms: now.ms - job.startedAt }); job.waiting = 0;
+        } else now.ms = Math.max(now.ms, arrivesAt);
+        return { status: 200, body: { state: action === 'verify' ? link.installing ? 'installing' : 'installed' : action === 'status' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
+      } finally { if (action === 'verify' || action === 'cancel') end(id); }
     },
   } as unknown as PeerControl;
   const transfers = new FolderTransfers(peers, undefined, () => now.ms);
@@ -599,7 +603,10 @@ test('a part is never smaller than 32 KiB, however slow the link', { timeout: 20
 test('several copies on one link share the second, and the last one has it alone', { timeout: 20_000 }, async t => {
   const rate = MIB;
   const { transfers, ids, parts } = await overLink(t, 8 * MIB, { rate, copies: 2 });
-  for (const id of ids) assert.equal((await settle(transfers, id)).state, 'installed');
+  for (const id of ids) {
+    const { state, error } = await settle(transfers, id);
+    assert.deepEqual([state, error], ['installed', undefined]);
+  }
   const last = Math.min(...ids.map(id => parts.findLastIndex(part => part.id === id)));
   const together = parts.slice(8, last);
   assert.ok(together.length > 4 && together.every(part => part.bytes < 0.7 * rate), JSON.stringify(together));
