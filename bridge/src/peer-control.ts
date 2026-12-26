@@ -67,6 +67,8 @@ export interface PeerDirect {
   /** Protection of the best link of its own; a forwarded link never counts. */
   physicalProtection?(peerBridgeId: string): 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null;
   sendBinary?(peerBridgeId: string, frame: Buffer, signal: AbortSignal, channel?: string): Promise<void>;
+  /** Bytes that everybody has handed to that link so far. */
+  handedOver?(peerBridgeId: string, channel: string): number | null;
   /** With `physical`, only a link of its own. */
   channel(peerBridgeId: string, physical?: boolean): string | null;
   /** With `silentMs`, a link on which nothing at all arrived for that long after an unanswered request is closed. */
@@ -162,7 +164,7 @@ interface LinkAttempt { result: Promise<boolean>; background: boolean; forwards:
 export class PeerControl {
   /** Receiver epoch per peer bridgeId, learned by handshake; a peer restart changes it (answered `epoch_changed`, then re-learned). */
   private readonly epochs = new Map<string, string>();
-  /** Concurrent handshakes share a challenge only for the same peer, channel and timeout. */
+  /** Concurrent handshakes share a challenge only for the same peer, channel and wait. */
   private readonly handshakes = new Map<string, Promise<string>>();
   /** Link attempts in progress, by peer bridgeId. */
   private readonly linking = new Map<string, LinkAttempt>();
@@ -353,6 +355,11 @@ export class PeerControl {
     if (outcome === 'no-path') return `${name} answered, but no direct path opened. Use a shared LAN or VPN.${forwarding}`;
     if (outcome === 'refused') return `${name} refused the secure connection.`;
     return `No data connection to ${name}.${forwarding}`;
+  }
+
+  /** Bytes that everybody, not only a folder copy, has handed so far to the link requests on `channel` are sealed for. */
+  handedOver(target: string, channel: string): number | null {
+    return this.direct?.handedOver?.(this.resolve(target).bridgeId, channel) ?? null;
   }
 
   /** With `channel`, only on the link requests on it are sealed for. */
@@ -654,7 +661,7 @@ export class PeerControl {
 
   private hello(peer: LedgerBridge, route: PeerPath, timeoutMs: number): Promise<string> {
     const channel = route.channel;
-    const key = JSON.stringify([peer.bridgeId, peer.endpoint.id, channel, timeoutMs]);
+    const key = JSON.stringify([peer.bridgeId, peer.endpoint.id, channel, timeoutMs, route.patient === true]);
     const pending = this.handshakes.get(key);
     if (pending) return pending;
     const handshake = (async () => {

@@ -1546,6 +1546,22 @@ test('a repeated watch closes a link that dies after something arrived; a reques
   assert.deepEqual(b.links.status(), []);
 });
 
+test('a link counts what everybody handed to it, and nothing that still waits or was refused', async t => {
+  const { b, dc, track, tick, ask, seen } = await slowLink(t, { fill: 0 });
+  const handed = () => b.links.handedOver('other', outbound('lan'));
+  const from = handed()!;
+  dc.buffered = FULL + 1;
+  void track('x'.repeat(1_000));
+  assert.equal(handed(), from);
+  dc.buffered = 0;
+  await tick(2);
+  assert.deepEqual([await seen(), handed()], [[`${'x'.repeat(1_000)} sent`], from + 1_000]);
+  void ask({ timeoutMs: 1_000, close: false }).outcome;
+  assert.equal(handed(), from + 1_000 + dc.sent.filter(item => typeof item === 'string').reduce((sum, item) => sum + Buffer.byteLength(item), 0));
+  assert.equal(b.links.handedOver('other', outbound('forwarded')), null);
+  assert.equal(b.links.handedOver('nobody', outbound('lan')), null);
+});
+
 test('an abort takes a waiting request off its link at once, with its timers', async t => {
   const { dc, advance, open, ask, waiting, settle } = await slowLink(t, { fill: 0 });
   dc.buffered = 0;

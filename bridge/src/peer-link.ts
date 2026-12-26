@@ -302,6 +302,8 @@ class PeerLink {
   private sendTimer?: ReturnType<typeof setTimeout>;
   /** What the send buffer was last seen to hold, plus what was written since. Never raised by a look: TLS over a tunnel counts new bytes twice for a moment. */
   private sendLevel = 0;
+  /** Bytes of everybody handed to the channel since the link opened. */
+  handed = 0;
   /** When something last arrived, or the send buffer was last seen empty or lower than before. */
   private lifeAt = 0;
   private lastUsed = Date.now();
@@ -590,9 +592,11 @@ class PeerLink {
   private sendText(dc: LinkDataChannel, frame: string): boolean {
     this.observeSendBuffer();
     const sent = dc.sendMessage(frame);
-    if (sent || dc.isOpen()) this.sendLevel += Buffer.byteLength(frame);
+    if (sent || dc.isOpen()) this.wrote(Buffer.byteLength(frame));
     return sent;
   }
+
+  private wrote(bytes: number): void { this.sendLevel += bytes; this.handed += bytes; }
 
   private observeSendBuffer(): number {
     const level = this.dc?.bufferedAmount?.() ?? 0;
@@ -633,7 +637,7 @@ class PeerLink {
     if (!this.isOpen || !this.owner.isPeer(this.peer)) throw new PeerLinkError('lost');
     const dc = this.dc!;
     if (!dc.sendMessageBinary!(frame) && !dc.isOpen()) throw new PeerLinkError('lost');
-    this.sendLevel += frame.length;
+    this.wrote(frame.length);
     this.lastUsed = Date.now();
   }
 
@@ -975,11 +979,20 @@ export class PeerLinks {
 
   /** Sends on the best open link, or with `channel` on exactly the link requests on it are sealed for. */
   async sendBinary(peerBridgeId: string, frame: Buffer, signal: AbortSignal, channel?: string): Promise<void> {
-    const link = channel === undefined ? this.open(peerBridgeId)
-      : [...this.links].find(item => item.peer.bridgeId === peerBridgeId && item.isOpen && this.isPeer(item.peer)
-        && peerLinkChannel(peerBridgeId, item.pairId) === channel);
+    const link = channel === undefined ? this.open(peerBridgeId) : this.namedLink(peerBridgeId, channel);
     if (!link) throw new PeerLinkError('unsent');
     await link.sendBinary(frame, signal);
+  }
+
+  /** The open link to `peerBridgeId` whose requests are sealed for `channel`. */
+  private namedLink(peerBridgeId: string, channel: string): PeerLink | undefined {
+    return [...this.links].find(item => item.peer.bridgeId === peerBridgeId && item.isOpen && this.isPeer(item.peer)
+      && peerLinkChannel(peerBridgeId, item.pairId) === channel);
+  }
+
+  /** How many bytes everybody has handed to exactly that link so far; null when it is not open. */
+  handedOver(peerBridgeId: string, channel: string): number | null {
+    return this.namedLink(peerBridgeId, channel)?.handed ?? null;
   }
 
   /** The channel name requests to `peerBridgeId` must be sealed for, when a link to it is open. With `physical`, never a forwarded one. */

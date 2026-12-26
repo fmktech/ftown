@@ -280,7 +280,10 @@ export class FolderTransfers {
       const tag = Buffer.from(job.status.id.replaceAll('-', ''), 'hex');
       let queued = 0;
       // Only the answer to a part tells that its bytes arrived: the system hides megabytes of them in buffers that nobody can look into. So the time
-      // from the first frame of a part to its answer sizes the next part. That time includes what other copies have on the way.
+      // from the first frame of a part to its answer tells the speed of the link, together with what everybody handed to it in that time. Counting
+      // only the copy's own bytes would take the waiting data of others for a slow link, and the parts would shrink to nothing beside a busy upload.
+      let handedAtStart = 0;
+      const handed = () => this.peers.handedOver?.(job.bridge, job.channel!) ?? queued;
       let part = TRANSFER_FIRST_PART_BYTES;
       let partStartedAt = 0;
       const flush = async () => {
@@ -288,7 +291,10 @@ export class FolderTransfers {
         if (sent === 0) return;
         await this.request(job, { action: 'flush', bytes: queued }, job.channel, signal);
         job.status.bytes = queued;
-        const fitting = sent * Math.min(TRANSFER_PART_GROWTH, TRANSFER_PART_MS / Math.max(1, this.now() - partStartedAt));
+        const perSecond = (handed() - handedAtStart) * TRANSFER_PART_MS / Math.max(1, this.now() - partStartedAt);
+        // The copies on one link share what it carries in a second.
+        const copies = [...this.outgoing.values()].filter(other => other.status.state === 'copying' && other.channel === job.channel).length;
+        const fitting = Math.min(sent * TRANSFER_PART_GROWTH, perSecond / Math.max(1, copies));
         part = Math.min(TRANSFER_CREDIT_BYTES, Math.max(TRANSFER_MIN_PART_BYTES, Math.floor(fitting)));
       };
       for await (const chunk of readSnapshot(source, signal)) {
@@ -296,7 +302,7 @@ export class FolderTransfers {
         if (queued + chunk.length > MAX_SNAPSHOT_BYTES) throw new TransferError('Snapshot exceeds 64 GiB.');
         hash.update(chunk);
         for (let offset = 0; offset < chunk.length;) {
-          if (queued === job.status.bytes) partStartedAt = this.now();
+          if (queued === job.status.bytes) { partStartedAt = this.now(); handedAtStart = handed(); }
           const credit = part - (queued - job.status.bytes);
           const length = Math.min(TRANSFER_FRAME_BYTES - TRANSFER_ID_BYTES, credit, chunk.length - offset);
           const frame = Buffer.allocUnsafe(TRANSFER_ID_BYTES + length);

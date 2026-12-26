@@ -490,39 +490,54 @@ test('an interrupted copy is cancelled over a new link but never continued there
 });
 
 /**
- * A sender over a simulated link that takes every frame at once and hides it, as the socket buffers of the system do. Only an answer tells when the
- * bytes arrived. Time passes only through `rate` (bytes per second), `delayMs` per answer and `takesMs` per frame.
+ * Copies over one simulated link that takes every frame at once and hides it, as the socket buffers of the system do. Only an answer tells when the
+ * bytes arrived. Time passes only through `rate` (bytes per second), `delayMs` per answer and `takesMs` per frame. `others` is what other traffic
+ * always keeps waiting: as soon as it has left, as much follows.
  */
 async function overLink(t: TestContext, bytes: number, link: { rate: number; delayMs?: number; takesMs?: (sent: number) => number;
-  before?: (action: string, signal?: AbortSignal) => unknown; installing?: boolean; ahead?: () => number }) {
+  before?: (action: string, signal?: AbortSignal) => unknown; installing?: boolean; others?: number; copies?: number }) {
   const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-speed-'));
-  const source = join(dir, 'source'), now = { ms: 0 }, parts: { bytes: number; ms: number }[] = [], frames: number[] = [];
+  const source = join(dir, 'source'), now = { ms: 0 }, parts: { id: string; bytes: number; ms: number }[] = [], frames: number[] = [];
   const waits: { action: string; signal?: AbortSignal }[] = [];
-  let waiting = 0, sentBytes = 0, startedAt = 0, body = 0;
+  const copies = new Map<string, { waiting: number; startedAt: number; total: number }>();
+  const copy = (id: string) => copies.get(id) ?? copies.set(id, { waiting: 0, startedAt: 0, total: 0 }).get(id)!;
+  /** When the last byte so far has left the link, and what was handed to it. */
+  let busyUntil = 0, handed = 0, sentBytes = 0;
+  const hand = (length: number) => { handed += length; busyUntil = Math.max(busyUntil, now.ms) + length / link.rate * 1_000; };
   await mkdir(source);
   await writeFile(join(source, 'data'), Buffer.alloc(bytes, 7));
   const peers = {
     resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }), connectDirect: async () => true, linkChannel: () => 'link',
+    handedOver: () => handed,
     sendBinary: async (_target: string, frame: Buffer) => {
-      if (waiting === 0) startedAt = now.ms;
-      const length = frame.length - TRANSFER_ID_BYTES;
-      frames.push(length); waiting += length; sentBytes += length; body += length;
+      const job = copy(frame.toString('hex', 0, TRANSFER_ID_BYTES)), length = frame.length - TRANSFER_ID_BYTES;
+      if (job.waiting === 0) job.startedAt = now.ms;
+      frames.push(length); job.waiting += length; job.total += length; sentBytes += length;
+      hand(length);
       now.ms += link.takesMs?.(sentBytes) ?? 0;
     },
-    directHttp: async (_target: string, _path: string, { action, bytes: total }: { action: string; bytes?: number }, _channel?: string, signal?: AbortSignal) => {
+    directHttp: async (_target: string, _path: string, { action, bytes: total, id }: { action: string; bytes?: number; id: string }, _channel?: string, signal?: AbortSignal) => {
       waits.push({ action, signal });
       await link.before?.(action, signal);
       signal?.throwIfAborted();
-      now.ms += (waiting + (link.ahead?.() ?? 0)) / link.rate * 1_000 + (link.delayMs ?? 0);
-      if (action === 'flush') { assert.equal(total, body); parts.push({ bytes: waiting, ms: now.ms - startedAt }); waiting = 0; }
+      const job = copy(id.replaceAll('-', '')), arrivesAt = busyUntil + (link.delayMs ?? 0);
+      if (action === 'flush') {
+        assert.equal(total, job.total);
+        if (link.others) hand(link.others);
+        // The other copies hand over their parts meanwhile.
+        if (link.copies) await new Promise<void>(resolve => setImmediate(resolve));
+        now.ms = Math.max(now.ms, arrivesAt);
+        parts.push({ id, bytes: job.waiting, ms: now.ms - job.startedAt }); job.waiting = 0;
+      } else now.ms = Math.max(now.ms, arrivesAt);
       return { status: 200, body: { state: action === 'verify' ? link.installing ? 'installing' : 'installed' : action === 'status' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
     },
   } as unknown as PeerControl;
   const transfers = new FolderTransfers(peers, undefined, () => now.ms);
   t.after(async () => { await transfers.close(); await rm(dir, { recursive: true, force: true }); });
-  const id = crypto.randomUUID();
-  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
-  return { transfers, id, parts, frames, waits, done: () => settle(transfers, id) };
+  if (link.others) hand(link.others);
+  const ids = Array.from({ length: link.copies ?? 1 }, () => crypto.randomUUID());
+  for (const id of ids) await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  return { transfers, id: ids[0], ids, parts, frames, waits, done: () => settle(transfers, ids[0]) };
 }
 const KB = 1_000, KIB = 1024, MIB = 1024 * 1024;
 
@@ -555,10 +570,23 @@ test('a link that gets slow in the middle of a part ends the part, and the next 
   for (const part of parts.slice(slow + 1)) assert.ok(part.bytes <= 5 * TRANSFER_FRAME_BYTES, JSON.stringify(part));
 });
 
-test('data of others ahead of a copy makes its parts smaller, never below 32 KiB', { timeout: 20_000 }, async t => {
-  const { parts, done } = await overLink(t, MIB, { rate: 100 * KB, ahead: () => MIB });
-  assert.equal((await done()).state, 'installed');
-  assert.deepEqual([...new Set(parts.slice(1, -1).map(part => part.bytes))], [32 * KIB]);
+for (const [rate, others] of [[1_000 * KB, MIB], [3_000 * KB, 3 * MIB], [100 * KB, MIB]] as const) {
+  test(`beside uploads that always keep ${others / MIB} MiB waiting at ${rate / KB} KB/s, a copy still sends what the link carries in a second`, { timeout: 20_000 }, async t => {
+    const { parts, done } = await overLink(t, Math.min(30 * MIB, 16 * rate), { rate, others });
+    assert.equal((await done()).state, 'installed');
+    const settled = parts.slice(4, -1);
+    assert.ok(settled.length > 2, JSON.stringify(parts));
+    for (const part of settled) assert.ok(part.bytes > 0.7 * rate && part.bytes < 1.3 * rate, JSON.stringify(settled));
+  });
+}
+
+test('several copies on one link share the second, and the last one has it alone', { timeout: 20_000 }, async t => {
+  const rate = MIB;
+  const { transfers, ids, parts } = await overLink(t, 8 * MIB, { rate, copies: 2 });
+  for (const id of ids) assert.equal((await settle(transfers, id)).state, 'installed');
+  const last = Math.min(...ids.map(id => parts.findLastIndex(part => part.id === id)));
+  const together = parts.slice(8, last);
+  assert.ok(together.length > 4 && together.every(part => part.bytes < 0.7 * rate), JSON.stringify(together));
 });
 
 test('every step of a copy waits patiently for its answer', { timeout: 20_000 }, async t => {

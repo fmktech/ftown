@@ -1518,6 +1518,17 @@ limited('a handshake that took longer than a request may wait does not stop the 
   assert.equal((await control.directHttp('desk', TRANSFER_WIRE, {}, 'own', new AbortController().signal)).status, 200);
 });
 
+limited('a copy request and an ordinary one do not share a handshake, whose waits differ', async t => {
+  const { s, control } = scripted(t);
+  s.physical = 'own';
+  s.welcomed = new Promise(() => {});
+  const { signal } = new AbortController();
+  for (const request of [() => control.directHttp('desk', TRANSFER_WIRE, {}, 'own', signal), () => control.directHttp('desk', TRANSFER_WIRE, {}, 'own', signal),
+    () => control.directHttp('desk', TRANSFER_WIRE, {}), () => control.directHttp('desk', PROJECT_DIRECTORY, {})]) void request().catch(() => {});
+  await turn();
+  assert.deepEqual(s.budgets.map(({ timeoutMs, silentMs }) => [timeoutMs, silentMs]).sort(), [[15_000, undefined], [300_000, 60_000]]);
+});
+
 limited('a copy request refused as expired is signed again while the link is slow, for five minutes, and once when the refusal came quickly', async t => {
   for (const [name, waitsMs, sent] of [['slow', 50_000, 6], ['quick', 5_000, 2], ['just within its life', 19_999, 2], ['just after it', 20_000, 15]] as const) {
     const { s, control } = scripted(t);
