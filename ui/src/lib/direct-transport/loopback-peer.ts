@@ -1,5 +1,5 @@
 import { workspaceGatewayOrigin } from '../../../../bridge/src/workspace/browser-invitation';
-import { InputConfirmation, isTypedInput } from './input-confirmation';
+import { PeerInputs } from './peer-inputs';
 import { PeerHeartbeat } from './peer-heartbeat';
 import { applicationJson, type SecureEndpointRuntime } from "../secure-endpoint-runtime";
 import type { ApplicationJson, ApplicationRoute } from "@security/protocol";
@@ -11,7 +11,6 @@ import {
   LOOPBACK_TIMEOUT_MS,
   type DirectMessage,
   type TerminalDataHandlers,
-  type TerminalInputEvent,
   COMMANDS_ANNOUNCE_MS,
   DirectUnsentError,
   type DirectCommandHandle,
@@ -112,15 +111,11 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
-  private readonly inputs = new InputConfirmation(onReply => this.heartbeat.ping(onReply), (event, sessionId) => {
-    for (const [id, listener] of this.inputListeners) if (sessionId === undefined || id === sessionId) listener(event);
-  });
+  private readonly inputs = new PeerInputs(onReply => this.heartbeat.ping(onReply), message => this.send(message));
 
   private closed = false;
 
   private readonly handlers = new Map<string, TerminalDataHandlers>();
-  /** Outlives detach: input typed before the person looked at another session can still be confirmed or lost. */
-  private readonly inputListeners = new Map<string, (event: TerminalInputEvent) => void>();
   private readonly closeCbs = new Set<() => void>();
 
   constructor(opts: LoopbackPeerOptions) {
@@ -199,6 +194,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   }
 
   private handleMessage(msg: DirectMessage): void {
+    this.inputs.message(msg);
     switch (msg.kind) {
       case 'screen':
         this.handlers.get(msg.sessionId)?.onScreen(msg.data);
@@ -225,9 +221,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   attach(sessionId: string, handlers: TerminalDataHandlers): void {
     this.handlers.set(sessionId, handlers);
-    if (handlers.onInputEvent) this.inputListeners.set(sessionId, handlers.onInputEvent);
-    if (this.inputs.isStalled) handlers.onInputEvent?.('stalled');
-    this.send({ kind: 'attach', sessionId });
+    this.inputs.attach(sessionId, handlers);
   }
 
   detach(sessionId: string): void {
@@ -236,8 +230,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   }
 
   sendInput(sessionId: string, data: string, typed?: boolean): void {
-    this.send({ kind: 'input', sessionId, data });
-    if (!this.closed) this.inputs.sent(sessionId, typed ?? isTypedInput(data));
+    if (!this.closed) this.inputs.input(sessionId, data, typed);
   }
 
   /** The answer comes behind everything the computer sent before, and is read behind it. */
@@ -314,7 +307,6 @@ export class LoopbackPeer implements LoopbackPeerApi {
     }
     this.heartbeat.stop();
     this.inputs.end();
-    this.inputListeners.clear();
 
     if (this.ws) {
       try {

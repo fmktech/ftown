@@ -1,3 +1,4 @@
+import type { InputWriter } from './input-writer';
 import type { TerminalDataHandlers as TerminalDataEvents } from '@ftown/protocol/direct-transport';
 
 export * from '@ftown/protocol/direct-transport';
@@ -13,11 +14,14 @@ export type TerminalInputNotice = 'lost' | 'unsent';
 
 export interface TerminalDataHandlers extends TerminalDataEvents {
   onInputEvent?: (event: TerminalInputEvent) => void;
+  /** Numbers what the terminal sends, across connections. */
+  writer?: InputWriter;
 }
 
 /** Never carries the input itself, so that it can be kept in page state. `waiting`: it is sent only when the person says so. */
 export interface HeldInputView {
-  state: 'holding' | 'waiting';
+  /** `unconfirmed`: some of it was sent, and it is being found out whether it arrived. */
+  state: 'holding' | 'waiting' | 'unconfirmed';
   characters: number;
   /** Only when there are several. */
   lines?: number;

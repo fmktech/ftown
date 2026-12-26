@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateEndpoint, open, seal } from '@security/crypto';
 import type { SecureApplication, SecureEnvelope } from '@security/protocol';
+import { InputWriter } from './input-writer';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { LoopbackPeer, type WebSocketLike } from './loopback-peer';
 import { LOOPBACK_TIMEOUT_MS, PING_INTERVAL_MS } from './contract';
@@ -101,6 +102,19 @@ describe('encrypted loopback peer', () => {
     await vi.waitFor(() => expect(other).toHaveBeenCalledExactlyOnceWith('sibling')); expect(frames).toHaveLength(2);
     await vi.waitFor(() => expect(f.received.some(app => app.route.kind === 'terminal' && app.route.frameType === 'detach')).toBe(true));
     f.peer.close(); f.runtime.dispose();
+  });
+  it('asks how much of the input arrived when it attaches, and takes in the answer', async () => {
+    const f = await fixture(); f.socket.open(); await f.connecting;
+    const notWritten = vi.fn(), events = vi.fn(), writer = new InputWriter({ screen: () => 'screen', notWritten, lost: vi.fn(), changed: vi.fn() });
+    const say = (data: { kind: string; [key: string]: unknown }) => f.respond({ type: 'application', route: { kind: 'terminal', sessionId: data.sessionId ?? '', frameType: data.kind, pairId: f.pairId }, data, mcp: null }, 'application');
+    await say({ kind: 'capabilities', commands: true, numberedInput: true });
+    f.peer.attach('session-one', { onOutput: vi.fn(), onScreen: vi.fn(), onInputEvent: events, writer }); f.peer.sendInput('session-one', 'a'); f.peer.sendInput('session-one', 'b');
+    await vi.waitFor(() => expect(f.received.filter(app => app.route.kind === 'terminal' && app.route.frameType === 'input')).toHaveLength(2));
+    const sent = f.received.map(app => app.data as { kind: string; writer?: string; a?: number; n?: number; sent?: number }), id = sent[0].writer;
+    expect(sent.filter(frame => frame.kind !== 'ping')).toMatchObject([{ kind: 'attach', writer: id, a: 1, sent: 0 }, { kind: 'input', writer: id, n: 1 }, { kind: 'input', writer: id, n: 2 }]);
+    await say({ kind: 'written', sessionId: 'session-one', writer: id, a: 1, n: 0 }); await say({ kind: 'written', sessionId: 'session-one', writer: id, a: 1, n: 1 });
+    await vi.waitFor(() => expect(notWritten).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ parts: ['b'], refused: true })));
+    f.peer.close(); expect(events).not.toHaveBeenCalledWith('lost'); writer.dispose(); f.runtime.dispose();
   });
   it('confirms typed input with a ping behind it, and reports input the bridge never confirmed when the connection ends', async () => {
     const f = await fixture(); f.socket.open(); await f.connecting;

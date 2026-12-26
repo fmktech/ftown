@@ -48,6 +48,7 @@ import {
 // deliberately not, per the note above.
 import { MAX_WS_DATA_CHARS } from '../../../../bridge/src/workspace/pq/session-protocol';
 import { DIRECT_ADDRESSES_STORAGE_KEY, HybridTerminalTransport, LOCAL_PORTS_STORAGE_KEY, MAX_INPUT_PIECE_CHARS } from './hybrid-terminal-transport';
+import { InputWriter } from './input-writer';
 
 interface PeerFactoryOpts {
   bridgeId: string;
@@ -2018,6 +2019,15 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
     expect(transport.getMode('session')).toBe('unavailable');
     expect(centrifuge.subs.size).toBe(0);
     expect(publishCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([[false, 'a connection that comes back'], [true, 'the change from the LAN hub to a connection']])('hands on what numbers the input, hub %s: %s', async soloHub => {
+    const webrtcMode: { value: 'resolve' | 'reject' } = { value: 'reject' };
+    const { transport } = makeUpgradeTransport({ webrtcMode, loopbackMode: { value: 'reject' }, advert: { value: null }, soloHub });
+    const writer = new InputWriter({ screen: () => null, notWritten: vi.fn(), lost: vi.fn(), changed: vi.fn() });
+    transport.subscribeTerminal('session', 'bridge-1', { ...handlers(), writer });
+    await flush(); webrtcMode.value = 'resolve'; await vi.advanceTimersByTimeAsync(1000);
+    expect(FakePeer.instances.at(-1)!.attachCalls[0][1].writer).toBe(writer);
   });
 
   it('(T1) lands on centrifugo, both rungs failing: backoff re-runs the ladder and walks/repeats the array', async () => {

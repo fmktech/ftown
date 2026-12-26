@@ -1,0 +1,63 @@
+import type { DirectMessage, TerminalDataHandlers, TerminalInputEvent } from './contract';
+import { InputConfirmation, isTypedInput } from './input-confirmation';
+import type { InputWriter } from './input-writer';
+
+/** Everything one connection does about input: it attaches terminals, sends what they type, and finds out what arrived. */
+export class PeerInputs {
+  /** Both outlive detach: input typed before the person looked at another session can still be confirmed or lost. */
+  private readonly listeners = new Map<string, (event: TerminalInputEvent) => void>();
+  private readonly writers = new Map<string, InputWriter>();
+  /** Whether the computer numbers input. It says so before anything else, so its first other message settles it. A ping comes in any case. */
+  private numbered?: boolean;
+  private readonly confirmation: InputConfirmation;
+
+  constructor(ping: (onReply: () => void) => void, private readonly send: (message: DirectMessage) => void) {
+    this.confirmation = new InputConfirmation(ping, (event, sessionId) => {
+      if (event === 'lost' && sessionId !== undefined && this.numbered !== false && this.writers.get(sessionId)?.follows) return;
+      for (const [id, listener] of this.listeners) if (sessionId === undefined || id === sessionId) listener(event);
+    }, mark => { for (const writer of this.writers.values()) writer.arrived(this, mark); });
+  }
+
+  attach(sessionId: string, handlers: TerminalDataHandlers): void {
+    if (handlers.onInputEvent) this.listeners.set(sessionId, handlers.onInputEvent);
+    if (handlers.writer) this.writers.set(sessionId, handlers.writer); else this.writers.delete(sessionId);
+    if (this.confirmation.isStalled) handlers.onInputEvent?.('stalled');
+    this.ask(sessionId);
+  }
+
+  private ask(sessionId: string): void {
+    const writer = this.writers.get(sessionId);
+    this.send({ kind: 'attach', sessionId, ...writer?.attach(this) });
+    if (this.numbered === false) writer?.old(this);
+  }
+
+  input(sessionId: string, data: string, typed = isTypedInput(data)): void {
+    const writer = this.writers.get(sessionId);
+    const numbers = writer ? writer.send(this, data, typed, this.confirmation.next) : {};
+    if (!numbers) return;
+    this.send({ kind: 'input', sessionId, data, ...numbers });
+    this.confirmation.sent(sessionId, typed);
+  }
+
+  /** Call for every message, before it is handled. */
+  message(message: DirectMessage): void {
+    if (message.kind === 'capabilities') { if (message.numberedInput === true) this.numbered = true; else this.isOld(); }
+    else if (this.numbered === undefined) this.isOld();
+    if (message.kind === 'written') this.writers.get(message.sessionId)?.written(this, message, () => this.ask(message.sessionId));
+  }
+
+  private isOld(): void {
+    if (this.numbered !== undefined) return;
+    this.numbered = false;
+    for (const writer of this.writers.values()) writer.old(this);
+  }
+
+  received(): void { this.confirmation.received(); }
+  settled(): Promise<boolean> { return this.confirmation.settled(); }
+
+  end(): void {
+    for (const writer of this.writers.values()) writer.ended(this);
+    this.confirmation.end();
+    this.listeners.clear(); this.writers.clear();
+  }
+}

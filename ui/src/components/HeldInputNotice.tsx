@@ -25,7 +25,7 @@ export function HeldInputNotice({ view, text, onSend, onDiscard, onCopy }: {
   return (
     <div data-testid="held-input" onClick={event => event.stopPropagation()} className="absolute bottom-3 left-3 z-10 max-w-[min(420px,calc(100%_-_24px))] rounded-md px-3 py-2 text-xs shadow-lg"
       style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-muted)", color: "var(--text-primary)" }}>
-      <p role="status">{waiting ? `${count} not sent${more}` : `${count} not sent yet`}</p>
+      <p role="status">{waiting ? `${count} not sent${more}` : `${count} not ${view.state === "unconfirmed" ? "confirmed" : "sent"} yet`}</p>
       {waiting && open && <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap" style={{ overflowWrap: "anywhere" }}>{readable(text())}</pre>}
       <div className="mt-1 flex flex-wrap gap-1">
         {waiting && button("Send", () => { setOpen(false); onSend(); }, "btn-accent", !view.canSend)}

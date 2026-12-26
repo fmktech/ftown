@@ -622,15 +622,21 @@ To go back yourself, without a network, run `ftown setup --previous` and then
 options. The private operation receipt is `~/.ftown/updates/operation.json`. Application updates are
 separate: reload the page only when ready to reconnect and lose any unsent input.
 
-What you type while a session's computer is not connected is held for up to 10 seconds.
-It is sent by itself when the terminal comes back with exactly the same screen. Otherwise,
-and always when Ctrl-C, Ctrl-D, Ctrl-Z, Ctrl-\ or Esc was pressed, it waits: the terminal
-shows how many characters were not sent, and you can show, send, copy or discard them. What
-you type while it waits is added to it. Text typed after a gap, for example after you went
-on in the terminal, is offered on its own. Held text stays in the
-page's memory and is forgotten five minutes after the last key, when you leave the terminal,
-or when the workspace locks. A session that was started again meanwhile is not recognized as
-another one if its screen is exactly the same.
+When a connection ends, ftown asks the computer on the next one how much of your typing its
+terminal has taken, and goes on from there: nothing is typed twice, and nothing is dropped
+without a word. Computers before 0.30.139 cannot tell. For them the terminal says that your
+last input may not have arrived. "Taken" means handed to the terminal, not read by the
+program in it.
+
+What the terminal has not taken, and what you type while its computer is not connected, is
+held for up to 10 seconds. It is sent by itself when the terminal comes back with exactly
+the same screen. Otherwise, and always when Ctrl-C, Ctrl-D, Ctrl-Z, Ctrl-\ or Esc was
+pressed, it waits: the terminal shows how many characters were not sent, and you can show,
+send, copy or discard them. What you type while it waits is added to it. Text typed after a
+gap, for example after you went on in the terminal, is offered on its own. Held text stays
+in the page's memory and is forgotten five minutes after the last key, when you leave the
+terminal, or when the workspace locks. A session that was started again meanwhile is not
+recognized as another one if its screen is exactly the same.
 
 Factory and recurring interval/cron automation was retired in bridge 0.19.38.
 Saved definitions, run histories and project files are preserved but inactive.

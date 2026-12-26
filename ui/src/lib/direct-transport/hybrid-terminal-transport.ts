@@ -1388,6 +1388,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
         entry.handlers.onOutput(data);
       },
       onInputEvent: (event) => entry.handlers.onInputEvent?.(event),
+      writer: entry.handlers.writer,
     });
   }
 
@@ -1566,6 +1567,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       onScreen: (data) => entry.handlers.onScreen(data),
       onOutput: (data) => entry.handlers.onOutput(data),
       onInputEvent: (event) => entry.handlers.onInputEvent?.(event),
+      writer: entry.handlers.writer,
     });
     this.setMode(entry, mode);
     // Flush the connecting-window buffer onto the freshly-attached peer.

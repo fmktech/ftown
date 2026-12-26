@@ -35,7 +35,12 @@ export class InputConfirmation {
 
   /** `notify` reaches one session, or every session on this connection without an id. */
   constructor(private readonly ping: (onReply: () => void) => void,
-    private readonly notify: (event: TerminalInputEvent, sessionId?: string) => void) {}
+    private readonly notify: (event: TerminalInputEvent, sessionId?: string) => void,
+    /** All input up to this number has arrived, typed or not. */
+    private readonly arrived: (upTo: number) => void = () => {}) {}
+
+  /** The number the next input gets. */
+  get next(): number { return this.latest + 1; }
 
   /** Call right after the input was handed to the connection. Input nobody typed, such as scrolling, is only waited for in `settled`. */
   sent(sessionId: string, typed = true): void {
@@ -60,6 +65,7 @@ export class InputConfirmation {
     this.ping(() => {
       this.asking = false;
       this.confirmed = upTo;
+      this.arrived(upTo);
       for (const [sessionId, input] of [...this.unconfirmed]) {
         if (input > upTo) continue;
         this.unconfirmed.delete(sessionId);

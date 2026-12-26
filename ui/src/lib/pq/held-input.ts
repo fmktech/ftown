@@ -25,6 +25,13 @@ class Block {
   private breaks = 0;
   private last = '';
 
+  /** This block, with input in front of it that was typed just before. */
+  after(parts: string[]): Block {
+    const block = new Block();
+    for (const part of [...parts, ...this.parts]) block.add(part);
+    return block;
+  }
+
   add(data: string): void {
     if (!data) return;
     this.parts.push(data);
@@ -55,6 +62,8 @@ export class HeldInput {
   private closed = false;
   private apart = false;
   private full = false;
+  /** Where the block belongs that follows the last input sent directly. It may not exist yet. */
+  private place = 0;
   /** By the clock: when holding ends, or when waiting input is forgotten. */
   private until = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -86,6 +95,29 @@ export class HeldInput {
 
   /** Something typed took another way. */
   gap(): void { this.apart = true; }
+
+  /** Typed input goes to the terminal directly. */
+  direct(): void { this.gap(); this.place = this.blocks.length; }
+
+  /** Whether the oldest block follows the last input sent directly, with nothing older waiting. */
+  get follows(): boolean { return this.place === 0; }
+
+  /**
+   * Takes back input that was sent directly and not written. It goes in front of what was typed after it. `person`: it must not go by
+   * itself. `cut`: what was typed after it does not follow on it. False: it is not held and has to be reported as not sent.
+   */
+  takeBack(parts: string[], screen: string | null, since: number, person: boolean, cut: boolean): boolean {
+    this.look();
+    if (this.closed || !parts.length || !this.fits(parts.reduce((sum, part) => sum + part.length, 0))) return false;
+    const next = this.blocks[this.place], block = (cut ? undefined : next ?? new Block())?.after(parts) ?? new Block().after(parts);
+    this.blocks.splice(this.place, cut || !next ? 0 : 1, block);
+    if (!next) this.apart = cut;
+    if (this.phase === 'waiting') { this.limit(Date.now() + FORGET_MS); this.report(); return true; }
+    this.phase = 'holding'; this.seen = screen; this.until = since + HOLD_MS;
+    if (person || cut || this.lost || screen === null || block.stopKey) { this.wait(); return true; }
+    this.limit(this.until); this.report();
+    return true;
+  }
 
   /** False: the input is not held and has to be reported as not sent. */
   add(data: string): boolean {
@@ -143,7 +175,7 @@ export class HeldInput {
   /** The terminal, its session, the unlock or the computer's enrollment ended. */
   clear(): void {
     clearTimeout(this.timer);
-    this.blocks = []; this.seen = null; this.full = false;
+    this.blocks = []; this.seen = null; this.full = false; this.place = 0;
     if (this.phase === 'idle') return;
     this.phase = 'idle';
     this.report();
@@ -195,7 +227,7 @@ export class HeldInput {
 
   private next(): void {
     if (this.blocks.length < 2) { this.clear(); return; }
-    this.blocks.shift(); this.full = false;
+    this.blocks.shift(); this.full = false; this.place = Math.max(0, this.place - 1);
     this.report();
   }
 

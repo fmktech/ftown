@@ -3,6 +3,7 @@
 import { createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { HeldInputNotice } from "@/components/HeldInputNotice";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { WorkspaceTerminalTransport } from "@/lib/pq/workspace-terminal-transport";
@@ -70,6 +71,13 @@ it("names a key that stops something, and leaves everything to the person", asyn
   await waitFor(() => expect(button("Send")!.disabled).toBe(false));
   expect(screen.getByText("Ctrl-C and 10 characters not sent")).toBeTruthy(); expect(next.sent).toEqual([]);
   fireEvent.click(button("Send")!); expect(next.sent).toEqual(["\x03", "make test\r"]);
+});
+
+it("says that input is not confirmed yet while it is being found out, and only lets the person discard it", () => {
+  const discard = vi.fn(), view = { state: "unconfirmed" as const, characters: 3 };
+  render(<HeldInputNotice view={view} text={() => ""} onSend={vi.fn()} onDiscard={discard} onCopy={vi.fn()} />);
+  expect(screen.getByRole("status").textContent).toBe("3 characters not confirmed yet"); expect(screen.getAllByRole("button").map(item => item.textContent)).toEqual(["Discard"]);
+  fireEvent.click(button("Discard")!); expect(discard).toHaveBeenCalledOnce();
 });
 
 it("says when no more fits", async () => {

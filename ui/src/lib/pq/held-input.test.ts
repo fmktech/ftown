@@ -176,3 +176,9 @@ it("also waits with such a key taken over from a planned change", () => {
   expect(held.takeOver(["\r", "\x03"], "question 1", Date.now())).toBe(true); held.connected();
   expect(sent).toEqual([]); expect(held.view?.key).toBe("Ctrl-C");
 });
+
+it("finds its place behind the texts that wait, also after one of them was dropped", () => {
+  held.refuse(); type("A"); held.gap(); type("C"); held.direct(); held.discard(); held.add("z"); // x went directly before z
+  expect(held.takeBack(["x"], "question 1", Date.now(), false, false)).toBe(true);
+  held.sendNow(); expect(sent).toEqual(["C"]); held.sendNow(); expect(sent).toEqual(["C", "x", "z"]);
+});
