@@ -13,8 +13,8 @@ import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './ski
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
 import { fitting, writeRecord, backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, syncedAs, unfinishedPaths, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
-import { plainText, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillAllowed, type SkillReader, skillPerComputerSchema } from './skills-protocol.js';
-import { allowedHere, allowedOf, choiceOfVersion, chosenReach, dropComputers, joinReach, knownReach, marker, oldChoice, oldLists, perComputer, reachesAccount, sameAllowed, settledReach, withReach, readReach, type Reach } from './skill-reach.js';
+import { plainText, skillAllowedSchema, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillAllowed, type SkillReader, skillPerComputerSchema } from './skills-protocol.js';
+import { allowedHere, allowedOf, choiceOfVersion, chosenReach, dropComputers, joinReach, knownReach, marker, NotOnList, oldChoice, oldLists, perComputer, reachesAccount, sameAllowed, settledReach, withLater, withReach, readReach, type Reach } from './skill-reach.js';
 import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backups.js';
 import { cleaningFolder, deleteMoved, foldName, moveOut, planCleanup } from './skill-cleanup.js';
 import { compareTrees, diffSkills } from './skill-diff.js';
@@ -615,10 +615,14 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const own = present.allowed;
       return own && !alone ? set => onList(chosenReach(own, { on: [] }, set), set) : () => present;
     }
-    if (choice.kind === 'lost' && !chosen.rest) throw new SkillRefused(`It is not known who gets ${name}. Choose for every computer`);
-    const from = choice.kind === 'known' ? choice.reach : choice.kind === 'lost' ? chosen.rest! : present.allowed ?? allowedOf(present);
-    if (!alone) return set => onList(chosenReach(from, chosen, set), set);
-    const allowed = allowedHere(chosenReach(from, chosen, UNCOUNTED), [...record.here ?? [], bridgeId]);
+    const strange = listed ? chosen.on.filter(entry => entry.choice && !entry.for.some(id => listed.includes(id) || record.here?.includes(id))) : [];
+    if (strange.length) throw new NotOnList(name, strange.map(entry => entry.for));
+    const others = chosen.rest ?? chosen.later;
+    if (choice.kind === 'lost' && !others) throw new SkillRefused(`It is not known who gets ${name}. Choose for every computer`);
+    const from = choice.kind === 'known' ? choice.reach : choice.kind === 'lost' ? others! : present.allowed ?? allowedOf(present);
+    const wish = withLater(from, chosen, (request.places ?? [[bridgeId]]).filter(ids => !listed || ids.some(id => listed.includes(id))));
+    if (!alone) return set => onList(chosenReach(from, wish, set), set);
+    const allowed = allowedHere(chosenReach(from, wish, UNCOUNTED), [...record.here ?? [], bridgeId]);
     if (!allowed) throw new SkillRefused('Two different choices were made for this computer');
     const lists = oldLists([allowed]);
     return () => ({ ...lists, ...(!sameAllowed(allowed, allowedOf(lists)) && { allowed }) });
@@ -1195,7 +1199,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   }
 }
 
-const chosenSchema = skillPerComputerSchema.partial({ rest: true }).strict().refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+const chosenSchema = skillPerComputerSchema.partial({ rest: true }).extend({ later: skillAllowedSchema.optional() }).strict().refine(({ on, rest, later }) => { if (rest && later) return false; const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
   const { action, name, from, harnesses, accounts, chosen, move, computers, everywhere, pick, against, backup, back, copies, expect, what, before, last, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;

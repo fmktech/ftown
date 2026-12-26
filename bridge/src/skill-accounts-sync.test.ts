@@ -446,3 +446,67 @@ test('a person who chooses the same for all computers replaces the choice for ea
   assert.equal(await B.where(), 'agents claude claude:work claude:client');
   assert.equal((await B.sync())?.perComputer, undefined);
 });
+
+test('a new choice for computers added later leaves those on the list as they are, also one that followed the rest', async t => {
+  const { A, B, C, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share('all', on({ A: claude('private') }, claude('work', 'home')));
+  await rounds();
+  assert.deepEqual([await B.where(), await C.where()], ['claude:work', 'claude:home']);
+  await C.share(undefined, on({ B: claude('client') }));
+  await rounds();
+  await A.share(undefined, { chosen: { later: none, on: [] } });
+  await rounds();
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], ['claude= claude:private', 'claude:client', 'claude:home']);
+  const { rest, on: own } = (await A.sync())!.perComputer!;
+  assert.deepEqual([rest, own.map(entry => entry.for)], [none, [['A'], ['B'], ['C']]]);
+  await quiet(A, B, C);
+});
+
+test('a choice for one computer keeps what the others had when it was one list for all', async t => {
+  const { A, B, rounds } = await net(t, 'A', 'B');
+  await A.share(['B'], { accounts: ['work'] });
+  await rounds();
+  await A.share(undefined, { chosen: { later: none, on: [{ for: ['A'], choice: claude('work', 'private') }] } });
+  await rounds();
+  assert.deepEqual([await A.where(), await B.where()], ['claude= claude:work claude:private', 'claude:work']);
+});
+
+test('a choice for a computer that the skill does not go to is refused by name, not dropped', async t => {
+  const { A, B, rounds } = await net(t, 'A', 'B', 'C');
+  const plan = (more: Partial<SkillChangeRequest>) => A.plan({ action: 'share', ...more });
+  const text = /pdf does not go to B, so nobody there would get it\. Add that computer too, or leave its accounts out/;
+  await assert.rejects(plan(on({ B: claude('client') })), text);
+  await assert.rejects(plan({ computers: ['C'], ...on({ B: claude('client') }) }), text);
+  await assert.rejects(plan({ computers: 'here', ...on({ A: claude('work'), B: claude('client') }) }), text);
+  await A.share(['C']);
+  await assert.rejects(plan(on({ B: claude('client') })), text);
+  await A.share(['B', 'C'], on({ B: claude('client') }));
+  await rounds();
+  assert.equal(await B.where(), 'claude:client');
+});
+
+test('a computer whose version was never heard is asked before a choice for each computer, whoever chooses', async t => {
+  for (const [chooser, other] of [['A', 'B'], ['B', 'A']] as const) {
+    const all = await net(t, 'A', 'B');
+    await all[chooser].write('.claude/skills/pdf/SKILL.md', skill('one'));
+    all.old.add(other);
+    for (let round = 0; round < 4; round++) { await all.A.tick(); await all.B.tick(); }
+    const plan = () => all[chooser].plan({ action: 'share', computers: [other], ...on({ [chooser]: claude('work'), [other]: claude('work') }, none) });
+    await assert.rejects(plan(), new RegExp(`${other} has an ftown before`), `${chooser} chooses`);
+    all.old.clear();
+    assert.equal((await plan()).nothing, false, 'after its update');
+    all.away.add(other);
+    assert.equal((await plan()).nothing, false, 'one that is off counts by what it last said');
+  }
+});
+
+test('a home with two bridges goes on the list as a whole, also when one of them shares', async t => {
+  const { A, B, rounds } = await net(t, 'A', 'B', 'C', 'D=B');
+  // Whether two bridges use one home is known once something was shared there.
+  await A.share(['B', 'C']); await rounds();
+  await B.share(['A', 'C']);
+  assert.deepEqual(await B.list(), ['A', 'B', 'C', 'D']);
+  await B.write('.claude/skills/other/SKILL.md', skill('x').replace('name: pdf', 'name: other'));
+  const answer = await B.ask({ action: 'share', name: 'other', computers: ['A', 'C'] }) as import('./skills-protocol.js').SkillChangeAnswer;
+  assert.deepEqual([...answer.sync!.computers as string[]].sort(), ['A', 'B', 'C', 'D']);
+});

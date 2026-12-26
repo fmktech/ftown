@@ -111,6 +111,14 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
           what = `${one.id} does not know it and chooses ${JSON.stringify(values)}`;
           await one.share(undefined, { chosen: { rest: values.rest, on: ids.map(id => ({ for: [id], choice: values[id] })) } });
           note(one.id, before, values); used.choices++;
+        } else if (target === 'rest' && now?.reach && value && random(2)) {
+          const mine = now.reach;
+          // Only for computers that are added later: who followed the rest until now gets that as a choice of its own.
+          const pins = Object.fromEntries(ids.filter(id => !mine.on.some(entry => entry.choice && entry.for.includes(id))).map(id => [id, mine.rest.choice])), changes = !sameValue(mine.rest.choice, value);
+          what += ' (later)';
+          await one.share(undefined, { chosen: { later: value, on: [] } });
+          used.choices++;
+          note(one.id, before, changes ? { rest: value, ...pins } : {});
         } else { await one.share(undefined, { chosen: target === 'rest' ? { rest: value, on: [] } : { on: [{ for: [target], choice: value }] } });
         used.choices++;
         note(one.id, before, { [target]: value }); }

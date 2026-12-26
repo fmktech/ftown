@@ -203,7 +203,8 @@ export interface SkillChangeRequest {
   /**
    * In place of `harnesses` and `accounts`: other ones on each computer. A computer that is not named keeps what it has. `for` can be the
    * name of a computer. `rest`: every other computer, also added later.
-   */ chosen?: { rest?: SkillAllowed; on: SkillPerComputer['on'] };
+   */ chosen?: { rest?: SkillAllowed; /** In place of `rest`: only for computers that are added after this. Those on the list keep what they have. */ later?: SkillAllowed; on: SkillPerComputer['on'] };
+  /** Set by the bridge itself: the computers it knows, by home folder. */ places?: string[][];
   /** With `share`: copies of its own at places that were not chosen go to the backup. */ move?: true;
   /** Computers that sync it: this one alone, all, or these and this one. */ computers?: 'here' | 'all' | string[];
   /** For `diff`: another computer whose synced version is compared with the one here. */ against?: string;

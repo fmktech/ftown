@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { SkillRefused } from './skill-tree.js';
 import { reachSchema, type Counters, type Reach } from './skill-sync-protocol.js';
 import { PER_COMPUTER_MARK as MARK, type SkillAllowed as Allowed, type SkillPerComputer } from './skills-protocol.js';
 
@@ -140,6 +141,17 @@ export function chosenReach(from: Reach | Allowed, { rest, on }: { rest?: Allowe
   }
   return reach;
 }
+/** A choice only for computers that are added after this: every place on the list that followed the rest until now gets that as a choice of its own. */
+export function withLater(from: Reach | Allowed, { rest, later, on }: { rest?: Allowed; later?: Allowed; on: SkillPerComputer['on'] }, places: readonly string[][]): { rest?: Allowed; on: SkillPerComputer['on'] } {
+  if (!later) return { ...(rest && { rest }), on };
+  const reach: Reach | undefined = 'rest' in from ? from : undefined, now = reach ? reach.rest.choice : from as Allowed;
+  if (same(now, later)) return { on };
+  const has = (entries: ReadonlyArray<{ for: string[]; choice: Allowed | null }>, ids: readonly string[]) => entries.some(entry => entry.choice && entry.for.some(id => ids.includes(id)));
+  return { rest: later, on: [...on, ...places.filter(ids => !has(on, ids) && !has(reach?.on ?? [], ids)).map(ids => ({ for: ids, choice: now }))] };
+}
+/** Accounts were chosen on computers that the skill does not go to. */
+export class NotOnList extends SkillRefused { constructor(skill: string, readonly places: string[][], nameOf: (id: string) => string = id => id) { const names = places.map(ids => ids.map(nameOf).join(' and ')).join(', ');
+  super(`${skill} does not go to ${names}, so nobody there would get it. Add ${places.length === 1 ? 'that computer' : 'those computers'} too, or leave ${places.length === 1 ? 'its' : 'their'} accounts out`); } }
 /** What a person's answer makes of two choices of which a number was counted twice: that of `a`, new wherever the other one differs. */
 export function settledReach(a: Reach, b: Reach, set: Numbered): Reach {
   const there = (entry: Entry) => b.on.find(other => other.for.join() === entry.for.join());

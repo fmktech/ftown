@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Command, CommandResponse } from "@/types";
-import type { Skill, SkillChangeAnswer, SkillInventory } from "../../../bridge/src/skills-protocol";
+import type { Skill, SkillAllowed, SkillChangeAnswer, SkillInventory, SkillPerComputer } from "../../../bridge/src/skills-protocol";
 import type { SkillsComputer } from "@/hooks/useSkills";
 import { SkillsPage } from "./SkillsPage";
 
@@ -22,14 +22,26 @@ const plan = (extra: Partial<SkillChangeAnswer> = {}): SkillChangeAnswer => ({ b
 const computer = (id: string, name: string, extra: Partial<SkillsComputer> = {}): SkillsComputer => ({ id, name, ready: true, control: true, version: NEW, ...extra });
 const ok = (data: unknown) => ({ requestId: "r", success: true, data } as CommandResponse);
 
-function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more: Partial<SkillInventory> = {}) {
+const all: SkillAllowed = { harnesses: "all", accounts: {} }, nobody: SkillAllowed = { harnesses: [], accounts: {} }, claude = (...ids: string[]): SkillAllowed => ({ harnesses: ["claude"], accounts: { claude: ids } });
+/** Who gets it after a request, as the engine answers: what is not named keeps what is recorded there. */
+function goesTo(request: Record<string, unknown>, recorded: SkillPerComputer | undefined, ids: string[]): SkillPerComputer | undefined {
+  if (request.harnesses) return { rest: all, on: [] };
+  const chosen = request.chosen as { rest?: SkillAllowed; later?: SkillAllowed; on: SkillPerComputer["on"] } | undefined, from = recorded ?? { rest: all, on: [] };
+  if (!chosen) return recorded ?? from;
+  const kept = from.on.filter(entry => !chosen.on.some(other => other.for.some(id => entry.for.includes(id))));
+  const pins = chosen.later ? ids.filter(id => ![...kept, ...chosen.on].some(entry => entry.for.includes(id))).map(id => ({ for: [id], choice: from.rest })) : [];
+  return { rest: chosen.later ?? chosen.rest ?? from.rest, on: [...kept, ...chosen.on, ...pins] };
+}
+function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more: Partial<SkillInventory> = {}, /** What the engine has on record now, when that is not what the page was told. */ now?: () => SkillPerComputer | undefined) {
   const requests: Array<Record<string, unknown>> = [];
   const send = async (command: Command): Promise<CommandResponse> => {
     const { bridgeId, ...request } = command.payload as unknown as Record<string, unknown>;
     if ((command.type as string) === "list_skills") return ok({ bridgeId, takenAt: 1, incomplete: false, issues: [], total: 1, nextCursor: null, skills: skills[bridgeId as string] ?? [], harnesses: HARNESSES[bridgeId as string], ...more });
     if (request.action !== "share") return ok({ bridgeId, name: request.name, skills: [], bytes: 0, versions: [], more: 0 });
     requests.push(request);
-    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect }));
+    const shown = skills[bridgeId as string]?.[0], plain = shown?.shared && !shown.sync?.unknown ? { rest: shown.shared.allowed ?? { harnesses: shown.shared.harnesses, accounts: shown.shared.accounts === "all" ? {} : { claude: shown.shared.accounts, codex: shown.shared.accounts } }, on: [] } : undefined;
+    const answer = goesTo(request, now ? now() : shown?.sync?.perComputer ?? plain, computers.map(({ id }) => id));
+    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect, ...(!(shown?.sync?.unknown && !request.chosen) && answer && { goesTo: answer }) }));
   };
   const view = render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
   return { requests, again: (next: SkillsComputer[]) => view.rerender(<SkillsPage computers={next} send={send} close={vi.fn()} />) };
@@ -64,7 +76,7 @@ it("moves a skill from one account to another with one yes, and the button says 
   expect(dialog.getByText(/^1 account gets it/).textContent).toBe("1 account gets it, 1 loses it");
   expect(dialog.getByText("Claude Private gets it")).toBeTruthy();
   expect(dialog.getByText("Claude Work loses it")).toBeTruthy();
-  const chosen = { on: [{ for: ["a"], choice: { harnesses: ["claude"], accounts: { claude: ["private"] } } }], rest: { harnesses: [], accounts: {} } };
+  const chosen = { on: [{ for: ["a"], choice: { harnesses: ["claude"], accounts: { claude: ["private"] } } }], later: { harnesses: [], accounts: {} } };
   expect(last(requests)).toEqual({ action: "share", name: "pdf", chosen, move: true });
   await waitFor(() => expect(move.getAttribute("aria-disabled")).toBe("false"));
   fireEvent.click(move);
@@ -81,10 +93,10 @@ it("chooses accounts that only the other computer has; computers added later sta
   expect((await dialog.findByRole("heading", { name: "Who gets it" })).nextElementSibling!.lastElementChild!.textContent).toBe("Computers added laterNobody, until you choose there");
   fireEvent.click(dialog.getAllByRole("checkbox", { name: /^All on this computer/ })[1]);
   fireEvent.click(box(dialog, "Claude on Studio", "Default"));
-  const all = { harnesses: "all", accounts: {} }, client = { harnesses: ["claude"], accounts: { claude: ["client"] } };
-  await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", computers: "all", move: true, chosen: { rest: { harnesses: [], accounts: {} }, on: [{ for: ["a"], choice: all }, { for: ["b"], choice: client }] } }));
+  const client = { harnesses: ["claude"], accounts: { claude: ["client"] } };
+  await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", computers: "all", move: true, chosen: { later: { harnesses: [], accounts: {} }, on: [{ for: ["a"], choice: all }, { for: ["b"], choice: client }] } }));
   fireEvent.click(later);
-  await waitFor(() => expect((last(requests) as { chosen: { rest: unknown } }).chosen.rest).toEqual(all));
+  await waitFor(() => expect((last(requests) as { chosen: { later: unknown } }).chosen.later).toEqual(all));
   // The last account unticked everywhere: there is nothing to say yes to.
   fireEvent.click(later);
   fireEvent.click(box(dialog, "Claude on Studio", "Client North"));
@@ -110,8 +122,8 @@ it("shows what counts now on each computer, and says save when somebody only los
   expect([box(dialog, "Claude on Laptop", "Work").checked, box(dialog, "Claude on Laptop", "Default").checked, box(dialog, "Claude on Studio", "Client North").checked]).toEqual([true, false, true]);
   fireEvent.click(box(dialog, "Claude on Laptop", "Work"));
   await dialog.findByRole("button", { name: "Save" });
-  // What was chosen for computers that come later is not touched.
-  expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { on: [{ for: ["a"], choice: { harnesses: ["claude"], accounts: { claude: ["private"] } } }, { for: ["b"], choice: { harnesses: ["claude"], accounts: { claude: ["client"] } } }] } });
+  // Only what was touched: the others and those that come later keep what they have, whatever that is by now.
+  expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { on: [{ for: ["a"], choice: { harnesses: ["claude"], accounts: { claude: ["private"] } } }] } });
 });
 
 it("waits for the update of an older computer, or leaves it out", async () => {
@@ -195,4 +207,57 @@ it("a choice nobody knows any more is asked for on that computer; an older one k
   const dialog = await dialogFor("Share pdf on Laptop");
   expect(dialog.queryByRole("radio", { name: "Choose accounts" })).toBeNull();
   expect(dialog.getByRole("checkbox", { name: "All harnesses and accounts, also those added later" })).toBeTruthy();
+});
+
+/** Shared on all computers, with this choice. */
+const sharedFor = (perComputer?: SkillPerComputer, extra: Partial<NonNullable<Skill["sync"]>> = {}, accounts = ["chosen-per-computer-0123456789ab"]): Skill => skill({ places: [{ path: "~/.ftown/shared-skills/pdf", readers: [] }, { path: "~/.claude-work/skills/pdf", link: "~/.ftown/shared-skills/pdf", readers: [{ harness: "claude", accounts: ["work"] }] }],
+  shared: { harnesses: ["claude"], accounts, changed: [] }, sync: { computers: "all", by: "a", at: 1, brought: [], more: 0, states: [{ id: "b", state: "same" }], ...(perComputer && { perComputer }), ...extra } });
+const change = async () => { fireEvent.click(await screen.findByRole("button", { name: /^pdf/ })); fireEvent.click(await screen.findByRole("button", { name: /^(Change sharing pdf|Choose who gets it) on Laptop$|^Change sharing pdf on Laptop$/ })); return within(await screen.findByRole("dialog", { name: /^Share “pdf”/ })); };
+const gets = async (dialog: ReturnType<typeof within>) => [...(await dialog.findByRole("heading", { name: "Who gets it" })).nextElementSibling!.children].map(item => item.textContent);
+
+it("does not undo what somebody chose elsewhere while the page was open, and shows what counts now", async () => {
+  const told: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: claude("client") }] };
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor(told)] }, {}, () => ({ rest: nobody, on: [told.on[0], { for: ["b"], choice: nobody }] }));
+  const dialog = await change();
+  expect((await gets(dialog))[1]).toBe("StudioNobody");
+  expect(box(dialog, "Claude on Studio", "Client North").checked).toBe(false);
+  fireEvent.click(box(dialog, "Claude on Laptop", "Private"));
+  await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { on: [{ for: ["a"], choice: claude("work", "private") }] } }));
+  expect((await gets(dialog))[1]).toBe("StudioNobody");
+});
+
+it("a computer whose accounts are not known keeps what is recorded for it: a choice elsewhere never widens it", async () => {
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio", { ready: false })], { a: [sharedFor(undefined, {}, ["work"])] });
+  const dialog = await change();
+  expect((await gets(dialog))[1]).toBe("StudioClaude: work");
+  fireEvent.click(box(dialog, "Claude on Laptop", "Private"));
+  await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { on: [{ for: ["a"], choice: claude("work", "private") }] } }));
+  expect((await gets(dialog))[1]).toBe("StudioClaude: work");
+});
+
+it("a choice that got lost is asked for on every computer, and nothing is filled in for them", async () => {
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio", { ready: false })], { a: [sharedFor(undefined, { unknown: true })] });
+  const dialog = await change();
+  expect(dialog.getByText("Choose who gets it on Laptop and Studio.")).toBeTruthy();
+  fireEvent.click(box(dialog, "Claude on Laptop", "Work"));
+  expect(dialog.getByText("Choose who gets it on Studio.")).toBeTruthy();
+  expect(requests.every(request => !request.chosen)).toBe(true);
+  fireEvent.click(dialog.getAllByRole("checkbox", { name: /^All on this computer/ })[1]);
+  await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { later: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: all }] } }));
+});
+
+it("names who gets it on computers that are added later, also when that is neither everybody nor nobody", async () => {
+  const there = skill({ places: [{ path: "~/.claude-client/skills/pdf", link: "~/.ftown/shared-skills/pdf", readers: [{ harness: "claude", accounts: ["client"] }] }], shared: { harnesses: ["claude"], accounts: ["chosen-per-computer-0123456789ab"], changed: [] } });
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor({ rest: claude("work"), on: [{ for: ["b"], choice: claude("client") }] })], b: [there] });
+  const dialog = await change();
+  expect(await gets(dialog)).toEqual(["LaptopClaude: Work", "StudioClaude: Client North", "Computers added laterClaude: work"]);
+  const later = dialog.getByRole("checkbox", { name: /^Computers added later/ }) as HTMLInputElement;
+  expect([later.checked, later.indeterminate]).toEqual([false, true]);
+  expect(dialog.getByText("Now: Claude: work")).toBeTruthy();
+  fireEvent.click(later);
+  // The engine keeps who followed it until now.
+  await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { later: all, on: [] } }));
+  expect(await gets(dialog)).toEqual(["LaptopClaude: Work", "StudioClaude: Client North", "Computers added laterAll harnesses and accounts"]);
+  fireEvent.click(later);
+  await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { later: nobody, on: [] } }));
 });
