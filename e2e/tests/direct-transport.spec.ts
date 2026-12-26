@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { openSession } from "../helpers/app";
+import { bridgeApiFetch, waitForSessionId } from "../helpers/bridge-api";
 import { E2E_DIR } from "../helpers/config";
 import { test } from "../helpers/fixtures";
 import { controlBroker, controlDirect, expectTerminalPath, terminalRoundTrip, withShells } from "../helpers/pq-transport";
@@ -100,8 +101,10 @@ test("text typed during a short gap is sent once by itself, but only to the scre
   const broker = await controlBroker(page);
   const name = "Short gap shell " + randomUUID(), changed = test.info().outputPath("screen-changes");
   const rows = page.locator(".xterm:visible .xterm-rows");
-  // How long a reconnect takes depends on the machine. For the page no time passes until it is back, so the gap is always a short one.
+  // How long a reconnect takes depends on the machine. For the page no time passes until it is back, so a gap of up to 30 s is a short one.
+  // (After more than that it takes the computer's messages for messages from the future, and ignores them.)
   const shortGap = async (during: () => Promise<void>) => {
+    await expect(rows).toHaveText(/[$%#>]\s*$/); // the prompt is there: nothing more comes to this screen by itself
     await page.clock.setFixedTime(Date.now());
     await broker.disconnect();
     await expect(page.getByTestId("terminal-header").getByText("Encrypted relay", { exact: true })).toBeHidden();
@@ -126,7 +129,13 @@ test("text typed during a short gap is sent once by itself, but only to the scre
 
     await terminalInput(page, `( until [ -e '${changed}' ]; do sleep 0.1; done; printf 'ANOTHER%s\\n' SCREEN ) &`);
     await terminalRoundTrip(page);
-    await shortGap(async () => { await typeOffline(page, "E2E_COUNT=$((E2E_COUNT + 1))"); writeFileSync(changed, ""); });
+    const id = await waitForSessionId(name);
+    await shortGap(async () => {
+      await typeOffline(page, "E2E_COUNT=$((E2E_COUNT + 1))");
+      writeFileSync(changed, "");
+      // The computer itself has the other screen before the page is back.
+      await expect.poll(async () => JSON.stringify((await bridgeApiFetch("GET", `/api/sessions/${id}/screen`)).body)).toContain("ANOTHERSCREEN");
+    });
     await expect(rows).toContainText("ANOTHERSCREEN", { timeout: 30_000 });
     await expect(heldInput(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
     await expect(heldInput(page).getByRole("status")).toHaveText(/not sent$/);
