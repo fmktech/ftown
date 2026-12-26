@@ -23,7 +23,11 @@ interface Kept {
   characters: number;
   at: number;
   screen: string | null;
+  place: number;
 }
+
+/** Where input belongs among what waits: the earliest place of its parts, since a text sent later can have been typed before, and the place of the last one. */
+export interface Span { from: number; to: number }
 
 /** Input the computer has not written. `parts` begin with the first of it. */
 export interface NotWritten {
@@ -35,6 +39,7 @@ export interface NotWritten {
   refused: boolean;
   /** Something behind it was too large to keep: what was typed later does not follow on it. */
   cut: boolean;
+  span: Span;
 }
 
 /**
@@ -62,6 +67,8 @@ export class InputWriter {
   constructor(private readonly deps: {
     /** What the person sees now. */
     screen(): string | null;
+    /** Where what is sent now belongs if it comes back. */
+    place(): number;
     notWritten(rest: NotWritten): void;
     /** Nobody can say any more whether typed input arrived. */
     lost(): void;
@@ -74,6 +81,9 @@ export class InputWriter {
 
   /** Characters that may or may not have arrived, while this is being found out. */
   get unconfirmed(): number { return this.free ? 0 : this.kept.reduce((sum, input) => sum + input.characters, 0); }
+
+  /** Where the input belongs that `unconfirmed` counts. */
+  get span(): Span | null { return this.free || !this.kept.length ? null : spanOf(this.kept); }
 
   /** Whether this finds out, or has found out, what became of numbered input on a connection that ended. */
   get follows(): boolean { return !this.disposed && this.mode !== 'plain'; }
@@ -105,7 +115,7 @@ export class InputWriter {
   private keep(data: string, where: Pick<Kept, 'n' | 'a' | 'mark'>): void {
     const fits = this.size + data.length <= MAX_KEPT_CHARS;
     if (fits) this.size += data.length;
-    this.kept.push({ ...where, data: fits ? data : null, characters: [...data].length, at: Date.now(), screen: this.deps.screen() });
+    this.kept.push({ ...where, data: fits ? data : null, characters: [...data].length, at: Date.now(), screen: this.deps.screen(), place: this.deps.place() });
   }
 
   /**
@@ -194,7 +204,7 @@ export class InputWriter {
     if (!rest.length) return;
     const end = rest.findIndex(input => input.data === null);
     const parts = (end < 0 ? rest : rest.slice(0, end)).map(input => input.data!);
-    this.deps.notWritten({ parts, screen: rest[0].screen, at: rest[0].at, refused, cut: end >= 0 });
+    this.deps.notWritten({ parts, screen: rest[0].screen, at: rest[0].at, refused, cut: end >= 0, span: spanOf(rest) });
   }
 
   private look(): void {
@@ -206,4 +216,5 @@ export class InputWriter {
   }
 }
 
+function spanOf(inputs: Kept[]): Span { return { from: inputs.reduce((least, input) => Math.min(least, input.place), Infinity), to: inputs.at(-1)!.place }; }
 function newId(): string { return crypto.randomUUID(); }

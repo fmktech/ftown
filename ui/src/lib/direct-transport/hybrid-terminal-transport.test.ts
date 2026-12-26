@@ -2024,7 +2024,7 @@ describe('HybridTerminalTransport — transport upgrade (transport-upgrade-adden
   it.each([[false, 'a connection that comes back'], [true, 'the change from the LAN hub to a connection']])('hands on what numbers the input, hub %s: %s', async soloHub => {
     const webrtcMode: { value: 'resolve' | 'reject' } = { value: 'reject' };
     const { transport } = makeUpgradeTransport({ webrtcMode, loopbackMode: { value: 'reject' }, advert: { value: null }, soloHub });
-    const writer = new InputWriter({ screen: () => null, notWritten: vi.fn(), lost: vi.fn(), changed: vi.fn() });
+    const writer = new InputWriter({ screen: () => null, place: () => 1, notWritten: vi.fn(), lost: vi.fn(), changed: vi.fn() });
     transport.subscribeTerminal('session', 'bridge-1', { ...handlers(), writer });
     await flush(); webrtcMode.value = 'resolve'; await vi.advanceTimersByTimeAsync(1000);
     expect(FakePeer.instances.at(-1)!.attachCalls[0][1].writer).toBe(writer);

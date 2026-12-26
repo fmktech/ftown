@@ -177,8 +177,21 @@ it("also waits with such a key taken over from a planned change", () => {
   expect(sent).toEqual([]); expect(held.view?.key).toBe("Ctrl-C");
 });
 
+it("keeps the order when sending stops half way through a block", () => {
+  held.refuse(); type("A", "a"); held.gap(); type("C"); let left = 1; const place: number[] = [];
+  const two = new HeldInput({ screen: () => "s", changed() {}, forgotten() {}, send: data => { if (left-- > 0) { sent.push(data); place.push(two.place); } else two.add(data); } });
+  two.refuse(); two.add("A"); two.add("a"); two.add("b"); two.gap(); two.add("C"); two.sendNow(); expect(sent).toEqual(["A"]); expect(two.text()).toBe("ab");
+  expect(two.takeBack(["A"], "s", Date.now(), false, false, { from: place[0], to: place[0] })).toBe(true); expect(two.text()).toBe("Aab"); expect(two.view?.later).toBe(1);
+  left = 9; two.sendNow(); two.sendNow(); expect(sent.join("")).toBe("AAabC"); two.clear();
+});
+
+it("does not join what was typed around a discarded text, and then waits for the person", () => {
+  const { place } = held; type("d"); held.refuse(); held.discard(); held.connected(); type("e"); expect(held.view?.state).toBe("holding"); // c went before d, d was discarded
+  expect(held.takeBack(["c"], "question 1", Date.now(), false, false, { from: place, to: place })).toBe(true); expect(held.view).toMatchObject({ state: "waiting", characters: 1, later: 1 }); expect(held.text()).toBe("c");
+});
+
 it("finds its place behind the texts that wait, also after one of them was dropped", () => {
-  held.refuse(); type("A"); held.gap(); type("C"); held.direct(); held.discard(); held.add("z"); // x went directly before z
-  expect(held.takeBack(["x"], "question 1", Date.now(), false, false)).toBe(true);
+  held.refuse(); type("A"); held.gap(); type("C"); held.gap(); const { place } = held; held.discard(); held.add("z"); // x went directly before z
+  expect(held.takeBack(["x"], "question 1", Date.now(), false, false, { from: place, to: place })).toBe(true);
   held.sendNow(); expect(sent).toEqual(["C"]); held.sendNow(); expect(sent).toEqual(["C", "x", "z"]);
 });

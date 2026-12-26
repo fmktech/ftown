@@ -50,7 +50,7 @@ export class InputWriters {
   /** Returns what the connection answers at once, before the screen. */
   attach(line: object, device: string, { sessionId, writer: id, a, sent }: Attach): Written | undefined {
     if (id === undefined) { this.numbered.get(line)?.delete(sessionId); return undefined; }
-    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(id) || !whole(a, 1) || !whole(sent, 0)) return undefined;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(id) || sessionId.length > 200 || !whole(a, 1) || !whole(sent, 0)) return undefined;
     let sessions = this.numbered.get(line);
     if (!sessions) this.numbered.set(line, sessions = new Set());
     sessions.add(sessionId);
@@ -78,8 +78,7 @@ export class InputWriters {
       return undefined;
     }
     const writer = this.devices.get(device)?.get(JSON.stringify([sessionId, id]));
-    if (!writer) return typeof id === 'string' ? { kind: 'written', sessionId, writer: id, a: 0, n: 0, unknown: true } : undefined;
-    if (writer.line !== line || writer.closed) return undefined;
+    if (!writer || writer.line !== line || writer.closed) return undefined;
     if (n === writer.n + 1 && writer.start === this.deps.startOf(sessionId) && this.deps.write(sessionId, data)) { writer.n = n; return undefined; }
     writer.closed = true;
     return { kind: 'written', sessionId, writer: id, a: writer.a, n: writer.n };

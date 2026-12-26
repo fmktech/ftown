@@ -19,7 +19,7 @@ interface Bridge {
 
 /** Input typed during a planned change of connection. */
 interface Handover {
-  held: Array<{ id: string; data: string; typed?: boolean }>;
+  held: Array<{ id: string; data: string; typed?: boolean; place?: number }>;
   /** Per session what the person saw, and when, at the first held key. */
   first: Map<string, { screen: string | null; at: number }>;
   /** The connection that takes the held input, once it is in place. No other one ever gets it. */
@@ -221,8 +221,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   private tell(id: string, shown: Shown): void {
-    const { view } = shown.held, unconfirmed = this.writers.get(id)?.unconfirmed ?? 0;
-    if (unconfirmed && (!view || shown.held.follows)) shown.terminal.heldInput({ ...view, state: 'unconfirmed', characters: unconfirmed + (view?.characters ?? 0) });
+    const { view } = shown.held, writer = this.writers.get(id), unconfirmed = writer?.unconfirmed ?? 0, span = writer?.span;
+    if (span && shown.held.isFirst(span)) {
+      if (!view || shown.held.isBeforeFirst(span)) shown.terminal.heldInput({ ...view, state: 'unconfirmed', characters: unconfirmed + (view?.characters ?? 0) });
+      else shown.terminal.heldInput({ state: 'unconfirmed', characters: unconfirmed, later: view.characters + (view.later ?? 0), ...(view.full && { full: true }) });
+    }
     else shown.terminal.heldInput(view && { ...view, ...(unconfirmed && { later: unconfirmed + (view.later ?? 0) }), canSend: this.isReady(id, shown) });
   }
 
@@ -242,9 +245,10 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   discardHeld(id: string) {
     const shown = this.shown.get(id);
     if (!shown) return;
-    if (this.writers.get(id)?.unconfirmed && (!shown.held.view || shown.held.follows)) this.writers.get(id)!.drop();
+    const writer = this.writers.get(id), span = writer?.span, first = span && shown.held.isFirst(span), joined = span && shown.held.isBeforeFirst(span);
+    if (first) writer!.drop();
     else if (!shown.held.view) return;
-    shown.held.discard();
+    if (!first || joined) shown.held.discard();
     this.tell(id, shown);
     if (!shown.held.view && !this.isReady(id, shown)) shown.held.close();
   }
@@ -298,6 +302,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     let writer = this.writers.get(sessionId);
     if (!writer) this.writers.set(sessionId, writer = new InputWriter({
       screen: () => this.screenNow(sessionId),
+      place: () => this.shown.get(sessionId)?.held.place ?? 0,
       notWritten: rest => this.takeBack(sessionId, rest),
       lost: () => this.inputEvent(sessionId, 'lost'),
       changed: () => this.writerChanged(sessionId),
@@ -346,18 +351,22 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   /** The computer has not written this input: it goes on like input typed while nothing was connected. */
-  private takeBack(id: string, { parts, screen, at, refused, cut }: NotWritten): void {
-    const shown = this.shown.get(id);
-    if (!shown || !shown.held.takeBack(parts, screen, at, refused, cut)) { this.inputEvent(id, 'unsent'); return; }
-    if (cut) this.inputEvent(id, 'unsent');
-    shown.ready = shown.planned = undefined;
+  private takeBack(id: string, { parts, screen, at, refused, cut, span }: NotWritten): void {
+    const shown = this.shown.get(id), handover = this.handoverOf(id);
     // What was typed during a planned change follows on it.
-    const handover = this.handoverOf(id);
-    if (!handover || handover.open.has(id)) return;
-    handover.open.add(id);
-    const mine = handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data)));
-    handover.held = handover.held.filter(input => input.id !== id);
-    for (const { data } of mine) if (!shown.held.add(data)) this.inputEvent(id, 'unsent');
+    const mine: Handover['held'] = [];
+    if (shown && handover && !handover.open.has(id)) {
+      handover.open.add(id);
+      mine.push(...handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data))));
+      handover.held = handover.held.filter(input => input.id !== id);
+    }
+    const follows = cut ? [] : mine.splice(0), all = [...parts, ...follows.map(input => input.data)];
+    if (!shown || !shown.held.takeBack(all, screen, at, refused, cut, { from: follows.reduce((least, input) => Math.min(least, input.place ?? least), span.from), to: span.to })) this.inputEvent(id, 'unsent');
+    else {
+      if (cut) this.inputEvent(id, 'unsent');
+      shown.ready = shown.planned = undefined;
+    }
+    for (const { data } of mine) if (!shown!.held.add(data)) this.inputEvent(id, 'unsent');
   }
 
   private isAttached(id: string): boolean {
@@ -400,7 +409,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const stands = this.bridges.get(bridgeId)?.transport === from;
     if (this.handovers.get(bridgeId) === handover && stands && settled !== false && (settled === 'late' || !usable())) {
       this.handovers.delete(bridgeId);
-      for (const { id, data, typed } of handover.held.splice(0)) this.sendInput(id, data, typed);
+      for (const input of handover.held.splice(0)) this.sendAgain(input);
       return false;
     }
     if (settled !== true) this.offerHeld(bridgeId, handover);
@@ -452,7 +461,12 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (shown) shown.planned = owner;
     const mine = handover.held.filter(input => input.id === id);
     handover.held = handover.held.filter(input => input.id !== id);
-    for (const { data, typed } of mine) this.sendInput(id, data, typed);
+    for (const input of mine) this.sendAgain(input);
+  }
+
+  private sendAgain({ id, data, typed, place }: Handover['held'][number]): void {
+    const held = this.shown.get(id)?.held, send = () => this.sendInput(id, data, typed);
+    if (held && place !== undefined) held.sendFrom(place, send); else send();
   }
 
   noteUnsentInput(id: string) { this.inputNotices.set(id, 'unsent'); }
@@ -491,11 +505,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
       return;
     }
-    if (typed ?? isTypedInput(data)) shown?.held.direct();
+    if (typed ?? isTypedInput(data)) shown?.held.gap();
     const handover = this.handoverOf(id);
     if (handover && !handover.open.has(id)) {
       if (!handover.first.has(id)) handover.first.set(id, { screen: shown ? shown.terminal.screen() ?? shown.before : null, at: Date.now() });
-      handover.held.push({ id, data, typed });
+      handover.held.push({ id, data, typed, place: shown?.held.place });
       this.releaseHeld(id);
       return;
     }

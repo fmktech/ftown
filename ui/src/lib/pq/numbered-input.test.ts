@@ -333,6 +333,90 @@ it('scrolling that is refused does not let the next key out with an old screen',
   one.toPage.push({ kind: 'screen', sessionId: S, data: '$ ', seq: 0 }); one.down(); expect(computer.typed).toEqual([]); vi.advanceTimersByTime(100); one.both(); expect(characters).toBe(1); expect(computer.typed).toEqual(['b']); expect(view).toBeNull();
 });
 
+/** The person looks at another session; `back` when they return. */
+let cancel: () => void;
+const subscribe = () => { cancel = router.subscribeTerminal(S, B, { onScreen: data => { shows = data; }, onOutput: data => { shows += data; }, onInputEvent: event => { events.push(event); } }); };
+const leave = () => { cancel(); hide(); vi.advanceTimersByTime(0); };
+const back = () => { hide = router.showTerminal(S, B, terminal); subscribe(); };
+
+it('reports what was typed before the person looked at another session and came back on a dead line', () => {
+  subscribe(); const one = connect(); one.both(); type('x', 'y'); leave(); back(); router.remove(B); const two = connect(); two.both();
+  expect(computer.typed).toEqual([]); expect(told()).toEqual(['lost']); expect(router.getInputNotice(S)).toBe('lost');
+});
+
+it('reports it also when the person goes on typing there, and offers only the later text', () => {
+  subscribe(); const one = connect(); one.both(); type('x'); leave(); back(); type('y'); router.remove(B); expect(told()).toEqual(['lost']); connect().both();
+  expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 1 }); expect(router.heldText(S)).toBe('y');
+});
+
+it('reports nothing when all of it had arrived before', () => {
+  subscribe(); const one = connect(); one.both(); type('x'); leave(); back(); vi.advanceTimersByTime(300); one.both(); vi.advanceTimersByTime(300); one.both(); type('y'); router.remove(B); connect().both();
+  expect(told()).toEqual([]); expect(computer.typed).toEqual(['x', 'y']);
+});
+
+/** `A` waits, `B` was typed later and waits as well, and the line is good. */
+const twoTexts = () => {
+  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; const two = connect(); two.both(); type('x'); two.both(); router.remove(B); type('B'); const three = connect(); three.both();
+  expect(router.heldText(S)).toBe('A'); expect(view).toMatchObject({ characters: 1, later: 1 }); return three;
+};
+const texts = () => { const all: string[] = []; while (router.heldText(S)) { all.push(router.heldText(S)); router.discardHeld(S); } return all; };
+
+it('a text sent on a dead line comes back in front of the one typed after it', () => {
+  twoTexts(); router.sendHeld(S); router.remove(B); expect(view).toMatchObject({ state: 'unconfirmed', characters: 1, later: 1 }); const four = connect(); four.both();
+  router.sendHeld(S); router.sendHeld(S); four.both(); expect(computer.typed).toEqual(['x', 'A', 'B']);
+});
+
+it('with it what was typed directly after it, and what was typed last stays last', () => {
+  twoTexts(); router.sendHeld(S); type('c'); router.remove(B); type('d'); connect().both(); expect(texts()).toEqual(['Ac', 'B', 'd']);
+});
+
+it('typed text of which the text before arrived stays behind the one that waits', () => {
+  const three = twoTexts(); router.sendHeld(S); type('c'); three.up(1); three.toComputer = []; router.remove(B); type('d'); connect().both(); expect(computer.typed).toEqual(['x', 'A']); expect(texts()).toEqual(['B', 'cd']);
+});
+
+it('two texts sent on a dead line go again as they were sent, to the same screen', () => {
+  twoTexts(); router.sendHeld(S); router.sendHeld(S); type('c'); router.remove(B); type('d'); connect().both(); expect(computer.typed).toEqual(['x', 'A', 'B', 'c', 'd']);
+});
+
+it('discards only the text that is not confirmed, not the one behind it', () => {
+  twoTexts(); router.sendHeld(S); router.remove(B); router.discardHeld(S); connect().both(); expect(computer.typed).toEqual(['x']); expect(texts()).toEqual(['B']);
+});
+
+it('what was typed past two texts comes back with the first of them, once that was sent', () => {
+  twoTexts(); type('c'); router.sendHeld(S); type('d'); router.remove(B); connect().both(); expect(texts()).toEqual(['cAd', 'B']);
+});
+
+it('what is typed after a single sent text goes with it', () => {
+  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; connect().both(); router.sendHeld(S); router.remove(B); type('d'); connect().both(); expect(computer.typed).toEqual(['A', 'd']); expect(view).toBeNull();
+});
+
+it('input of another session that is not confirmed is no loss here', () => {
+  subscribe(); const one = connect(); one.both(); type('x'); one.inputs.input('s2', 'q', true); leave(); back(); one.up(5); one.down(); type('y'); router.remove(B); expect(told()).toEqual([]);
+});
+
+it.each([true, false])('keeps the order when Send is pressed while a planned change waits for the last keys, written %s', async written => {
+  const three = twoTexts(); let four!: Line; const change = router.handover(B, () => { four = connect(); }); three.up(); three.down(); type('c'); await vi.advanceTimersByTimeAsync(0);
+  router.sendHeld(S); expect(three.toComputer.map(message => message.kind)).not.toContain('detach'); expect(three.toComputer.filter(message => message.kind === 'input')).toHaveLength(1); // `A` is held
+  for (let i = 0; i < 3; i++) { three.both(); await vi.advanceTimersByTimeAsync(200); } await change; if (written) four.both(); else { four.up(2); four.down(); } router.remove(B); connect().both();
+  expect([...computer.typed, ...texts()]).toEqual(['x', 'c', 'A', 'B']);
+});
+
+it('a text sent during a planned change comes back in front of the later one, with the key that was refused before it', async () => {
+  const three = twoTexts(); const change = router.handover(B, () => { connect(); }); three.up(); three.down(); computer.accepts = false; type('c'); await vi.advanceTimersByTimeAsync(0);
+  router.sendHeld(S); three.up(); three.down(); await vi.advanceTimersByTimeAsync(5000); await change; expect(texts()).toEqual(['cA', 'B']);
+});
+
+it('what is typed during a planned change does not go on behind text that was too long to keep', async () => {
+  const one = connect(); one.both(); type('a'); const change = router.handover(B, () => { connect(); }); one.up(); one.down(); computer.accepts = false; type('x'.repeat(MAX_KEPT_CHARS - 5), 'y'.repeat(10)); await vi.advanceTimersByTimeAsync(0); type('m');
+  one.up(); one.down(); expect(told()).toContain('unsent'); expect(router.heldText(S)).toBe('x'.repeat(MAX_KEPT_CHARS - 5)); expect(view?.later).toBe(1); await vi.advanceTimersByTimeAsync(5000); await change;
+});
+
+it('keeps the order when Send is pressed during a planned change', async () => {
+  const three = twoTexts(); let four!: Line; const change = router.handover(B, () => { four = connect(); }); three.up(); three.down(); await vi.advanceTimersByTimeAsync(0);
+  router.sendHeld(S); three.both(); await vi.advanceTimersByTimeAsync(0); await change; four.up(2); four.down(); router.remove(B); connect().both();
+  const left = texts(); expect([...computer.typed, ...left]).toEqual(['x', 'A', 'B']);
+});
+
 /** Small and fast; the same numbers on every run. */
 function random(seed: number) { return (below: number) => { seed = (seed * 1664525 + 1013904223) >>> 0; return Math.floor((seed / 2 ** 32) * below); }; }
 
@@ -367,4 +451,34 @@ it('whatever the lines do, the terminal gets the text once and in order, and the
     expect(computer.typed.join('').replaceAll('\x1b[I', ''), `seed ${seed}`).toBe(all); expect(view, `seed ${seed}`).toBeNull(); expect(told(), `seed ${seed}`).toEqual([]);
   }
   expect(Math.min(...Object.values(count)), JSON.stringify(count)).toBeGreaterThan(300);
+}, 60_000);
+
+/**
+ * Here the person does not wait: types on while something waits, sends when they like, and looks at other sessions. Nothing may vanish without a word
+ * or come twice. A key typed past a waiting text overtakes it, as the person saw; all others keep their order.
+ */
+it('whatever the person does, nothing is lost without a word or written twice', async () => {
+  const count = { left: 0, sent: 0, two: 0, lost: 0, none: 0 };
+  for (let seed = 1; seed <= 1000; seed++) {
+    const pick = random(seed + 500_000); computer = new Computer(); computer.screen = pick(2) ? '$ ' : null;
+    router.dispose(); router = new WorkspaceTerminalTransport(); shows = null; view = null; events = []; back();
+    // Also what is kept as a note for the time when they come back.
+    const notes: string[] = [], inner = router as unknown as { inputNotices: { set(id: string, event: string): void } }, set = inner.inputNotices.set.bind(inner.inputNotices); inner.inputNotices.set = (id, event) => { notes.push(event); set(id, event); };
+    let line = connect(), n = 0, all = ''; const past = new Set<string>(); line.both();
+    for (let step = 0; step < 60; step++) switch (pick(11)) {
+      case 0: case 1: case 2: { const key = String.fromCodePoint(0x4e00 + n++); all += key; if ((view as HeldInputView | null)?.canSend) past.add(key); type(key); break; }
+      case 3: line.up(1 + pick(3)); break;
+      case 4: line.down(1 + pick(3)); break;
+      case 5: line.both(); break;
+      case 6: if (pick(2)) { router.remove(B); if (!pick(3)) computer.screen = computer.screen === null ? null : `${pick(3)} $ `; line = connect(); } break;
+      case 7: vi.advanceTimersByTime(pick(1500)); break;
+      case 8: case 10: { const now = view as HeldInputView | null; if (now?.canSend) { count.sent++; if (now.later) count.two++; router.sendHeld(S); } break; }
+      case 9: if (!pick(3)) { count.left++; leave(); if (pick(2)) line.both(); if (!pick(4)) { router.remove(B); line = connect(); } back(); } break;
+    }
+    for (let i = 0; i < 25; i++) { line.both(); await vi.advanceTimersByTimeAsync(300); line.both(); if ((view as HeldInputView | null)?.canSend) router.sendHeld(S); }
+    const got = computer.typed.join(''); expect(new Set(got).size, `seed ${seed}: twice in ${got}`).toBe(got.length); expect(view, `seed ${seed}`).toBeNull();
+    const kept = [...got].filter(key => !past.has(key)); expect(kept.join(''), `seed ${seed}: order of ${got}`).toBe([...kept].sort().join(''));
+    if (got.length < all.length) { count.lost++; expect(notes.length, `seed ${seed}: ${got} of ${all}, and nobody was told`).toBeGreaterThan(0); } else if (!notes.length) count.none++;
+  }
+  expect(Math.min(...Object.values(count)), JSON.stringify(count)).toBeGreaterThan(50);
 }, 60_000);

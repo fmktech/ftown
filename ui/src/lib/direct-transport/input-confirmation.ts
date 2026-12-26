@@ -42,6 +42,12 @@ export class InputConfirmation {
   /** The number the next input gets. */
   get next(): number { return this.latest + 1; }
 
+  /** The number of the session's last typed input that is not confirmed; 0: all of it is. */
+  last(sessionId: string): number { return this.unconfirmed.get(sessionId) ?? 0; }
+
+  /** Whether everything up to this number has arrived. */
+  has(upTo: number): boolean { return this.confirmed >= upTo; }
+
   /** Call right after the input was handed to the connection. Input nobody typed, such as scrolling, is only waited for in `settled`. */
   sent(sessionId: string, typed = true): void {
     this.latest++;

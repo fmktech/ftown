@@ -105,7 +105,7 @@ describe('encrypted loopback peer', () => {
   });
   it('asks how much of the input arrived when it attaches, and takes in the answer', async () => {
     const f = await fixture(); f.socket.open(); await f.connecting;
-    const notWritten = vi.fn(), events = vi.fn(), writer = new InputWriter({ screen: () => 'screen', notWritten, lost: vi.fn(), changed: vi.fn() });
+    const notWritten = vi.fn(), events = vi.fn(), writer = new InputWriter({ screen: () => 'screen', place: () => 1, notWritten, lost: vi.fn(), changed: vi.fn() });
     const say = (data: { kind: string; [key: string]: unknown }) => f.respond({ type: 'application', route: { kind: 'terminal', sessionId: data.sessionId ?? '', frameType: data.kind, pairId: f.pairId }, data, mcp: null }, 'application');
     await say({ kind: 'capabilities', commands: true, numberedInput: true });
     f.peer.attach('session-one', { onOutput: vi.fn(), onScreen: vi.fn(), onInputEvent: events, writer }); f.peer.sendInput('session-one', 'a'); f.peer.sendInput('session-one', 'b');

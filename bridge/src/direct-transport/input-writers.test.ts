@@ -48,7 +48,7 @@ test('a number that is not the next one is refused, before and behind', () => {
 
 test('says that it does not know a writer that has sent before, and takes nothing for it', () => {
   const one = {}; assert.deepEqual(attach(one, 4, 3), unknown(4));
-  assert.deepEqual(input(one, 4), unknown(0)); assert.deepEqual(typed, []);
+  assert.equal(input(one, 4), undefined); assert.deepEqual(typed, []);
 });
 
 test('a terminal started anew under the same id is another one', () => {
@@ -93,7 +93,7 @@ test('a detach lets go of the writer, but not one of another connection', () => 
 });
 
 test('takes no malformed ids and numbers', () => {
-  const bad = [{ writer: 'short', a: 1, sent: 0 }, { writer: 'x'.repeat(65), a: 1, sent: 0 }, { writer: 'with space 0123456', a: 1, sent: 0 }, { writer: 7, a: 1, sent: 0 }, { writer: W, a: 0, sent: 0 }, { writer: W, a: 1.5, sent: 0 }, { writer: W, a: 1, sent: -1 }, { writer: W, a: 2 ** 60, sent: 0 }];
+  const bad = [{ writer: 'short', a: 1, sent: 0 }, { writer: 'x'.repeat(65), a: 1, sent: 0 }, { writer: 'with space 0123456', a: 1, sent: 0 }, { writer: 7, a: 1, sent: 0 }, { writer: W, a: 0, sent: 0 }, { writer: W, a: 1.5, sent: 0 }, { writer: W, a: 1, sent: -1 }, { writer: W, a: 2 ** 60, sent: 0 }, { sessionId: 's'.repeat(201), writer: W, a: 1, sent: 0 }];
   for (const x of bad) assert.equal(writers.attach({}, DEVICE, { sessionId: S, ...x } as never), undefined);
   const one = {}; attach(one, 1); for (const n of [0, -1, 1.5, '1', null]) writers.input(one, DEVICE, { sessionId: S, writer: W, n, data: 'x' } as never);
   assert.deepEqual(typed, []);

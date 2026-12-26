@@ -1,4 +1,5 @@
 import type { HeldInputView } from '../direct-transport/contract';
+import type { Span } from '../direct-transport/input-writer';
 
 /** Longest time from the first held key until the terminal is back. After it nothing is sent by itself. */
 export const HOLD_MS = 10_000;
@@ -25,9 +26,11 @@ class Block {
   private breaks = 0;
   private last = '';
 
+  constructor(readonly place: number) {}
+
   /** This block, with input in front of it that was typed just before. */
-  after(parts: string[]): Block {
-    const block = new Block();
+  after(parts: string[], place: number): Block {
+    const block = new Block(place);
     for (const part of [...parts, ...this.parts]) block.add(part);
     return block;
   }
@@ -62,8 +65,10 @@ export class HeldInput {
   private closed = false;
   private apart = false;
   private full = false;
-  /** Where the block belongs that follows the last input sent directly. It may not exist yet. */
-  private place = 0;
+  /** The place of the next block. Places only grow, so they tell the typed order of blocks and of what was sent. */
+  private nextPlace = 1;
+  /** The place of the held input that is being sent. */
+  private sending?: number;
   /** By the clock: when holding ends, or when waiting input is forgotten. */
   private until = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -96,25 +101,38 @@ export class HeldInput {
   /** Something typed took another way. */
   gap(): void { this.apart = true; }
 
-  /** Typed input goes to the terminal directly. */
-  direct(): void { this.gap(); this.place = this.blocks.length; }
+  /** Where input that is sent now belongs if it comes back: in front of the block typed next, or where it was held. */
+  get place(): number { return this.sending ?? this.nextPlace; }
 
-  /** Whether the oldest block follows the last input sent directly, with nothing older waiting. */
-  get follows(): boolean { return this.place === 0; }
+  /** Sends what was held at that place. */
+  sendFrom(place: number, send: () => void): void {
+    const before = this.sending;
+    this.sending = place;
+    try { send(); } finally { this.sending = before; }
+  }
+
+  /** Whether sent input belongs in front of everything that waits, and whether the oldest block goes on where it ends. */
+  isFirst({ from }: Span): boolean { return this.index(from) === 0; }
+  isBeforeFirst(span: Span): boolean { return this.isFirst(span) && this.blocks[0]?.place === span.to; }
+
+  private index(place: number): number { const at = this.blocks.findIndex(block => block.place >= place); return at < 0 ? this.blocks.length : at; }
+
+  private create(place = this.nextPlace): Block { this.nextPlace = Math.max(this.nextPlace, place + 1); return new Block(place); }
 
   /**
    * Takes back input that was sent directly and not written. It goes in front of what was typed after it. `person`: it must not go by
    * itself. `cut`: what was typed after it does not follow on it. False: it is not held and has to be reported as not sent.
    */
-  takeBack(parts: string[], screen: string | null, since: number, person: boolean, cut: boolean): boolean {
+  takeBack(parts: string[], screen: string | null, since: number, person: boolean, cut: boolean, span: Span): boolean {
     this.look();
     if (this.closed || !parts.length || !this.fits(parts.reduce((sum, part) => sum + part.length, 0))) return false;
-    const next = this.blocks[this.place], block = (cut ? undefined : next ?? new Block())?.after(parts) ?? new Block().after(parts);
-    this.blocks.splice(this.place, cut || !next ? 0 : 1, block);
+    const at = this.index(span.from), next = this.blocks[at], joins = !cut && next?.place === span.to;
+    const block = (joins ? next : this.create(span.from)).after(parts, span.from);
+    this.blocks.splice(at, joins ? 1 : 0, block);
     if (!next) this.apart = cut;
     if (this.phase === 'waiting') { this.limit(Date.now() + FORGET_MS); this.report(); return true; }
     this.phase = 'holding'; this.seen = screen; this.until = since + HOLD_MS;
-    if (person || cut || this.lost || screen === null || block.stopKey) { this.wait(); return true; }
+    if (person || cut || this.blocks.length > 1 || this.lost || screen === null || block.stopKey) { this.wait(); return true; }
     this.limit(this.until); this.report();
     return true;
   }
@@ -125,9 +143,17 @@ export class HeldInput {
     if (this.closed || this.full) return false;
     if (this.phase === 'idle' && this.deps.screen() === null) return false;
     if (!this.fits(data.length)) return false;
+    if (this.phase === 'waiting' && this.sending !== undefined) {
+      // The rest of a block whose sending stopped half way: not behind what was typed after it.
+      const at = this.index(this.sending);
+      if (this.blocks[at]?.place !== this.sending) this.blocks.splice(at, 0, this.create(this.sending));
+      this.blocks[at].add(data);
+      this.limit(Date.now() + FORGET_MS); this.report();
+      return true;
+    }
     if (this.phase === 'idle') {
       this.seen = this.deps.screen();
-      this.blocks = [new Block()]; this.apart = false;
+      this.blocks = [this.create()]; this.apart = false;
       this.phase = this.lost ? 'waiting' : 'holding';
       if (this.phase === 'holding') this.limit(Date.now() + HOLD_MS);
     }
@@ -146,7 +172,7 @@ export class HeldInput {
     if (this.phase === 'waiting') this.apart = true;
     else {
       this.seen = screen; this.phase = this.lost ? 'waiting' : 'holding';
-      this.blocks = [new Block()]; this.apart = false;
+      this.blocks = [this.create()]; this.apart = false;
       if (this.phase === 'holding') this.limit(since + HOLD_MS);
     }
     this.append(parts);
@@ -175,7 +201,7 @@ export class HeldInput {
   /** The terminal, its session, the unlock or the computer's enrollment ended. */
   clear(): void {
     clearTimeout(this.timer);
-    this.blocks = []; this.seen = null; this.full = false; this.place = 0;
+    this.blocks = []; this.seen = null; this.full = false;
     if (this.phase === 'idle') return;
     this.phase = 'idle';
     this.report();
@@ -191,7 +217,7 @@ export class HeldInput {
   }
 
   private append(parts: string[]): void {
-    if (this.apart) { this.blocks.push(new Block()); this.apart = false; }
+    if (this.apart) { this.blocks.push(this.create()); this.apart = false; }
     for (const part of parts) this.blocks.at(-1)!.add(part);
     if (this.phase === 'holding' && this.blocks[0].stopKey) { this.wait(); return; }
     if (this.phase === 'waiting') this.limit(Date.now() + FORGET_MS);
@@ -220,14 +246,15 @@ export class HeldInput {
   }
 
   private release(): void {
-    const parts = this.blocks[0].parts;
+    const [{ parts, place }] = this.blocks;
     this.next(); // first, so that nothing can send it twice
-    for (const part of parts) this.deps.send(part);
+    // With nothing behind it, what is typed next follows on it.
+    this.sendFrom(this.blocks.length ? place : this.nextPlace, () => { for (const part of parts) this.deps.send(part); });
   }
 
   private next(): void {
     if (this.blocks.length < 2) { this.clear(); return; }
-    this.blocks.shift(); this.full = false; this.place = Math.max(0, this.place - 1);
+    this.blocks.shift(); this.full = false;
     this.report();
   }
 

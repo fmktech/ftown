@@ -7,19 +7,22 @@ export class PeerInputs {
   /** Both outlive detach: input typed before the person looked at another session can still be confirmed or lost. */
   private readonly listeners = new Map<string, (event: TerminalInputEvent) => void>();
   private readonly writers = new Map<string, InputWriter>();
+  /** Per session the last input that is not the present writer's: the person left the terminal and came back. Its writer is gone, so only this reports it. */
+  private readonly earlier = new Map<string, number>();
   /** Whether the computer numbers input. It says so before anything else, so its first other message settles it. A ping comes in any case. */
   private numbered?: boolean;
   private readonly confirmation: InputConfirmation;
 
   constructor(ping: (onReply: () => void) => void, private readonly send: (message: DirectMessage) => void) {
     this.confirmation = new InputConfirmation(ping, (event, sessionId) => {
-      if (event === 'lost' && sessionId !== undefined && this.numbered !== false && this.writers.get(sessionId)?.follows) return;
+      if (event === 'lost' && sessionId !== undefined && this.numbered !== false && this.writers.get(sessionId)?.follows && this.confirmation.has(this.earlier.get(sessionId) ?? 0)) return;
       for (const [id, listener] of this.listeners) if (sessionId === undefined || id === sessionId) listener(event);
     }, mark => { for (const writer of this.writers.values()) writer.arrived(this, mark); });
   }
 
   attach(sessionId: string, handlers: TerminalDataHandlers): void {
     if (handlers.onInputEvent) this.listeners.set(sessionId, handlers.onInputEvent);
+    if (this.writers.get(sessionId) !== handlers.writer && this.confirmation.last(sessionId)) this.earlier.set(sessionId, this.confirmation.last(sessionId));
     if (handlers.writer) this.writers.set(sessionId, handlers.writer); else this.writers.delete(sessionId);
     if (this.confirmation.isStalled) handlers.onInputEvent?.('stalled');
     this.ask(sessionId);
@@ -58,6 +61,6 @@ export class PeerInputs {
   end(): void {
     for (const writer of this.writers.values()) writer.ended(this);
     this.confirmation.end();
-    this.listeners.clear(); this.writers.clear();
+    this.listeners.clear(); this.writers.clear(); this.earlier.clear();
   }
 }
