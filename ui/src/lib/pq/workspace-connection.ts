@@ -7,7 +7,7 @@ import { RelayAuthorizationError, RelayClient, RelayUnavailableError } from '../
 import { inviteRelayId, inviteRelaySecret, relayAddress } from '../../../../bridge/src/workspace/pq/relay-identity';
 import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/pq/relay-stream';
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
-import { acceptRosterUpdate, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
+import { acceptRosterUpdate, acceptStoredRoster, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
 import type { StoredDevice } from './device-store';
 import { loadPageWasm, type FtownTls } from './wasm';
@@ -101,7 +101,8 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
 
 class InactiveWorkspaceDevice extends Error { name = 'InactiveWorkspaceDevice'; }
 
-async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
+/** `renew`: download the roster even when it is the stored one, because the lease in it may be newer. */
+async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal, renew = false) {
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
@@ -126,9 +127,14 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     signal, roster.leaseUntil);
   try {
     const session = await authenticate(link.carrier);
-    const bundle = await session.fetchRoster();
-    signal.throwIfAborted();
-    const { snapshot, unlockReceipt, legacyUnlockReceipt } = await acceptRosterUpdate(workspaceId, bundle, wasm);
+    // The whole roster is large. On a weak line its download can take longer than the connection lasts.
+    let accepted = renew ? null : await acceptStoredRoster(workspaceId, session.view, wasm);
+    if (!accepted) {
+      const bundle = await session.fetchRoster();
+      signal.throwIfAborted();
+      accepted = await acceptRosterUpdate(workspaceId, bundle, wasm);
+    }
+    const { snapshot, unlockReceipt, legacyUnlockReceipt } = accepted;
     checked(snapshot);
     if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('The selected computer needs a current workspace roster');
     signal.throwIfAborted();
@@ -172,7 +178,7 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
     signal.throwIfAborted();
     const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
     try {
-      const link = await verifiedDeviceLink(device, bridge, attempt);
+      const link = await verifiedDeviceLink(device, bridge, attempt, true);
       try {
         attempt.throwIfAborted();
         answered = true;
