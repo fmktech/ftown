@@ -45,7 +45,9 @@ export class UpdateAdmission {
   }
 
   holdForwards(): void { this.forwardsClosed = true; }
-  freeze(): void { this.closed = true; }
+  /** Called each time the door closes for all, to end what only waits. */
+  onFreeze: () => void = () => {};
+  freeze(): void { this.closed = true; this.onFreeze(); }
   reopen(): void {
     this.closed = this.forwardsClosed = false;
     const tasks = this.deferred;

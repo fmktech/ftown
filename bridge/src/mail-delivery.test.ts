@@ -568,6 +568,21 @@ describe('MailDeliveryService long poll', () => {
     assert.deepEqual(await result.messages, []);
   });
 
+  it('ends every wait at once while its gate is closed, without marking mail delivered', async () => {
+    const { store, mailStore, service } = setup();
+    const session = participatingSession('s1');
+    store.add(session);
+    let open = true;
+    service.setWaitGate(() => open);
+    const held = await service.readMail(session, { wait: 30, peek: false, all: false, limit: 50 });
+    assert.equal(held.kind, 'longpoll');
+    open = false; service.endWaits();
+    if (held.kind === 'longpoll') assert.deepEqual(await held.messages, []);
+    assert.deepEqual(await service.readMail(session, { wait: 30, peek: false, all: false, limit: 50 }), { kind: 'immediate', messages: [] });
+    await mailStore.append({ id: 'm1', ts: new Date(0).toISOString(), from: 'x', to: 's1', type: 'message', body: 'kept' });
+    assert.equal((await mailStore.listUndelivered('s1')).length, 1);
+  });
+
   it('timeout sweep delivers mail that arrived without a waiter kick', async () => {
     const { clock, store, mailStore, service } = setup();
     const session = participatingSession('s1');

@@ -1168,6 +1168,9 @@ program
     });
     // A held preview status must not keep an update waiting: once admission freezes, held requests answer within one check.
     sessionController.setPreviewWaitGate(() => !updateAdmission.isFrozen);
+    // The same for an agent that waits for mail.
+    localApiServer.setMailWaitGate(() => !updateAdmission.isFrozen);
+    updateAdmission.onFreeze = () => localApiServer.endMailWaits();
 
     localApiServer.setSessionController(sessionController);
     const pullRequestReview = createPrReviewService({ bridgeId, loadSession: id => sessionController.get(id), revalidate: principal => security.policy.revalidate(principal, 'read') });

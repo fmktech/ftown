@@ -677,6 +677,11 @@ export class MailDeliveryService {
     });
   }
 
+  private waitGate: () => boolean = () => true;
+  /** While closed nobody waits: a long poll answers at once. */
+  setWaitGate(open: () => boolean): void { this.waitGate = open; }
+  endWaits(): void { for (const waiter of [...this.mailWaiters.values()]) waiter.deliver([]); }
+
   /**
    * Read a session's inbox: peek, drain, or long poll. A long poll returns a
    * promise that resolves when mail arrives (or the wait elapses) plus an
@@ -730,7 +735,7 @@ export class MailDeliveryService {
     // instant stop instead of holding its Stop hook open for `wait` seconds.
     // Late mail for everyone is still covered by the idle nudge.
     let effectiveWait = wait;
-    if (wait > 0 && !(await this.participatesInMail(session))) {
+    if (wait > 0 && (!this.waitGate() || !(await this.participatesInMail(session)))) {
       effectiveWait = 0;
     }
 
@@ -746,6 +751,7 @@ export class MailDeliveryService {
         return { kind: 'immediate', messages: marked };
       }
 
+      if (!this.waitGate()) return { kind: 'immediate', messages: [] };
       // Long poll: hold until mail arrives or `wait` seconds elapse. One waiter
       // per session — a newer waiter resolves the previous one with [].
       const existing = this.mailWaiters.get(session.id);
