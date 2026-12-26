@@ -90,8 +90,7 @@ ftown events [--json] [--since <n>] [--limit <n>] [--wait [--timeout <s≤300>]]
 
 Both keep waiting for events while the bridge restarts, for example for its
 update, and end with an error when it does not answer for about a minute.
-`ftown board --wait` also reads the board after each event. If the bridge does
-not answer that, the command ends with an error: run it again.
+A restart at the very end of the wait can add up to that minute to `--timeout`.
 
 `--ready` lists only children whose PR checks passed and who are not done;
 `--all` includes retired (archived) children after the live ones, newest
@@ -581,7 +580,7 @@ The CLI wraps the loopback API. Raw access if needed:
 | POST | `/api/sessions/:id/keys` | Send keys |
 | GET | `/api/sessions/:id/running` | PTY liveness |
 | POST | `/api/sessions/:id/inbox` | Send mail (`{ body, from?, fromName?, type?, threadId?, idempotencyKey? }`); a repeated `idempotencyKey` is stored once |
-| GET | `/api/sessions/:id/inbox` | Read mail (`?wait=&peek=&limit=&all=`) |
+| GET | `/api/sessions/:id/inbox` | Read mail (`?wait=&peek=&limit=&all=`). Without `peek=1` it marks as read what one answer of 200,000 bytes holds; the rest stays unread for the next call |
 | POST | `/api/sessions/:id/message` | Inject a message line as keystrokes (`{ text, from? }`) |
 | PUT | `/api/sessions/:id/preview` | Replace or add preview files, local CLI only (`{ paths: string[], mode: 'replace' \| 'add' }`) |
 | DELETE | `/api/sessions/:id/preview` | Remove preview files by name or clear the preview, local CLI only (`{ names?: string[] }`; absent names clears all) |
