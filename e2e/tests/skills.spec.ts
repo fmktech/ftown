@@ -179,6 +179,8 @@ test("earlier versions are cleaned up on the ticked computer only, and the last 
     await writeFile(join(skill, "SKILL.md"), text(used));
     const old = await unit(BRIDGE_HOME, used, 60), young = await unit(BRIDGE_HOME, used, 2), last = await unit(BRIDGE_HOME, gone, 50), other = await unit(memberHome, gone, 50);
     const kept = () => Promise.all([old, young, last, other, skill].map(exists));
+    await login(page);
+    await waitForBridgeOnline(page);
     const skills = await openSkills(page);
     await skills.getByRole("button", { name: "Clean up…", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Clean up earlier versions", exact: true });
