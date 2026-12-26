@@ -18,7 +18,7 @@ export async function network(t: TestContext, ...names: string[]) { return netwo
 export async function networkWith(t: TestContext, accounts: Record<string, string[]>, ...names: string[]) {
   const ids = names.map(name => name.split('=')[0]), homeOf = new Map(names.flatMap(name => name.includes('=') ? [name.split('=') as [string, string]] : [])), homes = new Map<string, string>();
   /** Computers whose ftown is from before the marks: nobody gets any from them, and they read none. */ const old = new Set<string>();
-  const plain = <T>(from: string, to: string, value: T): T => old.has(from) || old.has(to) ? JSON.parse(JSON.stringify(value, (key, item) => key === 'marks' || key === 'reach' || key === 'perComputer' ? undefined : item)) : value;
+  const plain = <T>(from: string, to: string, value: T): T => old.has(from) || old.has(to) ? JSON.parse(JSON.stringify(value, (key, item) => key === 'marks' || key === 'reach' || key === 'passed' || key === 'perComputer' ? undefined : item)) : value;
   const limits: { exchangeMs?: number; transferMs?: number } = {};
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
