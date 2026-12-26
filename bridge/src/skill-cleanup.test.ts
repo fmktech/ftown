@@ -269,15 +269,17 @@ test('a real change: its new last version, an unfinished one and an undone one a
   hooks.step = undefined;
   await during;
   assert.deepEqual(await left(shared.backup!.slice(2)), [true]);
-  // A made change whose old folder waits for the backup: also a name in other letters stays.
+  // A made change whose old folder waits for the backup, because it cannot be moved from its place: also a name in other
+  // letters stays. Some disks, such as a Mac's, have one folder for both names.
   const waiting = await unit('Docx', 5), folder = waiting.split('/').at(-1)!;
+  await write('locked/aside/SKILL.md', 'x');
+  await chmod(join(home, 'locked'), 0o500);
   await write('.ftown/shared-skills/.unfinished-0a.json', JSON.stringify({ version: 1, id: '0a', action: 'remove', name: 'docx', at: NOW, hash: '', phase: 'switching', backup: join(home, '.ftown/skill-backups/docx', folder),
-    steps: [{ path: join(home, 'x'), aside: join(home, 'aside'), old: { backup: '0-docx' } }] }));
-  await write('aside/SKILL.md', 'x');
-  await mkdir(join(home, '.ftown/skill-backups/docx'), { recursive: true });
-  await write(`.ftown/skill-backups/docx/${folder}`, 'in the way');
-  assert.deepEqual(reasons(await clean({ last: 'all' })), [['change', 1]]);
-  await rm(join(home, `.ftown/skill-backups/docx/${folder}`));
+    steps: [{ path: join(home, 'x'), aside: join(home, 'locked/aside'), old: { backup: '0-docx' } }] }));
+  const stays = await clean({ last: 'all' }).finally(() => chmod(join(home, 'locked'), 0o700));
+  assert.deepEqual([stays.skills.map(({ name }) => name), stays.kept.map(({ reason }) => reason)], [['pdf'], ['change']]);
+  assert.ok(stays.kept[0].skills.some(({ name }) => name === 'Docx'));
+  assert.ok(await exists(join(home, 'locked/aside')), 'the change still waits');
   // Where an undone change put what was edited meanwhile, as long as the list points there.
   const undone = await unit('notes', 1, { 'edited/SKILL.md': md('notes', 'e') }, null), path = '.ftown/shared-skills.json', record = JSON.parse(await readFile(join(home, path), 'utf8'));
   await write(path, JSON.stringify({ ...record, recovered: { action: 'share', name: 'notes', result: 'undone', at: NOW, kept: join(home, undone) } }));
