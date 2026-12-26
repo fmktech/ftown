@@ -47,8 +47,10 @@ const SEND_POLL_MS = 2;
 /** A link with data to send closes after this long without life. Node reports a TCP batch as sent only when all of it is, which can take most of a minute. */
 const LINK_STALL_MS = 60_000;
 const HELD_CHECK_MS = 5_000;
-/** So many requests in a row without an answer close a link, even while other things arrive on it. */
+/** So many requests one after another without an answer close a link, even while other things arrive on it. */
 const MAX_UNANSWERED = 3;
+/** An answer to one of the last requests that ran out of time is still recognised. */
+const MAX_EXPIRED = 32;
 /** A check that runs this much too late means that the process did not run: the computer slept. */
 const SLEPT_MS = 10_000;
 export const MAX_LINK_SDP_CHARS = 20_000;
@@ -289,8 +291,12 @@ class PeerLink {
   private received = 0;
   /** The same without keepalives, which a link sends whether or not anybody answers on it. */
   private receivedData = 0;
-  /** Requests that ran out of time since one was last answered. */
+  /** Requests that ran out of time one after another since one was last answered, late or not. */
   private unanswered = 0;
+  /** Requests sent so far, and how many of them when the last one counted in `unanswered` ran out: those waited together with it. */
+  private requests = 0;
+  private countedUpTo = 0;
+  private readonly expired = new Set<string>();
   /** Binary frames waiting for room in the send buffer, in arrival order. */
   private readonly waiting = new Set<WaitingFrame>();
   private sendTimer?: ReturnType<typeof setTimeout>;
@@ -449,12 +455,14 @@ class PeerLink {
     const message = JSON.stringify(packet);
     if (message.length > MAX_MESSAGE_CHARS) return Promise.reject(new PeerLinkError('unsent'));
     return new Promise<SecureEnvelope>((resolve, reject) => {
-      const receivedData = this.receivedData;
+      const receivedData = this.receivedData, number = ++this.requests;
       const timer = setTimeout(() => {
         if (!this.takePending(packet.messageId)) return;
         reject(new PeerLinkError('lost'));
+        this.expired.add(packet.messageId);
+        if (this.expired.size > MAX_EXPIRED) this.expired.delete(this.expired.values().next().value!);
         if (!closeOnTimeout) return;
-        this.unanswered += 1;
+        if (number > this.countedUpTo) { this.unanswered += 1; this.countedUpTo = this.requests; }
         // A slow link that still delivers other things serves other requests, so only this one has failed.
         if (this.receivedData === receivedData || this.unanswered >= MAX_UNANSWERED) this.close('request timeout');
       }, timeoutMs);
@@ -670,7 +678,7 @@ class PeerLink {
     if (packet.senderId !== this.peer.endpoint.id || packet.recipientId !== this.owner.endpointId
       || !this.owner.isPeer(this.peer)) { this.close(); return; }
     const waiting = this.takePending(packet.messageId);
-    if (waiting) { this.unanswered = 0; waiting.resolve(packet); return; }
+    if (waiting || this.expired.delete(packet.messageId)) { this.unanswered = 0; waiting?.resolve(packet); return; }
     // Only a handshake or a request starts work here; a late or unknown answer is dropped.
     if (packet.purpose !== 'hello' && packet.purpose !== 'application') return;
     if (this.inFlight >= MAX_INBOUND_IN_FLIGHT) return;
@@ -984,7 +992,7 @@ export class PeerLinks {
    * Sends one sealed packet to the peer over the open link named by `packet.channel` and resolves with its sealed answer. With `silentMs`,
    * the link closes when the request is unanswered after that long and nothing at all arrived on the link since it was sent. While data waits
    * in the send buffer, or left it since the last check, the check repeats; with data waiting the link closes only after a stall. A request that
-   * runs out of time closes the link, unless `closeOnTimeout` is false or other data arrived meanwhile, and at the third in a row in any case.
+   * runs out of time closes the link, unless `closeOnTimeout` is false or other data arrived meanwhile, and at the third one after another in any case.
    */
   exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number, wait?: ExchangeWait): Promise<SecureEnvelope> {
     for (const link of this.links) {

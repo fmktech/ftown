@@ -1580,6 +1580,41 @@ test('a request that runs out of time closes a link on which nothing but keepali
   }
 });
 
+test('requests that run out of time together count once, and an answer that comes late starts the count again', async t => {
+  const { b, dc, advance, open, reason, ask, settle } = await slowLink(t);
+  const executed = t.mock.method(b.links, 'execute').mock;
+  const unanswered = async (count = 1) => {
+    const asked = Array.from({ length: count }, () => ask({ timeoutMs: 20_000 }));
+    dc.receive(Buffer.of(0, 0));
+    await advance(20_000);
+    assert.deepEqual(await Promise.all(asked.map(({ outcome }) => outcome)), asked.map(() => 'lost'));
+    return asked;
+  };
+  await unanswered(5);
+  const [, late] = await unanswered(5);
+  assert.equal(open(), true, 'ten requests, but only two rounds');
+  late.reply();
+  await settle();
+  assert.equal(executed.callCount(), 0, 'a late answer is no request');
+  await unanswered(); await unanswered();
+  assert.equal(open(), true);
+  await unanswered();
+  assert.deepEqual([open(), reason()], [false, 'request timeout']);
+});
+
+test('a request sent before the last counted one ran out does not count', async t => {
+  const { dc, advance, open, ask } = await slowLink(t);
+  // One more every 5 s, each for 20 s: after 55 s two rounds are over, although eight have run out of time.
+  for (let at = 0; at < 55_000; at += 5_000) {
+    void ask({ timeoutMs: 20_000 });
+    dc.receive(Buffer.of(0, 0));
+    await advance(5_000);
+  }
+  assert.equal(open(), true);
+  await advance(5_000);
+  assert.equal(open(), false);
+});
+
 test('the third request in a row that runs out of time closes a link that is alive; an answered one starts the count again', async t => {
   const { dc, advance, open, reason, ask } = await slowLink(t);
   const unanswered = async () => {

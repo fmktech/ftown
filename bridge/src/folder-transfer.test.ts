@@ -494,7 +494,7 @@ test('an interrupted copy is cancelled over a new link but never continued there
  * bytes arrived. Time passes only through `rate` (bytes per second), `delayMs` per answer and `takesMs` per frame.
  */
 async function overLink(t: TestContext, bytes: number, link: { rate: number; delayMs?: number; takesMs?: (sent: number) => number;
-  before?: (action: string, signal?: AbortSignal) => unknown; ahead?: () => number }) {
+  before?: (action: string, signal?: AbortSignal) => unknown; installing?: boolean; ahead?: () => number }) {
   const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-speed-'));
   const source = join(dir, 'source'), now = { ms: 0 }, parts: { bytes: number; ms: number }[] = [], frames: number[] = [];
   const waits: { action: string; signal?: AbortSignal }[] = [];
@@ -515,7 +515,7 @@ async function overLink(t: TestContext, bytes: number, link: { rate: number; del
       signal?.throwIfAborted();
       now.ms += (waiting + (link.ahead?.() ?? 0)) / link.rate * 1_000 + (link.delayMs ?? 0);
       if (action === 'flush') { assert.equal(total, body); parts.push({ bytes: waiting, ms: now.ms - startedAt }); waiting = 0; }
-      return { status: 200, body: { state: action === 'verify' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
+      return { status: 200, body: { state: action === 'verify' ? link.installing ? 'installing' : 'installed' : action === 'status' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
     },
   } as unknown as PeerControl;
   const transfers = new FolderTransfers(peers, undefined, () => now.ms);
@@ -559,6 +559,12 @@ test('data of others ahead of a copy makes its parts smaller, never below 32 KiB
   const { parts, done } = await overLink(t, MIB, { rate: 100 * KB, ahead: () => MIB });
   assert.equal((await done()).state, 'installed');
   assert.deepEqual([...new Set(parts.slice(1, -1).map(part => part.bytes))], [32 * KIB]);
+});
+
+test('every step of a copy waits patiently for its answer', { timeout: 20_000 }, async t => {
+  const { waits, done } = await overLink(t, KIB, { rate: 100 * KB, installing: true });
+  assert.equal((await done()).state, 'installed');
+  assert.deepEqual(waits.map(({ action, signal }) => [action, signal instanceof AbortSignal]), ['begin-binary', 'flush', 'verify', 'status'].map(action => [action, true]));
 });
 
 test('a copy waits patiently for all its answers but that to cancel, and a cancel ends the wait', { timeout: 20_000 }, async t => {
