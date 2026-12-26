@@ -13,8 +13,8 @@
     "channel_limit": 1024,
     "queue_max_size": 67108864,
     "stale_close_delay": "30s",
-    "ping_interval": "10s",
-    "pong_timeout": "5s"
+    "ping_interval": "25s",
+    "pong_timeout": "20s"
   },
   "http_api": {
     "key": "your-centrifugo-api-key-change-me"
