@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { plainText, skillAllowedSchema, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillAllowed, type SkillReader, skillPerComputerSchema } from './skills-protocol.js';
 import { allowedHere, allowedOf, choiceOfVersion, chosenReach, dropComputers, joinReach, knownReach, marker, NotOnList, oldChoice, oldLists, perComputer, reachesAccount, sameAllowed, settledReach, withLater, withReach, readReach, type Reach } from './skill-reach.js';
 import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backups.js';
-import { cleaningFolder, deleteMoved, foldName, moveOut, planCleanup } from './skill-cleanup.js';
+import { cleaningFolder, deleteMoved, foldName, insideAnyCase, moveOut, planCleanup } from './skill-cleanup.js';
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
@@ -1164,7 +1164,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         const real = await realpath(path).catch(() => null);
         return real === null ? [] : [{ real, path: shown(path), entry }];
       })))).flat();
-      const named = new Set(places.filter(({ real, entry }) => entry.skill.source === 'user' && entry.skill.hash !== null && !within(root, real)).flatMap(({ path, entry }) => [foldName(entry.skill.name), foldName(basename(path))]));
+      const named = new Set(places.filter(({ real, entry }) => entry.skill.source === 'user' && entry.skill.hash !== null && !insideAnyCase(root, real)).flatMap(({ path, entry }) => [foldName(entry.skill.name), foldName(basename(path))]));
       const names = await asked();
       const plan = await planCleanup(bridgeId, home, { what: request.what!, before: request.before, last: request.last }, { root,
         changes: new Set([...journals.map(journal => journal?.backup), record.recovered?.kept].flatMap(path => path === undefined ? [] : [basename(path)])),
