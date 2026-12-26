@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, type ReachOf } from './skill-reach.js';
+import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, type ReachOf, chosenReach, settledReach } from './skill-reach.js';
 import type { SkillAllowed as Allowed } from './skills-protocol.js';
 import { joinCounters } from './skill-versions.js';
 
@@ -83,6 +83,28 @@ test('one of two bridges on a home is taken off: it does not come back, and the 
   }
   const apart = joinReach(now, { reach: setChoice(away.reach, [['D', 'E']], claude('home'), at('C.1', 1)), version: { 'A.1': 2, 'C.1': 1 } });
   assert.deepEqual(apart, { asks: [['D', 'E']] }, 'and somebody else chose for the home meanwhile');
+});
+
+test('the answer to a question is a choice of its own: neither of the two old ones asks again', () => {
+  const base = start(), here = { reach: { ...setChoice(base, [['B']], claude('work'), at('A.1', 2)), rest: { choice: none, set: [at('A.1', 2)] } }, version: { 'A.1': 2 } };
+  const there = { reach: { ...setChoice(base, [['B']], claude('home'), at('C.1', 1)), rest: { choice: claude('x'), set: [at('C.1', 1)] } }, version: { 'A.1': 1, 'C.1': 1 } };
+  const answered = joinReach(here, there, [], at('B.1', 1));
+  assert.ok('reach' in answered);
+  assert.deepEqual(answered.reach, { rest: { choice: none, set: [at('B.1', 1)] }, on: [{ for: ['B'], choice: claude('work'), set: [at('B.1', 1)] }] });
+  for (const old of [here, there]) assert.deepEqual(joinReach(old, { reach: answered.reach, version: { 'A.1': 2, 'C.1': 1, 'B.1': 1 } }), answered);
+});
+
+test('after a number that was counted twice, only what differs is chosen anew', () => {
+  const same = setChoice(start(), [['B']], claude('work'), at('A.1', 2)), mine = setChoice(same, [['C']], claude('home'), at('A.1', 3)), theirs = setChoice(same, [['C']], claude('x'), at('A.1', 3));
+  assert.deepEqual(settledReach(mine, theirs, at('B.1', 1)), { ...mine, on: [mine.on[0], { ...mine.on[1], set: [at('B.1', 1)] }] });
+  const rest = { ...mine, rest: { choice: none, set: [at('A.1', 4)] } };
+  assert.deepEqual(settledReach(rest, theirs, at('B.1', 1)).rest, { choice: none, set: [at('B.1', 1)] });
+});
+
+test('choosing what is already chosen changes nothing, so it does not stand against a choice made elsewhere', () => {
+  const reach = setChoice(start(none), [['B', 'D']], claude('work', 'home'), at('A.1', 2));
+  assert.deepEqual(chosenReach(reach, { rest: none, on: [{ for: ['B'], choice: claude('home', 'work') }, { for: ['C'], choice: null }] }, at('A.1', 3)), reach);
+  assert.deepEqual(chosenReach(reach, { on: [{ for: ['B', 'D'], choice: null }] }, at('A.1', 3)).on, [{ for: ['B', 'D'], choice: null, set: [at('A.1', 3)] }]);
 });
 
 test('three computers come to the same choice in every order', () => {
