@@ -8,6 +8,7 @@ import { BrokerCooldownError } from './pq/broker-gate.js';
 import { RelayClient, RelayAuthorizationError, RELAY_MAX_PEERS, type RelayChannel } from './pq/relay-client.js';
 import { inviteRelayId } from './pq/relay-identity.js';
 import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
+import { proxyFromEnvironment, RelayLineWatch, watchedWebSocket, type RelayLineWatchOptions } from './relay-line-watch.js';
 import { RendezvousBroker, RendezvousBrokerError } from './rendezvous-client.js';
 import { rendezvousAddress, rendezvousAuthority, rendezvousCapabilityDigest, rendezvousNamespace, sharedDelay } from './rendezvous-wire.js';
 
@@ -25,6 +26,8 @@ type Expected = { mode: 'session'; memberId: string } | { mode: 'pair'; inviteId
 interface Options {
   dataDir: string; memberId: string; brokerOrigin: string; application: BrowserSessionApplication; pairingOnly?: boolean;
   refreshMemberGrants?(): Promise<void>;
+  /** For tests: what the watch of the relay line sees. */
+  line?: Pick<RelayLineWatchOptions, 'second' | 'interfaces' | 'now' | 'wallClock' | 'random'>;
 }
 
 /** One relay connection per bridge. Each subscribed channel fixes the identity allowed on every stream. */
@@ -53,6 +56,8 @@ export function startBrowserRelay(options: Options) {
   let client: RelayClient | undefined, namespace: string | undefined;
   let refreshing = false;
   let busy = false, retryAt = 0, delay = 1000, revision = '';
+  // A pause the relay's broker asked for. A new address of this computer does not end it.
+  let coolUntil = 0;
   const retiring = new Map<string, Promise<void>>();
   // Every failure path here is otherwise silent; log each distinct state once so a stuck relay is visible.
   let lastNote = '';
@@ -74,6 +79,14 @@ export function startBrowserRelay(options: Options) {
     retiring.set(peer, done);
     return done;
   };
+  const networkEvents = new EventTarget();
+  const connectAnew = () => { networkEvents.dispatchEvent(new Event('offline')); networkEvents.dispatchEvent(new Event('online')); };
+  const watch = proxyFromEnvironment() ? undefined : new RelayLineWatch({ ...options.line,
+    startOver: connectAnew,
+    tryNow() { retryAt = coolUntil; delay = 1000; connectAnew(); tick(); },
+    sessions: () => [...muxes.values()].reduce((count, mux) => count + mux.size, 0),
+    log: message => console.log(`[Bridge] Browser relay: ${message}`) });
+  const websocket = watch && watchedWebSocket(watch);
   const reset = () => {
     const old = client;
     if (!old) return;
@@ -171,14 +184,14 @@ export function startBrowserRelay(options: Options) {
       const peers = unchecked.length ? unchecked.slice(0, RELAY_MAX_PEERS) : missing.slice(0, 1);
       const attemptRevision = revision;
       const source: RelayClient = client ?? new RelayClient({ brokerOrigin, fetch, identity: { namespace: ns, peer: own, secret: key.secret },
-        peers, onChannelLost(lost) { dropMux(lost); deny(lost, revision, 30_000); },
+        ...(websocket ? { websocket, networkEvents } : {}), peers, onChannelLost(lost) { dropMux(lost); deny(lost, revision, 30_000); },
         onState(state) {
           if (client !== source) return;
           if (state === 'connecting' && muxes.size) {
             // With relay history disabled a dropped WebSocket invalidates all in-flight TLS streams.
             for (const mux of muxes.values()) mux.disconnect();
           }
-          if (state === 'connected') delay = 1000;
+          if (state === 'connected') { delay = 1000; for (const mux of muxes.values()) mux.reconnected(); }
           if (state !== 'connected' && state !== 'connecting') note(`relay connection ${state}`, true);
           if (state === 'disconnected' || state === 'unauthorized') {
             retryAt = Date.now() + jitter(delay); delay = Math.min(MAX_RETRY_MS, 2 * delay);
@@ -209,7 +222,7 @@ export function startBrowserRelay(options: Options) {
         }
         else if (error instanceof BrokerCooldownError) {
           note('waiting for the relay broker to recover', true);
-          retryAt = error.retryAt + Math.random() * 5_000;
+          coolUntil = retryAt = error.retryAt + Math.random() * 5_000;
         }
         else { note(`connect failed (${error instanceof Error ? error.message : String(error)}); retrying in ${delay / 1000}s`, true); retryAt = Date.now() + jitter(delay); delay = Math.min(MAX_RETRY_MS, 2 * delay); }
         if (!existing && client === source) reset();
@@ -217,7 +230,7 @@ export function startBrowserRelay(options: Options) {
     } catch (error) { note(`stopped: ${error instanceof Error ? error.message : String(error)}`, true); endpoints.clear(); reset(); }
   };
   tick();
-  return { tick, sessions, close() { abort.abort(); endpoints.clear(); reset(); sessions.close(); } };
+  return { tick, sessions, close() { abort.abort(); watch?.stop(); endpoints.clear(); reset(); sessions.close(); } };
 }
 
 export function browserRelayAvailable() { return peerHybridTlsAvailable(true); }

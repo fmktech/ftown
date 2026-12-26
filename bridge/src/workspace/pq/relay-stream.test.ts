@@ -378,3 +378,31 @@ test('a party that only dials leaves the streams of others alone', async () => {
   await tick();
   assert.deepEqual(published, []);
 });
+
+test('the end of a stream that the relay did not take is told again after each reconnect, until it is confirmed', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ch = channel(), told: RelayFrame[] = [];
+  let line: 'up' | 'down' | 'dead' = 'up';
+  const page = ch.join(), computer: RelayStreamMux = new RelayStreamMux({ accept(stream) { void collect(stream); }, async publish(frame) {
+    if (line === 'down') throw new Error('timeout');
+    if (line === 'dead') throw new RelayConfirmationLate();
+    if (frame.t === 'close') told.push(frame);
+    page.receive(frame); computer.receive(frame);
+  } });
+  const open = async () => { const stream = page.open(); await tick(); computer.receive(ch.log.at(-1)); await tick(); return stream; };
+  for (const state of ['down', 'dead'] as const) {
+    line = 'up';
+    const closed = collect(await open()).closed;
+    line = state;
+    computer.disconnect(); await tick();
+    computer.reconnected(); await tick();
+    assert.equal(told.length, 0);
+    line = 'up';
+    computer.reconnected(); await tick();
+    await closed;
+    assert.equal(told.length, 1);
+    computer.reconnected(); await tick();
+    assert.equal(told.length, 1);
+    told.length = 0;
+  }
+});

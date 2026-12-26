@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { tmpdir, type networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -27,6 +27,7 @@ import { advanceWorkspaceView } from './pq/ledger-core.js';
 import { RelayStreamMux, relayCarrier } from './pq/relay-stream.js';
 import { WorkspaceRendezvous } from './rendezvous.js';
 import { parseBrokerRequest, relayPairChannel, rendezvousAddress, rendezvousCapabilityDigest, rendezvousNamespace, type BrokerGrant } from './rendezvous-wire.js';
+import { swallowingProxy } from './swallowing-proxy.test.js';
 import { startWithTest } from '../../../scripts/test-env/with-test.mjs';
 
 const binary = process.env.FTOWN_TEST_CENTRIFUGO_BIN;
@@ -50,6 +51,10 @@ test('writer approval, replica sessions and independent live revocation over a r
   const child = startWithTest(binary!, ['--config', configPath]); child.stdout.resume(); child.stderr.resume();
   cleanup.push(async () => { if (child.exitCode === null && child.signalCode === null) { const done = once(child, 'exit'); child.kill(); await done; } });
   const url = `ws://127.0.0.1:${port}/connection/websocket`;
+  // The replica's line to the relay: it can die without a word.
+  const line = await swallowingProxy(port, fn => cleanup.push(fn));
+  const lineUrl = `ws://127.0.0.1:${line.port}/connection/websocket`;
+  let replicaCard = '127.0.0.1';
   const grants = new Map<string, BrokerGrant | null>();
   let brokerCalls = 0;
   let delayedPeer = '', replicaAddress = '';
@@ -83,7 +88,7 @@ test('writer approval, replica sessions and independent live revocation over a r
       config.client.token.hmac_secret_key, { audience: config.client.token.audience });
     const channels = peers.map(peer => { const channel = relayPairChannel(message.namespace, message.peer, peer);
       return { peer, channel, token: sign(channel) }; });
-    send(200, { url, token: sign(), expiresAt, channels });
+    send(200, { url: message.peer === replicaAddress ? lineUrl : url, token: sign(), expiresAt, channels });
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   cleanup.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
@@ -113,7 +118,8 @@ test('writer approval, replica sessions and independent live revocation over a r
     // IPv4 loopback only: on macOS a default dual-stack bind can share a port with another process (see browser-rtc.test.ts).
     const rtc = createBrowserRtcAnswerer({ localOnly: true, bindAddress: '127.0.0.1', onCarrier: (carrier, info) => service.sessions.accept(carrier, { mode: 'session', memberId: info.memberId }) });
     const service = startBrowserRelay({ dataDir: dir, memberId, application: { ...application,
-      acceptOffer: (context, id, sdp) => rtc.acceptOffer(context, id, sdp) }, brokerOrigin, refreshMemberGrants: () => publisher.refreshGrants() });
+      acceptOffer: (context, id, sdp) => rtc.acceptOffer(context, id, sdp) }, brokerOrigin, refreshMemberGrants: () => publisher.refreshGrants(),
+      ...(dir === replicaDir ? { line: { interfaces: () => ({ card: [{ address: replicaCard }] }) as unknown as ReturnType<typeof networkInterfaces>, second: async () => replicaCard } } : {}) });
     const timer = setInterval(service.tick, 50);
     const close = () => { clearInterval(timer); service.close(); rtc.close(); };
     cleanup.push(close); return { close };
@@ -125,6 +131,7 @@ test('writer approval, replica sessions and independent live revocation over a r
   const address = (id: string) => rendezvousAddress(workspaceId, id);
   replicaAddress = address(replica.id);
   const tls = await (await import(new URL('ftown-tls.node.mjs', wasmDir).href)).loadFtownTls(await readFile(new URL('dist/ftown-tls.wasm', wasmDir)));
+  const dialled = new Map<string, RelayStreamMux>();
   async function open(id: string, secret: string, target: string) {
     const relay = new RelayClient({ brokerOrigin, fetch, identity: { namespace: state.rendezvousNamespace!, peer: address(id), secret }, peers: [address(target)] });
     cleanup.push(() => relay.close());
@@ -143,6 +150,7 @@ test('writer approval, replica sessions and independent live revocation over a r
     const mux = new RelayStreamMux({ publish: data => ch.publish(data) });
     ch.onPublication(data => mux.receive(data)); await ch.ready(5000);
     cleanup.push(() => mux.close());
+    dialled.set(id, mux);
     return relayCarrier(await mux.openWhenReady());
   }
   const pk = await createSoftPasskey({ origin, rpId });
@@ -257,6 +265,14 @@ test('writer approval, replica sessions and independent live revocation over a r
   assert.equal(two.unlockState.unlocked, false);
   await two.unlock(async bytes => ({ credentialId: replacement.credentialId, assertion: await replacement.sign(bytes) }));
   assert.equal((await two.rpc('events', {})).status, 200);
+  // The replica changes its network: its old connection is dead and nobody is told.
+  const over = new Promise<void>(resolve => two.onClose(() => resolve()));
+  const from = performance.now();
+  line.swallow(); replicaCard = '127.0.0.2';
+  await over;
+  await (await dialled.get(sibling.memberId)!.openWhenReady()).close();
+  assert.ok(performance.now() - from < 10_000, `back after ${performance.now() - from} ms`);
+  t.diagnostic('A new network of the replica ended the old session and left it reachable');
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   t.mock.timers.tick(16 * 60_000);
   await tombstone.promise;
