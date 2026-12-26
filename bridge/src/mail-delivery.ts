@@ -735,7 +735,7 @@ export class MailDeliveryService {
     // instant stop instead of holding its Stop hook open for `wait` seconds.
     // Late mail for everyone is still covered by the idle nudge.
     let effectiveWait = wait;
-    if (wait > 0 && (!this.waitGate() || !(await this.participatesInMail(session)))) {
+    if (wait > 0 && !(await this.participatesInMail(session))) {
       effectiveWait = 0;
     }
 
