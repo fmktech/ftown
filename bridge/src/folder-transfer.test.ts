@@ -531,11 +531,14 @@ async function overLink(t: TestContext, bytes: number, link: { rate: number; del
       if (action === 'flush') {
         assert.equal(total, job.total);
         if (link.others) hand(link.others);
-        if (link.copies) await new Promise<void>(resolve => { asking.push(resolve); answerOldest(); });
+        if (link.copies) await new Promise<void>((resolve, reject) => {
+          asking.push(resolve); answerOldest();
+          signal?.addEventListener('abort', () => { const at = asking.indexOf(resolve); if (at >= 0) asking.splice(at, 1); reject(signal.reason); }, { once: true });
+        });
         now.ms = Math.max(now.ms, arrivesAt);
         parts.push({ id, bytes: job.waiting, ms: now.ms - job.startedAt }); job.waiting = 0;
       } else now.ms = Math.max(now.ms, arrivesAt);
-      if (action === 'verify') { sending--; answerOldest(); }
+      if (action === 'verify' || action === 'cancel') { sending--; answerOldest(); }
       return { status: 200, body: { state: action === 'verify' ? link.installing ? 'installing' : 'installed' : action === 'status' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
     },
   } as unknown as PeerControl;
