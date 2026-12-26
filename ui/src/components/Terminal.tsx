@@ -22,6 +22,7 @@ import { HeldInputNotice } from "./HeldInputNotice";
 import { HarnessIcon } from "./HarnessIcon";
 import { PullRequestLink } from "./PullRequestLink";
 import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
+import { noteSkippedOutput } from "@/lib/skipped-output-note";
 import "@xterm/xterm/css/xterm.css";
 
 export interface TerminalHandle {
@@ -461,6 +462,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
 
     const container = containerRef.current;
     const copyDisposable = term.parser.registerOscHandler(52, (data) => { copyRequestRef.current(data); return true; });
+    noteSkippedOutput(term); // ends with the terminal
     replayingRef.current = false;
 
     const onUse = () => { lastUseRef.current = Date.now(); };
