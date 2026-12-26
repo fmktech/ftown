@@ -1,3 +1,4 @@
+import type { InputWriters } from './input-writers.js';
 import { PeerConnection } from 'node-datachannel';
 import type { BridgeSecurityService } from '../security/bridge/security.js';
 import { EncryptedPeerChannel, type DirectCommands } from '../security/bridge/direct.js';
@@ -50,6 +51,8 @@ export interface DirectPeerManagerOptions {
   sendSignal: (msg: SignalMessage) => void;
   /** DataChannel `input` frames feed here (same sink as terminal-input). */
   onInput: (sessionId: string, data: string) => void;
+  /** Input that pages have numbered. One for all kinds of connections. Without it, input is taken as it comes. */
+  writers?: InputWriters;
   /** DataChannel `resize` frames feed here (same sink as terminal-input). */
   onResize: (sessionId: string, cols: number, rows: number) => void;
   /**
@@ -227,6 +230,7 @@ class DirectPeer {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.manager.writers?.end(this);
     if (this.pingTimer) clearInterval(this.pingTimer);
     if (this.iceDisconnectTimer) clearTimeout(this.iceDisconnectTimer);
     if (this.pairingTimer) clearTimeout(this.pairingTimer);
@@ -244,7 +248,7 @@ class DirectPeer {
     if (!this.manager.security) { this.manager.teardown(this.pairId); return; }
     this.secure = new EncryptedPeerChannel(this.manager.security, { transport: 'webrtc', channel: `direct:webrtc:${this.manager.bridgeId}:${this.pairId}`,
       bridgeId: this.manager.bridgeId, pairId: this.pairId }, json => { if (dc.isOpen()) dc.sendMessage(json); },
-      frame => this.handleFrame(JSON.stringify(frame)), () => this.authenticated(), () => this.manager.teardown(this.pairId), this.manager.onCommand);
+      (frame, device) => this.handleFrame(JSON.stringify(frame), device), () => this.authenticated(), () => this.manager.teardown(this.pairId), this.manager.onCommand, undefined, !!this.manager.writers);
     dc.onMessage((msg) => {
       if (typeof msg !== 'string') return;
       return this.secure?.receive(msg);
@@ -272,7 +276,7 @@ class DirectPeer {
     this.pingTimer.unref?.();
   }
 
-  private handleFrame(raw: string): void {
+  private handleFrame(raw: string, device: string): void {
     let msg: DirectMessage;
     try {
       msg = JSON.parse(raw) as DirectMessage;
@@ -292,6 +296,9 @@ class DirectPeer {
       case 'attach': {
         if (!this.helloOk) return;
         const sessionId = msg.sessionId;
+        // Before the screen, which can take a while or never come.
+        const written = this.manager.writers?.attach(this, device, msg);
+        if (written) this.send(written);
         const request = {};
         this.attaching.set(sessionId, request);
         const deliver = (screen: string): void => {
@@ -310,11 +317,13 @@ class DirectPeer {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
         this.seq.delete(msg.sessionId);
+        this.manager.writers?.detach(this, msg.sessionId);
         return;
       }
       case 'input': {
         if (!this.helloOk) return;
-        this.manager.deliverInput(msg.sessionId, msg.data);
+        const refused = this.manager.deliverInput(this, device, msg);
+        if (refused) this.send(refused);
         return;
       }
       case 'resize': {
@@ -372,6 +381,7 @@ export class DirectPeerManager {
   readonly bridgeId: string;
   readonly onCommand?: DirectCommands;
   private readonly sendSignalCb: (msg: SignalMessage) => void;
+  readonly writers?: InputWriters;
   private readonly onInputCb: (sessionId: string, data: string) => void;
   private readonly onResizeCb: (sessionId: string, cols: number, rows: number) => void;
   private readonly onAttachCb: (sessionId: string, deliver: (screen: string) => void) => string | void;
@@ -386,6 +396,7 @@ export class DirectPeerManager {
     this.bridgeId = options.bridgeId;
     this.onCommand = options.onCommand;
     this.sendSignalCb = options.sendSignal;
+    this.writers = options.writers;
     this.onInputCb = options.onInput;
     this.onResizeCb = options.onResize;
     this.onAttachCb = options.onAttach;
@@ -489,8 +500,10 @@ export class DirectPeerManager {
     return this.onAttachCb(sessionId, deliver);
   }
 
-  deliverInput(sessionId: string, data: string): void {
-    this.onInputCb(sessionId, data);
+  deliverInput(peer: object, device: string, input: Extract<DirectMessage, { kind: 'input' }>): DirectMessage | undefined {
+    if (this.writers) return this.writers.input(peer, device, input);
+    this.onInputCb(input.sessionId, input.data);
+    return undefined;
   }
 
   deliverResize(sessionId: string, cols: number, rows: number): void {

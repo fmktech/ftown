@@ -129,6 +129,16 @@ function controlledPty(pid: number) {
   return { process, writes, kills, exit: (code = 0) => exit({ exitCode: code }), data: (value: string) => data(value) };
 }
 
+describe('ProcessRunner starts', () => {
+  it('counts a new terminal under the same id, not another attachment to the same one', () => {
+    const runner = new ProcessRunner({ spawn: () => controlledPty(1).process });
+    runner.hasTmuxSession = () => true; runner.getPreferredRuntime = () => 'direct';
+    assert.equal(runner.reattach('s'), true); const first = runner.startOf('s');
+    runner.stopAll(); runner.reattach('s'); assert.equal(runner.startOf('s'), first);
+    runner.run('s', 'harmless fake command'); assert.notEqual(runner.startOf('s'), first); assert.equal(runner.startOf('other'), 0);
+  });
+});
+
 describe('ProcessRunner pre-attachment dimensions', () => {
   it('keeps the latest resize for an existing detached tmux session without claiming a PTY was resized', () => {
     const sizes: Array<{ cols?: number; rows?: number }> = [];

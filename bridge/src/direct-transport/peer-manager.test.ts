@@ -19,6 +19,7 @@ import { seal, open } from '../security/crypto.js';
 import assert from 'node:assert/strict';
 
 import { DirectPeerManager } from './peer-manager.js';
+import { InputWriters } from './input-writers.js';
 import type { DirectDataChannel, DirectPeerConnection, PeerConnectionFactory } from './peer-manager.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
 import type { SignalMessage } from './contract.js';
@@ -162,6 +163,7 @@ class FakePeerConnection implements DirectPeerConnection {
 function makeManager(
   onAttach: (sessionId: string, deliver: (screen: string) => void) => string | void = () => 'DEFAULT-SCREEN',
   configurePc?: (pc: FakePeerConnection, index: number) => void,
+  writers?: InputWriters,
 ) {
   const peers: FakePeerConnection[] = [];
   const sendSignalCalls: SignalMessage[] = [];
@@ -184,6 +186,7 @@ function makeManager(
     onInput: (sessionId, data) => inputCalls.push([sessionId, data]),
     onResize: (sessionId, cols, rows) => resizeCalls.push([sessionId, cols, rows]),
     onAttach,
+    writers,
     peerConnectionFactory,
   });
 
@@ -263,6 +266,39 @@ describe('DirectPeerManager.handleSignal', async () => {
 
     assert.strictEqual(pc.closed, true);
     assert.strictEqual(manager.hasAttachedPeers('sess-1'), false);
+  });
+});
+
+describe('DirectPeerManager numbered input', async () => {
+  it('answers the attach before the screen, fences the older connection off, and tells of refused input', async () => {
+    const typed: string[] = []; let accepts = true;
+    const writers = new InputWriters({ write: (_id, data) => { if (accepts) typed.push(data); return accepts; }, startOf: () => 1 });
+    const { manager, peers } = makeManager(undefined, undefined, writers), writer = 'writer-0123456789', sessionId = 'sess-1';
+    const { dc: one } = await attachPeer(manager, peers, 'other-1', { pairId: 'pair-1' });
+    assert.deepStrictEqual(one.sent.find(f => f.kind === 'capabilities'), { kind: 'capabilities', commands: false, numberedInput: true });
+    await one.receive({ kind: 'attach', sessionId, writer, a: 1, sent: 0 });
+    assert.deepStrictEqual(one.sent.filter(f => f.sessionId === sessionId).map(f => f.kind), ['written', 'screen']);
+    await one.receive({ kind: 'input', sessionId, writer, n: 1, data: 'a' });
+    const { dc: two } = await attachPeer(manager, peers, 'other-2', { pairId: 'pair-2' });
+    await two.receive({ kind: 'attach', sessionId, writer, a: 2, sent: 2 });
+    await one.receive({ kind: 'input', sessionId, writer, n: 2, data: 'late' });
+    await two.receive({ kind: 'input', sessionId, writer, n: 2, data: 'b' });
+    accepts = false; await two.receive({ kind: 'input', sessionId, writer, n: 3, data: 'c' });
+    assert.deepStrictEqual(typed, ['a', 'b']);
+    assert.deepStrictEqual(two.sent.filter(f => f.kind === 'written').map(f => [f.a, f.n]), [[2, 1], [2, 2]]);
+    manager.closeAll();
+  });
+
+  it('lets go of the writer when the page leaves the terminal and when the connection ends', async () => {
+    const calls: unknown[] = [];
+    class Watched extends InputWriters {
+      override detach(line: object, sessionId: string) { calls.push(sessionId); super.detach(line, sessionId); }
+      override end(line: object) { calls.push('end'); super.end(line); }
+    }
+    const { manager, peers } = makeManager(undefined, undefined, new Watched({ write: () => true, startOf: () => 1 }));
+    const { dc } = await attachPeer(manager, peers, 'sess-1');
+    await dc.receive({ kind: 'detach', sessionId: 'sess-1' }); manager.closeAll();
+    assert.deepStrictEqual(calls, ['sess-1', 'end']);
   });
 });
 
