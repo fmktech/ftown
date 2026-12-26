@@ -242,6 +242,13 @@ describe('a planned change of connection', () => {
       expect(c.change).toHaveBeenCalledOnce(); c.router.dispose();
     });
 
+  it.each([1, 3, 6])('uses the ready connection soon when the old one ends in the pause after %i given-up holds', async times => {
+    const c = planned(); void c.router.handover('a', c.change);
+    for (let i = 0; i < times; i++) { await c.settle(); await vi.advanceTimersByTimeAsync(HANDOVER_MS); c.asked.length = 0; if (i < times - 1) await vi.advanceTimersByTimeAsync(AGAIN_MS * 2 ** i + 200); }
+    expect(c.change).not.toHaveBeenCalled(); c.router.remove('a'); await vi.advanceTimersByTimeAsync(300);
+    expect(c.change).toHaveBeenCalledOnce(); c.router.dispose();
+  });
+
   it('keeps two terminals of one computer apart', async () => {
     const c = planned(); c.router.subscribeTerminal('t', 'a', { onScreen() {}, onOutput() {} });
     c.old.sendInput.mockImplementation((id, data) => { c.wire.push(`old ${id}${data}`); }); c.next.sendInput.mockImplementation((id, data) => { c.wire.push(`new ${id}${data}`); });

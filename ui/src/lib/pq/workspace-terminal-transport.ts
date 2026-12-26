@@ -303,7 +303,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       // Too slow to hold anything for. The next look finds a pause in typing at once.
       if (performance.now() - asked >= QUICK_MS) continue;
       if (await this.holdAndChange(bridgeId, from, change, usable)) return;
-      await pause(again);
+      // Not longer than the old connection stands: without it the new one is needed at once.
+      for (const until = Date.now() + again; Date.now() < until && usable() && this.bridges.get(bridgeId)?.transport === from;) await pause(200);
       again = Math.min(2 * again, AGAIN_MAX_MS);
     }
   }
