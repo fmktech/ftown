@@ -14,7 +14,7 @@ export interface SkillAction { kind: SkillChange | "diff" | "pick"; name: string
   /** Computers that have their own one of this name, which this does not touch. */ keeps?: readonly string[];
   /** For a choice between two computers: the other one, and whose version stays. */ other?: { id: string; name: string }; keep?: "here" | "there"; /** The other one, or this one, removed it. */ removed?: "here" | "there";
   /** An earlier version, to compare with or to use again. */ backup?: { id: string; date: string; /** The skill is on no computer now. */ removed?: boolean; /** Put it back where it was deleted, not shared. */ back?: boolean };
-  /** Whom a shared skill is for now. */ shared?: { harnesses: SkillChoice; accounts: SkillChoice; /** On each computer. */ perComputer?: SkillPerComputer; /** That choice got lost on the way. */ unknown?: boolean } }
+  /** Whom a shared skill is for now. */ shared?: { harnesses: SkillChoice; accounts: SkillChoice; /** The exact choice, when the two lists cannot say it. */ allowed?: SkillAllowed; /** On each computer. */ perComputer?: SkillPerComputer; /** That choice got lost on the way. */ unknown?: boolean } }
 interface Props {
   action: SkillAction;
   send: (command: Command) => Promise<CommandResponse>;
@@ -262,6 +262,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   const present = (place: AccountPlace): SkillAllowed => {
     const now = action.shared;
     if (now?.perComputer) return now.perComputer.on.find(entry => entry.for.some(id => place.ids.includes(id)))?.choice ?? (action.synced && (action.synced === "all" || place.ids.some(id => id === computer.id || action.synced!.includes(id))) ? now.perComputer.rest : EVERYBODY);
+    if (now?.allowed && place.ids.includes(computer.id)) return now.allowed;
     if (!now || now.unknown || !place.info || (now.harnesses === "all" && now.accounts === "all")) return EVERYBODY;
     return spelledOut({ harnesses: now.harnesses, accounts: now.accounts === "all" ? {} : { claude: now.accounts, codex: now.accounts } }, place.info);
   };

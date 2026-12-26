@@ -77,6 +77,17 @@ test('move: ftown\'s link and an own copy go together with one yes, and the copy
   assert.match(done.backup!, /skill-backups/);
 });
 
+test('a skill on one computer alone tells the page its exact choice when Claude and Codex differ', async t => {
+  const { A } = await net(t, 'A');
+  const choice: SkillAllowed = { harnesses: ['claude', 'codex'], accounts: { claude: ['private'], codex: ['cx'] } };
+  await A.share('here', { move: true, ...on({ A: choice }) });
+  assert.equal(await A.where(), 'claude:private codex:cx');
+  const { shared } = (await A.listed()).skills.find(item => item.shared)!;
+  assert.deepEqual([shared!.allowed, shared!.accounts], [choice, []]);
+  await A.share('here', { harnesses: 'all', accounts: 'all' });
+  assert.equal((await A.listed()).skills.find(item => item.shared)!.shared!.allowed, undefined);
+});
+
 test('choices for two computers, made apart, both count without a question; two for the same one are asked, only for that one', async t => {
   const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
   await A.share('all', on({}, none));

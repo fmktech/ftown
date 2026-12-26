@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
 import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_CLEAN_SINCE, SKILLS_DELETE_SINCE, SKILLS_PER_COMPUTER_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
-import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
+import { skillAllowedOn, skillAllowedText, compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
   skillRecoveredText, type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import { shortNames } from "@/lib/short-names";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
@@ -25,7 +25,7 @@ const harnessName = (id: string): string => harnessLabel(id as ShellType) ?? id;
 const plural = (count: number, word: string): string => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
 
 /** For whom a skill is now, on each computer when it was chosen that way. */
-const sharedOn = (copies: readonly Skill[]): SkillAction["shared"] => { const copy = copies.find(copy => copy.shared); return copy?.shared && { harnesses: copy.shared.harnesses, accounts: copy.shared.accounts, ...(copy.sync?.perComputer && { perComputer: copy.sync.perComputer }), ...(copy.sync?.unknown && { unknown: true }) }; };
+const sharedOn = (copies: readonly Skill[]): SkillAction["shared"] => { const copy = copies.find(copy => copy.shared); return copy?.shared && { harnesses: copy.shared.harnesses, accounts: copy.shared.accounts, ...(copy.shared.allowed && { allowed: copy.shared.allowed }), ...(copy.sync?.perComputer && { perComputer: copy.sync.perComputer }), ...(copy.sync?.unknown && { unknown: true }) }; };
 
 const CELL: Record<SkillCell["state"], { mark: string; text: string }> = {
   same: { mark: "✓", text: "Same" }, single: { mark: "✓", text: "Only here" }, differs: { mark: "≠", text: "Differs" }, broken: { mark: "!", text: "Broken" },
@@ -104,18 +104,21 @@ function cleanBlocked(computer: SkillsComputer): string | undefined {
   return blockedReason(computer) ?? (isOlder(computer.version, SKILLS_CLEAN_SINCE) ? `Needs ftown ${SKILLS_CLEAN_SINCE} or later (it has ${computer.version}). Update it first, in Computers.` : undefined);
 }
 
-function SkillActions({ cell, computer, name, synced, act, erase }: { /** Deletes a skill that is not shared. */ erase: () => void; cell: SkillCell; computer: SkillsComputer; name: string; synced: SkillAction["synced"]; act: (action: SkillAction) => void }) {
+function SkillActions({ info, cell, computer, name, synced, act, erase }: { /** The harnesses and accounts of the computer. */ info?: SkillInventory["harnesses"]; /** Deletes a skill that is not shared. */ erase: () => void; cell: SkillCell; computer: SkillsComputer; name: string; synced: SkillAction["synced"]; act: (action: SkillAction) => void }) {
   const reason = useId();
   const blocked = blockedReason(computer);
   const shared = cell.copies.find(copy => copy.shared)?.shared;
   const own = cell.copies.filter(copy => copy.source === "user");
   if (!own.length) return null;
+  const counts = sharedOn(cell.copies), lost = counts?.unknown;
+  const allowed = counts?.perComputer ? skillAllowedOn(counts.perComputer, computer.id) : counts?.allowed;
+  const exact = allowed && !lost ? skillAllowedText(allowed, info, harnessName) : undefined;
   const old = !blocked && !shared ? deleteBlocked(computer) : undefined;
   const differing = new Set(own.map(copy => copy.hash ?? copy.places[0].path)).size > 1;
   const button = (kind: SkillAction["kind"], label: string) => <button type="button" className="btn-ghost" disabled={!!blocked} aria-describedby={blocked && reason}
     aria-label={`${label} ${name} on ${computer.name}`} onClick={() => act({ kind, name, computer, shared: sharedOn(cell.copies), synced })}>{label}</button>;
   return <div className="skill-actions">
-    {shared && <p>Shared by ftown for {shared.harnesses === "all" ? "all harnesses" : shared.harnesses.map(harnessName).join(", ")}{shared.accounts === "all" ? " and accounts" : ` (accounts: ${shared.accounts.join(", ")})`}.
+    {shared && <p>Shared by ftown{exact ? exact === "nobody" ? ", but nobody gets it here" : ` for ${exact}` : lost ? "; for whom is not known here" : <> for {shared.harnesses === "all" ? "all harnesses" : shared.harnesses.map(harnessName).join(", ")}{shared.accounts === "all" ? " and accounts" : ` (accounts: ${shared.accounts.join(", ")})`}</>}.
       {shared.changed.length > 0 && <> Its link was changed or removed at {shared.changed.join(", ")}.</>}</p>}
     <div role="group" aria-label={`Change ${name} on ${computer.name}`}>
       {/* One button that changes its word keeps the focus when the list is refreshed. */}
@@ -200,7 +203,7 @@ function SkillDetails({ row, computers, known, kept, later, fresh, send, act, er
       return <section key={cell.computerId} className="skills-computer" aria-label={computer?.name}>
         <h4>{computer?.name} {cell.versions.map(version => <span key={version} className="skills-version">{version}</span>)}</h4>
         {cell.copies.map(copy => <CopyDetails key={copy.places[0].path} copy={copy} inventory={computer?.inventory} />)}
-        {known.some(candidate => candidate.id === cell.computerId) && <SkillActions cell={cell} name={row.name} synced={syncedComputers(row, cell.computerId)} computer={known.find(candidate => candidate.id === cell.computerId)!} act={act} erase={() => erase(cell.computerId)} />}
+        {known.some(candidate => candidate.id === cell.computerId) && <SkillActions info={computer?.inventory?.harnesses} cell={cell} name={row.name} synced={syncedComputers(row, cell.computerId)} computer={known.find(candidate => candidate.id === cell.computerId)!} act={act} erase={() => erase(cell.computerId)} />}
       </section>;
     })}</div>
     {!isManaged(row.source) && <EarlierVersions key={row.name} kept={kept} later={later} name={row.name} computers={withBackups(known)} fresh={fresh} send={send} nameOf={nameIn(known)} act={act} here={id => copiesOn(id).length > 0} placesOn={id => copiesOn(id).flatMap(copy => copy.places.map(place => place.path))}

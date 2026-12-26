@@ -75,7 +75,7 @@ const skillSchema = z.object({
   hash: z.string().regex(/^[a-f0-9]{64}$/).nullable(), files: count, bytes: count, modifiedAt: count.nullable(),
   places: z.array(placeSchema).min(1).max(500),
   /** Kept once by ftown and linked. `changed`: places whose link was changed or removed by someone else. */
-  shared: z.object({ harnesses: choice, accounts: choice, changed: z.array(text(SKILL_PATH_CHARS)).max(500) }).optional(),
+  shared: z.object({ harnesses: choice, accounts: choice, /** The exact choice, when the two lists cannot say it. */ allowed: skillAllowedSchema.optional(), changed: z.array(text(SKILL_PATH_CHARS)).max(500) }).optional(),
   /** Set for a skill that several computers sync. `computers` null: others do, this computer does not. `brought`: scripts its last version added or changed. */
   sync: z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]).nullable(), by: computerId.optional(), at: count.optional(),
     brought: z.array(text(SKILL_PATH_CHARS)).max(20), more: count, states: syncStates, /** Taken off the list: `by` shares it without this computer. */ off: z.object({ by: computerId, at: count }).optional(),

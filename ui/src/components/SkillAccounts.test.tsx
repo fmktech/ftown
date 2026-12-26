@@ -102,6 +102,8 @@ it("shows what counts now on each computer, and says save when somebody only los
   fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
   const section = within(await screen.findByRole("list", { name: "Who gets it" }));
   expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["LaptopClaude: Work, Private", "StudioClaude: Client North", "Computers added laterNobody"]);
+  expect(screen.getByText("Shared by ftown for Claude: Work, Private.")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("chosen-per-computer");
   fireEvent.click(screen.getByRole("button", { name: "Change sharing pdf on Laptop" }));
   const dialog = within(await screen.findByRole("dialog", { name: /^Share “pdf”/ }));
   expect(last(requests)).toEqual({ action: "share", name: "pdf" });
@@ -137,6 +139,18 @@ it("two bridges on one home are one line, and a computer that is off shows its l
   fireEvent.click(dialog.getAllByRole("checkbox", { name: /^All on this computer/ })[1]);
   fireEvent.click(box(dialog, "Claude on Studio and Studio 2", "Default"));
   await waitFor(() => expect((last(requests) as { chosen: { on: unknown[] } }).chosen.on[1]).toEqual({ for: ["b", "c"], choice: { harnesses: ["claude"], accounts: { claude: ["client"] } } }));
+});
+
+it("a skill on this computer alone shows its exact choice, also when Claude and Codex differ", async () => {
+  const link = (folder: string, harness: string, accounts: string[]) => ({ path: `~/${folder}/skills/pdf`, link: "~/.ftown/shared-skills/pdf", readers: [{ harness, accounts }] });
+  open([computer("a", "Laptop")], { a: [skill({ places: [{ path: "~/.ftown/shared-skills/pdf", readers: [] }, link(".claude-work", "claude", ["work"]), link(".codex", "codex", ["default"])],
+    shared: { harnesses: ["claude", "codex"], accounts: [], allowed: { harnesses: ["claude", "codex"], accounts: { claude: ["work"], codex: ["default"] } }, changed: [] } })] });
+  fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+  expect(await screen.findByText("Shared by ftown for Claude: Work · Codex.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Change sharing pdf on Laptop" }));
+  const dialog = within(await screen.findByRole("dialog", { name: /^Share “pdf”/ }));
+  expect(["Default", "Work", "Private"].map(name => box(dialog, "Claude on Laptop", name).checked)).toEqual([false, true, false]);
+  expect(box(dialog, "Codex on Laptop", "Codex").checked).toBe(true);
 });
 
 it("two bridges on one home are one checkbox in the list of computers, and go and stay together", async () => {
