@@ -66,7 +66,7 @@ type Kinds = ReturnType<typeof useBackups>;
 interface Props { name: string; computers: readonly SkillsComputer[]; fresh: unknown; send: Send; later: Later; nameOf: (id: string) => string; act: (action: SkillAction) => void;
   /** How the skill is shared on a computer now. */ sharing: (id: string) => Pick<SkillAction, "shared" | "synced">; /** Whether it is on a computer now. */ here: (id: string) => boolean; /** Where it is on a computer now. */ placesOn?: (id: string) => readonly string[]; /** It is on none. */ removed?: boolean }
 
-function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing, here, placesOn, removed, heading }: Props & { heading: (count: number, waiting: boolean, links: number) => React.ReactNode }) {
+function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing, here, placesOn, removed, heading }: Props & { heading: (count: number, waiting: boolean, links: number, folders: number) => React.ReactNode }) {
   const [unfolded, setUnfolded] = useState(false);
   const { known, failed, waiting } = useBackups(computers, name, fresh, send, later, unfolded);
   const [all, setAll] = useState(false);
@@ -80,9 +80,10 @@ function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing
   }
   const versions = [...kept.values()], more = known.reduce((sum, { answer }) => sum + answer.more, 0);
   const links = known.flatMap(({ id, answer }) => (answer.links ?? []).map(link => ({ id, ...link }))).sort((a, b) => b.at - a.at);
+  const folders = known.flatMap(({ id, answer }) => (answer.folders ?? []).map(folder => ({ id, ...folder }))).sort((a, b) => b.at - a.at);
   if (!computers.length) return null;
-  return <details className="skill-earlier" onToggle={event => setUnfolded(event.currentTarget.open)}><summary>{heading(versions.length, waiting, links.length)}</summary>
-    {waiting ? <p className="skills-facts" role="status">Looking for earlier versions…</p> : !versions.length && !links.length && !failed.length && <p className="skills-facts">There are none any more.</p>}
+  return <details className="skill-earlier" onToggle={event => setUnfolded(event.currentTarget.open)}><summary>{heading(versions.length, waiting, links.length, folders.length)}</summary>
+    {waiting ? <p className="skills-facts" role="status">Looking for earlier versions…</p> : !versions.length && !links.length && !folders.length && !failed.length && <p className="skills-facts">There are none any more.</p>}
     <ul>{versions.slice(0, all ? undefined : FIRST).map(({ version, holders }) => {
       const date = when(version.at);
       // Where the skill is in use now, so that it changes for everyone who has it.
@@ -106,6 +107,7 @@ function VersionList({ name, computers, fresh, send, later, nameOf, act, sharing
           <button type="button" className="btn-ghost" aria-label={removed ? `Bring back ${name} of ${date}` : `Use the version of ${date}`} onClick={() => go("share", removed && own)}>{removed ? "Bring back" : "Use this version"}</button></>}</div>}</li>;
     })}</ul>
     {!waiting && links.map(({ id, path, link, at }) => <p key={`${id} ${path} ${at}`} className="skills-facts">Deleted link on {nameOf(id)}, {when(at)}: <code>{path}</code> led to <code>{link}</code>, which was not touched.</p>)}
+    {!waiting && folders.map(({ id, path, at, bytes }) => <p key={`${id} ${path}`} className="skills-facts">A folder without a readable SKILL.md on {nameOf(id)}, {when(at)}, {formatBytes(bytes)}. ftown cannot bring it back; it is in <code>{path}</code>.</p>)}
     {!all && versions.length > FIRST && <button type="button" className="btn-ghost" onClick={() => setAll(true)}>Show all {versions.length}</button>}
     {(all || versions.length <= FIRST) && more > 0 && <p className="skills-facts">{more.toLocaleString()} older ones are in ~/.ftown/skill-backups on the computers.</p>}
     {failed.length > 0 && <p className="skills-facts">Not known for {and(failed.map(nameOf))}: it did not answer.</p>}
@@ -119,14 +121,14 @@ export function EarlierVersions({ kept, ...props }: Props & { kept: Kinds }) {
 }
 
 /** Skills that only a backup still has, and how much room all of them take. */
-export function RemovedSkills({ present, kept, ...props }: Omit<Props, "name" | "sharing" | "here" | "removed"> & { kept: Kinds; /** Names in the list above. */ present: ReadonlySet<string> }) {
+export function RemovedSkills({ present, kept, clean, ...props }: Omit<Props, "name" | "sharing" | "here" | "removed"> & { kept: Kinds; /** Opens the clean-up. */ clean: () => void; /** Names in the list above. */ present: ReadonlySet<string> }) {
   const { computers, nameOf } = props, { known } = kept;
   const names = [...new Set(known.flatMap(({ answer }) => answer.skills.map(skill => skill.name)))].filter(name => !present.has(name) && !known.some(({ answer }) => answer.skills.some(skill => skill.name === name && skill.here))).sort((a, b) => a.localeCompare(b));
   const sizes = known.filter(({ answer }) => answer.bytes > 0);
   return <>
     {names.length > 0 && <details className="skills-removed"><summary>Deleted skills ({names.length})</summary>
       <ul>{names.map(name => <li key={name}><VersionList {...props} name={name} computers={computers.filter(({ id }) => known.some(item => item.id === id && item.answer.skills.some(skill => skill.name === name)))}
-        removed sharing={() => ({})} here={() => false} heading={(count, waiting, links) => <><span className="skills-name">{name}</span>{!waiting && <span className="skills-changed"> · {!count && links ? links === 1 ? "a link" : `${links} links` : `${count} ${count === 1 ? "version" : "versions"}`}</span>}</>} /></li>)}</ul></details>}
-    {sizes.length > 0 && <p className="skills-note">Earlier versions take {and(sizes.map(({ id, answer }) => `${formatBytes(answer.bytes)} on ${nameOf(id)}`))}. ftown deletes none of them.</p>}
+        removed sharing={() => ({})} here={() => false} heading={(count, waiting, links, folders) => <><span className="skills-name">{name}</span>{!waiting && <span className="skills-changed"> · {!count && folders ? folders === 1 ? "a folder without SKILL.md" : `${folders} folders without SKILL.md` : !count && links ? links === 1 ? "a link" : `${links} links` : `${count} ${count === 1 ? "version" : "versions"}`}</span>}</>} /></li>)}</ul></details>}
+    {sizes.length > 0 && <p className="skills-note">Earlier versions take {and(sizes.map(({ id, answer }) => `${formatBytes(answer.bytes)} on ${nameOf(id)}`))}. ftown deletes none of them by itself. <button type="button" className="btn-ghost skills-clean" onClick={clean}>Clean up…</button></p>}
   </>;
 }

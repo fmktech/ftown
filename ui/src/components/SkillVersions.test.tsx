@@ -86,7 +86,7 @@ it("offers removed skills at the end of the list, and nothing when there are non
   await unfold("old");
   await group.findByText(/1 version$/);
   expect(group.queryByText("Compare")).toBeNull();
-  expect(screen.getByText("Earlier versions take 4 KB on Laptop and 2 KB on Desk. ftown deletes none of them.")).toBeTruthy();
+  expect(screen.getByText(/^Earlier versions take/).textContent).toBe("Earlier versions take 4 KB on Laptop and 2 KB on Desk. ftown deletes none of them by itself. Clean up…");
   expect(group.queryByText("Use this version")).toBeNull();
   fireEvent.click(group.getByText("Bring back"));
   const dialog = await screen.findByRole("dialog", { name: /^Bring back the “old” of Jan 2/ });
