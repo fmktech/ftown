@@ -30,7 +30,7 @@ export async function ownerCommand<T>(...args: string[]): Promise<T> {
   }
 }
 
-function button(page: Page, name: string) {
+function button(page: Page | Locator, name: string) {
   return page.getByRole("button", { name, exact: true });
 }
 
@@ -113,8 +113,16 @@ export async function loginWorkspace(
 async function unlockBridge(page: Page, name: string, ready: Locator) {
   const dialog = page.getByRole("dialog", { name: `Connect to ${name}`, exact: true });
   const unlock = dialog.getByRole("button", { name: "Unlock with passkey", exact: true });
+  // The page opens the computer that answers first, and that need not be this one.
+  const other = page.getByRole("dialog", { name: `Connect to ${name === labels.writer ? labels.member : labels.writer}`, exact: true });
+  const otherUnlock = other.getByRole("button", { name: "Unlock with passkey", exact: true });
   // The bridge may still remember its lease for this installation on a reconnect.
-  await expect(unlock.or(ready).first()).toBeVisible({ timeout: 45_000 });
+  await expect(unlock.or(ready).or(otherUnlock).first()).toBeVisible({ timeout: 45_000 });
+  if (await otherUnlock.isVisible()) {
+    await button(other, "Cancel").click();
+    await button(page, name).click();
+    await expect(unlock.or(ready).first()).toBeVisible({ timeout: 45_000 });
+  }
   if (await unlock.isVisible()) await unlock.click();
   await expect(ready).toBeVisible({ timeout: 30_000 });
   await expect(dialog).toBeHidden();
