@@ -1,7 +1,7 @@
 import xtermHeadless, { type Terminal as TerminalType } from '@xterm/headless';
 import serializeAddon from '@xterm/addon-serialize';
 
-import { storedScreen } from './stored-screen.js';
+import { betweenSequences, catchUpScreen, storedScreen } from './stored-screen.js';
 import { FTOWN_XTERM_THEME } from './xterm-theme.js';
 
 const { Terminal } = xtermHeadless;
@@ -125,6 +125,16 @@ export class TerminalManager {
     const managed = this.terminals.get(sessionId);
     if (!managed) return '';
     return storedScreen(managed.terminal, managed.serializer, scrollback);
+  }
+
+  /**
+   * Output that brings a page which missed a part to the screen of now, see `catchUpScreen`. Null while the program is in the middle
+   * of a control sequence; empty without an emulator.
+   */
+  catchUp(sessionId: string): string | null {
+    const managed = this.terminals.get(sessionId);
+    if (!managed) return '';
+    return betweenSequences(managed.terminal) ? catchUpScreen(managed.terminal, managed.serializer) : null;
   }
 
   getScreen(sessionId: string, offset = 0, limit = 1000): ScreenData {

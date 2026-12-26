@@ -758,6 +758,7 @@ program
       onInput: (sid, data) => { runner.write(sid, data); },
       onResize: (sid, cols, rows) => { handleClientResize(sid, cols, rows); },
       onAttach: attachDirectScreen,
+      onCatchUp: (sid, deliver) => terminalOutput.catchUp(sid, deliver),
       onCommand: { dispatch: message => serveDirectCommand(message), get observer() { return updateEffects; } },
     });
     // Fixed-address rung: a browser that remembers this bridge's address, port and certificate connects with no signaling at

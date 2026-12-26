@@ -13,9 +13,13 @@ const ATTACH_SCROLLBACK_LINES = 20000;
  */
 const MAX_SCREEN_DUMP_BYTES = 2_500_000;
 
+/** A page can be brought up to date only between two control sequences: tried this often, this far apart. */
+const CATCH_UP_TRIES = 20;
+const CATCH_UP_RETRY_MS = 50;
+
 export interface TerminalOutputDeps {
   store: TerminalPumpDeps['store'] & Pick<SessionStore, 'setPendingTerminalFlush'>;
-  terminalManager: Pick<TerminalManager, 'write' | 'destroy' | 'serialize' | 'whenParsed'>;
+  terminalManager: Pick<TerminalManager, 'write' | 'destroy' | 'serialize' | 'whenParsed' | 'catchUp'>;
   runner: Pick<ProcessRunner, 'on' | 'stopAll' | 'redraws' | 'redraw'>;
   /** Fan-out to direct peers and, when remotely watched, Centrifugo. */
   router: {
@@ -31,6 +35,8 @@ export interface TerminalOutput {
   pump: TerminalPump;
   /** Screen for a direct/loopback peer that attaches; `deliver` joins it to the stream. */
   attachScreen(sessionId: string, deliver: (screen: string) => void): void;
+  /** Output for one peer that missed a part of the stream: brings it to the screen of now without emptying its history. */
+  catchUp(sessionId: string, deliver: (screen: string) => void): void;
   /** Full screen resync for every viewer of the session. */
   publishScreenDump(sessionId: string): void;
   /** Stop the runner's PTY clients and persist all output still in the pump. */
@@ -65,6 +71,17 @@ export function createTerminalOutput(deps: TerminalOutputDeps): TerminalOutput {
         deliver(head(sessionId) + (terminalManager.serialize(sessionId, ATTACH_SCROLLBACK_LINES) ?? ''));
         runner.redraw(sessionId);
       });
+    },
+
+    catchUp(sessionId, deliver) {
+      let left = CATCH_UP_TRIES;
+      const cut = () => pump.snapshot(sessionId, () => {
+        const screen = terminalManager.catchUp(sessionId);
+        // The rest of the sequence comes at once. A program that stops inside one gets the screen with a reset.
+        if (screen === null && --left > 0) setTimeout(cut, CATCH_UP_RETRY_MS).unref?.();
+        else deliver(screen ?? SCREEN_RESET + terminalManager.serialize(sessionId, 0));
+      });
+      cut();
     },
 
     publishScreenDump(sessionId) {

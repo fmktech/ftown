@@ -1,3 +1,4 @@
+import { ReadingPace } from './reading-pace.js';
 import { timingSafeEqual } from 'node:crypto';
 import { MAX_ENVELOPE_BYTES } from '../security/crypto.js';
 import type { BridgeSecurityService } from '../security/bridge/security.js';
@@ -17,6 +18,7 @@ import {
 /** WebSocket upgrade path on the loopback local API server. */
 const WS_PATH = '/ws';
 const MAX_MISSED_PINGS = 2;
+const LOOK_AGAIN_MS = 100;
 /**
  * Max chars per frame `data` field — mirrors peer-manager's discipline so the
  * loopback rung chunks screens/output identically: one `screen` frame (stream
@@ -71,8 +73,15 @@ export interface LoopbackPeerServerOptions {
    * receives output that precedes its own snapshot.
    */
   onAttach: (sessionId: string, deliver: (screen: string) => void) => string | void;
+  /**
+   * Hands over output that brings a page to the screen of now after a part was skipped, at a cut in the stream as `onAttach` does.
+   * Without it nothing is ever skipped.
+   */
+  onCatchUp?: (sessionId: string, deliver: (screen: string) => void) => void;
   /** Serves dashboard commands arriving on a peer's channel. */
   onCommand?: DirectCommands;
+  /** Test seam. */
+  now?: () => number;
 }
 
 /** What a LoopbackPeer needs from its socket: a `ws` WebSocket, or a stream of an authenticated browser-device session. */
@@ -121,6 +130,12 @@ class LoopbackPeer {
   private pingTimer?: ReturnType<typeof setInterval>;
   private missedPings = 0;
   private readonly secure?: EncryptedPeerChannel;
+  private readonly pace: ReadingPace;
+  /** The page is too far behind: no output until it has read what is on its way. */
+  private skipping = false;
+  private lookAgain?: ReturnType<typeof setTimeout>;
+  /** Sessions with skipped output, until their catch-up is on its way. */
+  private readonly missed = new Map<string, object>();
 
   get authenticated(): boolean { return this.helloOk; }
 
@@ -128,6 +143,7 @@ class LoopbackPeer {
     this.server = server;
     this.socket = socket;
     this.pairId = pairId;
+    this.pace = new ReadingPace(server.now);
     if (server.security) {
       const route: InboundTransportContext = { transport: 'loopback-ws', channel: `direct:loopback-ws:${server.bridgeId}:${pairId}`,
         bridgeId: server.bridgeId, pairId };
@@ -140,6 +156,7 @@ class LoopbackPeer {
   }
 
   get isClosed(): boolean { return this.closed; }
+  get isSkipping(): boolean { return this.skipping; }
 
   receive(data: string): void {
     if (this.closed) return;
@@ -153,27 +170,65 @@ class LoopbackPeer {
 
   sendScreen(sessionId: string, data: string): void {
     if (!this.attached.has(sessionId)) return;
+    this.missed.delete(sessionId); // this screen has everything
     const chunks = chunkData(data);
     this.seq.set(sessionId, chunks.length - 1);
-    this.send({ kind: 'screen', sessionId, data: chunks[0], seq: 0 });
+    this.sendCounted({ kind: 'screen', sessionId, data: chunks[0], seq: 0 });
     for (let i = 1; i < chunks.length; i++) {
-      this.send({ kind: 'output', sessionId, data: chunks[i], seq: i });
+      this.sendCounted({ kind: 'output', sessionId, data: chunks[i], seq: i });
     }
+    if (this.skipping) this.ping(); // the page has caught up only when it has read this too
   }
 
   sendOutput(sessionId: string, data: string): void {
     if (!this.attached.has(sessionId)) return;
+    if (this.missed.has(sessionId)) return;
+    if (this.skipping) { this.missed.set(sessionId, {}); return; }
+    this.sendChunks(sessionId, data);
+    if (!this.pace.behind || this.lookAgain || !this.server.onCatchUp) return;
+    // The answers may be here already and only wait for this process, which was busy.
+    this.lookAgain = setTimeout(() => {
+      this.lookAgain = undefined;
+      if (this.closed || !this.pace.behind) return;
+      this.skipping = true;
+      this.ping(); // its answer means that everything before it has been read
+    }, LOOK_AGAIN_MS);
+    this.lookAgain.unref?.();
+  }
+
+  private sendChunks(sessionId: string, data: string): void {
     for (const chunk of chunkData(data)) {
       const next = (this.seq.get(sessionId) ?? 0) + 1;
       this.seq.set(sessionId, next);
-      this.send({ kind: 'output', sessionId, data: chunk, seq: next });
+      this.sendCounted({ kind: 'output', sessionId, data: chunk, seq: next });
     }
+  }
+
+  private sendCounted(msg: Extract<DirectMessage, { kind: 'screen' | 'output' }>): void {
+    this.send(msg);
+    if (this.pace.wrote(Buffer.byteLength(msg.data))) this.ping();
+  }
+
+  private ping(): void {
+    this.pace.ask();
+    this.send({ kind: 'ping' });
+  }
+
+  private catchUp(): void {
+    this.skipping = false;
+    for (const [sessionId, request] of this.missed) this.server.onCatchUp?.(sessionId, screen => {
+      if (this.closed || this.missed.get(sessionId) !== request) return;
+      this.missed.delete(sessionId);
+      this.sendChunks(sessionId, screen);
+    });
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
     if (this.pingTimer) clearInterval(this.pingTimer);
+    clearTimeout(this.lookAgain);
+    this.missed.clear();
     this.attached.clear();
     this.seq.clear();
     this.secure?.close();
@@ -189,7 +244,7 @@ class LoopbackPeer {
         return;
       }
       this.missedPings += 1;
-      this.send({ kind: 'ping' });
+      this.ping();
     }, PING_INTERVAL_MS);
     this.pingTimer.unref?.();
   }
@@ -222,6 +277,7 @@ class LoopbackPeer {
           if (this.closed || this.attaching.get(sessionId) !== request) return;
           this.attaching.delete(sessionId);
           this.attached.add(sessionId);
+          this.ping(); // before the screen, so that it tells how far away the page is
           this.sendScreen(sessionId, screen);
         };
         const immediate = this.server.getScreen(sessionId, deliver);
@@ -231,6 +287,7 @@ class LoopbackPeer {
       case 'detach': {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
+        this.missed.delete(msg.sessionId);
         this.seq.delete(msg.sessionId);
         return;
       }
@@ -250,6 +307,8 @@ class LoopbackPeer {
       }
       case 'pong': {
         this.missedPings = 0;
+        this.pace.answered();
+        if (this.skipping && this.pace.caughtUp) this.catchUp();
         return;
       }
       default:
@@ -281,6 +340,8 @@ export class LoopbackPeerServer {
   readonly security?: BridgeSecurityService;
   readonly bridgeId: string;
   readonly onCommand?: DirectCommands;
+  readonly onCatchUp?: LoopbackPeerServerOptions['onCatchUp'];
+  readonly now?: () => number;
   private readonly nonce: string;
   private readonly authorize?: (token: string, origin: string) => boolean;
   private readonly allowedOrigins: string[];
@@ -296,6 +357,8 @@ export class LoopbackPeerServer {
     this.security = options.security;
     this.bridgeId = options.bridgeId;
     this.onCommand = options.onCommand;
+    this.onCatchUp = options.onCatchUp;
+    this.now = options.now;
     this.nonce = options.nonce;
     this.authorize = options.authorize;
     this.allowedOrigins = options.allowedOrigins;
@@ -326,6 +389,9 @@ export class LoopbackPeerServer {
     }
     return false;
   }
+
+  /** Pages that get no output right now because they are too far behind. */
+  skippingPeers(): number { return [...this.peers].filter(peer => peer.isSkipping).length; }
 
   disconnectPeers(): void {
     for (const peer of this.peers) peer.close();

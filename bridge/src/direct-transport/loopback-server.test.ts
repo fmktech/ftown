@@ -60,6 +60,8 @@ interface Harness {
 async function startHarness(overrides?: {
   attachScreens?: Map<string, string>;
   onAttach?: (sessionId: string, deliver: (screen: string) => void) => string | void;
+  onCatchUp?: (sessionId: string, deliver: (screen: string) => void) => void;
+  now?: () => number;
 }): Promise<Harness> {
   const httpServer = createServer();
   const directory = await mkdtemp(join(tmpdir(), 'ftown-loopback-unit-'));
@@ -77,6 +79,7 @@ async function startHarness(overrides?: {
     onInput: (sessionId: string, data: string) => onInputCalls.push([sessionId, data]),
     onResize: (sessionId: string, cols: number, rows: number) => onResizeCalls.push([sessionId, cols, rows]),
     onAttach: overrides?.onAttach ?? ((sessionId: string) => attachScreens.get(sessionId) ?? ''),
+    onCatchUp: overrides?.onCatchUp, now: overrides?.now,
   });
   loopback.attach(httpServer);
 
@@ -109,6 +112,7 @@ function wsUrl(port: number, nonce?: string): string {
  * right after the previous one, before the microtask queue drains.
  */
 class MessageQueue {
+  pings = 0;
   private readonly pending: DirectMessage[] = [];
   private readonly waiters: Array<(msg: DirectMessage) => void> = [];
 
@@ -122,6 +126,7 @@ class MessageQueue {
           ownerId: state.remote.endpoint.ownerId, bridgeId: BRIDGE_ID, channel: `direct:loopback-ws:${BRIDGE_ID}:${location.searchParams.get('pairId')}`,
           recipientId: state.remote.endpoint.id, purpose: packet.purpose })));
         const msg = packet.purpose === 'welcome' ? { kind: 'hello_ack', bridgeId: BRIDGE_ID, protocolVersion: DIRECT_PROTOCOL_VERSION } as DirectMessage : decoded.data as DirectMessage;
+        if (msg.kind === 'ping') { this.pings++; return; } // comes at any time
         const waiter = this.waiters.shift(); if (waiter) waiter(msg); else this.pending.push(msg);
       });
     });;
@@ -700,3 +705,101 @@ describe('LoopbackPeerServer missing Origin header (L1)', () => {
 // in its options. Until then, only the ping/pong protocol conformance (server
 // answers `ping` with `pong`; `pong` resets the miss counter) is reachable from
 // contract tests; the death path runs only in production.
+
+describe('LoopbackPeerServer and a page that reads too slowly', () => {
+  const PORTION = 'x'.repeat(32_000);
+  let h: Harness, now = 0, catchUps: Array<[string, (screen: string) => void]>, socket: WebSocket;
+  beforeEach(async () => {
+    now = 0; catchUps = [];
+    h = await startHarness({ now: () => now, onAttach: () => 'screen', onCatchUp: (sessionId, deliver) => { catchUps.push([sessionId, deliver]); } });
+    socket = await handshake(h.port);
+    await attach('s');
+  });
+  afterEach(async () => { socket.terminate(); await stopHarness(h); });
+  async function attach(sessionId: string) {
+    socket.send(JSON.stringify({ kind: 'attach', sessionId }));
+    assert.deepEqual(await waitForMessage(socket), { kind: 'screen', sessionId, data: 'screen', seq: 0 });
+  }
+  const pings = () => queueFor(socket).pings;
+  let answered = 0;
+  beforeEach(async () => { answered = 0; now = 40; await answer(); });
+  /** The page has read everything so far. */
+  async function answer(count = pings() - answered) {
+    // The last ping can still be on its way to the page: an input behind it is the only sure sign for the other direction.
+    answered += count;
+    for (let i = 0; i < count; i++) socket.send(JSON.stringify({ kind: 'pong' }));
+    const before = h.onInputCalls.length;
+    socket.send(JSON.stringify({ kind: 'input', sessionId: 's', data: '.' }));
+    await waitUntil(() => h.onInputCalls.length > before);
+  }
+  /** Prints `count` portions and takes them out of the queue. */
+  async function print(count: number, sessionId = 's') {
+    const seqs: number[] = [];
+    for (let i = 0; i < count; i++) h.loopback.sendOutput(sessionId, PORTION);
+    for (let i = 0; i < count; i++) seqs.push((await waitForMessage(socket) as { seq: number }).seq);
+    return seqs;
+  }
+  /** Lets the page fall behind until the computer stops sending to it. */
+  async function fallBehind() {
+    await print(3); now += 1_100;
+    h.loopback.sendOutput('s', 'late'); await waitForMessage(socket);
+    await waitUntil(() => h.loopback.skippingPeers() === 1);
+  }
+
+  it('never skips anything for a page that reads in time, however much is printed', async () => {
+    for (let round = 0; round < 20; round++) { await print(10); now += 900; await answer(); }
+    assert.equal(h.loopback.skippingPeers(), 0);
+    assert.equal(catchUps.length, 0);
+  });
+
+  it('skips output, and catches up once when the page has read all that is on its way', async () => {
+    await fallBehind();
+    h.loopback.sendOutput('s', 'never seen'); h.loopback.sendOutput('s', 'nor this');
+    await attach('u'); // arrives behind all pings so far
+    assert.equal(pings() - answered, 3); // behind the second portion, when the skipping began, and before this screen
+    await answer(1);
+    assert.equal(catchUps.length, 0); // more is still on its way
+    await waitUntil(() => pings() - answered === 3); // the last one behind the screen of `u`
+    await answer();
+    assert.deepEqual(catchUps.map(([id]) => id), ['s']);
+    h.loopback.sendOutput('s', 'part of the screen of now');
+    catchUps[0]![1]('now');
+    h.loopback.sendOutput('s', 'after it');
+    const [screen, next] = [await waitForMessage(socket), await waitForMessage(socket)] as Array<{ kind: string; data: string; seq: number }>;
+    assert.deepEqual([screen.kind, screen.data, next.data], ['output', 'now', 'after it']);
+    assert.equal(next.seq, screen.seq + 1);
+    assert.equal(h.loopback.skippingPeers(), 0);
+  });
+
+  it('a page that missed nothing gets no catch-up', async () => {
+    await fallBehind();
+    await waitUntil(() => pings() - answered === 2);
+    await answer();
+    assert.equal(catchUps.length, 0);
+    h.loopback.sendOutput('s', 'goes on');
+    assert.equal((await waitForMessage(socket) as { data: string }).data, 'goes on');
+  });
+
+  it('a busy computer that has not looked at the answers yet does not take the page for slow', async () => {
+    await print(3); await waitUntil(() => pings() - answered === 1);
+    now += 5_000; // the computer did something else for that long
+    h.loopback.sendOutput('s', 'late'); await waitForMessage(socket);
+    await answer();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(h.loopback.skippingPeers(), 0);
+  });
+
+  it('a terminal closed or opened again meanwhile gets no old catch-up', async () => {
+    await attach('t'); await waitUntil(() => pings() - answered === 1); await answer();
+    await fallBehind();
+    h.loopback.sendOutput('s', 'lost'); h.loopback.sendOutput('t', 'lost');
+    socket.send(JSON.stringify({ kind: 'detach', sessionId: 't' }));
+    await waitUntil(() => pings() - answered === 2);
+    await answer();
+    assert.deepEqual(catchUps.map(([id]) => id), ['s']);
+    await attach('s');
+    catchUps[0]![1]('too late');
+    h.loopback.sendOutput('s', 'fresh');
+    assert.equal((await waitForMessage(socket) as { data: string }).data, 'fresh');
+  });
+});
