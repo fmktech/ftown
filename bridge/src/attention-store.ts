@@ -67,6 +67,8 @@ export interface AttentionReadOptions { cursor?: string; limit?: number; include
 export interface ExplicitAttentionSnapshot { attention: AttentionItem | null; sequence: number }
 export interface SummaryAttentionSnapshot extends ExplicitAttentionSnapshot { lastActivityAt?: string }
 export interface AttentionAnswerResult { item: AttentionItem; snapshot: ExplicitAttentionSnapshot; waiterLive: boolean }
+/** `questionsSettled`: true if this event settled the last open permission question, false if one certainly or probably still waits. */
+export interface AttentionRecorded { item: AttentionItem | undefined; created: boolean; questionsSettled?: boolean }
 /** `blockNotice`: the bridge itself reports that a limit or a crash stopped the session. */
 export interface AttentionRecordOptions { prompt?: AttentionPrompt; promptOrigin?: 'human' | 'injected'; blockNotice?: boolean }
 export class AttentionError extends Error {
@@ -147,16 +149,25 @@ export class AttentionStore implements AttentionRoutingStoreApi {
     for (const wake of Array.from(this.itemWaiters.get(id) ?? [])) wake();
   }
   /** Follows the tool calls of a session and returns the open permission questions that this event settles. */
-  private settledQuestions(id: string, { callStarted, callFinished, noQuestionLeft, turn, fromAgent }: AttentionObservation, ledger: Ledger): StoredItem[] {
+  private settledQuestions(id: string, { callStarted, callFinished, background, turn, agent, runsAgent }: AttentionObservation, ledger: Ledger): StoredItem[] {
     let calls = this.calls.get(id);
     // Only in a session without any activity so far is it certain that no call goes on.
     if (!calls) this.calls.set(id, calls = new OpenCalls(ledger.activity.state === 'unknown', this.maxOpenCalls));
     const open = ledger.events.filter(event => event.type === 'permission_prompt' && !event.resolvedAt);
-    if (!fromAgent) calls.turnSeen(turn);
-    if (noQuestionLeft) return calls.ended(turn) ? open : [];
-    if (callStarted) calls.started(callStarted, turn);
+    if (!agent) calls.turnSeen(turn);
+    if (background) return calls.ended(turn, background) ? open : [];
+    if (callStarted) calls.started(callStarted, { turn, agent, runsAgent });
     const settled = callFinished ? calls.finished(callFinished) : [];
     return open.filter(event => settled.includes(event.id));
+  }
+  /**
+   * What the bridge says about permission questions that were open before this event. That one still waits it says only with a reason, as
+   * the dashboard then keeps its notice: a call of another agent may be the one, or the end of a turn came after the next one had begun.
+   */
+  private settledAnswer(id: string, { callFinished, background, agent }: AttentionObservation, open: StoredItem[]): { questionsSettled?: boolean } {
+    if (!open.length) return { questionsSettled: true };
+    const waits = callFinished ? open.some(event => this.calls.get(id)?.mayBeOfOther(event.id, agent)) : background?.length === 0;
+    return waits ? { questionsSettled: false } : {};
   }
   private isExplicit(event: StoredItem): boolean {
     return event.type === 'agent_needs_input' || (event.type === 'ask_user' && !!event.prompt);
@@ -300,7 +311,7 @@ export class AttentionStore implements AttentionRoutingStoreApi {
     return (await this.recordDetailed(id, eventName, data, options)).item;
   }
   /** Like record, but also reports whether the returned item was newly created (true) or deduped onto an existing one (false). */
-  async recordDetailed(id: string, eventName: string, data: Record<string, unknown>, options: AttentionRecordOptions = {}): Promise<{ item: AttentionItem | undefined; created: boolean }> {
+  async recordDetailed(id: string, eventName: string, data: Record<string, unknown>, options: AttentionRecordOptions = {}): Promise<AttentionRecorded> {
     let apiPrompt: AttentionPrompt | undefined;
     if (options.prompt !== undefined) {
       const checked = normalizeAttentionPrompt(options.prompt);
@@ -320,6 +331,8 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       const ledger = await this.load(id);
       const timestamp = new Date(this.notificationOptions.now()).toISOString();
       const notifications: PushNotice[] = [];
+      const openQuestions = () => ledger.events.filter(event => event.type === 'permission_prompt' && !event.resolvedAt);
+      const questionWasOpen = openQuestions().length > 0;
       const settled = this.settledQuestions(id, observation, ledger);
       let idleDeadline: number | undefined;
       // A prompt always opens a new work period, also when it lands mid-turn.
@@ -394,7 +407,8 @@ export class AttentionStore implements AttentionRoutingStoreApi {
       }
       if (created) for (const listener of this.listeners.get(id) ?? []) listener();
       if (resolvedAny) this.wakeItemWaiters(id);
-      return { item: recorded ? publicItem(recorded) : undefined, created };
+      return { item: recorded ? publicItem(recorded) : undefined, created,
+        ...(questionWasOpen && this.settledAnswer(id, observation, openQuestions())) };
     });
   }
   async list(id: string, options: AttentionReadOptions = {}): Promise<AttentionPage> {
