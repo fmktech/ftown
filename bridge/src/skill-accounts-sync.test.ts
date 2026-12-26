@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { networkWith, skill } from './skill-sync-network.test.js';
@@ -168,6 +168,34 @@ test('an edit from an older computer that knows only an earlier choice joins the
   assert.deepEqual((await reachIn(B)).reach, (await reachIn(A)).reach);
 });
 
+test('a choice is sent once to each computer, and again to one that lost it', async t => {
+  const { A, B, hooks, rounds } = await net(t, 'A', 'B');
+  let sent = 0;
+  hooks.asked = async (_from, body) => { sent += JSON.stringify(body).split('"rest"').length - 1; };
+  hooks.answered = (_from, _body, answer) => { sent += JSON.stringify(answer).split('"rest"').length - 1; };
+  await A.share(['B'], on({ A: claude('default'), B: claude('client') }, none));
+  await rounds();
+  assert.ok(sent > 0);
+  assert.equal(await B.where(), 'claude:client');
+  await rounds(1);
+  sent = 0;
+  await rounds();
+  assert.equal(sent, 0, 'both have it, so a mark is enough');
+  await A.edit('two');
+  await rounds();
+  assert.deepEqual([await B.shared(), sent], ['two', 0], 'an edit does not change it');
+  await A.share(undefined, on({ B: claude('work') }));
+  await rounds();
+  assert.equal(await B.where(), 'claude:work');
+  assert.ok(sent > 0);
+  await B.restart(async () => { const file = join(B.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(B.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
+  assert.equal((await B.sync())?.unknown, true);
+  await rounds();
+  assert.equal((await B.sync())?.unknown, undefined);
+  assert.deepEqual((await reachIn(B)).reach, (await reachIn(A)).reach);
+  await quiet(A, B);
+});
+
 test('when nobody can tell the lost choice, a person makes it again', async t => {
   const { A, C, away, old, rounds } = await net(t, 'A', 'B', 'C');
   await A.share(['B', 'C']);
@@ -287,6 +315,15 @@ test('moving leaves a copy alone in a folder that somebody who was chosen reads,
   assert.deepEqual(plan.left.map(({ path, reason }) => [path, reason]), [['~/.agents/skills/pdf', 'not everybody who reads this folder was chosen']]);
   await A.share('here', { move: true, chosen: change.chosen as never });
   assert.equal(await A.where(), 'agents= codex:cx');
+});
+
+test('a folder that two harnesses read gets no link when only one of them was chosen', async t => {
+  const { A } = await net(t, 'A');
+  await A.write('bin/opencode', '#!/bin/sh\n', 0o755);
+  // OpenCode reads the folder of Claude, too.
+  const plan = await A.plan({ action: 'share', computers: 'here', chosen: { on: [{ for: ['A'], choice: { harnesses: ['opencode'], accounts: {} } }] } });
+  assert.deepEqual(plan.steps.filter(step => step.path.startsWith('~/.claude')), []);
+  assert.deepEqual(plan.left.map(({ path, reason }) => [path, reason]), [['~/.claude/skills/pdf', 'not everybody who reads this folder was chosen']]);
 });
 
 test('two different choices for the bridges of one home: that home asks and changes nothing', async t => {

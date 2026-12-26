@@ -62,7 +62,7 @@ export const versionFields = {
   marks: marksSchema.optional().catch(undefined),
   /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.138 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
 };
-export const versionSchema = z.object({ name, ...versionFields });
+export const versionSchema = z.object({ name, ...versionFields, /** The choice for each computer that belongs to it is left out: whoever reads this said that it has it. */ reachKnown: z.literal(true).optional().catch(undefined) });
 export type SkillVersion = z.infer<typeof versionSchema>;
 
 /** Why a computer does not have the newest version. `different`: another skill of that name is there and stays until someone picks. */

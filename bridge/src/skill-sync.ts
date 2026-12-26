@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { writeJson } from './shared-skills-record.js';
 import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
-import { allowedHere, allowedOf, askedChoices, choiceOfVersion, knownReach, perComputer, reachesAccount, withReach } from './skill-reach.js';
+import { allowedHere, allowedOf, askedChoices, choiceOfVersion, knownReach, markerIn, perComputer, reachesAccount, withReach } from './skill-reach.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
 import { compareCounters, decide, endedApart, isFor, isHidden, joinSettings, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, placeSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
@@ -133,10 +133,19 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   const tellHome = async () => { const all = [...await known()]; await sharing.sync.home(await mates(), all.flatMap(([id, { mate, contact }]) => !mate && contact === 'ok' ? [id] : [])); };
   /** Of a home with several bridges only one may be on the list. What the others are told, that it is not for them, does not end it for the home. */
   const forMate = (own: SkillVersion | undefined, theirs: SkillVersion | undefined, here: readonly string[]) => own?.state === 'shared' && theirs?.state === 'shared' && isHidden(theirs) && !isFor(own, bridgeId) && here.some(id => isFor(own, id));
+  /** Which choice for each computer another one said it has, by skill. In doubt it is sent. */
+  const has = new Map<string, Map<string, string>>();
+  /** Without the choices that this computer has already: with many computers they are most of a list. */
+  const lighter = (id: string, skills: SkillVersion[]): SkillVersion[] => skills.map(skill => {
+    const { reach, ...rest } = skill;
+    return knownReach(skill) && has.get(id)?.get(skill.name) === markerIn(skill.accounts) ? { ...rest, reachKnown: true } : skill;
+  });
   /** What a computer says about itself, unless it has said something newer. */
-  async function believe(peer: SyncPeer, said: Said): Promise<void> {
+  async function believe(peer: SyncPeer, statement: Said): Promise<void> {
     const before = latest.get(peer.bridgeId);
-    if (before?.run === said.run && before.turn > said.turn) return;
+    if (before?.run === statement.run && before.turn > statement.turn) return;
+    has.set(peer.bridgeId, new Map(statement.skills.flatMap(skill => { const mark = skill.reachKnown || knownReach(skill) ? markerIn(skill.accounts) : undefined; return mark ? [[skill.name, mark] as const] : []; })));
+    const said = { ...statement, skills: statement.skills.map(({ reachKnown: _known, ...skill }): OwnVersion => skill) };
     const others = [...(await known()).values()].flatMap(other => other.skills), own = said.skills.some(skill => choiceOfVersion(skill).kind === 'lost') ? (await sharing.sync.current('look')).skills : [];
     // The same for a choice for each computer, which an ftown before 0.30.138 drops.
     const skills = withMarks(said.skills, others).map(skill => withReach(skill, [...others, ...own].filter(other => other.name === skill.name).flatMap(other => [knownReach(other), ...(other as OwnVersion).before ?? []])));
@@ -231,7 +240,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
   async function tell(peer: SyncPeer, all: Said): Promise<void> {
     const own = await saidTo(peer.bridgeId, all);
-    const skills = byName(own.skills);
+    const skills = lighter(peer.bridgeId, byName(own.skills));
     for (let after: string | undefined, first = true; ; first = false) {
       const page = pageAfter(skills, after);
       await ask(peer, { action: 'tell', first, last: page.next === null, run: own.run, turn: own.turn, place: own.place, skills: page.skills, problems: first ? own.problems : [] });
@@ -373,7 +382,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     if (request.action === 'list') {
       const own = await saidTo(from, await mine());
       if (request.after === undefined) told.set(from, digest(own));
-      const page = pageAfter(byName(own.skills), request.after);
+      const page = pageAfter(lighter(from, byName(own.skills)), request.after);
       return { run: own.run, turn: own.turn, place: own.place, problems: request.after === undefined ? own.problems : [], ...page, busy: (busy.get(from) ?? 0) > 0, perComputer: true } satisfies SkillListing;
     }
     if (request.action === 'tell') {
