@@ -88,6 +88,9 @@ ftown board [--wait --until any-change|any-done|any-blocked|all-done|any-ready [
 ftown events [--json] [--since <n>] [--limit <n>] [--wait [--timeout <s≤300>]] [--session-id <id>]
 ```
 
+Both waits go on while the bridge restarts, for example for its update, and end
+with an error when it does not answer for about a minute.
+
 `--ready` lists only children whose PR checks passed and who are not done;
 `--all` includes retired (archived) children after the live ones, newest
 first, capped at 50 and suffixed `(retired)` in plain output; `--since <n>`
