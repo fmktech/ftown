@@ -62,6 +62,7 @@ export interface LoopbackPeerApi {
   detach(sessionId: string): void;
   sendInput(sessionId: string, data: string, typed?: boolean): void;
   inputSettled?(): Promise<boolean>;
+  outputSettled?(): Promise<boolean>;
   sendResize(sessionId: string, cols: number, rows: number): void;
   close(): void;
   onClose(cb: () => void): void;
@@ -237,6 +238,16 @@ export class LoopbackPeer implements LoopbackPeerApi {
   sendInput(sessionId: string, data: string, typed?: boolean): void {
     this.send({ kind: 'input', sessionId, data });
     if (!this.closed) this.inputs.sent(sessionId, typed ?? isTypedInput(data));
+  }
+
+  /** The answer comes behind everything the computer sent before, and is read behind it. */
+  outputSettled(): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const ended = () => resolve(false);
+      this.closeCbs.add(ended);
+      this.heartbeat.ping(() => { this.closeCbs.delete(ended); resolve(true); });
+    });
   }
 
   inputSettled(): Promise<boolean> { return this.inputs.settled(); }
