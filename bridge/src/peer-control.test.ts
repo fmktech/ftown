@@ -1145,6 +1145,7 @@ function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper
     ensureLan: () => { s.calls.push('lan'); return s.lan(); },
     ensure: (_peer, _signal, options) => { s.calls.push(`direct ${options?.discovery}`); return s.direct(); },
     sendBinary: async (...args) => { s.frames.push(args); },
+    handedOver: (id, sealedFor) => id === 'desk' ? { tunnel: 7, better: 8 }[sealedFor] ?? null : null,
     exchange: async (_id, packet, timeoutMs, closeOnTimeout, silentMs, wait) => {
       const { purpose, channel: sealedFor, body, ttlMs } = packet as any;
       s.budgets.push({ ttlMs, timeoutMs, silentMs });
@@ -1516,6 +1517,12 @@ limited('a handshake that took longer than a request may wait does not stop the 
   s.physical = 'own';
   s.welcomed = Promise.resolve().then(() => { now = 40_000; });
   assert.equal((await control.directHttp('desk', TRANSFER_WIRE, {}, 'own', new AbortController().signal)).status, 200);
+});
+
+limited('a copy learns what everybody handed to the link it began on', async t => {
+  const { s, control } = scripted(t);
+  s.physical = 'better';
+  assert.deepEqual([control.handedOver('desk', 'tunnel'), control.handedOver('Desk', 'better'), control.handedOver('desk', 'gone')], [7, 8, null]);
 });
 
 limited('a copy request and an ordinary one do not share a handshake, whose waits differ', async t => {

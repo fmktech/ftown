@@ -580,6 +580,12 @@ for (const [rate, others] of [[1_000 * KB, MIB], [3_000 * KB, 3 * MIB], [100 * K
   });
 }
 
+test('a part is never smaller than 32 KiB, however slow the link', { timeout: 20_000 }, async t => {
+  const { parts, done } = await overLink(t, 400 * KIB, { rate: 5 * KB });
+  assert.equal((await done()).state, 'installed');
+  assert.deepEqual([...new Set(parts.slice(1, -1).map(part => part.bytes))], [32 * KIB]);
+});
+
 test('several copies on one link share the second, and the last one has it alone', { timeout: 20_000 }, async t => {
   const rate = MIB;
   const { transfers, ids, parts } = await overLink(t, 8 * MIB, { rate, copies: 2 });
