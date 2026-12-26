@@ -5,6 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { networkWith, skill } from './skill-sync-network.test.js';
 import type { SkillAllowed, SkillChangeRequest } from './skills-protocol.js';
 import { skillHomeText, skillSyncPlanText } from './skills-matrix.js';
+import { SKILLS_PER_COMPUTER_SINCE } from './skills-protocol.js';
 
 const ACCOUNTS = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home'] };
 const net = (t: TestContext, ...names: string[]) => networkWith(t, ACCOUNTS, ...names);
@@ -253,7 +254,7 @@ test('a choice for each computer waits for the update of an older one on the lis
   await A.share(['B', 'C']);
   old.add('B');
   await rounds();
-  await assert.rejects(A.plan({ action: 'share', ...on({ B: claude('client') }) }), /^SkillRefused: B has an ftown before 0\.30\.138.*Update B first, or leave it out|B has an ftown before 0\.30\.138/);
+  await assert.rejects(A.plan({ action: 'share', ...on({ B: claude('client') }) }), (error: Error) => error.message.startsWith(`B has an ftown before ${SKILLS_PER_COMPUTER_SINCE}, `) && error.message.endsWith('Update B first, or leave it out'));
   away.add('B');
   await A.restart(async () => {});
   await assert.rejects(A.plan({ action: 'share', ...on({ B: claude('client') }) }), /Update B first, or leave it out/, 'off, and known from before');
@@ -561,7 +562,7 @@ test('says when it is not known whether a computer can take a choice of accounts
   await rounds();
   const plan = await A.plan({ action: 'share', ...on({ A: claude('work') }) });
   assert.deepEqual(plan.sync?.unsure, ['C']);
-  assert.ok(skillSyncPlanText(plan, id => id === 'C' ? 'Office' : id).includes('Not known whether Office can take this choice. An ftown before 0.30.139 gives the skill to fewer accounts, never to more.'));
+  assert.ok(skillSyncPlanText(plan, id => id === 'C' ? 'Office' : id).includes('Not known whether Office can take this choice. An ftown before ' + SKILLS_PER_COMPUTER_SINCE + ' gives the skill to fewer accounts, never to more.'));
   assert.equal((await A.plan({ action: 'share', harnesses: ['claude'], accounts: 'all' })).sync?.unsure, undefined);
 });
 
