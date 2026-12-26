@@ -34,6 +34,8 @@ type Props = {
   error: string;
   notice?: React.ReactNode;
   idFor: (before: string | null) => string;
+  /** The field of this ID was emptied. */
+  giveUp: (id: string | null) => void;
   send: (cmd: Command) => Promise<CommandResponse>;
   change: (payload: Record<string, unknown>, field?: WriteField) => Promise<boolean>;
   /** Told of every comment that the computer has. */
@@ -49,7 +51,7 @@ function readPage(data: unknown) {
   return { comments: page.comments, nextAfter: page.nextAfter };
 }
 
-export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, connection = 0, send, change, error, notice, idFor, seen, close }: Props) {
+export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, connection = 0, send, change, error, notice, idFor, giveUp, seen, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<{title?: string; body?: string; assignee?: TicketAssignee}>({});
   const [comment, setComment] = useState("");
@@ -166,7 +168,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
           await change({ action: "create_ticket", ticketId: subtaskId.current, parentTicketId: ticket.id, title: subtask.trim() }, fields.subtask);
         }}>
           <input aria-label="Subtask title" placeholder="Subtask title" maxLength={512} className="ticket-input" disabled={!editable}
-            value={subtask} onChange={e => { if (!e.target.value.trim()) subtaskId.current = null; setSubtask(e.target.value); }} />
+            value={subtask} onChange={e => { if (!e.target.value.trim()) { giveUp(subtaskId.current); subtaskId.current = null; } setSubtask(e.target.value); }} />
           <button className="btn-ghost shrink-0" disabled={!editable || !subtask.trim()}>Add subtask</button>
         </form>
       </section>
@@ -199,7 +201,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
           }
         }}>
           <textarea aria-label="New comment" className="ticket-input" rows={2} placeholder="Write a comment…" value={comment} disabled={!editable}
-            onChange={event => { if (!event.target.value.trim()) commentId.current = null; setComment(event.target.value); }} />
+            onChange={event => { if (!event.target.value.trim()) { giveUp(commentId.current); commentId.current = null; } setComment(event.target.value); }} />
           {!validComment && <p role="alert">Comment exceeds 8 KiB.</p>}
           <button className="btn-ghost mt-1" disabled={!editable || !validComment || !comment.trim()}>Add comment</button>
         </form>

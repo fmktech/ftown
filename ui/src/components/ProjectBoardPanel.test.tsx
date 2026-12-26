@@ -464,6 +464,35 @@ describe("a change without an answer", () => {
     await h.press("Close ticket"); await h.press("Leave"); h.arrive(); await h.wait(15_000);
     expect(screen.getByRole("button", { name: "Linux" })).toBeTruthy(); expect(screen.queryByRole("alert")).toBeNull();
   });
+  it.each([["shown by the answer to a move", "ok"], ["while a move waits for a decision", "request lost"]] as const)("that arrives late is not doubled: %s", async (_name, move) => {
+    const h = home(); await h.wait();
+    h.state.write = "held"; await h.add("Buy milk"); h.state.write = move;
+    if (move === "ok") h.arrive();
+    fireEvent.change(screen.getByLabelText("Stage for Build"), { target: { value: "Review" } }); await h.wait();
+    if (move !== "ok") h.arrive();
+    h.state.write = "ok"; await h.wait(15_000);
+    expect(title1().value).toBe(""); expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add ticket" }).disabled).toBe(true);
+    expect(h.rows().map(row => row.title)).toEqual(["Build", "Buy milk"]);
+  });
+  it("that arrives late does not empty the field of the same text sent as a new ticket", async () => {
+    const h = home(); await h.wait();
+    h.state.write = "held"; await h.add("Buy milk"); fireEvent.change(title1(), { target: { value: "" } });
+    h.state.write = "request lost"; await h.add("Buy milk"); h.arrive(); h.state.write = "ok"; await h.wait(15_000);
+    expect(title1().value).toBe("Buy milk"); says("Not saved so far. Your text is still here.");
+  });
+  it("is given up when its field is emptied: no Try again for another text", async () => {
+    const h = home(); await h.wait(); await h.press("Build");
+    for (const [label, button] of [["Subtask title", "Add subtask"], ["New comment", "Add comment"], ["Ticket title", "Add ticket"]] as const) {
+      if (label === "Ticket title") await h.press("Close ticket");
+      const type = (value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      h.state.write = "held"; type("Buy milk"); await h.press(button); says("Not saved so far. Your text is still here.");
+      type(""); type("Call Bob"); h.state.write = "ok"; await h.wait();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(); expect(screen.queryByText(/Not saved so far/)).toBeNull();
+      h.arrive(); await h.press(button);
+    }
+    expect(h.rows().map(row => row.title)).toEqual(["Build", "Buy milk", "Call Bob", "Buy milk", "Call Bob"]);
+    expect(h.comments.map(row => row.text).sort()).toEqual(["Buy milk", "Call Bob"]);
+  });
   it("whose corrected title has no answer either is there all the same; the next ticket does not rename it", async () => {
     const h = home(); await h.wait();
     h.state.write = "held"; await h.add("Ship"); h.arrive();

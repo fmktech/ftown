@@ -106,13 +106,14 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
       const known = unsettled.current.get(id);
       if (!known || id === running.current) continue;
       unsettled.current.delete(id);
+      const now = known.field?.text();
+      // Still there, the text would be sent as a second one. A newer change with the same text keeps it.
+      if (now === text && ![...unsettled.current.values()].some(other => other.field === known.field)) known.field?.clear();
       // A notice about something else stays.
       if (mutating.current || (decide.current && asked.current !== id)) continue;
       decide.current?.("arrived");
-      const now = known.field?.text();
       if (now) setNotice({ kind: now === text ? "saved" : "earlier" });
       else setNotice(null);
-      if (now === text) known.field?.clear();
       setLeaving(null);
     }
   };
@@ -378,6 +379,10 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     }
   }
   /** The ID for a new ticket or comment: the one before as long as nobody knows what became of it. */
+  /** The field was emptied: what is typed next is new, so nobody is asked about the text before any more. */
+  function giveUp(id: string | null) {
+    if (id && asked.current === id) decide.current?.("drop");
+  }
   const idFor = useCallback((before: string | null) => before && unsettled.current.has(before) ? before : crypto.randomUUID(), []);
   /** Asks first when a text written in what is being closed is not saved. */
   function leave(from: "board" | "ticket", go: () => void) {
@@ -453,7 +458,7 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
           <input aria-label="Ticket title" placeholder="New ticket title…" maxLength={512}
             disabled={!editable} value={title} onChange={event => {
               // An emptied field starts a new ticket; anything else corrects the one before.
-              if (!event.target.value.trim()) newTicketId.current = null;
+              if (!event.target.value.trim()) { giveUp(newTicketId.current); newTicketId.current = null; }
               setTitle(event.target.value);
             }} />
           <button className="ticket-primary" disabled={!editable || !title.trim()}><ProjectIcon name="plus" size={15} />Add ticket</button>
@@ -559,6 +564,6 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
       change={change} close={() => setSettingsOpen(false)} />}
     {tab === "Tickets" && detail && <ProjectTicketDetail discussion={<TicketThreads project={project} ticketId={detail.id} bridgeName={bridgeNames?.get(bridgeId)}
       online={online} connection={connection} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} open={row => leave("ticket", () => { setThread(row); setDetailId(null); setTab("Discussion"); })} />} columnNames={columnNames} key={detail.id} ticket={detail} tickets={board?.tickets ?? []} sessionById={sessionById} openTicket={id => leave("ticket", () => setDetailId(id))} openSession={onOpenSession && (id => leave("ticket", () => onOpenSession(id)))} project={project} editable={editable} online={online} connection={connection}
-      bridgeNames={bridgeNames} send={send} change={change} idFor={idFor} seen={rows => arrivedNow.current(rows)} error={error} notice={written} close={() => leave("ticket", () => setDetailId(null))} />}
+      bridgeNames={bridgeNames} send={send} change={change} idFor={idFor} giveUp={giveUp} seen={rows => arrivedNow.current(rows)} error={error} notice={written} close={() => leave("ticket", () => setDetailId(null))} />}
   </section>;
 }
