@@ -90,12 +90,20 @@ export function askedChoices(a: ReachOf, b: ReachOf): Array<{ for: string[]; her
     : { for: ids, here: allowedHere(a.reach, ids) ?? a.reach.rest.choice, there: allowedHere(b.reach, ids) ?? b.reach.rest.choice }) : [];
 }
 
+/** Asked for many times in each round; a choice is never changed, only replaced. */
+const markers = new WeakMap<Reach, string>();
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32 - MARK.length);
 /**
  * Stands among the accounts of a version whose skill is for other accounts on each computer. An older ftown drops the choice itself, but takes this
  * for an account it does not have, and keeps it until a person there chooses other accounts. So a version always says which choice belongs to it.
  */
-export const marker = ({ rest, on }: Reach): string => MARK + digest([[plain(rest.choice), numbers(rest.set).map(nameOf)], ...inOrder(on).map(entry => [entry.for, plain(entry.choice), numbers(entry.set).map(nameOf)])]);
+export function marker(reach: Reach): string {
+  const known = markers.get(reach);
+  if (known) return known;
+  const { rest, on } = reach, made = MARK + digest([[plain(rest.choice), numbers(rest.set).map(nameOf)], ...inOrder(on).map(entry => [entry.for, plain(entry.choice), numbers(entry.set).map(nameOf)])]);
+  markers.set(reach, made);
+  return made;
+}
 export const markerIn = (accounts: 'all' | readonly string[]): string | undefined => accounts === 'all' ? undefined : accounts.find(account => account.startsWith(MARK));
 /** What was chosen, without who chose it and when: for the mark of a counted number. */
 export const reachContent = ({ rest, on }: Reach): unknown => [plain(rest.choice), ...inOrder(on).map(entry => [entry.for, plain(entry.choice)])];

@@ -157,6 +157,8 @@ test('an edit from an older computer that knows only an earlier choice joins the
   await B.serve('A', { action: 'list' }); await B.serve('A', { action: 'list' });
   await A.share(undefined, on({ A: claude('private') }));
   old.add('B');
+  // Only its own record still tells A what it chose before: what others said is gone.
+  await A.restart(() => rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }));
   away.clear(); away.add('C');
   await rounds();
   assert.deepEqual([await A.shared(), await B.shared()], ['two', 'two']);
