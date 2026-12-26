@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HeldInputView, TerminalDataHandlers, TerminalTransportApi } from "../direct-transport/contract";
 import { FORGET_MS, HOLD_MS } from "./held-input";
-import { WorkspaceTerminalTransport } from "./workspace-terminal-transport";
+import { HANDOVER_MS, WorkspaceTerminalTransport } from "./workspace-terminal-transport";
 
 /** The computer's end: what it sends reaches the page through `handlers`. */
 function connection() {
@@ -152,4 +152,43 @@ it("hands keys to the connection when no screen was ever shown", () => {
 it("does not take a screen for the new one that is drawn only after the next silence began", () => {
   router.remove("b"); type("y"); const next = reconnect("question 1"); router.setSilent("b", true); term.draw();
   expect(next.sent).toEqual([]); type("z"); expect(next.sent).toEqual([]); expect(router.heldText("s")).toBe("yz");
+});
+
+/** Relay to direct while the person types: `a` before the change, `b` after it, both before the new connection takes input. */
+async function plannedChange() {
+  let mode = "connecting"; const modes: ((id: string, mode: "local") => void)[] = [], next = connection();
+  Object.assign(next.api, { getMode: () => mode, onModeChange: (cb: (id: string, mode: "local") => void) => { modes.push(cb); return () => {}; } });
+  const done = router.handover("b", () => { router.add("b", next.api); });
+  type("a"); await done; type("b");
+  return { next, open: () => { mode = "local"; for (const cb of modes) cb("s", "local"); } };
+}
+it.each(["question 1", "question 1 (spinner moved)"])("keeps the order in a planned change and stops nothing, new screen: %s", async text => {
+  const { next, open } = await plannedChange(); open(); type("c");
+  expect(next.sent).toEqual(["a", "b", "c"]);
+  next.handlers.onScreen(text); term.draw(); type("d");
+  expect(next.sent).toEqual(["a", "b", "c", "d"]); expect(term.view).toBeNull(); expect(term.events).not.toContain("unsent");
+});
+
+it("keeps the order in a planned change when the page builds the terminal anew", async () => {
+  const { next, open } = await plannedChange(); term.close(); term = page(router); type("c"); open(); type("d");
+  expect(next.sent).toEqual(["a", "b", "c", "d"]); expect(term.view).toBeNull();
+});
+
+it("goes on after a planned change although its screen takes long", async () => {
+  const { next, open } = await plannedChange(); open(); await vi.advanceTimersByTimeAsync(HANDOVER_MS * 2); type("c");
+  expect(next.sent).toEqual(["a", "b", "c"]);
+  router.setSilent("b", true); type("d"); expect(next.sent).toEqual(["a", "b", "c"]); expect(term.view?.state).toBe("holding");
+});
+
+it("sends what was held before a planned change first, not newer keys", async () => {
+  router.remove("b"); type("1"); const relay = connection(); router.add("b", relay.api);
+  const next = connection(); await router.handover("b", () => { router.add("b", next.api); }); type("2");
+  expect([...relay.sent, ...next.sent]).toEqual([]);
+  next.handlers.onScreen("question 1"); term.draw(); expect(next.sent).toEqual(["1", "2"]);
+});
+
+it("treats a silence after a planned change like any other", async () => {
+  const { next, open } = await plannedChange(); open(); router.setSilent("b", true); router.setSilent("b", false);
+  next.handlers.onOutput("another question"); next.settled[0](true); await vi.advanceTimersByTimeAsync(0);
+  type("y"); expect(next.sent).toEqual(["a", "b"]);
 });

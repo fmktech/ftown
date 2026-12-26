@@ -38,6 +38,8 @@ interface Shown {
   before: string | null;
   /** The connection whose screen is drawn. Only then input goes straight on and waiting input can be sent. */
   ready?: TerminalTransportApi;
+  /** The connection that took over in a planned change: nothing was missed, so input goes on over it before its screen is drawn. */
+  planned?: TerminalTransportApi;
   /** The page took the terminal away. A new one for the same session follows at once, or the person has left it. */
   leaving?: ReturnType<typeof setTimeout>;
 }
@@ -200,7 +202,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private isReady(id: string, shown: Shown): boolean { return this.isAttached(id) && shown.ready !== undefined && shown.ready === this.owner(id); }
 
   private unready(bridgeId: string): void {
-    for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) { shown.ready = undefined; if (shown.held.view) this.tell(id, shown); }
+    for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) { shown.ready = shown.planned = undefined; if (shown.held.view) this.tell(id, shown); }
   }
 
   heldText(id: string) { return this.shown.get(id)?.held.text() ?? ''; }
@@ -302,6 +304,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const handover = this.handoverOf(id), owner = this.owner(id);
     if (!handover?.target || owner !== handover.target || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
     handover.open.add(id);
+    const shown = this.shown.get(id);
+    if (shown) shown.planned = owner;
     const mine = handover.held.filter(input => input.id === id);
     handover.held = handover.held.filter(input => input.id !== id);
     for (const { data, typed } of mine) this.sendInput(id, data, typed);
@@ -334,7 +338,9 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const shown = this.shown.get(id);
     // A terminal that never showed a screen hands its input to the connection, which reports what it cannot send.
     const opening = shown && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
-    if (shown && !this.disposed && !opening && !this.isReady(id, shown)) {
+    // Input of a planned change keeps its order there. What is held already goes first.
+    const planned = shown && !shown.held.view && this.isAttached(id) && (shown.planned === this.owner(id) || this.handoverOf(id));
+    if (shown && !this.disposed && !opening && !planned && !this.isReady(id, shown)) {
       if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
       return;
     }
