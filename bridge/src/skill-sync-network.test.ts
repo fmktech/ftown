@@ -12,8 +12,11 @@ import type { SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js
 export const skill = (body: string) => `---\nname: pdf\ndescription: d\n---\n${body}\n`;
 export const own = '.ftown/shared-skills/pdf/SKILL.md';
 
-/** Any number of computers on a network a test can take apart. */
-export async function network(t: TestContext, ...ids: string[]) {
+/** Any number of computers on a network a test can take apart. `D=A` is another bridge on the home folder of A. */
+export async function network(t: TestContext, ...names: string[]) {
+  const ids = names.map(name => name.split('=')[0]), homeOf = new Map(names.flatMap(name => name.includes('=') ? [name.split('=') as [string, string]] : [])), homes = new Map<string, string>();
+  /** Computers whose ftown is from before the marks: nobody gets any from them, and they read none. */ const old = new Set<string>();
+  const plain = <T>(from: string, to: string, value: T): T => old.has(from) || old.has(to) ? JSON.parse(JSON.stringify(value, (key, item) => key === 'marks' ? undefined : item)) : value;
   const limits: { exchangeMs?: number; transferMs?: number } = {};
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
@@ -21,7 +24,9 @@ export async function network(t: TestContext, ...ids: string[]) {
   const hooks: { /** A clean-up has the lock and is about to read, or has read, the open questions. */ questions?: (id: string, when: 'before' | 'after') => Promise<void>; /** A look that may write a new edit has begun. */ looking?: (id: string) => void; asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; packed?: (from: string, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
   /** Computers that are paired no more. */ const gone = new Set<string>();
   const make = async (id: string) => {
-    const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
+    const shared = homes.get(homeOf.get(id) ?? '');
+    const home = shared ?? await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
+    homes.set(id, home);
     const write = async (path: string, content: string, mode = 0o644) => { await mkdir(dirname(join(home, path)), { recursive: true }); await writeFile(join(home, path), content, { mode }); };
     await write('bin/claude', '#!/bin/sh\n', 0o755);
     await write('bin/codex', '#!/bin/sh\n', 0o755);
@@ -35,7 +40,7 @@ export async function network(t: TestContext, ...ids: string[]) {
       const sync = createSkillSync({ bridgeId: id, home, sharing, ...limits,
         peers: { list: () => ids.filter(other => other !== id && !gone.has(other)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
           connect: async peer => !away.has(id) && !away.has(peer.bridgeId), linked: peer => !away.has(id) && !away.has(peer.bridgeId), turn: () => () => {},
-          ask: async (peer, body) => { await hooks.asked?.(id, body, peer.bridgeId); const answer = JSON.parse(JSON.stringify(await syncs.get(peer.bridgeId)!.serve(id, body))); hooks.answered?.(id, body, answer, peer.bridgeId); return { status: 200, body: answer }; } } });
+          ask: async (peer, body) => { await hooks.asked?.(id, body, peer.bridgeId); const answer = JSON.parse(JSON.stringify(await syncs.get(peer.bridgeId)!.serve(id, plain(id, peer.bridgeId, body)))); hooks.answered?.(id, body, answer, peer.bridgeId); return { status: 200, body: plain(id, peer.bridgeId, answer) }; } } });
       syncs.set(id, sync);
     };
     boot();
@@ -54,10 +59,14 @@ export async function network(t: TestContext, ...ids: string[]) {
       ask: (value: SkillChangeRequest) => syncs.get(id)!.request(value),
       /** What the page and the command line get. */ listed: async () => syncs.get(id)!.annotate(await scanSkills(scan)),
       off: async () => (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.sync?.off)?.sync?.off,
+      /** What a backup of ~/.ftown holds of the skill; `only`: a part of it. Gives back a function that restores it. */
+      backup: async (only: 'all' | 'record' = 'all') => { const files = await Promise.all(['.ftown/shared-skills.json', ...only === 'all' ? [own] : []].map(async path => [join(home, path), await readFile(join(home, path), 'utf8')] as const));
+        return async () => { const here = ids.filter(other => homes.get(other) === home); await Promise.all(here.map(other => syncs.get(other)!.close())); for (const [path, content] of files) await writeFile(path, content); for (const other of here) await all[other].restart(async () => {}); }; },
       restart: async (change: () => Promise<void>) => { await syncs.get(id)!.close(); await change(); boot(); } };
   };
-  const all = Object.fromEntries(await Promise.all(ids.map(async id => [id, await make(id)] as const)));
+  const all: Record<string, Awaited<ReturnType<typeof make>>> = Object.fromEntries(await Promise.all(ids.filter(id => !homeOf.has(id)).map(async id => [id, await make(id)] as const)));
+  for (const id of homeOf.keys()) all[id] = await make(id);
   const rounds = async (times = 3) => { for (let round = 0; round < times; round++) for (const id of ids) if (!away.has(id)) await all[id].now(); };
   await all.A.write('.claude/skills/pdf/SKILL.md', skill('one'));
-  return { ...all, away, gone, hooks, limits, rounds } as unknown as { A: Awaited<ReturnType<typeof make>>; B: Awaited<ReturnType<typeof make>>; C: Awaited<ReturnType<typeof make>>; away: Set<string>; gone: Set<string>; limits: typeof limits; hooks: typeof hooks; rounds: typeof rounds };
+  return { ...all, away, gone, old, hooks, limits, rounds } as unknown as { A: Awaited<ReturnType<typeof make>>; B: Awaited<ReturnType<typeof make>>; C: Awaited<ReturnType<typeof make>>; /** Only when there is one of that name. */ D: Awaited<ReturnType<typeof make>>; away: Set<string>; gone: Set<string>; old: Set<string>; limits: typeof limits; hooks: typeof hooks; rounds: typeof rounds };
 }

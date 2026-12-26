@@ -125,8 +125,8 @@ test('a record from an older backup never makes later work look older', async t 
   await A.edit('new work');
   await rounds();
   assert.deepEqual([await A.has(), await B.has()], ['new work', 'four']);
-  assert.equal((await A.states()).B, 'conflict');
-  assert.equal((await B.states()).A, 'different');
+  // Both see it: the number of the new work stood for "two" before.
+  assert.deepEqual([(await A.states()).B, (await B.states()).A], ['conflict', 'conflict']);
   await A.pick('here');
   await rounds();
   assert.deepEqual([await B.has(), (await A.states()).B], ['new work', 'same']);

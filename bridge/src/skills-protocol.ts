@@ -120,7 +120,7 @@ export const skillChangeSchema = z.object({
   /** Harnesses that were not chosen but read one of the folders. */ alsoRead: z.array(id).max(50),
   /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),
   /** Which computers sync it after this change and before; null: this computer alone. `everywhere`: the end applies to all of them. */
-  sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
+  sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
   backup: place.nullable(), /** The change is made, but moving old folders to the backup did not end. */ unfinished: z.boolean().optional(), recovered,
 });
 export type SkillChangeAnswer = z.infer<typeof skillChangeSchema>;

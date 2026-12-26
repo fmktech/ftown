@@ -139,7 +139,7 @@ export function backupLines({ name, skills, bytes, versions, more, links, folder
 
 function question({ action, name, sync, bridgeId, back }: SkillChangeAnswer, nameOf: (id: string) => string): string {
   if (back) return `Put ${name} back?`;
-  const everywhere = sync?.everywhere ? ' on every computer' : '';
+  const everywhere = sync?.everywhere ? ' on every computer that syncs it' : '';
   if (action !== 'share') return `${action === 'unshare' ? 'Stop sharing' : 'Remove'} ${name}${everywhere}?`;
   const others = sync?.computers === 'all' ? ['all your other computers'] : (sync?.computers ?? []).filter(id => id !== bridgeId).map(nameOf);
   // Both ends by name: until 0.30.125 `share --bridge X` shared the copy of X instead.
