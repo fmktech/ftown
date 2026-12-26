@@ -8,12 +8,14 @@ E2E runs the build, isolated local database, security and full Playwright checks
 
 ## macOS and stacks of pull requests
 
-The `macos` workflow runs for every commit on `main`, for a single pull request, and for the top of a stack: the pull request on which no other open pull request of this repository is based. The top holds all layers, so its run checks them together. **macOS must be green on the top of the stack before the stack is merged.** A fault found there is fixed in the layer it belongs to, and that layer is then merged up.
+The `macos` workflow runs for every commit on `main`, for a single pull request, and for the top of a stack: the pull request on which no other open pull request of this repository is based. **macOS must be green on the top of the stack before the stack is merged, and that run counts only when the head of the top contains the present heads of all layers below.** A push to a lower layer starts no run of the top, which keeps its older green one: merge the layer up to the top first, then macOS runs again there. A fault found there is fixed in the layer it belongs to, and that layer is then merged up.
 
 - The first job, "is this the top of the stack?", decides with `scripts/ci/macos-stack.mjs`. On a lower layer the job `macos` is shown as skipped, and the reason is a notice and the summary of the run. GitHub counts the run as a whole as a success, so look at the job `macos`: only that one being green means that macOS was tested.
 - Layers are opened from the bottom up, so each one is the top for a while. When a layer comes on top, its run ends the waiting or running Mac of the layer below, which is then shown as cancelled.
 - When GitHub does not answer the question, macOS runs. Pull requests from forks count as single ones: they neither stop nor end the run of a layer.
 - When the upper layer is closed without a merge, or gets another base, the layer below has no macOS run yet. A push to it starts one. Without a push, use "Re-run all jobs" on its last `macos` run or `gh run rerun <run id>`: the run decides again.
+- When only the lower part of a stack is merged, start macOS by hand on the highest layer that is merged: the layers above it can hide a fault.
+- Two pull requests based on the same layer and pushed at the same moment can end each other's small job "end macOS of the layer below". Their macOS still runs, but the run can count as cancelled, and is then not repeated by itself when it got no Mac.
 - To get macOS for any layer by hand: `gh workflow run macos.yml --ref <branch>`. Such a run is neither skipped nor ended.
 
 ## Runs that get no Mac
