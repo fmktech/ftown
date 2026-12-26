@@ -41,7 +41,7 @@ function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more
     requests.push(request);
     const shown = skills[bridgeId as string]?.[0], plain = shown?.shared && !shown.sync?.unknown ? { rest: shown.shared.allowed ?? { harnesses: shown.shared.harnesses, accounts: shown.shared.accounts === "all" ? {} : { claude: shown.shared.accounts, codex: shown.shared.accounts } }, on: [] } : undefined;
     const answer = goesTo(request, now ? now() : shown?.sync?.perComputer ?? plain, computers.map(({ id }) => id));
-    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect, ...(!(shown?.sync?.unknown && !request.chosen) && answer && { goesTo: answer }) }));
+    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect, ...(!(shown?.sync?.unknown && !request.chosen) && answer && { goesTo: answer }), ...(!!request.pick && { sync: { computers: "all" as const, before: "all" as const, everywhere: false } }) }));
   };
   const view = render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
   return { requests, again: (next: SkillsComputer[]) => view.rerender(<SkillsPage computers={next} send={send} close={vi.fn()} />) };
@@ -280,4 +280,14 @@ it("says that a harness loses it only when the folder it reads goes", async () =
   fireEvent.click(box(again, "OpenCode on Laptop", "OpenCode"));
   // The folder for everybody goes when not all who read it were chosen: Codex gets its own.
   await again.findByText(/OpenCode loses? it|OpenCode lose it/);
+});
+
+it("says who gets it on every computer when one of two versions is kept, with what others chose meanwhile", async () => {
+  const told: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: claude("client") }] };
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio"), computer("c", "Office")], { a: [sharedFor(told, { states: [{ id: "b", state: "conflict" }] })] }, {}, () => ({ ...told, on: [...told.on, { for: ["c"], choice: claude("default") }] }));
+  fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+  fireEvent.click((await screen.findAllByRole("button", { name: "Keep the one of Laptop" }))[0]);
+  const dialog = within(await screen.findByRole("dialog", { name: "Keep the “pdf” of Laptop?" }));
+  expect((await gets(dialog)).map(line => line!.replace(/[+−].*/, ""))).toEqual(["LaptopClaude: Work", "StudioClaude: Client North", "OfficeClaude", "Computers added laterNobody, until you choose there"]);
+  expect(last(requests)).toEqual({ action: "share", name: "pdf", pick: "here" });
 });

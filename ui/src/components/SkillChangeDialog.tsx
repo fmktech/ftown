@@ -363,7 +363,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     {nobody && <p>Choose at least one {perComputer ? "account" : <>harness{allAccounts.length > 1 && " and account"}</>}.</p>}
     {unset.length > 0 && !done && <p>Choose who gets it on {unset.map(place => place.name).join(" and ")}.</p>}
     {!plan && busy === "looking" && gap > 0 && <div style={{ height: gap }} />}
-    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !picking && !backup && <AccountPlan places={places} each={each} value={plannedAt} chosenAt={computer.id} later={askLater ? plan.goesTo?.rest ?? restNow : undefined} />}<Plan plan={plan} nameOf={nameOf} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
+    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !backup && (!picking || (plan.goesTo && plan.sync?.computers)) && <AccountPlan places={picking ? placesFor(plan.sync!.computers!) : places} each={each || picking} value={plannedAt} chosenAt={computer.id} later={(picking ? plan.sync!.computers === "all" : askLater) ? plan.goesTo?.rest ?? restNow : undefined} />}<Plan plan={plan} nameOf={nameOf} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
     {blocked && !done && kind !== "diff" && <p className="skills-problem">{blocked}</p>}
     </div>
     <div className="skill-buttons">
