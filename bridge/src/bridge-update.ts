@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { VerifiedPrincipal } from './security/protocol.js';
 import type { BridgeUpdateAccepted, BridgeUpdateBlock, BridgeUpdateErrorCode, BridgeUpdateOperation, BridgeUpdateStatus } from './update-protocol.js';
 import type { PreparedHandoff, PreparedRelease, RestartDescriptor, StableRelease, UpdateReceipt, UpdateReservation } from './update-runtime-contract.js';
-import { UpdateAdmission, UpdateResponseTicket } from './update-admission.js';
-import { supportsNode } from './update-release.js';
+import { FORWARDED, StillOpenError, UpdateAdmission, UpdateResponseTicket } from './update-admission.js';
+import { NpmUnreachableError, supportsNode } from './update-release.js';
 import { CLOSE_FOLDER } from './update-handoff.js';
 import { UpdateNotBegun } from './way-back.js';
 
@@ -19,6 +19,26 @@ export class BridgeUpdateError extends Error {
   constructor(readonly code: BridgeUpdateErrorCode, message: string) { super(message); }
 }
 const failure = (code: BridgeUpdateErrorCode, message: string): BridgeUpdateError => new BridgeUpdateError(code, message);
+
+/** What a dashboard waits for through this computer ends by itself after 20 s. */
+const FORWARDS_MS = 25_000;
+const CHANGES_MS = 15_000;
+/** An automatic update that something passing stopped is tried again soon, once each per version; then every half hour as usual. */
+const REPEATS_MS = [2, 5, 10].map(minutes => minutes * 60_000);
+
+/** Sessions that would not survive a restart now. */
+class BusyError extends Error {}
+/** For the person at the dashboard. The log has the reason itself. */
+function sentenceFor(error: unknown): string {
+  if (error instanceof UpdateNotBegun) return error.message;
+  if (error instanceof StillOpenError) return error.operations.has(FORWARDED)
+    ? 'Update not started: a dashboard was still waiting for another computer through this one. Try again in a moment.'
+    : 'Update not started: something on this computer was still being changed. Try again in a moment.';
+  if (error instanceof BusyError) return 'Update not started: a session was just starting or ending, or would not survive the restart. Try again in a moment.';
+  if (error instanceof NpmUnreachableError) return 'Update not started: npm, where new versions come from, could not be reached. Check the network and try again.';
+  return 'Update could not be started. The reason is in ~/.ftown/logs/bridge.log on that computer.';
+}
+const passing = (error: unknown): boolean => error instanceof StillOpenError || error instanceof BusyError || error instanceof NpmUnreachableError;
 
 export interface BridgeUpdateDependencies {
   bridgeId: string;
@@ -40,7 +60,8 @@ export interface BridgeUpdateDependencies {
   setupRefusal(target: string): string | null;
   /** Whether others can change ~/.ftown. */
   folderOpen?(): boolean;
-  busy(): Promise<boolean>;
+  /** Why sessions would not survive a restart now, for the log, or null. */
+  busy(): Promise<string | null>;
   authorize(principal: VerifiedPrincipal, permission: 'read' | 'control'): Promise<void>;
   resolve(signal: AbortSignal): Promise<StableRelease>;
   prepare(release: StableRelease, operationId: string, signal: AbortSignal): Promise<PreparedRelease>;
@@ -52,6 +73,8 @@ export interface BridgeUpdateDependencies {
   shutdown(): Promise<void>;
   admission: UpdateAdmission;
   now?: () => number;
+  /** Runs something later; the answer calls it off. */
+  later?(ms: number, run: () => void): () => void;
   nodeVersion?: string;
 }
 
@@ -64,6 +87,10 @@ export class BridgeUpdateCoordinator {
   private fetchPending: Promise<StableRelease | null> | null = null;
   private acceptance: Promise<BridgeUpdateAccepted> | null = null;
   private readonly now: () => number;
+  private repeats: { version: string; made: number } | null = null;
+  private callOff: (() => void) | null = null;
+  private skipped = '';
+  private unreachable = false;
   constructor(private readonly deps: BridgeUpdateDependencies) { this.now = deps.now ?? Date.now; }
 
   async initialize(): Promise<void> {
@@ -82,8 +109,11 @@ export class BridgeUpdateCoordinator {
     if (elapsed < (refresh ? 30_000 : 30 * 60_000)) return this.latest;
     if (!this.fetchPending) this.fetchPending = this.deps.resolve(AbortSignal.timeout(15_000)).then(release => {
       if (!versionPattern.test(release.version)) throw new Error('Invalid release');
+      this.unreachable = false;
       this.latest = release; this.checkedAt = this.now(); return release;
-    }).catch(() => { this.latest = null; this.checkedAt = this.now(); return null; }).finally(() => { this.fetchPending = null; });
+    }).catch(error => {
+      if (!this.unreachable) console.warn(`[Bridge] Could not ask npm for a newer version: ${error instanceof Error ? error.message : String(error)}`);
+      this.unreachable = true; this.latest = null; this.checkedAt = this.now(); return null; }).finally(() => { this.fetchPending = null; });
     return this.fetchPending;
   }
   private async refreshOutcome(): Promise<void> {
@@ -137,6 +167,7 @@ export class BridgeUpdateCoordinator {
     const reason = this.deps.support();
     if (reason) throw failure('updates_disabled', 'Assisted updates are unavailable for this bridge');
     const now = new Date(this.now()).toISOString();
+    this.stopRepeats();
     this.operation = { id: operationId, targetVersion, phase: 'staging', startedAt: now, updatedAt: now, error: null };
     const operation = this.operation;
     this.acceptance = (async () => {
@@ -162,6 +193,14 @@ export class BridgeUpdateCoordinator {
       throw error;
     } finally { this.acceptance = null; }
   }
+  /** Asked again, because the download took its time. */
+  private async assertReady(operation: BridgeUpdateOperation): Promise<void> {
+    const support = this.deps.support(), correct = this.correction(operation.targetVersion);
+    if (support) throw new Error(`updates are not possible any more: ${support}`);
+    if (correct) throw new Error(`the setup has to be corrected first: ${correct}`);
+    const busy = await this.deps.busy();
+    if (busy) throw new BusyError(busy);
+  }
   private async persist(): Promise<void> {
     if (this.operation) await this.deps.writeReceipt({ schema: 1, bridgeId: this.deps.bridgeId, operation: { ...this.operation } });
   }
@@ -182,8 +221,15 @@ export class BridgeUpdateCoordinator {
     if (unavailable()) return;
     const release = await this.latestRelease(true);
     if (!release || compareVersions(release.version, this.deps.currentVersion) <= 0 ||
-        !supportsNode(release.nodeEngine, this.deps.nodeVersion ?? process.versions.node) ||
-        this.deps.tried?.(release.version) || this.correction(release.version) || await this.deps.busy() || unavailable()) return;
+        !supportsNode(release.nodeEngine, this.deps.nodeVersion ?? process.versions.node)) return;
+    const hindrance = this.deps.tried?.(release.version) ? 'it was tried before and did not get ready' : this.correction(release.version) ?? await this.deps.busy();
+    if (hindrance) {
+      if (this.skipped !== release.version + hindrance) console.log(`[Bridge] Update to ${release.version} waits: ${hindrance}`);
+      this.skipped = release.version + hindrance;
+      return;
+    }
+    if (unavailable()) return;
+    this.stopRepeats();
     const now = new Date(this.now()).toISOString();
     const operation: BridgeUpdateOperation = { id: randomUUID(), targetVersion: release.version, phase: 'staging',
       startedAt: now, updatedAt: now, error: null };
@@ -192,13 +238,27 @@ export class BridgeUpdateCoordinator {
       await this.persist();
       await this.run(async () => {
         if (this.deps.support()) throw new Error('Automatic updates unavailable');
-      }, operation);
+      }, operation, true);
     } catch (error) {
       await this.fail(operation, 'Automatic update could not be started');
       throw error;
     }
   }
-  private async run(authorize: () => Promise<void>, operation: BridgeUpdateOperation): Promise<void> {
+  /** Also for the end of the bridge. */
+  stopRepeats(): void { this.callOff?.(); this.callOff = null; }
+  private repeatSoon(version: string): void {
+    if (this.repeats?.version !== version) this.repeats = { version, made: 0 };
+    const ms = REPEATS_MS[this.repeats.made];
+    if (ms === undefined || !this.deps.later) return;
+    this.repeats.made++;
+    this.callOff = this.deps.later(ms, () => {
+      this.callOff = null;
+      void this.checkAutomaticUpdate().catch(error => console.error('[Bridge] Automatic update check failed:', error));
+    });
+  }
+  private async run(authorize: () => Promise<void>, operation: BridgeUpdateOperation, automatic = false): Promise<void> {
+    const began = this.now();
+    let helperStarted = false;
     let reservation: UpdateReservation | undefined;
     let prepared: PreparedRelease | undefined;
     let handoff: PreparedHandoff | undefined;
@@ -210,22 +270,28 @@ export class BridgeUpdateCoordinator {
       const release = await this.deps.resolve(AbortSignal.timeout(15_000));
       if (!release || release.version !== operation.targetVersion || compareVersions(release.version, this.deps.currentVersion) <= 0) throw new Error('Release changed');
       prepared = await this.deps.prepare(release, operation.id, AbortSignal.timeout(300_000));
+      // First only what waits through this computer, while everything else goes on; then all, which is usually a moment.
+      this.deps.admission.holdForwards();
+      await this.deps.admission.drain(FORWARDS_MS, FORWARDED);
       this.deps.admission.freeze();
-      await this.deps.admission.drain(15_000);
+      await this.deps.admission.drain(CHANGES_MS);
       await authorize();
-      if (this.deps.support() || this.correction(operation.targetVersion) || await this.deps.busy()) throw new Error('Bridge is unavailable');
+      await this.assertReady(operation);
+      helperStarted = true;
       handoff = await this.deps.prepareHandoff(prepared, this.deps.restart, AbortSignal.timeout(15_000));
       await this.transition(operation, 'prepared');
       await authorize();
-      if (this.deps.support() || this.correction(operation.targetVersion) || await this.deps.busy()) throw new Error('Bridge is unavailable');
+      await this.assertReady(operation);
       await this.transition(operation, 'restarting');
       await authorize();
       await handoff.commit();
       // The helper is armed but remains cancellable while this process is alive.
       await authorize();
       committed = true;
+      await this.deps.admission.finishDeferred(2_000).catch(() => undefined);
       await this.deps.shutdown();
     } catch (error) {
+      console.warn(`[Bridge] Update to ${operation.targetVersion} ${committed ? 'did not end the old version' : 'not started'} after ${Math.round((this.now() - began) / 1000)} s: ${error instanceof Error ? error.message : String(error)}`);
       if (error && typeof error === 'object' && 'code' in error &&
         (error.code === 'handoff_uncertain' || error.code === 'update_process_uncertain')) {
         // Staging may fail before the ordinary freeze; an unproved child exit
@@ -244,7 +310,8 @@ export class BridgeUpdateCoordinator {
       if (!safeToReopen || committed) {
         await this.transition(operation, 'restarting', 'Update handoff outcome is uncertain').catch(() => undefined);
       } else {
-        await this.fail(operation, error instanceof UpdateNotBegun ? error.message : 'Update could not be started');
+        await this.fail(operation, sentenceFor(error));
+        if (automatic && !helperStarted && passing(error)) this.repeatSoon(operation.targetVersion);
       }
     }
   }

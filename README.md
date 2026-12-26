@@ -580,6 +580,13 @@ on that computer before updating the bridge. If other users of that computer can
 change `~/.ftown`, the bridge does not upgrade itself; Computers names the command
 that corrects this: `chmod 700 ~/.ftown`.
 
+Before the restart, an update waits for open requests to end and refuses new
+changes for a moment. A refused change has not run: the dashboard sends it again
+by itself for a while, and the CLI asks you to try again. If an automatic update
+cannot start because a request stays open, a session is just starting or ending, or
+npm cannot be reached, the bridge tries again after 2, 5 and 10 minutes, then every
+half hour. Computers shows the reason, and `~/.ftown/logs/bridge.log` has the details.
+
 `--allow-updates` and `--no-allow-updates` apply when a bridge starts. To change
 this for a background bridge, run `ftown restart` with the option.
 

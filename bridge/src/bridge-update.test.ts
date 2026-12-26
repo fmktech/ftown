@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { BridgeUpdateCoordinator, type BridgeUpdateDependencies } from './bridge-update.js';
-import { UpdateAdmission } from './update-admission.js';
+import { FORWARDED, UpdateAdmission } from './update-admission.js';
+import { NpmUnreachableError } from './update-release.js';
 import { UpdateNotBegun } from './way-back.js';
 import type { VerifiedPrincipal } from './security/protocol.js';
 import type { PreparedRelease, StableRelease, UpdateReceipt } from './update-runtime-contract.js';
@@ -17,7 +18,7 @@ function fixture() {
   const deps: BridgeUpdateDependencies = {
     bridgeId: 'bridge', currentVersion: '1.0.0', stagingRoot: '/tmp/updates',
     restart: { mode: 'local', home: '/home', dataDir: '/home/.ftown/data', cwd: '/home', apiUrl: '', bridgeId: 'bridge', ownerId: 'owner', endpointId: 'endpoint' },
-    support: () => null, setupRefusal: () => null, busy: async () => busy,
+    support: () => null, setupRefusal: () => null, busy: async () => busy ? 'a session is just starting or ending' : null,
     authorize: async (_p, permission) => { if (!authorized && permission === 'control') throw new Error('revoked'); },
     resolve: async () => release,
     reserve: async () => { effects.push('reserve'); return { release: async () => { effects.push('release'); } }; },
@@ -281,4 +282,150 @@ test('an update that cannot be undone is not begun, and says why', async () => {
   const long = fixture(); long.deps.prepare = async () => { throw new UpdateNotBegun('x'.repeat(2_000)); };
   await new BridgeUpdateCoordinator(long.deps).checkAutomaticUpdate();
   assert.equal(long.receipt()!.operation.error!.length, 500);
+});
+
+/** Runs what is due, in order, on a clock of its own. */
+function clock(f: ReturnType<typeof fixture>) {
+  let now = 0;
+  const due = new Set<{ at: number; run: () => void }>();
+  f.deps.now = () => now;
+  f.deps.later = (ms, run) => { const entry = { at: now + ms, run }; due.add(entry); return () => { due.delete(entry); }; };
+  return { due, now: () => now, async to(minutes: number) {
+    for (;;) {
+      const next = [...due].filter(entry => entry.at <= minutes * 60_000).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      due.delete(next); now = next.at; next.run();
+      for (let i = 0; i < 20; i++) await tick();
+    }
+    now = minutes * 60_000;
+  } };
+}
+const logged = (t: TestContext) => {
+  const lines: string[] = [];
+  for (const kind of ['log', 'warn'] as const) t.mock.method(console, kind, (line: string) => { lines.push(line); });
+  return lines;
+};
+
+test('an update closes in two steps: first for what goes through this computer, and for the rest only when that has ended', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(), { admission } = f.deps, coordinator = new BridgeUpdateCoordinator(f.deps);
+  const forwarded = admission.enter(FORWARDED);
+  const update = coordinator.checkAutomaticUpdate();
+  while (!f.effects.includes('stage')) await tick();
+  await tick();
+  assert.throws(() => admission.enter(FORWARDED), /being updated/);
+  const change = admission.enter('send_message');
+  t.mock.timers.tick(24_000); forwarded();
+  await tick(); await tick();
+  assert.throws(() => admission.enter('send_message'), /being updated/);
+  assert.equal(f.effects.includes('prepare'), false, 'the change is still open');
+  t.mock.timers.tick(14_000); change();
+  await update;
+  assert.equal(f.effects.at(-1), 'shutdown');
+});
+
+test('a request that never ends stops the update, opens both doors, and the log and the dashboard say why', async t => {
+  const lines = logged(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [operation, ms, sentence] of [[FORWARDED, 25_000, /waiting for another computer/], ['send_message', 15_000, /still being changed/]] as const) {
+    const f = fixture(), { admission } = f.deps, coordinator = new BridgeUpdateCoordinator(f.deps);
+    const held = [admission.enter(operation), admission.enter(operation)];
+    const update = coordinator.checkAutomaticUpdate();
+    while (!f.effects.includes('stage')) await tick();
+    await tick(); await tick();
+    t.mock.timers.tick(ms);
+    await update;
+    assert.deepEqual(f.effects.slice(-3), ['discard', 'release', 'receipt:failed']);
+    assert.match(f.receipt()!.operation.error!, sentence);
+    assert.match(lines.at(-1)!, new RegExp(`Update to 2\\.0\\.0 not started after \\d+ s: still open after ${ms / 1000} s: ${operation} \\(2\\)`));
+    admission.enter(FORWARDED)(); admission.enter()();
+    for (const release of held) release();
+  }
+});
+
+test('every reason reaches the log, and the dashboard gets a sentence that fits it', async t => {
+  const lines = logged(t);
+  for (const [error, sentence] of [[new NpmUnreachableError('npm could not be reached: ENOTFOUND'), /npm, where new versions come from/],
+    [new Error('Update staging failed: EACCES'), /bridge\.log/]] as const) {
+    const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps);
+    f.deps.prepare = async () => { throw error; };
+    await coordinator.checkAutomaticUpdate();
+    assert.match(f.receipt()!.operation.error!, sentence);
+    assert.ok(lines.at(-1)!.includes(error.message));
+  }
+  const f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps);
+  f.deps.prepare = async () => { f.setBusy(true); return prepared; };
+  await coordinator.checkAutomaticUpdate();
+  assert.match(f.receipt()!.operation.error!, /a session was just starting or ending/);
+  assert.match(lines.at(-1)!, /a session is just starting or ending/);
+});
+
+test('a passing hindrance is tried again after 2, 5 and 10 minutes, once per version, then every half hour', async t => {
+  logged(t);
+  const f = fixture(), time = clock(f), tries: number[] = [];
+  let version = '2.0.0';
+  f.deps.resolve = async () => ({ ...release, version });
+  f.deps.prepare = async () => { tries.push(time.now() / 60_000); throw new NpmUnreachableError('npm answered 503'); };
+  const coordinator = new BridgeUpdateCoordinator(f.deps);
+  for (let minute = 30; minute <= 24 * 60; minute += 30) {
+    await time.to(minute);
+    if (minute === 12 * 60) version = '2.1.0';
+    await coordinator.checkAutomaticUpdate();
+  }
+  assert.deepEqual(tries.slice(0, 6), [30, 32, 37, 47, 60, 90]);
+  assert.deepEqual(tries.filter(minute => minute >= 720 && minute < 780), [720, 722, 727, 737, 750]);
+  assert.equal(tries.length, 48 + 3 + 3);
+});
+
+test('no repeat follows what does not pass, an update by the button, or a helper that had started', async t => {
+  logged(t);
+  const f = fixture(), time = clock(f), coordinator = new BridgeUpdateCoordinator(f.deps), prepare = f.deps.prepare;
+  f.deps.prepare = async () => { throw new Error('Invalid release integrity'); };
+  await coordinator.checkAutomaticUpdate();
+  assert.equal(time.due.size, 0);
+  f.deps.prepare = async () => { throw new NpmUnreachableError('offline'); };
+  const request = await coordinator.request(principal, '2.0.0', id);
+  request.ticket!.markSealed(); request.ticket!.markDelivered(); for (let i = 0; i < 9; i++) await tick();
+  assert.equal(f.receipt()?.operation.phase, 'failed'); assert.equal(time.due.size, 0);
+  f.deps.prepare = prepare;
+  const handoff = f.deps.prepareHandoff;
+  f.deps.prepareHandoff = async (...args) => { f.setBusy(true); return handoff(...args); };
+  await coordinator.checkAutomaticUpdate();
+  assert.match(f.receipt()!.operation.error!, /a session was just/); assert.equal(time.due.size, 0);
+});
+
+test('a waiting repeat is called off by a person\'s own update and by the end of the bridge', async t => {
+  logged(t);
+  const f = fixture(), time = clock(f), coordinator = new BridgeUpdateCoordinator(f.deps);
+  f.deps.prepare = async () => { throw new NpmUnreachableError('offline'); };
+  await coordinator.checkAutomaticUpdate(); assert.equal(time.due.size, 1);
+  const request = await coordinator.request(principal, '2.0.0', id);
+  assert.equal(time.due.size, 0); request.ticket!.cancel(); await tick();
+  await coordinator.checkAutomaticUpdate(); assert.equal(time.due.size, 1);
+  coordinator.stopRepeats(); assert.equal(time.due.size, 0);
+});
+
+test('a check that is skipped says why once for each version and reason, and so does one that npm does not answer', async t => {
+  const lines = logged(t), f = fixture(), coordinator = new BridgeUpdateCoordinator(f.deps);
+  let now = 0; f.deps.now = () => now; const later = new BridgeUpdateCoordinator(f.deps);
+  f.setBusy(true);
+  await coordinator.checkAutomaticUpdate(); await coordinator.checkAutomaticUpdate();
+  assert.deepEqual(lines, ['[Bridge] Update to 2.0.0 waits: a session is just starting or ending']);
+  f.deps.tried = () => true;
+  await coordinator.checkAutomaticUpdate();
+  assert.match(lines[1], /tried before/);
+  f.deps.resolve = async () => { throw new NpmUnreachableError('npm answered 502'); };
+  for (let i = 0; i < 3; i++) { await later.checkAutomaticUpdate(); now += 30 * 60_000; }
+  assert.equal(lines.length, 3); assert.match(lines[2], /npm answered 502/);
+});
+
+test('events of agents that came while the door was closed are handled before the old version ends', async () => {
+  const f = fixture(), { admission } = f.deps, coordinator = new BridgeUpdateCoordinator(f.deps);
+  const handoff = f.deps.prepareHandoff;
+  f.deps.prepareHandoff = async (...args) => {
+    admission.whenOpen(release => { void tick().then(() => { f.effects.push('event'); release(); }); });
+    return handoff(...args);
+  };
+  await coordinator.checkAutomaticUpdate();
+  assert.deepEqual(f.effects.slice(-3), ['commit', 'event', 'shutdown']);
 });

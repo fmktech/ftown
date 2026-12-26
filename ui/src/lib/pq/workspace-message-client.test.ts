@@ -91,3 +91,15 @@ it('routes security operations to their connected owner and rejects a snapshot c
   await rpc.publish({ type: 'list_sessions', payload: {}, requestId: 'list' });
   expect(replies).toEqual([{ requestId: 'list', success: false, error: 'Invalid workspace session snapshot' }]);
 });
+
+it('lets a change be repeated when the computer refused it for its update, and not when it is starting', async () => {
+  const { workspace, rpc, bridge, replies } = await fixture();
+  const a = await bridge('a');
+  workspace.add(a.child);
+  for (const reason of ['updating', undefined]) {
+    a.command.mockImplementationOnce(async request => ({ requestId: request.requestId, success: false, error: 'Bridge is starting', data: { code: 'bridge_starting', retryable: true, reason } }));
+    await rpc.publish({ requestId: String(reason), type: 'send_message', payload: { bridgeId: 'a' } });
+    expect(replies.at(-1)!.data).toMatchObject({ code: 'bridge_starting', retryable: reason === 'updating' });
+  }
+  workspace.dispose();
+});

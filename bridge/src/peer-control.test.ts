@@ -1,3 +1,5 @@
+import { UpdateEffects } from './update-effects.js';
+import { UpdateAdmission } from './update-admission.js';
 import { createPeerPqIdentity } from './peer-pq-identity.js';
 import { startPeerLan } from './peer-lan.js';
 import { trustPeer } from './peer-pq-trust.js';
@@ -274,7 +276,7 @@ interface Linked { peers: PeerControl; transport: ReturnType<typeof relay>; stud
   studio: BridgeSecurityService; desk: BridgeSecurityService; settle: () => Promise<void> }
 
 /** Studio drives Desk. Desk serves `echo`, plus the link offer endpoint exactly as the local API server does (peer bridges only). */
-async function linked(t: TestContext, w: World, deskChain: Chain = w.both, api?: LocalApiServer): Promise<Linked> {
+async function linked(t: TestContext, w: World, deskChain: Chain = w.both, api?: Pick<LocalApiServer, 'dispatchSecure'>, observer?: UpdateEffects): Promise<Linked> {
   const studio = await bridge(t, w, w.studio, w.both);
   const desk = await bridge(t, w, w.desk, deskChain);
   const connections: FakeConnection[] = [];
@@ -291,7 +293,7 @@ async function linked(t: TestContext, w: World, deskChain: Chain = w.both, api?:
   };
   const quiet = { log: () => undefined, factory };
   const deskLinks: PeerLinks = new PeerLinks({ ...quiet, bridgeId: desk.bridgeId, endpointId: desk.endpoint.id, peers: () => desk.peerBridges(),
-    onRevoked: listener => desk.onRevoked(listener), execute: (packet, route) => executeSecurePacket(desk, packet, route, serve) });
+    onRevoked: listener => desk.onRevoked(listener), execute: (packet, route) => executeSecurePacket(desk, packet, route, serve, undefined, observer) });
   const studioLinks = new PeerLinks({ ...quiet, bridgeId: studio.bridgeId, endpointId: studio.endpoint.id, peers: () => studio.peerBridges(),
     execute: (packet, route) => executeSecurePacket(studio, packet, route, echo) });
   t.after(() => { studioLinks.closeAll(); deskLinks.closeAll(); });
@@ -977,6 +979,19 @@ test('a browser resolves attention through an authenticated peer with the relay 
   assert.equal((await decrypt(browser, desk, resolved.data.packet, innerChannel, 'application')).data.response.success, true);
   assert.equal((await attention.list(sessionId)).openCount, 0);
   assert.equal(transport.sent, relayCount);
+});
+
+test('a computer that waits for its update refuses a change from another one as not run, and takes the same one afterwards', async t => {
+  const w = await world(), admission = new UpdateAdmission(), effects = new UpdateEffects(admission), served: string[] = [];
+  const { peers, desk } = await linked(t, w, w.both, { dispatchSecure: async message => { served.push(message.application.route.kind); return { status: 200, body: { ok: true } }; } }, effects);
+  assert.equal(await peers.connectDirect(desk.bridgeId), true);
+  const ask = () => peers.http(desk.bridgeId, 'POST', '/api/sessions/s/inbox', { body: 'x' }, 2_000);
+  admission.freeze();
+  const refused = await ask();
+  assert.deepEqual([refused.status, (refused.body as any).code, served], [503, 'bridge_updating', []]);
+  admission.reopen();
+  assert.equal((await ask()).status, 200);
+  assert.equal(served.length, 1);
 });
 
 test('user discovery reaches introduced and broker dial options and exposes diagnosis only on probe', async () => {

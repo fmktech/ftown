@@ -677,7 +677,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (packet.purpose !== 'hello' && packet.purpose !== 'application') return { status: 400, body: { error: 'invalid_packet' } };
       const bridgeId = this.security.bridgeId;
       const context = { transport: 'peer-hop' as const, bridgeId, pairId: gateway.bridgeId, channel: peerRouteChannel(gateway.bridgeId, bridgeId) };
-      const answer = await executeSecurePacket(this.security, packet, context, inner => this.dispatchSecure(inner));
+      const answer = await executeSecurePacket(this.security, packet, context, inner => this.dispatchSecure(inner), undefined, this.secureObserver?.inner);
       return { status: 200, body: applicationJson({ packet: answer }) };
     }
     if (routePath === '/api/team-questions') {

@@ -29,3 +29,17 @@ test('timed out drain can be retried without stale waiters', async () => {
   const admission = new UpdateAdmission(); const release = admission.enter(); admission.freeze();
   await assert.rejects(admission.drain(5)); release(); await admission.drain(5);
 });
+
+test('what cannot be refused waits while closed, does not keep an update waiting, and runs in order once it opens after a failed try', async t => {
+  const admission = new UpdateAdmission(), ran: number[] = [];
+  const event = (n: number) => admission.whenOpen(release => { ran.push(n); release(); });
+  event(0); admission.freeze();
+  for (let n = 1; n <= 1_002; n++) event(n);
+  assert.deepEqual(ran, [0]);
+  await admission.drain(5);
+  const warn = t.mock.method(console, 'warn', () => {});
+  admission.reopen();
+  assert.deepEqual(ran, Array.from({ length: 1_001 }, (_, n) => n));
+  assert.match(String(warn.mock.calls[0].arguments[0]), /^\[Bridge\] 2 events/);
+  event(2_000); assert.equal(ran.at(-1), 2_000);
+});

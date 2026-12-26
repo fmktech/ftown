@@ -10,6 +10,14 @@ export class BridgeSecurityError extends Error implements SecurityFailure {
   }
 }
 
+/** A change that comes while an update waits for the open ones to end. It has not run, so the same can be sent again. */
+export class BridgeUpdatingError extends Error {
+  constructor() {
+    super('ftown is being updated on the computer that was asked; try again in a minute');
+    this.name = 'BridgeUpdatingError';
+  }
+}
+
 /** Raised only by the command dispatcher before it accepts work during startup. */
 export class BridgeStartingError extends Error {
   constructor() {

@@ -1,5 +1,6 @@
 "use client";
 
+import { isUpdating, UPDATING_MESSAGE } from "@/lib/bridge-updating";
 import { nameComputer } from "@/lib/computer-name";
 import { sessionLineage } from "@/lib/session-lineage";
 import { formatResources, ramCapacity, type HostResources } from "@/lib/host-resources";
@@ -553,7 +554,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
           const starting = code === "bridge_starting";
           setAccountsView({ bridgeId: effectiveBridgeId, status: unsupported ? "unsupported" : "error", accounts: [], error: unsupported
             ? "Update ftown on the selected computer to choose registered accounts."
-            : starting ? "The selected computer is still starting. Try again shortly." : "Could not load accounts from the selected computer." });
+            : isUpdating(response.data) ? UPDATING_MESSAGE : starting ? "The selected computer is still starting. Try again shortly." : "Could not load accounts from the selected computer." });
           return;
         }
         const accounts = parseAccounts(response.data);
