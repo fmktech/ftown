@@ -37,6 +37,13 @@ it("keeps a lost connection in sight, as typing is paused then", () => {
   expect(show(true, "unavailable").getByText("Not connected")).toBeTruthy();
 });
 
+it("shows that the connection is being checked, not only in the menu", () => {
+  const bar = show(true, "local", { workspacePath: "Checking connection" });
+  expect(bar.getAllByText(/Checking connection/).filter(shown => !shown.closest("li"))).toHaveLength(1); cleanup();
+  expect(show(true, "unavailable", { workspacePath: "Checking connection" }).getByText("Not connected")).toBeTruthy(); cleanup();
+  expect(show(true, "unavailable", { workspacePath: "Checking connection", offlineNotice: "linux-builder is offline" }).queryAllByText(/Checking connection/).filter(shown => !shown.closest("li"))).toHaveLength(0);
+});
+
 it("leaves an offline computer to its own notice", () => {
   const bar = show(true, "unavailable", { offlineNotice: "linux-builder is offline" });
   expect(screen.getByText("linux-builder is offline")).toBeTruthy();

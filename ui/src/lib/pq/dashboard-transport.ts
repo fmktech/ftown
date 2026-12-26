@@ -19,8 +19,6 @@ export const STALE_MS = 1_000;
 /** Without a relay, a direct connection that is just being prepared has this long to get ready before the relay is dialled again. */
 export const PREPARE_ALONE_MS = 3_000;
 
-/** The connection stands, but nothing has proved yet that it is alive. */
-export const CHECKING = 'Checking connection';
 export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
