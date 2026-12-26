@@ -7,9 +7,12 @@ import { openDirectCarrier } from './direct-carrier';
 
 const STABLE_RELAY_MS = 60_000;
 const MAX_RELAY_BACKOFF_MS = 5 * 60_000;
-/** An interrupted direct connection has this long to answer when the relay can take over, and longer when nothing else is there. */
+/**
+ * An interrupted direct connection has this long to answer once the computer has answered over the relay. Without that answer the
+ * computer itself is away: changing would only lose the input that is already on its way, so there is a longer limit.
+ */
 export const INTERRUPTED_WITH_RELAY_MS = 3_500;
-export const INTERRUPTED_ALONE_MS = 10_000;
+export const INTERRUPTED_MAX_MS = 30_000;
 
 export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
@@ -54,30 +57,38 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     dueAt = Date.now() + ms;
     if (!signal.aborted) timer = setTimeout(recover, ms);
   };
-  let silentSince: number | undefined;
-  let silence: ReturnType<typeof setTimeout>;
-  /** Ends a silent direct connection once its time is over. Runs again when a relay opens meanwhile. */
+  /** A direct connection from which nothing arrives. `relayed`: when the computer answered over the relay during this silence. */
+  let silence: { since: number; relayed?: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+  const endSilence = () => { clearTimeout(silence?.timer); silence = undefined; };
+  /** Ends a silent direct connection once its time is over. */
   const limitSilence = () => {
-    clearTimeout(silence);
-    if (silentSince === undefined) return;
-    const left = silentSince + (relay ? INTERRUPTED_WITH_RELAY_MS : INTERRUPTED_ALONE_MS) - Date.now();
-    if (left <= 0) direct?.close(); else silence = setTimeout(limitSilence, left);
+    if (!silence) return;
+    clearTimeout(silence.timer);
+    const max = silence.since + INTERRUPTED_MAX_MS;
+    const left = Math.min(max, relay && silence.relayed !== undefined ? silence.relayed + INTERRUPTED_WITH_RELAY_MS : max) - Date.now();
+    if (left <= 0) direct?.close(); else silence.timer = setTimeout(limitSilence, left);
+  };
+  const reachedOverRelay = (during: typeof silence) => {
+    if (!silence || silence !== during) return;
+    silence.relayed = Date.now();
+    limitSilence();
   };
   const interrupt = (session: BrowserSession) => {
-    if (direct !== session || silentSince !== undefined || signal.aborted) return;
-    silentSince = Date.now();
+    if (direct !== session || silence || signal.aborted) return;
+    const started = silence = { since: Date.now() };
     options.interrupted?.(true);
     limitSilence();
+    relay?.session.ping().then(() => reachedOverRelay(started), () => undefined);
     // Only an answer proves that it is alive: the browser's own state can say so before anything arrives.
     session.ping().then(() => {
       if (direct !== session) return;
-      silentSince = undefined; clearTimeout(silence);
+      endSilence();
       options.interrupted?.(false);
     }, () => undefined);
   };
   const adopt = (link: DeviceConnection) => {
     relay = link;
-    limitSilence();
+    reachedOverRelay(silence); // the computer has just proved itself over it
     relayOpenedAt = Date.now();
     link.session.onLocked(options.locked);
     link.session.onClose(() => {
@@ -103,10 +114,9 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         const link = await options.reconnect();
         if (signal.aborted) { link.close(); return; }
         if (!link.session.unlockState.unlocked) { link.close(); options.locked(); return; }
-        const shown = direct;
-        adopt(link); // may end a silent direct connection, which reports the change itself
+        adopt(link);
         dialing = false;
-        if (!shown) options.changed('Encrypted relay');
+        if (!direct) options.changed('Encrypted relay');
       }
       if (!direct && relay) {
         const source = relay;
@@ -120,7 +130,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         next.onClose(() => {
           ended = true;
           if (direct !== next || signal.aborted) return;
-          direct = undefined; silentSince = undefined; clearTimeout(silence);
+          direct = undefined; endSilence();
           options.changed(relay ? 'Encrypted relay' : 'Reconnecting'); schedule(1000);
         });
         const change = () => {
@@ -156,7 +166,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   window.addEventListener('pageshow', wake);
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
-    clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(silence); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    clearTimeout(timer); clearTimeout(unlockTimer); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);
