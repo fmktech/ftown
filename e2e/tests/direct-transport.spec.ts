@@ -145,7 +145,7 @@ test("text typed during a short gap is sent once by itself, but only to the scre
   });
 });
 
-test("input typed while the computer stands still is reported, and does not reach the shell later", async ({ page }) => {
+test("input typed while the computer stands still waits for the person, and does not reach the shell by itself later", async ({ page }) => {
   test.setTimeout(180_000);
   await controlDirect(page, true);
   const name = "Frozen shell " + randomUUID().slice(0, 8);
@@ -163,17 +163,23 @@ test("input typed while the computer stands still is reported, and does not reac
       await terminalInput(page, "secret-input");
       await expect(header.getByText("Not responding", { exact: true })).toBeVisible();
       // The connection ends once the relay has heard nothing from the computer for about 30 s.
-      await expect(inputNotice(page)).toHaveText(/^Your last input may not have arrived/, { timeout: 90_000 });
-      await expect(inputNotice(page)).not.toContainText("secret-input");
+      // Nobody can know yet whether the computer has it.
+      await expect(heldInput(page).getByRole("status")).toHaveText("13 characters not confirmed yet", { timeout: 90_000 });
+      await expect(heldInput(page)).not.toContainText("secret-input");
     } finally {
       process.kill(bridge, "SIGCONT");
     }
     await expectTerminalPath(page, "Encrypted relay");
-    await expect(inputNotice(page)).toBeVisible(); // also after the reconnect, until later input is confirmed
+    // The computer has said that it does not have it. It is too old to be sent by itself.
+    await expect(heldInput(page).getByRole("status")).toHaveText("13 characters not sent", { timeout: 30_000 });
+    await expect(heldInput(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
     // The shell runs this first command after the reconnect as it was typed: nothing of the input before stands in front of it.
     await terminalRoundTrip(page);
-    await expect(inputNotice(page)).toBeHidden();
     const rows = page.locator(".xterm:visible .xterm-rows");
+    await expect(rows).not.toContainText("secret");
+    await heldInput(page).getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(heldInput(page)).toBeHidden(); await expect(inputNotice(page)).toBeHidden();
+    await terminalRoundTrip(page);
     await expect(rows).not.toContainText("secret");
     await expect(rows).not.toContainText("command not found");
   });
