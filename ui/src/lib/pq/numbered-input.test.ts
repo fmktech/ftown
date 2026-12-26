@@ -406,6 +406,17 @@ it('a text sent during a planned change comes back in front of the later one, wi
   router.sendHeld(S); three.up(); three.down(); await vi.advanceTimersByTimeAsync(5000); await change; expect(texts()).toEqual(['cA', 'B']);
 });
 
+it.each([false, true])('holds the rest of a line behind its beginning when a planned change begins before the terminal has answered, %s', async planned => {
+  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; connect().both(); router.remove(B); let last = connect(); type('l');
+  if (planned) void router.handover(B, () => { last = connect(); }); await vi.advanceTimersByTimeAsync(0); type('s', '\r');
+  for (let i = 0; i < 5; i++) { last.both(); await vi.advanceTimersByTimeAsync(300); } expect(computer.typed).toEqual([]); expect(texts()).toEqual(['Als\r']);
+});
+
+it('text sent during a planned change that ends without its line comes back in front of the later one', async () => {
+  const three = twoTexts(); void router.handover(B, () => { connect(); }); three.up(); three.down(); type('c'); await vi.advanceTimersByTimeAsync(0); router.sendHeld(S); three.up(1); three.toComputer = [];
+  router.remove(B); const four = connect(); four.both(); await vi.advanceTimersByTimeAsync(3000); four.both(); expect(computer.typed).toEqual(['x', 'c']); expect(texts()).toEqual(['A', 'B']);
+});
+
 it('what is typed during a planned change does not go on behind text that was too long to keep', async () => {
   const one = connect(); one.both(); type('a'); const change = router.handover(B, () => { connect(); }); one.up(); one.down(); computer.accepts = false; type('x'.repeat(MAX_KEPT_CHARS - 5), 'y'.repeat(10)); await vi.advanceTimersByTimeAsync(0); type('m');
   one.up(); one.down(); expect(told()).toContain('unsent'); expect(router.heldText(S)).toBe('x'.repeat(MAX_KEPT_CHARS - 5)); expect(view?.later).toBe(1); await vi.advanceTimersByTimeAsync(5000); await change;
@@ -453,29 +464,33 @@ it('whatever the lines do, the terminal gets the text once and in order, and the
   expect(Math.min(...Object.values(count)), JSON.stringify(count)).toBeGreaterThan(300);
 }, 60_000);
 
+const size = (now: HeldInputView | null) => (now?.characters ?? 0) + (now?.later ?? 0);
+
 /**
  * Here the person does not wait: types on while something waits, sends when they like, and looks at other sessions. Nothing may vanish without a word
- * or come twice. A key typed past a waiting text overtakes it, as the person saw; all others keep their order.
+ * or come twice. What was not confirmed when they left can still come later, with its note. A key typed past a waiting text overtakes it, as the person saw; all others keep their order.
  */
 it('whatever the person does, nothing is lost without a word or written twice', async () => {
-  const count = { left: 0, sent: 0, two: 0, lost: 0, none: 0 };
-  for (let seed = 1; seed <= 1000; seed++) {
+  const count = { left: 0, sent: 0, two: 0, lost: 0, none: 0, planned: 0 };
+  for (let seed = 1; seed <= 2500; seed++) {
     const pick = random(seed + 500_000); computer = new Computer(); computer.screen = pick(2) ? '$ ' : null;
     router.dispose(); router = new WorkspaceTerminalTransport(); shows = null; view = null; events = []; back();
     // Also what is kept as a note for the time when they come back.
     const notes: string[] = [], inner = router as unknown as { inputNotices: { set(id: string, event: string): void } }, set = inner.inputNotices.set.bind(inner.inputNotices); inner.inputNotices.set = (id, event) => { notes.push(event); set(id, event); };
-    let line = connect(), n = 0, all = ''; const past = new Set<string>(); line.both();
-    for (let step = 0; step < 60; step++) switch (pick(11)) {
-      case 0: case 1: case 2: { const key = String.fromCodePoint(0x4e00 + n++); all += key; if ((view as HeldInputView | null)?.canSend) past.add(key); type(key); break; }
+    let line = connect(), n = 0, all = ''; const past = new Set<string>(); let changing = false; const old: Line[] = []; line.both();
+    for (let step = 0; step < 60; step++) switch (pick(15)) {
+      case 0: case 1: case 2: { const key = String.fromCodePoint(0x4e00 + n++); all += key; const before = view as HeldInputView | null; type(key); if (before?.state === 'waiting' && size(view) === size(before)) past.add(key); break; }
       case 3: line.up(1 + pick(3)); break;
       case 4: line.down(1 + pick(3)); break;
       case 5: line.both(); break;
       case 6: if (pick(2)) { router.remove(B); if (!pick(3)) computer.screen = computer.screen === null ? null : `${pick(3)} $ `; line = connect(); } break;
       case 7: vi.advanceTimersByTime(pick(1500)); break;
-      case 8: case 10: { const now = view as HeldInputView | null; if (now?.canSend) { count.sent++; if (now.later) count.two++; router.sendHeld(S); } break; }
-      case 9: if (!pick(3)) { count.left++; leave(); if (pick(2)) line.both(); if (!pick(4)) { router.remove(B); line = connect(); } back(); } break;
+      case 8: case 10: case 13: case 14: { const now = view as HeldInputView | null; if (now?.canSend) { count.sent++; if (now.later) count.two++; router.sendHeld(S); } break; }
+      case 11: if (!changing) { changing = true; count.planned++; void router.handover(B, () => { old.push(line); line = connect(); }).finally(() => { changing = false; }); } await vi.advanceTimersByTimeAsync(0); break;
+      case 12: { const before = old.at(-1); if (before) { before.up(1 + pick(3)); before.down(1 + pick(3)); } break; }
+      case 9: if (!pick(3)) { count.left++; for (const key of all) if (!computer.typed.includes(key)) past.add(key); leave(); if (pick(2)) line.both(); if (!pick(4)) { router.remove(B); line = connect(); } back(); } break;
     }
-    for (let i = 0; i < 25; i++) { line.both(); await vi.advanceTimersByTimeAsync(300); line.both(); if ((view as HeldInputView | null)?.canSend) router.sendHeld(S); }
+    for (let i = 0; i < 25; i++) { for (const before of old) before.both(); line.both(); await vi.advanceTimersByTimeAsync(300); line.both(); if ((view as HeldInputView | null)?.canSend) router.sendHeld(S); }
     const got = computer.typed.join(''); expect(new Set(got).size, `seed ${seed}: twice in ${got}`).toBe(got.length); expect(view, `seed ${seed}`).toBeNull();
     const kept = [...got].filter(key => !past.has(key)); expect(kept.join(''), `seed ${seed}: order of ${got}`).toBe([...kept].sort().join(''));
     if (got.length < all.length) { count.lost++; expect(notes.length, `seed ${seed}: ${got} of ${all}, and nobody was told`).toBeGreaterThan(0); } else if (!notes.length) count.none++;

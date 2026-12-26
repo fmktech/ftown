@@ -51,6 +51,16 @@ test('says that it does not know a writer that has sent before, and takes nothin
   assert.equal(input(one, 4), undefined); assert.deepEqual(typed, []);
 });
 
+test('an older connection that brings its first attach only after that answer writes nothing any more', () => {
+  const one = {}, two = {}, three = {}; assert.deepEqual(attach(two, 2, 1), unknown(2));
+  assert.equal(attach(one, 1), undefined); assert.equal(input(one, 1), undefined); assert.equal(input(two, 2), undefined); assert.deepEqual(typed, []);
+  assert.deepEqual(attach(three, 3, 1), unknown(3)); assert.equal(input(three, 1), undefined); assert.deepEqual(typed, []); // the answer did not reach the page
+});
+
+test('a terminal started anew before anything was sent is simply taken', () => {
+  attach({}, 1); start = 2; const two = {}; assert.deepEqual(attach(two, 2), answer(2, 0)); assert.equal(input(two, 1), undefined); assert.deepEqual(typed, ['1']);
+});
+
 test('a terminal started anew under the same id is another one', () => {
   const one = {}, two = {}; attach(one, 1); input(one, 1); start = 2;
   assert.deepEqual(input(one, 2), answer(1, 1)); assert.deepEqual(attach(two, 2, 2), unknown(2)); assert.deepEqual(typed, ['1']);

@@ -165,12 +165,15 @@ export class HeldInput {
    * Takes input that was held elsewhere, with the screen its first key was typed for and that key's time. When something before it may
    * be lost, or older input waits, it waits for the person. False: it is not held and has to be reported as not sent.
    */
-  takeOver(parts: string[], screen: string | null, since: number): boolean {
+  takeOver(parts: string[], screen: string | null, since: number, place = this.nextPlace): boolean {
     this.look();
     if (this.closed || this.full || this.phase === 'holding' || (this.phase === 'idle' && screen === null)) return false;
     if (!this.fits(parts.reduce((sum, part) => sum + part.length, 0))) return false;
-    if (this.phase === 'waiting') this.apart = true;
-    else {
+    if (this.phase === 'waiting') {
+      const at = this.index(place);
+      if (at < this.blocks.length) { this.blocks.splice(at, 0, this.create(place).after(parts, place)); this.limit(Date.now() + FORGET_MS); this.report(); return true; }
+      this.apart = true;
+    } else {
       this.seen = screen; this.phase = this.lost ? 'waiting' : 'holding';
       this.blocks = [this.create()]; this.apart = false;
       if (this.phase === 'holding') this.limit(since + HOLD_MS);

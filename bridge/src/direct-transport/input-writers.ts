@@ -21,6 +21,8 @@ interface Writer {
   n: number;
   /** Input was refused: nothing more until the next attach, because everything on its way has a wrong number. */
   closed: boolean;
+  /** Its last answer was that it is not known. Kept as a fence: an older connection may bring its first attach only now. */
+  unknown?: boolean;
   /** When its connection ended. */
   left: number;
 }
@@ -61,13 +63,14 @@ export class InputWriters {
     const known = writers.get(key);
     // It was sent before the attach that is answered already.
     if (known && a <= known.a) return undefined;
-    if (known && known.start === start) {
+    if (known && known.start === start && !known.unknown) {
       known.a = a; known.line = line; known.closed = false;
       return { kind: 'written', sessionId, writer: id, a, n: known.n };
     }
     writers.delete(key);
-    if (sent > 0 || !this.room(writers)) return { kind: 'written', sessionId, writer: id, a, n: 0, unknown: true };
-    writers.set(key, { sessionId, id, start, a, line, n: 0, closed: false, left: 0 });
+    const room = this.room(writers), unknown = sent > 0;
+    if (room) writers.set(key, { sessionId, id, start, a, line, n: 0, closed: unknown, unknown, left: 0 });
+    if (unknown || !room) return { kind: 'written', sessionId, writer: id, a, n: 0, unknown: true };
     return { kind: 'written', sessionId, writer: id, a, n: 0 };
   }
 

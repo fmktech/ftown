@@ -26,6 +26,8 @@ interface Handover {
   target?: TerminalTransportApi;
   /** Sessions attached to the target: they take input directly again. */
   open: Set<string>;
+  /** Terminals that took input when the change began: only there may a key go past text that waits. */
+  ready: Set<string>;
   deadline?: ReturnType<typeof setTimeout>;
 }
 
@@ -403,7 +405,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** False: nothing was changed, and what was held went over the old connection after all. */
   private async holdAndChange(bridgeId: string, from: TerminalTransportApi, change: () => void, usable: () => boolean): Promise<boolean> {
-    const handover: Handover = { held: [], first: new Map(), open: new Set() };
+    const handover: Handover = { held: [], first: new Map(), open: new Set(), ready: new Set([...this.shown].filter(([id, shown]) => this.isReady(id, shown)).map(([id]) => id)) };
     this.handovers.set(bridgeId, handover);
     const settled = await within(from.inputSettled?.(bridgeId) ?? Promise.resolve(true), HANDOVER_MS);
     const stands = this.bridges.get(bridgeId)?.transport === from;
@@ -435,7 +437,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private offer(handover: Handover, id: string): void {
     const { screen, at } = handover.first.get(id)!;
     const mine = handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data)));
-    if (mine.length && this.shown.get(id)?.held.takeOver(mine.map(input => input.data), screen, at)) handover.held = handover.held.filter(input => input.id !== id);
+    if (mine.length && this.shown.get(id)?.held.takeOver(mine.map(input => input.data), screen, at, mine.reduce<number | undefined>((least, { place }) => place === undefined ? least : Math.min(least ?? place, place), undefined))) handover.held = handover.held.filter(input => input.id !== id);
   }
 
   private dropHeld(bridgeId: string, handover: Handover): void {
@@ -458,7 +460,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (!handover?.target || owner !== handover.target || !this.isAttached(id) || !this.isFree(id) || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
     handover.open.add(id);
     const shown = this.shown.get(id);
-    if (shown) shown.planned = owner;
+    if (shown && (!shown.held.view || handover.ready.has(id))) shown.planned = owner;
     const mine = handover.held.filter(input => input.id === id);
     handover.held = handover.held.filter(input => input.id !== id);
     for (const input of mine) this.sendAgain(input);
@@ -500,7 +502,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const opening = shown && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
     // Input of a planned change keeps its order there. What is held already goes first.
     const change = this.handoverOf(id);
-    const planned = shown && shown.held.view?.state !== 'holding' && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id)));
+    const planned = shown && shown.held.view?.state !== 'holding' && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
     if (shown && !this.disposed && !opening && !planned && !this.isReady(id, shown)) {
       if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
       return;

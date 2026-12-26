@@ -624,7 +624,8 @@ separate: reload the page only when ready to reconnect and lose any unsent input
 
 When a connection ends, ftown asks the computer on the next one how much of your typing its
 terminal has taken, and goes on from there: nothing is typed twice, and nothing is dropped
-without a word. Computers before 0.30.139 cannot tell. For them the terminal says that your
+without a word. One exception: if the session has just ended while you open another one, the
+last keys can be gone without a note. Computers before 0.30.139 cannot tell. For them the terminal says that your
 last input may not have arrived. "Taken" means handed to the terminal, not read by the
 program in it.
 
