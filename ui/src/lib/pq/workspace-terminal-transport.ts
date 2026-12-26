@@ -396,7 +396,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const opening = shown && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
     // Input of a planned change keeps its order there. What is held already goes first.
     const change = this.handoverOf(id);
-    const planned = shown && !shown.held.view && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id)));
+    const planned = shown && shown.held.view?.state !== 'holding' && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id)));
     if (shown && !this.disposed && !opening && !planned && !this.isReady(id, shown)) {
       if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
       return;
