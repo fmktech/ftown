@@ -10,12 +10,14 @@ import { BridgeSecurityService } from './security.js';
 import { EncryptedPeerChannel, type DirectCommands } from './direct.js';
 import type { SecureExecutionObserver } from './execution-observer.js';
 import { BridgeStartingError } from './errors.js';
+import type { DirectMessage } from '../../direct-transport/contract.js';
 import { FrameAssembler, isFrame } from '../../direct-transport/framing.js';
 
 const owner = '7bac2a7f-c58e-4845-856f-8283fb07ad96';
 
 type Dispatch = DirectCommands['dispatch'];
-async function fixture(t: { after(fn: () => Promise<void>): void }, dispatch?: Dispatch, transport: 'webrtc' | 'loopback-ws' = 'webrtc', observer?: SecureExecutionObserver) {
+async function fixture(t: { after(fn: () => Promise<void>): void }, dispatch?: Dispatch, transport: 'webrtc' | 'loopback-ws' = 'webrtc', observer?: SecureExecutionObserver,
+  gate?: { stops(): number; deliver(frame: DirectMessage): void }) {
   const dir = await mkdtemp(join(tmpdir(), 'ftown-direct-commands-'));
   const identity = await generateEndpoint(owner, 'bridge');
   const client = await generateEndpoint(owner, 'local-cli');
@@ -27,10 +29,14 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, dispatch?: D
   const pairId = randomUUID();
   const route: InboundTransportContext = { transport, bridgeId: 'bridge', pairId, channel: `direct:${transport}:bridge:${pairId}` };
   const wire: string[] = [];
-  let closures = 0;
+  let closures = 0, fail = false;
   // Resolves each time something is written to the wire, so tests wait on the answer itself.
   let wake: (() => void) | null = null;
-  const channel = new EncryptedPeerChannel(security, route, json => { wire.push(json); wake?.(); }, () => {}, () => {}, () => { closures++; wake?.(); }, dispatch ? { dispatch, observer } : undefined);
+  const channel = new EncryptedPeerChannel(security, route, json => {
+    if (fail) { fail = false; throw new Error('not open'); }
+    wire.push(json); wake?.();
+  },
+    frame => { gate?.deliver(frame); wake?.(); }, () => {}, () => { closures++; wake?.(); }, dispatch ? { dispatch, observer } : undefined, gate?.stops);
   t.after(async () => channel.close());
   const envelope = (purpose: 'hello' | 'application', body: unknown, receiverEpoch: string | null, messageId: string = randomUUID()) => seal(client, identity.endpoint, {
     type: 'ftown_encrypted', version: 1, senderId: client.endpoint.id, recipientId: identity.endpoint.id, ownerId: owner, bridgeId: 'bridge', channel: route.channel,
@@ -63,7 +69,16 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, dispatch?: D
     return requestId;
   };
   const answer = async (requestId: string) => (await received()).find(app => app.route.kind === 'response' && app.route.requestId === requestId);
-  return { channel, command, received, answer, until, wire, pairId, closures: () => closures };
+  const frame = async (data: DirectMessage): Promise<void> => channel.receive(JSON.stringify(await envelope('application', { type: 'application',
+    route: { kind: 'terminal', sessionId: 'sessionId' in data ? data.sessionId : '', frameType: data.kind, pairId }, data, mcp: null }, security.receiverEpoch)));
+  const pings = async () => (await received()).filter(app => (app.data as { kind?: string }).kind === 'ping').length;
+  return { channel, command, frame, pings, failNextSend: () => { fail = true; },
+    /** Answers are sealed only after the returned function was called. */
+    holdSeal: () => {
+      const seal = security.sealTo.bind(security), open = Promise.withResolvers<void>();
+      security.sealTo = async (...args: Parameters<typeof seal>) => { await open.promise; return seal(...args); };
+      return () => { security.sealTo = seal; open.resolve(); };
+    }, received, answer, until, wire, pairId, closures: () => closures };
 }
 
 const sessions = (count: number): Dispatch => async (message: VerifiedApplication) => ({ type: 'command_response',
@@ -160,3 +175,120 @@ test('without a dispatcher a command goes unanswered and terminal traffic is una
   assert.equal(await f.answer(requestId), undefined);
   assert.equal(f.closures(), 0);
 });
+
+async function stopped(t: { after(fn: () => Promise<void>): void }) {
+  const state = { stops: 0, admitted: 0, onTaken() {} }, taken: string[] = [];
+  const f = await fixture(t, async message => { taken.push('command'); return sessions(1)(message); }, 'loopback-ws',
+    { admitted: () => { state.admitted++; }, sealed() {}, delivered() {}, failed() {} }, { stops: () => state.stops,
+    deliver: frame => { taken.push(frame.kind === 'input' ? frame.data : frame.kind); state.onTaken(); } });
+  const key = (data: string) => f.frame({ kind: 'input', sessionId: 's1', data });
+  return { ...f, state, taken, key };
+}
+
+test('after a stop of the computer a channel takes in nothing until the other side answers a ping sent after it', async t => {
+  const f = await stopped(t);
+  await f.key('before');
+  f.state.stops++;
+  await f.key('a'); await f.command('list_sessions', {}); await f.frame({ kind: 'ping' }); await f.key('b');
+  await f.until(async () => await f.pings() === 1);
+  // The ping of the other side waits too: its answer would prove input that may still be dropped.
+  assert.deepEqual(f.taken, ['before']);
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, ['before', 'a', 'command', 'ping', 'b']);
+  await f.key('c');
+  assert.equal(f.taken.at(-1), 'c');
+  assert.equal(await f.pings(), 1);
+});
+
+test('answers to pings from before the stop prove nothing, and go on to the one who asked', async t => {
+  const f = await stopped(t);
+  f.channel.send({ kind: 'ping' }); f.channel.send({ kind: 'ping' });
+  await f.until(async () => await f.pings() === 2);
+  f.state.stops++;
+  await f.key('a');
+  await f.until(async () => await f.pings() === 3);
+  await f.frame({ kind: 'pong' }); await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, ['pong', 'pong']);
+  // Only its own answer is kept from the one who counts them.
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, ['pong', 'pong', 'a']);
+});
+
+test('after a second stop only the answer to the newest ping counts; neither answer reaches the one who counts them', async t => {
+  const f = await stopped(t);
+  f.state.stops++;
+  await f.key('a');
+  await f.until(async () => await f.pings() === 1);
+  f.state.stops++;
+  await f.key('b');
+  await f.until(async () => await f.pings() === 2);
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, []);
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, ['a', 'b']);
+});
+
+test('the answer to the ping before proves nothing while the new ping is still on its way out', async t => {
+  const f = await stopped(t);
+  f.state.stops++;
+  await f.key('a');
+  await f.until(async () => await f.pings() === 1);
+  f.state.stops++;
+  // Both wait in the socket; the new ping is not even sealed when the old answer is read.
+  const release = f.holdSeal();
+  await f.key('b');
+  await f.frame({ kind: 'pong' });
+  release();
+  assert.deepEqual(f.taken, []);
+  await f.until(async () => await f.pings() === 2);
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, ['a', 'b']);
+});
+
+test('pings that were never sent are not counted', async t => {
+  const f = await stopped(t);
+  await f.channel.drain();
+  f.failNextSend(); f.channel.send({ kind: 'ping' });
+  await f.channel.drain();
+  f.state.stops++;
+  await f.key('a');
+  await f.until(async () => await f.pings() === 1);
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, ['a']);
+});
+
+test('what waits when the channel closes is dropped', async t => {
+  const f = await stopped(t);
+  f.state.stops++;
+  await f.key('a');
+  await f.until(async () => await f.pings() === 1);
+  f.channel.close();
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, []);
+});
+
+test('a channel that closes while the waiting messages go on takes in no more of them', async t => {
+  const f = await stopped(t);
+  f.state.stops++;
+  await f.key('a'); await f.key('b'); await f.command('list_sessions', {});
+  await f.until(async () => await f.pings() === 1);
+  f.state.onTaken = () => f.channel.close();
+  await f.frame({ kind: 'pong' });
+  assert.deepEqual(f.taken, ['a']);
+  assert.equal(f.state.admitted, 0);
+});
+
+for (const closed of [false, true]) {
+  test(`without an answer the channel ends after a minute${closed ? '; one that is closed already is left alone' : ''}`, async t => {
+    const f = await stopped(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    f.state.stops++;
+    await f.key('a');
+    t.mock.timers.tick(59_000);
+    assert.equal(f.closures(), 0);
+    if (closed) f.channel.close();
+    t.mock.timers.tick(1_000);
+    assert.equal(f.closures(), closed ? 0 : 1);
+    assert.deepEqual(f.taken, []);
+  });
+}
