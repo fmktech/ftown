@@ -949,6 +949,10 @@ body {
 .skill-actions .skills-facts { margin:0; }
 :is(.skill-actions,.skill-buttons,.skill-pick) button:is(:disabled,[aria-disabled=true]) { opacity:.45; cursor:not-allowed; }
 .skill-change { width:min(40rem,94vw); padding:20px; font-size:13px; line-height:1.5; color:var(--text-secondary); overflow-wrap:anywhere; }
+/* The buttons are below what scrolls, not over it: at an edge inside of a pixel a line of it would show. */
+.skill-change:has(> .skill-scroll)[open] { display:flex; flex-direction:column; padding:0; overflow:hidden; }
+.skill-scroll { flex:0 1 auto; min-height:0; overflow:auto; padding:20px 20px 16px; }
+.skill-scroll + .skill-buttons { position:static; flex:none; margin:0; }
 .skill-change h2 { margin-bottom:8px; font-size:16px; font-weight:650; color:var(--text-primary); }
 .skill-change h3 { margin:16px 0 4px; font-size:13px; font-weight:600; color:var(--text-primary); }
 .skill-change p { margin-top:6px; }

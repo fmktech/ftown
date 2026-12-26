@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { networkWith, skill } from './skill-sync-network.test.js';
@@ -146,6 +146,28 @@ test('an older ftown in the middle loses the choice: no link changes until anoth
   }
 });
 
+test('an edit from an older computer that knows only an earlier choice joins the later one without a question', async t => {
+  const { A, B, C, away, old, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share(['B', 'C'], on({ C: claude('home') }, none));
+  await rounds();
+  // B is set back to an older ftown while nobody sees it, and somebody edits the skill there.
+  away.add('B');
+  await B.restart(async () => { const file = join(B.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); });
+  await B.edit('two');
+  await B.serve('A', { action: 'list' }); await B.serve('A', { action: 'list' });
+  await A.share(undefined, on({ A: claude('private') }));
+  old.add('B');
+  away.clear(); away.add('C');
+  await rounds();
+  assert.deepEqual([await A.shared(), await B.shared()], ['two', 'two']);
+  assert.equal((await A.sync())?.unknown, undefined);
+  assert.deepEqual((await reachIn(A)).reach.on.map((entry: { for: string[] }) => entry.for), [['A'], ['C']]);
+  old.clear(); away.clear();
+  await rounds();
+  await quiet(A, B);
+  assert.deepEqual((await reachIn(B)).reach, (await reachIn(A)).reach);
+});
+
 test('when nobody can tell the lost choice, a person makes it again', async t => {
   const { A, C, away, old, rounds } = await net(t, 'A', 'B', 'C');
   await A.share(['B', 'C']);
@@ -194,6 +216,9 @@ test('two bridges on one home are one place: one choice, both on the list, both 
   await A.share(['B', 'C'], on({ B: claude('client') }, none));
   await A.share(['A', 'B']);
   assert.deepEqual(await A.list(), ['A', 'B', 'D']);
+  await A.share(undefined, on({ B: claude('work', 'client') }));
+  assert.deepEqual((await reachIn(A)).reach.on.map((entry: { for: string[] }) => entry.for), [['B', 'D']], 'one choice for the home, whichever of the two was named');
+  await A.share(undefined, on({ D: claude('client') }));
   await rounds();
   assert.deepEqual([await B.where(), await D.where()], ['claude:client', 'claude:client']);
   await A.edit('two');

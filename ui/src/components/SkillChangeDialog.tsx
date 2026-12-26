@@ -328,6 +328,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     // Chrome closes a dialog on a second Escape in a row without asking it; a handled key does not get that far.
     onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") { event.preventDefault(); leave(); } }}
     onClose={event => { event.stopPropagation(); if (ref.current?.open) return; if (changing) ref.current?.showModal(); else close(); }}>
+    <div className="skill-scroll">
     <h2 id={title} ref={heading} tabIndex={-1}>{done ? plan.back ? "Brought back" : DONE[kind as SkillChange] : heads}</h2>
     {!done && intro && <p>{nameComputer(intro, computer.name)}</p>}
     {recovered && <p>{recovered}</p>}
@@ -353,6 +354,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     {!plan && busy === "looking" && gap > 0 && <div style={{ height: gap }} />}
     {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !picking && !backup && <AccountPlan places={places} each={each} value={allowedAt} chosenAt={computer.id} later={askLater ? later : undefined} />}<Plan plan={plan} nameOf={nameOf} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
     {blocked && !done && kind !== "diff" && <p className="skills-problem">{blocked}</p>}
+    </div>
     <div className="skill-buttons">
       {older.length > 0 && !done && <div className="skill-stop"><p role="alert" className="skills-problem">{older.map(place => place.name).join(", ")} {older.length === 1 ? "has" : "have"} an older ftown and cannot take a choice of accounts. Update {older.length === 1 ? "it" : "them"} first, or leave {older.length === 1 ? "it" : "them"} out.</p>
         <button type="button" className="btn-ghost" onClick={leaveOut}>Leave {older.map(place => place.name).join(" and ")} out</button></div>}
