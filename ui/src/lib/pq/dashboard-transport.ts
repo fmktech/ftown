@@ -17,6 +17,8 @@ export const INTERRUPTED_MAX_MS = 30_000;
 /** Without a relay, a direct connection that is just being prepared has this long to get ready before the relay is dialled again. */
 export const PREPARE_ALONE_MS = 3_000;
 
+/** The connection stands, but nothing has proved yet that it is alive. */
+export const CHECKING = 'Checking connection';
 export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
@@ -29,7 +31,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   prepare?(socket: (pairId: string) => WebSocketLike): Promise<void>;
   /** Runs `change` once typed input has arrived over the old connection, and keeps newer input back for the new one. Without a call the old one stays. */
   handover?(change: () => void, usable: () => boolean): Promise<void>;
-  /** True: the direct connection is silent and may come back. False: it answered again. When it ends instead, `changed` follows. */
+  /** True: the connection is silent, or not proven since the page was away. False: it answered. When it ends instead, `changed` follows. */
   interrupted?(silent: boolean): void;
 }) {
   let relay: DeviceConnection | undefined;
@@ -91,10 +93,29 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     relay?.session.ping().then(() => reachedOverRelay(started), () => undefined);
     // Only an answer proves that it is alive: the browser's own state can say so before anything arrives.
     session.ping().then(() => {
-      if (direct !== session) return;
+      if (direct !== session || silence !== started) return;
       endSilence();
       options.interrupted?.(false);
     }, () => undefined);
+  };
+  /** Set while the relay has not answered since the page came back. */
+  let relayProof: object | undefined;
+  /**
+   * A page that was away hears seconds late that its connection is dead, and input sent meanwhile would be lost. So each connection
+   * counts as silent until it answers a question asked now: an older answer may have waited for the page.
+   */
+  const prove = () => {
+    const link = relay;
+    if (link) {
+      const proof = relayProof = {};
+      if (!direct) options.interrupted?.(true);
+      link.session.ping().then(() => {
+        if (relayProof !== proof) return;
+        relayProof = undefined;
+        if (!direct) options.interrupted?.(false);
+      }, () => undefined);
+    }
+    if (direct) { endSilence(); interrupt(direct); }
   };
   const limitPreparation = () => {
     const alone = preparing;
@@ -107,7 +128,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     link.session.onLocked(options.locked);
     link.session.onClose(() => {
       if (relay !== link || signal.aborted) return;
-      relay = undefined; link.close();
+      relay = relayProof = undefined; link.close();
       // The first drop redials at once; consecutive short-lived relays wait 1 s, 2 s, 4 s ... up to the cap.
       shortDrops = Date.now() - relayOpenedAt >= STABLE_RELAY_MS ? 1 : shortDrops + 1;
       relayBackoffMs = shortDrops <= 1 ? 0 : Math.min(MAX_RELAY_BACKOFF_MS, 1000 * 2 ** (shortDrops - 2));
@@ -146,7 +167,9 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           ended = true;
           if (direct !== next || signal.aborted) return;
           direct = undefined; endSilence();
-          options.changed(relay ? 'Encrypted relay' : 'Reconnecting'); schedule(1000);
+          options.changed(relay ? 'Encrypted relay' : 'Reconnecting');
+          if (relayProof) options.interrupted?.(true);
+          schedule(1000);
         });
         if (options.prepare) {
           preparing = next;
@@ -177,9 +200,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   }
   const wake = () => {
     if (document.hidden || signal.aborted) return;
-    if (Date.now() >= unlockUntil) options.locked();
+    if (Date.now() >= unlockUntil) { options.locked(); return; }
     // Resuming keeps a pending relay backoff; it only cuts short an idle wait while connected.
-    else schedule(relay ? 0 : Math.max(0, dueAt - Date.now()));
+    schedule(relay ? 0 : Math.max(0, dueAt - Date.now()));
+    prove();
   };
   const socketOver = (session: BrowserSession, pairId: string): WebSocketLike => {
     let inner: SessionSocket | undefined;
