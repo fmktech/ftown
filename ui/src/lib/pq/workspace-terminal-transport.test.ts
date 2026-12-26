@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalTransportApi } from '../direct-transport/contract';
+import { InputConfirmation } from '../direct-transport/input-confirmation';
 import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-transport';
 import { NOTICE_MIN_MS } from './input-notices';
 import { AGAIN_MS, HANDOVER_MS, QUICK_MS, SETTLE_MS, WorkspaceTerminalTransport } from './workspace-terminal-transport';
@@ -133,18 +134,21 @@ describe('a planned change of connection', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   function planned() {
-    const router = new WorkspaceTerminalTransport(), asked: ((settled: boolean) => void)[] = [], wire: string[] = [], onInputEvent = vi.fn();
+    const router = new WorkspaceTerminalTransport(), asked: ((settled: boolean) => void)[] = [], questions: ((answered: boolean) => void)[] = [], wire: string[] = [], onInputEvent = vi.fn();
     const bridge = (name: string) => {
       let mode: 'connecting' | 'local' = name === 'old' ? 'local' : 'connecting', changed: (id: string, mode: 'local') => void = () => {};
       return { ...connectedBridge('a'), sendInput: vi.fn((_id: string, data: string) => { wire.push(`${name} ${data}`); }), getMode: () => mode,
         onModeChange: (cb: typeof changed) => { changed = cb; return () => {}; }, attached: () => { mode = 'local'; changed('s', 'local'); } };
     };
-    const old = { ...bridge('old'), inputSettled: () => new Promise<boolean>(resolve => { asked.push(resolve); }) }, next = bridge('new');
+    const old = { ...bridge('old'), inputSettled: () => new Promise<boolean>(resolve => { asked.push(resolve); }),
+      outputSettled: () => new Promise<boolean>(resolve => { questions.push(resolve); }) }, next = bridge('new');
     router.add('a', old); router.subscribeTerminal('s', 'a', { onScreen() {}, onOutput() {}, onInputEvent });
     const change = vi.fn(() => router.add('a', next));
     /** The old connection's answer: is everything typed so far confirmed? */
     const settle = async (settled = true) => { asked.shift()!(settled); await vi.advanceTimersByTimeAsync(0); };
-    return { router, asked, settle, wire, onInputEvent, old, next, bridge, change, type: (...input: string[]) => { for (const data of input) router.sendInput('s', data); } };
+    /** The old connection's answer to one question, while newer input is on its way. */
+    const answer = async () => { questions.pop()!(true); await vi.advanceTimersByTimeAsync(0); };
+    return { router, asked, settle, answer, wire, onInputEvent, old, next, bridge, change, type: (...input: string[]) => { for (const data of input) router.sendInput('s', data); } };
   }
 
   it('sends each input once and in order: first over the old connection, then over the new one', async () => {
@@ -185,10 +189,10 @@ describe('a planned change of connection', () => {
   it('goes on typing over the old connection until that has shown to be quick', async () => {
     const c = planned(); void c.router.handover('a', c.change);
     c.type('1'); expect(c.wire).toEqual(['old 1']);
-    await vi.advanceTimersByTimeAsync(QUICK_MS); await c.settle(); // too slow to hold anything for
+    await vi.advanceTimersByTimeAsync(QUICK_MS); await c.answer(); // too slow to hold anything for
     c.type('2'); expect(c.wire).toEqual(['old 1', 'old 2']); expect(c.change).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(QUICK_MS); await c.settle(); c.type('3'); expect(c.wire).toHaveLength(2);
-    await c.settle(); c.next.attached(); expect(c.wire).toEqual(['old 1', 'old 2', 'new 3']);
+    await vi.advanceTimersByTimeAsync(QUICK_MS - 1); await c.answer(); c.type('3'); expect(c.wire).toHaveLength(2);
+    c.asked.splice(0, 2); await c.settle(); c.next.attached(); expect(c.wire).toEqual(['old 1', 'old 2', 'new 3']);
     c.router.dispose();
   });
 
@@ -200,6 +204,29 @@ describe('a planned change of connection', () => {
     await vi.advanceTimersByTimeAsync(AGAIN_MS); await c.settle(); c.type('4'); await c.settle(); c.next.attached();
     expect(c.wire).toEqual(['old 1', 'old 2', 'old 3', 'new 4']); expect(c.onInputEvent).not.toHaveBeenCalled();
     c.router.dispose();
+  });
+
+  it.each([[8, 150], [8, 300], [8, 600], [30, 300], [30, 600], [3, 1_500], [30, 1_500]])('changes under a person who types %i keys a second without a pause, at %i ms there and back', async (keys, trip) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    const router = new WorkspaceTerminalTransport(), arrived: string[] = [], events: string[] = [];
+    const line = () => {
+      let open = true, notify: (event: never) => void = () => {};
+      const inputs = new InputConfirmation(reply => { setTimeout(() => { if (open) reply(); }, trip); }, event => { notify(event as never); });
+      return { ...connectedBridge('a'), subscribeTerminal: vi.fn((_id: string, _bridge: string, h: { onInputEvent?(event: never): void }) => { notify = e => h.onInputEvent?.(e); return () => {}; }),
+        sendInput: vi.fn((id: string, data: string) => { setTimeout(() => { if (open) arrived.push(data); }, trip / 2); inputs.sent(id); }), getMode: () => 'local' as const,
+        inputSettled: () => inputs.settled(), outputSettled: () => new Promise<boolean>(resolve => { setTimeout(() => resolve(open), trip); }), dispose: vi.fn(() => { open = false; inputs.end(); }) };
+    };
+    const old = line(), next = line(); router.add('a', old);
+    router.subscribeTerminal('s', 'a', { onScreen() {}, onOutput() {}, onInputEvent: event => { if (event === 'lost' || event === 'unsent') events.push(event); } });
+    let typed = 0, changedAt = 0; const typing = setInterval(() => { router.sendInput('s', String(typed++)); }, 1_000 / keys);
+    await vi.advanceTimersByTimeAsync(2_000); const start = Date.now();
+    void router.handover('a', () => { changedAt = Date.now(); router.add('a', next); });
+    await vi.advanceTimersByTimeAsync(40_000); clearInterval(typing); await vi.advanceTimersByTimeAsync(5_000);
+    expect(changedAt).toBeGreaterThan(0); // at the latest in the first pause
+    expect(arrived).toEqual(Array.from({ length: typed }, (_, i) => String(i))); expect(events).toEqual([]);
+    if (trip < QUICK_MS) expect(changedAt - start).toBeLessThan(3 * trip); // a slower one waits for a pause
+    else expect(changedAt - start).toBeGreaterThanOrEqual(40_000);
+    router.dispose();
   });
 
   it('gives held input back when the new connection ends before the change', async () => {

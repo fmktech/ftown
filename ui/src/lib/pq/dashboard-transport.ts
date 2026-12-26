@@ -95,6 +95,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       options.interrupted?.(false);
     }, () => undefined);
   };
+  const limitPreparation = () => {
+    const alone = preparing;
+    if (alone) setTimeout(() => { if (preparing === alone && !relay) alone.close(); }, PREPARE_ALONE_MS);
+  };
   const adopt = (link: DeviceConnection) => {
     relay = link;
     reachedOverRelay(silence); // the computer has just proved itself over it
@@ -108,8 +112,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       relayBackoffMs = shortDrops <= 1 ? 0 : Math.min(MAX_RELAY_BACKOFF_MS, 1000 * 2 ** (shortDrops - 2));
       restoreRelay = true; retryMs = 1000;
       if (!direct) options.changed('Reconnecting');
-      const alone = preparing;
-      if (alone) setTimeout(() => { if (preparing === alone) alone.close(); }, PREPARE_ALONE_MS);
+      limitPreparation();
       schedule(relayBackoffMs);
     });
   };
@@ -146,6 +149,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         });
         if (options.prepare) {
           preparing = next;
+          if (!relay) limitPreparation();
           try { await options.prepare(pairId => socketOver(next, pairId)); } catch (error) { next.close(); throw error; } finally { preparing = undefined; }
         }
         const change = () => {

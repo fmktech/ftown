@@ -256,7 +256,7 @@ export class WorkspaceDashboard {
       prepare: async socket => {
         if (!owner.client) return;
         const next = terminalOver(owner.client, socket);
-        if (await next.open(id) && !signal.aborted) { prepared = next; return; }
+        if (await next.open(id) && !signal.aborted) { prepared?.dispose(); prepared = next; return; }
         next.dispose();
         throw new Error('The terminal connection did not open');
       },

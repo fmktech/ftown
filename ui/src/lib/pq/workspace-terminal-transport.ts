@@ -34,8 +34,9 @@ export const HANDOVER_MS = 2_000;
 export const QUICK_MS = 1_000;
 /** An old connection that confirms nothing for this long is taken for dead. */
 export const SETTLE_MS = 15_000;
-/** Pause after a change that was given up. */
+/** Pause after a change that was given up. It doubles each time, up to the longest. */
 export const AGAIN_MS = 3_000;
+const AGAIN_MAX_MS = 60_000;
 
 const pause = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 async function within(answer: Promise<boolean>, ms: number): Promise<boolean | 'late'> {
@@ -284,21 +285,26 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   /**
    * Changes a working connection for another one, already opened, without reordering input: what was typed before arrives over the old
    * connection first; what is typed meanwhile, keys and pastes alike, is held in its order and goes over the new one. Held input is
-   * sent once or not at all. Input is held only when the old connection has just answered quickly, as it also does while nobody types:
-   * a key held for long could answer another question. `usable`: whether the new connection still stands. Ends without a change if not.
+   * sent once or not at all. Input is held only at a moment when all of it has arrived, or when the old connection has just answered
+   * quickly: a key held for long could answer another question. `usable`: whether the new connection still stands. Ends without a change if not.
    */
   async handover(bridgeId: string, change: () => void, usable: () => boolean = () => true): Promise<void> {
-    while (usable()) {
+    for (let again = AGAIN_MS; usable();) {
       const from = this.bridges.get(bridgeId)?.transport;
       if (!from || this.handovers.has(bridgeId)) { change(); return; }
       const asked = performance.now();
-      const answer = await within(from.inputSettled?.(bridgeId) ?? Promise.resolve(true), SETTLE_MS);
+      const arrived = from.inputSettled?.(bridgeId) ?? Promise.resolve(true);
+      // While somebody types there may never be a moment without input on its way, so one question is asked as well.
+      const answered = from.outputSettled?.(bridgeId);
+      const answer = await within(answered ? Promise.race([arrived, answered]) : arrived, SETTLE_MS);
       if (!usable()) return;
       // Ended, or as good as ended: the new one stands ready.
       if (answer !== true) { change(); return; }
-      if (performance.now() - asked >= QUICK_MS) { await pause(QUICK_MS); continue; }
+      // Too slow to hold anything for. The next look finds a pause in typing at once.
+      if (performance.now() - asked >= QUICK_MS) continue;
       if (await this.holdAndChange(bridgeId, from, change, usable)) return;
-      await pause(AGAIN_MS);
+      await pause(again);
+      again = Math.min(2 * again, AGAIN_MAX_MS);
     }
   }
 

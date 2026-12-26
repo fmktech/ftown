@@ -192,17 +192,19 @@ it.each(['prepare', 'handover'] as const)('closes a direct connection that is no
   try { await vi.advanceTimersByTimeAsync(1); expect(direct.close).toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled(); } finally { controller.abort(); }
 });
 
-it('dials the relay again soon when it ends while a direct connection does not get ready', async () => {
+it.each(['before', 'during'])('dials the relay again soon when it ends %s the preparation of a direct connection that does not get ready', async when => {
   vi.useFakeTimers();
   const controller = new AbortController(), unlockState = { unlocked: true, until: Date.now() + 900_000 }, reconnect = vi.fn(() => new Promise<never>(() => {}));
   vi.mocked(openDirectCarrier).mockResolvedValueOnce({ onInterrupted() {} } as never).mockReturnValue(new Promise(() => {}));
-  let drop!: () => void, fail!: (error: Error) => void;
+  let drop!: () => void, fail: (error: Error) => void = () => {}; const carrier = Promise.withResolvers<never>();
+  if (when === 'before') vi.mocked(openDirectCarrier).mockReset().mockReturnValueOnce(carrier.promise).mockReturnValue(new Promise(() => {}));
   const direct = { unlockState, onLocked() {}, onClose() {}, close: vi.fn(() => fail(new Error('closed'))) };
   workspaceDashboardTransport({ close() {}, session: { unlockState, onLocked() {}, onClose(fn: () => void) { drop = fn; } }, authenticate: async () => direct } as unknown as DeviceConnection, controller.signal,
     { reconnect, changed() {}, locked() {}, unavailable() {}, prepare: () => new Promise((_resolve, reject) => { fail = reject; }) });
   try {
-    await vi.advanceTimersByTimeAsync(20_000); expect(direct.close).not.toHaveBeenCalled();
-    drop(); await vi.advanceTimersByTimeAsync(PREPARE_ALONE_MS + 1); expect(direct.close).toHaveBeenCalled();
+    if (when === 'during') await vi.advanceTimersByTimeAsync(10_000); else await vi.advanceTimersByTimeAsync(1);
+    expect(direct.close).not.toHaveBeenCalled(); drop();
+    carrier.resolve({ onInterrupted() {} } as never); await vi.advanceTimersByTimeAsync(PREPARE_ALONE_MS + 1); expect(direct.close).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000); expect(reconnect).toHaveBeenCalledOnce();
   } finally { controller.abort(); }
 });
