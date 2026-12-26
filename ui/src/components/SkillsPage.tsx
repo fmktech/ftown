@@ -64,7 +64,7 @@ function StateLabel({ many, ...stated }: Stated & { /** Letters instead of words
 
 /** From this many computers on a column has room for a sign only. */
 const MANY = 4;
-const SIGNS: ReadonlyArray<[mark: string, text: string]> = [["✓", "OK"], ["≠", "Differs; the letter is the version"], ["–", "Missing"], ["!", "Broken"], ["?", "Not compared"], ["·", "Not known"]];
+const SIGNS: ReadonlyArray<[mark: string, text: string]> = [["✓", "OK"], ["≠", "Differs; the letter is the version"], ["–", "Not there"], ["!", "Broken"], ["?", "Not compared"], ["·", "Not known"]];
 /** What the signs in these rows mean. A screen reader reads the words in each cell instead. */
 function Signs({ rows, shown }: { rows: readonly SkillRow[]; shown: readonly SkillComputer[] }) {
   const ids = new Set(shown.map(computer => computer.id));

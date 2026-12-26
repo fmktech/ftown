@@ -63,7 +63,7 @@ it("shows a sign for each of many computers, with its words for a screen reader 
   expect(hover(screen.getByRole("button", { name: /^bad/ }).closest("tr")!.querySelector("td[data-state=broken]")!)).toBe("Laptop.local: Broken: link target is gone");
   // Only the signs that are there, and not for a screen reader, which has the words.
   const signs = container.querySelector(".skills-signs[aria-hidden]")!;
-  expect(signs.textContent).toBe("✓ OK≠ Differs; the letter is the version– Missing! Broken");
+  expect(signs.textContent).toBe("✓ OK≠ Differs; the letter is the version– Not there! Broken");
   fireEvent.click(screen.getByRole("button", { name: /Differs/ }));
   expect(container.querySelector(".skills-signs")!.textContent).toBe("≠ Differs; the letter is the version");
   // One computer has room for words.

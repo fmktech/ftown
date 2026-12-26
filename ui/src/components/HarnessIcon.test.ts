@@ -45,6 +45,10 @@ describe("HarnessIcon", () => {
   ] satisfies Array<[ShellType, string]>)("labels the %s harness", (harness, label) => {
     expect(harnessLabel(harness)).toBe(label);
     render(createElement(HarnessIcon, { harness }));
-    expect(screen.getByRole("img", { name: `${label} agent` }).getAttribute("data-harness-icon")).toBe(harness);
+    const icon = screen.getByRole("img", { name: `${label} agent` });
+    expect(icon.getAttribute("data-harness-icon")).toBe(harness);
+    // WebKit draws an svg without a size of its own as 0 x 0 when its box stands in a flex row.
+    const svg = icon.querySelector("svg");
+    if (svg) expect([svg.getAttribute("width"), svg.getAttribute("height")]).toEqual(["100%", "100%"]);
   });
 });

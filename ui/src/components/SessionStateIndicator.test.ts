@@ -21,6 +21,12 @@ describe("SessionStateIndicator", () => {
     expect(container.textContent).toBe("");
   });
 
+  it("gives the sign for a question a size of its own, which WebKit needs in a flex row", () => {
+    const { container } = render(createElement(SessionStateIndicator, { status: "running", needsInput: true }));
+    const svg = container.querySelector("svg")!;
+    expect([svg.getAttribute("width"), svg.getAttribute("height")]).toEqual(["100%", "100%"]);
+  });
+
   it("spins while the agent is doing work", () => {
     render(createElement(SessionStateIndicator, { status: "running", activity: "thinking" }));
     expect(screen.getByRole("status", { name: "Thinking" }).className).toContain("animate-spin");
