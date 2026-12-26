@@ -95,9 +95,20 @@ it("offers to keep or remove a skill that was removed on one computer and change
   press("Keep it");
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "here" }));
   press("Cancel");
-  press("Delete it everywhere");
-  await screen.findByRole("dialog", { name: "Delete “pdf” everywhere?" });
+  press("Delete it");
+  await screen.findByRole("dialog", { name: "Delete “pdf” on every computer that syncs it?" });
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "a" }));
+});
+
+it("says that a computer removed it, also when only another one that is not on its list can tell", async () => {
+  // Laptop removed it, Server is not on that list. Desk sees both sides, but may only be looked at.
+  const requests = open({ a: [], b: [skill("2", sync([{ id: "a", state: "conflict", removed: "there" }, { id: "c", state: "same" }]))], c: [skill("2", sync([{ id: "a", state: "different" }, { id: "b", state: "same" }]))] }, { b: { control: false }, c: { control: false } });
+  await openSkill();
+  expect(screen.queryByText(/has another skill of this name/)).toBeNull();
+  expect(screen.getAllByText("Keep it or delete it?")).toHaveLength(1);
+  expect(screen.getByText(/^Removed on Laptop, but changed on (Desk and Server|Server and Desk)/)).toBeTruthy();
+  press("Delete it");
+  await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "a", pick: "here" }));
 });
 
 it("shares with chosen computers, and never with none", async () => {

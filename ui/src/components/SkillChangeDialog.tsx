@@ -252,7 +252,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     else if (!undecided && !nobody) void look(from, chosen, { computers: next });
   };
   const chooseEnd = (next: boolean) => { setEverywhere(next); void look(undefined, undefined, next ? { everywhere: true } : {}); };
-  const heads = picking ? ends ? `Delete “${name}” everywhere?` : removed ? `Keep “${name}”?` : `Keep the “${name}” of ${keep === "here" ? computer.name : other!.name}?`
+  const heads = picking ? ends ? `Delete “${name}” on every computer that syncs it?` : removed ? `Keep “${name}”?` : `Keep the “${name}” of ${keep === "here" ? computer.name : other!.name}?`
     : backup ? kind === "diff" ? `“${name}”: now and on ${backup.date}` : `${backup.removed || backup.back ? "Bring back" : "Use"} the “${name}” of ${backup.date}?`
     : action.kind === "diff" && other ? `“${name}” on ${computer.name} and ${other.name}` : TITLE[action.kind as SkillChange | "diff"](name, computer.name);
   const intro = picking ? ends ? "It was changed on one computer after it was deleted on another. The change is kept in a backup." : "It becomes the version of every computer that syncs this skill." : kind === "diff" ? "" : backup?.back ? "It goes back to exactly these places, and is not shared." : backup ? action.shared ? "It takes the place of the present version, which is kept as an earlier one." : "ftown puts it back and links it for your harnesses. What it replaces is kept." : INTRO[kind];
