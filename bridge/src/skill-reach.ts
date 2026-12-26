@@ -44,8 +44,14 @@ export function setChoice(reach: Reach, homes: ReadonlyArray<readonly string[]>,
 export const dropComputers = (reach: Reach, ids: readonly string[], set: Numbered): Reach =>
   ({ ...reach, on: reach.on.flatMap(entry => { const left = entry.for.filter(one => !ids.includes(one)); return left.length === entry.for.length ? [entry] : left.length ? [{ ...entry, for: left, set: [set] }] : []; }) });
 
+/** Two people said the same for later computers: it holds only for the lists of both. One who said it for all others counts before that. */
+const laterOf = (rests: Array<Reach['rest']>): Pick<Reach['rest'], 'later'> => {
+  const lists = rests.map(rest => rest.later);
+  if (lists.some(list => list === undefined)) return {};
+  return { later: sorted((lists as Choice[]).reduce((one, two) => one === 'all' ? two : two === 'all' ? one : one.filter(id => two.includes(id)))) };
+};
 /** A choice with the version it belongs to. */
-export interface ReachOf { reach: Reach; version: Counters }
+export interface ReachOf { reach: Reach; version: Counters; /** Its list, when it is known. */ computers?: Choice }
 const covers = (version: Counters, { key, n }: Numbered) => Object.hasOwn(version, key) && version[key] >= n;
 const nameOf = ({ key, n }: Numbered) => `${key} ${n}`;
 /** Each number once, in one order. */
@@ -55,6 +61,8 @@ const alive = (set: Numbered[], there: Numbered[], version: Counters) => { const
 /**
  * One choice out of two made apart, the same whichever side does it. Each computer counts for itself: the later choice for it wins, and one that
  * a version covers and no longer has was taken away. `asks`: two people chose differently for these. `homes`: ids known to be bridges on one home.
+ * What only stayed as it was (`kept`) says nothing against a choice for that computer, but it is no answer to one for all others either; and a choice
+ * for later computers says nothing of those that came onto the other list meanwhile. Then a person is asked, so that nobody loses or gets it unsaid.
  * `settle`: a person answered with the side of `a`; where the two differ its choice counts, with this number.
  */
 export function joinReach(a: ReachOf, b: ReachOf, homes: ReadonlyArray<readonly string[]> = [], settle?: Numbered): { reach: Reach } | { asks: Array<string[] | 'rest'> } {
@@ -69,18 +77,27 @@ export function joinReach(a: ReachOf, b: ReachOf, homes: ReadonlyArray<readonly 
     const met = groups.filter(group => group.some(other => other.for.some(one => near.has(one))));
     groups.splice(0, groups.length, ...groups.filter(group => !met.includes(group)), [...met.flat(), entry]);
   }
-  const on = groups.map((group): Entry => {
-    const ids = [...new Set(group.flatMap(entry => entry.for))].sort();
+  const [mine, theirs] = [a.reach.rest, b.reach.rest], [here, there] = [alive(mine.set, theirs.set, b.version), alive(theirs.set, mine.set, a.version)];
+  const on = groups.map((all): Entry => {
+    const ids = [...new Set(all.flatMap(entry => entry.for))].sort(), said = all.filter(entry => !entry.kept), group = said.length ? said : all, set = numbers(...all.map(entry => entry.set));
+    if (!said.length) {
+      // `other`: the choice for all others that a person made on the other side, without knowing of this.
+      const isMine = all.some(entry => own.includes(entry)), both = isMine && all.some(entry => !own.includes(entry)), other = both ? undefined : isMine ? there.length && !theirs.later ? theirs.choice : undefined : here.length && !mine.later ? mine.choice : undefined;
+      if (other && !same(other, all[0].choice)) {
+        if (settle) return { for: ids, choice: tidy(isMine ? all[0].choice : mine.choice), set: [settle] };
+        asks.push(ids);
+      }
+    }
     if (group.some(entry => !same(entry.choice, group[0].choice))) {
       if (settle) return { for: ids, choice: tidy((group.find(entry => own.includes(entry)) ?? group[0]).choice), set: [settle] };
       asks.push(ids);
     }
-    return { for: ids, choice: tidy(group[0].choice), set: numbers(...group.map(entry => entry.set)) };
+    return { for: ids, choice: tidy(group[0].choice), set, ...(!said.length && { kept: true as const }) };
   });
-  const [mine, theirs] = [a.reach.rest, b.reach.rest], [here, there] = [alive(mine.set, theirs.set, b.version), alive(theirs.set, mine.set, a.version)];
-  const differ = here.length > 0 && there.length > 0 && !same(mine.choice, theirs.choice);
+  const grew = (later: Choice | undefined, list: Choice | undefined) => later !== undefined && later !== 'all' && list !== undefined && (list === 'all' || list.some(id => !later.includes(id)));
+  const differ = !same(mine.choice, theirs.choice) && ((here.length > 0 && there.length > 0) || (here.length > 0 && grew(mine.later, b.computers)) || (there.length > 0 && grew(theirs.later, a.computers)));
   if (differ && !settle) asks.unshift('rest');
-  const rest = differ && settle ? { choice: tidy(mine.choice), set: [settle] } : { choice: tidy(here.length ? mine.choice : theirs.choice), set: here.length || there.length ? numbers(here, there) : numbers(mine.set, theirs.set) };
+  const rest: Reach['rest'] = differ && settle ? { choice: tidy(mine.choice), set: [settle] } : { choice: tidy(here.length ? mine.choice : theirs.choice), set: here.length || there.length ? numbers(here, there) : numbers(mine.set, theirs.set), ...laterOf(here.length && !there.length ? [mine] : there.length && !here.length ? [theirs] : [mine, theirs]) };
   return asks.length ? { asks } : { reach: { rest, on: inOrder(on) } };
 }
 
@@ -101,7 +118,7 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 export function marker(reach: Reach): string {
   const known = markers.get(reach);
   if (known) return known;
-  const { rest, on } = reach, made = MARK + digest([[plain(rest.choice), numbers(rest.set).map(nameOf)], ...inOrder(on).map(entry => [entry.for, plain(entry.choice), numbers(entry.set).map(nameOf)])]);
+  const { rest, on } = reach, made = MARK + digest([[plain(rest.choice), numbers(rest.set).map(nameOf), ...rest.later ? [sorted(rest.later)] : []], ...inOrder(on).map(entry => [entry.for, plain(entry.choice), numbers(entry.set).map(nameOf), ...entry.kept ? ['kept'] : []])]);
   markers.set(reach, made);
   return made;
 }
@@ -109,7 +126,13 @@ export const markerIn = (accounts: 'all' | readonly string[]): string | undefine
 /** What was chosen, without who chose it and when: for the mark of a counted number. */
 export const reachContent = ({ rest, on }: Reach): unknown => [plain(rest.choice), ...inOrder(on).map(entry => [entry.for, plain(entry.choice)])];
 
-/** The two lists that an ftown before 0.30.139 knows: what all these choices have in common, so it can get less than chosen but never more. */
+/** What a page has seen of a version: whom it is for. Two versions with the same content have the same one, whoever counted them. */
+export const contentMark = (version: { computers: Choice; harnesses: Choice; accounts: Choice; reach?: Reach }): string => {
+  const choice = choiceOfVersion(version);
+  return digest([sorted(version.computers), choice.kind, choice.kind === 'known' ? reachContent(choice.reach) : choice.kind === 'plain' ? [sorted(version.harnesses), sorted(version.accounts)] : null]);
+};
+
+/** The two lists that an ftown before 0.30.140 knows: what all these choices have in common, so it can get less than chosen but never more. */
 export function oldLists(choices: readonly Allowed[]): { harnesses: Choice; accounts: Choice } {
   const common = (lists: Choice[]): Choice => lists.reduce((one, two) => one === 'all' ? two : two === 'all' ? one : one.filter(item => two.includes(item)), 'all');
   const harnesses = common(choices.map(choice => choice.harnesses));
@@ -130,24 +153,29 @@ export function allowedHere(reach: Reach, ids: readonly string[]): Allowed | und
   const [first = reach.rest.choice, ...more] = reach.on.filter(entry => entry.for.some(one => ids.includes(one))).map(entry => entry.choice ?? reach.rest.choice);
   return more.every(choice => same(choice, first)) ? first : undefined;
 }
+/** What is chosen. `later`: `rest` is only for computers added after this list. `kept`: nobody chose it, it stays as it was. */
+export interface Wish { rest?: Allowed; later?: Choice; on: Array<SkillPerComputer['on'][number] & { kept?: true }> }
 /** The reach after a person chose: only what is different gets the new number. `from`: the present one, or what counted for all computers until now. */
-export function chosenReach(from: Reach | Allowed, { rest, on }: { rest?: Allowed; on: SkillPerComputer['on'] }, set: Numbered): Reach {
+export function chosenReach(from: Reach | Allowed, { rest, later, on }: Wish, set: Numbered): Reach {
   let reach: Reach = 'rest' in from ? from : { rest: { choice: tidy(from), set: [set] }, on: [] };
-  if (rest && !same(rest, reach.rest.choice)) reach = { ...reach, rest: { choice: tidy(rest), set: [set] } };
-  for (const { for: ids, choice } of on) {
+  // What a person says for all others also holds where nobody had chosen, and for later computers only until now.
+  if (rest && !later) for (const entry of reach.on.filter(entry => entry.kept && !on.some(other => other.for.some(id => entry.for.includes(id))))) reach = setChoice(reach, [entry.for], null, set);
+  if (rest && (!same(rest, reach.rest.choice) || (reach.rest.later && !later))) reach = { ...reach, rest: { choice: tidy(rest), set: [set], ...(later && { later: sorted(later) }) } };
+  for (const { for: ids, choice, kept } of on) {
     const entry = reach.on.find(entry => ids.some(one => entry.for.includes(one)));
-    if (entry ? same(entry.choice, choice) && ids.every(one => entry.for.includes(one)) : choice === null) continue;
+    if (entry ? same(entry.choice, choice) && !(entry.kept && !kept) && ids.every(one => entry.for.includes(one)) : choice === null) continue;
     reach = setChoice(reach, [ids], tidy(choice), set);
+    if (kept) reach = { ...reach, on: reach.on.map(entry => entry.for.includes(ids[0]) ? { ...entry, kept } : entry) };
   }
   return reach;
 }
 /** A choice only for computers that are added after this: every place on the list that followed the rest until now gets that as a choice of its own. */
-export function withLater(from: Reach | Allowed, { rest, later, on }: { rest?: Allowed; later?: Allowed; on: SkillPerComputer['on'] }, places: readonly string[][]): { rest?: Allowed; on: SkillPerComputer['on'] } {
+export function withLater(from: Reach | Allowed, { rest, later, on }: { rest?: Allowed; later?: Allowed; on: SkillPerComputer['on'] }, places: readonly string[][], before: Choice = 'all'): Wish {
   if (!later) return { ...(rest && { rest }), on };
   const reach: Reach | undefined = 'rest' in from ? from : undefined, now = reach ? reach.rest.choice : from as Allowed;
   if (same(now, later)) return { on };
   const has = (entries: ReadonlyArray<{ for: string[]; choice: Allowed | null }>, ids: readonly string[]) => entries.some(entry => entry.choice && entry.for.some(id => ids.includes(id)));
-  return { rest: later, on: [...on, ...places.filter(ids => !has(on, ids) && !has(reach?.on ?? [], ids)).map(ids => ({ for: ids, choice: now }))] };
+  return { rest: later, later: before, on: [...on, ...places.filter(ids => !has(on, ids) && !has(reach?.on ?? [], ids)).map(ids => ({ for: ids, choice: now, kept: true as const }))] };
 }
 /** Accounts were chosen on computers that the skill does not go to. */
 export class NotOnList extends SkillRefused { constructor(skill: string, readonly places: string[][], nameOf: (id: string) => string = id => id) { const names = places.map(ids => ids.map(nameOf).join(' and ')).join(', ');
@@ -155,7 +183,7 @@ export class NotOnList extends SkillRefused { constructor(skill: string, readonl
 /** What a person's answer makes of two choices of which a number was counted twice: that of `a`, new wherever the other one differs. */
 export function settledReach(a: Reach, b: Reach, set: Numbered): Reach {
   const there = (entry: Entry) => b.on.find(other => other.for.join() === entry.for.join());
-  return { rest: same(a.rest.choice, b.rest.choice) ? a.rest : { ...a.rest, set: [set] }, on: a.on.map(entry => { const other = there(entry); return other && same(other.choice, entry.choice) ? entry : { ...entry, set: [set] }; }) };
+  return { rest: same(a.rest.choice, b.rest.choice) ? a.rest : { choice: a.rest.choice, set: [set] }, on: a.on.map(entry => { const other = there(entry); return other && same(other.choice, entry.choice) ? entry : { for: entry.for, choice: entry.choice, set: [set] }; }) };
 }
 /** What a page or command line shows of it. */
 export const perComputer = ({ rest, on }: Reach): SkillPerComputer => ({ rest: rest.choice, on: on.map(({ for: ids, choice }) => ({ for: ids, choice })) });

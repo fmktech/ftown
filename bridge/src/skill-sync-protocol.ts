@@ -30,9 +30,11 @@ const computer = z.string().min(1).max(200);
 /** The number with which it was chosen; several when people made the same choice apart, so that it goes only when all of them are taken back. */
 const setSchema = z.array(z.object({ key: counterKey, n: z.number().int().positive().max(1e12) })).min(1).max(100);
 export const reachSchema = z.object({
-  /** For every computer without a choice of its own, also one added later. */ rest: z.object({ choice: skillAllowedSchema, set: setSchema }),
+  /** For every computer without a choice of its own, also one added later. */ rest: z.object({ choice: skillAllowedSchema, set: setSchema,
+    /** It was only said for computers added later: the list of that moment. Whoever is on another list without a choice of its own was not thought of. */ later: z.union([z.literal('all'), z.array(computer).max(1_000)]).optional() }),
   /** `for`: more than one id when several bridges use one home. Without a choice: as the rest. */
-  on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema.nullable(), set: setSchema })).max(1_000),
+  on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema.nullable(), set: setSchema,
+    /** Nobody chose it: it is what this computer had when others were chosen for later. */ kept: z.literal(true).optional() })).max(1_000),
 }).refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
 export type Reach = z.infer<typeof reachSchema>;
 /** Of one version: the newest numbers of each key, and all of them together. */
@@ -60,7 +62,7 @@ export const versionFields = {
   harnesses: choice, accounts: choice,
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
-  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.139 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
+  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.140 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
 };
 export const versionSchema = z.object({ name, ...versionFields, /** The choice for each computer that belongs to it is left out: whoever reads this said that it has it. */ reachKnown: z.literal(true).optional().catch(undefined),
   /** Choices that belong to versions of other computers which could not send them themselves. */ passed: z.array(reachSchema).max(20).optional().catch(undefined) });

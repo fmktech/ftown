@@ -1,4 +1,4 @@
-import { PER_COMPUTER_MARK, SKILLS_PER_COMPUTER_SINCE, type Skill, type SkillAllowed, type SkillHarnessInfo, type SkillPerComputer, type SkillSyncState, type SkillChange, type SkillChangeAnswer, type SkillInventory, type SkillSource, type SkillState, type SkillReach } from './skills-protocol.js';
+import { PER_COMPUTER_MARK, SKILL_UNSHOWN, SKILLS_PER_COMPUTER_SINCE, type Skill, type SkillAllowed, type SkillHarnessInfo, type SkillPerComputer, type SkillSyncState, type SkillChange, type SkillChangeAnswer, type SkillInventory, type SkillSource, type SkillState, type SkillReach } from './skills-protocol.js';
 
 /** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
 export interface SkillComputer {
@@ -181,6 +181,16 @@ export function skillGoesToLines({ bridgeId, goesTo, sync }: Pick<SkillChangeAns
 /** The choices of two computers that differ, one line for each place they are about. */
 export const skillChoiceLines = (choices: NonNullable<NonNullable<Skill['sync']>['states'][number]['choices']>, { nameOf, harnessOf, infoOf }: SkillNames): Array<{ place: string; here: string; there: string }> =>
   choices.map(({ for: ids, here, there }) => { const text = (allowed: SkillAllowed) => skillAllowedText(allowed, ids.length ? infoOf?.(ids[0]) : undefined, harnessOf); return { place: ids.length ? ids.map(nameOf).join(' and ') : 'computers added later', here: text(here), there: text(there) }; });
+const UNSHOWN_TEXT: Record<typeof SKILL_UNSHOWN[number], [one: string, more: string]> = {
+  keeps: ['keeps what it has', 'keep what they have'], later: ['gets what you choose for computers added later', 'get what you choose for computers added later'],
+  gets: ['gets it too, in all its harnesses and accounts', 'get it too, in all their harnesses and accounts'], stops: ['stops syncing it and keeps its copy', 'stop syncing it and keep their copies'],
+  deleted: ['deletes it too', 'delete it too'], version: ['gets this version too', 'get this version too'],
+};
+/** Who is not on the page, and what the change means there: a person agrees to that, too. */
+export const skillUnshownText = ({ unshown = [] }: Pick<NonNullable<SkillChangeAnswer['sync']>, 'unshown'>): string[] => unshown.map(({ names, more, what }) => {
+  const who = [...names, ...more ? [more === 1 ? 'one more computer that may have it' : `${more} more computers that may have it`] : []], text = who.length > 1 ? `${who.slice(0, -1).join(', ')} and ${who.at(-1)}` : who[0];
+  return `Not on this page: ${text}. ${names.length + more === 1 ? 'It' : 'They'} ${UNSHOWN_TEXT[what][names.length + more === 1 ? 0 : 1]}.`;
+});
 /** What a change means for other computers, before the user says yes. */
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
 export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
@@ -193,12 +203,12 @@ export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAns
     `Computers: ${skillComputersText(computers, nameOf, homes, goesTo)}.`,
     ...skillHomeText(sync, nameOf),
     ...sync.unsure?.length ? [`Not known whether ${skillPlaceNames(sync.unsure, nameOf, homes).join(', ')} can take this choice. An ftown before ${SKILLS_PER_COMPUTER_SINCE} gives the skill to fewer accounts, never to more.`] : [],
-    ...sync.unseen ? [`${sync.unseen === 1 ? 'One more computer' : `${sync.unseen} more computers`} had this skill, and this page does not show ${sync.unseen === 1 ? 'it. It gets' : 'them. They get'} what you chose for computers added later.`] : [],
+    ...skillUnshownText(sync),
     ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${skillPlaceNames(before.filter(id => !computers.includes(id)), nameOf, homes).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],
     'An edit on any of these computers reaches the others later without a question, new and changed scripts too. The version it replaces stays in the backup of each computer.',
   ];
-  if (everywhere) return [action === 'remove' ? `This deletes ${name} on every computer that syncs it (${skillComputersText(before ?? 'all', nameOf)}). Each keeps a backup; a computer that is off now follows when it is back.`
+  if (everywhere) return [...skillUnshownText(sync), action === 'remove' ? `This deletes ${name} on every computer that syncs it (${skillComputersText(before ?? 'all', nameOf)}). Each keeps a backup; a computer that is off now follows when it is back.`
     : `Every computer stops syncing it and keeps its copy (${skillComputersText(before ?? 'all', nameOf)}).`,
     ...action === 'remove' && keeps?.length ? [`${keeps.map(nameOf).join(', ')} ${keeps.length === 1 ? 'keeps its copy as its own: it is' : 'keep their copies as their own: they are'} not on the list of this skill.`] : []];
   return [`Only ${ends?.here ?? 'this computer'} stops syncing it; the others go on.`];

@@ -11,7 +11,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
 });
-const NEW = "0.30.139", digest = "d".repeat(64);
+const NEW = "0.30.140", digest = "d".repeat(64);
 const HARNESSES: Record<string, SkillInventory["harnesses"]> = {
   a: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "work", label: "Work" }, { id: "private", label: "Private" }] }, { id: "codex", known: true, installed: true, accounts: [{ id: "default" }] }],
   b: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "client", label: "Client North" }] }],
@@ -302,7 +302,7 @@ it("says of which computer nobody knows whether it can take the choice, and name
   const dialog = await change();
   fireEvent.click(box(dialog, "Claude on Laptop", "Private"));
   // The page knows the version of Studio itself.
-  expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.139 gives the skill to fewer accounts, never to more.");
+  expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.140 gives the skill to fewer accounts, never to more.");
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   expect((await dialog.findByText(/is not paired/)).textContent).toBe("Office is not paired with this computer, so it cannot be added from here.");
 });

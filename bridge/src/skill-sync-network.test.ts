@@ -12,6 +12,8 @@ import type { SkillChangeAnswer, SkillChangeRequest } from './skills-protocol.js
 export const skill = (body: string) => `---\nname: pdf\ndescription: d\n---\n${body}\n`;
 export const own = '.ftown/shared-skills/pdf/SKILL.md';
 
+/** Computers that a page shows; two on one home folder as a list. */
+export interface Shows { shows?: Array<string | string[]> }
 /** Any number of computers on a network a test can take apart. `D=A` is another bridge on the home folder of A. */
 /** `accounts`: of each computer, as `claude:work`. */
 export async function network(t: TestContext, ...names: string[]) { return networkWith(t, {}, ...names); }
@@ -49,10 +51,12 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
     boot();
     // Another bridge can still write in the same home.
     t.after(async () => { await Promise.all([...syncs.values()].map(one => one.close())); await rm(home, { recursive: true, force: true }); });
-    const request = async (value: SkillChangeRequest) => { const plan = await syncs.get(id)!.request(value) as SkillChangeAnswer; assert.deepEqual(plan.conflict, []); const done = await syncs.get(id)!.request({ ...value, expect: plan.digest }) as SkillChangeAnswer; assert.equal(done.done, true); return done; };
+    /** `shows`: the change comes from a page that shows these computers and has just read the list of this one. */
+    const seen = async <T extends Shows>({ shows, ...value }: T): Promise<Omit<T, 'shows'>> => shows ? { ...value, saw: { mark: (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.shared)?.sync?.mark ?? null, shows: shows.map(one => Array.isArray(one) ? one : [one]) } } : value;
+    const request = async (from: SkillChangeRequest & Shows) => { const value = await seen(from) as SkillChangeRequest; const plan = await syncs.get(id)!.request(value) as SkillChangeAnswer; assert.deepEqual(plan.conflict, []); const done = await syncs.get(id)!.request({ ...value, expect: plan.digest }) as SkillChangeAnswer; assert.equal(done.done, true); return done; };
     const read = (path: string) => readFile(join(home, path), 'utf8').then(text => text.replace(/^---[^]*---\n/, '').trim(), () => null);
-    return { id, home, write, serve: (from: string, body: SyncRequest) => syncs.get(id)!.serve(from, body), plan: (value: Omit<SkillChangeRequest, 'name'>) => syncs.get(id)!.request({ name: 'pdf', ...value }) as Promise<SkillChangeAnswer>, now: () => syncs.get(id)!.now(), tick: () => syncs.get(id)!.tick(),
-      share: (computers?: 'here' | 'all' | string[], more: Partial<SkillChangeRequest> = {}) => request({ action: 'share', name: 'pdf', ...(computers && { computers }), ...more }),
+    return { id, home, write, serve: (from: string, body: SyncRequest) => syncs.get(id)!.serve(from, body), plan: async (value: Omit<SkillChangeRequest, 'name'> & Shows) => await syncs.get(id)!.request({ name: 'pdf', ...await seen(value) } as SkillChangeRequest) as SkillChangeAnswer, now: () => syncs.get(id)!.now(), tick: () => syncs.get(id)!.tick(),
+      share: (computers?: 'here' | 'all' | string[], more: Partial<SkillChangeRequest> & Shows = {}) => request({ action: 'share', name: 'pdf', ...(computers && { computers }), ...more }),
       end: (action: 'unshare' | 'remove', everywhere = false) => request({ action, name: 'pdf', ...(everywhere && { everywhere: true as const }) }),
       pick: (pick: string) => request({ action: 'share', name: 'pdf', pick }),
       /** An edit wherever the skill is now, shared or not. */

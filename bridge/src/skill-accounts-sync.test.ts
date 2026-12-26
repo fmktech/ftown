@@ -11,6 +11,7 @@ const ACCOUNTS = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude
 const net = (t: TestContext, ...names: string[]) => networkWith(t, ACCOUNTS, ...names);
 const claude = (...accounts: string[]): SkillAllowed => ({ harnesses: ['claude'], accounts: { claude: accounts } });
 const none: SkillAllowed = { harnesses: [], accounts: {} };
+const everybody: SkillAllowed = { harnesses: 'all', accounts: {} };
 const on = (choices: Record<string, SkillAllowed | null>, rest?: SkillAllowed): Partial<SkillChangeRequest> => ({ chosen: { on: Object.entries(choices).map(([id, choice]) => ({ for: [id], choice })), ...(rest && { rest }) } });
 const reachIn = async (computer: { home: string }) => JSON.parse(await readFile(join(computer.home, '.ftown/shared-skills.json'), 'utf8')).sync.pdf;
 const quiet = async (...computers: Array<{ states: () => Promise<Record<string, string>> }>) => { for (const computer of computers) for (const state of Object.values(await computer.states())) assert.equal(state, 'same'); };
@@ -522,10 +523,10 @@ test('a choice for computers added later leaves alone one on the list that is pa
     const had = await C.where();
     assert.equal(had, 'agents claude claude:home');
     // With a list the engine knows by itself who is on it; with all of them the page names those it sees.
-    await A.share(undefined, { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }], ...(list === 'all' && { known: ['A', 'B', 'C'] }) } });
+    await A.share(undefined, { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }] }, ...(list === 'all' && { shows: ['A', 'B', 'C'] }) });
     await rounds();
     assert.deepEqual([await A.where(), await C.where()], ['claude:work', had], String(list));
-    await A.share(undefined, { chosen: { on: [{ for: ['C'], choice: claude('home') }], ...(list === 'all' && { known: ['C'] }) } });
+    await A.share(undefined, { chosen: { on: [{ for: ['C'], choice: claude('home') }] }, ...(list === 'all' && { shows: ['A', 'C'] }) });
     await rounds();
     assert.equal(await C.where(), 'claude:home', 'and it can be chosen for from there');
     await quiet(A, B, C);
@@ -544,7 +545,7 @@ test('a lost choice is asked for on every computer the skill goes to, also one t
     away.add('B').add('C');
     await A.restart(async () => { const file = join(A.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
     // Without what the page sees, the numbers of the version still tell that C changed this skill.
-    const choose = (choices: Record<string, SkillAllowed>) => ({ chosen: { later: none, on: Object.entries(choices).map(([id, choice]) => ({ for: [id], choice })), ...(known && { known: ['A', 'B', 'C'] }) } });
+    const choose = (choices: Record<string, SkillAllowed>) => ({ chosen: { later: none, on: Object.entries(choices).map(([id, choice]) => ({ for: [id], choice })) }, ...(known && { shows: ['A', 'B', 'C'] }) });
     const text = `${list} ${known}`;
     await assert.rejects(A.plan({ action: 'share', ...choose({ A: claude('work'), B: claude('client') }) }), /Choose for every computer, also for C/, text);
     away.clear();
@@ -589,7 +590,7 @@ test('from a list to all computers, one that was taken off and that nobody sees 
   for (const path of ['.claude/skills/pdf', '.claude-home/skills/pdf', '.agents/skills/pdf']) await rm(join(C.home, path), { recursive: true, force: true });
   await rounds();
   assert.equal(await C.where(), '');
-  await A.share('all', { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }], known: ['A', 'B'] } });
+  await A.share('all', { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }] }, shows: ['A', 'B'] });
   await rounds();
   assert.deepEqual([await A.where(), await C.where()], ['claude:work', '']);
   await quiet(A, B, C);
@@ -603,14 +604,87 @@ test('a lost choice: the plan tells of a computer that had the skill and that th
   await C.now(); await rounds();
   await C.share(undefined, on({ C: claude('home') }));
   await rounds();
-  const choice = { action: 'share' as const, chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }], known: ['A', 'B'] } };
-  const line = 'One more computer had this skill, and this page does not show it. It gets what you chose for computers added later.';
+  const choice = { action: 'share' as const, chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }] }, shows: ['A', 'B'] };
+  const line = 'Not on this page: one more computer that may have it. It gets what you choose for computers added later.';
   // As long as the choice is known, that computer keeps its own.
-  const kept = await A.plan({ action: 'share', chosen: { ...choice.chosen, later: claude('work') } });
-  assert.equal(kept.sync?.unseen, undefined);
+  const kept = await A.plan({ action: 'share', chosen: { ...choice.chosen, later: claude('work') }, shows: ['A', 'B'] });
+  assert.deepEqual(kept.sync?.unshown, [{ names: [], more: 1, what: 'keeps' }]);
   away.add('B').add('C');
   await A.restart(async () => { const file = join(A.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
   const plan = await A.plan(choice);
-  assert.equal(plan.sync?.unseen, 1);
+  assert.deepEqual(plan.sync?.unshown, [{ names: [], more: 1, what: 'later' }]);
   assert.ok(skillSyncPlanText(plan, id => id).includes(line));
+});
+
+test('from a list to all computers, with a paired one that the page does not show and that is not on the list', async t => {
+  const { A, B, C, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share(['B']);
+  await rounds();
+  // It may have the skill from elsewhere, and nothing is stored for a computer that nobody spoke of.
+  const each = { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }] } };
+  await assert.rejects(A.plan({ action: 'share', computers: 'all', ...each, shows: ['A', 'B'] }), /This page does not show C\. Open a page that does/);
+  assert.equal(await C.where(), '');
+  const plan = await A.plan({ action: 'share', computers: 'all', harnesses: 'all', accounts: 'all', shows: ['A', 'B'] });
+  assert.ok(skillSyncPlanText(plan, id => id).includes('Not on this page: C. It gets it too, in all its harnesses and accounts.'));
+  await A.share('all', { ...each, shows: ['A', 'B', 'C'] });
+  await rounds();
+  assert.deepEqual([await A.where(), await C.where()], ['claude:work', '']);
+  await quiet(A, B, C);
+});
+
+test('a lost choice, said for every computer by name: nobody is reported as not shown, and a page that misses one is told so', async t => {
+  const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+  await A.write('.claude/skills/pdf/SKILL.md', skill('one'));
+  await A.share('all', on({ A: claude('work'), B: claude('client'), C: claude('home') }, none));
+  await rounds();
+  await C.edit('two'); await rounds();
+  away.add('B').add('C');
+  await A.restart(async () => { const file = join(A.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
+  await assert.rejects(A.plan({ action: 'share', chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }] }, shows: ['A', 'B'] }), /also for C\. This page does not show C\. Open a page that does/);
+  const plan = await A.plan({ action: 'share', ...on({ A: claude('work'), B: claude('client'), C: claude('home') }, none) });
+  assert.equal(plan.sync?.unshown, undefined);
+});
+
+test('two lists grow apart: a choice for later computers does not take the skill from one that only the other one knows', async t => {
+  const { A, B, C, gone, away, rounds } = await net(t, 'A', 'B', 'C');
+  gone.add('A C').add('C A');
+  await A.share(['B'], on({}, everybody));
+  await rounds();
+  away.add('A');
+  await B.share('all');
+  await rounds();
+  const had = await C.where();
+  assert.equal(had, 'agents claude claude:home');
+  away.clear(); away.add('B');
+  await A.share('all', { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }] }, shows: ['A', 'B'] });
+  away.clear();
+  await rounds();
+  assert.equal(await C.where(), had);
+  assert.ok([...Object.values(await A.states()), ...Object.values(await B.states())].includes('conflict'), 'a person is asked');
+  await B.pick('here');
+  await rounds();
+  assert.equal(await C.where(), had);
+  await quiet(A, B, C);
+});
+
+test('what only stayed as it was does not win against a person who said it for all others', async t => {
+  for (const pick of ['here', 'A']) {
+    const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+    await A.share('all', on({ A: claude('work') }, everybody));
+    await rounds();
+    away.add('A');
+    await B.share(undefined, { chosen: { rest: none, on: [] } });
+    await rounds();
+    assert.equal(await C.where(), '');
+    away.clear(); away.add('B').add('C');
+    await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B', 'C'] });
+    away.clear();
+    await rounds();
+    assert.equal(await C.where(), '', 'nobody gave it back');
+    assert.equal((await B.states()).A, 'conflict');
+    await B.pick(pick);
+    await rounds();
+    assert.equal(await C.where(), pick === 'here' ? '' : 'agents claude claude:home');
+    await quiet(A, B, C);
+  }
 });

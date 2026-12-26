@@ -94,7 +94,7 @@ export function joinSettings(a: SkillVersion, b: SkillVersion): Pick<SkillVersio
   if (sameSettings(a, b)) { const { harnesses, accounts } = a; return { harnesses, accounts, reach: knownReach(a) ?? knownReach(b) }; }
   const mine = knownReach(a), theirs = knownReach(b);
   if (!mine || !theirs || !sameChoice(a.computers, b.computers)) return null;
-  const joined = joinReach({ reach: mine, version: a.version }, { reach: theirs, version: b.version });
+  const joined = joinReach({ reach: mine, version: a.version, computers: a.computers }, { reach: theirs, version: b.version, computers: b.computers });
   return 'reach' in joined && readReach(joined.reach) ? { ...oldChoice(joined.reach), reach: joined.reach } : null;
 }
 

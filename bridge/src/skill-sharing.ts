@@ -621,7 +621,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const others = chosen.rest ?? chosen.later;
     if (choice.kind === 'lost' && !others) throw new SkillRefused(`It is not known who gets ${name}. Choose for every computer`);
     const from = choice.kind === 'known' ? choice.reach : choice.kind === 'lost' ? others! : present.allowed ?? allowedOf(present);
-    const wish = withLater(from, chosen, (request.places ?? [[bridgeId]]).filter(ids => !listed || ids.some(id => listed.includes(id))));
+    const wish = withLater(from, chosen, (request.places ?? [[bridgeId]]).filter(ids => !listed || ids.some(id => listed.includes(id))), synced?.state === 'shared' ? synced.computers : [bridgeId]);
     if (!alone) return set => onList(chosenReach(from, wish, set), set);
     const allowed = allowedHere(chosenReach(from, wish, UNCOUNTED), [...record.here ?? [], bridgeId]);
     if (!allowed) throw new SkillRefused('Two different choices were made for this computer');
@@ -896,7 +896,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       for (const other of others) {
         const theirs = other.state === 'shared' && !isHidden(other) ? knownReach(other) : undefined;
         if (!reach || !theirs) continue;
-        const joined = forked(one, other) ? { reach: settledReach(reach, theirs, set) } : joinReach({ reach, version }, { reach: theirs, version: other.version }, [], set);
+        const joined = forked(one, other) ? { reach: settledReach(reach, theirs, set) } : joinReach({ reach, version, computers: one.computers }, { reach: theirs, version: other.version, computers: other.computers }, [], set);
         if ('reach' in joined) reach = joined.reach;
         version = joinCounters(version, other.version);
       }
@@ -926,6 +926,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const plan = picked ? await planPick(view, request, picked) : request.back ? await planBack(view, request.name, request.backup!) : action === 'remove' && !recordedAs(view, request.name) ? await planDelete(view, request) : action === 'share' ? await planShare(view, request.backup === undefined ? request : { ...request, from: await kept(request.name, request.backup) }) : await planEnd(view, action, request.name, { everywhere: request.everywhere });
     action = plan.answer.action;
     const answer = { ...plan.answer, ...(recovered && { recovered }), ...(waiting && { unfinished: true }) };
+    // What the plan says of other computers is part of what a person agrees to.
+    if (request.bound !== undefined) answer.digest = digestOf([answer.digest, request.bound]);
     if (request.expect === undefined || answer.conflict.length || answer.nothing) return answer;
     if (request.expect !== answer.digest) throw new SkillRefused('Something changed since this was shown. Nothing was done; look at it again');
     const { unfinished } = await carryOut(action, request.name, plan);
@@ -1200,10 +1202,11 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   }
 }
 
-const chosenSchema = skillPerComputerSchema.partial({ rest: true }).extend({ later: skillAllowedSchema.optional(), known: z.array(z.string().min(1).max(200)).max(1_000).optional() }).strict().refine(({ on, rest, later }) => { if (rest && later) return false; const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+const chosenSchema = skillPerComputerSchema.partial({ rest: true }).extend({ later: skillAllowedSchema.optional() }).strict().refine(({ on, rest, later }) => { if (rest && later) return false; const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+const sawSchema = z.object({ mark: z.string().max(64).nullable(), other: z.string().max(64).optional(), shows: z.array(z.array(z.string().min(1).max(200)).min(1).max(100)).max(1_000) }).strict();
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
-  const { action, name, from, harnesses, accounts, chosen, move, computers, everywhere, pick, against, backup, back, copies, expect, what, before, last, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const { action, name, from, harnesses, accounts, chosen, move, computers, everywhere, pick, against, backup, back, copies, expect, what, before, last, saw, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const choice = (list: unknown) => list === undefined || list === 'all' || (Array.isArray(list) && list.length > 0 && list.length <= 200 && list.every(id => typeof id === 'string' && /^[a-z0-9-]{1,32}$/.test(id)));
   const computer = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 200;
   if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
@@ -1215,6 +1218,8 @@ export function skillChangeRequest(value: unknown): SkillChangeRequest {
   if (action === 'clean' ? name !== '' || !SKILL_CLEAN_CHOICES.includes(what as SkillCleanChoice) || (before !== undefined && (what !== 'older' || !Number.isSafeInteger(before) || (before as number) < 0))
       || (last !== undefined && last !== 'all' && !(Array.isArray(last) && last.length <= 1_000 && last.every(name => skillNameSchema.safeParse(name).success)))
     : [what, before, last].some(value => value !== undefined)) throw new Error('Invalid skills request');
+  const seen = saw === undefined ? undefined : sawSchema.safeParse(saw).data;
+  if (saw !== undefined && (!seen || ['diff', 'backups', 'clean'].includes(action as string))) throw new Error('Invalid skills request');
   const choices = chosen === undefined ? undefined : chosenSchema.safeParse(chosen).data;
   if ((chosen !== undefined && (!choices || action !== 'share' || [harnesses, accounts, pick, back].some(value => value !== undefined))) || (move !== undefined && (move !== true || action !== 'share' || pick !== undefined || back !== undefined))) throw new Error('Invalid skills request');
   if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff', 'backups', 'clean'].includes(action as string) || typeof name !== 'string'
@@ -1222,5 +1227,5 @@ export function skillChangeRequest(value: unknown): SkillChangeRequest {
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
     || (backup !== undefined && (typeof backup !== 'string' || !backup || backup.length > 400 || (action !== 'share' && action !== 'diff') || [from, against, pick].some(value => value !== undefined)))
     || (action !== 'share' && (from !== undefined || harnesses !== undefined || accounts !== undefined)) || ((action === 'diff' || action === 'backups') && expect !== undefined)) throw new Error('Invalid skills request');
-  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(choices && { chosen: choices }), ...(move !== undefined && { move }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(back !== undefined && { back }), ...(copies !== undefined && { copies: copies as string[] }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }), ...(what !== undefined && { what }), ...(before !== undefined && { before }), ...(last !== undefined && { last }) } as SkillChangeRequest;
+  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(choices && { chosen: choices }), ...(move !== undefined && { move }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(back !== undefined && { back }), ...(copies !== undefined && { copies: copies as string[] }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }), ...(seen && { saw: seen }), ...(what !== undefined && { what }), ...(before !== undefined && { before }), ...(last !== undefined && { last }) } as SkillChangeRequest;
 }

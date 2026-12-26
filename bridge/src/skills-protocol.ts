@@ -32,6 +32,8 @@ export type SkillSource = typeof SKILL_SOURCES[number];
 export const SKILL_STATES = ['ok', 'broken-link', 'link-loop', 'no-skill-file', 'bad-front-matter', 'unreadable', 'outside-link', 'too-large', 'timed-out'] as const;
 export type SkillState = typeof SKILL_STATES[number];
 
+/** What a change means for computers that the page does not show. `keeps`: what it has; `later`: what is chosen for computers added later; `gets`: every harness and account. */
+export const SKILL_UNSHOWN = ['keeps', 'later', 'gets', 'stops', 'deleted', 'version'] as const;
 export const SKILL_CHANGES = ['share', 'unshare', 'remove'] as const;
 export type SkillChange = typeof SKILL_CHANGES[number];
 
@@ -59,7 +61,7 @@ export type SkillPerComputer = z.infer<typeof skillPerComputerSchema>;
 const reachSchema = z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]), harnesses: choice, accounts: choice });
 /** For whom a shared skill is. */
 export type SkillReach = z.infer<typeof reachSchema>;
-const syncStates = z.array(z.object({ id: computerId, state: z.enum(SKILL_SYNC_STATES).catch('waiting'), text: text(500).optional(),
+const syncStates = z.array(z.object({ id: computerId, state: z.enum(SKILL_SYNC_STATES).catch('waiting'), text: text(500).optional(), /** Digest of its list and choice, when a person can pick it. */ mark: z.string().max(64).optional(),
   /** With `conflict`: one of the two removed the skill while the other changed it. */ removed: z.enum(['here', 'there']).optional(),
   /** With `conflict`: it is not for the same computers, harnesses or accounts on the two. */ reach: z.object({ here: reachSchema, there: reachSchema, /** Nothing else differs. */ only: z.boolean() }).optional(),
   /** With `reach`: two choices for these computers only; `for` is empty for every other computer. */ choices: z.array(z.object({ for: z.array(computerId).max(100), here: skillAllowedSchema, there: skillAllowedSchema })).max(1_001).optional() })).max(1_000);
@@ -77,7 +79,7 @@ const skillSchema = z.object({
   /** Kept once by ftown and linked. `changed`: places whose link was changed or removed by someone else. */
   shared: z.object({ harnesses: choice, accounts: choice, /** The exact choice, when the two lists cannot say it. */ allowed: skillAllowedSchema.optional(), changed: z.array(text(SKILL_PATH_CHARS)).max(500) }).optional(),
   /** Set for a skill that several computers sync. `computers` null: others do, this computer does not. `brought`: scripts its last version added or changed. */
-  sync: z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]).nullable(), by: computerId.optional(), at: count.optional(),
+  sync: z.object({ /** Digest of its list and choice, without any numbers: a page sends it back with a change. */ mark: z.string().max(64).optional(), computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]).nullable(), by: computerId.optional(), at: count.optional(),
     brought: z.array(text(SKILL_PATH_CHARS)).max(20), more: count, states: syncStates, /** Taken off the list: `by` shares it without this computer. */ off: z.object({ by: computerId, at: count }).optional(),
     /** Who gets it on each computer, when that was chosen for each one. */ perComputer: skillPerComputerSchema.optional(), /** It was, but the choice got lost on the way and no computer has told it yet: the links stay as they are. */ unknown: z.boolean().optional(),
     /** The bridges of this home folder: they have one choice. */ home: z.array(computerId).max(100).optional(), /** None of the chosen harnesses and accounts is on this computer. */ noneHere: z.boolean().optional(), problem: text(500).optional() }).optional(),
@@ -113,7 +115,9 @@ export const SKILLS_BACKUPS_SINCE = '0.30.133';
 /** First bridge version that deletes skills it does not share, and puts them back. */
 export const SKILLS_DELETE_SINCE = '0.30.134';
 /** First bridge version that shares a skill with other accounts on each computer. */
-export const SKILLS_PER_COMPUTER_SINCE = '0.30.139';
+/** A page sent a change for something that it had not shown: nothing was planned or changed. */
+export const SKILL_CHANGED = 'This has changed since you looked';
+export const SKILLS_PER_COMPUTER_SINCE = '0.30.140';
 /** First bridge version that deletes earlier versions when a person asks for it. */
 export const SKILLS_CLEAN_SINCE = '0.30.138';
 const place = text(SKILL_PATH_CHARS);
@@ -141,7 +145,7 @@ export const skillChangeSchema = z.object({
   /** With `share`: the harnesses and accounts on each computer. Absent when the choice is not known here. */ goesTo: skillPerComputerSchema.optional(), /** None of the chosen harnesses and accounts is on this computer. */ noneHere: z.boolean().optional(),
   sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(),
     /** Bridges that use one home folder count as one computer. `added`: on the list although the user did not name them, because of another one of that home. */
-    homes: z.array(z.object({ for: z.array(computerId).min(2).max(100), added: z.array(computerId).max(100) })).max(100).optional(), /** After a choice of accounts: this computer cannot tell whether these know such a choice. */ unsure: z.array(computerId).max(1_000).optional(), /** The choice got lost, and so many computers that had the skill are not among those the page sees. */ unseen: count.optional(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
+    homes: z.array(z.object({ for: z.array(computerId).min(2).max(100), added: z.array(computerId).max(100) })).max(100).optional(), /** After a choice of accounts: this computer cannot tell whether these know such a choice. */ unsure: z.array(computerId).max(1_000).optional(), /** Computers that the page does not show, and what happens to them. `names`: those this computer knows; `more`: how many it has only heard of. */ unshown: z.array(z.object({ names: z.array(text(200)).max(1_000), more: count, what: z.enum(SKILL_UNSHOWN) })).max(10).optional(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
   backup: place.nullable(), /** The change is made, but moving old folders to the backup did not end. */ unfinished: z.boolean().optional(), recovered,
 });
 export type SkillChangeAnswer = z.infer<typeof skillChangeSchema>;
@@ -203,8 +207,13 @@ export interface SkillChangeRequest {
   /**
    * In place of `harnesses` and `accounts`: other ones on each computer. A computer that is not named keeps what it has. `for` can be the
    * name of a computer. `rest`: every other computer, also added later.
-   */ chosen?: { rest?: SkillAllowed; /** In place of `rest`: only for computers that are added after this. Those on the list keep what they have. */ later?: SkillAllowed; /** Ids of all computers that the page sees: this one need not be paired with each of them. */ known?: string[]; on: SkillPerComputer['on'] };
-  /** Set by the bridge itself: the computers it knows, by home folder. */ places?: string[][];
+   */ chosen?: { rest?: SkillAllowed; /** In place of `rest`: only for computers that are added after this. Those on the list keep what they have. */ later?: SkillAllowed; on: SkillPerComputer['on'] };
+  /**
+   * With every change from a page: what it showed when the person decided. `mark`: of the skill in the list of this computer, null when it was not
+   * shared here; `other`: with `pick`, of the version of that computer. `shows`: all computers of the page, by home folder.
+   */ saw?: { mark: string | null; other?: string; shows: string[][] };
+  /** Set by the bridge itself: the computers whose choice stays when others are chosen for later, by home folder. */ places?: string[][];
+  /** Set by the bridge itself: what the plan says beside the change here. The yes counts only for the same. */ bound?: unknown;
   /** With `share`: copies of its own at places that were not chosen go to the backup. */ move?: true;
   /** Computers that sync it: this one alone, all, or these and this one. */ computers?: 'here' | 'all' | string[];
   /** For `diff`: another computer whose synced version is compared with the one here. */ against?: string;
