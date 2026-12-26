@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Allowed, type Reach, type ReachOf } from './skill-reach.js';
+import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, type ReachOf } from './skill-reach.js';
+import type { SkillAllowed as Allowed } from './skills-protocol.js';
 import { joinCounters } from './skill-versions.js';
 
 const all: Allowed = { harnesses: 'all', accounts: {} }, none: Allowed = { harnesses: [], accounts: {} };

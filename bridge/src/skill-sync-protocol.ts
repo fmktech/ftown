@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { reachSchema } from './skill-reach.js';
 import { plainText, SKILL_NAME_CHARS } from './skills-protocol.js';
 
 /** Between two paired bridges over their own link, and from the command line of this computer (`now`, `compare`). */
@@ -50,6 +51,7 @@ export const versionFields = {
   harnesses: choice, accounts: choice,
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
+  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.138 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
 };
 export const versionSchema = z.object({ name, ...versionFields });
 export type SkillVersion = z.infer<typeof versionSchema>;
@@ -62,7 +64,7 @@ export const placeSchema = z.object({ id: z.string().max(100), seen: z.array(bri
 /** Orders what one computer says: an answer can arrive after later news. `run` changes when its bridge restarts. */
 const order = { run: z.string().min(1).max(100), turn: z.number().int().nonnegative().safe() };
 const page = { ...order, place: placeSchema.nullable(), skills: z.array(versionSchema).max(5_000), problems: z.array(problemSchema).max(200) };
-export const listingSchema = z.object({ ...page, /** Still fetching after what it was told. */ busy: z.boolean(), next: name.nullable() });
+export const listingSchema = z.object({ ...page, /** Still fetching after what it was told. */ busy: z.boolean(), next: name.nullable(), /** It knows a choice of accounts for each computer. */ perComputer: z.boolean().optional().catch(undefined) });
 export type SkillListing = z.infer<typeof listingSchema>;
 export const pieceSchema = z.object({ total: z.number().int().positive().safe(), data: z.string().max(Math.ceil(SYNC_PIECE_BYTES / 3) * 4) });
 

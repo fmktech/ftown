@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -13,10 +13,12 @@ export const skill = (body: string) => `---\nname: pdf\ndescription: d\n---\n${b
 export const own = '.ftown/shared-skills/pdf/SKILL.md';
 
 /** Any number of computers on a network a test can take apart. `D=A` is another bridge on the home folder of A. */
-export async function network(t: TestContext, ...names: string[]) {
+/** `accounts`: of each computer, as `claude:work`. */
+export async function network(t: TestContext, ...names: string[]) { return networkWith(t, {}, ...names); }
+export async function networkWith(t: TestContext, accounts: Record<string, string[]>, ...names: string[]) {
   const ids = names.map(name => name.split('=')[0]), homeOf = new Map(names.flatMap(name => name.includes('=') ? [name.split('=') as [string, string]] : [])), homes = new Map<string, string>();
   /** Computers whose ftown is from before the marks: nobody gets any from them, and they read none. */ const old = new Set<string>();
-  const plain = <T>(from: string, to: string, value: T): T => old.has(from) || old.has(to) ? JSON.parse(JSON.stringify(value, (key, item) => key === 'marks' ? undefined : item)) : value;
+  const plain = <T>(from: string, to: string, value: T): T => old.has(from) || old.has(to) ? JSON.parse(JSON.stringify(value, (key, item) => key === 'marks' || key === 'reach' || key === 'perComputer' ? undefined : item)) : value;
   const limits: { exchangeMs?: number; transferMs?: number } = {};
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
@@ -30,7 +32,8 @@ export async function network(t: TestContext, ...names: string[]) {
     const write = async (path: string, content: string, mode = 0o644) => { await mkdir(dirname(join(home, path)), { recursive: true }); await writeFile(join(home, path), content, { mode }); };
     await write('bin/claude', '#!/bin/sh\n', 0o755);
     await write('bin/codex', '#!/bin/sh\n', 0o755);
-    const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: [], systemFolders: false };
+    const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: (accounts[homeOf.get(id) ?? id] ?? []).map(name => ({ id: name.split(':')[1], harness: name.split(':')[0] as 'claude', configDir: join(home, `.${name.replace(':', '-')}`) })), systemFolders: false };
+    for (const { configDir } of scan.accounts) await mkdir(configDir, { recursive: true });
     const boot = () => {
       const sharing = createSkillSharing({ ...scan, settleMs: 0, checkpoint: step => hooks.step?.(id, step) }), { pack } = sharing.sync;
       sharing.sync.pack = (name, hash, to) => { hooks.packed?.(id, to); return pack(name, hash, to); };
@@ -54,6 +57,9 @@ export async function network(t: TestContext, ...names: string[]) {
       /** An edit wherever the skill is now, shared or not. */
       edit: async (body: string) => { for (const path of await read(own) !== null ? [own] : ['.claude/skills/pdf/SKILL.md', '.agents/skills/pdf/SKILL.md']) await write(path, skill(body)); },
       /** Computers this one syncs it with. */ list: async (): Promise<'all' | string[]> => { const entry = JSON.parse(await readFile(join(home, '.ftown/shared-skills.json'), 'utf8').catch(() => '{}')).sync?.pdf; return entry?.state === 'shared' ? entry.computers : []; },
+      /** The folders of harnesses and accounts that have it: `claude`, `claude:work`, `agents`; with `=` when it is a copy of its own. */
+      where: async () => { const found: string[] = []; for (const name of ['agents', 'claude', 'codex', ...scan.accounts.map(account => `${account.harness}-${account.id}`)]) { const info = await lstat(join(home, `.${name}`, 'skills/pdf')).catch(() => null); if (info) found.push(name.replace('-', ':') + (info.isSymbolicLink() ? '' : '=')); } return found.join(' '); },
+      sync: async () => (await syncs.get(id)!.annotate(await scanSkills(scan))).skills.find(item => item.name === 'pdf' && item.sync)?.sync,
       has: () => read('.claude/skills/pdf/SKILL.md'), shared: () => read(own),
       states: async () => { const list = await syncs.get(id)!.annotate(await scanSkills(scan)); /* A folder that is not part of the sharing may hold a copy of its own. */ const found = list.skills.find(item => item.name === 'pdf' && item.sync)?.sync?.states ?? list.syncQuestions?.find(item => item.name === 'pdf')?.states ?? []; return Object.fromEntries(found.map(({ id: other, state }) => [other, state])); },
       ask: (value: SkillChangeRequest) => syncs.get(id)!.request(value),

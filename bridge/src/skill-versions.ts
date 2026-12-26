@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { choiceOfVersion, joinReach, knownReach, marker, markerIn, oldChoice, reachContent, readReach } from './skill-reach.js';
 import { MARKS_PER_KEY, MARKS_PER_VERSION, type Counters, type Marks, type SkillVersion } from './skill-sync-protocol.js';
 
 /**
@@ -37,9 +38,10 @@ export function joinMarks(version: Counters, ...all: Array<Marks | undefined>): 
   return rest.length ? Object.fromEntries(rest.map(([key, numbers]) => [key, Object.fromEntries(numbers.map(([number, list]) => [number, [...list].sort().slice(0, 50)]))])) : undefined;
 }
 /** The marks of a version that was just counted under `key`, made over `over`. From its content: the same change made twice is no contradiction. */
-export function countedMarks(key: string, entry: Pick<SkillVersion, 'state' | 'version' | 'hash' | 'computers' | 'harnesses' | 'accounts' | 'marks'>, ...over: Array<Marks | undefined>): Marks | undefined {
+export function countedMarks(key: string, entry: Pick<SkillVersion, 'state' | 'version' | 'hash' | 'computers' | 'harnesses' | 'accounts' | 'reach' | 'marks'>, ...over: Array<Marks | undefined>): Marks | undefined {
   const list = (choice: 'all' | readonly string[]) => choice === 'all' ? choice : [...choice].sort();
-  const mark = createHash('sha256').update(JSON.stringify([entry.state, entry.hash, list(entry.computers), list(entry.harnesses), list(entry.accounts)])).digest('hex').slice(0, 8);
+  const reach = knownReach(entry);
+  const mark = createHash('sha256').update(JSON.stringify([entry.state, entry.hash, list(entry.computers), ...reach ? [reachContent(reach)] : [list(entry.harnesses), list(entry.accounts)]])).digest('hex').slice(0, 8);
   return joinMarks(entry.version, entry.marks, ...over, { [key]: { [at(entry.version, key)]: [mark] } });
 }
 /** Whether a number that both have stood for something in `b` that `a` does not know of. */
@@ -65,7 +67,7 @@ const answers = (theirs: SkillVersion, mine: SkillVersion): boolean => Object.ke
 
 const contains = (a: Counters, b: Counters) => ['equal', 'newer'].includes(compareCounters(a, b));
 /** A version of this computer. `retired`: keys it counted under before; what others count under them says nothing about its record any more. */
-export type OwnVersion = SkillVersion & { retired?: readonly string[]; /** Such keys while nothing was counted since they were given up: this record is an old one, whichever bridge of this home found out. */ stale?: readonly string[]; /** Taken off the list: since when, and who made the last change of the version that says so. */ off?: { by: string; at: number } };
+export type OwnVersion = SkillVersion & { /** Choices for each computer that it had before. */ before?: SkillVersion['reach'][]; retired?: readonly string[]; /** Such keys while nothing was counted since they were given up: this record is an old one, whichever bridge of this home found out. */ stale?: readonly string[]; /** Taken off the list: since when, and who made the last change of the version that says so. */ off?: { by: string; at: number } };
 /** Whether they know of changes of this computer that its own record does not: it was put back from a backup. */
 export const recordIsOld = (me: string, { version, retired = [], stale = [] }: Pick<OwnVersion, 'version' | 'retired' | 'stale'>, theirs: Counters): boolean =>
   Object.keys(theirs).some(key => (stale.includes(key) || (key.slice(0, key.lastIndexOf('.')) === me && !retired.includes(key))) && theirs[key] > at(version, key));
@@ -82,10 +84,19 @@ export function seenBy(version: SkillVersion, id: string, asks = false): SkillVe
   const listed = isFor(version, id), former = isFor({ computers: version.former }, id);
   const away = version.state === 'left' || version.state === 'out';
   if (listed && !away) return version;
-  return listed || former || (away && asks) ? { ...version, state: away ? version.state : 'shared', hash: HIDDEN, content: HIDDEN, computers: [], former: [], harnesses: 'all', accounts: 'all', marks: undefined } : null;
+  return listed || former || (away && asks) ? { ...version, state: away ? version.state : 'shared', hash: HIDDEN, content: HIDDEN, computers: [], former: [], harnesses: 'all', accounts: 'all', marks: undefined, reach: undefined } : null;
 }
 /** Whether it is for the same computers, harnesses and accounts. */
 export const sameSettings = (a: SkillVersion, b: SkillVersion) => sameChoice(a.computers, b.computers) && sameChoice(a.harnesses, b.harnesses) && sameChoice(a.accounts, b.accounts);
+
+/** For whom the two together are, when nobody has to be asked: choices for different computers both count. `reach` only with a choice for each computer. */
+export function joinSettings(a: SkillVersion, b: SkillVersion): Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach'> | null {
+  if (sameSettings(a, b)) { const { harnesses, accounts } = a; return { harnesses, accounts, reach: knownReach(a) ?? knownReach(b) }; }
+  const mine = knownReach(a), theirs = knownReach(b);
+  if (!mine || !theirs || !sameChoice(a.computers, b.computers)) return null;
+  const joined = joinReach({ reach: mine, version: a.version }, { reach: theirs, version: b.version });
+  return 'reach' in joined && readReach(joined.reach) ? { ...oldChoice(joined.reach), reach: joined.reach } : null;
+}
 
 /** Whether the end in `mine` has nothing to do with `theirs`: that computer was not on the list any more, and changed the skill apart from it. */
 export const endedApart = (mine: SkillVersion, theirs: SkillVersion, them: string): boolean =>
@@ -130,8 +141,11 @@ export function decide(mine: OwnVersion | undefined, theirs: SkillVersion | unde
     return (contains(end.version, shared.start) ? end : shared) === theirs ? 'take' : 'behind';
   }
   // Two choices of whom it is for: neither is widened or narrowed without an answer.
-  if (!sameSettings(mine, theirs)) return 'conflict';
-  if (same) return order === 'equal' ? 'same' : 'join';
+  const settings = joinSettings(mine, theirs);
+  // The choice of this computer got lost on the way, so only the other one can join the two, or ask.
+  if (!settings) return sameChoice(mine.computers, theirs.computers) && choiceOfVersion(mine).kind === 'lost' && knownReach(theirs) ? 'behind' : 'conflict';
+  if (same && order === 'equal') return sameSettings(mine, theirs) ? 'same' : settings.reach && marker(settings.reach) === markerIn(mine.accounts) ? 'behind' : 'join';
+  if (same) return 'join';
   return !twice && laterFiles(mine, theirs) ? 'join' : 'conflict';
 }
 /** The one of two whose files came after those of the other; the other one changed something else. */
@@ -145,6 +159,7 @@ export function joinVersions(a: SkillVersion, b: SkillVersion): SkillVersion {
   const rank = (one: SkillVersion, other: SkillVersion) => one.at - other.at || (one.by < other.by ? -1 : one.by > other.by ? 1 : one.hash < other.hash ? -1 : 1);
   const last = rank(a, b) >= 0 ? a : b;
   const version = joinCounters(a.version, b.version), marks = joinMarks(version, a.marks, b.marks), start = joinCounters(a.start, b.start), former = union(a.former, b.former);
-  if (a.state === 'shared' && b.state === 'shared') return { ...(a.hash === b.hash ? last : laterFiles(a, b) ?? last), version, start, former, ...(marks && { marks }) };
+  const settings = joinSettings(a, b);
+  if (a.state === 'shared' && b.state === 'shared') return { ...(a.hash === b.hash ? last : laterFiles(a, b) ?? last), ...(settings?.reach && settings), version, start, former, ...(marks && { marks }) };
   return { ...last, state: a.state === b.state ? a.state : 'stopped', version, start, former, ...(marks && { marks }) };
 }

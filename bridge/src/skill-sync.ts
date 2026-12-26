@@ -6,11 +6,12 @@ import { z } from 'zod';
 import { writeJson } from './shared-skills-record.js';
 import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
+import { allowedHere, allowedOf, askedChoices, choiceOfVersion, knownReach, perComputer, reachesAccount, withReach } from './skill-reach.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
 import { compareCounters, decide, endedApart, isFor, isHidden, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
-import { listingSchema, pieceSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
+import { listingSchema, pieceSchema, placeSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
-import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillBackupsAnswer, SkillCleanAnswer, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
+import { SKILLS_PER_COMPUTER_SINCE, type Skill, type SkillChangeAnswer, type SkillChangeRequest, type SkillBackupsAnswer, type SkillCleanAnswer, type SkillDiffAnswer, type SkillInventory, type SkillSyncState } from './skills-protocol.js';
 
 export interface SyncPeer { bridgeId: string; label: string }
 /** The paired computers and the links to them. */
@@ -26,6 +27,7 @@ export interface SyncPeers {
 type Said = Pick<SkillListing, 'run' | 'turn' | 'place' | 'problems'> & { skills: OwnVersion[] };
 type Contact = 'ok' | 'waiting' | 'outdated' | 'same-folder' | 'failed';
 
+const NOTHING = { harnesses: 'all' as const, accounts: 'all' as const };
 const ROUND_MS = 30_000;
 /** How long a refused version or an older ftown is not asked for again without a reason. */
 const REFUSED_MS = 10 * 60_000;
@@ -35,7 +37,8 @@ const PACK_MS = 60_000;
 /** One exchange with everything it fetches, and one skill of it. A computer that needs longer is asked again in a later round. */
 const EXCHANGE_MS = 15 * 60_000, TRANSFER_MS = 10 * 60_000;
 const heardSchema = z.object({ version: z.literal(1), computers: z.record(z.string(), z.object({ contact: z.enum(['ok', 'waiting', 'outdated', 'same-folder', 'failed']), text: z.string().optional(),
-  skills: z.array(versionSchema), problems: z.array(problemSchema), /** Another bridge on this home folder, as of the last contact. */ mate: z.boolean().optional() })) });
+  skills: z.array(versionSchema), problems: z.array(problemSchema), /** Another bridge on this home folder, as of the last contact. */ mate: z.boolean().optional(),
+  /** Its folder, to find out which computers use one. */ place: placeSchema.nullable().optional(), /** Whether it knows a choice of accounts for each computer, as of its last answer. */ perComputer: z.boolean().optional() })) });
 type Heard = z.infer<typeof heardSchema>['computers'][string];
 const SAME_FOLDER = { contact: 'same-folder' as const, text: 'It uses the same home folder as this computer, so there is nothing to sync', mate: true };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -98,11 +101,15 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   async function hear(peer: SyncPeer, value: Partial<Heard> & { contact: Contact }): Promise<void> {
     const all = await known();
     const before = all.get(peer.bridgeId);
-    const next: Heard = { skills: before?.skills ?? [], problems: before?.problems ?? [], ...(before?.mate && { mate: true }), ...value };
-    if (JSON.stringify(before) === JSON.stringify(next) || (!before && !next.skills.length && !next.problems.length && value.contact === 'ok')) return;
+    const next: Heard = { skills: before?.skills ?? [], problems: before?.problems ?? [], ...(before?.mate && { mate: true }), ...(before?.place && { place: before.place }), ...(before?.perComputer !== undefined && { perComputer: before.perComputer }), ...value };
+    if (JSON.stringify(before) === JSON.stringify(next) || (!before && !next.skills.length && !next.problems.length && next.perComputer === undefined && value.contact === 'ok')) return;
     all.set(peer.bridgeId, next);
     onChange();
-    if ([...all.values()].some(item => item.skills.length)) await writeJson(file, { version: 1, computers: Object.fromEntries(all) }).catch(error => log(`What other computers said could not be saved: ${message(error)}`));
+    if ([...all.values()].some(item => item.skills.length)) await remember();
+  }
+  async function remember(): Promise<void> {
+    const all = await known();
+    if (all.size) await writeJson(file, { version: 1, computers: Object.fromEntries(all) }).catch(error => log(`What other computers said could not be saved: ${message(error)}`));
   }
   const run = randomUUID();
   let turn = 0;
@@ -113,14 +120,30 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     const same = skill.marks || isHidden(skill) ? undefined : heard.find(other => other.marks && other.name === skill.name && other.state === skill.state && other.hash === skill.hash && compareCounters(other.version, skill.version) === 'equal' && sameSettings(other, skill));
     return same ? { ...skill, marks: same.marks } : skill;
   });
+  /** The bridges of each home folder, as far as this one can tell: the same folder, and both have seen the other one there. A copied home is not the same one. */
+  async function homes(): Promise<string[][]> {
+    const all = [...await known()], found: string[][] = [[bridgeId, ...all.flatMap(([id, { mate }]) => mate ? [id] : [])]];
+    for (const [id, { place }] of all) {
+      if (found.some(home => home.includes(id))) continue;
+      found.push([id, ...place ? all.flatMap(([other, { place: theirs }]) => other !== id && theirs?.id === place.id && place.seen.includes(other) && theirs.seen.includes(id) ? [other] : []) : []]);
+    }
+    return found.map(home => home.sort());
+  }
+  const mates = async (): Promise<string[]> => [...await known()].flatMap(([id, { mate }]) => mate ? [id] : []);
+  const tellHome = async () => { const all = [...await known()]; await sharing.sync.home(await mates(), all.flatMap(([id, { mate, contact }]) => !mate && contact === 'ok' ? [id] : [])); };
+  /** Of a home with several bridges only one may be on the list. What the others are told, that it is not for them, does not end it for the home. */
+  const forMate = (own: SkillVersion | undefined, theirs: SkillVersion | undefined, here: readonly string[]) => own?.state === 'shared' && theirs?.state === 'shared' && isHidden(theirs) && !isFor(own, bridgeId) && here.some(id => isFor(own, id));
   /** What a computer says about itself, unless it has said something newer. */
   async function believe(peer: SyncPeer, said: Said): Promise<void> {
     const before = latest.get(peer.bridgeId);
     if (before?.run === said.run && before.turn > said.turn) return;
-    const skills = withMarks(said.skills, [...(await known()).values()].flatMap(other => other.skills));
-    await sharing.sync.heard(skills, [...await known()].flatMap(([id, { mate }]) => mate ? [id] : []));
+    const others = [...(await known()).values()].flatMap(other => other.skills), own = said.skills.some(skill => choiceOfVersion(skill).kind === 'lost') ? (await sharing.sync.current('look')).skills : [];
+    // The same for a choice for each computer, which an ftown before 0.30.138 drops.
+    const skills = withMarks(said.skills, others).map(skill => withReach(skill, [...others, ...own].filter(other => other.name === skill.name).flatMap(other => [knownReach(other), ...(other as OwnVersion).before ?? []])));
+    await sharing.sync.heard(skills, await mates());
     latest.set(peer.bridgeId, { run: said.run, turn: said.turn });
-    await hear(peer, { contact: 'ok', text: undefined, mate: undefined, skills, problems: said.problems });
+    await hear(peer, { contact: 'ok', text: undefined, mate: undefined, skills, problems: said.problems, place: said.place });
+    await tellHome();
   }
   /** One exchange with a computer at a time, whoever began it. */
   function inTurn<T>(id: string, run: () => Promise<T>): Promise<T> {
@@ -149,7 +172,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   /** What one computer is told: nothing of a skill that is not for it, except that it was taken off the list. */
   async function saidTo(id: string, own: Said): Promise<Said> {
     const theirs = (await known()).get(id)?.skills ?? [];
-    const skills = own.skills.flatMap(({ retired: _retired, stale: _stale, off: _off, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
+    const skills = own.skills.flatMap(({ before: _before, retired: _retired, stale: _stale, off: _off, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
     const names = new Set([...skills, ...theirs].map(skill => skill.name));
     const problems = own.problems.filter(problem => names.has(problem.name));
     // It would wait for a version of its own to be taken here.
@@ -247,8 +270,10 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   async function catchUp(peer: SyncPeer, check: () => Promise<void>): Promise<string[]> {
     const changed: string[] = [];
     const own = new Map((await sharing.sync.current()).skills.map(skill => [skill.name, skill]));
+    const here = await mates();
     for (const theirs of (await known()).get(peer.bridgeId)?.skills ?? []) {
       if (closed) break;
+      if (forMate(own.get(theirs.name), theirs, here)) continue;
       if (!['take', 'join'].includes(decide(own.get(theirs.name), theirs, bridgeId, peer.bridgeId))) continue;
       const key = `${theirs.name}\n${theirs.hash}`;
       const before = refused.get(key);
@@ -298,8 +323,9 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         oldUntil.delete(peer.bridgeId);
         await check();
         // Read again: the other bridge may have put its name into the same file just now.
-        if (isSameFolder((await mine()).place, theirs.place, peer)) { await hear(peer, SAME_FOLDER); return { contact: 'same-folder', text: SAME_FOLDER.text, took }; }
+        if (isSameFolder((await mine()).place, theirs.place, peer)) { await hear(peer, { ...SAME_FOLDER, place: theirs.place, perComputer: theirs.perComputer === true }); await tellHome(); return { contact: 'same-folder', text: SAME_FOLDER.text, took }; }
         await believe(peer, theirs);
+        await hear(peer, { contact: 'ok', place: theirs.place, perComputer: theirs.perComputer === true });
         if (byUser) for (const key of refused.keys()) if (theirs.skills.some(skill => key === `${skill.name}\n${skill.hash}`)) refused.delete(key);
         took.push(...await catchUp(peer, check));
         const after = await mine(), forIt = await saidTo(peer.bridgeId, after);
@@ -329,7 +355,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     try {
       const check = await peers.allowed(peer);
       const own = await mine();
-      if (isSameFolder(own.place, places.get(peer.bridgeId) ?? null, peer)) { await hear(peer, SAME_FOLDER); return; }
+      if (isSameFolder(own.place, places.get(peer.bridgeId) ?? null, peer)) { await hear(peer, SAME_FOLDER); await tellHome(); return; }
       await catchUp(peer, check);
       const after = await mine();
       // Only news, so that two computers do not answer each other forever.
@@ -348,7 +374,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       const own = await saidTo(from, await mine());
       if (request.after === undefined) told.set(from, digest(own));
       const page = pageAfter(byName(own.skills), request.after);
-      return { run: own.run, turn: own.turn, place: own.place, problems: request.after === undefined ? own.problems : [], ...page, busy: (busy.get(from) ?? 0) > 0 } satisfies SkillListing;
+      return { run: own.run, turn: own.turn, place: own.place, problems: request.after === undefined ? own.problems : [], ...page, busy: (busy.get(from) ?? 0) > 0, perComputer: true } satisfies SkillListing;
     }
     if (request.action === 'tell') {
       const part = request.first ? { run: request.run, turn: request.turn, place: request.place, skills: [], problems: request.problems } : parts.get(from);
@@ -420,13 +446,27 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     return matches[0];
   }
 
+  /** As of its last answer. One that never answered is not known to be older. */
+  const isOlder = (one: Heard | undefined): boolean => !!one && one.perComputer !== true && (one.perComputer === false || one.contact === 'ok' || one.contact === 'outdated' || one.skills.length > 0);
+  /** An ftown before 0.30.138 cannot pass on a choice for each computer, and knows only what all of them have in common. */
+  async function refuseOlder(request: SkillChangeRequest, own: SkillVersion | undefined, computers: SkillChangeRequest['computers']): Promise<void> {
+    const present = own?.state === 'shared' ? own.computers : 'here', wanted = computers ?? present;
+    const stays = own?.state === 'shared' && choiceOfVersion(own).kind !== 'plain' && request.harnesses === undefined && request.accounts === undefined;
+    if (wanted === 'here' || (!request.chosen && !(stays && computers !== undefined))) return;
+    const all = await known();
+    const older = peers.list().filter(({ bridgeId: id }) => (wanted === 'all' || wanted.includes(id)) && (request.chosen || present === 'here' || !(present === 'all' || present.includes(id)))
+      && isOlder(all.get(id)));
+    if (older.length) throw new SkillRefused(`${older.map(peer => peer.label).join(', ')} ${older.length === 1 ? 'has' : 'have'} an ftown before ${SKILLS_PER_COMPUTER_SINCE}, which does not know a choice for each computer. Update ${older.map(peer => peer.label).join(' and ')} first, or leave ${older.length === 1 ? 'it' : 'them'} out`);
+  }
+
   /** Versions on other computers that stand against the one here. */
   async function against(name: string): Promise<Array<{ peer: SyncPeer; version: SkillVersion }>> {
     const own = (await sharing.sync.current()).skills.find(skill => skill.name === name);
-    const all = await known();
+    const all = await known(), here = await mates();
     return peers.list().flatMap(peer => {
       const version = all.get(peer.bridgeId)?.skills.find(skill => skill.name === name);
       if (!version) return [];
+      if (forMate(own, version, here)) return [];
       const decision = decide(own, version, bridgeId, peer.bridgeId);
       return decision === 'conflict' || (decision === 'take' && version.state === 'shared' && (!own || own.state !== 'shared')) ? [{ peer, version }] : [];
     });
@@ -472,6 +512,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (other?.contact === 'outdated' || other?.contact === 'same-folder') return meant ? is(other.contact, other.text) : [];
       if (version?.state === 'left') return meant ? is('left') : [];
       if (own && version && own.state !== 'shared' && version.state !== 'shared') return [];
+      if (forMate(own, version, [...all].flatMap(([id, { mate }]) => mate ? [id] : []))) return [];
       const decision = decide(own, version, bridgeId, peer.bridgeId);
       if (decision === 'none') return meant && version?.state === 'out' ? is('left') : [];
       if (decision === 'same') return is('same');
@@ -482,7 +523,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         if (isHidden(version!)) return is('different', 'This computer is not on the list there; choose there');
         const reachOf = ({ computers, harnesses, accounts }: SkillVersion) => ({ computers, harnesses, accounts });
         const reach = !removed && !sameSettings(own!, version!) ? { here: reachOf(own!), there: reachOf(version!), only: own!.hash === version!.hash } : undefined;
-        return [{ id: peer.bridgeId, state: 'conflict' as const, ...(reach && { reach }), ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];
+        const mine = knownReach(own!), theirs = knownReach(version!), choices = reach && mine && theirs ? askedChoices({ reach: mine, version: own!.version }, { reach: theirs, version: version!.version }) : [];
+        return [{ id: peer.bridgeId, state: 'conflict' as const, ...(reach && { reach }), ...(choices.length && { choices }), ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];
       }
       const problem = decision === 'behind' ? other?.problems.find(item => item.name === name) : ownProblem;
       if (problem?.kind === 'different') return is(decision === 'behind' ? 'different' : 'here');
@@ -515,10 +557,17 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (request.action === 'clean') return sharing.clean(request, asked);
       if (request.action === 'backups') return sharing.request(request);
       if (request.action === 'diff') return request.against === undefined ? sharing.request(request) : compare(request.name, request.against);
-      const listed = Array.isArray(request.computers) ? (await sharing.sync.current('look')).skills.find(skill => skill.name === request.name)?.computers : undefined;
+      const own = (await sharing.sync.current('look')).skills.find(skill => skill.name === request.name), listed = own?.computers;
       // One that is not paired any more can stay on the list, so that the others can still be changed.
       const ids = Array.isArray(request.computers) ? request.computers.map(target => target === bridgeId || (Array.isArray(listed) && listed.includes(target)) ? target : find(target).bridgeId) : request.computers;
-      const answer = request.pick !== undefined ? await pick(request) : await sharing.request({ ...request, ...(ids !== undefined && { computers: ids }) }) as SkillChangeAnswer;
+      const all = await homes(), whole = (list: readonly string[]) => [...new Set(list.flatMap(id => all.find(home => home.includes(id)) ?? [id]))];
+      const before = own?.state === 'shared' ? own.computers : [];
+      // One home is one place: all its bridges are on the list, or none.
+      const computers = Array.isArray(ids) ? whole(ids) : ids;
+      const chosen = request.chosen && { ...request.chosen, on: request.chosen.on.map(({ for: names, choice }) => ({ for: whole(names.map(name => name === bridgeId || peers.list().some(peer => peer.bridgeId === name) || (Array.isArray(before) && before.includes(name)) || knownReach(own ?? NOTHING)?.on.some(entry => entry.for.includes(name)) ? name : find(name).bridgeId)), choice })) };
+      if (request.action === 'share' && request.pick === undefined && !request.back) await refuseOlder(request, own, computers);
+      const answer = request.pick !== undefined ? await pick(request) : await sharing.request({ ...request, ...(computers !== undefined && { computers }), ...(chosen && { chosen }) }) as SkillChangeAnswer;
+      if (answer.done && answer.sync?.computers) { await tellHome(); await remember(); }
       if (answer.done) { for (const [key, { problem }] of refused) if (problem.name === request.name) refused.delete(key); void tick(); }
       return answer;
     },
@@ -546,10 +595,12 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       // A record that cannot be read is shown by the list itself.
       const own = await mine('look').catch(() => null);
       if (!own) return inventory;
-      const all = await known();
+      const all = await known(), folders = await homes();
+      const computers = [...all].flatMap(([id, { perComputer: can }]) => { const home = folders.find(ids => ids.includes(id))!; return can === undefined && home.length < 2 ? [] : [{ id, ...(can !== undefined && { perComputer: can }), ...(home.length > 1 && { home }) }]; });
+      if (computers.length) inventory = { ...inventory, computers };
       const names = new Set([...own.skills.map(skill => skill.name), ...[...all.values()].flatMap(other => other.skills.map(skill => skill.name))]);
       if (!names.size) return inventory;
-      const details = await sharing.sync.details();
+      const details = await sharing.sync.details(), here = [bridgeId, ...await mates()].sort();
       const done = new Set<string>();
       const skills = inventory.skills.map(skill => {
         if (skill.source !== 'user' || !names.has(skill.name)) return skill;
@@ -561,10 +612,16 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         const states = statesOf(skill.name, version, problem, all, true);
         if (!active && !states.length && !version?.off) return skill;
         const brought = details.get(skill.name) ?? [];
-        const accounts = active && version.accounts !== 'all' ? version.accounts.filter(id => !inventory.harnesses.some(harness => harness.accounts?.some(account => account.id === id))) : [];
-        const text = active && problem ? problem.text : accounts.length ? `These accounts do not exist on this computer: ${accounts.join(', ')}` : undefined;
+        const reach = active ? knownReach(version) : undefined, choice = reach ? allowedHere(reach, here) : undefined;
+        const unknown = active && (reach ? !choice : choiceOfVersion(version).kind === 'lost');
+        const gone = (id: string, of?: string) => !inventory.harnesses.some(harness => (of === undefined || harness.id === of) && harness.accounts?.some(account => account.id === id));
+        const accounts = choice ? (['claude', 'codex'] as const).flatMap(harness => { const list = choice.accounts[harness]; return !list || list === 'all' || !reachesAccount(choice, harness) ? [] : list.filter(id => gone(id, harness)); })
+          : active && !unknown && version.accounts !== 'all' ? version.accounts.filter(id => gone(id)) : [];
+        const allowed = choice ?? (active && !unknown ? allowedOf(version) : undefined);
+        const noneHere = allowed && !inventory.harnesses.some(harness => harness.known && (harness.installed || (harness.accounts?.length ?? 0) > 1) && (harness.accounts ? harness.accounts.some(account => reachesAccount(allowed, harness.id, account.id)) : reachesAccount(allowed, harness.id)));
+        const text = active && problem ? problem.text : unknown ? 'It is not known who gets it here. The links stay as they are until it is chosen again, or another computer tells it' : accounts.length ? `These accounts do not exist on this computer: ${[...new Set(accounts)].join(', ')}` : undefined;
         return { ...skill, sync: { computers: active ? version.computers : null, ...(version && { by: version.by, at: version.at }), ...(version?.off && { off: version.off }), brought: active ? brought.slice(0, 20) : [], more: active ? Math.max(0, brought.length - 20) : 0,
-          states, ...(text && { problem: text }) } };
+          states, ...(reach && { perComputer: perComputer(reach) }), ...(unknown && { unknown }), ...(here.length > 1 && { home: here }), ...(noneHere && { noneHere }), ...(text && { problem: text }) } };
       });
       const questions = [...names].filter(name => !done.has(name)).map(name => ({ name, states: statesOf(name, own.skills.find(skill => skill.name === name), own.problems.find(item => item.name === name), all, false)
         .filter(({ state }) => state === 'conflict' || state === 'refused') })).filter(({ states }) => states.length).slice(0, 50);

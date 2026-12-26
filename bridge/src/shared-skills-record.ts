@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { SKILL_CHANGES, SKILL_NAME_CHARS, type SkillInventory } from './skills-protocol.js';
+import { SKILL_CHANGES, SKILL_NAME_CHARS, type SkillInventory, skillAllowedSchema } from './skills-protocol.js';
+import { reachSchema } from './skill-reach.js';
 import { countersSchema, placeSchema, versionFields } from './skill-sync-protocol.js';
 import { SkillRefused } from './skill-tree.js';
 
@@ -24,7 +25,7 @@ const time = z.number().int().nonnegative();
 /** Unknown fields are kept, so a later ftown can add what sharing between computers needs. */
 const entrySchema = z.looseObject({
   /** Content when this computer last shared it. A different content now is an edit. */ hash: z.string(),
-  harnesses: choice, accounts: choice,
+  harnesses: choice, accounts: choice, /** Of a skill on this computer alone, when the two lists cannot say it. */ allowed: skillAllowedSchema.optional(),
   /** Links ftown made. `target` is the exact link text: any other text is someone else's link. */
   links: z.array(z.looseObject({ path: z.string(), target: z.string() })),
   sharedAt: time, changedAt: time, by: z.string(),
@@ -36,6 +37,7 @@ const syncedSchema = z.looseObject({ ...versionFields,
   base: z.object({ version: countersSchema, hash: z.string() }).optional(),
   /** The key each bridge of this home counts under; see `countersSchema`. */ keys: z.record(z.string(), z.string()).optional(),
   /** With `out`: since when that is known here. `by` made the last change of that version; who shortened the list is not known. */ off: z.object({ by: z.string(), at: time }).optional(),
+  /** Choices for each computer that it had before, newest first: another computer may have lost one of them on the way. */ before: z.array(reachSchema).optional().catch(undefined),
   /** Keys it counted under before. */ retired: z.array(z.string()).optional(),
   /** Scripts that are new or changed since the version this computer had before. */ brought: z.array(z.string()),
 });
@@ -47,6 +49,7 @@ const recordSchema = z.looseObject({
   recovered: z.looseObject({ action: z.enum(SKILL_CHANGES), name: z.string(), result: z.enum(['finished', 'undone']), at: time, kept: z.string().optional() }).optional(),
   /** Removed on purpose, so another computer does not bring them back. */
   removed: z.record(skillNameSchema, z.looseObject({ hash: z.string(), at: time, by: z.string() })),
+  /** Ids of the bridges that use this home, as far as one of them found out: they have one choice of accounts. */ here: z.array(z.string()).optional(),
   sync: z.record(skillNameSchema, syncedSchema).optional(), place: placeSchema.optional(),
 });
 export type SyncedEntry = z.infer<typeof syncedSchema>;
