@@ -109,7 +109,7 @@ export const markerIn = (accounts: 'all' | readonly string[]): string | undefine
 /** What was chosen, without who chose it and when: for the mark of a counted number. */
 export const reachContent = ({ rest, on }: Reach): unknown => [plain(rest.choice), ...inOrder(on).map(entry => [entry.for, plain(entry.choice)])];
 
-/** The two lists that an ftown before 0.30.138 knows: what all these choices have in common, so it can get less than chosen but never more. */
+/** The two lists that an ftown before 0.30.139 knows: what all these choices have in common, so it can get less than chosen but never more. */
 export function oldLists(choices: readonly Allowed[]): { harnesses: Choice; accounts: Choice } {
   const common = (lists: Choice[]): Choice => lists.reduce((one, two) => one === 'all' ? two : two === 'all' ? one : one.filter(item => two.includes(item)), 'all');
   const harnesses = common(choices.map(choice => choice.harnesses));

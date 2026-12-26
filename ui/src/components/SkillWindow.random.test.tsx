@@ -16,7 +16,7 @@ import { SkillsPage } from "./SkillsPage";
 const SEED = Number(process.env.SKILL_WINDOW_SEED ?? 1), RUNS = Number(process.env.SKILL_WINDOW_RUNS ?? 8);
 const ACCOUNTS = { A: ["claude:work", "claude:private"], B: ["claude:work", "claude:client"], C: ["claude:home"] }, ids = ["A", "B", "C"] as const;
 type Id = typeof ids[number];
-interface Computer { home: string; share(computers: "all", more: Partial<SkillChangeRequest>): Promise<unknown>; restart(change: () => Promise<void>): Promise<void>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer> }
+interface Computer { edit(text: string): Promise<unknown>; home: string; share(computers: "all" | string[], more: Partial<SkillChangeRequest>): Promise<unknown>; restart(change: () => Promise<void>): Promise<void>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer> }
 type Entry = Record<string, unknown>;
 /** The engine is no part of the page and uses Node, so it is loaded only here, and the types of the page do not include it. */
 const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
@@ -25,7 +25,7 @@ const { allowedOf, choiceOfVersion, sameAllowed } = await bridge("skill-reach") 
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
 const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
 const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
-const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, plain: 0, everybody: 0, untouched: 0, later: 0, confirmed: 0 };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, plain: 0, everybody: 0, untouched: 0, later: 0, confirmed: 0 };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -48,11 +48,15 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     return Object.fromEntries(["rest", ...ids].map(id => [id, id === "rest" ? rest.choice : skillAllowedOn(plain, id)]));
   };
   const some = (id: Id | "rest"): SkillAllowed => { if (!random(4)) return NOBODY; const all = ["default", ...ACCOUNTS[id === "rest" ? "B" : id].map(name => name.slice(7))].filter(() => random(2)); return { harnesses: ["claude"], accounts: { claude: all } }; };
-  const elsewhere = async () => {
-    const who = ids.filter(id => id !== "A" && !net.away.has(id)), one = who[random(who.length)], target = ids[random(3)];
+  let list: "all" | "listed" | "off" = "all";
+  const elsewhere = async (by?: Id) => {
+    const who = ids.filter(id => id !== "A" && !net.away.has(id)), one = by ?? who[random(who.length)], target = by ?? ids[random(3)];
     if (!one || !await state()) return false;
     const value = some(target); log.push(`${one} chooses ${JSON.stringify(value)} for ${target}`);
-    const request = { action: "share", name: "pdf", chosen: { on: [{ for: [target], choice: value }], known: [...ids] } }, plan = await net[one].ask(request);
+    const request = { action: "share", name: "pdf", chosen: { on: [{ for: [target], choice: value }], known: [...ids] } };
+    // It can have been taken off the list, or this one was: then nobody can choose for it there.
+    const plan = await net[one].ask(request).catch((error: Error) => { if (list !== "off" || !/ does not go to |^No skill named pdf was found/.test(error.message)) throw error; });
+    if (!plan) return false;
     // It can be like that already.
     if (plan.nothing) return false;
     expect((await net[one].ask({ ...request, expect: plan.digest })).done).toBe(true);
@@ -61,21 +65,35 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   };
 
   // The page sees every computer, also one that is paired only with another one.
-  const unpaired = !random(3);
+  const unpaired = !random(2);
   if (unpaired) { net.gone.add("A C").add("C A"); used.unpaired++; log.push("A and C are not paired"); }
-  const start = unpaired && random(2) ? 4 : random(5);
+  // This browser may be allowed to use only two of them.
+  const hidden = unpaired && !!random(3), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
+  if (hidden) { used.hidden++; log.push("the page does not show C"); }
+  const start = unpaired && random(2) ? 4 : hidden ? 2 : random(5);
   if (start) {
     const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { known: [...ids], rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
-    await net.A.share("all", settings); log.push(`start ${JSON.stringify(settings)}`);
+    // The list can name one that the page does not show, and one can have been taken off it.
+    list = hidden ? (["all", "listed", "off"] as const)[random(3)] : "all";
+    if (list !== "all") net.gone.clear();
+    await net.A.share(list === "all" ? "all" : ["B", "C"], settings); log.push(`start ${list} ${JSON.stringify(settings)}`);
     await net.rounds(2);
+    // The two were paired once: only so A could put C on a list.
+    if (hidden) net.gone.add("A C").add("C A");
+    // It then has a number of its own in the version, which A hears of through B.
+    if (hidden && list === "all" && random(2)) { log.push("C edits it"); await net.C.edit("two"); await net.rounds(2); }
+    else if (hidden && (list !== "listed" || random(4)) && await elsewhere("C")) await net.rounds(2);
+    if (list === "off") { await net.B.share(["A"], {}); await net.rounds(2); used.off++; } else if (list === "listed") used.listed++;
   }
   for (const id of ["B", "C"] as const) if (!random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
-  const lost = (start === 2 || start === 3) && !!random(2);
+  const lost = !!random(hidden && list === "all" ? 4 : 2) && !!(await state())?.reach;
   if (lost) net.away.add("B").add("C");
   if (lost) {
     used.lost++; log.push("A lost the choice");
     await net.A.restart(async () => { const file = JSON.parse(await readFile(record("A"), "utf8")); delete file.sync.pdf.reach; delete file.sync.pdf.before; await writeFile(record("A"), JSON.stringify(file)); await writeFile(join(net.A.home, ".ftown/skill-sync/heard.json"), "{}").catch(() => undefined); });
   }
+  /** Whether A has any trace of C. Without one it cannot know that C has the skill. */
+  const trace = async () => { const one = await state(); return !!one && (Object.keys(one.version).some(key => key.startsWith("C.")) || !!one.reach?.on.some((entry: { for: string[] }) => entry.for.includes("C"))); };
   const services = Object.fromEntries(ids.map(id => [id, createSkillService({ scan: () => net[id].listed() })]));
   const send = async (command: Command): Promise<CommandResponse> => {
     const { bridgeId, ...payload } = command.payload as unknown as { bridgeId: Id };
@@ -84,7 +102,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
       return { requestId: "r", success: true, data: JSON.parse(JSON.stringify(data)) } as CommandResponse;
     } catch (error) { return { requestId: "r", success: false, error: (error as Error).message } as CommandResponse; }
   };
-  render(<SkillsPage computers={ids.map(id => ({ id, name: `Computer ${id}`, ready: !net.away.has(id), control: true, version: "0.30.138" }))} send={send} close={vi.fn()} />);
+  render(<SkillsPage computers={shown.map(id => ({ id, name: `Computer ${id}`, ready: !net.away.has(id), control: true, version: "0.30.139" }))} send={send} close={vi.fn()} />);
   const context = () => log.join("\n");
   try {
     fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }, { timeout: 10_000 }));
@@ -94,26 +112,28 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     const element = await screen.findByRole("dialog", { name: /^Share “pdf”/ }), dialog = within(element);
     const settled = () => waitFor(() => expect(dialog.queryByText("Looking at the folders…")).toBeNull(), { timeout: 10_000 });
     await settled();
-    if (!start) { fireEvent.click(dialog.getByRole("radio", { name: /^All computers/ })); await settled(); }
+    if (!start || list === "off") { fireEvent.click(dialog.getByRole("radio", { name: /^All computers/ })); await settled(); }
     const each = dialog.getByRole("radio", { name: "Choose for each computer" }) as HTMLInputElement, switched = !each.checked;
     if (switched) { fireEvent.click(each); await settled(); log.push("each"); }
     const touched = new Set<string>(), place = (id: Id) => [...element.querySelectorAll(".skill-who details")].find(one => one.querySelector("strong")!.textContent === `Computer ${id}`)!;
     let later = switched;
     const touch = async (id: Id) => { const boxes = place(id).querySelectorAll<HTMLInputElement>("input"), box = boxes[random(boxes.length)]; log.push(`click ${id} ${box.closest("label")!.textContent}`); touched.add(id); fireEvent.click(box); await settled(); };
     for (let clicks = 1 + random(3); clicks > 0; clicks--) {
-      if (random(6)) await touch(ids[random(3)]);
+      // With a list there are no computers added later.
+      if (list === "listed" || random(6)) await touch(shown[random(shown.length)]);
       else { later = true; used.later++; log.push("click later"); fireEvent.click(dialog.getByRole("checkbox", { name: /^Computers added later/ })); await settled(); }
     }
     if (random(3) === 0 && await elsewhere()) used.meanwhile++;
     const yes = () => dialog.getByRole("button", { name: /^(Share|Move|Save)$/ }) as HTMLButtonElement;
-    if (lost) for (const id of ids) if (!touched.has(id)) { expect(dialog.getByText(/^Choose who gets it on/), context()).toBeTruthy(); expect(yes().disabled, context()).toBe(true); await touch(id); }
-    let before: Awaited<ReturnType<typeof counts>>, said: string[] = [], fields: string[] = [], done = false;
+    if (lost) for (const id of shown) if (!touched.has(id)) { expect(dialog.getByText(/^Choose who gets it on/), context()).toBeTruthy(); expect(yes().disabled, context()).toBe(true); await touch(id); }
+    let before: Awaited<ReturnType<typeof counts>>, said: string[] = [], traced = false, fields: string[] = [], done = false;
     for (let tries = 0; tries < 3 && !done; tries++) {
       const again = dialog.queryByRole("button", { name: "Try again" });
       if (again) { fireEvent.click(again); await settled(); }
       if (yes().disabled) return;
-      before = await counts();
-      said = [...element.querySelectorAll(".skill-gets li")].map(line => line.querySelector("span")!.textContent!);
+      before = await counts(); traced = await trace();
+      if (hidden && list === "all" && lost && traced && !before) { used.unseen++; expect(element.textContent, context()).toContain("One more computer had this skill, and this page does not show it. It gets what you chose for computers added later."); }
+      said = [...element.querySelectorAll(".skill-gets li")].filter(line => !hidden || !/^C\b/.test(line.querySelector("strong")?.textContent ?? line.textContent!)).map(line => line.querySelector("span")!.textContent!);
       fields = [...element.querySelectorAll(".skill-who-line")].map(line => line.textContent!);
       fireEvent.click(yes());
       await waitFor(() => expect(dialog.queryByText("Changing…")).toBeNull(), { timeout: 10_000 });
@@ -124,17 +144,19 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     used.confirmed++;
     const after = (await counts())!;
     expect(after, context()).toBeTruthy();
-    if (before) for (const id of ids) if (!touched.has(id)) { used.untouched++; expect(sameAllowed(after[id], before[id]), `${id} was not touched and went from ${JSON.stringify(before[id])} to ${JSON.stringify(after[id])}\n${context()}`).toBe(true); }
+    if (list === "off") expect(sameAllowed(after.C, after.rest), `C was not on the list, and got ${JSON.stringify(after.C)}\n${context()}`).toBe(true);
+    if (list === "listed") expect((await state()).computers, context()).toEqual(["A", "B", "C"]);
+    if (before) for (const id of ids) if ((id !== "C" || list !== "off") && !touched.has(id) && (shown.includes(id) || traced || !later)) { used.untouched++; expect(sameAllowed(after[id], before[id]), `${id} was not touched and went from ${JSON.stringify(before[id])} to ${JSON.stringify(after[id])}\n${context()}`).toBe(true); }
     if (before && !later) expect(sameAllowed(after.rest, before.rest), `later computers changed\n${context()}`).toBe(true);
     // The plan and the boxes say the same, and that is what counts now. The names are looked up in the harnesses of that computer when the page knows them.
-    ids.forEach((id, index) => {
+    shown.forEach((id, index) => {
       const claude = after[id].harnesses === "all" || after[id].harnesses.includes("claude") ? after[id].accounts.claude ?? "all" : [], own = ["default", ...ACCOUNTS[id].map(name => name.slice(7))];
       const gets = own.filter(account => claude === "all" || claude.includes(account)), text = `${id}: ${said[index]} | ${fields[index]} | ${JSON.stringify(after[id])}\n${context()}`;
       if (net.away.has(id)) { if (claude !== "all") for (const account of claude) expect(said[index], text).toContain(account); else expect(said[index], text).toMatch(/^All/); return; }
       expect(own.filter(account => new RegExp(`\\b${account}\\b`, "i").test(said[index].match(/Claude: ([^·]*)/)?.[1] ?? "")), text).toEqual(gets);
       if (!/^All,/.test(fields[index])) expect(fields[index], text).toBe(said[index]);
     });
-    expect(/^Nobody/.test(said[3]), `later: ${said[3]} ${JSON.stringify(after.rest)}\n${context()}`).toBe(!after.rest.harnesses.length || (after.rest.harnesses !== "all" && !!after.rest.accounts.claude && !after.rest.accounts.claude.length));
+    if (list !== "listed") expect(/^Nobody/.test(said[shown.length]), `later: ${said[shown.length]} ${JSON.stringify(after.rest)}\n${context()}`).toBe(!after.rest.harnesses.length || (after.rest.harnesses !== "all" && !!after.rest.accounts.claude && !after.rest.accounts.claude.length));
   } catch (error) { if (error instanceof Error && !error.message.includes("start") && !error.message.includes("each")) error.message += `\n${context()}`; throw error; }
 }, 60_000);
 

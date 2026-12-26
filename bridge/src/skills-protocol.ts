@@ -113,7 +113,7 @@ export const SKILLS_BACKUPS_SINCE = '0.30.133';
 /** First bridge version that deletes skills it does not share, and puts them back. */
 export const SKILLS_DELETE_SINCE = '0.30.134';
 /** First bridge version that shares a skill with other accounts on each computer. */
-export const SKILLS_PER_COMPUTER_SINCE = '0.30.138';
+export const SKILLS_PER_COMPUTER_SINCE = '0.30.139';
 /** First bridge version that deletes earlier versions when a person asks for it. */
 export const SKILLS_CLEAN_SINCE = '0.30.138';
 const place = text(SKILL_PATH_CHARS);
@@ -141,7 +141,7 @@ export const skillChangeSchema = z.object({
   /** With `share`: the harnesses and accounts on each computer. Absent when the choice is not known here. */ goesTo: skillPerComputerSchema.optional(), /** None of the chosen harnesses and accounts is on this computer. */ noneHere: z.boolean().optional(),
   sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(),
     /** Bridges that use one home folder count as one computer. `added`: on the list although the user did not name them, because of another one of that home. */
-    homes: z.array(z.object({ for: z.array(computerId).min(2).max(100), added: z.array(computerId).max(100) })).max(100).optional(), /** After a choice of accounts: this computer cannot tell whether these know such a choice. */ unsure: z.array(computerId).max(1_000).optional(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
+    homes: z.array(z.object({ for: z.array(computerId).min(2).max(100), added: z.array(computerId).max(100) })).max(100).optional(), /** After a choice of accounts: this computer cannot tell whether these know such a choice. */ unsure: z.array(computerId).max(1_000).optional(), /** The choice got lost, and so many computers that had the skill are not among those the page sees. */ unseen: count.optional(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
   backup: place.nullable(), /** The change is made, but moving old folders to the backup did not end. */ unfinished: z.boolean().optional(), recovered,
 });
 export type SkillChangeAnswer = z.infer<typeof skillChangeSchema>;

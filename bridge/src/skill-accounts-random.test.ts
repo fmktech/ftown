@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { networkWith } from './skill-sync-network.test.js';
@@ -17,10 +17,10 @@ import type { SkillAllowed } from './skills-protocol.js';
  * In every third run a second bridge uses the home of B. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 6)];
-const used = { choices: 0, apart: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0 };
+const used = { choices: 0, apart: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0, hidden: 0, unseen: 0 };
 const ACCOUNTS: Record<string, string[]> = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home', 'codex:cx'] };
 type Entry = { state: string; version: Record<string, number>; harnesses: 'all' | string[]; accounts: 'all' | string[]; reach?: Reach };
-interface Event { target: string; value: SkillAllowed | null; key: string; n: number; version: Record<string, number> }
+interface Event { target: string; value: SkillAllowed | null; key: string; n: number; version: Record<string, number>; /** Nobody said it: that page did not show this computer. A choice by anybody counts before it. */ unsaid?: true }
 
 for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async t => {
   let state = seed * 2654435761 >>> 0;
@@ -65,11 +65,11 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   const covers = (version: Record<string, number>, { key, n }: Event) => (version[key] ?? 0) >= n;
   const sameValue = (a: SkillAllowed | null, b: SkillAllowed | null) => a === null || b === null ? a === b : sameAllowed(a, b);
   /** For each place the choices that nobody replaced who knew of them. */
-  const last = (target: string) => { const all = events.filter(event => event.target === target); return all.filter(event => !all.some(other => other !== event && covers(other.version, event) && !(other.key === event.key && other.n === event.n))); };
+  const last = (target: string) => { const all = events.filter(event => event.target === target), open = all.filter(event => !all.some(other => other !== event && covers(other.version, event) && !(other.key === event.key && other.n === event.n))), said = open.filter(event => !event.unsaid); return said.length ? said : open; };
   const contested = () => ['rest', ...ids].filter(target => last(target).some((event, _, all) => !sameValue(event.value, all[0].value)));
   /** The same for two versions that meet: what a third computer chose later settles nothing between these two before they hear of it. */
   const contestedBy = (a: Record<string, number>, b: Record<string, number>) => {
-    const only = (one: typeof a, other: typeof a, target: string) => { const known = events.filter(event => event.target === target && covers(one, event)); return known.filter(event => !covers(other, event) && !known.some(later => later !== event && covers(later.version, event) && !(later.key === event.key && later.n === event.n))); };
+    const only = (one: typeof a, other: typeof a, target: string) => { const known = events.filter(event => event.target === target && !event.unsaid && covers(one, event)); return known.filter(event => !covers(other, event) && !known.some(later => later !== event && covers(later.version, event) && !(later.key === event.key && later.n === event.n))); };
     return ['rest', ...ids].filter(target => only(a, b, target).some(mine => only(b, a, target).some(theirs => !sameValue(mine.value, theirs.value))));
   };
   /** What each bridge counted last, read before anything else can change it. */
@@ -96,11 +96,15 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     const { reach } = (await entry('A'))!;
     note('A', before, { rest, A: reach!.on[0]?.choice ?? null }); }
   await net.rounds(2);
+  // C has changed the skill, and A heard of it through B: so A knows that there is a C.
+  if (seed % 5 === 1) { await net.C.edit('c'); await net.C.serve('B', { action: 'list' }); await net.rounds(2); log.push('C edits'); }
   await check('start');
-  let n = 0;
+  let n = 0, next = false;
   for (let step = 0; step < 14; step++) {
-    const id = ids[random(3)], op = random(10), one = mate && id === 'B' && random(2) ? (used.mate++, net.D) : net[id];
-    let what = '';
+    // Right after A lost the choice, somebody chooses there.
+    const id = next ? 'A' : ids[random(3)], op = next ? 0 : seed % 10 === 1 && step === 4 ? 9 : random(10), one = mate && id === 'B' && random(2) ? (used.mate++, net.D) : net[id];
+    let what = '', silent = false;
+    next = false;
     try {
       if (op < 5) {
         const target = random(6) ? ids[random(3)] : 'rest', value = target !== 'rest' && !random(6) ? null : choiceFor(target), before = counted[one.id], now = await entry(id);
@@ -111,22 +115,29 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
           await assert.rejects(one.share(undefined, { chosen: { known: ids, rest: choiceFor('rest'), on: [] } }), /Choose for every computer/);
           const values: Record<string, SkillAllowed> = Object.fromEntries(['rest', ...ids].map(target => [target, choiceFor(target)]));
           what = `${one.id} does not know it and chooses ${JSON.stringify(values)}`;
-          await one.share(undefined, { chosen: { known: ids, rest: values.rest, on: ids.map(id => ({ for: [id], choice: values[id] })) } });
-          note(one.id, before, values); used.choices++;
+          // The page may not show C, and A is not paired with it: then the plan tells of it, when A has a trace of it.
+          const hidden = seed % 5 === 1 && id === 'A' && Object.keys(now.version).some(key => key.startsWith('C.')) && !!random(5), shown = hidden ? ['A', 'B'] : ids;
+          const chosen = { known: [...shown, ...mate ? ['D'] : []], rest: values.rest, on: shown.map(id => ({ for: here(id), choice: values[id] })) };
+          if (hidden) { used.unseen++; what += ', and its page does not show C'; silent = (await one.plan({ action: 'share', chosen })).sync?.unseen !== 1; }
+          await one.share(undefined, { chosen });
+          note(one.id, before, hidden ? { ...values, C: null } : values);
+          if (hidden) events.at(-1)!.unsaid = true; used.choices++;
         } else if (target === 'rest' && now?.reach && value && random(2)) {
           const mine = now.reach;
           // Only for computers that are added later: who followed the rest until now gets that as a choice of its own.
           const pins = Object.fromEntries(ids.filter(id => !mine.on.some(entry => entry.choice && entry.for.includes(id))).map(id => [id, mine.rest.choice])), changes = !sameValue(mine.rest.choice, value);
           what += ' (later)';
-          await one.share(undefined, { chosen: { known: ids, later: value, on: [] } });
+          const hidden = seed % 5 === 1 && id === 'A' && (mine.on.some(entry => entry.for.includes('C')) || Object.keys(now.version).some(key => key.startsWith('C.'))) && !!random(2);
+          if (hidden) { used.hidden++; what += ', and the page does not show C'; }
+          await one.share(undefined, { chosen: { known: hidden ? ['A', 'B'] : ids, later: value, on: [] } });
           used.choices++;
           note(one.id, before, changes ? { rest: value, ...pins } : {});
         } else { await one.share(undefined, { chosen: target === 'rest' ? { rest: value, on: [] } : { on: [{ for: [target], choice: value }] } });
         used.choices++;
         note(one.id, before, { [target]: value }); }
-      } else if (op === 5) { what = `${one.id} edits`; await one.edit(`t${++n}`); await one.serve(ids.find(other => other !== id)!, { action: 'list' }); await one.serve(ids.find(other => other !== id)!, { action: 'list' }); }
+      } else if (op === 5) { const near = id === 'B' ? 'A' : 'B'; what = `${one.id} edits`; await one.edit(`t${++n}`); await one.serve(near, { action: 'list' }); await one.serve(near, { action: 'list' }); }
       else if (op < 8) { what = `${id} away or back`; for (const bridge of here(id)) net.away.has(bridge) ? net.away.delete(bridge) : net.away.add(bridge); }
-      else if (op === 8 && !mate) {
+      else if (op === 8 && !mate && seed % 5 !== 1) {
         if (net.old.has('B')) { what = 'B is updated'; net.old.delete('B'); }
         else {
           // What only this computer knows would be gone for good: then there is nobody to ask, and a question is right.
@@ -136,9 +147,17 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
           what = 'B gets an older ftown'; net.old.add('B'); used.old++;
           await net.B.restart(async () => { const record = JSON.parse(await readFile(file('B'), 'utf8')); if (record.sync?.pdf) { delete record.sync.pdf.reach; delete record.sync.pdf.before; } await writeFile(file('B'), JSON.stringify(record)); places.B = await net.B.where(); });
         }
+      } else if (op >= 8 && seed % 5 === 1 && !net.old.size) {
+        // The same guard: somebody else has to know what A knew.
+        const mine = (await entry('A'))?.reach, others = await Promise.all(['B', 'C'].map(async id => (await entry(id))?.reach));
+        if (!mine || !others.some(reach => reach && marker(reach) === marker(mine))) continue;
+        what = 'A loses the choice, and hears nobody'; for (const bridge of here('B')) net.away.add(bridge); next = true;
+        await net.A.restart(async () => { const record = JSON.parse(await readFile(file('A'), 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file('A'), JSON.stringify(record)); await rm(join(net.A.home, '.ftown/skill-sync'), { recursive: true, force: true }); places.A = await net.A.where(); });
       } else what = 'exchange';
     } catch (error) { what += ` (refused: ${(error as Error).message.slice(0, 90)})`; }
     log.push(what);
+    // Not in the step itself: there it would pass for a refusal.
+    if (silent) fail(`${what}: the plan does not tell of C`);
     await check(what);
     if (random(2)) { await net.rounds(1); log.push('  round'); await check('round'); }
   }

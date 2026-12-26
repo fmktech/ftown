@@ -11,7 +11,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
 });
-const NEW = "0.30.138", digest = "d".repeat(64);
+const NEW = "0.30.139", digest = "d".repeat(64);
 const HARNESSES: Record<string, SkillInventory["harnesses"]> = {
   a: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "work", label: "Work" }, { id: "private", label: "Private" }] }, { id: "codex", known: true, installed: true, accounts: [{ id: "default" }] }],
   b: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "client", label: "Client North" }] }],
@@ -130,7 +130,7 @@ it("shows what counts now on each computer, and says save when somebody only los
 });
 
 it("waits for the update of an older computer, or leaves it out", async () => {
-  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio", { version: "0.30.137" }), computer("c", "Office")], { a: [skill()] });
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio", { version: "0.30.138" }), computer("c", "Office")], { a: [skill()] });
   const dialog = await dialogFor("Share pdf on Laptop");
   fireEvent.click(dialog.getByRole("radio", { name: "All computers, also those added later" }));
   fireEvent.click(dialog.getByRole("radio", { name: "Choose for each computer" }));
@@ -206,7 +206,7 @@ it("a choice nobody knows any more is asked for on that computer; an older one k
   fireEvent.click(await screen.findByRole("button", { name: "Choose who gets it on Laptop" }));
   expect(within(await screen.findByRole("dialog", { name: /^Share “pdf”/ })).getByRole("radio", { name: /^Choose/, checked: true })).toBeTruthy();
   cleanup();
-  open([computer("a", "Laptop", { version: "0.30.137" })], { a: [skill()] });
+  open([computer("a", "Laptop", { version: "0.30.138" })], { a: [skill()] });
   const dialog = await dialogFor("Share pdf on Laptop");
   expect(dialog.queryByRole("radio", { name: "Choose accounts" })).toBeNull();
   expect(dialog.getByRole("checkbox", { name: "All harnesses and accounts, also those added later" })).toBeTruthy();
@@ -302,7 +302,7 @@ it("says of which computer nobody knows whether it can take the choice, and name
   const dialog = await change();
   fireEvent.click(box(dialog, "Claude on Laptop", "Private"));
   // The page knows the version of Studio itself.
-  expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.138 gives the skill to fewer accounts, never to more.");
+  expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.139 gives the skill to fewer accounts, never to more.");
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   expect((await dialog.findByText(/is not paired/)).textContent).toBe("Office is not paired with this computer, so it cannot be added from here.");
 });

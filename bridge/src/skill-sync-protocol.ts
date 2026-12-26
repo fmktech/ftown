@@ -60,7 +60,7 @@ export const versionFields = {
   harnesses: choice, accounts: choice,
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
-  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.138 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
+  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.139 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
 };
 export const versionSchema = z.object({ name, ...versionFields, /** The choice for each computer that belongs to it is left out: whoever reads this said that it has it. */ reachKnown: z.literal(true).optional().catch(undefined),
   /** Choices that belong to versions of other computers which could not send them themselves. */ passed: z.array(reachSchema).max(20).optional().catch(undefined) });

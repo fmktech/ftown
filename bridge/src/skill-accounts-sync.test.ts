@@ -561,7 +561,7 @@ test('says when it is not known whether a computer can take a choice of accounts
   await rounds();
   const plan = await A.plan({ action: 'share', ...on({ A: claude('work') }) });
   assert.deepEqual(plan.sync?.unsure, ['C']);
-  assert.ok(skillSyncPlanText(plan, id => id === 'C' ? 'Office' : id).includes('Not known whether Office can take this choice. An ftown before 0.30.138 gives the skill to fewer accounts, never to more.'));
+  assert.ok(skillSyncPlanText(plan, id => id === 'C' ? 'Office' : id).includes('Not known whether Office can take this choice. An ftown before 0.30.139 gives the skill to fewer accounts, never to more.'));
   assert.equal((await A.plan({ action: 'share', harnesses: ['claude'], accounts: 'all' })).sync?.unsure, undefined);
 });
 
@@ -575,4 +575,41 @@ test('from all computers to chosen ones, also when one of them is paired only wi
   await rounds();
   assert.deepEqual(await C.list(), ['A', 'B', 'C']);
   await quiet(A, B, C);
+});
+
+test('from a list to all computers, one that was taken off and that nobody sees here gets only what is chosen for computers added later', async t => {
+  const { A, B, C, gone, rounds } = await net(t, 'A', 'B', 'C');
+  gone.add('A C').add('C A');
+  await B.write('.claude/skills/pdf/SKILL.md', skill('one'));
+  await B.share(['A', 'C']);
+  await C.now(); await rounds(); await C.edit('two'); await rounds();
+  await B.share(['A']);
+  await rounds();
+  for (const path of ['.claude/skills/pdf', '.claude-home/skills/pdf', '.agents/skills/pdf']) await rm(join(C.home, path), { recursive: true, force: true });
+  await rounds();
+  assert.equal(await C.where(), '');
+  await A.share('all', { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }], known: ['A', 'B'] } });
+  await rounds();
+  assert.deepEqual([await A.where(), await C.where()], ['claude:work', '']);
+  await quiet(A, B, C);
+});
+
+test('a lost choice: the plan tells of a computer that had the skill and that the page does not show', async t => {
+  const { A, B, C, gone, away, rounds } = await net(t, 'A', 'B', 'C');
+  gone.add('A C').add('C A');
+  await B.write('.claude/skills/pdf/SKILL.md', skill('one'));
+  await B.share('all', on({ A: claude('work'), B: claude('client') }, none));
+  await C.now(); await rounds();
+  await C.share(undefined, on({ C: claude('home') }));
+  await rounds();
+  const choice = { action: 'share' as const, chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }], known: ['A', 'B'] } };
+  const line = 'One more computer had this skill, and this page does not show it. It gets what you chose for computers added later.';
+  // As long as the choice is known, that computer keeps its own.
+  const kept = await A.plan({ action: 'share', chosen: { ...choice.chosen, later: claude('work') } });
+  assert.equal(kept.sync?.unseen, undefined);
+  away.add('B').add('C');
+  await A.restart(async () => { const file = join(A.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
+  const plan = await A.plan(choice);
+  assert.equal(plan.sync?.unseen, 1);
+  assert.ok(skillSyncPlanText(plan, id => id).includes(line));
 });
