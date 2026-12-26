@@ -210,6 +210,7 @@ export class WorkspaceDashboard {
     owner.client?.close();
     this.client.remove(id);
     this.terminals.remove(id);
+    this.terminals.forgetHeld(id);
     this.security.disconnected(id);
     this.changed();
   }
@@ -252,6 +253,7 @@ export class WorkspaceDashboard {
       locked,
       unavailable: detach,
       handover: change => this.terminals.handover(id, change),
+      interrupted: silent => { if (!signal.aborted) this.terminals.setSilent(id, silent); },
       changed: path => {
         if (signal.aborted) return;
         if (owner.path === path) return;

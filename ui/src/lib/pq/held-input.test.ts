@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FORGET_MS, HeldInput, HOLD_MS, type HeldInputView } from "./held-input";
+import { FORGET_MS, HeldInput, HOLD_MS } from "./held-input";
+import type { HeldInputView } from "../direct-transport/contract";
 
 let screen: string | null, sent: string[], views: (HeldInputView | null)[], held: HeldInput;
 beforeEach(() => {

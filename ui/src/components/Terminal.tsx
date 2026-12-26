@@ -8,7 +8,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { TokenUsage } from "@/hooks/useSessionEvents";
 import { ShellType, SessionUsage } from "@/types";
 import { useTerminal } from "@/hooks/useTerminal";
-import { FallbackReason, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { type HeldInputView, FallbackReason, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 import { formatTokens, formatUsage, formatUsageDetail } from "@/lib/format-usage";
 import { isTypedInput } from "@/lib/direct-transport/input-confirmation";
 import { terminalBufferText } from "@/lib/terminal-text";
@@ -17,6 +17,8 @@ import { copyText } from "@/lib/copy-text";
 import { CLAUDE_CODE_SHELLS, isApplePlatform, parseOsc52, pasteEventContent, readLocalClipboard, type PasteChoice } from "@/lib/terminal-clipboard";
 import type { SessionClipboard } from "@/hooks/useSessionClipboard";
 import { TerminalClipboardNotices, type CopyNotice } from "./TerminalClipboardNotices";
+import { screenState } from "@/lib/pq/screen-state";
+import { HeldInputNotice } from "./HeldInputNotice";
 import { HarnessIcon } from "./HarnessIcon";
 import { PullRequestLink } from "./PullRequestLink";
 import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
@@ -215,9 +217,11 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (!data) return;
     // Writes are parsed later and in order, so the marks travel with them.
     term.write("", () => { replayingRef.current = true; });
-    term.write(data, () => { replayingRef.current = false; });
+    term.write(data, () => { replayingRef.current = false; drawnRef.current = true; });
   }, []);
 
+  /** The computer's screen has been drawn: only then a key can be meant for what is shown. */
+  const drawnRef = useRef(false);
   /** The next screen is the first one after opening the terminal. */
   const screenDueRef = useRef(false);
   const redrawTimerRef = useRef<number | null>(null);
@@ -242,12 +246,32 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   };
 
   const { subscribe, sendInput, sendResize, mode, fallbackReason, stalled, inputNotice, noteUnsentInput, dismissInputNotice } = useTerminal(transport, sessionId, bridgeId, handleOutput, handleScreen, liveTransport);
+  const [held, setHeld] = useState<HeldInputView | null>(null);
+  const noteUnsentRef = useRef(noteUnsentInput);
+  noteUnsentRef.current = noteUnsentInput;
+  // Also while the computer is offline and `transport` is withheld: that is when input has to be held.
+  useEffect(() => {
+    if (!sessionId || !bridgeId || !liveTransport?.showTerminal) return;
+    const hide = liveTransport.showTerminal(sessionId, bridgeId, {
+      screen: () => xtermRef.current && drawnRef.current ? screenState(xtermRef.current) : null,
+      drawn: done => { xtermRef.current?.write("", done); },
+      heldInput: setHeld,
+      unsent: () => noteUnsentRef.current(),
+    });
+    return () => { hide(); setHeld(null); };
+  }, [liveTransport, sessionId, bridgeId]);
+  const ended = !isRunning && !offlineNotice;
+  useEffect(() => { if (ended && sessionId) liveTransport?.discardHeld?.(sessionId); }, [ended, liveTransport, sessionId]);
   /** True while a wheel or touch movement is handled: whatever keys it is turned into, nobody typed them. */
   const scrollingRef = useRef(false);
   const sendInputRef = useRef(sendInput);
   sendInputRef.current = (data) => {
     const scrolled = scrollingRef.current;
-    if (offlineNotice && !scrolled && isTypedInput(data)) noteUnsentInput();
+    if (offlineNotice && !scrolled && isTypedInput(data)) {
+      // Holds it, or reports it as not sent.
+      if (sessionId && liveTransport?.showTerminal) liveTransport.sendInput(sessionId, data, true);
+      else noteUnsentInput();
+    }
     if (!transport || !sessionId) return;
     const connected = transport.getMode(sessionId) !== "unavailable";
     // Without a connection the transport sends nothing and says so.
@@ -608,6 +632,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     if (prevSessionIdRef.current !== sessionId) {
       term.clear();
       term.reset();
+      drawnRef.current = false;
       fitAddonRef.current?.fit();
       prevSessionIdRef.current = sessionId;
     }
@@ -763,6 +788,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         />
         {sessionId && <TerminalClipboardNotices input={inputNotice && INPUT_NOTICES[inputNotice]} paste={clipboard?.pasteNotice ?? null} copy={clipboard ? copyNotice : null}
           onHideInput={dismissInputNotice} onHidePaste={hidePasteNotice} onHideCopy={hideCopyNotice} onCopy={text => void copyFromTerminal(text)} />}
+        {sessionId && held && liveTransport && <HeldInputNotice key={sessionId} view={held} connected={canTypeRef.current()} text={() => liveTransport.heldText?.(sessionId) ?? ""}
+          onSend={() => liveTransport.sendHeld?.(sessionId)} onDiscard={() => liveTransport.discardHeld?.(sessionId)} onCopy={text => void copyFromTerminal(text)} />}
         {scrolledUp && (
           <button
             onClick={() => {

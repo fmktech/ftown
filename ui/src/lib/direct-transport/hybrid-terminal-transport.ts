@@ -481,6 +481,10 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     }
   }
 
+  outputSettled(bridgeId: string): Promise<boolean> {
+    return this.peers.get(bridgeId)?.peer?.outputSettled?.() ?? Promise.resolve(false);
+  }
+
   inputSettled(bridgeId: string): Promise<boolean> { return this.peers.get(bridgeId)?.peer?.inputSettled?.() ?? Promise.resolve(true); }
 
   sendResize(sessionId: string, cols: number, rows: number): void {

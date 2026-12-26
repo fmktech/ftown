@@ -1,10 +1,9 @@
+import type { HeldInputView } from '../direct-transport/contract';
+
 /** Longest time from the first held key until the terminal is back. After it nothing is sent by itself. */
 export const HOLD_MS = 10_000;
 /** Input that was not sent is forgotten after this time: it can be a password. */
 export const FORGET_MS = 5 * 60_000;
-
-/** Never carries the input itself, so that it can be kept in page state. */
-export interface HeldInputView { state: 'holding' | 'waiting'; characters: number }
 
 /**
  * Input typed for one session while its connection is gone. All of it is sent in its order, once, when the screen that comes
