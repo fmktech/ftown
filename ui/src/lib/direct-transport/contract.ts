@@ -21,6 +21,8 @@ export interface HeldInputView {
   characters: number;
   /** Only when there are several. */
   lines?: number;
+  /** A key among them that stops something, such as Ctrl-C. */
+  key?: string;
   /** Characters typed later, after a gap. They are offered on their own. */
   later?: number;
   /** No more is held until the person sends or discards. */

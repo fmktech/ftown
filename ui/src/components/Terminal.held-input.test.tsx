@@ -64,6 +64,14 @@ it("goes on collecting while text waits, says that it has several lines, and off
   fireEvent.click(button("Send")!); expect(last.sent).toEqual(["make\r", "ls\r", "pwd\r"]); expect(screen.queryByTestId("held-input")).toBeNull();
 });
 
+it("names a key that stops something, and leaves everything to the person", async () => {
+  const s = await away(); s.type("\x03"); expect(screen.getByText("Ctrl-C not sent")).toBeTruthy();
+  s.type("make test\r"); const next = await s.back("$ ");
+  await waitFor(() => expect(button("Send")!.disabled).toBe(false));
+  expect(screen.getByText("Ctrl-C and 10 characters not sent")).toBeTruthy(); expect(next.sent).toEqual([]);
+  fireEvent.click(button("Send")!); expect(next.sent).toEqual(["\x03", "make test\r"]);
+});
+
 it("says when no more fits", async () => {
   const s = await away(); s.type("a"); s.type("x".repeat(1_000_000));
   expect(screen.getByText("1 character not sent. No more fits.")).toBeTruthy(); expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy();

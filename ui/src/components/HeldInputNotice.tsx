@@ -15,7 +15,8 @@ export function HeldInputNotice({ view, text, onSend, onDiscard, onCopy }: {
 }) {
   const [open, setOpen] = useState(false);
   const waiting = view.state === "waiting", number = (value: number) => value.toLocaleString("en-US");
-  const count = `${number(view.characters)} character${view.characters === 1 ? "" : "s"}${view.lines ? ` in ${number(view.lines)} lines` : ""}`;
+  const others = view.characters - (view.key ? 1 : 0), characters = `${number(others)} character${others === 1 ? "" : "s"}`;
+  const count = `${view.key ? others ? `${view.key} and ${characters}` : view.key : characters}${view.lines ? ` in ${number(view.lines)} lines` : ""}`;
   const more = `${view.later ? `, and ${number(view.later)} typed later` : ""}${view.full ? ". No more fits." : ""}`;
   // Keep the keyboard in the terminal: a button that takes the focus would end typing.
   // The second click of a double click would act on the next text, which nobody has seen yet.

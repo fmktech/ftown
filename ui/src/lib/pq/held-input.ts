@@ -9,11 +9,19 @@ export const MAX_HELD_CHARS = 1_000_000;
 /** Timers stand still while the computer sleeps, the clock does not: it is looked at this often. */
 const LOOK_MS = 5_000;
 
+/**
+ * Keys that stop or leave something. Only an input made of nothing else counts: arrow keys begin with Esc too, and a paste is text. After a gap
+ * nobody can say what they would hit, and a command before one must not run without the key that was to stop it.
+ */
+const STOP_KEYS: ReadonlyMap<string, string> = new Map([['\x03', 'Ctrl-C'], ['\x04', 'Ctrl-D'], ['\x1a', 'Ctrl-Z'], ['\x1c', 'Ctrl-\\'], ['\x1b', 'Esc']]);
+
 /** What was typed without a gap: nothing typed in between went to the terminal, was lost or did not fit. */
 class Block {
   readonly parts: string[] = [];
   size = 0;
   characters = 0;
+  /** The first key in it that stops something. With one, nothing goes by itself. */
+  stopKey?: string;
   private breaks = 0;
   private last = '';
 
@@ -21,6 +29,7 @@ class Block {
     if (!data) return;
     this.parts.push(data);
     this.size += data.length;
+    if ([...data].every(key => STOP_KEYS.has(key))) this.stopKey ??= STOP_KEYS.get(data[0]);
     for (const key of data) {
       this.characters++;
       if (key === '\r' || (key === '\n' && this.last !== '\r')) this.breaks++;
@@ -33,7 +42,7 @@ class Block {
 
 /**
  * Input typed for one session while its connection is gone. All of it is sent in its order, once, when the screen that comes
- * back is exactly the one the first key was typed for. Otherwise it waits for the person: a key can answer another question by then.
+ * back is exactly the one the first key was typed for, and no key in it stops something. Otherwise it waits for the person: a key can answer another question by then.
  * What is typed after a gap waits as a block of its own, so that nobody sends a line that was never typed. In memory only.
  */
 export class HeldInput {
@@ -63,7 +72,7 @@ export class HeldInput {
   get view(): HeldInputView | null {
     if (this.phase === 'idle') return null;
     const [first, ...others] = this.blocks, later = others.reduce((sum, block) => sum + block.characters, 0);
-    return { state: this.phase, characters: first.characters, ...(first.lines > 1 && { lines: first.lines }), ...(later && { later }), ...(this.full && { full: true }) };
+    return { state: this.phase, characters: first.characters, ...(first.lines > 1 && { lines: first.lines }), ...(first.stopKey && { key: first.stopKey }), ...(later && { later }), ...(this.full && { full: true }) };
   }
 
   /** What the person asked to see or copy. */
@@ -152,6 +161,7 @@ export class HeldInput {
   private append(parts: string[]): void {
     if (this.apart) { this.blocks.push(new Block()); this.apart = false; }
     for (const part of parts) this.blocks.at(-1)!.add(part);
+    if (this.phase === 'holding' && this.blocks[0].stopKey) { this.wait(); return; }
     if (this.phase === 'waiting') this.limit(Date.now() + FORGET_MS);
     this.report();
   }

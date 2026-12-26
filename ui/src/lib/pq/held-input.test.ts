@@ -150,3 +150,29 @@ it("forgets soon after waking, without anyone asking", () => {
   type("rest"); held.connected(); // the note about the loss stands: the rest never goes alone
   expect(sent).toEqual([]); expect(held.view).toEqual({ state: "waiting", characters: 4 });
 });
+
+it.each([["\x03", "Ctrl-C"], ["\x04", "Ctrl-D"], ["\x1a", "Ctrl-Z"], ["\x1c", "Ctrl-\\"], ["\x1b", "Esc"]])("sends nothing by itself, also not what came before, when %j was pressed", (key, name) => {
+  type("r", "m", "\r", key, "l", "s"); held.connected(); held.connected();
+  expect(sent).toEqual([]); expect(held.view).toEqual({ state: "waiting", characters: 6, lines: 2, key: name });
+  held.sendNow(); expect(sent).toEqual(["r", "m", "\r", key, "l", "s"]); expect(held.view).toBeNull();
+  type("a"); held.connected(); expect(sent.at(-1)).toBe("a");
+});
+
+it("names the first of several such keys, and drops all at Discard", () => {
+  type("\x1b", "\x1b", "\x03", "a"); expect(held.view).toEqual({ state: "waiting", characters: 4, key: "Esc" });
+  held.discard(); held.connected(); expect([held.view, sent]).toEqual([null, []]);
+});
+
+it.each(["\x1b[A", "\x1bOP", "\x1bb", "a\x03b"])("still sends %j by itself: an arrow or function key, Alt, or a paste", key => {
+  type(key); held.connected(); expect(sent).toEqual([key]);
+});
+
+it("knows two such keys that came as one input", () => {
+  type("make\r", "\x03\x03"); held.connected(); expect(sent).toEqual([]);
+  expect(held.view).toMatchObject({ state: "waiting", characters: 7, key: "Ctrl-C" });
+});
+
+it("also waits with such a key taken over from a planned change", () => {
+  expect(held.takeOver(["\r", "\x03"], "question 1", Date.now())).toBe(true); held.connected();
+  expect(sent).toEqual([]); expect(held.view?.key).toBe("Ctrl-C");
+});
