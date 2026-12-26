@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FORGET_MS, HeldInput, HOLD_MS } from "./held-input";
+import { FORGET_MS, HeldInput, HOLD_MS, MAX_HELD_CHARS } from "./held-input";
 import type { HeldInputView } from "../direct-transport/contract";
 
 let screen: string | null, sent: string[], views: (HeldInputView | null)[], forgotten: number, held: HeldInput;
@@ -44,17 +44,67 @@ it("lets the person send what waited, once", () => {
   expect(sent).toEqual(["a", "b"]);
 });
 
-it("takes nothing more while older input waits", () => {
+it("adds what is typed while older input waits, and sends none of it by itself", () => {
   type("a"); screen = "question 2"; held.screenChanged();
-  expect(type("b")).toEqual([false]);
-  expect(held.text()).toBe("a");
+  expect(type("b", "c")).toEqual([true, true]);
+  held.connected(); held.connected(); held.connected();
+  expect(sent).toEqual([]); expect(held.view).toEqual({ state: "waiting", characters: 3 });
+  held.sendNow(); expect(sent).toEqual(["a", "b", "c"]); expect(held.view).toBeNull();
 });
 
-it("holds nothing after input was lost on its way, until the terminal is back", () => {
-  held.refuse();
-  expect(type("a")).toEqual([false]);
-  held.connected();
-  expect(type("b")).toEqual([true]);
+it("counts the five minutes from the last key", () => {
+  type("a"); held.refuse(); vi.advanceTimersByTime(FORGET_MS - 1); type("b"); vi.advanceTimersByTime(FORGET_MS - 1);
+  expect(held.view).toEqual({ state: "waiting", characters: 1, later: 1 });
+  vi.advanceTimersByTime(1); expect([held.view, forgotten]).toEqual([null, 1]);
+});
+
+it.each([["something typed went to the terminal", () => held.gap()], ["something was lost", () => held.refuse()]])("keeps apart what was typed before and after %s", (_name, gap) => {
+  type("rm -rf build"); screen = "question 2"; held.connected(); gap(); type("-old", "\r");
+  expect(held.text()).toBe("rm -rf build"); expect(held.view).toEqual({ state: "waiting", characters: 12, later: 5 });
+  held.sendNow(); expect(sent).toEqual(["rm -rf build"]);
+  expect(held.text()).toBe("-old\r"); expect(held.view).toEqual({ state: "waiting", characters: 5 });
+  held.discard(); expect([held.view, sent, vi.getTimerCount()]).toEqual([null, ["rm -rf build"], 0]);
+});
+
+it("takes no more after the limit, and does not send the beginning alone", () => {
+  type("a"); expect(type("x".repeat(MAX_HELD_CHARS))).toEqual([false]);
+  expect(type("b")).toEqual([false]); held.connected();
+  expect(sent).toEqual([]); expect(held.view).toEqual({ state: "waiting", characters: 1, full: true });
+  held.sendNow(); expect(sent).toEqual(["a"]); held.refuse(); expect(type("c")).toEqual([true]);
+});
+
+it("takes more again once one of several pieces is sent, and not as part of what came before the gap", () => {
+  held.refuse(); type("a"); held.gap(); type("x".repeat(MAX_HELD_CHARS - 1)); expect(type("yy")).toEqual([false]);
+  held.sendNow(); expect(held.view).toEqual({ state: "waiting", characters: MAX_HELD_CHARS - 1 });
+  expect(type("z")).toEqual([true]); expect(held.view).toEqual({ state: "waiting", characters: MAX_HELD_CHARS - 1, later: 1 });
+});
+
+it("counts the limit over everything that waits", () => {
+  held.refuse(); type("x".repeat(MAX_HELD_CHARS - 1)); held.gap(); expect(type("yy")).toEqual([false]);
+  expect(held.view).toEqual({ state: "waiting", characters: MAX_HELD_CHARS - 1, full: true });
+});
+
+it.each([["ls\r", undefined], ["ls\rpwd", 2], ["a\r\nb\nc\r", 3], ["\r\r", 2], ["abc", undefined]])("counts the lines of %j", (text, lines) => {
+  for (const key of text) type(key); expect(held.view?.lines).toBe(lines);
+  held.clear(); type(text); expect(held.view?.lines).toBe(lines);
+});
+
+it("adds what a planned change could not send as a piece of its own", () => {
+  type("a"); screen = "question 2"; held.screenChanged(); expect(held.takeOver(["b", "c"], "question 1", Date.now())).toBe(true);
+  expect(held.view).toEqual({ state: "waiting", characters: 1, later: 2 }); held.connected(); expect(sent).toEqual([]);
+});
+
+it("holds nothing after a lock or Discard, until the terminal is back", () => {
+  type("a"); held.clear(); held.close(); held.refuse();
+  expect(type("b")).toEqual([false]);
+  held.connected(); expect(type("c")).toEqual([true]);
+});
+
+it("lets what is typed after a loss wait for the person, until the terminal is back", () => {
+  held.refuse(); expect(type("a")).toEqual([true]);
+  expect(held.view).toEqual({ state: "waiting", characters: 1 });
+  held.connected(); expect(sent).toEqual([]); held.discard();
+  expect(type("b")).toEqual([true]); expect(held.view).toEqual({ state: "holding", characters: 1 });
 });
 
 it("never sends by itself what was held when earlier input turns out to be lost", () => {
@@ -97,5 +147,6 @@ it("goes by the clock when timers stood still, as in sleep", () => {
 it("forgets soon after waking, without anyone asking", () => {
   type("secret"); vi.setSystemTime(Date.now() + 3_600_000); vi.advanceTimersByTime(5_000);
   expect([held.view, forgotten]).toEqual([null, 1]);
-  expect(type("rest")).toEqual([false]);
+  type("rest"); held.connected(); // the note about the loss stands: the rest never goes alone
+  expect(sent).toEqual([]); expect(held.view).toEqual({ state: "waiting", characters: 4 });
 });

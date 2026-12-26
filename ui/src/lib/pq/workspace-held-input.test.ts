@@ -86,9 +86,34 @@ it("leaves it to the person when the terminal does not answer, and takes new key
   expect(term.view?.state).toBe("waiting"); type("z"); expect(first.sent).toEqual(["z"]);
 });
 
-it("holds nothing after input was lost on its way, and says so", () => {
-  router.setSilent("b", true); type("a"); first.handlers.onInputEvent?.("lost"); router.remove("b"); type("b");
-  expect(router.heldText("s")).toBe("a"); expect(term.events).toEqual(["lost", "unsent"]);
+it("keeps what is typed after a loss apart from what was typed before it, and sends neither by itself", () => {
+  router.setSilent("b", true); type("a"); first.handlers.onInputEvent?.("lost"); router.remove("b"); type("b", "c");
+  expect(router.heldText("s")).toBe("a"); expect(term.events).toEqual(["lost"]);
+  const next = reconnect("question 1"); term.draw();
+  expect(next.sent).toEqual([]); expect(term.view).toEqual({ state: "waiting", characters: 1, later: 2, canSend: true });
+  router.sendHeld("s"); expect(next.sent).toEqual(["a"]);
+  router.discardHeld("s"); expect(term.view).toBeNull(); type("d"); expect(next.sent).toEqual(["a", "d"]);
+});
+
+it("does not join a waiting beginning with what is typed after the person went on in the terminal", () => {
+  router.remove("b"); type("rm -rf build"); const next = reconnect("question 2"); term.draw();
+  type("x"); expect(next.sent).toEqual(["x"]);
+  router.remove("b"); type("-old", "\r"); const last = reconnect("question 2"); term.draw();
+  router.sendHeld("s"); expect(last.sent).toEqual(["rm -rf build"]);
+  router.sendHeld("s"); expect(last.sent).toEqual(["rm -rf build", "-old", "\r"]);
+});
+
+it("does not take what nobody typed for a gap", () => {
+  router.remove("b"); type("ab"); const next = reconnect("question 2"); term.draw();
+  router.sendInput("s", "\x1b[I"); expect(next.sent).toEqual(["\x1b[I"]);
+  router.remove("b"); type("cd"); expect(term.view).toEqual({ state: "waiting", characters: 4, canSend: false });
+});
+
+it("takes nothing after Discard until the terminal is back, and drops every piece at a lock", () => {
+  router.remove("b"); type("a"); router.discardHeld("s"); type("b");
+  expect(term.view).toBeNull(); expect(term.events).toEqual(["unsent"]);
+  reconnect("question 1"); term.draw(); router.remove("b"); type("c"); first.handlers.onInputEvent?.("lost"); type("d");
+  router.forgetHeld("b"); type("e"); expect([term.view, router.heldText("s")]).toEqual([null, ""]);
   const next = reconnect("question 1"); term.draw(); expect(next.sent).toEqual([]);
 });
 

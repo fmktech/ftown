@@ -14,20 +14,23 @@ export function HeldInputNotice({ view, text, onSend, onDiscard, onCopy }: {
   view: HeldInputView; text: () => string; onSend: () => void; onDiscard: () => void; onCopy: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const waiting = view.state === "waiting", count = `${view.characters.toLocaleString("en-US")} character${view.characters === 1 ? "" : "s"}`;
+  const waiting = view.state === "waiting", number = (value: number) => value.toLocaleString("en-US");
+  const count = `${number(view.characters)} character${view.characters === 1 ? "" : "s"}${view.lines ? ` in ${number(view.lines)} lines` : ""}`;
+  const more = `${view.later ? `, and ${number(view.later)} typed later` : ""}${view.full ? ". No more fits." : ""}`;
   // Keep the keyboard in the terminal: a button that takes the focus would end typing.
+  // The second click of a double click would act on the next text, which nobody has seen yet.
   const button = (label: string, onClick: () => void, className = "btn-ghost", disabled = false) =>
-    <button type="button" className={`${className} min-h-9 shrink-0 px-2 py-1`} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={onClick}>{label}</button>;
+    <button type="button" className={`${className} min-h-9 shrink-0 px-2 py-1`} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={event => { if (event.detail < 2) onClick(); }}>{label}</button>;
   return (
     <div data-testid="held-input" onClick={event => event.stopPropagation()} className="absolute bottom-3 left-3 z-10 max-w-[min(420px,calc(100%_-_24px))] rounded-md px-3 py-2 text-xs shadow-lg"
       style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-muted)", color: "var(--text-primary)" }}>
-      <p role="status">{waiting ? `${count} not sent` : `${count} not sent yet`}</p>
+      <p role="status">{waiting ? `${count} not sent${more}` : `${count} not sent yet`}</p>
       {waiting && open && <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap" style={{ overflowWrap: "anywhere" }}>{readable(text())}</pre>}
       <div className="mt-1 flex flex-wrap gap-1">
-        {waiting && button("Send", onSend, "btn-accent", !view.canSend)}
+        {waiting && button("Send", () => { setOpen(false); onSend(); }, "btn-accent", !view.canSend)}
         {waiting && button(open ? "Hide" : "Show", () => setOpen(!open))}
         {waiting && button("Copy", () => onCopy(text()))}
-        {button("Discard", onDiscard)}
+        {button("Discard", () => { setOpen(false); onDiscard(); })}
       </div>
     </div>
   );

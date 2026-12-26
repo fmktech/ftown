@@ -229,8 +229,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   discardHeld(id: string) {
     const shown = this.shown.get(id);
     if (!shown?.held.view) return;
-    shown.held.clear();
-    if (!this.isReady(id, shown)) shown.held.refuse();
+    shown.held.discard();
+    if (!shown.held.view && !this.isReady(id, shown)) shown.held.close();
   }
 
   /** Locked, unlock over, or another enrollment: nothing typed before may reach this computer. */
@@ -239,7 +239,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (handover) this.dropHeld(bridgeId, handover);
     for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) {
       const typed = shown.held.view;
-      shown.held.clear(); shown.held.refuse();
+      shown.held.clear(); shown.held.close();
       if (typed) this.inputEvent(id, 'unsent');
     }
   }
@@ -401,6 +401,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
       return;
     }
+    if (typed ?? isTypedInput(data)) shown?.held.gap();
     const handover = this.handoverOf(id);
     if (handover && !handover.open.has(id)) {
       if (!handover.first.has(id)) handover.first.set(id, { screen: shown ? shown.terminal.screen() ?? shown.before : null, at: Date.now() });

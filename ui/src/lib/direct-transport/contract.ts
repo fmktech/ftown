@@ -16,7 +16,18 @@ export interface TerminalDataHandlers extends TerminalDataEvents {
 }
 
 /** Never carries the input itself, so that it can be kept in page state. `waiting`: it is sent only when the person says so. */
-export interface HeldInputView { state: 'holding' | 'waiting'; characters: number; /** The new screen is there, so the person can send it. */ canSend?: boolean }
+export interface HeldInputView {
+  state: 'holding' | 'waiting';
+  characters: number;
+  /** Only when there are several. */
+  lines?: number;
+  /** Characters typed later, after a gap. They are offered on their own. */
+  later?: number;
+  /** No more is held until the person sends or discards. */
+  full?: boolean;
+  /** The new screen is there, so the person can send it. */
+  canSend?: boolean;
+}
 
 export interface HeldInputTerminal {
   /** The whole visible screen as one comparable value, or null while nothing is drawn. */
