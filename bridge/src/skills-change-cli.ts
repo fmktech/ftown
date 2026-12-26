@@ -2,7 +2,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { localSyncSchema, SKILLS_SYNC_PATH, SKILLS_SYNC_SINCE, syncResultSchema } from './skill-sync-protocol.js';
-import { skillGoesToLines, newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText, SKILL_BACKUP_TEXT } from './skills-matrix.js';
+import { skillGoesToLines, newestCopy, SKILL_UNFINISHED_TEXT, skillHomeText, skillPlaceNames, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText, SKILL_BACKUP_TEXT } from './skills-matrix.js';
 import { errorText, readComputer, skillsUsage, type SkillsAsk } from './skills-cli.js';
 import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillCleanSchema, SKILLS_CLEAN_SINCE, type SkillCleanAnswer, type SkillCleanReason, type SkillAllowed, type SkillHarnessInfo, SKILLS_PER_COMPUTER_SINCE, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
@@ -180,7 +180,7 @@ function question({ action, name, sync, bridgeId, back }: SkillChangeAnswer, nam
   if (back) return `Put ${name} back?`;
   const everywhere = sync?.everywhere ? ' on every computer that syncs it' : '';
   if (action !== 'share') return `${action === 'unshare' ? 'Stop sharing' : 'Remove'} ${name}${everywhere}?`;
-  const others = sync?.computers === 'all' ? ['all your other computers'] : (sync?.computers ?? []).filter(id => id !== bridgeId).map(nameOf);
+  const others = sync?.computers === 'all' ? ['all your other computers'] : skillPlaceNames((sync?.computers ?? []).filter(id => id !== bridgeId), nameOf, sync?.homes?.map(home => home.for));
   // Both ends by name: until 0.30.125 `share --bridge X` shared the copy of X instead.
   return others.length ? `Sync ${name} of ${nameOf(bridgeId)} with ${others.join(', ')}?` : `Share ${name}?`;
 }
@@ -377,7 +377,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
       return 1;
     }
     if (plan.unfinished) err(SKILL_UNFINISHED_TEXT);
-    if (plan.nothing) { out(json ? JSON.stringify(plan, null, 2) : [`${plan.name} is already shared like this. Nothing to do.`, ...leftText(plan)].join('\n')); return 0; }
+    if (plan.nothing) { out(json ? JSON.stringify(plan, null, 2) : [`${plan.name} is already shared like this. Nothing to do.`, ...plan.sync?.homes?.some(home => home.added.length) ? skillHomeText(plan.sync, await computerNames(ask, plan).then(names => (id: string) => names.get(id) ?? id)) : [], ...leftText(plan)].join('\n')); return 0; }
     const names = json ? new Map<string, string>() : await computerNames(ask, plan);
     if (!json) out(planText(plan, names, await infosFor(ask, plan, target)));
     if (options.dryRun) { out(json ? JSON.stringify(plan, null, 2) : '\nNothing was changed (--dry-run).'); return 0; }

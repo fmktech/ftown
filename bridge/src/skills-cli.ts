@@ -162,7 +162,7 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
   for (const { name: skill, sync } of inventory!.skills) {
     if (!sync || seen.has(skill)) continue;
     seen.add(skill);
-    if (sync.computers) lines.push(`${at}${skill} is synced with ${skillComputersText(sync.computers, nameOf)}. Last change: ${nameOf(sync.by!)}, ${stamp(sync.at!)}.`
+    if (sync.computers) lines.push(`${at}${skill} is synced with ${skillComputersText(sync.computers, nameOf, inventory!.computers?.flatMap(({ home }) => home ? [home] : []))}. Last change: ${nameOf(sync.by!)}, ${stamp(sync.at!)}.`
       + (sync.brought.length ? ` It brought new or changed scripts: ${sync.brought.join(', ')}${sync.more ? ` and ${sync.more} more` : ''}.` : ''));
     else lines.push(sync.off ? `${at}${skill} is no longer synced here since ${stamp(sync.off.at)}: ${all ? 'it' : 'this computer'} was taken off the list.` : `${at}${skill} is not synced here.`);
     if (sync.perComputer) for (const { name, text } of skillGoesToLines({ bridgeId: inventory!.bridgeId, goesTo: sync.perComputer, sync: { computers: sync.computers, before: null, everywhere: false } }, { nameOf, infoOf: id => id === inventory!.bridgeId ? inventory!.harnesses : undefined })) lines.push(`${at}  ${name}: ${text}`);

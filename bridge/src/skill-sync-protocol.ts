@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { reachSchema } from './skill-reach.js';
-import { plainText, SKILL_NAME_CHARS } from './skills-protocol.js';
+import { plainText, SKILL_NAME_CHARS, skillAllowedSchema } from './skills-protocol.js';
 
 /** Between two paired bridges over their own link, and from the command line of this computer (`now`, `compare`). */
 export const SKILLS_SYNC_PATH = '/api/skills/sync';
@@ -26,6 +25,16 @@ const choice = z.union([z.literal('all'), z.array(z.string().regex(/^[a-z0-9-]{1
 const counterKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/);
 export const countersSchema = z.record(counterKey, z.number().int().positive().max(1e12)).refine(value => Object.keys(value).length <= 1_000);
 export type Counters = z.infer<typeof countersSchema>;
+/** Who gets a skill on each computer, as it is passed on. */
+const computer = z.string().min(1).max(200);
+/** The number with which it was chosen; several when people made the same choice apart, so that it goes only when all of them are taken back. */
+const setSchema = z.array(z.object({ key: counterKey, n: z.number().int().positive().max(1e12) })).min(1).max(100);
+export const reachSchema = z.object({
+  /** For every computer without a choice of its own, also one added later. */ rest: z.object({ choice: skillAllowedSchema, set: setSchema }),
+  /** `for`: more than one id when several bridges use one home. Without a choice: as the rest. */
+  on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema.nullable(), set: setSchema })).max(1_000),
+}).refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+export type Reach = z.infer<typeof reachSchema>;
 /** Of one version: the newest numbers of each key, and all of them together. */
 export const MARKS_PER_KEY = 16, MARKS_PER_VERSION = 128;
 /**

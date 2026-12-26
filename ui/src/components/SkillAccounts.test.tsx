@@ -138,6 +138,22 @@ it("two bridges on one home are one line, and a computer that is off shows its l
   await waitFor(() => expect((last(requests) as { chosen: { on: unknown[] } }).chosen.on[1]).toEqual({ for: ["b", "c"], choice: { harnesses: ["claude"], accounts: { claude: ["client"] } } }));
 });
 
+it("two bridges on one home are one checkbox in the list of computers, and go and stay together", async () => {
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio"), computer("c", "Studio 2"), computer("d", "Laptop 2")], { a: [skill()] }, { computers: [{ id: "c", home: ["b", "c"] }, { id: "d", home: ["a", "d"] }] });
+  const dialog = await dialogFor("Share pdf on Laptop");
+  expect(dialog.getByRole("radio", { name: "Only Laptop and Laptop 2" })).toBeTruthy();
+  fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
+  const group = within(dialog.getByRole("group", { name: "Computers" }));
+  expect(group.getAllByRole("checkbox")).toHaveLength(1);
+  const both = group.getByRole("checkbox", { name: "Studio and Studio 2" }) as HTMLInputElement;
+  expect(both.checked).toBe(true);
+  await waitFor(() => expect((last(requests) as { computers: string[] }).computers).toEqual(expect.arrayContaining(["b", "c"])));
+  fireEvent.click(both);
+  expect(both.checked).toBe(false);
+  fireEvent.click(both);
+  await waitFor(() => expect((last(requests) as { computers: string[] }).computers).toEqual(expect.arrayContaining(["b", "c"])));
+});
+
 it("a choice nobody knows any more is asked for on that computer; an older one keeps the list for all", async () => {
   const lost = skill({ shared: { harnesses: [], accounts: ["chosen-per-computer-0123456789ab"], changed: [] }, sync: { computers: "all", by: "a", at: 1, brought: [], more: 0, states: [], unknown: true, problem: "It is not known who gets it here" } });
   open([computer("a", "Laptop")], { a: [lost] });

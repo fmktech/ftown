@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { networkWith, skill } from './skill-sync-network.test.js';
 import type { SkillAllowed, SkillChangeRequest } from './skills-protocol.js';
+import { skillHomeText, skillSyncPlanText } from './skills-matrix.js';
 
 const ACCOUNTS = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home'] };
 const net = (t: TestContext, ...names: string[]) => networkWith(t, ACCOUNTS, ...names);
@@ -148,7 +149,8 @@ test('when nobody can tell the lost choice, a person makes it again', async t =>
   old.clear();
   await C.now();
   await assert.rejects(C.share(undefined, on({ C: claude('default') })), /not known who gets/);
-  await C.share(undefined, on({ C: claude('default') }, none));
+  await assert.rejects(C.share(undefined, on({ C: claude('default') }, none)), /Choose for every computer, also for A, B$/);
+  await C.share(undefined, on({ A: none, B: none, C: claude('default') }, none));
   assert.equal(await C.where(), 'claude');
   assert.equal((await C.sync())?.unknown, undefined);
 });
@@ -188,6 +190,27 @@ test('two bridges on one home are one place: one choice, both on the list, both 
   assert.deepEqual(await A.list(), ['A']);
   await rounds();
   assert.deepEqual([await B.list(), await D.list()], [[], []]);
+});
+
+test('leaving out one of two bridges on a home says that nothing changes there, and naming one brings both', async t => {
+  const { A, rounds } = await net(t, 'A', 'B', 'C', 'D=B');
+  const nameOf = (id: string) => ({ A: 'Laptop', B: 'Studio', C: 'Office', D: 'Studio 2' })[id] ?? id;
+  // Whether two bridges use one home is known once something was shared there.
+  await A.share(['B', 'C']); await rounds();
+  await A.share(['C']); await rounds();
+  const first = await A.share(['C', 'B']);
+  assert.deepEqual(first.sync?.homes, [{ for: ['B', 'D'], added: ['D'] }]);
+  const text = skillSyncPlanText(first, nameOf);
+  assert.ok(text.includes('Studio 2 gets it too: it uses the same home folder as Studio, so they count as one computer.'), text.join('\n'));
+  assert.ok(text.includes('Computers: Laptop, Studio and Studio 2, Office.'), text.join('\n'));
+  await rounds();
+  const second = await A.plan({ action: 'share', computers: ['C', 'D'] });
+  assert.equal(second.nothing, true);
+  assert.deepEqual(skillHomeText(second.sync, nameOf), ['Nothing changes for Studio: it uses the same home folder as Studio 2, so they count as one computer. To take it off the list, leave out Studio and Studio 2.']);
+  assert.deepEqual(await A.list(), ['A', 'B', 'C', 'D']);
+  const off = await A.share(['C']);
+  assert.ok(skillSyncPlanText(off, nameOf).includes('No longer synced, and keeps its copy: Studio and Studio 2.'), skillSyncPlanText(off, nameOf).join('\n'));
+  assert.deepEqual(skillHomeText(off.sync, nameOf), []);
 });
 
 test('a list with only one of two bridges on a home does not end the skill there', async t => {

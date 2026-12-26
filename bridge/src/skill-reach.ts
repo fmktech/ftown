@@ -1,22 +1,13 @@
 import { createHash } from 'node:crypto';
-import { z } from 'zod';
-import type { Counters } from './skill-sync-protocol.js';
-import { PER_COMPUTER_MARK as MARK, skillAllowedSchema, type SkillAllowed as Allowed, type SkillPerComputer } from './skills-protocol.js';
+import { reachSchema, type Counters, type Reach } from './skill-sync-protocol.js';
+import { PER_COMPUTER_MARK as MARK, type SkillAllowed as Allowed, type SkillPerComputer } from './skills-protocol.js';
 
 /** Harnesses with accounts of their own; their ids can be the same. */
 const WITH_ACCOUNTS = ['claude', 'codex'] as const;
-const computer = z.string().min(1).max(200);
-/** The number with which it was chosen; several when people made the same choice apart, so that it goes only when all of them are taken back. */
-const setSchema = z.array(z.object({ key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/), n: z.number().int().positive().max(1e12) })).min(1).max(100);
-export const reachSchema = z.object({
-  /** For every computer without a choice of its own, also one added later. */ rest: z.object({ choice: skillAllowedSchema, set: setSchema }),
-  /** `for`: more than one id when several bridges use one home. Without a choice: as the rest. */
-  on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema.nullable(), set: setSchema })).max(1_000),
-}).refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
-export type Reach = z.infer<typeof reachSchema>;
 type Entry = Reach['on'][number];
-type Numbered = z.infer<typeof setSchema>[number];
+type Numbered = Entry['set'][number];
 type Choice = 'all' | string[];
+export type { Reach };
 
 export const readReach = (value: unknown): Reach | undefined => reachSchema.safeParse(value).data;
 

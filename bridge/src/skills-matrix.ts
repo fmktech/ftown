@@ -107,8 +107,26 @@ export function newestCopy<T extends { modifiedAt: number | null }>(copies: read
 }
 
 type NameOf = (id: string) => string;
-export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf): string =>
-  computers === 'all' ? 'all your computers, also ones you add later' : computers.map(nameOf).join(', ');
+type Homes = ReadonlyArray<readonly string[]>;
+/** The names of these computers. Bridges on one home folder are one computer with both names. */
+export function skillPlaceNames(ids: readonly string[], nameOf: NameOf, homes: Homes = []): string[] {
+  const left = new Set(ids);
+  return ids.flatMap(id => {
+    if (!left.has(id)) return [];
+    const place = homes.find(home => home.includes(id))?.filter(one => left.has(one)) ?? [id];
+    for (const one of place) left.delete(one);
+    return [place.map(nameOf).join(' and ')];
+  });
+}
+export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf, homes?: Homes): string =>
+  computers === 'all' ? 'all your computers, also ones you add later' : skillPlaceNames(computers, nameOf, homes).join(', ');
+/** Bridges that are on the list only because another one of their home folder is. */
+export const skillHomeText = (sync: SkillChangeAnswer['sync'], nameOf: NameOf): string[] => (sync?.homes ?? []).flatMap(({ for: home, added }) => {
+  if (!added.length) return [];
+  const before = sync!.before, names = (ids: readonly string[]) => ids.map(nameOf).join(' and '), stays = added.filter(id => before === 'all' || before?.includes(id)), comes = added.filter(id => !stays.includes(id));
+  const same = (ids: string[]) => `${ids.length === 1 ? 'it uses' : 'they use'} the same home folder as ${names(home.filter(id => !added.includes(id)))}, so they count as one computer`;
+  return [...stays.length ? [`Nothing changes for ${names(stays)}: ${same(stays)}. To take it off the list, leave out ${names(home)}.`] : [], ...comes.length ? [`${names(comes)} ${comes.length === 1 ? 'gets' : 'get'} it too: ${same(comes)}.`] : []];
+});
 /** Whom a skill is for on one of two computers that differ in it. Harnesses and accounts are named only when they differ. */
 export function skillReachText(reach: SkillReach, other: SkillReach, nameOf: NameOf, harnessOf: NameOf = id => id): string {
   const differs = (a: 'all' | readonly string[], b: 'all' | readonly string[]) => a === 'all' || b === 'all' ? a !== b : [...a].sort().join() !== [...b].sort().join();
@@ -150,7 +168,7 @@ export function skillGoesToLines({ bridgeId, goesTo, sync }: Pick<SkillChangeAns
   const computers = sync?.computers ?? [bridgeId], ids = [...new Set([bridgeId, ...computers === 'all' ? [...goesTo.on.flatMap(entry => entry.for), ...known] : computers])], seen = new Set<string>();
   const lines = ids.flatMap(id => {
     if (seen.has(id)) return [];
-    const home = goesTo.on.find(entry => entry.for.includes(id))?.for.filter(one => ids.includes(one)) ?? [id];
+    const home = (goesTo.on.find(entry => entry.for.includes(id)) ?? sync?.homes?.find(home => home.for.includes(id)))?.for.filter(one => ids.includes(one)) ?? [id];
     for (const one of home) seen.add(one);
     return [{ name: home.map(nameOf).join(' and '), text: skillAllowedText(skillAllowedOn(goesTo, id), infoOf?.(id), harnessOf) }];
   });
@@ -163,13 +181,14 @@ export const skillChoiceLines = (choices: NonNullable<NonNullable<Skill['sync']>
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
 export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
   if (!sync) return [];
-  const { computers, before, everywhere, picked, keeps } = sync;
+  const { computers, before, everywhere, picked, keeps } = sync, homes = sync.homes?.map(home => home.for);
   const here = ends ? `the one of ${ends.here}` : 'the one here', there = ends?.there ?? 'the other computer';
   if (computers) return [
     ...picked === 'there' ? [`The version of ${there} replaces ${here}, on every computer that syncs it. ${here[0].toUpperCase()}${here.slice(1)} goes to the backup.`]
       : picked === 'here' ? [`The version ${ends ? `of ${ends.here}` : 'here'} replaces the others, on every computer that syncs it. Each of them keeps its own in the backup.`] : [],
-    `Computers: ${skillComputersText(computers, nameOf)}.`,
-    ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${before.filter(id => !computers.includes(id)).map(nameOf).join(', ')}.`]
+    `Computers: ${skillComputersText(computers, nameOf, homes)}.`,
+    ...skillHomeText(sync, nameOf),
+    ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${skillPlaceNames(before.filter(id => !computers.includes(id)), nameOf, homes).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],
     'An edit on any of these computers reaches the others later without a question, new and changed scripts too. The version it replaces stays in the backup of each computer.',
   ];

@@ -3,8 +3,7 @@ import { lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm }
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { SKILL_CHANGES, SKILL_NAME_CHARS, type SkillInventory, skillAllowedSchema } from './skills-protocol.js';
-import { reachSchema } from './skill-reach.js';
-import { countersSchema, placeSchema, versionFields } from './skill-sync-protocol.js';
+import { reachSchema, countersSchema, placeSchema, versionFields } from './skill-sync-protocol.js';
 import { SkillRefused } from './skill-tree.js';
 
 /** ftown's record of the skills it keeps once per computer in ~/.ftown/shared-skills and links from the harness folders. */

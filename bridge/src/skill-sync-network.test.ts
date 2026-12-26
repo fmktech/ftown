@@ -47,7 +47,8 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
       syncs.set(id, sync);
     };
     boot();
-    t.after(async () => { await syncs.get(id)!.close(); await rm(home, { recursive: true, force: true }); });
+    // Another bridge can still write in the same home.
+    t.after(async () => { await Promise.all([...syncs.values()].map(one => one.close())); await rm(home, { recursive: true, force: true }); });
     const request = async (value: SkillChangeRequest) => { const plan = await syncs.get(id)!.request(value) as SkillChangeAnswer; assert.deepEqual(plan.conflict, []); const done = await syncs.get(id)!.request({ ...value, expect: plan.digest }) as SkillChangeAnswer; assert.equal(done.done, true); return done; };
     const read = (path: string) => readFile(join(home, path), 'utf8').then(text => text.replace(/^---[^]*---\n/, '').trim(), () => null);
     return { id, home, write, serve: (from: string, body: SyncRequest) => syncs.get(id)!.serve(from, body), plan: (value: Omit<SkillChangeRequest, 'name'>) => syncs.get(id)!.request({ name: 'pdf', ...value }) as Promise<SkillChangeAnswer>, now: () => syncs.get(id)!.now(), tick: () => syncs.get(id)!.tick(),

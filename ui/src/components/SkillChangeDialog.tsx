@@ -83,7 +83,8 @@ const accountsOf = ({ harnesses, accounts }: SkillAllowed): boolean => harnesses
 const UNPAIRED = "a computer that is no longer paired";
 /** Which computers sync it: only this one, all, or chosen ones. */
 type Reach = "here" | "all" | string[];
-function ReachField({ value, computer, others, canSync, disabled, change }: { value: Reach; computer: string; others: ReadonlyArray<NonNullable<Props["others"]>[number] & { unpaired?: boolean }>; canSync: boolean; disabled: boolean; change: (value: Reach) => void }) {
+function ReachField({ value, computer, others, homeOf, canSync, disabled, change }: { value: Reach; computer: string; others: ReadonlyArray<NonNullable<Props["others"]>[number] & { unpaired?: boolean }>; /** The bridges of one home folder: one place, one checkbox. */ homeOf: (id: string) => readonly string[]; canSync: boolean; disabled: boolean; change: (value: Reach) => void }) {
+  const places = others.reduce<Array<{ ids: string[]; name: string; note?: string }>>((all, { id, name, note }) => { const mate = all.find(place => homeOf(id).includes(place.ids[0])); if (mate) { mate.ids.push(id); mate.name += ` and ${name}`; mate.note ??= note; } else all.push({ ids: [id], name, note }); return all; }, []);
   const group = useId();
   const kind = Array.isArray(value) ? "some" : value;
   const choice = (id: typeof kind, label: string, next: Reach) => <label><input type="radio" name={group} checked={kind === id} disabled={id !== "here" && !canSync} onChange={() => change(next)} /> <span>{label}</span></label>;
@@ -91,8 +92,8 @@ function ReachField({ value, computer, others, canSync, disabled, change }: { va
     {choice("here", `Only ${computer}`, "here")}
     {choice("all", "All computers, also those added later", "all")}
     {others.length > 0 && choice("some", "Chosen computers", others.filter(other => !other.unpaired).map(other => other.id))}
-    {Array.isArray(value) && <div role="group" aria-label="Computers">{others.map(({ id, name, note }) => <label key={id}><input type="checkbox" checked={value.includes(id)}
-      onChange={() => change(value.includes(id) ? value.filter(other => other !== id) : [...value, id])} /> <span>{name}{note && <span className="skills-changed"> · {note}</span>}</span></label>)}</div>}
+    {Array.isArray(value) && <div role="group" aria-label="Computers">{places.map(({ ids, name, note }) => <label key={ids[0]}><input type="checkbox" checked={ids.some(id => value.includes(id))}
+      onChange={() => change(ids.some(id => value.includes(id)) ? value.filter(other => !ids.includes(other)) : [...value, ...ids])} /> <span>{name}{note && <span className="skills-changed"> · {note}</span>}</span></label>)}</div>}
     {!canSync && <p>To sync it with other computers, {computer} needs ftown {SKILLS_SYNC_SINCE} or later.</p>}
   </fieldset>;
 }
@@ -245,6 +246,8 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   // A button that was pressed can be gone or disabled now: keep the keyboard inside the window.
   useEffect(() => { if (!busy && !ref.current?.contains(document.activeElement)) heading.current?.focus(); }, [busy]);
   const homeOf = (id: string) => homes.find(home => home.includes(id)) ?? [id];
+  /** Other bridges on the home folder of this one: always with it. */
+  const mates = choices.filter(other => homeOf(computer.id).includes(other.id));
   const placesFor = (next: Reach): AccountPlace[] => {
     const found: AccountPlace[] = [];
     for (const one of [{ id: computer.id, name: computer.name, info, copies, older: false, note: undefined as string | undefined }, ...choices.filter(other => next === "all" ? !("unpaired" in other) : Array.isArray(next) && next.some(id => homeOf(id).includes(other.id)))]) {
@@ -339,7 +342,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
       {!diff && <button type="button" className="btn-ghost" disabled={busy === "looking"} onClick={() => void compare()}>Compare them</button>}</fieldset>}
     {diff && !done && <Comparison diff={diff} listed={conflict.length > 0} />}
     {conflict.length > 0 && !done && <p>The version you do not keep goes to a backup folder, which ftown never empties.</p>}
-    {kind === "share" && !picking && !done && !(backup && (action.shared || backup.back)) && (choices.length > 0 || reach !== "here") && <ReachField value={reach} computer={computer.name} others={choices} canSync={canSync} disabled={changing} change={chooseReach} />}
+    {kind === "share" && !picking && !done && !(backup && (action.shared || backup.back)) && (choices.length > 0 || reach !== "here") && <ReachField value={reach} homeOf={homeOf} computer={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} others={choices.filter(other => !mates.includes(other))} canSync={canSync} disabled={changing} change={chooseReach} />}
     {nowhere && <p>Choose at least one computer.</p>}
     {(kind === "unshare" || kind === "remove") && !picking && !done && action.synced && <EndField everywhere={everywhere} kind={kind} computer={computer.name} disabled={changing} change={chooseEnd} />}
     {kind === "share" && !picking && !done && !(backup && (action.shared || backup.back)) && known.length > 0 && (perComputer ? <SkillAccountsField places={places} each={each} later={askLater ? later : undefined} value={allowedAt} disabled={changing} setEach={chooseEach} setLater={chooseLater} change={chooseAt} />

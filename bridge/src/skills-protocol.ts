@@ -139,7 +139,9 @@ export const skillChangeSchema = z.object({
   /** Installed harnesses whose folder nobody confirmed; they get nothing. */ unknown: z.array(id).max(50),
   /** Which computers sync it after this change and before; null: this computer alone. `everywhere`: the end applies to all of them. */
   /** With `share`: the harnesses and accounts on each computer. Absent when the choice is not known here. */ goesTo: skillPerComputerSchema.optional(), /** None of the chosen harnesses and accounts is on this computer. */ noneHere: z.boolean().optional(),
-  sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
+  sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(),
+    /** Bridges that use one home folder count as one computer. `added`: on the list although the user did not name them, because of another one of that home. */
+    homes: z.array(z.object({ for: z.array(computerId).min(2).max(100), added: z.array(computerId).max(100) })).max(100).optional(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
   backup: place.nullable(), /** The change is made, but moving old folders to the backup did not end. */ unfinished: z.boolean().optional(), recovered,
 });
 export type SkillChangeAnswer = z.infer<typeof skillChangeSchema>;

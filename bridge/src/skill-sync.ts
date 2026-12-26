@@ -568,10 +568,16 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (chosen && own?.state === 'shared' && choiceOfVersion(own).kind === 'lost') {
         // Others may still know it: whoever chooses without knowing it says it for all of them.
         const listed = computers ?? own.computers, missing = [bridgeId, ...peers.list().map(peer => peer.bridgeId)].filter(id => (id === bridgeId || listed === 'all' || (listed !== 'here' && listed.includes(id))) && !chosen.on.some(entry => entry.for.includes(id)));
-        if (!chosen.rest || missing.length) throw new SkillRefused(`It is not known who gets ${request.name}. Choose for every computer`);
+        if (!chosen.rest || missing.length) throw new SkillRefused(`It is not known who gets ${request.name}. Choose for every computer${missing.length ? `, also for ${missing.map(id => id === bridgeId ? 'this one' : peers.list().find(peer => peer.bridgeId === id)?.label ?? id).join(', ')}` : ' and for the ones added later'}`);
       }
       if (request.action === 'share' && request.pick === undefined && !request.back) await refuseOlder(request, own, computers);
       const answer = request.pick !== undefined ? await pick(request) : await sharing.request({ ...request, ...(computers !== undefined && { computers }), ...(chosen && { chosen }) }) as SkillChangeAnswer;
+      if (answer.sync) {
+        // Also those that leave the list, so that a home is named as one place there too.
+        const now = answer.sync.computers, named = Array.isArray(ids) ? new Set([bridgeId, ...ids]) : null, met = (home: string[]) => now === 'all' || [now, answer.sync!.before].some(list => list === 'all' || home.some(id => list?.includes(id)));
+        const shared = all.filter(home => home.length > 1 && met(home)).map(home => ({ for: home, added: named && Array.isArray(now) ? home.filter(id => now.includes(id) && !named.has(id)) : [] }));
+        if (shared.length) answer.sync.homes = shared;
+      }
       if (answer.done && answer.sync?.computers) { await tellHome(); await remember(); }
       if (answer.done) { for (const [key, { problem }] of refused) if (problem.name === request.name) refused.delete(key); void tick(); }
       return answer;
