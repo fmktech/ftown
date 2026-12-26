@@ -129,7 +129,46 @@ export function sanitizeMessageText(text: string): string {
 
 /** Pending long-poll request for a session's inbox. */
 interface MailWaiter {
-  deliver: (messages: MailMessage[]) => void;
+  /** False when the wait was already over: then nobody gets these messages. */
+  deliver: (messages: MailMessage[]) => boolean;
+  receipt?: Promise<boolean>;
+}
+
+/** What one answer takes from the unread mail, oldest first. */
+interface MailPage {
+  selected: Array<{ message: MailMessage; tooLarge: boolean }>;
+  leftOver: MailMessage[];
+}
+/** `undo` makes the messages unread again. It is called in turn (withSelection). */
+interface TakenMail { messages: MailMessage[]; undo: () => Promise<void> }
+
+const NOTICE_BYTES = 1_000;
+const deliveredBytes = (message: MailMessage) =>
+  Buffer.byteLength(JSON.stringify({ ...message, deliveredAt: message.ts, deliveredVia: 'drain' })) + 1;
+
+/**
+ * As much as fits into one answer. A message that never fits is announced once: by a wake-up or, here, by a notice. Both set
+ * nudgedAt. After that it holds nothing up, and stays unread for `ftown harness mail read`.
+ */
+function choosePage(undelivered: readonly MailMessage[]): MailPage {
+  const page: MailPage = { selected: [], leftOver: [] };
+  const empty = Buffer.byteLength(JSON.stringify({ messages: [] })), limit = MAX_INBOX_RESPONSE_BYTES;
+  let bytes = empty;
+  for (const message of undelivered) {
+    const own = deliveredBytes(message), tooLarge = empty + own > limit;
+    if (tooLarge && message.nudgedAt) continue;
+    const size = tooLarge ? NOTICE_BYTES : own;
+    if (page.leftOver.length || bytes + size > limit) { if (!tooLarge) page.leftOver.push(message); continue; }
+    page.selected.push({ message, tooLarge });
+    bytes += size;
+  }
+  return page;
+}
+
+function tooLargeNotice(message: MailMessage): MailMessage {
+  const from = (message.fromName ?? message.from).slice(0, 100);
+  return { id: `notice-${message.id}`, ts: message.ts, from: 'external', fromName: 'FTown', to: message.to, type: message.type,
+    body: `A mail from ${from} is too large to show here. Read it with: ftown harness mail read` };
 }
 const CODEX_MAIL_WAKE_TEXT = '[ftown mail] You have new ftown mail. Run `ftown harness mail read` to read it.';
 const nativeIdentity = (session: Session) => `${session.shellType}:${session.shellType === 'codex' ? session.codexSessionId ?? '' : session.museSessionId ?? ''}`;
@@ -150,7 +189,9 @@ export interface MailDeliveryMailStore {
     sessionId: string,
     ids: string[],
     via: NonNullable<MailMessage['deliveredVia']>,
+    leftOver?: string[],
   ): Promise<MailMessage[]>;
+  unmarkDelivered(sessionId: string, marked: readonly MailMessage[]): Promise<void>;
   markNudged(sessionId: string, ids: string[], token?: string): Promise<MailMessage[]>;
   unmarkNudged(sessionId: string, ids: string[], token: string): Promise<MailMessage[]>;
 }
@@ -583,7 +624,7 @@ export class MailDeliveryService {
   /** Wake existing consumers for committed unread mail without appending it again. */
   async notifyCommittedMail(session: Session, sender: string, requireRunning = false): Promise<void> {
     const mailStore = this.mailStore;
-    if (!mailStore || this.stopped) return;
+    if (!mailStore || this.stopped || this.closing) return;
     let hadWaiter = false, pending = false;
     await this.withSelection(session.id, async () => {
       if (requireRunning) {
@@ -594,11 +635,8 @@ export class MailDeliveryService {
       const waiter = this.mailWaiters.get(session.id);
       hadWaiter = !!waiter;
       if (waiter) {
-        const undelivered = await mailStore.listUndelivered(session.id);
-        if (this.mailWaiters.get(session.id) === waiter && undelivered.length > 0) {
-          const marked = await mailStore.markDelivered(session.id, undelivered.map(m => m.id), 'poll');
-          waiter.deliver(marked);
-        }
+        const page = choosePage(await mailStore.listUndelivered(session.id));
+        if (this.mailWaiters.get(session.id) === waiter && page.selected.length > 0) await this.handTo(session, waiter, page);
       }
       pending = (await mailStore.listUnnudgedWaking(session.id)).length > 0;
     });
@@ -677,6 +715,80 @@ export class MailDeliveryService {
     });
   }
 
+  /** Marks a page as read. Called in turn (withSelection). */
+  private async takePage(sessionId: string, page: MailPage, via: 'poll' | 'drain'): Promise<TakenMail> {
+    const mailStore = this.mailStore!;
+    const ids = (tooLarge: boolean) => page.selected.filter(entry => entry.tooLarge === tooLarge).map(entry => entry.message.id);
+    const marked = await mailStore.markDelivered(sessionId, ids(false), via, page.leftOver.map(message => message.id));
+    const large = ids(true), token = createNudgeToken(this.now());
+    // Without this memory the notice would come again and again: then rather none now.
+    const announced = large.length ? await mailStore.markNudged(sessionId, large, token).catch(() => []) : [];
+    const messages = page.selected.flatMap(({ message, tooLarge }) => {
+      const found = (tooLarge ? announced : marked).find(entry => entry.id === message.id);
+      return found ? [tooLarge ? tooLargeNotice(found) : found] : [];
+    });
+    return { messages, undo: async () => {
+      await mailStore.unmarkDelivered(sessionId, marked);
+      if (announced.length) await mailStore.unmarkNudged(sessionId, large, token);
+    } };
+  }
+
+  /** Gives a page to a waiting reader. Called in turn (withSelection). */
+  private async handTo(session: Session, waiter: MailWaiter, page: MailPage): Promise<void> {
+    const taken = await this.takePage(session.id, page, 'poll');
+    const accepted = waiter.deliver(taken.messages);
+    if (accepted) this.followReceipt(session, taken, waiter.receipt); else await taken.undo();
+    if (!accepted || page.leftOver.length) this.wakeAgain(session, page.selected[0].message);
+  }
+
+  private wakeAgain(session: Session, message: MailMessage): void {
+    void this.notifyCommittedMail(session, message.fromName ?? message.from)
+      .catch(err => console.error('[MailDelivery] Wake-up failed:', err instanceof Error ? err.message : String(err)));
+  }
+
+  /** Answers with mail that the transport has not reported on yet. */
+  private readonly openAnswers = new Set<{ giveUp: () => void; done: Promise<void> }>();
+  private closing = false;
+  private noMoreReports = false;
+
+  /** An answer that did not reach its reader leaves its mail unread. Without a receipt it counts as received. */
+  private followReceipt(session: Session, taken: TakenMail, receipt?: Promise<boolean>): void {
+    if (!receipt || !taken.messages.length) return;
+    let giveUp!: () => void;
+    const late = new Promise<boolean>(resolve => { giveUp = () => resolve(false); });
+    const done = Promise.race([receipt, late]).then(async received => {
+      if (received) return;
+      await this.withSelection(session.id, taken.undo);
+      this.wakeAgain(session, taken.messages[0]);
+    }).catch(err => console.error('[MailDelivery] Mail that nobody received stays marked:', err instanceof Error ? err.message : String(err)))
+      .finally(() => { this.openAnswers.delete(open); });
+    const open = { giveUp, done };
+    this.openAnswers.add(open);
+    if (this.noMoreReports) giveUp();
+  }
+
+  /** Before the connections close: from now on nothing is marked, waits end, and each open answer has arrived or its mail is unread again. */
+  async finish(timeoutMs = 2_000): Promise<void> {
+    this.closing = true;
+    this.endWaits();
+    const over = async () => {
+      while (this.selectionLocks.size || this.openAnswers.size) {
+        await Promise.allSettled([...this.selectionLocks.values(), ...[...this.openAnswers].map(open => open.done)]);
+      }
+    };
+    let atEnd!: () => void;
+    const end = new Promise<void>(resolve => { atEnd = resolve; });
+    // The last quarter is for writing.
+    const reports = this.setTimeoutFn(() => {
+      this.noMoreReports = true;
+      for (const open of this.openAnswers) open.giveUp();
+    }, timeoutMs * 0.75);
+    const all = this.setTimeoutFn(atEnd, timeoutMs);
+    await Promise.race([over(), end]);
+    this.clearTimeoutFn(reports);
+    this.clearTimeoutFn(all);
+  }
+
   private waitGate: () => boolean = () => true;
   /** While closed nobody waits: a long poll answers at once. */
   setWaitGate(open: () => boolean): void { this.waitGate = open; }
@@ -691,11 +803,14 @@ export class MailDeliveryService {
    * Read a session's inbox: peek, drain, or long poll. A long poll returns a
    * promise that resolves when mail arrives (or the wait elapses) plus an
    * `abandon` callback the caller must invoke if the client disconnects —
-   * abandoning never marks messages delivered, so no mail is lost.
+   * abandoning never marks messages delivered, so no mail is lost. Mail whose
+   * answer did not arrive (`receipt`) becomes unread again.
    */
   async readMail(
     session: Session,
     query: { wait: number; peek: boolean; all: boolean; limit: number; offset?: number },
+    /** Whether the answer reached the reader, for a transport that can tell. */
+    receipt?: Promise<boolean>,
   ): Promise<InboxReadResult> {
     const mailStore = this.mailStore;
     if (!mailStore) {
@@ -745,15 +860,14 @@ export class MailDeliveryService {
     }
 
     return this.withSelection(session.id, async () => {
-      const undelivered = await mailStore.listUndelivered(session.id);
+      if (this.closing) return { kind: 'immediate', messages: [] };
+      const page = choosePage(await mailStore.listUndelivered(session.id));
       // A claim without remaining mail must not hold a queue-triggered hook open.
-      if (undelivered.length > 0 || effectiveWait <= 0 || this.codexClaims.has(session.id)) {
-        const marked = await mailStore.markDelivered(
-          session.id,
-          undelivered.map((m) => m.id),
-          effectiveWait > 0 ? 'poll' : 'drain',
-        );
-        return { kind: 'immediate', messages: marked };
+      if (page.selected.length > 0 || effectiveWait <= 0 || this.codexClaims.has(session.id)) {
+        const taken = await this.takePage(session.id, page, effectiveWait > 0 ? 'poll' : 'drain');
+        this.followReceipt(session, taken, receipt);
+        if (page.leftOver.length) this.wakeAgain(session, page.leftOver[0]);
+        return { kind: 'immediate', messages: taken.messages };
       }
 
       if (!this.waitGate()) return { kind: 'immediate', messages: [] };
@@ -769,14 +883,16 @@ export class MailDeliveryService {
       });
       const waiter: MailWaiter = {
         deliver: (delivered: MailMessage[]) => {
-          if (settled) return;
+          if (settled) return false;
           settled = true;
           this.clearTimeoutFn(timer);
           if (this.mailWaiters.get(session.id) === waiter) {
             this.mailWaiters.delete(session.id);
           }
           resolveMessages(delivered);
+          return true;
         },
+        receipt,
       };
       const timer = this.setTimeoutFn(() => {
         // Guard each async step on settled: once the client disconnects (or a new
@@ -784,9 +900,9 @@ export class MailDeliveryService {
         // would be lost without ever reaching a session.
         if (settled || this.mailWaiters.get(session.id) !== waiter) return;
         void this.withSelection(session.id, async () => {
-          const pending = await mailStore.listUndelivered(session.id);
-          if (settled || this.mailWaiters.get(session.id) !== waiter || pending.length === 0) return waiter.deliver([]);
-          waiter.deliver(await mailStore.markDelivered(session.id, pending.map(m => m.id), 'poll'));
+          const page = choosePage(await mailStore.listUndelivered(session.id));
+          if (settled || this.mailWaiters.get(session.id) !== waiter || page.selected.length === 0) waiter.deliver([]);
+          else await this.handTo(session, waiter, page);
         }).catch(() => waiter.deliver([]));
       }, effectiveWait * 1000);
       this.mailWaiters.set(session.id, waiter);

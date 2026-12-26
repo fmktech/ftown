@@ -364,11 +364,34 @@ export class MailStore {
     });
   }
 
-  /** Mark the given undelivered ids delivered now; returns the marked messages. */
+  /**
+   * Makes messages unread again that markDelivered returned but nobody received, also when they were compacted meanwhile, and lets
+   * them wake their session again. Fails when the folder of the session is gone, and never creates it.
+   */
+  async unmarkDelivered(sessionId: string, marked: readonly MailMessage[]): Promise<void> {
+    if (!marked.length) return;
+    await this.withLock(sessionId, async () => {
+      const inbox = await this.readInbox(sessionId);
+      const all = inbox.messages.map((message) => ({ ...message }));
+      for (const { deliveredAt, deliveredVia, nudgedAt: _nudgedAt, ...unread } of marked) {
+        const index = all.findIndex((message) => message.id === unread.id);
+        if (index >= 0) {
+          if (all[index].deliveredAt === deliveredAt && all[index].deliveredVia === deliveredVia) all[index] = unread;
+        } else {
+          const next = all.findIndex((message) => message.ts > unread.ts);
+          all.splice(next < 0 ? all.length : next, 0, unread);
+        }
+      }
+      await this.replaceInbox(sessionId, { ...inbox, messages: all });
+    });
+  }
+
+  /** Mark the given undelivered ids delivered now; returns the marked messages. Those of `leftOver` may wake their session again. */
   async markDelivered(
     sessionId: string,
     ids: string[],
     via: NonNullable<MailMessage['deliveredVia']>,
+    leftOver: string[] = [],
   ): Promise<MailMessage[]> {
     return this.withLock(sessionId, async () => {
       if (ids.length === 0) {
@@ -390,6 +413,7 @@ export class MailStore {
       if (marked.length === 0) {
         return [];
       }
+      for (const msg of all) if (!msg.deliveredAt && leftOver.includes(msg.id)) delete msg.nudgedAt;
       // Cap drops oldest DELIVERED messages only — undelivered mail must survive
       // until a session reads it, even if the file temporarily exceeds the cap.
       await this.compact(sessionId, inbox, all);

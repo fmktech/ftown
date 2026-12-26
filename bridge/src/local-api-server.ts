@@ -23,7 +23,7 @@ import { ParentLookupError, sessionRequestPrincipal } from './session-parent.js'
 import type { WorkspaceBrowserAccess } from './workspace/browser-access.js';
 import type { WorkspaceRendezvous } from './workspace/rendezvous.js';
 import type { BrowserAccess } from './browser-access.js';
-import { createServer } from 'node:http';
+import { createServer, ServerResponse as HttpServerResponse } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -136,6 +136,17 @@ interface ApiError {
 function jsonResponse(res: ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(data));
+}
+
+/** For the answer of a request that runs in this process: whether the outer transport brought it to the client. */
+const answerReceipts = new WeakMap<object, Promise<boolean>>();
+/** Taken before the answer is written: the client can go away at any time. */
+function answerReceipt(res: ServerResponse): Promise<boolean> | undefined {
+  return answerReceipts.get(res) ?? (res instanceof HttpServerResponse ? new Promise(resolve => {
+    if (res.destroyed) resolve(false);
+    res.once('finish', () => resolve(res.statusCode < 400));
+    res.once('close', () => resolve(false));
+  }) : undefined);
 }
 
 class BadRequestError extends Error {}
@@ -614,7 +625,16 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     if (Buffer.byteLength(JSON.stringify(body)) > 450000) throw new Error('Packet too large');
     const events = kind === 'events';
     const packet = body as unknown as SecureEnvelope | EnrollmentPacket;
-    const observer = scopedUpdateObserver(this.secureObserver);
+    const updates = scopedUpdateObserver(this.secureObserver);
+    let report!: (received: boolean) => void;
+    const receipt = new Promise<boolean>(resolve => { report = resolve; });
+    // The first report counts: an answer that failed before it was sealed is replaced by a refusal, which does arrive.
+    const observer: SecureExecutionObserver = {
+      admitted: message => updates?.admitted(message),
+      sealed: (message, data) => updates?.sealed(message, data),
+      delivered: id => { report(true); updates?.delivered(id); },
+      failed: id => { report(false); updates?.failed(id); },
+    };
     const envelope = packet.type === 'ftown_enrollment' ? packet.envelope : packet;
     const delivery = options.observe(observer, envelope?.messageId ?? '');
     const transport = events ? 'local-events' : 'local-http';
@@ -624,7 +644,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     try { result = await executeSecurePacket(security, packet, route, async message => {
       if (events && (message.application.route.kind !== 'http' || message.application.route.method !== 'GET'
         || !message.application.route.path.startsWith('/api/browser/events?'))) throw new Error('Invalid event route');
-      return this.dispatchSecure(message, options.signal);
+      return this.dispatchSecure(message, options.signal, receipt);
     }, undefined, observer); } catch (error) { delivery(false); throw error; }
     delivery(true);
     return result;
@@ -655,11 +675,12 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     }
   }
 
-  async dispatchSecure(message: VerifiedApplication, clientGone?: AbortSignal): Promise<ApplicationJson> {
-    return sessionRequestPrincipal.run(message.principal, () => this.dispatchAuthorized(message, clientGone));
+  /** `receipt`: whether the answer reached the client, for a transport that can tell. */
+  async dispatchSecure(message: VerifiedApplication, clientGone?: AbortSignal, receipt?: Promise<boolean>): Promise<ApplicationJson> {
+    return sessionRequestPrincipal.run(message.principal, () => this.dispatchAuthorized(message, clientGone, receipt));
   }
 
-  private async dispatchAuthorized(message: VerifiedApplication, clientGone?: AbortSignal): Promise<ApplicationJson> {
+  private async dispatchAuthorized(message: VerifiedApplication, clientGone?: AbortSignal, receipt?: Promise<boolean>): Promise<ApplicationJson> {
     if (!this.security) throw new Error('Security is starting');
     const route = message.application.route;
     if (route.kind === 'command') {
@@ -843,6 +864,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     const response = new EventEmitter() as EventEmitter & { statusCode: number; destroyed: boolean; headersSent: boolean;
       writeHead: (status: number) => void; setHeader: () => void; end: (body?: string) => void };
     response.statusCode = 200; response.destroyed = false; response.headersSent = false;
+    if (receipt) answerReceipts.set(response, receipt);
     // When the outer transport goes away before the inner response completes, surface it like a real socket close (once).
     let responseEnded = false;
     const onClientGone = () => {
@@ -1452,6 +1474,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   /** Whoever waits for mail gets an answer at once and may ask again, so that an update need not wait. */
   setMailWaitGate(open: () => boolean): void { this.mail.setWaitGate(open); }
   endMailWaits(): void { this.mail.endWaits(); }
+  /** First what is on its way to a reader, then the end. */
+  async close(): Promise<void> { await this.mail.finish(); this.stop(); }
   setMailStore(mailStore: MailStore): void {
     if (this.mailStore !== mailStore) this.recoveryEpoch++;
     this.mailStore = mailStore;
@@ -3056,7 +3080,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       all,
       limit,
       offset,
-    });
+    }, peek ? undefined : answerReceipt(res));
 
     if (result.kind === 'immediate') {
       jsonResponse(res, 200, { messages: result.messages, ...(peek ? { moreAvailable: result.moreAvailable ?? false,
