@@ -31,8 +31,9 @@ export function questionsOf(row: SkillRow, usable: (id: string) => boolean = () 
     if (state === "different" && all.find(item => item.id === other)?.sync.states.some(item => item.id === id && item.state === "conflict")) continue;
     // That one removed it, but has a new skill of this name now, and asks about it.
     if (removed === "there" && all.find(item => item.id === other)?.sync.states.some(item => item.id === id && item.state === "here")) continue;
-    // `different` is known only by name here: the other computer can see both.
+    // `different` is known only by name here: the other computer can see both. Without a copy there, it removed the skill.
     const question = state === "conflict" ? { at: id, other, kind: "both" as const, ...(removed && { removed }), ...(reach && { reach }) } : state === "here" ? { at: id, other, kind: "own" as const }
+      : state === "different" && versionOf(other) === "removed" ? { at: other, other: id, kind: "both" as const, removed: "here" as const }
       : state === "different" ? { at: other, other: id, kind: "own" as const } : undefined;
     if (!question || answered(id, other)) continue;
     // Whom a skill is for belongs to its version when the two differ in that.
