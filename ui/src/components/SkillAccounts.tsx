@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef } from "react";
 import type { ShellType } from "@/types";
 import type { Skill, SkillAllowed, SkillHarnessInfo } from "../../../bridge/src/skills-protocol";
-import { skillAccountName, skillAllowedText, usableHarnesses } from "../../../bridge/src/skills-matrix";
+import { SKILL_LATER_NOBODY, skillAccountName, skillAllowedText, usableHarnesses } from "../../../bridge/src/skills-matrix";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 
 /** One place that can get the skill: a computer, or two bridges on one home folder. */
@@ -93,13 +93,13 @@ const list = (names: readonly string[]) => names.join(", ");
 export function AccountPlan({ places, each, value, chosenAt, later }: { /** Undefined: it is not for computers that are added later. */ later: boolean | undefined; places: readonly AccountPlace[]; each: boolean; value: (place: AccountPlace) => SkillAllowed; /** The computer that makes the change: there a copy of its own goes too. */ chosenAt: string }) {
   return <><h3>Who gets it</h3><ul className="skill-gets">{places.map(place => {
     const allowed = each ? value(place) : EVERYBODY, { gets, loses, keeps } = accountChanges(place, allowed), here = place.ids.includes(chosenAt), gone = here ? [...loses, ...keeps] : loses;
-    return <li key={place.ids[0]}><strong>{place.name}</strong><span>{place.info ? (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, place.info, harnessOf)) : isEverybody(allowed) ? "All its harnesses and accounts" : (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, undefined, harnessOf))}</span>
+    return <li key={place.ids[0]}><strong>{place.name}</strong><span>{place.info ? (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, place.info, harnessOf)) : isEverybody(allowed) ? "All its harnesses and accounts. Which ones it has is not known now" : (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, undefined, harnessOf))}</span>
       {each && gets.length > 0 && <span data-change="gets"><span aria-hidden="true">+</span><span>{list(gets)} {gets.length === 1 ? "gets" : "get"} it</span></span>}
       {each && gone.length > 0 && <span data-change="loses"><span aria-hidden="true">−</span><span>{list(gone)} {gone.length === 1 ? "loses" : "lose"} it</span></span>}
       {!here && keeps.length > 0 && <span>{list(keeps)} {keeps.length === 1 ? "keeps its own copy" : "keep their own copies"}; delete {keeps.length === 1 ? "it" : "them"} from the details</span>}</li>;
-  })}{later !== undefined && <li><strong>Computers added later</strong><span>{!each || later ? "All harnesses and accounts" : "Nobody"}</span></li>}</ul></>;
+  })}{later !== undefined && <li><strong>Computers added later</strong><span>{!each || later ? "All harnesses and accounts" : SKILL_LATER_NOBODY.replace(/^n/, "N")}</span></li>}</ul></>;
 }
-/** Of all places: how many accounts get it, and how many lose it. */
-export function countChanges(places: readonly AccountPlace[], value: (place: AccountPlace) => SkillAllowed, chosenAt: string): { gets: number; loses: number } {
-  return places.reduce((sum, place) => { const { gets, loses, keeps } = accountChanges(place, value(place)); return { gets: sum.gets + gets.length, loses: sum.loses + loses.length + (place.ids.includes(chosenAt) ? keeps.length : 0) }; }, { gets: 0, loses: 0 });
+/** Of all places: how many accounts get it, and how many lose it. `all`: places that get it in all accounts, but nobody knows how many these are. */
+export function countChanges(places: readonly AccountPlace[], value: (place: AccountPlace) => SkillAllowed, chosenAt: string): { gets: number; loses: number; all: string[] } {
+  return places.reduce((sum, place) => { const { gets, loses, keeps } = accountChanges(place, value(place)); return { all: !place.info && isEverybody(value(place)) ? [...sum.all, place.name] : sum.all, gets: sum.gets + gets.length, loses: sum.loses + loses.length + (place.ids.includes(chosenAt) ? keeps.length : 0) }; }, { gets: 0, loses: 0, all: [] as string[] });
 }

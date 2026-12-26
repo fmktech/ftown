@@ -106,7 +106,7 @@ function EndField({ everywhere, kind, computer, disabled, change }: { everywhere
   </fieldset>;
 }
 
-function Plan({ plan, nameOf, ends }: { plan: SkillChangeAnswer; nameOf: (id: string) => string; ends: { here: string; there?: string } }) {
+function Plan({ plan, nameOf, ends, at }: { /** The computer whose paths these are. */ at: string; plan: SkillChangeAnswer; nameOf: (id: string) => string; ends: { here: string; there?: string } }) {
   const scripts = plan.files.filter(file => file.script).length;
   const sync = skillSyncPlanText(plan, nameOf, ends);
   return <>
@@ -114,8 +114,8 @@ function Plan({ plan, nameOf, ends }: { plan: SkillChangeAnswer; nameOf: (id: st
     {!!plan.brought?.length && <p className="skill-brought"><strong>New or changed scripts:</strong> {plan.brought.map(path => <code key={path}>{path}</code>)}</p>}
     {!!plan.gone?.length && <p className="skill-brought"><strong>Files that go away:</strong> {plan.gone.map(path => <code key={path}>{path}</code>)}</p>}
     {plan.alsoRead.length > 0 && <p className="skill-also">Not chosen, but also {plan.alsoRead.length === 1 ? "gets" : "get"} the skill: {harnesses(plan.alsoRead)}. {plan.alsoRead.length === 1 ? "It reads" : "They read"} one of the folders below.</p>}
-    {plan.steps.length > 0 && <><h3>What changes</h3><ul className="skill-steps">{plan.steps.map(step => <li key={step.path}><code>{step.path}</code><span>{skillStepText(step, plan.back)}</span></li>)}</ul></>}
-    {plan.left.length > 0 && <><h3>What stays as it is</h3><ul className="skill-steps">{plan.left.map(place => <li key={place.path}><code>{place.path}</code><span>{place.reason}</span></li>)}</ul></>}
+    {plan.steps.length > 0 && <><h3>What changes on {at}</h3><ul className="skill-steps">{plan.steps.map(step => <li key={step.path}><code>{step.path}</code><span>{skillStepText(step, plan.back)}</span></li>)}</ul></>}
+    {plan.left.length > 0 && <><h3>What stays as it is on {at}</h3><ul className="skill-steps">{plan.left.map(place => <li key={place.path}><code>{place.path}</code><span>{place.reason}</span></li>)}</ul></>}
     {plan.fileCount > 0 && <details open={plan.action === "share" && plan.fileCount <= 8}><summary>{plan.fileCount.toLocaleString()} {plan.fileCount === 1 ? "file" : "files"}{scripts > 0 && <>, {scripts} of them {scripts === 1 ? "a script" : "scripts"} an agent can run</>}</summary>
       <ul className="skill-files">{plan.files.map(file => <li key={file.path}><code>{file.path}</code>{file.script && <span className="skill-script">script</span>}</li>)}</ul>
       {plan.fileCount > plan.files.length && <p>and {(plan.fileCount - plan.files.length).toLocaleString()} more</p>}</details>}
@@ -348,19 +348,19 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     {(kind === "unshare" || kind === "remove") && !picking && !done && action.synced && <EndField everywhere={everywhere} kind={kind} computer={computer.name} disabled={changing} change={chooseEnd} />}
     {kind === "share" && !picking && !done && !(backup && (action.shared || backup.back)) && known.length > 0 && (perComputer ? <SkillAccountsField places={places} each={each} later={askLater ? later : undefined} value={allowedAt} disabled={changing} setEach={chooseEach} setLater={chooseLater} change={chooseAt} />
       : <AudienceField known={known} value={audience} disabled={changing} change={choose} />)}
-    {older.length > 0 && !done && <><p role="alert" className="skills-problem">{older.map(place => place.name).join(", ")} {older.length === 1 ? "has" : "have"} an older ftown and cannot take a choice of accounts. Update {older.length === 1 ? "it" : "them"} first, or leave {older.length === 1 ? "it" : "them"} out.</p>
-      <p className="skill-leave"><button type="button" className="btn-ghost" onClick={leaveOut}>Leave {older.map(place => place.name).join(" and ")} out</button></p></>}
     {action.keeps && action.keeps.length > 0 && !done && <p>{action.keeps.join(" and ")} {action.keeps.length === 1 ? "keeps its" : "keep their"} own “{name}”. Delete it from the details.</p>}
     {nobody && <p>Choose at least one {perComputer ? "account" : <>harness{allAccounts.length > 1 && " and account"}</>}.</p>}
     {!plan && busy === "looking" && gap > 0 && <div style={{ height: gap }} />}
-    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !picking && !backup && <AccountPlan places={places} each={each} value={allowedAt} chosenAt={computer.id} later={askLater ? later : undefined} />}<Plan plan={plan} nameOf={nameOf} ends={{ here: computer.name, there: other?.name }} /></div>}
+    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !picking && !backup && <AccountPlan places={places} each={each} value={allowedAt} chosenAt={computer.id} later={askLater ? later : undefined} />}<Plan plan={plan} nameOf={nameOf} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
     {blocked && !done && kind !== "diff" && <p className="skills-problem">{blocked}</p>}
     <div className="skill-buttons">
+      {older.length > 0 && !done && <div className="skill-stop"><p role="alert" className="skills-problem">{older.map(place => place.name).join(", ")} {older.length === 1 ? "has" : "have"} an older ftown and cannot take a choice of accounts. Update {older.length === 1 ? "it" : "them"} first, or leave {older.length === 1 ? "it" : "them"} out.</p>
+        <button type="button" className="btn-ghost" onClick={leaveOut}>Leave {older.map(place => place.name).join(" and ")} out</button></div>}
       {kind === "diff" || done || (error && !error.again) ? <>{error?.again && <button type="button" className="btn-ghost" onClick={() => void compare()}>Try again</button>}<button type="button" className="btn-ghost" onClick={leave}>Close</button></> : <>
-        {moving && plan && !plan.nothing && <span className="skill-sum">{count.gets} {count.gets === 1 ? "account gets" : "accounts get"} it{count.loses > 0 && <strong>, {count.loses} {count.loses === 1 ? "loses" : "lose"} it</strong>}</span>}
+        {moving && plan && !plan.nothing && <span className="skill-sum">{(count.gets > 0 || !count.all.length) && <>{count.gets} {count.gets === 1 ? "account gets" : "accounts get"} it</>}{count.all.length > 0 && <>{count.gets > 0 ? ", and all" : "All accounts"} on {count.all.length < 3 ? count.all.join(" and ") : `${count.all.length} more computers`}{!count.gets && " get it"}</>}{count.loses > 0 && <strong>, {count.loses} {count.loses === 1 ? "loses" : "lose"} it</strong>}</span>}
         <button type="button" className="btn-ghost" disabled={changing} onClick={leave}>Cancel</button>
         {error && !undecided ? <button key="again" type="button" className="btn-ghost" disabled={!!busy || !!blocked || nobody || nowhere || older.length > 0} onClick={() => { if (perComputer && chose.current) plansWith({}); else void look(from, chosen, scope); }}>Try again</button>
-          : <button type="button" className={kind === "remove" ? "btn-danger" : "btn-accent"} disabled={!plan || plan.nothing || !!blocked} aria-disabled={!!busy} onClick={() => { if (!busy) void apply(); }}>{backup ? backup.removed || backup.back ? "Bring back" : "Use this version" : picking && !ends ? "Keep this version" : moving && count.loses ? count.gets ? "Move" : "Save" : BUTTON[kind]}</button>}</>}
+          : <button type="button" className={kind === "remove" ? "btn-danger" : "btn-accent"} disabled={!plan || plan.nothing || !!blocked} aria-disabled={!!busy} onClick={() => { if (!busy) void apply(); }}>{backup ? backup.removed || backup.back ? "Bring back" : "Use this version" : picking && !ends ? "Keep this version" : moving && count.loses ? count.gets || count.all.length ? "Move" : "Save" : BUTTON[kind]}</button>}</>}
     </div>
   </dialog>;
 }

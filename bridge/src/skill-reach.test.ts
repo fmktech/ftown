@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, type ReachOf, chosenReach, settledReach } from './skill-reach.js';
 import type { SkillAllowed as Allowed } from './skills-protocol.js';
+import { versionSchema } from './skill-sync-protocol.js';
 import { joinCounters } from './skill-versions.js';
 
 const all: Allowed = { harnesses: 'all', accounts: {} }, none: Allowed = { harnesses: [], accounts: {} };
@@ -175,4 +176,8 @@ test('a broken choice is not read', () => {
   const reach = setChoice(start(), [['B']], claude('work'), at('A.1', 2));
   assert.deepEqual(readReach(JSON.parse(JSON.stringify(reach))), reach);
   for (const bad of [null, 1, {}, { ...reach, rest: undefined }, { ...reach, on: [{ ...reach.on[0], for: [] }] }, { ...reach, on: [reach.on[0], reach.on[0]] }, { ...reach, on: [{ ...reach.on[0], choice: { harnesses: ['../x'], accounts: {} } }] }]) assert.equal(readReach(bad), undefined, JSON.stringify(bad));
+  // It costs only the choice, which others can tell again, never the skill.
+  const version = { name: 'pdf', state: 'shared', version: { 'A.1': 2 }, hash: 'a'.repeat(64), content: 'a'.repeat(64), edited: { 'A.1': 2 }, start: { 'A.1': 1 }, computers: 'all', former: [], ...oldChoice(reach), by: 'A', at: 1 };
+  assert.deepEqual(choiceOfVersion(versionSchema.parse({ ...version, reach })).kind, 'known');
+  assert.deepEqual(choiceOfVersion(versionSchema.parse({ ...version, reach: { rest: 'x' } })).kind, 'lost');
 });

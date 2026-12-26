@@ -100,8 +100,8 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
         {reason && <p className="skills-facts">{reason}</p>}
       </div>;
     })}
-    {lead && <>{!disputed && <p>Synced with {skillComputersText(lead.sync.computers!, nameOf, computers.find(({ id }) => id === lead.id)?.inventory?.computers?.flatMap(({ home }) => home ? [home] : []))}.</p>}
-      {!disputed && lead.sync.perComputer && <ul className="skill-gets" aria-label="Who gets it">{skillGoesToLines({ bridgeId: lead.id, goesTo: lead.sync.perComputer, sync: { computers: lead.sync.computers, before: null, everywhere: false } }, names, known.map(({ id }) => id)).map(({ name, text }) => <li key={name}><strong>{name}</strong><span>{text === "nobody" ? "Nobody" : text}</span></li>)}</ul>}
+    {lead && <>{!disputed && <p>Synced with {skillComputersText(lead.sync.computers!, nameOf, computers.find(({ id }) => id === lead.id)?.inventory?.computers?.flatMap(({ home }) => home ? [home] : []), lead.sync.perComputer)}.</p>}
+      {!disputed && lead.sync.perComputer && <ul className="skill-gets" aria-label="Who gets it">{skillGoesToLines({ bridgeId: lead.id, goesTo: lead.sync.perComputer, sync: { computers: lead.sync.computers, before: null, everywhere: false } }, names, known.map(({ id }) => id)).map(({ name, text }) => <li key={name}><strong>{name}</strong><span>{text.replace(/^nobody/, "Nobody")}</span></li>)}</ul>}
       {lead.sync.by && lead.sync.at !== undefined && <p>Last changed on {nameOf(lead.sync.by)}, <time dateTime={new Date(lead.sync.at).toISOString()}>{new Date(lead.sync.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>.</p>}
       {lead.sync.brought.length > 0 && <p className="skill-brought"><strong>New or changed scripts in this version:</strong> {lead.sync.brought.map(path => <code key={path}>{path}</code>)}{lead.sync.more > 0 && ` and ${lead.sync.more} more`}</p>}
       <ul className="skill-sync">

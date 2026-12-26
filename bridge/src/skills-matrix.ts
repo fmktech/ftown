@@ -118,8 +118,12 @@ export function skillPlaceNames(ids: readonly string[], nameOf: NameOf, homes: H
     return [place.map(nameOf).join(' and ')];
   });
 }
-export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf, homes?: Homes): string =>
-  computers === 'all' ? 'all your computers, also ones you add later' : skillPlaceNames(computers, nameOf, homes).join(', ');
+/** What a computer that is added later gets when nobody was chosen for it. */
+export const SKILL_LATER_NOBODY = 'nobody, until you choose there';
+const laterGetNothing = (choice: SkillPerComputer | undefined): boolean => !!choice && skillAllowedText(choice.rest) === 'nobody';
+/** `choice`: who gets it on each computer, because ones that are added later can get nothing. */
+export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf, homes?: Homes, choice?: SkillPerComputer): string =>
+  computers === 'all' ? laterGetNothing(choice) ? 'all your computers' : 'all your computers, also ones you add later' : skillPlaceNames(computers, nameOf, homes).join(', ');
 /** Bridges that are on the list only because another one of their home folder is. */
 export const skillHomeText = (sync: SkillChangeAnswer['sync'], nameOf: NameOf): string[] => (sync?.homes ?? []).flatMap(({ for: home, added }) => {
   if (!added.length) return [];
@@ -172,21 +176,21 @@ export function skillGoesToLines({ bridgeId, goesTo, sync }: Pick<SkillChangeAns
     for (const one of home) seen.add(one);
     return [{ name: home.map(nameOf).join(' and '), text: skillAllowedText(skillAllowedOn(goesTo, id), infoOf?.(id), harnessOf) }];
   });
-  return computers === 'all' ? [...lines, { name: 'Computers added later', text: skillAllowedText(goesTo.rest, undefined, harnessOf) }] : lines;
+  return computers === 'all' ? [...lines, { name: 'Computers added later', text: laterGetNothing(goesTo) ? SKILL_LATER_NOBODY : skillAllowedText(goesTo.rest, undefined, harnessOf) }] : lines;
 }
 /** The choices of two computers that differ, one line for each place they are about. */
 export const skillChoiceLines = (choices: NonNullable<NonNullable<Skill['sync']>['states'][number]['choices']>, { nameOf, harnessOf, infoOf }: SkillNames): Array<{ place: string; here: string; there: string }> =>
   choices.map(({ for: ids, here, there }) => { const text = (allowed: SkillAllowed) => skillAllowedText(allowed, ids.length ? infoOf?.(ids[0]) : undefined, harnessOf); return { place: ids.length ? ids.map(nameOf).join(' and ') : 'computers added later', here: text(here), there: text(there) }; });
 /** What a change means for other computers, before the user says yes. */
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
-export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
+export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
   if (!sync) return [];
   const { computers, before, everywhere, picked, keeps } = sync, homes = sync.homes?.map(home => home.for);
   const here = ends ? `the one of ${ends.here}` : 'the one here', there = ends?.there ?? 'the other computer';
   if (computers) return [
     ...picked === 'there' ? [`The version of ${there} replaces ${here}, on every computer that syncs it. ${here[0].toUpperCase()}${here.slice(1)} goes to the backup.`]
       : picked === 'here' ? [`The version ${ends ? `of ${ends.here}` : 'here'} replaces the others, on every computer that syncs it. Each of them keeps its own in the backup.`] : [],
-    `Computers: ${skillComputersText(computers, nameOf, homes)}.`,
+    `Computers: ${skillComputersText(computers, nameOf, homes, goesTo)}.`,
     ...skillHomeText(sync, nameOf),
     ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${skillPlaceNames(before.filter(id => !computers.includes(id)), nameOf, homes).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],

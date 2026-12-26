@@ -78,7 +78,7 @@ it("chooses accounts that only the other computer has; computers added later sta
   fireEvent.click(dialog.getByRole("radio", { name: "Choose for each computer" }));
   const later = dialog.getByRole("checkbox", { name: /^Computers added later/ }) as HTMLInputElement;
   expect(later.checked).toBe(false);
-  expect((await dialog.findByRole("heading", { name: "Who gets it" })).nextElementSibling!.lastElementChild!.textContent).toBe("Computers added laterNobody");
+  expect((await dialog.findByRole("heading", { name: "Who gets it" })).nextElementSibling!.lastElementChild!.textContent).toBe("Computers added laterNobody, until you choose there");
   fireEvent.click(dialog.getAllByRole("checkbox", { name: /^All on this computer/ })[1]);
   fireEvent.click(box(dialog, "Claude on Studio", "Default"));
   const all = { harnesses: "all", accounts: {} }, client = { harnesses: ["claude"], accounts: { claude: ["client"] } };
@@ -101,7 +101,7 @@ it("shows what counts now on each computer, and says save when somebody only los
   const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [shared("all")], b: [{ ...shared("all"), places: [{ path: "~/.claude-client/skills/pdf", link: "~/.ftown/shared-skills/pdf", readers: [{ harness: "claude", accounts: ["client"] }] }] }] });
   fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
   const section = within(await screen.findByRole("list", { name: "Who gets it" }));
-  expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["LaptopClaude: Work, Private", "StudioClaude: Client North", "Computers added laterNobody"]);
+  expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["LaptopClaude: Work, Private", "StudioClaude: Client North", "Computers added laterNobody, until you choose there"]);
   expect(screen.getByText("Shared by ftown for Claude: Work, Private.")).toBeTruthy();
   expect(document.body.textContent).not.toContain("chosen-per-computer");
   fireEvent.click(screen.getByRole("button", { name: "Change sharing pdf on Laptop" }));
@@ -121,6 +121,8 @@ it("waits for the update of an older computer, or leaves it out", async () => {
   fireEvent.click(dialog.getByRole("radio", { name: "Choose for each computer" }));
   expect(dialog.getByRole("alert").textContent).toBe("Studio has an older ftown and cannot take a choice of accounts. Update it first, or leave it out.");
   expect((dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(true);
+  // Beside the buttons, so that nobody has to scroll to it.
+  expect(dialog.getByRole("button", { name: "Leave Studio out" }).closest(".skill-buttons")).toBeTruthy();
   fireEvent.click(dialog.getByRole("button", { name: "Leave Studio out" }));
   await waitFor(() => expect((last(requests) as { computers: unknown }).computers).toEqual(["c"]));
   expect(dialog.queryByRole("alert")).toBeNull();
@@ -139,6 +141,19 @@ it("two bridges on one home are one line, and a computer that is off shows its l
   fireEvent.click(dialog.getAllByRole("checkbox", { name: /^All on this computer/ })[1]);
   fireEvent.click(box(dialog, "Claude on Studio and Studio 2", "Default"));
   await waitFor(() => expect((last(requests) as { chosen: { on: unknown[] } }).chosen.on[1]).toEqual({ for: ["b", "c"], choice: { harnesses: ["claude"], accounts: { claude: ["client"] } } }));
+});
+
+it("a computer whose accounts are not known counts in the sum by name", async () => {
+  open([computer("a", "Laptop"), computer("b", "Studio", { ready: false })], { a: [skill()] });
+  const dialog = await dialogFor("Share pdf on Laptop");
+  fireEvent.click(dialog.getByRole("radio", { name: "All computers, also those added later" }));
+  fireEvent.click(dialog.getByRole("radio", { name: "Choose for each computer" }));
+  fireEvent.click(dialog.getAllByRole("checkbox", { name: /^All on this computer/ })[0]);
+  for (const name of ["Default", "Work"]) fireEvent.click(box(dialog, "Claude on Laptop", name));
+  fireEvent.click(box(dialog, "Codex on Laptop", "Codex"));
+  await dialog.findByRole("button", { name: "Move" });
+  expect(dialog.getByText(/^1 account gets it/).textContent).toBe("1 account gets it, and all on Studio, 1 loses it");
+  expect(dialog.getByText("All its harnesses and accounts. Which ones it has is not known now")).toBeTruthy();
 });
 
 it("a skill on this computer alone shows its exact choice, also when Claude and Codex differ", async () => {

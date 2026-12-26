@@ -148,7 +148,7 @@ test('an older ftown in the middle loses the choice: no link changes until anoth
 
 test('when nobody can tell the lost choice, a person makes it again', async t => {
   const { A, C, away, old, rounds } = await net(t, 'A', 'B', 'C');
-  await A.share(['B', 'C'], { accounts: ['work'] });
+  await A.share(['B', 'C']);
   await rounds();
   away.add('C');
   await A.share(undefined, on({ C: claude('home') }, none));
@@ -157,6 +157,9 @@ test('when nobody can tell the lost choice, a person makes it again', async t =>
   away.clear(); away.add('A');
   await rounds();
   assert.equal((await C.sync())?.unknown, true);
+  const { links } = JSON.parse(await readFile(join(C.home, '.ftown/shared-skills.json'), 'utf8')).skills.pdf;
+  assert.equal(links.length > 0, await C.where() !== '', 'the record still says which links are of ftown');
+  assert.notEqual(await C.where(), '');
   old.clear();
   await C.now();
   await assert.rejects(C.share(undefined, on({ C: claude('default') })), /not known who gets/);
@@ -237,6 +240,28 @@ test('a list with only one of two bridges on a home does not end the skill there
   assert.equal(await D.shared(), 'two');
   assert.equal(await B.where(), 'agents claude claude:work claude:client');
   await quiet(A);
+});
+
+test('a home that turns out to have a second bridge follows the choice made for that one', async t => {
+  const { A, B, D, away, rounds } = await net(t, 'A', 'B', 'D=B');
+  away.add('D');
+  await A.share(['B', 'D'], on({ D: claude('client') }, none));
+  await rounds();
+  assert.equal(await B.where(), '', 'nobody knows yet that it is the same home');
+  away.clear();
+  await rounds();
+  assert.deepEqual([await B.where(), await D.where()], ['claude:client', 'claude:client']);
+  await quiet(A);
+});
+
+test('moving leaves a copy alone in a folder that somebody who was chosen reads, too', async t => {
+  const { A } = await net(t, 'A');
+  await A.write('.agents/skills/pdf/SKILL.md', skill('one'));
+  const change = { action: 'share', computers: 'here', move: true, chosen: { on: [{ for: ['A'], choice: { harnesses: ['codex'], accounts: { codex: ['cx'] } } }] } } as const;
+  const plan = await A.plan(change as never);
+  assert.deepEqual(plan.left.map(({ path, reason }) => [path, reason]), [['~/.agents/skills/pdf', 'not everybody who reads this folder was chosen']]);
+  await A.share('here', { move: true, chosen: change.chosen as never });
+  assert.equal(await A.where(), 'agents= codex:cx');
 });
 
 test('two different choices for the bridges of one home: that home asks and changes nothing', async t => {
