@@ -44,3 +44,12 @@ it("closes on an interruption nobody listens for, as while it is set up", async 
   await open(); Peer.last.become("disconnected");
   expect(Peer.last.close).toHaveBeenCalledOnce();
 });
+
+it("knows when something last arrived", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(1_000); const carrier = await open(); carrier.onData(() => {}); expect(carrier.heardAt).toBe(1_000);
+    vi.setSystemTime(5_000); (Peer.last.channel as unknown as { onmessage(event: { data: ArrayBuffer }): void }).onmessage({ data: new ArrayBuffer(4) });
+    vi.setSystemTime(9_000); expect(carrier.heardAt).toBe(5_000);
+  } finally { vi.useRealTimers(); }
+});

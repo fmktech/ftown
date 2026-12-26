@@ -5,6 +5,7 @@ import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { HybridTerminalTransport } from '../direct-transport/hybrid-terminal-transport';
 import { LoopbackPeer } from '../direct-transport/loopback-peer';
+import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
 import { openDeviceSession, refreshDeviceRoster, type DeviceConnection } from './workspace-connection';
@@ -19,13 +20,17 @@ type Owner = {
   tunnel?: ReturnType<typeof workspaceDashboardTransport>;
   member: WorkspaceMember;
   path: WorkspacePath;
+  /** Silent for so long that it is shown. */
+  checking?: boolean;
   online: boolean;
   terminalGeneration: number;
 };
+/** A connection that answers sooner is not shown as being checked: at every return to the page the line would flicker. */
+export const CHECKING_AFTER_MS = 500;
 const AUTO_RETRY_MIN_MS = 60_000;
 const AUTO_RETRY_MAX_MS = 30 * 60_000;
 
-export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath; online: boolean; terminalGeneration: number };
+export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
   return !!left && left.id === right.id && left.publicKey === right.publicKey &&
@@ -115,7 +120,7 @@ export class WorkspaceDashboard {
     this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
       return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId),
-        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
+        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
     });
     for (const listener of this.listeners) listener();
   }
@@ -241,6 +246,13 @@ export class WorkspaceDashboard {
       detach();
     };
     signal.addEventListener('abort', detach, { once: true });
+    let checking: ReturnType<typeof setTimeout> | undefined;
+    const check = (silent: boolean) => {
+      if (silent) { checking ??= setTimeout(() => { owner.checking = true; this.changed(); }, CHECKING_AFTER_MS); return; }
+      clearTimeout(checking); checking = undefined;
+      if (owner.checking) { owner.checking = false; this.changed(); }
+    };
+    signal.addEventListener('abort', () => clearTimeout(checking), { once: true });
     const tunnel = workspaceDashboardTransport(link, signal, {
       reconnect: async () => {
         const fresh = await openDeviceSession(this.device, owner.member, signal);
@@ -262,11 +274,16 @@ export class WorkspaceDashboard {
         throw new Error('The terminal connection did not open');
       },
       handover: (change, usable) => this.terminals.handover(id, change, usable),
-      interrupted: silent => { if (!signal.aborted) this.terminals.setSilent(id, silent); },
+      interrupted: (silent, returned) => {
+        if (signal.aborted) return;
+        this.terminals.setSilent(id, silent, returned);
+        check(silent);
+      },
       changed: path => {
         if (signal.aborted) return;
         if (owner.path === path) return;
         owner.path = path;
+        clearTimeout(checking); checking = undefined; owner.checking = false; // `changed` below tells it
         if (path === 'Reconnecting') {
           this.terminals.remove(id);
           setOnline(false);

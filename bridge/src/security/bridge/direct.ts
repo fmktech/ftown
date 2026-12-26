@@ -36,9 +36,9 @@ export class EncryptedPeerChannel {
   private readonly questions = new Map<number, number>();
   private asked = 0;
   constructor(private readonly security: BridgeSecurityService, private readonly route: InboundTransportContext,
-    private readonly wireSend: (json: string) => void, private readonly deliver: (frame: DirectMessage) => void,
+    private readonly wireSend: (json: string) => void, private readonly deliver: (frame: DirectMessage, device: string) => void,
     private readonly authorized: () => void, private readonly teardown: () => void,
-    private readonly commands?: DirectCommands, stops?: () => number) {
+    private readonly commands?: DirectCommands, stops?: () => number, private readonly numberedInput = false) {
     this.gate = new StopGate({ ask: () => {
       const question = ++this.asked;
       this.send({ kind: 'ping' }, ping => { this.questions.set(ping, question); });
@@ -56,7 +56,7 @@ export class EncryptedPeerChannel {
         this.endpointId = packet.senderId;
         this.wireSend(JSON.stringify(response)); this.authorized();
         // Tell the client it may send dashboard commands here; a client that never hears this keeps them on the relay.
-        if (this.commands) this.send({ kind: 'capabilities', commands: true });
+        if (this.commands || this.numberedInput) this.send({ kind: 'capabilities', commands: !!this.commands, ...(this.numberedInput && { numberedInput: true }) });
         return;
       }
       if (!this.endpointId || packet.senderId !== this.endpointId) throw new Error('Unpaired peer');
@@ -81,7 +81,8 @@ export class EncryptedPeerChannel {
     // Commands are answered on this channel, off the inbound chain so a slow one never holds up terminal frames.
     if (verified.application.route.kind === 'command') { this.serve(packet, verified); return; }
     await this.security.revalidate(verified.principal);
-    if (!this.closed) this.deliver(verified.application.data as unknown as DirectMessage);
+    // Nothing may be awaited between here and the write into the terminal: the check for a newer connection stands beside it.
+    if (!this.closed) this.deliver(verified.application.data as unknown as DirectMessage, packet.senderId);
   }
   /** `sent` is told the number of a ping that went out. */
   send(frame: DirectMessage, sent?: (ping: number) => void): void {

@@ -17,6 +17,7 @@ import { copyText } from "@/lib/copy-text";
 import { CLAUDE_CODE_SHELLS, isApplePlatform, parseOsc52, pasteEventContent, readLocalClipboard, type PasteChoice } from "@/lib/terminal-clipboard";
 import type { SessionClipboard } from "@/hooks/useSessionClipboard";
 import { TerminalClipboardNotices, type CopyNotice } from "./TerminalClipboardNotices";
+import { CHECKING } from "@/lib/pq/checking";
 import { screenState } from "@/lib/pq/screen-state";
 import { HeldInputNotice } from "./HeldInputNotice";
 import { HarnessIcon } from "./HarnessIcon";
@@ -682,7 +683,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         <div data-testid="terminal-header" className="relative z-20 flex h-11 shrink-0 items-center gap-2 pl-3 has-[[aria-expanded=true]]:z-[45]" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-surface)" }}>
           <span className="inline-flex shrink-0 items-center justify-center" style={{ minWidth: 14 }}>{phoneBar.status}</span>
           <span className="min-w-0 flex-1 truncate" style={{ fontSize: 13, color: "var(--text-primary)" }}>{sessionName}</span>
-          {(mode === "unavailable" || stalled) && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>{mode === "unavailable" ? "Not connected" : STALLED_BADGE.label}</span>}
+          {(mode === "unavailable" || stalled || (mode && workspacePath === CHECKING)) && <span className="shrink-0" style={{ fontSize: 11, color: "var(--status-pending)" }}>{mode === "unavailable" ? "Not connected" : stalled ? STALLED_BADGE.label : CHECKING}</span>}
           <PullRequestLink url={pullRequestUrl} />
           {phoneBar.menu([sessionName, [bridgeIdentity?.name, connection].filter(Boolean).join(" · "), tokens].filter(line => !!line) as string[])}
         </div>

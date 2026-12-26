@@ -1,3 +1,4 @@
+import type { InputWriter } from './input-writer';
 import type { TerminalDataHandlers as TerminalDataEvents } from '@ftown/protocol/direct-transport';
 
 export * from '@ftown/protocol/direct-transport';
@@ -13,10 +14,26 @@ export type TerminalInputNotice = 'lost' | 'unsent';
 
 export interface TerminalDataHandlers extends TerminalDataEvents {
   onInputEvent?: (event: TerminalInputEvent) => void;
+  /** Numbers what the terminal sends, across connections. */
+  writer?: InputWriter;
 }
 
 /** Never carries the input itself, so that it can be kept in page state. `waiting`: it is sent only when the person says so. */
-export interface HeldInputView { state: 'holding' | 'waiting'; characters: number; /** The new screen is there, so the person can send it. */ canSend?: boolean }
+export interface HeldInputView {
+  /** `unconfirmed`: some of it was sent, and it is being found out whether it arrived. */
+  state: 'holding' | 'waiting' | 'unconfirmed';
+  characters: number;
+  /** Only when there are several. */
+  lines?: number;
+  /** A key among them that stops something, such as Ctrl-C. */
+  key?: string;
+  /** Characters typed later, after a gap. They are offered on their own. */
+  later?: number;
+  /** No more is held until the person sends or discards. */
+  full?: boolean;
+  /** The new screen is there, so the person can send it. */
+  canSend?: boolean;
+}
 
 export interface HeldInputTerminal {
   /** The whole visible screen as one comparable value, or null while nothing is drawn. */

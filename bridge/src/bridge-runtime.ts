@@ -28,6 +28,7 @@ import { CentrifugoClient } from './centrifugo-client.js';
 import { WatchRegistry } from './direct-transport/watch-registry.js';
 import { DirectPeerManager } from './direct-transport/peer-manager.js';
 import { PublishRouter } from './direct-transport/publish-router.js';
+import { InputWriters } from './direct-transport/input-writers.js';
 import { LoopbackPeerServer } from './direct-transport/loopback-server.js';
 import { toWireSession } from './session-wire.js';
 import { ProcessRunner } from './claude-runner.js';
@@ -727,6 +728,7 @@ program
     partialStartup.push(() => centrifugo.disconnect());
     const watchRegistry = new WatchRegistry();
     partialStartup.push(() => watchRegistry.dispose());
+    const inputWriters = new InputWriters({ write: (sid, data) => runner.write(sid, data), startOf: sid => runner.startOf(sid) });
     const directPeers = new DirectPeerManager({
       localOnly: networkLocalOnly || !!workspaceRuntime,
       security,
@@ -737,6 +739,7 @@ program
         });
       },
       onInput: (sid, data) => { runner.write(sid, data); },
+      writers: inputWriters,
       onResize: (sid, cols, rows) => { handleClientResize(sid, cols, rows); },
       onAttach: attachDirectScreen,
       onCommand: { dispatch: message => serveDirectCommand(message), get observer() { return updateEffects; } },
@@ -756,6 +759,7 @@ program
       authorize: (token, origin) => browserAccess?.authorize(token, origin) ?? false,
       allowedOrigins: apiOrigin ? [apiOrigin] : [],
       onInput: (sid, data) => { runner.write(sid, data); },
+      writers: inputWriters,
       onResize: (sid, cols, rows) => { handleClientResize(sid, cols, rows); },
       onAttach: attachDirectScreen,
       onCommand: { dispatch: message => serveDirectCommand(message), get observer() { return updateEffects; } },

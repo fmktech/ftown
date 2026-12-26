@@ -2,6 +2,7 @@ import type {
   HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode,
 } from '../direct-transport/contract';
 import { isTypedInput } from '../direct-transport/input-confirmation';
+import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
 import { HeldInput } from './held-input';
 import { InputNotices } from './input-notices';
 
@@ -18,13 +19,15 @@ interface Bridge {
 
 /** Input typed during a planned change of connection. */
 interface Handover {
-  held: Array<{ id: string; data: string; typed?: boolean }>;
+  held: Array<{ id: string; data: string; typed?: boolean; place?: number }>;
   /** Per session what the person saw, and when, at the first held key. */
   first: Map<string, { screen: string | null; at: number }>;
   /** The connection that takes the held input, once it is in place. No other one ever gets it. */
   target?: TerminalTransportApi;
   /** Sessions attached to the target: they take input directly again. */
   open: Set<string>;
+  /** Terminals that took input when the change began: only there may a key go past text that waits. */
+  ready: Set<string>;
   deadline?: ReturnType<typeof setTimeout>;
 }
 
@@ -56,6 +59,11 @@ interface Shown {
   ready?: TerminalTransportApi;
   /** The connection that took over in a planned change: nothing was missed, so input goes on over it before its screen is drawn. */
   planned?: TerminalTransportApi;
+  /** The screen as last read, and whether something was drawn since: reading it for every key would be too slow. */
+  seen: string | null;
+  drawnSince: boolean;
+  /** `more`: something came after the output that is being drawn. */
+  drawing: false | 'last' | 'more';
   /** The page took the terminal away. A new one for the same session follows at once, or the person has left it. */
   leaving?: ReturnType<typeof setTimeout>;
 }
@@ -84,6 +92,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private inputNotices = new InputNotices(id => this.selections.get(id)?.handlers.onInputEvent?.('confirmed'));
   private handovers = new Map<string, Handover>();
   private shown = new Map<string, Shown>();
+  /** By session, for as long as its terminal is on the page. */
+  private writers = new Map<string, InputWriter>();
   /** Bridges whose connection stands but is silent: it may come back or be replaced. */
   private silent = new Map<string, object>();
   private disposed = false;
@@ -153,6 +163,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         this.selections.delete(sessionId);
         this.inputNotices.hide(sessionId);
         selection.detach?.();
+        if (!this.shown.has(sessionId)) this.endWriter(sessionId);
       },
     };
     this.selections.set(sessionId, selection);
@@ -179,9 +190,9 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const before = this.shown.get(sessionId);
     if (before && before.bridgeId !== bridgeId) this.forget(sessionId);
     let shown = this.shown.get(sessionId);
-    if (shown) { clearTimeout(shown.leaving); shown.terminal = terminal; }
+    if (shown) { clearTimeout(shown.leaving); shown.terminal = terminal; shown.drawnSince = true; shown.drawing = false; }
     else {
-      const created: Shown = { bridgeId, terminal, before: null, held: new HeldInput({
+      const created: Shown = { bridgeId, terminal, before: null, seen: null, drawnSince: true, drawing: false, held: new HeldInput({
         screen: () => created.terminal.screen() ?? created.before,
         send: data => this.sendInput(sessionId, data, true),
         changed: () => this.tell(sessionId, created),
@@ -205,15 +216,22 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (!shown) return;
     clearTimeout(shown.leaving);
     this.shown.delete(sessionId);
+    this.endWriter(sessionId);
     const kept = shown.held.view;
     shown.held.clear();
     if (kept && !this.disposed) this.inputEvent(sessionId, 'unsent');
   }
 
   private tell(id: string, shown: Shown): void {
-    const { view } = shown.held;
-    shown.terminal.heldInput(view && { ...view, canSend: this.isReady(id, shown) });
+    const { view } = shown.held, writer = this.writers.get(id), unconfirmed = writer?.unconfirmed ?? 0, span = writer?.span;
+    if (span && shown.held.isFirst(span)) {
+      if (!view || shown.held.isBeforeFirst(span)) shown.terminal.heldInput({ ...view, state: 'unconfirmed', characters: unconfirmed + (view?.characters ?? 0) });
+      else shown.terminal.heldInput({ state: 'unconfirmed', characters: unconfirmed, later: view.characters + (view.later ?? 0), ...(view.full && { full: true }) });
+    }
+    else shown.terminal.heldInput(view && { ...view, ...(unconfirmed && { later: unconfirmed + (view.later ?? 0) }), canSend: this.isReady(id, shown) });
   }
+
+  private isFree(id: string): boolean { return this.writers.get(id)?.free ?? true; }
 
   private isReady(id: string, shown: Shown): boolean { return this.isAttached(id) && shown.ready !== undefined && shown.ready === this.owner(id); }
 
@@ -228,9 +246,13 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
   discardHeld(id: string) {
     const shown = this.shown.get(id);
-    if (!shown?.held.view) return;
-    shown.held.clear();
-    if (!this.isReady(id, shown)) shown.held.refuse();
+    if (!shown) return;
+    const writer = this.writers.get(id), span = writer?.span, first = span && shown.held.isFirst(span), joined = span && shown.held.isBeforeFirst(span);
+    if (first) writer!.drop();
+    else if (!shown.held.view) return;
+    if (!first || joined) shown.held.discard();
+    this.tell(id, shown);
+    if (!shown.held.view && !this.isReady(id, shown)) shown.held.close();
   }
 
   /** Locked, unlock over, or another enrollment: nothing typed before may reach this computer. */
@@ -239,15 +261,21 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (handover) this.dropHeld(bridgeId, handover);
     for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) {
       const typed = shown.held.view;
-      shown.held.clear(); shown.held.refuse();
+      if (this.writers.get(id)?.drop()) this.inputEvent(id, 'lost');
+      shown.held.clear(); shown.held.close();
       if (typed) this.inputEvent(id, 'unsent');
     }
   }
 
-  /** True: the connection is silent, so input is held from now on. False: the same connection answered again. */
-  setSilent(bridgeId: string, silent: boolean): void {
+  /**
+   * True: the connection is silent, so input is held from now on. False: the same connection answered again. `returned`: it is probably
+   * alive, but nothing has proved that since the page was away. Then a key that stops something must not wait, and where input is numbered it
+   * goes out: on a dead connection it is not lost. Only for a computer that does not number it, it is held.
+   */
+  setSilent(bridgeId: string, silent: boolean, returned = false): void {
     const transport = this.bridges.get(bridgeId)?.transport;
     if (!transport) return;
+    if (silent && returned && [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || this.writers.get(id)?.numbers)) return;
     if (silent) { this.silent.set(bridgeId, {}); this.unready(bridgeId); return; }
     const silence = this.silent.get(bridgeId);
     if (!silence) return;
@@ -269,12 +297,83 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const shown = this.shown.get(id), terminal = shown?.terminal;
     if (!shown || !terminal) return;
     terminal.drawn(() => {
-      if (this.shown.get(id) === shown && shown.terminal === terminal && this.owner(id) === transport && this.isAttached(id)) {
+      if (this.shown.get(id) === shown && shown.terminal === terminal && this.owner(id) === transport && this.isAttached(id) && this.isFree(id)) {
         shown.ready = transport; shown.before = null;
         shown.held.connected();
         if (shown.held.view) this.tell(id, shown);
       }
     });
+  }
+
+  private writer(sessionId: string): InputWriter {
+    let writer = this.writers.get(sessionId);
+    if (!writer) this.writers.set(sessionId, writer = new InputWriter({
+      screen: () => this.screenNow(sessionId),
+      place: () => this.shown.get(sessionId)?.held.place ?? 0,
+      notWritten: rest => this.takeBack(sessionId, rest),
+      lost: () => this.inputEvent(sessionId, 'lost'),
+      changed: () => this.writerChanged(sessionId),
+    }));
+    return writer;
+  }
+
+  /** The terminal is no longer on the page: nothing can be offered there. */
+  private endWriter(sessionId: string): void {
+    const writer = this.writers.get(sessionId);
+    if (!writer) return;
+    this.writers.delete(sessionId);
+    const unconfirmed = writer.unconfirmed;
+    writer.dispose();
+    if (unconfirmed && !this.disposed) this.inputEvent(sessionId, 'lost');
+  }
+
+  private screenNow(id: string): string | null {
+    const shown = this.shown.get(id);
+    if (!shown) return null;
+    if (shown.drawnSince) { shown.drawnSince = false; shown.seen = shown.terminal.screen() ?? shown.before; }
+    return shown.seen;
+  }
+
+  /** Output is drawn some time after it came: the screen may differ until then, and after. */
+  private noteOutput(id: string): void {
+    const shown = this.shown.get(id), terminal = shown?.terminal;
+    if (!shown || !terminal) return;
+    shown.drawnSince = true;
+    if (shown.drawing) { shown.drawing = 'more'; return; }
+    shown.drawing = 'last';
+    terminal.drawn(() => {
+      if (shown.terminal !== terminal) return;
+      const more = shown.drawing === 'more';
+      shown.drawing = false; shown.drawnSince = true;
+      if (more) this.noteOutput(id);
+    });
+  }
+
+  private writerChanged(id: string): void {
+    const shown = this.shown.get(id);
+    if (!shown) return;
+    if (this.isFree(id)) this.releaseHeld(id);
+    else shown.ready = shown.planned = undefined;
+    this.tell(id, shown);
+  }
+
+  /** The computer has not written this input: it goes on like input typed while nothing was connected. */
+  private takeBack(id: string, { parts, screen, at, refused, cut, span }: NotWritten): void {
+    const shown = this.shown.get(id), handover = this.handoverOf(id);
+    // What was typed during a planned change follows on it.
+    const mine: Handover['held'] = [];
+    if (shown && handover && !handover.open.has(id)) {
+      handover.open.add(id);
+      mine.push(...handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data))));
+      handover.held = handover.held.filter(input => input.id !== id);
+    }
+    const follows = cut ? [] : mine.splice(0), all = [...parts, ...follows.map(input => input.data)];
+    if (!shown || !shown.held.takeBack(all, screen, at, refused, cut, { from: follows.reduce((least, input) => Math.min(least, input.place ?? least), span.from), to: span.to })) this.inputEvent(id, 'unsent');
+    else {
+      if (cut) this.inputEvent(id, 'unsent');
+      shown.ready = shown.planned = undefined;
+    }
+    for (const { data } of mine) if (!shown!.held.add(data)) this.inputEvent(id, 'unsent');
   }
 
   private isAttached(id: string): boolean {
@@ -311,13 +410,13 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** False: nothing was changed, and what was held went over the old connection after all. */
   private async holdAndChange(bridgeId: string, from: TerminalTransportApi, change: () => void, usable: () => boolean): Promise<boolean> {
-    const handover: Handover = { held: [], first: new Map(), open: new Set() };
+    const handover: Handover = { held: [], first: new Map(), open: new Set(), ready: new Set([...this.shown].filter(([id, shown]) => this.isReady(id, shown)).map(([id]) => id)) };
     this.handovers.set(bridgeId, handover);
     const settled = await within(from.inputSettled?.(bridgeId) ?? Promise.resolve(true), HANDOVER_MS);
     const stands = this.bridges.get(bridgeId)?.transport === from;
     if (this.handovers.get(bridgeId) === handover && stands && settled !== false && (settled === 'late' || !usable())) {
       this.handovers.delete(bridgeId);
-      for (const { id, data, typed } of handover.held.splice(0)) this.sendInput(id, data, typed);
+      for (const input of handover.held.splice(0)) this.sendAgain(input);
       return false;
     }
     if (settled !== true) this.offerHeld(bridgeId, handover);
@@ -336,16 +435,21 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** The old connection ended while input was held: from here on it is like any input typed while nothing is connected. */
   private offerHeld(bridgeId: string, handover: Handover): void {
-    if (this.handovers.get(bridgeId) === handover) for (const [id, { screen, at }] of handover.first) {
-      const mine = handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data)));
-      if (mine.length && this.shown.get(id)?.held.takeOver(mine.map(input => input.data), screen, at)) handover.held = handover.held.filter(input => input.id !== id);
-    }
+    if (this.handovers.get(bridgeId) === handover) for (const id of handover.first.keys()) this.offer(handover, id);
     this.dropHeld(bridgeId, handover);
+  }
+
+  private offer(handover: Handover, id: string): void {
+    const { screen, at } = handover.first.get(id)!;
+    const mine = handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data)));
+    if (mine.length && this.shown.get(id)?.held.takeOver(mine.map(input => input.data), screen, at, mine.reduce<number | undefined>((least, { place }) => place === undefined ? least : Math.min(least ?? place, place), undefined))) handover.held = handover.held.filter(input => input.id !== id);
   }
 
   private dropHeld(bridgeId: string, handover: Handover): void {
     clearTimeout(handover.deadline);
     if (this.handovers.get(bridgeId) === handover) this.handovers.delete(bridgeId);
+    // As long as the input before it is not accounted for, it waits behind that. Not behind keys typed after it.
+    if (!this.disposed) for (const id of handover.first.keys()) if (!this.isFree(id) && !this.shown.get(id)?.held.view) this.offer(handover, id);
     for (const { id, data, typed } of handover.held.splice(0)) if (!this.disposed && (typed ?? isTypedInput(data))) this.inputEvent(id, 'unsent');
   }
 
@@ -358,13 +462,18 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private releaseHeld(id: string): void {
     const handover = this.handoverOf(id), owner = this.owner(id);
     // Not while it is silent: keys typed since then are held and would be overtaken.
-    if (!handover?.target || owner !== handover.target || !this.isAttached(id) || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
+    if (!handover?.target || owner !== handover.target || !this.isAttached(id) || !this.isFree(id) || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
     handover.open.add(id);
     const shown = this.shown.get(id);
-    if (shown) shown.planned = owner;
+    if (shown && (!shown.held.view || handover.ready.has(id))) shown.planned = owner;
     const mine = handover.held.filter(input => input.id === id);
     handover.held = handover.held.filter(input => input.id !== id);
-    for (const { data, typed } of mine) this.sendInput(id, data, typed);
+    for (const input of mine) this.sendAgain(input);
+  }
+
+  private sendAgain({ id, data, typed, place }: Handover['held'][number]): void {
+    const held = this.shown.get(id)?.held, send = () => this.sendInput(id, data, typed);
+    if (held && place !== undefined) held.sendFrom(place, send); else send();
   }
 
   noteUnsentInput(id: string) { this.inputNotices.set(id, 'unsent'); }
@@ -377,11 +486,13 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       onOutput: data => {
         if (!current()) return;
         handlers.onOutput(data);
+        this.noteOutput(sessionId);
         const shown = this.shown.get(sessionId);
         if (shown?.held.view?.state === 'holding' && this.silent.has(bridgeId)) shown.terminal.drawn(() => shown.held.screenChanged());
       },
-      onScreen: data => { if (current()) { handlers.onScreen(data); this.compare(sessionId, transport); } },
+      onScreen: data => { if (current()) { handlers.onScreen(data); this.noteOutput(sessionId); this.compare(sessionId, transport); } },
       onInputEvent: event => this.inputEvent(sessionId, event),
+      writer: this.writer(sessionId),
     });
   }
 
@@ -396,15 +507,16 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const opening = shown && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
     // Input of a planned change keeps its order there. What is held already goes first.
     const change = this.handoverOf(id);
-    const planned = shown && !shown.held.view && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id)));
+    const planned = shown && shown.held.view?.state !== 'holding' && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
     if (shown && !this.disposed && !opening && !planned && !this.isReady(id, shown)) {
       if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
       return;
     }
+    if (typed ?? isTypedInput(data)) shown?.held.gap();
     const handover = this.handoverOf(id);
     if (handover && !handover.open.has(id)) {
       if (!handover.first.has(id)) handover.first.set(id, { screen: shown ? shown.terminal.screen() ?? shown.before : null, at: Date.now() });
-      handover.held.push({ id, data, typed });
+      handover.held.push({ id, data, typed, place: shown?.held.place });
       this.releaseHeld(id);
       return;
     }
@@ -459,6 +571,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     this.reachability.clear();
     for (const id of this.bridges.keys()) this.remove(id);
     this.selections.clear();
+    for (const id of [...this.writers.keys()]) this.endWriter(id);
     this.inputNotices.dispose();
   }
 }

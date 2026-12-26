@@ -4,7 +4,7 @@ import { generateEndpoint } from '@security/crypto';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { StoredDevice } from './device-store';
 import { openDeviceSession, type DeviceConnection } from './workspace-connection';
-import { WorkspaceDashboard } from './workspace-dashboard';
+import { CHECKING_AFTER_MS, WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { openDirectCarrier } from './direct-carrier';
@@ -103,9 +103,11 @@ it('uses the terminal connection that was opened over the direct one, and change
   const roster: WorkspaceSnapshot = { workspaceId, head: 'h', generation: 1, revision: 1, policy: 'strict',
     writerId: member.id, leaseUntil: Date.now() + 3_600_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
   const dashboard = new WorkspaceDashboard(device, roster), opened = Promise.withResolvers<void>(), carrier = Promise.withResolvers<never>();
-  const session = (ready: Promise<void>) => ({ unlockState: { unlocked: true, until: Date.now() + 900_000 }, onClose() {}, onLocked() {}, close() {},
+  const pongs: (() => void)[] = [];
+  const session = (ready: Promise<void>) => ({ ping: () => new Promise<void>(resolve => { pongs.push(resolve); }), unlockState: { unlocked: true, until: Date.now() + 900_000 }, onClose() {}, onLocked() {}, close() {},
     openSocket: vi.fn(async () => { await ready; return { send: async () => {}, onMessage() {}, onClose() {}, close() {} }; }) });
-  const relay = session(Promise.resolve()), direct = session(opened.promise);
+  let endDirect!: () => void;
+  const relay = session(Promise.resolve()), direct = { ...session(opened.promise), onClose(ended: () => void) { endDirect = ended; } };
   const spies = [vi.spyOn(SecureEndpointRuntime.prototype, 'handshake').mockResolvedValue(), vi.spyOn(LocalBrowserClient.prototype, 'start').mockImplementation(() => {}),
     vi.spyOn(SecureEndpointRuntime.prototype, 'sealApplication').mockResolvedValue({} as never)];
   vi.mocked(openDirectCarrier).mockReturnValueOnce(carrier.promise);
@@ -119,6 +121,16 @@ it('uses the terminal connection that was opened over the direct one, and change
     expect(dashboard.snapshot()[0].path).toBe('Direct connection');
     dashboard.terminals.subscribeTerminal('s', 'air', { onScreen() {}, onOutput() {} }); await vi.advanceTimersByTimeAsync(1);
     expect(dashboard.terminals.getMode('s')).toBe('local'); expect(direct.openSocket).toHaveBeenCalledOnce();
+    // Back on the page: typed input waits at once, and the line above the terminal says so if there is no quick answer.
+    const path = () => dashboard.snapshot()[0].path, silent = vi.spyOn(dashboard.terminals, 'setSilent');
+    window.dispatchEvent(new Event('pageshow')); expect(silent.mock.calls).toEqual([['air', true, true]]);
+    await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS - 1); expect(path()).toBe('Direct connection'); pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS);
+    expect(silent.mock.calls.at(-1)).toEqual(['air', false, undefined]); expect(path()).toBe('Direct connection');
+    await vi.advanceTimersByTimeAsync(1_000); window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
+    pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(0); expect(path()).toBe('Direct connection');
+    // It ends unproven: the relay is shown, and checked in its turn.
+    await vi.advanceTimersByTimeAsync(1_000); window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); endDirect(); expect(path()).toBe('Encrypted relay');
+    await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
   } finally { dashboard.dispose(); for (const spy of spies) spy.mockRestore(); vi.useRealTimers(); }
 });
 
