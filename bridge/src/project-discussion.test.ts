@@ -48,7 +48,9 @@ test('following a thread and being mentioned enqueue one durable notification pe
   assert.deepEqual(posts.map(post => post.text), ['Who can test this?', 'Can you verify?', 'Running now', 'Result received']);
   assert.deepEqual(posts[2].author, worker);
   assert.deepEqual(read({action:'posts',channelId,after:posts[1].seq}).posts, posts.slice(2));
-  assert.throws(() => write({...reply,text:'Modified'}), /ID already in use/);
+  // The page recognises exactly these texts (idInUse in ui/src/lib/command-failure.ts): the first one has arrived.
+  assert.throws(() => write({...reply,text:'Modified'}), { message: 'Post ID already in use' });
+  assert.throws(() => write({...first,title:'Modified'}), { message: 'Thread ID already in use' });
 });
 
 test('ticket and discussion links survive channel archival, and deleting the board preserves discussion history', async t => {

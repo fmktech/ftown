@@ -1,5 +1,6 @@
 'use client';
 
+import { connectionProblem } from '@/lib/pq/connection-problem';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
 import { startGuard } from '@/lib/start-guard';
@@ -97,7 +98,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     };
     void load().then(() => { if (live) setOpened(true); }, err => {
       if (!live) return;
-      setError(err.message); setOpened(true);
+      setError(err instanceof StorageSilentError ? err.message : connectionProblem(err, 'Could not open the workspace on this browser. Try again.')); setOpened(true);
       if (!(err instanceof StorageSilentError)) return;
       startGuard()?.note('storage', err);
       if (typing) startGuard()?.show('storage'); else startGuard()?.recover('storage');
@@ -193,7 +194,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     current.current = controller;
     setBusy(true); setError(''); setUnknown(false);
     try { await work(controller.signal); }
-    catch (err) { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Workspace unavailable'); }
+    catch (err) { if (!controller.signal.aborted) setError(connectionProblem(err, 'Could not connect to the workspace. Try again.')); }
     finally { if (!controller.signal.aborted) { setBusy(false); setUnknown(false); } }
   }
   async function persist(next: PendingPair) {
@@ -224,7 +225,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         setPending(undefined);
         setInvite(null);
       }).catch(cause => {
-        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Could not collect the approval from the writer.');
+        if (!controller.signal.aborted) setError(connectionProblem(cause, 'Could not collect the approval from the computer that manages this workspace.'));
       }).finally(() => {
         if (attempt === controller) { attempt = undefined; setWaiting(false); }
       });

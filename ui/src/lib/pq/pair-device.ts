@@ -1,3 +1,4 @@
+import { ConnectionProblem } from './connection-problem';
 import { fromBase64Url, toBase64Url, toHex } from '../../../../bridge/src/workspace/pq/bytes';
 import { ledgerChallenge, mlDsa87Spki, type AccountCredential } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { WorkspacePairingLink } from '../../../../bridge/src/workspace/pq/pairing-link';
@@ -17,10 +18,10 @@ export interface PendingPair {
 export async function prepareDevice(invite: WorkspacePairingLink, label: string) {
   const wasm = await loadPageWasm();
   const existing = await loadDevice(invite.workspaceId, wasm);
-  if (existing?.state === 'enrolled') throw new Error('This installation is already enrolled in this workspace');
+  if (existing?.state === 'enrolled') throw new ConnectionProblem('This installation is already enrolled in this workspace');
   if (existing) return existing;
   const capability = requiredForDevice(await detectPqCapabilities());
-  if (!capability.ok) throw new Error('This installation requires ' + capability.missing.join(', '));
+  if (!capability.ok) throw new ConnectionProblem('This installation requires ' + capability.missing.join(', '));
   return (await createDevice({ workspaceId: invite.workspaceId, label, backend: capability.backend, wasm })).device;
 }
 export async function selectAccount(invite: WorkspacePairingLink, label: string, existing: boolean): Promise<PendingPair> {
@@ -46,11 +47,11 @@ export async function beginPair(invite: WorkspacePairingLink, device: StoredDevi
       ...(pending.credential ? { credential: pending.credential } : {}) });
     const reply = result as { challenge: string; comparison: string; generation: number; workspaceId: string; writerId: string;
       writerPublicKey: string; writerNonce: string; requestId: string };
-    if (reply.workspaceId !== invite.workspaceId || reply.writerId !== invite.writerId) throw new Error('Unexpected enrollment writer');
+    if (reply.workspaceId !== invite.workspaceId || reply.writerId !== invite.writerId) throw new ConnectionProblem('Unexpected enrollment writer');
     const bytes = ledgerChallenge(wasm, 'enroll', { workspaceId: invite.workspaceId, generation: reply.generation, writerId: invite.writerId,
       writerPublicKey: reply.writerPublicKey, inviteId: invite.inviteId, role: member.role, writerNonce: reply.writerNonce,
       nonce: pending.nonce, member, requestId: reply.requestId, ...(pending.credential ? { credential: pending.credential } : {}) });
-    if (reply.challenge !== toBase64Url(bytes) || reply.comparison !== toHex(bytes.subarray(0, 5)).toUpperCase()) throw new Error('Enrollment comparison failed');
+    if (reply.challenge !== toBase64Url(bytes) || reply.comparison !== toHex(bytes.subarray(0, 5)).toUpperCase()) throw new ConnectionProblem('Enrollment comparison failed');
     return { ...pending, writerPublicKey: reply.writerPublicKey, challenge: reply.challenge, comparison: reply.comparison, requestId: reply.requestId };
   } finally { await link.close(); }
 }
@@ -61,7 +62,7 @@ export async function provePair(invite: WorkspacePairingLink, device: StoredDevi
   try {
     const { result } = await link.session.request('proof', { inviteId: invite.inviteId, secret: invite.secret, requestId: pending.requestId,
       proof: { account, device: toBase64Url(signature), credentialId: pending.credentialId } });
-    if ((result as { comparison?: string }).comparison !== pending.comparison) throw new Error('Enrollment comparison changed');
+    if ((result as { comparison?: string }).comparison !== pending.comparison) throw new ConnectionProblem('Enrollment comparison changed');
     return { ...pending, verified: true };
   } finally { await link.close(); }
 }
@@ -82,13 +83,13 @@ export async function waitForApproval(invite: WorkspacePairingLink, device: Stor
             own.keyProtection !== device.signing.backend || own.appContext !== device.appContext ||
             own.rendezvousGrantDigest !== relayCapabilityDigest(wasm, device.relaySecret) || snapshot.browserDevices?.origin !== invite.origin ||
             snapshot.rendezvousNamespace !== invite.namespace || snapshot.writerId !== invite.writerId || !writer ||
-            toBase64Url(wasm.sha256(mlDsa87Spki(writer.publicKey))) !== invite.writerKeyDigest) throw new Error('Unexpected enrollment receipt');
+            toBase64Url(wasm.sha256(mlDsa87Spki(writer.publicKey))) !== invite.writerKeyDigest) throw new ConnectionProblem('Unexpected enrollment receipt');
         await acceptRosterUpdate(invite.workspaceId, roster, wasm);
         return updateDevice(invite.workspaceId, { state: 'enrolled', account: { id: pending.accountId, credentialIds: [pending.credentialId] }, pending: undefined }, wasm);
       }
-      if (receipt.status !== 'pending') throw new Error('Enrollment receipt unavailable');
+      if (receipt.status !== 'pending') throw new ConnectionProblem('Enrollment receipt unavailable');
       await new Promise(resolve => setTimeout(resolve, 1500));
     }
-    throw new Error('Enrollment closed');
+    throw new ConnectionProblem('Enrollment closed');
   } finally { await link.close(); }
 }

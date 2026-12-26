@@ -347,22 +347,24 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const [resourcesByBridge, setResourcesByBridge] = useState(new Map<string, HostResources>());
   const statsCommand = useRef(rpc.sendCommand);
   statsCommand.current = rpc.sendCommand;
-  const statsTargets = JSON.stringify(showNewSession || showBridges ? readyBridges.map(b => b.bridgeId).sort() : []);
-  const statsPollers = useRef(new Map<string, () => void>());
+  // A new connection to a computer: what was asked over the old one may never be answered.
+  const connections = useMemo(() => new Map(workspaceComputers?.map(computer => [computer.bridgeId, computer.terminalGeneration])), [workspaceComputers]);
+  const statsTargets = JSON.stringify(showNewSession || showBridges ? readyBridges.map(b => b.bridgeId).sort().map(id => [id, connections.get(id) ?? 0]) : []);
+  const statsPollers = useRef(new Map<string, { connection: number; stop: () => void }>());
   useEffect(() => {
     const pollers = statsPollers.current;
     return () => {
-      for (const stop of pollers.values()) stop();
+      for (const { stop } of pollers.values()) stop();
       pollers.clear();
     };
   }, [client, userId]);
   useEffect(() => {
     const pollers = statsPollers.current;
-    const targets = new Set<string>(JSON.parse(statsTargets));
-    for (const [id, stop] of pollers) if (!targets.has(id)) { stop(); pollers.delete(id); }
-    const retained = new Set(pollers.keys());
+    const targets = new Map<string, number>(JSON.parse(statsTargets));
+    const retained = new Set([...pollers.keys()].filter(id => targets.has(id)));
+    for (const [id, { connection, stop }] of pollers) if (targets.get(id) !== connection) { stop(); pollers.delete(id); }
     setResourcesByBridge(previous => new Map([...previous].filter(([id]) => retained.has(id))));
-    for (const bridgeId of targets) {
+    for (const [bridgeId, connection] of targets) {
       if (pollers.has(bridgeId)) continue;
       let active = true;
       let pending = false;
@@ -385,12 +387,12 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
         finally { pending = false; }
       };
       const timer = window.setInterval(refresh, 15_000);
-      pollers.set(bridgeId, () => { active = false; window.clearInterval(timer); });
+      pollers.set(bridgeId, { connection, stop: () => { active = false; window.clearInterval(timer); } });
       void refresh();
     }
   }, [statsTargets, client, userId]);
   const updateIds = [...commandReadyIds];
-  const projectDirectory = useProjectDirectory(accountId ?? userId, updateIds, rpc.sendCommand, selectedBoard);
+  const projectDirectory = useProjectDirectory(accountId ?? userId, updateIds, rpc.sendCommand, selectedBoard, connections);
   const openBoard = selectedBoard && (projectDirectory.projects.find(p => p.id === selectedBoard.id) ?? selectedBoard);
   useEffect(() => {
     if (openBoard && (openBoard.homeRevision ?? 0) > (selectedBoard?.homeRevision ?? 0)) setOpenBoard(openBoard);
@@ -542,7 +544,9 @@ PY`;
   const workspacePath = selectedComputer?.path;
   const lockedComputer = workspaceComputers?.find(computer => computer.needsUnlock);
   const openComputers = workspaceComputers?.filter(computer => computer.path);
-  const workspaceStatus = openComputers && (selectedSession ? workspacePath ?? "Not connected"
+  const boardComputer = openBoard && workspaceById?.get(openBoard.bridgeId);
+  const workspaceStatus = openComputers && (openBoard ? `${bridgeIdentities.get(openBoard.bridgeId)?.name || boardComputer?.label || "Home computer"} · ${boardComputer?.path ?? "Not connected"}`
+    : selectedSession ? workspacePath ?? "Not connected"
     : openComputers.length === 1 ? openComputers[0].path : "Workspace");
   useEffect(() => {
     if (selectedSessionId && !projectSessions.some(session => session.id === selectedSessionId)) setSelectedSessionId(null);
@@ -1600,7 +1604,7 @@ PY`;
         <main aria-hidden={!isDesktop && mobileTab === "sessions" && !inboxOpen && !openBoard} className={`flex-1 flex-col min-h-0 min-w-0 ${mobileTab !== "sessions" || inboxOpen || openBoard ? "flex" : "hidden"} md:flex`}>
           {openBoard && <ProjectBoardPanel key={`${openBoard.id}:${openBoard.bridgeId}`} project={openBoard} onOpenUpdates={() => setUpdateBridgeId(openBoard.bridgeId)}
             unavailableMessage={connectionStatus !== "connected" ? "Dashboard disconnected" : activeBridgeIds.has(openBoard.bridgeId) ? (accountId ? "Home computer online · no data connection" : "Waiting for a secure connection to the home computer") : "Home computer offline"}
-            online={updateIds.includes(openBoard.bridgeId)}
+            online={updateIds.includes(openBoard.bridgeId)} connection={connections.get(openBoard.bridgeId)}
             bridgeNames={new Map(securityBridges.filter(b => workspaceById?.has(b.bridgeId) || b.security.status !== "revoked").map(b => [b.bridgeId, bridgeIdentities.get(b.bridgeId)?.name ?? (b.label || b.bridgeId)]))}
             onOpenSession={handleSelectSession}
             onLaunch={ticketId => {

@@ -75,6 +75,22 @@ describe('encrypted local browser control', () => {
     expect(delivered).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'command_response', response: expect.objectContaining({ requestId: 'picker', success: false, data: { code: 'permission_denied' } }) }) }));
     client.close();
   });
+  it.each([
+    ['fails before it is sent', { ready: async () => { throw new Error('Carrier closed'); } }, 'unsent'],
+    ['fails on the way', { request: async () => { throw new Error('Carrier closed'); } }, 'outcome_unknown'],
+    ['fails in the computer after it has begun', { request: async () => ({ status: 500, body: { error: 'outcome_unknown', code: 'outcome_unknown', outcomeUnknown: true } }) }, 'outcome_unknown'],
+    ['is refused', { request: async () => ({ status: 403, body: { error: 'permission_denied', code: 'permission_denied', outcomeUnknown: false } }) }, 'permission_denied'],
+  ] as [string, { ready?: () => Promise<void>; request?: () => Promise<unknown> }, string][])('says whether a command that %s may have run', async (_name, { ready, request }, code) => {
+    const bridge = await generateEndpoint(ownerId, 'bridge');
+    const boot: BrowserBootstrap = { version: 1, protocolVersion: 1, ownerId, bridgeId: 'bridge-a', endpoint: bridge.endpoint, relayUserId: 'local-owner', userId: 'local-owner', hostname: 'laptop', localPort: 43127 };
+    const runtime = { state: () => ({ status: ready ? 'offline' : 'ready' }), handshake: ready, request, disconnected: vi.fn() };
+    const client = new LocalBrowserClient({ port: 43127, bridgeId: boot.bridgeId }, boot, vi.fn(), vi.fn(), undefined, runtime as unknown as SecureEndpointRuntime);
+    const subscription = client.newSubscription('commands:rpc#local-owner');
+    const delivered = vi.fn(); subscription.on('publication', delivered); subscription.subscribe();
+    await subscription.publish({ type: 'list_projects', requestId: 'one', payload: { bridgeId: 'bridge-a' } });
+    expect(delivered.mock.calls[0][0].data.response).toMatchObject({ success: false, data: { code } });
+    client.close();
+  });
   it('keeps a recovered local bridge online when pending command and event reads report the old boot', async () => {
     const bridge = await generateEndpoint(ownerId, 'bridge');
     const boot: BrowserBootstrap = { version: 1, protocolVersion: 1, ownerId, bridgeId: 'bridge-a', endpoint: bridge.endpoint, relayUserId: 'local-owner', userId: 'local-owner', hostname: 'laptop', localPort: 43127 };

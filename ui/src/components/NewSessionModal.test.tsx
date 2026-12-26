@@ -445,7 +445,7 @@ it("creates one session when the shortcut is pressed twice", async () => {
 });
 
 it("keeps the typed task after a failure, Escape or a click outside, and drops it on Cancel", async () => {
-  const props = { onClose: vi.fn(), onSubmit: vi.fn(async () => { throw new Error("create_session timed out"); }), bridges, defaults: { projectName: "P", shellType: "shell" as const }, sendCommand: vi.fn(async () => ({ requestId: "r", success: true })) };
+  const props = { onClose: vi.fn(), onSubmit: vi.fn(async () => { throw new Error("The computer did not answer in time."); }), bridges, defaults: { projectName: "P", shellType: "shell" as const }, sendCommand: vi.fn(async () => ({ requestId: "r", success: true })) };
   const { rerender } = render(<NewSessionModal {...props} isOpen />);
   const reopen = () => { rerender(<NewSessionModal {...props} isOpen={false} />); rerender(<NewSessionModal {...props} isOpen />); };
   fireEvent.change(task(), { target: { value: "npm test" } });
@@ -587,8 +587,16 @@ it.each([["update", "Task:\nupdate"], ["/review", "/review"], ["Fix it", "Fix it
 
 it("opens More options for a remembered provider, and says that a timed-out start may have worked", async () => {
   localStorage.setItem("ftown:lastSessionDefaults", JSON.stringify({ shellType: "zai" }));
-  reopenable({ projectName: "storefront" }, vi.fn(async () => { throw new Error("create_session timed out"); }));
+  reopenable({ projectName: "storefront" }, vi.fn(async () => { throw new Error("The computer did not answer in time."); }));
   expect(more().open).toBe(true);
+  await act(async () => { fireEvent.click(create()); });
+  expect(screen.getByText(/may have started anyway/).textContent).toContain("Check the session list");
+});
+
+it("says that the start may have worked when the connection ended during it", async () => {
+  reopenable({ projectName: "storefront" }, vi.fn(async () => { throw Object.assign(new Error("The connection to the computer was interrupted."), { code: "outcome_unknown" }); }));
+  fireEvent.change(task(), { target: { value: "npm test" } });
+  await waitFor(() => expect((screen.getByLabelText("Account") as HTMLSelectElement).disabled).toBe(false));
   await act(async () => { fireEvent.click(create()); });
   expect(screen.getByText(/may have started anyway/).textContent).toContain("Check the session list");
 });
@@ -609,7 +617,7 @@ it("does not carry the computer of a dropped task into a window for something el
 });
 
 it("gives the focus back to the task after a failed start", async () => {
-  const onSubmit = vi.fn(async () => { throw new Error("create_session timed out"); });
+  const onSubmit = vi.fn(async () => { throw new Error("The computer did not answer in time."); });
   render(<NewSessionModal isOpen onClose={vi.fn()} onSubmit={onSubmit} defaults={{ projectName: "P", shellType: "shell" }} bridges={bridges} sendCommand={vi.fn(async () => ({ requestId: "r", success: true }))} />);
   fireEvent.change(task(), { target: { value: "npm test" } });
   create().focus();
