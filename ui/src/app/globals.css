@@ -996,6 +996,13 @@ body {
 .skill-earlier li strong { font-size:13px; font-weight:600; color:var(--text-primary); }
 .skill-size { white-space:nowrap; }
 .skill-earlier button { min-height:44px; padding-inline:14px; }
+.skills-clean { display:block; min-height:44px; margin-top:8px; padding-inline:14px; }
+.skills-table ~ .skills-note { margin-top:12px; }
+.skill-sizes { margin-top:6px; }
+.skill-sizes li { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 16px; padding:2px 0; }
+.skill-last > .btn-ghost { min-height:44px; }
+.skill-last label { padding-block:8px; }
+.skill-stays { display:grid; gap:6px; }
 .skills-removed { margin:20px; font-size:13px; }
 .skills-removed > summary { font-weight:600; color:var(--text-muted); }
 .skills-removed > ul { padding-left:16px; }

@@ -34,8 +34,8 @@ it("shows per computer whether a skill is the same, differs, is missing, broken 
   await screen.findByText("4 skills on 2 computers · 1 differs");
   expect(cells("pdf")).toEqual(["✓Same", "✓Same"]);
   expect(cells("notes")).toEqual(["≠Version A", "≠Version B"]);
-  expect(cells("bad")).toEqual(["!Broken: link target is gone", "–Missing"]);
-  expect(screen.getByText("Missing on Desk")).toBeTruthy();
+  expect(cells("bad")).toEqual(["!Broken: link target is gone", "–Not there"]);
+  expect(screen.getByText("Not on Desk")).toBeTruthy();
   expect(cells("docx")).toEqual(["✓Managed", "–Not there"]);
   expect(send.mock.calls[0][0]).toMatchObject({ type: "list_skills", payload: { bridgeId: "a" } });
 });
@@ -85,7 +85,7 @@ it("filters by name, difference, harness and computer, and clears the filters", 
   fireEvent.click(screen.getByRole("button", { name: /Differs/ }));
   fireEvent.change(screen.getByRole("combobox", { name: "Harness" }), { target: { value: "codex" } });
   expect(names()).toEqual(["bad", "notes"]);
-  expect(cells("notes")).toEqual(["–Missing", "✓Only here"]);
+  expect(cells("notes")).toEqual(["–Not there", "✓Only here"]);
   fireEvent.change(screen.getByRole("combobox", { name: "Computer" }), { target: { value: "b" } });
   expect(names()).toEqual(["notes"]);
   expect(screen.queryByRole("columnheader", { name: "Laptop" })).toBeNull();

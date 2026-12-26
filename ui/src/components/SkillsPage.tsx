@@ -3,12 +3,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
-import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
+import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_CLEAN_SINCE, SKILLS_DELETE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
 import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
   skillRecoveredText, type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import { shortNames } from "@/lib/short-names";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 import { SkillDeleteDialog, type DeleteTarget } from "./SkillDeleteDialog";
+import { SkillCleanDialog, type CleanTarget } from "./SkillCleanDialog";
 import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
 import { isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
 import { EarlierVersions, formatBytes, RemovedSkills, useBackups, useTurns } from "./SkillVersions";
@@ -25,7 +26,7 @@ const plural = (count: number, word: string): string => `${count.toLocaleString(
 
 const CELL: Record<SkillCell["state"], { mark: string; text: string }> = {
   same: { mark: "✓", text: "Same" }, single: { mark: "✓", text: "Only here" }, differs: { mark: "≠", text: "Differs" }, broken: { mark: "!", text: "Broken" },
-  unchecked: { mark: "?", text: "Not compared" }, missing: { mark: "–", text: "Missing" }, unknown: { mark: "·", text: "Not known" },
+  unchecked: { mark: "?", text: "Not compared" }, missing: { mark: "–", text: "Not there" }, unknown: { mark: "·", text: "Not known" },
 };
 
 /** Icons of the harnesses that read these copies; faded when none of their programs is on that computer. */
@@ -47,8 +48,6 @@ const REASON: Partial<Record<SkillState, string>> = {
 
 interface Stated { cell: SkillCell; managed: boolean; /** No other computer has it. */ alone: boolean }
 function stateText({ cell, managed, alone }: Stated): string {
-  // Another program looks after these, so a computer without a copy is normal.
-  if (managed && cell.state === "missing") return "Not there";
   const label = cell.versions.length ? `Version ${cell.versions.join(" + ")}`
     : managed && (cell.state === "same" || cell.state === "single") ? "Managed" : cell.state === "single" && !alone ? "OK" : CELL[cell.state].text;
   const reason = cell.state === "broken" || cell.state === "unchecked" ? cell.copies.map(copy => REASON[copy.state]).find(Boolean) : undefined;
@@ -57,6 +56,7 @@ function stateText({ cell, managed, alone }: Stated): string {
 
 function StateLabel({ many, ...stated }: Stated & { /** Letters instead of words. */ many: boolean }) {
   const { cell, managed } = stated, { mark } = CELL[cell.state], text = stateText(stated);
+  // Another program looks after these, so a computer without a copy is normal.
   if (managed && cell.state === "missing") return <span className="skills-state" data-state="missing"><span aria-hidden="true">–</span><span className="sr-only">{text}</span></span>;
   return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span><span className="skills-state-text">{text}</span>
     {many && cell.versions.length > 0 && <span className="skills-state-versions" aria-hidden="true">{cell.versions.map(version => <span key={version} className="skills-version">{version}</span>)}</span>}</span>;
@@ -93,6 +93,12 @@ const nameIn = (known: readonly SkillsComputer[]) => (id: string) => known.find(
 /** Why a skill that ftown does not share cannot be deleted on a computer now. */
 function deleteBlocked(computer: SkillsComputer | undefined): string | undefined {
   return blockedReason(computer) ?? (computer && isOlder(computer.version, SKILLS_DELETE_SINCE) ? `${computer.name} needs ftown ${SKILLS_DELETE_SINCE} or later to delete a skill that is not shared (it has ${computer.version}). Update it in Computers.` : undefined);
+}
+
+/** Why earlier versions cannot be cleaned up on a computer now. */
+function cleanBlocked(computer: SkillsComputer): string | undefined {
+  if (!computer.ready) return "Offline or not connected.";
+  return blockedReason(computer) ?? (isOlder(computer.version, SKILLS_CLEAN_SINCE) ? `Needs ftown ${SKILLS_CLEAN_SINCE} or later (it has ${computer.version}). Update it first, in Computers.` : undefined);
 }
 
 function SkillActions({ cell, computer, name, synced, act, erase }: { /** Deletes a skill that is not shared. */ erase: () => void; cell: SkillCell; computer: SkillsComputer; name: string; synced: SkillAction["synced"]; act: (action: SkillAction) => void }) {
@@ -184,7 +190,7 @@ function SkillDetails({ row, computers, known, kept, later, fresh, send, act, er
         {version.modifiedAt !== null && <span className="skills-changed"> · changed {new Date(version.modifiedAt).toLocaleDateString(undefined, { dateStyle: "medium" })}</span>}
         {version.letter === newest && <strong> · changed last</strong>}</span></li>)}</ul>
       : <p>{holders.length > 1 ? `The same on ${holders.join(", ")}.` : holders.length ? `Only on ${holders[0]}.` : "Could not be compared."}</p>}
-    {missing.length > 0 && <p>Missing on {missing.join(", ")}.</p>}
+    {missing.length > 0 && <p>Not on {missing.join(", ")}.</p>}
     {away.length > 0 && <p>Offline: {away.map(computer => computer.name).join(", ")}. What is there is not known, and it cannot be changed now.</p>}
     <div className="skills-computers">{row.cells.filter(cell => cell.copies.length).map(cell => {
       const computer = computers.find(candidate => candidate.id === cell.computerId);
@@ -220,6 +226,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const [action, setAction] = useState<SkillAction | null>(null);
   /** A skill that is not shared, and the computers chosen at first. */
   const [erasing, setErasing] = useState<{ name: string; targets: DeleteTarget[]; initial: string[]; keeps: string[] } | null>(null);
+  const [cleaning, setCleaning] = useState(false);
   /** The skill that was changed last: the list follows it until every computer that is there has it. */
   const [follow, setFollow] = useState<{ name: string; ended: boolean } | null>(null);
   const [rounds, setRounds] = useState(0);
@@ -271,7 +278,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   }, [underway, loading, rounds]);
   const differs = listed.filter(row => row.differs).length;
   // A removed skill leaves the list, and its details with it.
-  const vanished = openKey !== null && !open && !loading && !action && !erasing;
+  const vanished = openKey !== null && !open && !loading && !action && !erasing && !cleaning;
   useEffect(() => { if (vanished) { setOpenKey(null); if (!document.activeElement || document.activeElement === document.body) heading.current?.focus(); } }, [vanished]);
   const questions = all.filter(row => questionsOf(row).length > 0);
   const asked = new Set(questions.map(row => row.name));
@@ -356,15 +363,18 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                   })}
                   <td role="cell" className="skills-row-actions">{row.source === "user" && <button type="button" className="btn-ghost" aria-label={`Delete ${row.name}`} onClick={() => erase(row)}>Delete</button>}</td>
                   {/* Phones show this line instead of one line per computer. */}
-                  {absent.length > 0 && <td role="cell" className="skills-absent">Missing on {absent.map(computer => computer.name).join(", ")}</td>}
+                  {absent.length > 0 && <td role="cell" className="skills-absent">Not on {absent.map(computer => computer.name).join(", ")}</td>}
                 </tr>;
                 })}
               </tbody>)}
             </table></>}
-        {!filtered && <RemovedSkills kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
+        {!filtered && <RemovedSkills clean={() => setCleaning(true)} kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
       </div>
       {open && <SkillDetails row={open} computers={computers} known={known} kept={kept} later={later} fresh={taken} send={send} act={setAction} erase={id => erase(open, id)} close={closeDetails} />}
     </div>
+    {cleaning && <SkillCleanDialog targets={known.map((computer): CleanTarget => { const own = kept.known.find(({ id }) => id === computer.id); return { id: computer.id, name: computer.name, bytes: own?.answer.bytes, blocked: cleanBlocked(computer) }; }).filter(target => target.blocked || target.bytes !== 0)}
+      alsoOn={(name, id) => all.filter(row => row.name === name && !isManaged(row.source)).flatMap(row => row.cells.filter(cell => cell.computerId !== id && cell.copies.some(copy => copy.hash)).map(cell => nameIn(known)(cell.computerId)))}
+      size={formatBytes} send={send} changed={() => void refresh(true)} close={() => setCleaning(false)} />}
     {erasing && <SkillDeleteDialog key={erasing.name} {...erasing} targets={erasing.targets.map(target => { const computer = known.find(candidate => candidate.id === target.id); return { ...target, blocked: deleteBlocked(computer) }; })}
       away={computers.filter(computer => computer.status === "offline" && !erasing.targets.some(target => target.id === computer.id)).map(computer => computer.name)} send={send} changed={() => void refresh(true)}
       close={() => { setErasing(null); requestAnimationFrame(() => { if (!document.activeElement || document.activeElement === document.body) heading.current?.focus(); }); }} />}

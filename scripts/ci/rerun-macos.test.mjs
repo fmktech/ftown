@@ -62,16 +62,34 @@ test('does not re-run a layer of a stack that has another one on top, but a comm
   assert.equal(decide({ ...noRunnerRun, event: 'push' }, [noRunnerJob], 0, 449).rerun, true);
 });
 
-test('does not re-run when macOS was left out or ended because of the layer above', () => {
+test('does not re-run when macOS was left out because of the layer above', () => {
   // The deciding job ended well and the Mac job was skipped: the run counts as a success.
   const decided = { name: 'stack', conclusion: 'success', runner_id: 5, steps: [step('Decide', 'success')] };
   const skipped = { name: 'macos', conclusion: 'skipped', runner_id: 0, steps: [] };
   assert.equal(decide(recordedRun(1, 'success'), [decided, skipped], 1).rerun, false);
-  // Ended by the layer above, whichever way GitHub counts the run.
-  for (const conclusion of ['cancelled', 'failure']) assert.equal(decide(recordedRun(1, conclusion), [decided, noRunnerJob], 1, 449).rerun, false);
   // The deciding job alone does not keep a run without a Mac from its re-run.
   assert.equal(decide(noRunnerRun, [decided, noRunnerJob], noRunnerRun.id).rerun, true);
 });
+
+// Run 51992197408: its Mac was running when another pull request came on top.
+const ended = { name: 'macos', conclusion: 'cancelled', runner_id: 1000019392, steps: [step('Bridge unit tests', 'cancelled')] };
+const endedRun = recordedRun(51992197408, 'cancelled');
+test('repeats a run that the layer above ended, so that macos is shown as skipped', () => {
+  for (const job of [ended, { ...ended, runner_id: 0, steps: [] }]) {
+    const result = decide(endedRun, [job], endedRun.id, 449);
+    assert.equal(result.rerun, true);
+    assert.match(result.reason, /#449 is based on this pull request.*skipped/);
+  }
+});
+for (const [when, run, jobs, newest, above] of [
+  ['nothing is based on it', endedRun, [ended], endedRun.id, undefined],
+  ['a newer push has its own run', endedRun, [ended], endedRun.id + 1, 449],
+  ['it is a commit on main', { ...endedRun, event: 'push' }, [ended], endedRun.id, 449],
+  ['a person started it by hand', { ...endedRun, event: 'workflow_dispatch' }, [ended], endedRun.id, 449],
+  ['it belongs to a fork', { ...endedRun, head_repository: { id: 2 } }, [ended], endedRun.id, 449],
+  ['macos is already shown as skipped', endedRun, [{ ...ended, name: 'stack' }, { ...ended, conclusion: 'skipped' }], endedRun.id, 449],
+  ['it was the last attempt', { ...endedRun, run_attempt: MAX_ATTEMPTS }, [ended], endedRun.id, 449],
+]) test(`does not repeat a cancelled run when ${when}`, () => assert.equal(decide(run, jobs, newest, above).rerun, false));
 
 test('stops at the attempt limit', () => {
   const at = run_attempt => decide({ ...noRunnerRun, run_attempt }, [noRunnerJob], noRunnerRun.id);

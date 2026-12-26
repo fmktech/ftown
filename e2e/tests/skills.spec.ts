@@ -160,3 +160,57 @@ test("the names of skills stay readable with many computers", async ({ page }) =
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test("earlier versions are cleaned up on the ticked computer only, and the last copy of a deleted skill stays unless it is ticked", async ({ page }) => {
+  test.setTimeout(180_000);
+  const id = randomUUID().slice(0, 8), used = `clean-used-${id}`, gone = `clean-gone-${id}`;
+  const text = (name: string) => `---\nname: ${name}\ndescription: Made for the clean-up test.\n---\n`;
+  const unit = async (home: string, name: string, days: number) => {
+    const at = Date.now() - days * 24 * 60 * 60 * 1000;
+    const path = join(home, ".ftown/skill-backups", name, `${new Date(at).toISOString().replace(/\.\d+Z$/, "Z").replaceAll(":", "-")}-${id}`);
+    await mkdir(join(path, "shared"), { recursive: true });
+    await writeFile(join(path, "shared/SKILL.md"), text(name));
+    await writeFile(join(path, "backup.json"), JSON.stringify({ version: 1, action: "remove", name, at }));
+    return path;
+  };
+  const skill = join(BRIDGE_HOME, ".agents/skills", used);
+  try {
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(skill, "SKILL.md"), text(used));
+    const old = await unit(BRIDGE_HOME, used, 60), young = await unit(BRIDGE_HOME, used, 2), last = await unit(BRIDGE_HOME, gone, 50), other = await unit(memberHome, gone, 50);
+    const kept = () => Promise.all([old, young, last, other, skill].map(exists));
+    // What goes is moved here first and erased after that, possibly later than the answer.
+    const erased = () => expect.poll(() => exists(join(BRIDGE_HOME, ".ftown/skill-backups/.cleaning"))).toBe(false);
+    await login(page);
+    await waitForBridgeOnline(page);
+    const skills = await openSkills(page);
+    await skills.getByRole("button", { name: "Clean up…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Clean up earlier versions", exact: true });
+    const computer = dialog.getByRole("region", { name: "E2E Writer", exact: true });
+    await computer.getByRole("checkbox", { name: /^E2E Writer/ }).check();
+    await expect(computer.getByRole("list", { name: "Goes on E2E Writer, largest first" })).toContainText(used, { timeout: 30_000 });
+    const tick = computer.getByRole("checkbox", { name: new RegExp(`^${gone}`) });
+    await expect(tick).not.toBeChecked();
+    expect(await kept()).toEqual([true, true, true, true, true]);
+    await dialog.getByRole("button", { name: /^Delete \d+ earlier versions?, / }).click();
+    const done = page.getByRole("dialog", { name: "Cleaned up", exact: true });
+    await expect(done).toBeVisible({ timeout: 30_000 });
+    await expect(done).toContainText(/Deleted: \d+ earlier versions?, /);
+    expect(await kept()).toEqual([false, true, true, true, true]);
+    await erased();
+    await done.getByRole("button", { name: "Close", exact: true }).click();
+
+    // The last copy goes when it is ticked, on this computer only.
+    await skills.getByRole("button", { name: "Clean up…", exact: true }).click();
+    await computer.getByRole("checkbox", { name: /^E2E Writer/ }).check();
+    await tick.check({ timeout: 30_000 });
+    await expect(computer.getByRole("list", { name: "Goes on E2E Writer, largest first" })).toContainText(gone, { timeout: 30_000 });
+    await dialog.getByRole("button", { name: /^Delete \d+ earlier versions?, / }).click();
+    await expect(done).toBeVisible({ timeout: 30_000 });
+    await expect(done).toContainText(/Deleted: \d+ earlier versions?, /);
+    expect(await kept()).toEqual([false, true, false, true, true]);
+    await erased();
+  } finally {
+    for (const path of [skill, ...[BRIDGE_HOME, memberHome].flatMap(home => [used, gone].map(name => join(home, ".ftown/skill-backups", name)))]) await rm(path, { recursive: true, force: true });
+  }
+});
