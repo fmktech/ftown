@@ -1,3 +1,4 @@
+import { ConnectionProblem } from './connection-problem';
 import { fromBase64Url, fromHex } from '../../../../bridge/src/workspace/pq/bytes';
 import { mlDsa87Spki, type WorkspaceMember, type WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
@@ -7,7 +8,7 @@ import { RelayAuthorizationError, RelayClient, RelayUnavailableError } from '../
 import { inviteRelayId, inviteRelaySecret, relayAddress } from '../../../../bridge/src/workspace/pq/relay-identity';
 import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/pq/relay-stream';
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
-import { acceptRosterUpdate, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
+import { acceptRosterUpdate, acceptStoredRoster, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
 import type { StoredDevice } from './device-store';
 import { loadPageWasm, type FtownTls } from './wasm';
@@ -89,7 +90,7 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
     () => openRelay(wasm, invite.workspaceId, invite.namespace, inviteRelayId(invite.inviteId),
       inviteRelaySecret(wasm, invite.secret), invite.writerId, signal),
     signal, invite.expiresAt, onWaiting).catch(error => {
-    if (error instanceof RelayAuthorizationError && error.status === 401) throw new Error(INVITATION_UNKNOWN);
+    if (error instanceof RelayAuthorizationError && error.status === 401) throw new ConnectionProblem(INVITATION_UNKNOWN);
     throw error;
   });
   try {
@@ -101,11 +102,12 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
 
 class InactiveWorkspaceDevice extends Error { name = 'InactiveWorkspaceDevice'; }
 
-async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
+/** `renew`: download the roster even when it is the stored one, because the lease in it may be newer. */
+async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal, renew = false) {
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
-  if (!roster?.rendezvousNamespace || !device.account) throw new Error('Workspace enrollment unavailable');
+  if (!roster?.rendezvousNamespace || !device.account) throw new ConnectionProblem('Workspace enrollment unavailable');
   function checked(state: WorkspaceSnapshot) {
     const member = state.members.find(m => m.id === device.endpoint.endpoint.id && m.role === 'pq-browser');
     const bridge = state.members.find(m => m.role === 'bridge' && m.id === target.id);
@@ -113,7 +115,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
         member.account !== device.account!.id) throw new InactiveWorkspaceDevice('This workspace enrollment is no longer active');
     if (!bridge?.certFingerprint || bridge.publicKey !== target.publicKey ||
         bridge.certFingerprint !== target.certFingerprint || bridge.endpoint.publicKey !== target.endpoint.publicKey)
-      throw new Error('The enrollment of the selected computer is no longer active');
+      throw new ConnectionProblem('The enrollment of the selected computer is no longer active');
     return bridge;
   }
   const bridge = checked(roster);
@@ -126,11 +128,16 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     signal, roster.leaseUntil);
   try {
     const session = await authenticate(link.carrier);
-    const bundle = await session.fetchRoster();
-    signal.throwIfAborted();
-    const { snapshot, unlockReceipt, legacyUnlockReceipt } = await acceptRosterUpdate(workspaceId, bundle, wasm);
+    // The whole roster is large. On a weak line its download can take longer than the connection lasts.
+    let accepted = renew ? null : await acceptStoredRoster(workspaceId, session.view, wasm);
+    if (!accepted) {
+      const bundle = await session.fetchRoster();
+      signal.throwIfAborted();
+      accepted = await acceptRosterUpdate(workspaceId, bundle, wasm);
+    }
+    const { snapshot, unlockReceipt, legacyUnlockReceipt } = accepted;
     checked(snapshot);
-    if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('The selected computer needs a current workspace roster');
+    if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new ConnectionProblem('The selected computer needs a current workspace roster');
     signal.throwIfAborted();
     const unlock: typeof session.unlock = async assert => {
       const result = await session.unlock(assert);
@@ -172,7 +179,7 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
     signal.throwIfAborted();
     const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
     try {
-      const link = await verifiedDeviceLink(device, bridge, attempt);
+      const link = await verifiedDeviceLink(device, bridge, attempt, true);
       try {
         attempt.throwIfAborted();
         answered = true;

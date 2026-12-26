@@ -10,11 +10,12 @@ interface Props {
   projectName: string;
   editable: boolean;
   error: string;
+  notice?: React.ReactNode;
   change: (payload: Record<string, unknown>) => Promise<boolean>;
   close: () => void;
 }
 
-export function ProjectBoardSettingsDialog({ columns, tickets, projectName, editable, error, change, close }: Props) {
+export function ProjectBoardSettingsDialog({ columns, tickets, projectName, editable, error, notice, change, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [original, setOriginal] = useState(columns);
   const [draft, setDraft] = useState(columns);
@@ -51,6 +52,7 @@ export function ProjectBoardSettingsDialog({ columns, tickets, projectName, edit
       <button className="btn-ghost" aria-label="Close board settings" onClick={close}>×</button>
     </header>
     {error && <p role="alert" className="mb-3">{error}</p>}
+    {notice}
     {conflict && <p role="alert" className="mb-3">The board columns changed while you were editing.
       <button className="btn-ghost ml-2" onClick={() => { setOriginal(columns); setDraft(columns); setDestinations({}); }}>Reload columns</button></p>}
     <form className="space-y-4" onSubmit={async event => {

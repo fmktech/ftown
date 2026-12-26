@@ -16,6 +16,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Of a stack of pull requests only the top one needs a Mac: it holds all
+  # layers. When this cannot be found out, macOS runs (docs/ci.md).
+  stack:
+    name: is this the top of the stack?
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mac: ${{ steps.decide.outputs.mac }}
+      below: ${{ steps.decide.outputs.below }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/ci/macos-stack.mjs
+
+  # Ends the waiting or running Mac of the layer below: this job takes its
+  # place in the group of that Mac, which needs no write permission.
+  end-below:
+    name: end macOS of the layer below
+    needs: stack
+    if: needs.stack.outputs.below != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    concurrency:
+      group: macos-of-${{ needs.stack.outputs.below || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - run: echo "macOS runs on the top of the stack, no longer on the layer below."
+
   # One job for everything that needs a Mac: GitHub is short of arm64 Macs, so
   # every further job is one more chance to get none. macos-rerun.yml repeats
   # this run when it got none. Intel runners are no way out: Homebrew has no
@@ -23,6 +61,13 @@ jobs:
   # Both can go once GitHub has enough Macs:
   # https://github.com/orgs/community/discussions/211885
   macos:
+    needs: stack
+    if: ${{ !cancelled() && needs.stack.outputs.mac != 'false' }}
+    # A layer that comes on top ends this job through the same group. Runs for
+    # main, by hand and for forks are in a group of their own.
+    concurrency:
+      group: macos-of-${{ github.event.pull_request.head.repo.id == github.repository_id && github.head_ref || github.run_id }}
+      cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 30
     steps:

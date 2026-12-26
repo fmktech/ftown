@@ -86,6 +86,7 @@ export interface WebRtcPeerApi {
   detach(sessionId: string): void;
   sendInput(sessionId: string, data: string, typed?: boolean): void;
   inputSettled?(): Promise<boolean>;
+  outputSettled?(): Promise<boolean>;
   sendResize(sessionId: string, cols: number, rows: number): void;
   handleSignal(msg: SignalMessage): void;
   close(): void;

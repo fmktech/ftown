@@ -117,6 +117,11 @@ test('an existing project database upgrades in place and ticket history survives
     store.mutate(change, 'current user');
     commentIds.push(commentId);
   }
+  // The page recognises exactly these two texts (ui/src/lib/command-failure.ts, ProjectBoardPanel.tsx).
+  assert.throws(() => store.mutate({ ...dest,action:'add_ticket_comment',ticketId:childId,commentId:commentIds[0],text:'Modified' }, 'current user'), { message: 'Comment ID is already in use' });
+  const gone = randomUUID();
+  create(gone,parentId); store.mutate({ ...dest, action:'delete_ticket', ticketId:gone });
+  assert.throws(() => create(gone,parentId), { message: 'Ticket has been deleted' });
   const reader = new ProjectBoardStore(dir,'home');
   const first = reader.comments(projectId,childId);
   const second = reader.comments(projectId,childId,first.nextAfter);

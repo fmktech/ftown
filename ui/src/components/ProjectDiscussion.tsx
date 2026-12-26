@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { Command, CommandResponse, Session } from "@/types";
 import type { DiscussionChannel, DiscussionThread, DiscussionPost, DiscussionAuthor } from "../../../bridge/src/project-discussion-protocol";
+import { NOT_KNOWN, outcomeOfAnswer, outcomeOfError } from "@/lib/command-failure";
 import { ProjectDatabaseUpdate, projectDatabaseError } from "./ProjectDatabaseUpdate";
 import type { Ticket } from "./ProjectTicketDetail";
 import { ProjectIcon } from "./ProjectIcon";
 import "./ProjectDiscussion.css";
 
-type Context = { project: { id: string; bridgeId: string; name: string }; online: boolean; unavailableMessage?: string; send: (cmd: Command) => Promise<CommandResponse> };
+type Context = { project: { id: string; bridgeId: string; name: string }; online: boolean; connection?: number; unavailableMessage?: string; send: (cmd: Command) => Promise<CommandResponse> };
 type Call = (action: string, fields?: Record<string, unknown>, write?: boolean) => Promise<Record<string, unknown>>;
 type Selection = { action: "create" | "rename" | "archive"; channel: DiscussionChannel | null };
 const input = "w-full min-w-0 rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-3 py-2 text-sm";
@@ -26,18 +27,23 @@ function validRow(action: string, value: unknown) {
   return typeof row.channelId === "string" && typeof row.title === "string" && (row.ticketId === null || typeof row.ticketId === "string");
 }
 
+/** Nobody knows whether the change was saved. */
+class NotKnown extends Error { constructor() { super(NOT_KNOWN); } }
+
 function useCall({ project, online, send }: Context): Call {
   return useCallback(async (action, fields = {}, write = false) => {
     if (!online) throw Error("The project's home computer is offline.");
-    const result = await send({ type: write ? "mutate_project_discussion" : "get_project_discussion",
-      requestId: crypto.randomUUID(), payload: { bridgeId: project.bridgeId, projectId: project.id, action, ...fields } });
+    const command: Command = { type: write ? "mutate_project_discussion" : "get_project_discussion",
+      requestId: crypto.randomUUID(), payload: { bridgeId: project.bridgeId, projectId: project.id, action, ...fields } };
+    const result = await send(command).catch((error: unknown) => { throw write && outcomeOfError(error) === "unknown" ? new NotKnown() : error; });
+    if (!result.success && write && outcomeOfAnswer(result) === "unknown") throw new NotKnown();
     if (!result.success) throw Error(result.error || "Could not reach the project discussion");
-    if (!result.data || typeof result.data !== "object" || Array.isArray(result.data)) throw Error("Invalid discussion response");
+    if (!result.data || typeof result.data !== "object" || Array.isArray(result.data)) throw write ? new NotKnown() : Error("The computer sent a discussion that could not be read.");
     return result.data as Record<string, unknown>;
   }, [online, send, project.id, project.bridgeId]);
 }
 
-function usePage<T>(call: Call, enabled: boolean, action: string, filter: string, id: string, revision: number, live = false) {
+function usePage<T>(call: Call, enabled: boolean, action: string, filter: string, id: string, revision: string, live = false) {
   const [rows, setRows] = useState<T[] | null>(null);
   const [next, setNext] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -54,7 +60,7 @@ function usePage<T>(call: Call, enabled: boolean, action: string, filter: string
     try {
       const page = await call(action, { ...(filter ? { [filter]: id } : {}), ...(after !== undefined ? { after } : {}) });
       const items = page[action];
-      if (!Array.isArray(items) || !items.every(row => validRow(action, row)) || (page.nextAfter !== undefined && (!Number.isSafeInteger(page.nextAfter) || Number(page.nextAfter) <= (after ?? 0)))) throw Error("Invalid discussion page");
+      if (!Array.isArray(items) || !items.every(row => validRow(action, row)) || (page.nextAfter !== undefined && (!Number.isSafeInteger(page.nextAfter) || Number(page.nextAfter) <= (after ?? 0)))) throw Error("The computer sent a discussion that could not be read.");
       if (token !== gen.current) return;
       if (action !== "channels" && items.length) cursor.current = items.at(-1).seq;
       setError("");
@@ -138,17 +144,39 @@ function useMutation() {
   return { busy, error, run };
 }
 
+async function channelName(call: Call, id: string): Promise<string | undefined> {
+  for (let after: number | undefined; ;) {
+    const page = await call("channels", after === undefined ? {} : { after });
+    const rows = Array.isArray(page.channels) ? page.channels as DiscussionChannel[] : [];
+    const found = rows.find(row => row.id === id);
+    if (found || typeof page.nextAfter !== "number" || page.nextAfter <= (after ?? 0)) return found?.name;
+    after = page.nextAfter;
+  }
+}
+
 function ChannelDialog({ selection, call, close, saved }: { selection: Selection; call: Call; close: () => void; saved: (id: string) => void }) {
   const { action, channel } = selection;
   const [name, setName] = useState(channel?.name ?? "");
   const [newId] = useState(() => crypto.randomUUID());
+  /** Names sent without an answer. The computer keeps the first name it got for an ID and calls that created. */
+  const sent = useRef<string[]>([]);
   const { busy, error, run } = useMutation();
   const heading = action === "create" ? "Create channel" : action === "rename" ? "Rename channel" : "Archive channel";
   return <Modal name={heading} close={close}><form className="space-y-3" onSubmit={event => {
     event.preventDefault();
     void run(async () => {
       const id = channel?.id ?? newId;
-      await call(action + "_channel", { channelId: id, ...(action === "archive" ? {} : { name: name.trim() }) }, true);
+      const wanted = name.trim();
+      const earlier = action === "create" && sent.current.some(before => before !== wanted);
+      if (action === "create") sent.current.push(wanted);
+      await call(action + "_channel", { channelId: id, ...(action === "archive" ? {} : { name: wanted }) }, true);
+      if (earlier) {
+        const now = await channelName(call, id);
+        if (now !== undefined && now !== wanted) {
+          if (!sent.current.includes(now)) { saved(id); throw Error(`The channel is there with the name “${now}”.`); }
+          await call("rename_channel", { channelId: id, name: wanted }, true);
+        }
+      }
       saved(id); close();
     });
   }}>
@@ -170,8 +198,8 @@ function Byline({ author, time, bridges, id }: { author: DiscussionAuthor; time:
   </span>;
 }
 
-type ComposerProps = { canPost: boolean; sessions: Session[]; bridges?: ReadonlyMap<string,string>; call: Call; channelId: string; threadId?: string; saved: (id: string) => void };
-function Composer({ canPost, sessions, bridges, call, channelId, threadId, saved }: ComposerProps) {
+type ComposerProps = { canPost: boolean; sessions: Session[]; bridges?: ReadonlyMap<string,string>; call: Call; channelId: string; threadId?: string; saved: (id: string) => void; look?: () => void };
+function Composer({ canPost, sessions, bridges, call, channelId, threadId, saved, look }: ComposerProps) {
   const [body, setBody] = useState("");
   const [title, setTitle] = useState("");
   const ids = useRef<{ thread: string; post: string } | null>(null);
@@ -190,7 +218,7 @@ function Composer({ canPost, sessions, bridges, call, channelId, threadId, saved
       const targets = sessions.filter(s => mentions.includes(s.id) || tokens.has(tag(s)))
         .map(({ id: sessionId, bridgeId }) => ({ sessionId, bridgeId }));
       await call(threadId ? "reply" : "create_thread", { threadId: attempt.thread, postId: attempt.post, text: content, mentions: targets,
-        ...(!threadId && { title: title.trim(), channelId }) }, true);
+        ...(!threadId && { title: title.trim(), channelId }) }, true).catch(error => { if (error instanceof NotKnown) look?.(); throw error; });
       setBody(""); setTitle(""); setMentions([]); ids.current = null; saved(attempt.thread);
     });
   };
@@ -238,7 +266,10 @@ function TicketLinks({ thread, call, tickets, createEnabled, writable, openTicke
         updated(id); setMode(null);
       });
     }}>
-      {mode === "create" ? <label className="block">Ticket title<input className={input} required value={title} maxLength={256} onChange={e => setTitle(e.target.value)} /></label> :
+      {mode === "create" ? <label className="block">Ticket title<input className={input} required value={title} maxLength={256} onChange={e => {
+        // The computer would keep the earlier title for the same ID and call it saved. With a new ID it says that the thread has a ticket already.
+        newId.current = null; setTitle(e.target.value);
+      }} /></label> :
         <label className="block">Ticket<select className={input} value={ticketId} required onChange={e => setTicketId(e.target.value)}>
           <option value="" disabled>Choose a ticket…</option>{tickets.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>}
       {error && <p role="alert">{error}</p>}
@@ -249,7 +280,7 @@ function TicketLinks({ thread, call, tickets, createEnabled, writable, openTicke
 export function TicketThreads({ ticketId, open, onOpenUpdates, bridgeName, ...ctx }: Context & { ticketId: string; open: (row: DiscussionThread) => void; onOpenUpdates?: () => void; bridgeName?: string }) {
   const [expanded, setExpanded] = useState(false);
   const call = useCall(ctx);
-  const page = usePage<DiscussionThread>(call, expanded && ctx.online, "threads", "ticketId", ticketId, 0);
+  const page = usePage<DiscussionThread>(call, expanded && ctx.online, "threads", "ticketId", ticketId, String(ctx.connection));
   return <section aria-label="Linked discussions"><button className="btn-ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Linked discussions</button>
     {expanded && <div className="mt-2 space-y-1">
       {!ctx.online && <p className={muted}>{ctx.unavailableMessage ?? "Home computer offline"}</p>}
@@ -265,19 +296,19 @@ type Props = Context & {
   onOpenUpdates?: () => void; initialThread: DiscussionThread | null; onThread: (row: DiscussionThread | null) => void; openTicket: (id: string) => void; onTicketCreated: () => void;
 };
 
-export function ProjectDiscussion({ project, online, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
+export function ProjectDiscussion({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
   const call = useCall({ project, online, send });
   const [channelId, setChannelId] = useState(thread?.channelId ?? "general");
   const [channelRev, setChannelRev] = useState(0);
   const [channelEdit, setChannelEdit] = useState<Selection | null>(null);
   const [compose, setCompose] = useState(false);
   const [error, setError] = useState("");
-  const channels = usePage<DiscussionChannel>(call, online, "channels", "", "", channelRev);
-  const threads = usePage<DiscussionThread>(call, online && !thread, "threads", "channelId", channelId, 0, true);
+  const channels = usePage<DiscussionChannel>(call, online, "channels", "", "", `${connection}/${channelRev}`);
+  const threads = usePage<DiscussionThread>(call, online && !thread, "threads", "channelId", channelId, String(connection), true);
   const channel = channels.rows.find(c => c.id === channelId);
   const navigation = useRef(0);
   const [replySaved, setReplySaved] = useState(false);
-  const posts = usePage<DiscussionPost>(call, online && !!thread, "posts", "threadId", thread?.id ?? "", 0, true);
+  const posts = usePage<DiscussionPost>(call, online && !!thread, "posts", "threadId", thread?.id ?? "", String(connection), true);
   const projectSessions = sessions.filter(s => s.projectName === project.name);
   const versionError = projectDatabaseError(channels.error) || projectDatabaseError(thread ? posts.error : threads.error) || projectDatabaseError(error);
   const writableChannel = !!channel && !channel.archived;
@@ -289,7 +320,7 @@ export function ProjectDiscussion({ project, online, unavailableMessage = "Home 
     const token = ++navigation.current;
     try {
       const { thread: created } = await call("thread", { threadId: id });
-      if (!validRow("threads", created) || (created as DiscussionThread).id !== id) throw Error("Invalid thread response");
+      if (!validRow("threads", created) || (created as DiscussionThread).id !== id) throw Error("The computer sent a discussion that could not be read.");
       if (mounted.current && navigation.current === token) { setError(""); onThread(created as DiscussionThread); }
     } catch (cause) { if (mounted.current && navigation.current === token) setError(message(cause)); }
   }
@@ -339,7 +370,7 @@ export function ProjectDiscussion({ project, online, unavailableMessage = "Home 
           </li>)}</ol>
           <More page={posts} />
           {replySaved && <p role="status" className={muted}>Reply posted.</p>}
-          {writableChannel && <Composer canPost={canPost} sessions={projectSessions} bridges={bridgeNames} call={call} channelId={channelId} threadId={thread.id} saved={() => {
+          {writableChannel && <Composer canPost={canPost} sessions={projectSessions} bridges={bridgeNames} call={call} channelId={channelId} threadId={thread.id} look={() => void posts.loadNew()} saved={() => {
             setReplySaved(true); if (posts.next === null) void posts.loadNew();
           }} />}
         </article> : <div className="discussion-index">
@@ -357,6 +388,6 @@ export function ProjectDiscussion({ project, online, unavailableMessage = "Home 
     </div>
     {channelEdit && <ChannelDialog selection={channelEdit} call={call} close={() => setChannelEdit(null)} saved={id => { setChannelRev(n => n + 1); selectChannel(id); }} />}
     {compose && <Modal name="New thread" close={() => setCompose(false)}><Composer canPost={canPost} sessions={projectSessions} bridges={bridgeNames} call={call} channelId={channelId}
-      saved={id => { setCompose(false); void threads.loadNew(); void openById(id); }} /></Modal>}
+      look={() => void threads.loadNew()} saved={id => { setCompose(false); void threads.loadNew(); void openById(id); }} /></Modal>}
   </section>;
 }

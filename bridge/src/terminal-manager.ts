@@ -1,6 +1,7 @@
 import xtermHeadless, { type Terminal as TerminalType } from '@xterm/headless';
 import serializeAddon from '@xterm/addon-serialize';
 
+import { storedScreen } from './stored-screen.js';
 import { FTOWN_XTERM_THEME } from './xterm-theme.js';
 
 const { Terminal } = xtermHeadless;
@@ -123,7 +124,7 @@ export class TerminalManager {
   serialize(sessionId: string, scrollback?: number): string {
     const managed = this.terminals.get(sessionId);
     if (!managed) return '';
-    return managed.serializer.serialize({ scrollback });
+    return storedScreen(managed.terminal, managed.serializer, scrollback);
   }
 
   getScreen(sessionId: string, offset = 0, limit = 1000): ScreenData {

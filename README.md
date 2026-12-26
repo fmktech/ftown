@@ -622,6 +622,13 @@ To go back yourself, without a network, run `ftown setup --previous` and then
 options. The private operation receipt is `~/.ftown/updates/operation.json`. Application updates are
 separate: reload the page only when ready to reconnect and lose any unsent input.
 
+What you type while a session's computer is not connected is held for up to 10 seconds.
+It is sent by itself when the terminal comes back with exactly the same screen. Otherwise
+it waits: the terminal shows how many characters were not sent, and you can show, send,
+copy or discard them. Held text stays in the page's memory and is forgotten after five
+minutes, when you leave the terminal, or when the workspace locks. A session that was started
+again meanwhile is not recognized as another one if its screen is exactly the same.
+
 Factory and recurring interval/cron automation was retired in bridge 0.19.38.
 Saved definitions, run histories and project files are preserved but inactive.
 Read the [retirement and rollback notes](docs/automation-sunset.md) before upgrading
@@ -725,6 +732,8 @@ Use **Create project** at the bottom of the dashboard sidebar to keep an empty p
 Open **Board** beside a project to create tickets, change their stage, and link workers on any bridge. When the board refreshes, an unassigned child in the same project inherits its linked parent’s ticket, including across bridges. Each ticket supports up to 500 linked sessions. Explicit links and unlinks take precedence. Moving a parent to another ticket preserves its children’s existing assignments. For a pre-existing session group, **Board** first lets you choose a home. While the board has its Blocked column, workers needing attention appear there until the outstanding requests clear. The home bridge commits board edits. If it goes offline, a client that previously opened the board can read its last cached snapshot; workers keep running. Back up the home bridge to preserve its boards.
 
 Click a ticket title to edit its description, assign it to yourself or a paired bridge, add comments, and create subtasks. Each subtask has its own stage, assignee and linked workers. Drag a card to a column or use its stage selector. Linked sessions show their last reported status. On the default board, running work advances a ticket from **Backlog** to **In progress**. Renaming those columns preserves that automation. Removing either column disables the transition. New tickets start in the first column.
+
+If the connection ends while you save, the page looks up a new ticket, a subtask, a comment or a move as soon as the computer answers. It then shows **Saved**, or keeps your text and offers **Try again**. Trying again never creates a second copy. For other changes it says that it is not known whether they were saved, so look before you try again.
 
 Open **Board settings** to add, rename, reorder or remove columns for that project. Choose a destination for tickets when removing an occupied column. Open a ticket to delete it. Deleting a board removes its tickets and comments and keeps the project and its sessions available. Open the project’s board again to create an empty board.
 

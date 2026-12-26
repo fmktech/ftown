@@ -1,3 +1,4 @@
+import { commandFailure, INTERRUPTED } from "./command-failure";
 import { isUpdating } from "@/lib/bridge-updating";
 import { DashboardEventPositions, startDashboardEvents } from "./dashboard-event-feed";
 import type { Centrifuge, PublicationContext, StateContext, SubscribedContext, Subscription } from "centrifuge";
@@ -346,7 +347,7 @@ export class SecureMessageClient implements MessageClient {
       }
       this.deliverDirect(bridgeId, route.requestId, {
         success: false,
-        error: unknown ? (gatewayUpdating ? "The computer that connects this one is updating ftown." : error.message) + " Delivery may be uncertain; refresh before retrying." : "No data connection to the computer. Reconnect a direct link and try again.",
+        error: unknown ? (gatewayUpdating ? "The computer that connects this one is updating ftown." : INTERRUPTED) + " Delivery may be uncertain; refresh before retrying." : "No data connection to the computer. Reconnect a direct link and try again.",
         data: { code: unknown ? "outcome_unknown" : "no_data_connection" },
       });
     };
@@ -356,7 +357,7 @@ export class SecureMessageClient implements MessageClient {
       void handle.answer.catch(error => {
         if (error instanceof RequestRouteError) reportRouteFailure(error);
         else if (!this.closed) this.deliverDirect(bridgeId, route.requestId, { success: false,
-          error: error instanceof Error ? error.message : "Request failed", data: { code: error instanceof SecurityError ? error.code : "request_failed" } });
+          ...commandFailure(error) });
       });
     } catch (error) {
       if (!(error instanceof RequestRouteError)) throw error;
