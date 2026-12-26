@@ -4,9 +4,11 @@ import { lstat, open, realpath, rm, rmdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MAX_SNAPSHOT_BYTES, extractSnapshot, installSnapshot, makePrivateDirectory, readSnapshot, sha256, writeBytes } from './folder-snapshot.js';
-import type { PeerControl } from './peer-control.js';
+import { PeerTargetError, type PeerControl } from './peer-control.js';
+import { PeerLinkError } from './peer-link.js';
 import { inode, matchesInode, TransferJournal, TRANSFER_ID, type Inode, type StoredReceive } from './folder-transfer-journal.js';
-import { TRANSFER_CREDIT_BYTES, TRANSFER_FRAME_BYTES, TRANSFER_ID_BYTES, TRANSFER_WIRE } from './folder-transfer-protocol.js';
+import { TRANSFER_CREDIT_BYTES, TRANSFER_FIRST_PART_BYTES, TRANSFER_FRAME_BYTES, TRANSFER_ID_BYTES, TRANSFER_MIN_PART_BYTES, TRANSFER_PART_GROWTH,
+  TRANSFER_PART_MS, TRANSFER_WIRE } from './folder-transfer-protocol.js';
 
 const LEASE_MS = 120_000;
 // Leave capacity for control requests on the shared DataChannel.
@@ -56,6 +58,9 @@ function record(value: unknown): Input {
 
 class TransferError extends Error {}
 
+const LINK_LOST = 'The connection to the other computer was lost during the copy. Start the copy again.';
+const linkLost = (error: unknown): boolean => error instanceof PeerLinkError || (error instanceof PeerTargetError && error.status === 503);
+
 function localPath(value: unknown): string {
   if (typeof value !== 'string' || !isAbsolute(value) || value === '/' || value !== normalize(value)
     || value.endsWith('/') || Buffer.byteLength(value) > 4096 || /[\\\x00-\x1f\x7f]/.test(value)
@@ -97,7 +102,8 @@ export class FolderTransfers {
   private readonly ready: Promise<void>;
   private stopped = false;
 
-  constructor(private readonly peers: PeerControl, private readonly journal?: TransferJournal) {
+  constructor(private readonly peers: PeerControl, private readonly journal?: TransferJournal,
+    private readonly now: () => number = () => performance.now()) {
     this.ready = this.recover();
     // Dispatch reports initialization errors without leaking local paths.
     void this.ready.catch(() => {});
@@ -246,9 +252,10 @@ export class FolderTransfers {
     return this.view(job);
   }
 
-  /** The copy itself stays on the link it began on (`channel`). The recipient answers status and cancel on any link of this bridge. */
-  private async request(job: Send, body: Input, channel?: string): Promise<Input> {
-    const response = await this.peers.directHttp(job.bridge, TRANSFER_WIRE, { ...body, id: job.status.id }, channel);
+  /** The copy itself stays on the link it began on (`channel`). The recipient answers status and cancel on any link of this bridge. With `signal`,
+   *  the request waits as long as a slow link needs. */
+  private async request(job: Send, body: Input, channel?: string, signal?: AbortSignal): Promise<Input> {
+    const response = await this.peers.directHttp(job.bridge, TRANSFER_WIRE, { ...body, id: job.status.id }, channel, signal);
     const data = record(response.body);
     if (response.status !== 200) throw new TransferError(typeof data.error === 'string' && WIRE_ERRORS.has(data.error)
       ? data.error : 'Recipient rejected the transfer request.');
@@ -266,23 +273,31 @@ export class FolderTransfers {
       job.channel = this.peers.linkChannel(job.bridge) ?? undefined;
       if (!job.channel) throw new TransferError(this.peers.connectionError?.(job.bridge) ?? 'No direct bridge link available. Folder bytes require a direct connection.');
       signal.throwIfAborted();
-      await this.request(job, { action: 'begin-binary' }, job.channel);
+      await this.request(job, { action: 'begin-binary' }, job.channel, signal);
       begun = true;
       job.status.state = 'copying';
       const hash = sha256();
       const tag = Buffer.from(job.status.id.replaceAll('-', ''), 'hex');
       let queued = 0;
+      // Only the answer to a part tells that its bytes arrived: the system hides megabytes of them in buffers that nobody can look into. So the time
+      // from the first frame of a part to its answer sizes the next part. That time includes what other copies have on the way.
+      let part = TRANSFER_FIRST_PART_BYTES;
+      let partStartedAt = 0;
       const flush = async () => {
-        if (queued === job.status.bytes) return;
-        await this.request(job, { action: 'flush', bytes: queued }, job.channel);
+        const sent = queued - job.status.bytes;
+        if (sent === 0) return;
+        await this.request(job, { action: 'flush', bytes: queued }, job.channel, signal);
         job.status.bytes = queued;
+        const fitting = sent * Math.min(TRANSFER_PART_GROWTH, TRANSFER_PART_MS / Math.max(1, this.now() - partStartedAt));
+        part = Math.min(TRANSFER_CREDIT_BYTES, Math.max(TRANSFER_MIN_PART_BYTES, Math.floor(fitting)));
       };
       for await (const chunk of readSnapshot(source, signal)) {
         signal.throwIfAborted();
         if (queued + chunk.length > MAX_SNAPSHOT_BYTES) throw new TransferError('Snapshot exceeds 64 GiB.');
         hash.update(chunk);
         for (let offset = 0; offset < chunk.length;) {
-          const credit = TRANSFER_CREDIT_BYTES - (queued - job.status.bytes);
+          if (queued === job.status.bytes) partStartedAt = this.now();
+          const credit = part - (queued - job.status.bytes);
           const length = Math.min(TRANSFER_FRAME_BYTES - TRANSFER_ID_BYTES, credit, chunk.length - offset);
           const frame = Buffer.allocUnsafe(TRANSFER_ID_BYTES + length);
           tag.copy(frame);
@@ -290,20 +305,21 @@ export class FolderTransfers {
           await this.peers.sendBinary(job.bridge, frame, signal, job.channel);
           offset += length;
           queued += length;
-          if (queued - job.status.bytes === TRANSFER_CREDIT_BYTES) await flush();
+          // A link that got slow since the last part ends this one early.
+          if (queued - job.status.bytes === part || this.now() - partStartedAt >= TRANSFER_PART_MS) await flush();
         }
       }
       await flush();
       signal.throwIfAborted();
       job.status.state = 'verifying';
       finishing = true;
-      let reply = await this.request(job, { action: 'verify', bytes: job.status.bytes, digest: hash.digest('hex') }, job.channel);
+      let reply = await this.request(job, { action: 'verify', bytes: job.status.bytes, digest: hash.digest('hex') }, job.channel, signal);
       let interval = 50;
       while (reply.state === 'verifying' || reply.state === 'installing') {
         job.status.state = reply.state;
         await delay(interval, undefined, { signal });
         interval = Math.min(500, interval * 2);
-        reply = await this.request(job, { action: 'status' });
+        reply = await this.request(job, { action: 'status' }, undefined, signal);
       }
       this.updateResult(job, reply);
       job.monitor = reply.state === 'retained';
@@ -319,7 +335,7 @@ export class FolderTransfers {
         job.status.state = signal.aborted ? 'cancelled' : 'failed';
         if (!signal.aborted) job.status.error = error instanceof TransferError ? error.message
           : finishing ? 'Direct exchange failed. Check transfer status on the recipient.'
-            : 'Transfer interrupted. Check the direct link, source paths and file types.';
+            : linkLost(error) ? LINK_LOST : 'Transfer interrupted. Check the direct link, source paths and file types.';
       }
     } finally {
       this.finish(job);

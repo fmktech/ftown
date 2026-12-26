@@ -47,6 +47,8 @@ const SEND_POLL_MS = 2;
 /** A link with data to send closes after this long without life. Node reports a TCP batch as sent only when all of it is, which can take most of a minute. */
 const LINK_STALL_MS = 60_000;
 const HELD_CHECK_MS = 5_000;
+/** So many requests in a row without an answer close a link, even while other things arrive on it. */
+const MAX_UNANSWERED = 3;
 /** A check that runs this much too late means that the process did not run: the computer slept. */
 const SLEPT_MS = 10_000;
 export const MAX_LINK_SDP_CHARS = 20_000;
@@ -253,11 +255,15 @@ export interface PeerLinksOptions {
   log?: (message: string) => void;
 }
 
+/** `repeat`: the watch for silence starts again after everything that arrives. `signal`: an abort takes the request off the link at once. */
+export interface ExchangeWait { repeat?: boolean; signal?: AbortSignal }
+
 interface Pending {
   resolve: (packet: SecureEnvelope) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   silentTimer?: ReturnType<typeof setTimeout>;
+  stopListening?: () => void;
 }
 interface WaitingFrame { frame: Buffer; resolve: () => void; reject: (error: unknown) => void }
 
@@ -281,6 +287,10 @@ class PeerLink {
   private inFlight = 0;
   private holds = 0;
   private received = 0;
+  /** The same without keepalives, which a link sends whether or not anybody answers on it. */
+  private receivedData = 0;
+  /** Requests that ran out of time since one was last answered. */
+  private unanswered = 0;
   /** Binary frames waiting for room in the send buffer, in arrival order. */
   private readonly waiting = new Set<WaitingFrame>();
   private sendTimer?: ReturnType<typeof setTimeout>;
@@ -410,6 +420,7 @@ class PeerLink {
 
   private incoming(message: string | Buffer | ArrayBuffer): void {
     this.received += 1;
+    if (typeof message === 'string' || message.byteLength !== KEEPALIVE.length) this.receivedData += 1;
     this.lifeAt = this.owner.now();
     if (!this.isOpen && !this.drainingRoster) return;
     if (typeof message === 'string' && message.startsWith(ROSTER_PREFIX)) {
@@ -432,20 +443,29 @@ class PeerLink {
     return new Promise(resolve => { this.openWaiters.push(resolve); });
   }
 
-  exchange(packet: SecureEnvelope, timeoutMs: number, closeOnTimeout = true, silentMs?: number): Promise<SecureEnvelope> {
+  exchange(packet: SecureEnvelope, timeoutMs: number, closeOnTimeout = true, silentMs?: number, { repeat = false, signal }: ExchangeWait = {}): Promise<SecureEnvelope> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (!this.isOpen || this.pending.has(packet.messageId) || this.pending.size >= MAX_PENDING) return Promise.reject(new PeerLinkError('unsent'));
     const message = JSON.stringify(packet);
     if (message.length > MAX_MESSAGE_CHARS) return Promise.reject(new PeerLinkError('unsent'));
     return new Promise<SecureEnvelope>((resolve, reject) => {
+      const receivedData = this.receivedData;
       const timer = setTimeout(() => {
-        if (this.takePending(packet.messageId)) {
-          reject(new PeerLinkError('lost'));
-          if (closeOnTimeout) this.close('request timeout');
-        }
+        if (!this.takePending(packet.messageId)) return;
+        reject(new PeerLinkError('lost'));
+        if (!closeOnTimeout) return;
+        this.unanswered += 1;
+        // A slow link that still delivers other things serves other requests, so only this one has failed.
+        if (this.receivedData === receivedData || this.unanswered >= MAX_UNANSWERED) this.close('request timeout');
       }, timeoutMs);
       const pending: Pending = { resolve, reject, timer };
       this.pending.set(packet.messageId, pending);
-      if (silentMs !== undefined) this.watchSilence(pending, silentMs);
+      if (signal) {
+        const abort = () => { this.takePending(packet.messageId); reject(signal.reason); };
+        signal.addEventListener('abort', abort, { once: true });
+        pending.stopListening = () => signal.removeEventListener('abort', abort);
+      }
+      if (silentMs !== undefined) this.watchSilence(pending, silentMs, repeat);
       if (!this.write(message)) {
         // The channel may have closed after accepting the final frame.
         this.takePending(packet.messageId); reject(new PeerLinkError('lost')); this.close('send failed');
@@ -454,15 +474,16 @@ class PeerLink {
   }
 
   /** Closes the link when nothing arrives for `silentMs`. While its send buffer holds data the request may still wait there, so then only a stall
-   *  counts; a buffer that emptied since the last check may have released the request just now, so its period starts again. */
-  private watchSilence(pending: Pending, silentMs: number): void {
+   *  counts; a buffer that emptied since the last check may have released the request just now, so its period starts again. Anything that arrives
+   *  ends the watch, or with `repeat` starts it again. */
+  private watchSilence(pending: Pending, silentMs: number, repeat: boolean): void {
     const received = this.received, wasEmpty = this.observeSendBuffer() === 0;
     const dueAt = this.owner.now() + silentMs;
     pending.silentTimer = setTimeout(() => {
-      if (this.received !== received) return;
-      if (this.slept(dueAt)) this.watchSilence(pending, silentMs);
+      if (this.received !== received) { if (repeat) this.watchSilence(pending, silentMs, repeat); return; }
+      if (this.slept(dueAt)) this.watchSilence(pending, silentMs, repeat);
       else if ((this.observeSendBuffer() === 0 && wasEmpty) || this.stalled) this.close('no answer');
-      else this.watchSilence(pending, silentMs);
+      else this.watchSilence(pending, silentMs, repeat);
     }, silentMs);
   }
 
@@ -470,6 +491,7 @@ class PeerLink {
     const pending = this.pending.get(messageId);
     if (!pending) return undefined;
     clearTimeout(pending.timer); clearTimeout(pending.silentTimer);
+    pending.stopListening?.();
     this.pending.delete(messageId);
     return pending;
   }
@@ -648,7 +670,7 @@ class PeerLink {
     if (packet.senderId !== this.peer.endpoint.id || packet.recipientId !== this.owner.endpointId
       || !this.owner.isPeer(this.peer)) { this.close(); return; }
     const waiting = this.takePending(packet.messageId);
-    if (waiting) { waiting.resolve(packet); return; }
+    if (waiting) { this.unanswered = 0; waiting.resolve(packet); return; }
     // Only a handshake or a request starts work here; a late or unknown answer is dropped.
     if (packet.purpose !== 'hello' && packet.purpose !== 'application') return;
     if (this.inFlight >= MAX_INBOUND_IN_FLIGHT) return;
@@ -961,13 +983,14 @@ export class PeerLinks {
   /**
    * Sends one sealed packet to the peer over the open link named by `packet.channel` and resolves with its sealed answer. With `silentMs`,
    * the link closes when the request is unanswered after that long and nothing at all arrived on the link since it was sent. While data waits
-   * in the send buffer, or left it since the last check, the check repeats; with data waiting the link closes only after a stall.
+   * in the send buffer, or left it since the last check, the check repeats; with data waiting the link closes only after a stall. A request that
+   * runs out of time closes the link, unless `closeOnTimeout` is false or other data arrived meanwhile, and at the third in a row in any case.
    */
-  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number): Promise<SecureEnvelope> {
+  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number, wait?: ExchangeWait): Promise<SecureEnvelope> {
     for (const link of this.links) {
       if (link.peer.bridgeId === peerBridgeId && link.isOpen && peerLinkChannel(peerBridgeId, link.pairId) === packet.channel) {
         if (packet.recipientId !== link.peer.endpoint.id || !this.isPeer(link.peer)) break;
-        return link.exchange(packet, timeoutMs, closeOnTimeout, silentMs);
+        return link.exchange(packet, timeoutMs, closeOnTimeout, silentMs, wait);
       }
     }
     return Promise.reject(new PeerLinkError('unsent'));

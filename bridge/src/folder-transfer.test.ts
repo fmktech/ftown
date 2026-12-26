@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import { TRANSFER_CREDIT_BYTES, TRANSFER_FRAME_BYTES, TRANSFER_ID_BYTES } from '
 import { FolderTransfers } from './folder-transfer.js';
 import { inode, TransferJournal } from './folder-transfer-journal.js';
 import { PeerTargetError, type PeerControl } from './peer-control.js';
+import { PeerLinkError } from './peer-link.js';
 
 const sourceEndpoint = 'paired-sender';
 const channel = 'test-channel';
@@ -486,3 +488,94 @@ test('an interrupted copy is cancelled over a new link but never continued there
   assert.equal((await settle(transfers, id)).state, 'failed');
   assert.deepEqual(http, [{ action: 'begin-binary', link: 'first' }, { action: 'cancel', link: 'second' }]);
 });
+
+/**
+ * A sender over a simulated link that takes every frame at once and hides it, as the socket buffers of the system do. Only an answer tells when the
+ * bytes arrived. Time passes only through `rate` (bytes per second), `delayMs` per answer and `takesMs` per frame.
+ */
+async function overLink(t: TestContext, bytes: number, link: { rate: number; delayMs?: number; takesMs?: (sent: number) => number;
+  before?: (action: string, signal?: AbortSignal) => unknown; ahead?: () => number }) {
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-speed-'));
+  const source = join(dir, 'source'), now = { ms: 0 }, parts: { bytes: number; ms: number }[] = [], frames: number[] = [];
+  const waits: { action: string; signal?: AbortSignal }[] = [];
+  let waiting = 0, sentBytes = 0, startedAt = 0, body = 0;
+  await mkdir(source);
+  await writeFile(join(source, 'data'), Buffer.alloc(bytes, 7));
+  const peers = {
+    resolve: () => ({ bridgeId: 'peer', endpoint: { id: sourceEndpoint } }), connectDirect: async () => true, linkChannel: () => 'link',
+    sendBinary: async (_target: string, frame: Buffer) => {
+      if (waiting === 0) startedAt = now.ms;
+      const length = frame.length - TRANSFER_ID_BYTES;
+      frames.push(length); waiting += length; sentBytes += length; body += length;
+      now.ms += link.takesMs?.(sentBytes) ?? 0;
+    },
+    directHttp: async (_target: string, _path: string, { action, bytes: total }: { action: string; bytes?: number }, _channel?: string, signal?: AbortSignal) => {
+      waits.push({ action, signal });
+      await link.before?.(action, signal);
+      signal?.throwIfAborted();
+      now.ms += (waiting + (link.ahead?.() ?? 0)) / link.rate * 1_000 + (link.delayMs ?? 0);
+      if (action === 'flush') { assert.equal(total, body); parts.push({ bytes: waiting, ms: now.ms - startedAt }); waiting = 0; }
+      return { status: 200, body: { state: action === 'verify' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
+    },
+  } as unknown as PeerControl;
+  const transfers = new FolderTransfers(peers, undefined, () => now.ms);
+  t.after(async () => { await transfers.close(); await rm(dir, { recursive: true, force: true }); });
+  const id = crypto.randomUUID();
+  await transfers.local({ action: 'send', bridge: 'peer', path: source, id });
+  return { transfers, id, parts, frames, waits, done: () => settle(transfers, id) };
+}
+const KB = 1_000, KIB = 1024, MIB = 1024 * 1024;
+
+for (const rate of [20 * KB, 50 * KB, 100 * KB, 300 * KB]) {
+  test(`at ${rate / KB} KB/s at most about a second of a copy waits on the link`, { timeout: 20_000 }, async t => {
+    const { parts, done } = await overLink(t, 3 * MIB, { rate });
+    assert.equal((await done()).state, 'installed');
+    assert.equal(parts[0].bytes, 64 * KIB, 'the first part is sent before anything is known about the speed');
+    // The smallest part is 32 KiB, which takes longer than a second only below 32 KiB/s.
+    const longest = Math.max(1_000, 32 * KIB / rate * 1_000) + 1;
+    for (const part of parts.slice(1)) assert.ok(part.ms <= longest, JSON.stringify(part));
+    const settled = parts.slice(3, -1);
+    assert.ok(settled.length > 3 && settled.every(part => part.ms > 900), 'and not much less, so few answers are needed');
+  });
+}
+
+test('on a fast link the parts grow four times each up to the limit of the recipient', { timeout: 20_000 }, async t => {
+  const { parts, done } = await overLink(t, 60 * MIB, { rate: 200 * MIB, delayMs: 1 });
+  assert.equal((await done()).state, 'installed');
+  assert.deepEqual(parts.slice(0, 6).map(part => part.bytes), [64 * KIB, 256 * KIB, MIB, 4 * MIB, TRANSFER_CREDIT_BYTES, TRANSFER_CREDIT_BYTES]);
+});
+
+test('a link that gets slow in the middle of a part ends the part, and the next ones fit the new speed', { timeout: 20_000 }, async t => {
+  // From 8 MiB on every frame waits 300 ms for room.
+  const { parts, done } = await overLink(t, 10 * MIB, { rate: 200 * MIB, takesMs: sent => sent > 8 * MIB ? 300 : 0 });
+  assert.equal((await done()).state, 'installed');
+  const slow = parts.findIndex(part => part.ms >= 1_000);
+  assert.ok(slow > 0 && parts[slow].bytes < TRANSFER_CREDIT_BYTES, JSON.stringify(parts));
+  for (const part of parts.slice(slow)) assert.ok(part.ms < 1_400, JSON.stringify(part));
+  for (const part of parts.slice(slow + 1)) assert.ok(part.bytes <= 5 * TRANSFER_FRAME_BYTES, JSON.stringify(part));
+});
+
+test('data of others ahead of a copy makes its parts smaller, never below 32 KiB', { timeout: 20_000 }, async t => {
+  const { parts, done } = await overLink(t, MIB, { rate: 100 * KB, ahead: () => MIB });
+  assert.equal((await done()).state, 'installed');
+  assert.deepEqual([...new Set(parts.slice(1, -1).map(part => part.bytes))], [32 * KIB]);
+});
+
+test('a copy waits patiently for all its answers but that to cancel, and a cancel ends the wait', { timeout: 20_000 }, async t => {
+  const { transfers, id, waits, done } = await overLink(t, MIB, { rate: 100 * KB, before: async (action, signal) => {
+    if (action !== 'flush') return;
+    const aborted = once(signal!, 'abort');
+    void transfers.local({ action: 'cancel', id });
+    await aborted;
+  } });
+  assert.equal((await done()).state, 'cancelled');
+  assert.deepEqual(waits.map(({ action, signal }) => [action, signal?.aborted]), [['begin-binary', true], ['flush', true], ['cancel', undefined]]);
+});
+
+for (const [name, error] of [['a lost link', new PeerLinkError('lost')], ['a link that is gone', new PeerTargetError(503, 'Direct bridge link unavailable')]] as const) {
+  test(`${name} ends a copy with a plain sentence`, { timeout: 20_000 }, async t => {
+    const { done } = await overLink(t, MIB, { rate: 100 * KB, before: action => { if (action === 'flush') throw error; } });
+    const { state, error: sentence } = await done();
+    assert.deepEqual([state, sentence], ['failed', 'The connection to the other computer was lost during the copy. Start the copy again.']);
+  });
+}
