@@ -382,22 +382,25 @@ test('a party that only dials leaves the streams of others alone', async () => {
 test('the end of a stream that the relay did not take is told again after each reconnect, until it is confirmed', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ch = channel(), told: RelayFrame[] = [];
-  let line: 'up' | 'down' | 'dead' = 'up';
+  let line: 'up' | 'down' | 'dead' = 'up', confirms = true, echoes = true;
   const page = ch.join(), computer: RelayStreamMux = new RelayStreamMux({ accept(stream) { void collect(stream); }, async publish(frame) {
     if (line === 'down') throw new Error('timeout');
     if (line === 'dead') throw new RelayConfirmationLate();
     if (frame.t === 'close') told.push(frame);
-    page.receive(frame); computer.receive(frame);
+    page.receive(frame);
+    if (echoes) computer.receive(frame);
+    if (!confirms) throw new RelayConfirmationLate();
   } });
   const open = async () => { const stream = page.open(); await tick(); computer.receive(ch.log.at(-1)); await tick(); return stream; };
-  for (const state of ['down', 'dead'] as const) {
-    line = 'up';
+  // Confirmed by the relay's answer, by the returned frame, or by both.
+  for (const [state, answer, echo] of [['down', true, true], ['dead', true, true], ['down', true, false], ['down', false, true]] as const) {
+    line = 'up'; confirms = echoes = true;
     const closed = collect(await open()).closed;
     line = state;
     computer.disconnect(); await tick();
     computer.reconnected(); await tick();
     assert.equal(told.length, 0);
-    line = 'up';
+    line = 'up'; confirms = answer; echoes = echo;
     computer.reconnected(); await tick();
     await closed;
     assert.equal(told.length, 1);

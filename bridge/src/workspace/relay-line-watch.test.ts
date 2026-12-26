@@ -123,13 +123,13 @@ test('silence: at most one start over in 30 s', async t => {
 test('waiting data: what the system took but the line did not carry yet gives more time', async t => {
   const c = computer(t), first = c.connect();
   await c.pass(40);
-  // 192 KB at 20 KB/s: the answer comes behind them, after about 10 s. Then one full frame at 5 KB/s, after a much better speed.
-  for (const [bytes, ms] of [[192 * 1024, 10_000], [65_000, 13_500]]) {
+  // 192 KB at 20 KB/s: the answer comes behind them, after about 10 s. Then a fast moment, and one full frame at 5 KB/s.
+  for (const [bytes, ms] of [[192 * 1024, 10_000], [192 * 1024, 50], [65_000, 13_500]]) {
     c.state.answer = ms;
     c.watch.wrote(first.line, bytes);
     await c.pass(16);
     c.state.answer = 50;
-    await c.pass(10);
+    await c.pass(40);
     assert.deepEqual([c.over, c.seconds], [[], []], `${bytes} bytes`);
   }
 });
@@ -169,13 +169,24 @@ test('own address gone for a moment, with nothing but docker left: the connectio
 test('own address back while the second connection opens, or on the second connection: the first one lives', async t => {
   const c = computer(t); c.connect();
   await c.pass(10);
-  c.state.addresses = [docker]; c.state.second = 'hangs';
-  await c.pass(3);
-  assert.equal(c.seconds.length, 1);
-  c.state.addresses = [wifi, docker];
-  c.release(wifi); await c.settle();
-  await c.pass(5);
-  assert.deepEqual(c.over, []);
+  c.state.second = 'hangs';
+  for (const own of ['10.0.0.7', wifi]) {
+    c.state.addresses = [docker];
+    await c.pass(3);
+    // Read anew in the first case; in the second one the card shows it a moment later than the connection.
+    if (own !== wifi) c.state.addresses = [wifi, docker];
+    c.release(own); await c.settle();
+    c.state.addresses = [wifi, docker];
+    await c.pass(5);
+    assert.deepEqual(c.over, [], own);
+  }
+  assert.equal(c.seconds.length, 2);
+});
+
+test('own address missing in one single look: nothing is tried', async t => {
+  const c = computer(t); c.connect();
+  await c.pass(30, second => { c.state.addresses = second % 3 ? [wifi, docker] : [docker]; });
+  assert.deepEqual([c.over, c.seconds], [[], []]);
 });
 
 test('other cards that come and go change nothing', async t => {

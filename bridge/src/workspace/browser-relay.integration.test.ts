@@ -37,7 +37,7 @@ const origin = 'https://workspace.example';
 const rpId = 'workspace.example';
 
 test('writer approval, replica sessions and independent live revocation over a real relay', {
-  skip: binary ? false : 'Set FTOWN_TEST_CENTRIFUGO_BIN to a Centrifugo 6 binary', timeout: 45_000,
+  skip: binary ? false : 'Set FTOWN_TEST_CENTRIFUGO_BIN to a Centrifugo 6 binary', timeout: 60_000,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'ftown-browser-relay-'));
   const cleanup: (() => void | Promise<void>)[] = [() => { cleanupRtc(); }];
@@ -267,8 +267,11 @@ test('writer approval, replica sessions and independent live revocation over a r
   assert.equal((await two.rpc('events', {})).status, 200);
   // The replica changes its network: its old connection is dead and nobody is told.
   const over = new Promise<void>(resolve => two.onClose(() => resolve()));
+  line.state.away = true; line.swallow(); replicaCard = '127.0.0.2';
+  // Longer than the relay client keeps a frame: the end of the session must be told again.
+  await delay(9_000);
+  line.state.away = false;
   const from = performance.now();
-  line.swallow(); replicaCard = '127.0.0.2';
   await over;
   await (await dialled.get(sibling.memberId)!.openWhenReady()).close();
   assert.ok(performance.now() - from < 10_000, `back after ${performance.now() - from} ms`);

@@ -22,7 +22,7 @@ const ASK_BYTES = 48 * 1024;
 const MAX_ASKS = 32;
 /** Bytes per second, as long as none are measured. A measured speed may be from a better moment, so it counts only up to a limit. */
 const SLOW_LINE = 5_000;
-const FAST_LINE = 50_000;
+const FAST_LINE = 30_000;
 /** Too little data tells the distance and not the speed. */
 const SPEED_BYTES = 16 * 1024;
 /** A look that comes this much too late means that the process did not run: the computer slept, or was very busy. */
