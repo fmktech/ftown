@@ -179,6 +179,10 @@ test("earlier versions are cleaned up on the ticked computer only, and the last 
     await writeFile(join(skill, "SKILL.md"), text(used));
     const old = await unit(BRIDGE_HOME, used, 60), young = await unit(BRIDGE_HOME, used, 2), last = await unit(BRIDGE_HOME, gone, 50), other = await unit(memberHome, gone, 50);
     const kept = () => Promise.all([old, young, last, other, skill].map(exists));
+    // What goes is moved here first and erased after that, possibly later than the answer.
+    const erased = () => expect.poll(() => exists(join(BRIDGE_HOME, ".ftown/skill-backups/.cleaning"))).toBe(false);
+    await login(page);
+    await waitForBridgeOnline(page);
     const skills = await openSkills(page);
     await skills.getByRole("button", { name: "Clean up…", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Clean up earlier versions", exact: true });
@@ -191,7 +195,9 @@ test("earlier versions are cleaned up on the ticked computer only, and the last 
     await dialog.getByRole("button", { name: /^Delete \d+ earlier versions?, / }).click();
     const done = page.getByRole("dialog", { name: "Cleaned up", exact: true });
     await expect(done).toBeVisible({ timeout: 30_000 });
+    await expect(done).toContainText(/Deleted: \d+ earlier versions?, /);
     expect(await kept()).toEqual([false, true, true, true, true]);
+    await erased();
     await done.getByRole("button", { name: "Close", exact: true }).click();
 
     // The last copy goes when it is ticked, on this computer only.
@@ -201,7 +207,9 @@ test("earlier versions are cleaned up on the ticked computer only, and the last 
     await expect(computer.getByRole("list", { name: "Goes on E2E Writer, largest first" })).toContainText(gone, { timeout: 30_000 });
     await dialog.getByRole("button", { name: /^Delete \d+ earlier versions?, / }).click();
     await expect(done).toBeVisible({ timeout: 30_000 });
+    await expect(done).toContainText(/Deleted: \d+ earlier versions?, /);
     expect(await kept()).toEqual([false, true, false, true, true]);
+    await erased();
   } finally {
     for (const path of [skill, ...[BRIDGE_HOME, memberHome].flatMap(home => [used, gone].map(name => join(home, ".ftown/skill-backups", name)))]) await rm(path, { recursive: true, force: true });
   }
