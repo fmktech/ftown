@@ -95,8 +95,8 @@ it("offers to keep or remove a skill that was removed on one computer and change
   press("Keep it");
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "here" }));
   press("Cancel");
-  press("Delete it everywhere");
-  await screen.findByRole("dialog", { name: "Delete “pdf” everywhere?" });
+  press("Delete it");
+  await screen.findByRole("dialog", { name: "Delete “pdf” on every computer that syncs it?" });
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "b", pick: "a" }));
 });
 

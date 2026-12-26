@@ -89,7 +89,7 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
           : `It was changed on two computers while they were apart: one version is on ${mine}, the other on ${theirs}. Nothing was replaced.${reach ? " They also do not agree on who gets the skill:" : ""}`}</p>
         {reach && <ul className="skill-sides"><li><strong>{mine}:</strong> <span>{skillReachText(reach.here, reach.there, nameOf, harnessOf)}</span></li><li><strong>{theirs}:</strong> <span>{skillReachText(reach.there, reach.here, nameOf, harnessOf)}</span></li></ul>}
         <div>{removed ? <><button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed === "here" ? "there" : "here")}>Keep it</button>
-          <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Delete it everywhere</button></> : <>
+          <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Delete it</button></> : <>
           {!reach?.only && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "diff", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) } })}>Compare</button>}
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go("here")}>{keepText(at, reach)}</button>
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go("there")}>{keepText(other, reach)}</button></>}</div>

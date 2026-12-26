@@ -25,6 +25,16 @@ const choice = z.union([z.literal('all'), z.array(z.string().regex(/^[a-z0-9-]{1
 const counterKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/);
 export const countersSchema = z.record(counterKey, z.number().int().positive().max(1e12)).refine(value => Object.keys(value).length <= 1_000);
 export type Counters = z.infer<typeof countersSchema>;
+/** Of one version: the newest numbers of each key, and all of them together. */
+export const MARKS_PER_KEY = 16, MARKS_PER_VERSION = 128;
+/**
+ * What a number stood for when it was counted: the start of a digest of that version. After a backup was put back a number is counted a
+ * second time, for something else; the marks tell the two apart. A number has several once a user chose between them. Without marks, as
+ * from an ftown before 0.30.137, only the numbers count. Broken or too many are ignored: they never cost the skill itself.
+ */
+const marksSchema = z.record(counterKey, z.record(z.string().regex(/^[1-9][0-9]{0,12}$/), z.array(z.string().regex(/^[a-f0-9]{8}$/)).min(1).max(50)))
+  .refine(value => Object.values(value).reduce((sum, numbers) => sum + Object.keys(numbers).length, 0) <= 2 * MARKS_PER_VERSION);
+export type Marks = z.infer<typeof marksSchema>;
 /**
  * One version of a synced skill. `removed`: deleted everywhere. `stopped`: no longer synced, every computer keeps its copy.
  * `left`: only the computer that says so stopped. `out`: another computer took this one off the list, with `version`.
@@ -39,6 +49,7 @@ export const versionFields = {
   /** Computers it was for before: they are told that they are not on the list any more. */ former: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   harnesses: choice, accounts: choice,
   by: bridgeIdSchema, at: time,
+  marks: marksSchema.optional().catch(undefined),
 };
 export const versionSchema = z.object({ name, ...versionFields });
 export type SkillVersion = z.infer<typeof versionSchema>;
