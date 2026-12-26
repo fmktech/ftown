@@ -1168,6 +1168,9 @@ program
     });
     // A held preview status must not keep an update waiting: once admission freezes, held requests answer within one check.
     sessionController.setPreviewWaitGate(() => !updateAdmission.isFrozen);
+    // The same for an agent that waits for mail.
+    localApiServer.setMailWaitGate(() => !updateAdmission.isFrozen);
+    updateAdmission.onFreeze = () => localApiServer.endMailWaits();
 
     localApiServer.setSessionController(sessionController);
     const pullRequestReview = createPrReviewService({ bridgeId, loadSession: id => sessionController.get(id), revalidate: principal => security.policy.revalidate(principal, 'read') });
@@ -1219,7 +1222,7 @@ program
       setupRefusal: target => setupRefusal(target, BRIDGE_VERSION), folderOpen: () => isFolderOpen(updateHome),
       busy: async () => {
         const { direct, settled } = await sessionsAtRestart();
-        return direct > 0 || !settled;
+        return direct > 0 ? `${direct} running ${direct === 1 ? 'session is' : 'sessions are'} not in tmux` : settled ? null : 'a session is just starting or ending';
       },
       authorize: async (principal, permission) => { await security.policy.revalidate(principal, permission); },
       resolve: resolveStableRelease,
@@ -1229,6 +1232,7 @@ program
       prepareHandoff, readReceipt: () => readUpdateReceipt(stagingRoot),
       writeReceipt: receipt => writeUpdateReceipt(stagingRoot, receipt),
       shutdown: () => shutdownAndExit(), admission: updateAdmission,
+      later: (ms, run) => { const timer = setTimeout(() => { if (ready && process.env.FTOWN_NO_AUTO_UPDATE !== '1') run(); }, ms); timer.unref(); return () => clearTimeout(timer); },
     });
 
 
@@ -1241,17 +1245,16 @@ program
       terminalManager.resize(sid, cols, rows);
     }
 
-    localApiServer.on('turnFailed', ({ sessionId, error, message }) => {
-      let release: () => void;
-      try { release = updateAdmission.enter(); } catch { return; }
+    localApiServer.on('turnFailed', ({ sessionId, error, message }) => updateAdmission.whenOpen(release => {
       void failureMonitor!.turnFailed(sessionId, error, message)
         .catch(err => { console.error(`[Bridge] Failed to classify the failed turn of ${sessionId}:`, err instanceof Error ? err.message : err); })
         .finally(release);
-    });
+    }));
     localApiServer.on('event', (hookEvent: HookEvent) => {
       const receivedAt = Date.now();
-      let release: () => void;
-      try { release = updateAdmission.enter(); } catch { return; }
+      updateAdmission.whenOpen(release => handleHookEvent(hookEvent, receivedAt, release));
+    });
+    const handleHookEvent = (hookEvent: HookEvent, receivedAt: number, release: () => void): void => {
       const { activity } = classifyAttentionHook(hookEvent.eventName, hookEvent.data);
       const sign = /^stop$/i.test(hookEvent.eventName) ? 'ended' : activity === 'tool_use' || /^postToolUse$/i.test(hookEvent.eventName) ? 'tool'
         : activity === 'thinking' ? 'prompt' : undefined;
@@ -1266,7 +1269,7 @@ program
       void Promise.all([handled, unblocked.catch(err => {
         console.error(`[Bridge] Failed to update the block of ${hookEvent.sessionId}:`, err instanceof Error ? err.message : err);
       })]).finally(release);
-    });
+    };
 
     let ready = false;
     let shutdownRun: Promise<void> | undefined;
@@ -1609,6 +1612,7 @@ program
     // afterwards, so the local port, pointer, relay connection and timers must all be released here.
     function shutdown(): Promise<void> {
       shutdownRun ??= (async () => {
+        updates.stopRepeats();
         console.log('\n[Bridge] Shutting down...');
         ready = false;
         clearTimeout(startupTimer);

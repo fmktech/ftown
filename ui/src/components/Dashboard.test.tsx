@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Session } from "@/types";
 import type { SessionActivity } from "@/hooks/useAllSessionEvents";
 import { Dashboard, trackIdleSince } from "./Dashboard";
 import { buildBridgeCommand, buildBridgeStartCommand } from "@/lib/bridge-command";
 import type { TerminalTransportApi } from "@/lib/direct-transport/contract";
 import type { MessageClient } from "@/lib/message-client";
-import type { ReactNode } from "react";
+import { cloneElement, type ReactNode } from "react";
 import { useBridgeUpdates } from "@/hooks/useBridgeUpdates";
 
 const state = vi.hoisted(() => ({
@@ -40,6 +40,8 @@ const state = vi.hoisted(() => ({
   usageTarget: null as string | null,
   presenceLoaded: true,
   listing: "done" as "waiting" | "done" | "silent",
+  /** The real callback stays the same between renders; most tests here get a fresh one each time. */
+  keepSend: false, send: undefined as unknown,
 }));
 
 vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usageTarget: string | null) => {
@@ -51,7 +53,7 @@ vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: u
   };
 } }));
 vi.mock("@/hooks/useBridgeRpc", () => ({ useBridgeRpc: () => ({ bridgeExec: state.bridgeExec,
-  sendCommand: vi.fn().mockImplementation(async command => {
+  sendCommand: state.keepSend && state.send ? state.send : state.send = vi.fn().mockImplementation(async command => {
     state.rpcCommands.push(command.type);
     if (command.type === "send_message") state.rpcPayloads.push(command.payload);
     if (command.type === "get_bridge_update") return { success: true, data: { schema: 1, bridgeId: command.payload.bridgeId,
@@ -92,8 +94,9 @@ function session(id: string, name: string, fields: Partial<Session> = {}): Sessi
 function dashboard(localMode = false, accountId: string | null = null, workspaceComputers?: import("@/lib/pq/workspace-dashboard").WorkspaceComputer[], onConnectWorkspaceBridge?: (bridgeId: string) => void) {
   const client = { securityRuntime: { ownerId: "00000000-0000-4000-8000-000000000001", state: (bridgeId: string) => ({ bridgeId, status: "ready", endpoint: null }),
     snapshot: () => [], onChange: () => () => {}, bridge: () => ({ permissions: ["read", "control"] }), identity: { endpoint: { id: "approved-browser" } } } } as unknown as MessageClient;
-  return render(<Dashboard client={client} connectionStatus="connected" connectionError={null}
-    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} />);
+  const shown = <Dashboard client={client} connectionStatus="connected" connectionError={null}
+    userId="user" token="test" centrifugoUrl="ws://localhost" transport={null} onDisconnect={vi.fn()} localMode={localMode} accountId={accountId} workspaceComputers={workspaceComputers} onConnectWorkspaceBridge={onConnectWorkspaceBridge} />;
+  return { ...render(shown), shown };
 }
 
 beforeEach(() => {
@@ -128,6 +131,8 @@ beforeEach(() => {
   state.boardSnapshot = null;
   state.projects = null;
   state.load = 0;
+  state.keepSend = false;
+  state.send = undefined;
   state.replyRefused = false;
   state.sessions = [
     session("ordinary", "Regular shell"),
@@ -2346,4 +2351,40 @@ describe("room for the terminal on a phone", () => {
     expect(overview.getByRole("status").textContent).toBe("Encrypted relay");
     expect(overview.getByRole("status").className).toContain("text-[11px]");
   });
+});
+
+const computer = (bridgeId: string, label: string, path: "Direct connection" | "Encrypted relay", terminalGeneration = 1) => ({ bridgeId, label, path, privateOnly: false, online: true, terminalGeneration });
+it("names on a board the way to the computer of the board, not to the one of the selected session", async () => {
+  state.keepSend = true;
+  state.projects = [{ id: "p", name: "Tooling", bridgeId: "bridge-b" }] as typeof state.projects;
+  const bridges = state.bridges;
+  state.bridges = [...bridges, { ...bridges[0], clientId: "client-b", bridgeId: "bridge-b", hostname: "attic" }];
+  onTestFinished(() => { state.bridges = bridges; });
+  const view = dashboard(false, null, [computer("bridge-a", "desk", "Direct connection"), computer("bridge-b", "attic", "Encrypted relay")]);
+  const overview = () => within(screen.getByRole("group", { name: "Connection overview" })).getByRole("status").textContent;
+  fireEvent.click((await screen.findAllByText("Regular shell"))[0]);
+  expect(overview()).toBe("Direct connection");
+  const board = await waitFor(() => { const found = document.querySelector<HTMLButtonElement>("button[data-project-board]"); expect(found).toBeTruthy(); return found!; });
+  await act(async () => { fireEvent.click(board); });
+  expect(overview()).toBe("attic · Encrypted relay");
+  // A new connection to that computer: its board and its projects are read again, those of the other one are not.
+  const reads = () => ["get_project_board", "list_projects"].map(type => state.rpcCommands.filter(sent => sent === type).length);
+  const [boards, lists] = reads();
+  await act(async () => { view.rerender(cloneElement(view.shown, { workspaceComputers: [computer("bridge-a", "desk", "Direct connection"), computer("bridge-b", "attic", "Direct connection", 2)] })); });
+  expect(reads()).toEqual([boards + 1, lists + 1]);
+  expect(overview()).toBe("attic · Direct connection");
+});
+
+it("asks a computer for its load at once over a new connection, and keeps the last one until then", async () => {
+  state.load = 91;
+  const one = [computer("bridge-a", "desk", "Encrypted relay", 1)];
+  const view = dashboard(false, null, one);
+  fireEvent.click(screen.getByRole("button", { name: "Computers" }));
+  expect(await screen.findByText("91% busy")).toBeTruthy();
+  const asked = () => state.rpcCommands.filter(type => type === "get_host_resources").length;
+  const before = asked();
+  state.load = 12;
+  await act(async () => { view.rerender(cloneElement(view.shown, { workspaceComputers: [computer("bridge-a", "desk", "Direct connection", 2)] })); });
+  expect(asked()).toBe(before + 1);
+  expect(screen.getByText("12%")).toBeTruthy();
 });

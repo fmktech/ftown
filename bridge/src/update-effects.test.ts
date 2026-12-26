@@ -56,3 +56,31 @@ test('HTTP finish versus premature close waits for dispatch to stop and never do
     assert.equal(starts, event === 'finish' ? 1 : 0); assert.equal(aborts, event === 'finish' ? 0 : 1);
   }
 });
+
+const http = (id: string, path: string, body?: unknown, method = 'POST') => ({ envelope: { messageId: id }, application: { route: { kind: 'http', method, path, requestId: id },
+  data: body === undefined ? {} : { body } } }) as unknown as VerifiedApplication;
+
+test('a call sent on to another computer counts as what it asks for there; what is unknown counts as a change and is never an error', () => {
+  const holds = (message: VerifiedApplication) => {
+    const admission = new UpdateAdmission(); admission.freeze();
+    try { new UpdateEffects(admission).admitted(message); return false; } catch (error) { assert.match(String(error), /being updated/); return true; }
+  };
+  const inner = (method: string, path: string) => http('r', '/api/peers/http', { bridge: 'b', method, path });
+  assert.equal(holds(inner('GET', '/api/sessions/s/events?since=1&waitSeconds=25')), false);
+  assert.equal(holds(inner('GET', '/api/sessions')), false);
+  assert.equal(holds(inner('POST', '/api/sessions')), true);
+  assert.equal(holds(inner('GET', '/api/sessions/s/inbox')), true, 'takes the mail');
+  assert.equal(holds(inner('POST', '/api/peers/browser-packet')), true, 'needs only reading but may change');
+  for (const body of [undefined, null, 'x', [], {}, { method: 'GET' }, { method: 'GET', path: '/api/from-a-newer-version' }, { method: 'GET', path: '/api/sessions/s/events?newer=1' }])
+    assert.equal(holds(http('r', '/api/peers/http', body)), true, JSON.stringify(body));
+});
+
+test('a packet from a dashboard through another computer is let in while closed, and the change in it is what gets refused', () => {
+  const admission = new UpdateAdmission(), effects = new UpdateEffects(admission);
+  admission.freeze();
+  effects.admitted(http('wire', '/api/peers/browser-packet', { packet: {} }));
+  effects.inner.admitted(makeMessage('a', 'list_sessions'));
+  assert.throws(() => effects.inner.admitted(makeMessage('b', 'send_message')), /being updated/);
+  admission.reopen();
+  effects.inner.admitted(makeMessage('c', 'send_message'));
+});

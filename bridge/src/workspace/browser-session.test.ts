@@ -67,6 +67,10 @@ interface Fixture {
   membership: Set<() => void>; writer: boolean; inviteActive: boolean; pairCalls: { op: string; body: unknown }[];
   pairResult: (op: string, body: unknown) => Promise<unknown>;
   calls: { rpc: { ctx: SessionContext; path: RpcPath; packet: unknown }[]; sockets: number; offers: number };
+  /** What the application was given, in its order. */
+  taken: unknown[];
+  /** How often this computer has stood still. */
+  stops: number;
   authority: BrowserSessionAuthority; server: BrowserSessionServer; fire(): void;
 }
 
@@ -96,7 +100,7 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
     bundle: { kind: 'bundle', filler: 'q"'.repeat(150_000), n: [1, 2, 3] },
     membership: new Set<() => void>(), writer: true, inviteActive: true, pairCalls: [] as { op: string; body: unknown }[],
     pairResult: async (op: string, body: unknown): Promise<unknown> => ({ echo: op, body }),
-    calls: { rpc: [] as { ctx: SessionContext; path: RpcPath; packet: unknown }[], sockets: 0, offers: 0 },
+    calls: { rpc: [] as { ctx: SessionContext; path: RpcPath; packet: unknown }[], sockets: 0, offers: 0 }, taken: [], stops: 0,
   } as Fixture;
   f.authority = {
     workspaceId, bridgeMemberId: bridgeId, identity: options.identity ?? bridgeIdentity,
@@ -108,11 +112,12 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
     },
   };
   const application: BrowserSessionApplication = {
-    async rpc(ctx, path, packet) { f.calls.rpc.push({ ctx, path, packet }); return { status: 200, body: { echo: packet } }; },
+    async rpc(ctx, path, packet) { f.taken.push(packet); f.calls.rpc.push({ ctx, path, packet }); return { status: 200, body: { echo: packet } }; },
     openSocket(_ctx, _id, peer) {
       f.calls.sockets++;
       return {
         receive(data) {
+          f.taken.push(data);
           if (data === 'flood') { for (let i = 0; i < 100; i++) peer.send('z'.repeat(100_000)); return; }
           peer.send('echo:' + data);
         },
@@ -122,7 +127,7 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
     async acceptOffer(_ctx, _id, sdp) { f.calls.offers++; return { sdp: 'answer:' + sdp }; },
   };
   f.server = new BrowserSessionServer(f.authority, application, {
-    now: () => f.clock.wall, monotonic: () => f.clock.mono, limits: options.limits,
+    now: () => f.clock.wall, monotonic: () => f.clock.mono, limits: options.limits, stops: () => f.stops,
   });
   live.servers.push(f.server);
   f.fire = () => { for (const listener of f.membership) listener(); };
@@ -642,4 +647,90 @@ test('a client uses a local passkey unlock for a bridge without workspace unlock
   assert.equal(await session.resumeUnlock(receipt), false);
   assert.equal((await session.unlock(unlockWith(f.pk))).unlocked, true);
   assert.deepEqual(localMessages, ['hello', 'unlock']);
+});
+
+/** A page whose answers to the computer's questions are kept back until `answer`. */
+function silentPage() {
+  const kept: string[] = [];
+  let next: string | undefined, silent = true;
+  const tls = tamperingEngine(bytes => {
+    const message = decode(bytes) as { t: string; id?: string };
+    if (message.t === 'pong' && silent) { kept.push(message.id!); return encodeMessage({ t: 'pong', id: 'another' }); }
+    if (next === undefined) return bytes;
+    const id = next;
+    next = undefined;
+    return encodeMessage({ t: 'pong', id });
+  });
+  return { tls, kept, speak() { silent = false; },
+    /** Sends the kept answer in place of a message of `session`. */
+    answer(session: BrowserSession, id: string) { next = id; void session.rpc('events', 'replaced').catch(() => {}); } };
+}
+
+test('after a stop of the computer nothing of a session that ended meanwhile is taken in, and an answer with another ID proves nothing', async () => {
+  const f = fixture(), page = silentPage();
+  const { session } = await unlocked(f, { tls: page.tls });
+  const socket = await session.openSocket('shell');
+  f.stops++;
+  for (const key of 'secret') void socket.send(key);
+  void session.rpc('envelope', 'a ticket').catch(() => {});
+  await waitUntil(() => page.kept.length === 1);
+  session.close();
+  await waitUntil(() => f.server.sessions() === 0);
+  assert.deepEqual(f.taken, []);
+});
+
+test('after a stop of the computer everything of a session that goes on arrives, in its order', async () => {
+  const f = fixture();
+  const { session } = await unlocked(f);
+  const socket = await session.openSocket('shell');
+  await socket.send('before');
+  await waitUntil(() => f.taken.length === 1);
+  f.stops++;
+  void socket.send('a'); void socket.send('b');
+  const reply = session.rpc('envelope', 'a ticket');
+  void socket.send('c');
+  assert.equal((await reply).status, 200);
+  await waitUntil(() => f.taken.length === 5);
+  assert.deepEqual(f.taken, ['before', 'a', 'b', 'a ticket', 'c']);
+  await session.rpc('envelope', 'later');
+  assert.equal(f.taken.at(-1), 'later');
+});
+
+test('a second stop while the computer waits needs a new answer; the one before proves nothing', async () => {
+  const f = fixture(), page = silentPage();
+  const { session } = await unlocked(f, { tls: page.tls });
+  const socket = await session.openSocket('shell');
+  f.stops++;
+  void socket.send('a');
+  await waitUntil(() => page.kept.length === 1);
+  f.stops++;
+  page.answer(session, page.kept[0]);
+  await waitUntil(() => page.kept.length === 2);
+  assert.deepEqual(f.taken, []);
+  page.answer(session, page.kept[1]);
+  await waitUntil(() => f.taken.length === 1);
+  assert.deepEqual(f.taken, ['a']);
+});
+
+for (const [what, limits] of [['too much', { heldBytes: 1_000 }], ['too long', { proofMs: 50 }]] as const) {
+  test(`a session that waits ${what} for the answer ends, and nothing of it is taken in`, async () => {
+    const f = fixture({ limits }), page = silentPage();
+    const { session } = await unlocked(f, { tls: page.tls });
+    const socket = await session.openSocket('shell');
+    const ended = closed(session);
+    f.stops++;
+    void socket.send('x'.repeat(2_000)).catch(() => {});
+    await ended;
+    await waitUntil(() => f.server.sessions() === 0);
+    assert.deepEqual(f.taken, []);
+  });
+}
+
+test('a stop before the welcome does not disturb the handshake', async () => {
+  const f = fixture();
+  const connecting = connect(f);
+  f.stops++;
+  const session = await connecting.session;
+  await session.unlock(unlockWith(f.pk));
+  assert.equal((await session.rpc('envelope', 1)).status, 200);
 });

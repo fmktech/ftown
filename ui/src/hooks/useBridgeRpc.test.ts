@@ -35,7 +35,7 @@ describe("createRpcCore", () => {
       const timed = createRpcCore((_command, options) => { admission = options; }, 100);
       const start = Date.now(); const pending = timed.sendCommand(cmd("late"));
       expect(admission?.deadline).toBe(start + 100); expect(admission?.signal?.aborted).toBe(false);
-      const rejected = expect(pending).rejects.toThrow('timed out'); await vi.advanceTimersByTimeAsync(100); await rejected;
+      const rejected = expect(pending).rejects.toThrow("The computer did not answer in time."); await vi.advanceTimersByTimeAsync(100); await rejected;
       expect(admission?.signal?.aborted).toBe(true);
     });
     it("identifies a timed-out transmission so the caller can check the durable result", async () => {
@@ -101,6 +101,15 @@ describe("createRpcCore", () => {
       expect(published).toHaveLength(5);
     });
 
+    it("keeps repeating longer while the computer waits for its update, then says so", async () => {
+      const refuse = () => core.handleResponse(resp(published.at(-1)!.requestId, { success: false, error: "Bridge is starting", data: { code: "bridge_starting", retryable: true, reason: "updating" } }));
+      const pending = core.sendCommand(cmd("updating", "send_message"));
+      for (const delay of [250, 500, 1000, 2000, 4000, 8000, 8000]) { refuse(); await vi.advanceTimersByTimeAsync(delay); }
+      expect(published).toHaveLength(8);
+      refuse();
+      await expect(pending).resolves.toMatchObject({ requestId: "updating", success: false, error: "The computer is updating ftown. Try again in a minute." });
+    });
+
     it("can disable shared retries for callers with their own retry policy", async () => {
       const pending = core.sendCommand(cmd("starting"), { retryBridgeStarting: false });
       core.handleResponse(resp("starting", { success: false, error: "Bridge is starting", data: { code: "bridge_starting", retryable: true } }));
@@ -134,7 +143,7 @@ describe("createRpcCore", () => {
 
     it("rejects with '<type> timed out' after 30s and stops listening", async () => {
       const promise = core.sendCommand(cmd("r1", "create_session"));
-      const assertion = expect(promise).rejects.toThrow("create_session timed out");
+      const assertion = expect(promise).rejects.toThrow("The computer did not answer in time.");
       vi.advanceTimersByTime(30_000);
       await assertion;
       // A late response must not throw or resolve anything.
@@ -207,7 +216,7 @@ describe("createRpcCore", () => {
 
     it("rejects with 'bridge_exec timed out' after 30s", async () => {
       const promise = core.bridgeExec("ls", "/tmp", "bridge-1");
-      const assertion = expect(promise).rejects.toThrow("bridge_exec timed out");
+      const assertion = expect(promise).rejects.toThrow("The computer did not answer in time.");
       vi.advanceTimersByTime(30_000);
       await assertion;
     });

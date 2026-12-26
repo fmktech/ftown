@@ -66,5 +66,6 @@ jobs:
             e2e/test-results/
             e2e/ui.log
             e2e/bridge.log
+            e2e/bridge-2.log
             e2e/ci-infra.log
           retention-days: 7

@@ -64,7 +64,7 @@ export function SessionStateIndicator({
         title={label}
         className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-amber-400"
       >
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="100%" height="100%" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M2.4 3.2h11.2v7.5H8l-3.2 2.2v-2.2H2.4V3.2Z" strokeWidth="1.4" />
           <path d="M6.6 5.8c.2-.7.7-1 1.4-1 .9 0 1.5.5 1.5 1.2 0 1.1-1.3 1.1-1.3 2" strokeWidth="1.2" />
           <circle cx="8.2" cy="9.2" r=".65" fill="currentColor" stroke="none" />

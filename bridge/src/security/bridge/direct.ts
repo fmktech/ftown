@@ -6,6 +6,7 @@ import type { SecureExecutionObserver } from './execution-observer.js';
 import { scopedUpdateObserver } from '../../update-effects.js';
 import { parseSecureEnvelope } from '../crypto.js';
 import { BridgeSecurityService, applicationJson } from './security.js';
+import { StopGate } from '../../own-stop.js';
 
 /** How a direct channel serves dashboard commands: the bridge's secure dispatch and update observer, exactly as the relay path uses them. */
 export interface DirectCommands {
@@ -24,10 +25,24 @@ export class EncryptedPeerChannel {
   private endpointId: string | null = null;
   private closed = false;
   private readonly stopRevocation: () => void;
+  /**
+   * After a stop of this computer, opened messages wait here. A pong carries no ID, but the channel keeps order: the answer to the
+   * n-th ping sent is the n-th pong. A pong from before the stop, still waiting in the socket, therefore proves nothing.
+   */
+  private readonly gate: StopGate<{ packet: SecureEnvelope; verified: VerifiedApplication }>;
+  private pingsSent = 0;
+  private pongsReceived = 0;
+  /** The gate's own pings that are not answered yet: number of the ping, number of the question. */
+  private readonly questions = new Map<number, number>();
+  private asked = 0;
   constructor(private readonly security: BridgeSecurityService, private readonly route: InboundTransportContext,
     private readonly wireSend: (json: string) => void, private readonly deliver: (frame: DirectMessage) => void,
     private readonly authorized: () => void, private readonly teardown: () => void,
-    private readonly commands?: DirectCommands) {
+    private readonly commands?: DirectCommands, stops?: () => number) {
+    this.gate = new StopGate({ ask: () => {
+      const question = ++this.asked;
+      this.send({ kind: 'ping' }, ping => { this.questions.set(ping, question); });
+    }, giveUp: () => this.teardown(), stops });
     this.stopRevocation = security.onRevoked(id => { if (id === this.endpointId) this.teardown(); });
   }
   receive(json: string): Promise<void> {
@@ -46,22 +61,40 @@ export class EncryptedPeerChannel {
       }
       if (!this.endpointId || packet.senderId !== this.endpointId) throw new Error('Unpaired peer');
       const verified = await this.security.acceptApplication(packet, this.route);
-      // Commands are answered on this channel, off the inbound chain so a slow one never holds up terminal frames.
-      if (verified.application.route.kind === 'command') { this.serve(packet, verified); return; }
-      if (verified.application.route.kind !== 'terminal') throw new Error('Invalid direct application route');
-      await this.security.revalidate(verified.principal);
-      this.deliver(verified.application.data as unknown as DirectMessage);
+      const { route, data } = verified.application;
+      if (route.kind !== 'command' && route.kind !== 'terminal') throw new Error('Invalid direct application route');
+      if (route.kind === 'terminal' && (data as unknown as DirectMessage).kind === 'pong') {
+        const pong = ++this.pongsReceived;
+        const question = this.questions.get(pong);
+        this.questions.delete(pong);
+        // An answer to somebody else's ping moves nothing in a terminal and goes on at once.
+        if (question === undefined) await this.take(packet, verified);
+        else if (question === this.asked) for (const held of this.gate.answered()) await this.take(held.packet, held.verified);
+        return;
+      }
+      if (this.gate.passes({ packet, verified }, json.length)) await this.take(packet, verified);
     }).catch(() => { this.teardown(); });
     return this.inbound;
   }
-  send(frame: DirectMessage): void {
+  private async take(packet: SecureEnvelope, verified: VerifiedApplication): Promise<void> {
+    if (this.closed) return;
+    // Commands are answered on this channel, off the inbound chain so a slow one never holds up terminal frames.
+    if (verified.application.route.kind === 'command') { this.serve(packet, verified); return; }
+    await this.security.revalidate(verified.principal);
+    if (!this.closed) this.deliver(verified.application.data as unknown as DirectMessage);
+  }
+  /** `sent` is told the number of a ping that went out. */
+  send(frame: DirectMessage, sent?: (ping: number) => void): void {
     this.outbound = this.outbound.then(async () => {
       if (this.closed || !this.endpointId) return;
       const envelope = await this.security.sealTo(this.endpointId, { type: 'application', route: { kind: 'terminal',
         sessionId: 'sessionId' in frame ? frame.sessionId : '', frameType: frame.kind, pairId: this.route.pairId },
         data: applicationJson(frame), mcp: null }, this.route);
       if (!this.closed) {
-        try { this.wireSend(JSON.stringify(envelope)); } catch { /* Native send failure drops only this frame; keepalive detects dead peers. */ }
+        try {
+          this.wireSend(JSON.stringify(envelope));
+          if (frame.kind === 'ping') { this.pingsSent++; sent?.(this.pingsSent); }
+        } catch { /* Native send failure drops only this frame; keepalive detects dead peers. */ }
       }
     }).catch(() => { this.teardown(); });
   }
@@ -81,5 +114,5 @@ export class EncryptedPeerChannel {
     })().catch(() => { observer?.failed(messageId); }).finally(() => { this.commandsInFlight -= 1; });
   }
   async drain(): Promise<void> { await this.inbound; await this.outbound; }
-  close(): void { this.closed = true; this.stopRevocation(); }
+  close(): void { this.closed = true; this.gate.clear(); this.stopRevocation(); }
 }

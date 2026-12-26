@@ -88,6 +88,11 @@ ftown board [--wait --until any-change|any-done|any-blocked|all-done|any-ready [
 ftown events [--json] [--since <n>] [--limit <n>] [--wait [--timeout <s≤300>]] [--session-id <id>]
 ```
 
+Both keep waiting for events while the bridge restarts, for example for its
+update, and end with an error when it does not answer for about a minute.
+`ftown board --wait` also reads the board after each event. If the bridge does
+not answer that, the command ends with an error: run it again.
+
 `--ready` lists only children whose PR checks passed and who are not done;
 `--all` includes retired (archived) children after the live ones, newest
 first, capped at 50 and suffixed `(retired)` in plain output; `--since <n>`
@@ -627,6 +632,8 @@ Use this workflow when a remote worker needs a one-time copy of local files. Bot
    ```
 
 Use `ftown transfer list` to find local transfers or `ftown transfer cancel <receive-id>` to cancel one. If status is `retained`, the recipient has the verified snapshot. Correct the installation problem there and run `ftown transfer retry <receive-id>`, or use `ftown transfer discard <receive-id>` to remove that retained copy.
+
+A copy also finishes on a slow link: at 20 KB/s, 8 MB take about 7 minutes. Keep checking the status instead of starting it again. If it fails because the connection was lost, start over with a new `ftown transfer receive`. A sender older than 0.30.137 can fail on a slow link; update the sending computer.
 
 ## Open a port from another bridge
 

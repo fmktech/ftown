@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { SkillVersion } from './skill-sync-protocol.js';
-import { compareCounters, decide, joinVersions, nextCounters } from './skill-versions.js';
+import { MARKS_PER_KEY, MARKS_PER_VERSION, versionSchema, type Marks, type SkillVersion } from './skill-sync-protocol.js';
+import { compareCounters, countedMarks, decide, forked, joinMarks, joinVersions, nextCounters, seenBy } from './skill-versions.js';
 
 /** Counts under `A` stand for keys like `A.1f2e3d4c`. */
 const h = (letter: string) => letter.repeat(64);
@@ -98,4 +98,56 @@ test('two versions that join become the same one on both computers, and never re
   assert.deepEqual(joinVersions(a, b), joinVersions(b, a));
   assert.deepEqual(joinVersions(a, b), { ...b, version: { A: 2, B: 1 } });
   for (const more of [{ computers: ['A', 'B'] }, { harnesses: ['claude'] }, { accounts: ['work'] }]) assert.equal(decide({ ...a, ...more }, b, 'A', 'B'), 'conflict', JSON.stringify(more));
+});
+
+test('a number that stood for two versions is a question, and only that', () => {
+  const m = (numbers: Record<number, string[]>, more: Marks = {}): { marks: Marks } => ({ marks: { A: numbers, ...more } });
+  const one = v({ A: 5 }, { hash: h('b'), ...m({ 4: ['4'], 5: ['x'] }) });
+  const cases: Array<[string, SkillVersion, SkillVersion, string, string]> = [
+    ['a later edit of the other text', one, v({ A: 6 }, { hash: h('c'), ...m({ 5: ['y'], 6: ['6'] }) }), 'conflict', 'conflict'],
+    ['a later edit of this text', one, v({ A: 6 }, { hash: h('c'), ...m({ 5: ['x'], 6: ['6'] }) }), 'take', 'behind'],
+    ['an answer, counted under the same key', one, v({ A: 6 }, { hash: h('c'), ...m({ 5: ['x', 'y'], 6: ['6'] }) }), 'take', 'behind'],
+    ['an answer on another computer, with the number unchanged', one, v({ A: 5, C: 1 }, { hash: h('c'), ...m({ 5: ['x', 'y'] }, { C: { 1: ['1'] } }) }), 'take', 'behind'],
+    ['an edit elsewhere of the other text', one, v({ A: 5, C: 1 }, { hash: h('c'), ...m({ 5: ['y'] }) }), 'conflict', 'conflict'],
+    ['without marks there', one, v({ A: 6 }, { hash: h('c') }), 'take', 'behind'],
+    ['marks that do not reach back so far', one, v({ A: 9 }, { hash: h('c'), ...m({ 8: ['8'], 9: ['9'] }) }), 'take', 'behind'],
+    ['the same files and choices after all', one, v({ A: 6 }, { hash: h('b'), ...m({ 5: ['y'], 6: ['6'] }) }), 'take', 'behind'],
+    ['the same files for others', one, v({ A: 6 }, { hash: h('b'), computers: ['A', 'B'], ...m({ 5: ['y'], 6: ['6'] }) }), 'conflict', 'conflict'],
+    ['a removal of the other text', one, v({ A: 6 }, { state: 'removed', ...m({ 5: ['y'], 6: ['6'] }) }), 'conflict', 'conflict'],
+    ['the end of syncing, which costs nobody a file', one, v({ A: 6 }, { state: 'stopped', ...m({ 5: ['y'], 6: ['6'] }) }), 'take', 'behind'],
+    ['one that only looks like a change of something else', v({ A: 6 }, { edited: { A: 5 }, hash: h('b'), ...m({ 5: ['x'], 6: ['6'] }) }), v({ A: 5, C: 1 }, { edited: { A: 5, C: 1 }, hash: h('c'), ...m({ 5: ['y'] }) }), 'conflict', 'conflict'],
+  ];
+  for (const [what, mine, theirs, here, there] of cases) {
+    assert.equal(decide(mine, theirs, 'B', 'A'), here, what);
+    assert.equal(decide(theirs, mine, 'A', 'B'), there, `${what} (seen from the other side)`);
+  }
+  // A key can have the name of something every object has.
+  const odd = v({ constructor: 2, toString: 1 }, m({}));
+  assert.equal(forked(odd, { ...odd, version: { constructor: 1 }, marks: { constructor: { 1: ['x'] } } }), false);
+  // Once the user has chosen, an old record has nothing left to ask either.
+  const old = v({ 'B.x': 1 }, { marks: { 'B.x': { 1: ['x'] } } });
+  assert.equal(decide(old, v({ 'B.x': 3 }, { hash: h('b'), marks: { 'B.x': { 1: ['x'], 3: ['3'] } } }), 'B', 'A'), 'conflict');
+  assert.equal(decide(old, v({ 'B.x': 3 }, { hash: h('b'), marks: { 'B.x': { 1: ['x', 'y'], 3: ['3'] } } }), 'B', 'A'), 'take');
+});
+
+test('marks come from what was counted, travel only to who may know the version, and do not grow without end', () => {
+  const entry = v({ A: 2 }, { computers: ['B', 'A'], marks: { A: { 1: ['00000001'] } } });
+  const marks = countedMarks('A', entry)!;
+  assert.deepEqual(countedMarks('A', { ...entry, computers: ['A', 'B'], at: 9, by: 'C' } as SkillVersion), marks, 'the same change made twice');
+  for (const other of [{ hash: h('c') }, { state: 'removed' as const }, { computers: 'all' as const }, { harnesses: ['claude'] }, { accounts: ['x'] }]) assert.notDeepEqual(countedMarks('A', { ...entry, ...other }), marks, JSON.stringify(other));
+  assert.deepEqual(Object.keys(marks.A), ['1', '2']);
+  assert.equal(seenBy(entry, 'C', true), null);
+  assert.equal(seenBy({ ...entry, marks, former: ['C'] }, 'C')?.marks, undefined);
+  assert.deepEqual(seenBy({ ...entry, marks }, 'B')?.marks, marks);
+  // Of numbers the version does not have, nothing is kept.
+  assert.deepEqual(joinMarks({ A: 1 }, { A: { 1: ['a'], 2: ['b'] }, C: { 1: ['c'] } }), { A: { 1: ['a'] } });
+  assert.equal(joinMarks({ A: 1 }, undefined, {}), undefined);
+  const all = (key: string, count: number): Marks => ({ [key]: Object.fromEntries(Array.from({ length: count }, (_, index) => [index + 1, ['0123abcd']])) });
+  assert.deepEqual(Object.keys(joinMarks({ A: 500 }, all('A', 500))!.A).map(Number), Array.from({ length: MARKS_PER_KEY }, (_, index) => 500 - MARKS_PER_KEY + 1 + index));
+  const keys = Array.from({ length: 60 }, (_, index) => `K${index}`), counters = Object.fromEntries(keys.map(key => [key, 40]));
+  const many = joinMarks(counters, ...keys.map(key => all(key, 40)))!;
+  assert.equal(Object.values(many).reduce((sum, numbers) => sum + Object.keys(numbers).length, 0), MARKS_PER_VERSION);
+  assert.ok(keys.every(key => many[key][40]), 'each key keeps its newest number');
+  assert.deepEqual(joinMarks(counters, ...keys.map(key => all(key, 40)).reverse()), many);
+  assert.deepEqual(versionSchema.parse({ ...v(counters), hash: h('a'), marks: many }).marks, many, 'what is written can be read');
 });

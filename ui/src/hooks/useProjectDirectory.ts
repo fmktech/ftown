@@ -1,5 +1,6 @@
 "use client";
 
+import { NOT_KNOWN, outcomeOfAnswer, outcomeOfError, writeError } from "@/lib/command-failure";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Command, CommandResponse } from "@/types";
 
@@ -27,10 +28,10 @@ function cached(key: string): HomeProject[] {
   } catch { return []; }
 }
 
-export function useProjectDirectory(account: string | null, targets: string[], send: Send, selectedProject?: HomeProject | null) {
+export function useProjectDirectory(account: string | null, targets: string[], send: Send, selectedProject?: HomeProject | null, connections?: ReadonlyMap<string, number>) {
   const key = "ftown:project-directory:" + account;
   const [directory, setDirectory] = useState({ key: "", rows: [] as HomeProject[] });
-  const targetKey = JSON.stringify([...targets].sort());
+  const targetKey = JSON.stringify([...targets].sort().map(id => [id, connections?.get(id) ?? 0]));
   const selected = useRef(selectedProject);
   selected.current = selectedProject;
   const sendRef = useRef(send);
@@ -52,7 +53,7 @@ export function useProjectDirectory(account: string | null, targets: string[], s
     return () => { accountGeneration.current++; };
   }, [key]);
   // Keep an in-flight read and its authority while this particular home is reachable.
-  const homes = useRef(new Map<string, { reading: boolean; answered: boolean }>());
+  const homes = useRef(new Map<string, { reading: boolean; answered: boolean; connection: number }>());
   const refresh = useCallback(async (id: string) => {
     const home = homes.current.get(id);
     if (!home || home.reading || !account || document.hidden) return;
@@ -92,10 +93,11 @@ export function useProjectDirectory(account: string | null, targets: string[], s
     };
   }, [refresh]);
   useEffect(() => {
-    const ids = new Set<string>(JSON.parse(targetKey));
+    const ids = new Map<string, number>(JSON.parse(targetKey));
     for (const id of homes.current.keys()) if (!ids.has(id)) homes.current.delete(id);
-    for (const id of ids) if (!homes.current.has(id)) {
-      homes.current.set(id, { reading: false, answered: false });
+    for (const [id, connection] of ids) if (homes.current.get(id)?.connection !== connection) {
+      // What the old connection was asked counts no more; what the computer has told before still does.
+      homes.current.set(id, { reading: false, answered: homes.current.get(id)?.answered ?? false, connection });
       void refresh(id);
     }
   }, [targetKey, refresh]);
@@ -109,8 +111,12 @@ export function useProjectDirectory(account: string | null, targets: string[], s
 
   async function mutate(project: HomeProject, action: string, name?: string) {
     const reply = await send({ type: "mutate_project_board", requestId: crypto.randomUUID(),
-      payload: { bridgeId: project.bridgeId, projectId: project.id, action, ...(name === undefined ? {} : {name}) } });
-    if (!reply.success) throw Error(reply.error || "Project change failed");
+      payload: { bridgeId: project.bridgeId, projectId: project.id, action, ...(name === undefined ? {} : {name}) } })
+      .catch((error: unknown) => { void refresh(project.bridgeId); throw outcomeOfError(error) === "unknown" ? Error(NOT_KNOWN) : error; });
+    if (!reply.success) {
+      if (outcomeOfAnswer(reply) === "unknown") void refresh(project.bridgeId);
+      throw writeError(reply, "Project change failed");
+    }
     if (accountKey.current !== key) throw Error("The active account changed.");
     generation.current++;
     update(rows => {

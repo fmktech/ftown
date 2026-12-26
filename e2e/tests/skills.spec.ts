@@ -108,3 +108,55 @@ test("a skill is deleted on two computers and comes back to exactly the places i
     for (const path of [folder(BRIDGE_HOME), folder(memberHome), folder(BRIDGE_HOME, neighbour)]) await rm(path, { recursive: true, force: true });
   }
 });
+
+test("the names of skills stay readable with many computers", async ({ page }) => {
+  test.setTimeout(120_000);
+  const name = `e2e-many-${randomUUID().slice(0, 8)}`, folder = join(BRIDGE_HOME, ".claude/skills", name);
+  try {
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "SKILL.md"), `---\nname: ${name}\ndescription: ${"A long description of what this skill does. ".repeat(5)}\n---\n`);
+    await login(page);
+    await waitForBridgeOnline(page);
+    const skills = await openSkills(page);
+    await expect(skills.getByRole("rowheader").filter({ hasText: name })).toBeVisible();
+    // Only two computers run here: the columns of the second are repeated.
+    const widen = (count: number) => skills.evaluate((dialog, count) => {
+      const table = dialog.querySelector<HTMLElement>(".skills-table")!;
+      table.dataset.many = String(count > 3);
+      table.style.setProperty("--columns", String(count));
+      dialog.style.setProperty("--computers", String(count));
+      for (const row of table.querySelectorAll("tr")) {
+        const cells = [...row.querySelectorAll<HTMLElement>(":scope > :is(td[data-state],thead th[title])")];
+        if (!cells.length) { (row.firstElementChild as HTMLTableCellElement).colSpan = count + 2; continue; }
+        for (const extra of cells.slice(2)) extra.remove();
+        for (let more = Math.min(cells.length, 2); more < count; more++) cells[1].after(cells[1].cloneNode(true));
+      }
+    }, count);
+    const layout = () => skills.evaluate((dialog, name) => {
+      const main = dialog.querySelector(".skills-main")!, box = (element: Element) => { const { left, width } = element.getBoundingClientRect(); return { left: Math.round(left), width: Math.round(width) }; };
+      const header = [...dialog.querySelectorAll("th[scope=row]")].find(row => row.textContent!.includes(name))!;
+      return { skill: box(header), filters: box(main.querySelector(".skills-filters")!), group: box(main.querySelector(".skills-group th > div")!),
+        sideways: main.scrollWidth - main.clientWidth, page: document.documentElement.scrollWidth - innerWidth };
+    }, name);
+    for (const width of [1024, 1280, 1440, 1920]) for (const count of [1, 3, 6, 10]) {
+      await page.setViewportSize({ width, height: 800 });
+      await widen(Math.max(count, 2));
+      const { skill, sideways, page: outside } = await layout();
+      expect(skill.width, `${count} computers at ${width}`).toBeGreaterThanOrEqual(288);
+      if (count <= 6) expect(sideways, `${count} computers at ${width}`).toBeLessThanOrEqual(0);
+      expect(outside).toBeLessThanOrEqual(0);
+    }
+    // What does not fit goes sideways; the skill, its group and the filters stay.
+    await page.setViewportSize({ width: 1024, height: 800 });
+    const before = await layout();
+    expect(before.sideways).toBeGreaterThan(200);
+    await skills.locator(".skills-main").evaluate(main => { main.scrollLeft = 200; });
+    const { skill, filters, group } = await layout();
+    expect({ skill, filters, group }).toEqual({ skill: before.skill, filters: before.filters, group: before.group });
+    // A phone has one line for each computer and nothing beside it.
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect((await layout()).sideways).toBeLessThanOrEqual(0);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

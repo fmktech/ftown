@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm, access, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createUpdateReleaseApi, createStagingEnvironment, waitForUpdateChild, supportsNode, validateStableMetadata, parseStableMetadata } from './update-release.js';
+import { NpmUnreachableError, runUpdateCommand, createUpdateReleaseApi, createStagingEnvironment, waitForUpdateChild, supportsNode, validateStableMetadata, parseStableMetadata } from './update-release.js';
 
 const tar = Buffer.from('fixture tarball');
 const integrity = `sha512-${createHash('sha512').update(tar).digest('base64')}`;
@@ -112,4 +112,15 @@ describe('bounded stable update release', () => {
       await assert.rejects(noUpgrade.prepareRelease(release, { operationId: randomUUID(), stagingRoot: root, signal: new AbortController().signal }));
     } finally { process.env.HOME = previous; await rm(home, { recursive: true, force: true }); }
   });
+});
+
+test('what npm says when it fails reaches the log in one bounded line, and an unreachable npm is told apart', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'ftown-update-errors-'));
+  const run = (script: string) => runUpdateCommand(process.execPath, ['-e', script], {}, cwd, new AbortController().signal, 30_000);
+  try {
+    await run('process.exit(0)');
+    await assert.rejects(run("console.error('a'.repeat(9000) + '\\nnpm error EACCES'); process.exit(1)"),
+      (error: Error) => !(error instanceof NpmUnreachableError) && /^Update staging failed: a+ npm error EACCES$/.test(error.message) && error.message.length < 2_100);
+    await assert.rejects(run("console.error('npm error code ENOTFOUND'); process.exit(1)"), NpmUnreachableError);
+  } finally { await rm(cwd, { recursive: true, force: true }); }
 });

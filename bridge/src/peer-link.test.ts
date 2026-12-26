@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { selfSignedCertificate } from './direct-transport/dtls-identity.js';
 import { ICE_DISCONNECT_GRACE_MS } from './direct-transport/contract.js';
 import { test, type TestContext } from 'node:test';
-import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError, PeerLinkRefusedError, type LinkDataChannel, type LinkPeerConnection, type PeerLinkNetwork, type PeerDialResult, type PeerLinksOptions } from './peer-link.js';
+import { FrameAssembler, frameMessage, peerLinkChannel, PeerLinks, PeerLinkError, PeerLinkRefusedError, type ExchangeWait, type LinkDataChannel, type LinkPeerConnection, type PeerLinkNetwork, type PeerDialResult, type PeerLinksOptions } from './peer-link.js';
 import { ROSTER_PREFIX } from './workspace/peer-sync.js';
 import { createPeerPqIdentity, type PeerPqIdentity } from './peer-pq-identity.js';
 import { wrapPeerTlsChannel } from './peer-tls-channel.js';
@@ -1289,7 +1289,15 @@ async function slowLink(t: TestContext, { dc = new SlowChannel(), fill = FULL + 
   /** A request that stays unanswered; it rejects when the link closes. */
   const request = (timeoutMs = 300_000) => { void b.links.exchange('other', envelope(self, other, outbound('lan')), timeoutMs, false, 15_000).then(() => {}, () => {}); };
   const hold = () => b.links.holdLink(inbound('lan'));
-  return { b, dc, checks, send, hold, track, tick, advance, sleep, seen, settle, request, roster: (frame = 'frame') => sendRoster(frame), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
+  /** A request with its outcome, and how to answer it. */
+  const ask = ({ timeoutMs, close, silentMs, wait }: { timeoutMs: number; close?: boolean; silentMs?: number; wait?: ExchangeWait }) => {
+    const packet = envelope(self, other, outbound('lan'));
+    return { reply: () => { for (const part of frameMessage(JSON.stringify({ ...envelope(other, self, inbound('lan')), messageId: packet.messageId }))) dc.receive(part); },
+      outcome: b.links.exchange('other', packet, timeoutMs, close, silentMs, wait).then(() => 'answered', (error: unknown) => error instanceof PeerLinkError ? error.reason : (error as Error).message) };
+  };
+  /** Requests that hold a place on the link. */
+  const waiting = () => { const { links } = b.links as unknown as { links: Set<{ pending: Map<string, unknown> }> }; return [...links].reduce((sum, link) => sum + link.pending.size, 0); };
+  return { b, dc, checks, send, hold, track, tick, advance, sleep, seen, settle, request, ask, waiting, roster: (frame = 'frame') => sendRoster(frame), open: () => b.links.isLinkOpen(other.id, inbound('lan')),
     reason: () => /, ([^,]+)\)$/.exec(lines.at(-1) ?? '')?.[1], sent: () => dc.sent.splice(0).map(String) };
 }
 
@@ -1522,6 +1530,129 @@ test('a link on which nothing arrives after a request is closed after silentMs; 
   advance(30_000);
   await expired;
   assert.equal(open(), true);
+});
+
+test('a repeated watch closes a link that dies after something arrived; a request that ends takes its watch along', async t => {
+  const { b, dc, tick, advance, open, reason, ask } = await slowLink(t, { fill: 0 });
+  dc.buffered = 0;
+  dc.onSent = () => { dc.buffered = 0; };
+  const watched = ask({ timeoutMs: 300_000, close: false, silentMs: 60_000, wait: { repeat: true } });
+  await advance(10_000);
+  dc.receive(Buffer.of(0));
+  await advance(109_999);
+  assert.equal(open(), true);
+  await tick(1);
+  assert.deepEqual([open(), reason(), await watched.outcome], [false, 'no answer', 'lost']);
+  assert.deepEqual(b.links.status(), []);
+});
+
+test('a link counts what everybody handed to it, and nothing that still waits or was refused', async t => {
+  const { b, dc, track, tick, ask, seen } = await slowLink(t, { fill: 0 });
+  const handed = () => b.links.handedOver('other', outbound('lan'));
+  const from = handed()!;
+  dc.buffered = FULL + 1;
+  void track('x'.repeat(1_000));
+  assert.equal(handed(), from);
+  dc.buffered = 0;
+  await tick(2);
+  assert.deepEqual([await seen(), handed()], [[`${'x'.repeat(1_000)} sent`], from + 1_000]);
+  void ask({ timeoutMs: 1_000, close: false }).outcome;
+  assert.equal(handed(), from + 1_000 + dc.sent.filter(item => typeof item === 'string').reduce((sum, item) => sum + Buffer.byteLength(item), 0));
+  assert.equal(b.links.handedOver('other', outbound('forwarded')), null);
+  assert.equal(b.links.handedOver('nobody', outbound('lan')), null);
+});
+
+test('an abort takes a waiting request off its link at once, with its timers', async t => {
+  const { dc, advance, open, ask, waiting, settle } = await slowLink(t, { fill: 0 });
+  dc.buffered = 0;
+  dc.onSent = () => { dc.buffered = 0; };
+  const abort = new AbortController();
+  const asked = ask({ timeoutMs: 300_000, close: false, silentMs: 60_000, wait: { repeat: true, signal: abort.signal } });
+  assert.equal(waiting(), 1);
+  abort.abort(new Error('stopped'));
+  assert.equal(waiting(), 0);
+  assert.equal(await asked.outcome, 'stopped');
+  await settle();
+  assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
+  await advance(400_000);
+  assert.equal(open(), true, 'nothing watches for a request that nobody waits for');
+  const patient = new AbortController();
+  const answered = ask({ timeoutMs: 300_000, close: false, wait: { signal: patient.signal } });
+  assert.equal(getEventListeners(patient.signal, 'abort').length, 1);
+  answered.reply();
+  assert.equal(await answered.outcome, 'answered');
+  assert.equal(getEventListeners(patient.signal, 'abort').length, 0, 'a copy asks thousands of times with one signal');
+  const late = ask({ timeoutMs: 1_000, close: false, wait: { signal: abort.signal } });
+  assert.equal(await late.outcome, 'stopped');
+  assert.equal(waiting(), 0);
+});
+
+test('a request that runs out of time closes a link on which nothing but keepalives arrived, and only fails on one that is alive', async t => {
+  for (const [name, message, stays] of [['nothing', undefined, false], ['a keepalive', Buffer.of(0), false], ['a frame', Buffer.of(0, 0), true]] as const) {
+    t.mock.timers.reset();
+    const { dc, tick, advance, open, reason, ask, waiting } = await slowLink(t);
+    const asked = ask({ timeoutMs: 20_000 });
+    await advance(10_000);
+    if (message) dc.receive(message);
+    await advance(9_999);
+    assert.deepEqual([open(), waiting()], [true, 1], name);
+    await tick(1);
+    assert.deepEqual([open(), waiting(), await asked.outcome], [stays, 0, 'lost'], name);
+    if (!stays) assert.equal(reason(), 'request timeout', name);
+  }
+});
+
+test('requests that run out of time together count once, and an answer that comes late starts the count again', async t => {
+  const { b, dc, advance, open, reason, ask, settle } = await slowLink(t);
+  const executed = t.mock.method(b.links, 'execute').mock;
+  const unanswered = async (count = 1) => {
+    const asked = Array.from({ length: count }, () => ask({ timeoutMs: 20_000 }));
+    dc.receive(Buffer.of(0, 0));
+    await advance(20_000);
+    assert.deepEqual(await Promise.all(asked.map(({ outcome }) => outcome)), asked.map(() => 'lost'));
+    return asked;
+  };
+  await unanswered(5);
+  const [, late] = await unanswered(5);
+  assert.equal(open(), true, 'ten requests, but only two rounds');
+  late.reply();
+  await settle();
+  assert.equal(executed.callCount(), 0, 'a late answer is no request');
+  await unanswered(); await unanswered();
+  assert.equal(open(), true);
+  await unanswered();
+  assert.deepEqual([open(), reason()], [false, 'request timeout']);
+});
+
+test('a request sent before the last counted one ran out does not count', async t => {
+  const { dc, advance, open, ask } = await slowLink(t);
+  // One more every 5 s, each for 20 s: after 55 s two rounds are over, although eight have run out of time.
+  for (let at = 0; at < 55_000; at += 5_000) {
+    void ask({ timeoutMs: 20_000 });
+    dc.receive(Buffer.of(0, 0));
+    await advance(5_000);
+  }
+  assert.equal(open(), true);
+  await advance(5_000);
+  assert.equal(open(), false);
+});
+
+test('the third request in a row that runs out of time closes a link that is alive; an answered one starts the count again', async t => {
+  const { dc, advance, open, reason, ask } = await slowLink(t);
+  const unanswered = async () => {
+    const asked = ask({ timeoutMs: 20_000 });
+    dc.receive(Buffer.of(0, 0));
+    await advance(20_000);
+    assert.equal(await asked.outcome, 'lost');
+  };
+  await unanswered(); await unanswered();
+  const answered = ask({ timeoutMs: 20_000 });
+  answered.reply();
+  assert.equal(await answered.outcome, 'answered');
+  await unanswered(); await unanswered();
+  assert.equal(open(), true);
+  await unanswered();
+  assert.deepEqual([open(), reason()], [false, 'request timeout']);
 });
 
 test('an unanswered request closes a silent link at the first check when its buffer is empty, and only after 60 s without life when it is not', async t => {

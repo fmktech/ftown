@@ -642,6 +642,22 @@ describe('dashboard commands over a direct channel', () => {
     } finally { client.dispose(); runtime.dispose(); }
   });
 
+  it('says that the computer in between is updating, and lets only what cannot have changed anything be repeated', async () => {
+    const again = { success: false, error: 'Bridge is starting', data: { code: 'bridge_starting', retryable: true, reason: 'updating' } };
+    for (const [type, connected, expected] of [['get_session_usage', true, again], ['send_message', false, again],
+      ['send_message', true, { success: false, error: expect.stringMatching(/connects this one is updating ftown.*refresh before retrying/), data: { code: 'outcome_unknown' } }]] as const) {
+      const { runtime, client } = await setup();
+      Object.defineProperty(runtime, 'accountManaged', { value: true }); // So the relay does not carry it instead.
+      client.setDirectCommands(async (id, route) => id === 'bridge-b' ? null
+        : { answer: Promise.resolve(applicationJson({ type: 'command_response', response: { requestId: route.requestId, ...again } })) });
+      client.setPeerRoutes(new Map([['bridge-b', 'bridge-a']]));
+      if (!connected) runtime.disconnected('bridge-b'); // Then the handshake is refused, and the change never leaves the page.
+      try {
+        await expect(client.request({ type, requestId: 'r', payload: { bridgeId: 'bridge-b', sessionId: 's', message: 'x' } })).resolves.toMatchObject(expected);
+      } finally { client.dispose(); runtime.dispose(); }
+    }
+  });
+
   it('answers a read from the direct channel without touching the relay, under the caller\'s request id', async () => {
     const { runtime, raw, client } = await setup();
     const direct = answering(); client.setDirectCommands(direct);

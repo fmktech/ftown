@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareSkills, installedReaders, newestVersion, type SkillComputer } from './skills-matrix.js';
-import type { Skill, SkillInventory } from './skills-protocol.js';
+import { compareSkills, installedReaders, newestVersion, skillSyncPlanText, type SkillComputer } from './skills-matrix.js';
+import type { Skill, SkillChangeAnswer, SkillInventory } from './skills-protocol.js';
 
 const skill = (name: string, hash: string | null, extra: Partial<Skill> = {}): Skill => ({ name, description: `About ${name}`, source: 'user', state: 'ok',
   hash: hash && hash.repeat(64), files: 1, bytes: 10, modifiedAt: 1, places: [{ path: `~/.claude/skills/${name}`, readers: [{ harness: 'claude' }, { harness: 'grok' }] }], ...extra });
@@ -45,4 +45,11 @@ test('equal copies on one computer are not the same as another computer, and the
 test('only harnesses whose program is there count as having the skill', () => {
   const list = inventory([skill('x', '1')]);
   assert.deepEqual(installedReaders(list.skills, list), ['claude']);
+});
+
+test('the plan of a removal names who keeps a copy', () => {
+  const lines = (keeps?: string[]) => skillSyncPlanText({ action: 'remove', name: 'pdf', sync: { computers: null, before: ['a', 'b'], everywhere: true, ...(keeps && { keeps }) } } as SkillChangeAnswer, id => id.toUpperCase());
+  assert.equal(lines().length, 1);
+  assert.deepEqual(lines(['c'])[1], 'C keeps its copy as its own: it is not on the list of this skill.');
+  assert.deepEqual(lines(['c', 'd'])[1], 'C, D keep their copies as their own: they are not on the list of this skill.');
 });

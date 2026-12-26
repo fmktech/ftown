@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import type { WorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
 import { beginPair } from '@/lib/pq/pair-device';
+import { ConnectionProblem } from '@/lib/pq/connection-problem';
 import { PqWorkspace } from './PqWorkspace';
 
 const device = { workspaceId: 'workspace', key: 'w', state: 'pending', label: 'Browser', appContext: 'browser', signing: { backend: 'native' } };
@@ -34,7 +35,7 @@ it('says that it waits for a new invitation, and after ten seconds that the invi
   // Known now, but the step goes on.
   act(() => waiting!(false));
   expect(status()).toBe('Connecting…');
-  await act(async () => { known(new Error('The server does not know this invitation.')); });
+  await act(async () => { known(new ConnectionProblem('The server does not know this invitation.')); });
   expect(screen.queryByRole('status')).toBeNull();
   expect(screen.getByRole('alert').textContent).toMatch(/does not know/);
 });

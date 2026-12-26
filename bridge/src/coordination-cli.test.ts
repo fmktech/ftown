@@ -536,7 +536,7 @@ test('events --wait without --since starts from the current head, not 0', async 
   });
   assert.equal(await runEvents(['--wait', '--timeout', '30'], deps), 0);
   assert.equal(calls[0].path, `/api/sessions/${SELF}/board`);
-  assert.match(calls[1].path, /\/events\?since=9&waitSeconds=30$/);
+  assert.match(calls[1].path, /\/events\?since=9&waitSeconds=25$/);
   assert.match(out[0], /^#10 /);
   assert.equal(out[1], 'cursor 10');
 });
@@ -572,4 +572,32 @@ test('board and events wait budgets ignore wall-clock jumps', async () => {
     assert.equal(await runEvents(['--wait', '--since', '1', '--timeout', '3'], e.deps), 3);
     assert.equal(polls, 1);
   }
+});
+
+test('a wait asks in pieces that another computer can answer, keeps its place, and lasts as long as asked', async () => {
+  for (const [run, argv] of [[runEvents, ['--since', '4']], [runBoard, ['--until', 'any-done']]] as const) {
+    let mono = 0; const waits: string[] = [];
+    const h = harness(call => {
+      if (call.path.includes('/board')) return makeBoard([childCard('kid', 'done')], 4);
+      const [, since, seconds] = /since=(\d+)&waitSeconds=(\d+)/.exec(call.path)!;
+      waits.push(`${since}:${seconds}`); mono += Number(seconds) * 1000;
+      return waits.length === 3 && run === runEvents ? page([makeEvent(9)], 9) : page([], 4 + waits.length);
+    });
+    h.deps.monotonicNow = () => mono;
+    assert.equal(await run(['--wait', '--timeout', '80', ...argv], h.deps), run === runEvents ? 0 : 3);
+    assert.deepEqual(waits, ['4:25', '5:25', '6:25', '7:5'].slice(0, run === runEvents ? 3 : 4));
+  }
+});
+
+test('a wait goes on over a restart of the bridge, but not over a refusal nor without end', async () => {
+  let mono = 0, asked = 0;
+  const wait = (answer: () => unknown) => {
+    mono = 0; asked = 0;
+    const h = harness(() => { asked++; return answer(); });
+    h.deps.monotonicNow = () => mono; h.deps.sleep = async ms => { mono += ms; };
+    return runEvents(['--wait', '--since', '4', '--timeout', '300'], h.deps).then(code => ({ code, err: h.err.join() }));
+  };
+  assert.equal((await wait(() => { if (asked < 20) throw new Error('fetch failed'); return page([makeEvent(5)], 5); })).code, 0);
+  const gone = await wait(() => { throw new Error('fetch failed'); });
+  assert.deepEqual([gone.code, asked], [1, 60]); assert.match(gone.err, /fetch failed/);
 });

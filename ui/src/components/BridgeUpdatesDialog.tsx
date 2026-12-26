@@ -15,6 +15,8 @@ const reason: Record<string, string> = {
   release_unavailable: "The latest release could not be checked. Try again later.",
   node_incompatible: "Upgrade Node on the selected computer to a version supported by the latest release before updating ftown.",
 };
+/** All that ftown up to 0.30.136 says when an update did not start. Its next try often fails the same way: agents that wait for mail stop it. */
+const oldNotStarted = new Set(["Update could not be started", "Automatic update could not be started"]);
 const phaseLabel = { staging: "Preparing", prepared: "Ready to restart", restarting: "Restarting", failed: "Failed" } as const;
 const button = "min-h-11 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-10";
 const code = "block select-all break-all rounded bg-[var(--bg-base)] p-2 font-[family-name:var(--font-mono)] text-xs text-[var(--text-primary)]";
@@ -66,6 +68,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
   const failure = phase === "failed" ? recorded?.error : null;
   const warning = !view.loading && ((status?.blockedReason && (!managed || steps)) || phase === "failed" || (!status && view.message));
   const neutral = view.loading || (!status && !view.message) || status?.availability === "unknown";
+  const byHand = Boolean(failure && oldNotStarted.has(failure) && status?.availability === "available" && status.blockedReason === null);
   const nodeBlocked = status?.blockedReason === "node_incompatible";
   const runtime = <>
     {status?.currentNodeVersion && <div className="flex flex-wrap justify-between gap-x-4"><dt>Current Node</dt><dd className="break-all font-[family-name:var(--font-mono)] text-[var(--text-primary)]">{status.currentNodeVersion}</dd></div>}
@@ -88,6 +91,13 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
         <div className="min-w-0"><dt className="text-xs text-[var(--text-muted)]">Installed</dt><dd className="mt-1 break-all font-[family-name:var(--font-mono)]">{status?.currentVersion ?? "Unknown"}</dd></div>
         <div className="min-w-0"><dt className="text-xs text-[var(--text-muted)]">Latest</dt><dd className="mt-1 break-all font-[family-name:var(--font-mono)]">{status?.latestVersion ?? "Unknown"}</dd></div>
       </dl>
+      {byHand && <div className="mt-4 rounded-lg border border-[var(--status-pending)] bg-[var(--bg-elevated)] p-3">
+        <p>If trying again does not help, update {name} by hand once. Sessions in tmux keep running.</p>
+        <ol aria-label="Update by hand" className="mt-3 list-decimal space-y-3 pl-5">
+          <li><p className="mb-1">On {name}, install the new version:</p><CommandLine key={command} command={command} /></li>
+          <li><p className="mb-1">Restart ftown:</p><CommandLine command="ftown restart" /></li>
+        </ol>
+      </div>}
       {managed && <div className={`mt-4 rounded-lg border bg-[var(--bg-elevated)] p-3 ${steps ? "border-[var(--status-pending)]" : "border-[var(--border-muted)] text-[var(--text-secondary)]"}`}>
         <p>ftown on {name} does not update itself, because a service manager runs it or it has no terminal.{!steps && " New versions are shown here."}</p>
         {steps && <ol aria-label="Update by hand" className="mt-3 list-decimal space-y-3 pl-5">
@@ -105,7 +115,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
         <summary className="cursor-pointer rounded-lg px-3 py-2 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Setup &amp; runtime details</summary>
         <div className="space-y-3 border-t border-[var(--border-muted)] p-3 text-xs text-[var(--text-secondary)]">
           {!nodeBlocked && (status?.currentNodeVersion || status?.requiredNodeEngine) && <dl className="space-y-1">{runtime}</dl>}
-          {!steps && !openFolder && <div><p className="mb-1">Manual setup on {name}:</p><CommandLine key={command} command={command} /></div>}
+          {!steps && !openFolder && !byHand && <div><p className="mb-1">Manual setup on {name}:</p><CommandLine key={command} command={command} /></div>}
           <p>For an unsupervised installation on one computer, start with <code className="font-[family-name:var(--font-mono)]">ftown start</code>. For managed installations, use the service manager.</p>
         </div>
       </details>

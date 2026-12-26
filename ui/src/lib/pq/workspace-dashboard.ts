@@ -1,3 +1,4 @@
+import { ConnectionProblem } from './connection-problem';
 import type { EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import { LocalBrowserClient } from '../local-browser-client';
@@ -69,7 +70,7 @@ export class WorkspaceDashboard {
   enrollment(packet: EnrollmentRequest, signal: AbortSignal): Promise<unknown> {
     const writer = workspaceBridges(this.roster).find(member => member.id === this.roster.writerId);
     const owner = writer && this.owners.get(writer.bridgeId);
-    if (!owner?.online || !owner.tunnel) throw new Error('Connect to the workspace writer to manage invitations.');
+    if (!owner?.online || !owner.tunnel) throw new ConnectionProblem('Connect to the workspace writer to manage invitations.');
     return owner.tunnel.enrollment(packet, AbortSignal.any([signal, owner.controller.signal, AbortSignal.timeout(15_000)]));
   }
 
@@ -120,10 +121,10 @@ export class WorkspaceDashboard {
   }
 
   updateRoster(next: WorkspaceSnapshot) {
-    if (this.closed || next.workspaceId !== this.device.workspaceId) throw new Error('Workspace changed');
+    if (this.closed || next.workspaceId !== this.device.workspaceId) throw new ConnectionProblem('Workspace changed');
     if (next.generation < this.roster.generation || (next.generation === this.roster.generation && next.revision < this.roster.revision)) return;
     if (next.generation === this.roster.generation && next.revision === this.roster.revision && next.head !== this.roster.head)
-      throw new Error('Workspace roster changed unexpectedly');
+      throw new ConnectionProblem('Workspace roster changed unexpectedly');
     const generationChanged = this.roster.generation !== next.generation;
     if (generationChanged) this.autoRetry.clear();
     this.roster = next;
@@ -198,7 +199,7 @@ export class WorkspaceDashboard {
   private acceptConnectionRoster(link: DeviceConnection) {
     this.updateRoster(link.snapshot);
     if (this.roster.head !== link.snapshot.head || this.roster.generation !== link.snapshot.generation) {
-      throw new Error('Workspace roster changed while connecting. Try again.');
+      throw new ConnectionProblem('Workspace roster changed while connecting. Try again.');
     }
   }
 
@@ -224,7 +225,7 @@ export class WorkspaceDashboard {
       this.acceptConnectionRoster(link);
       verified = id ? this.member(id) : undefined;
       if (!verified?.rendezvousGrantDigest || !id || !sameEnrollment(verified, member) || this.owners.has(id) || !link.session.unlockState.unlocked)
-        throw new Error('Computer is unavailable for this session');
+        throw new ConnectionProblem('Computer is unavailable for this session');
     } catch (error) {
       controller.abort(); link.close(); throw error;
     }

@@ -159,14 +159,11 @@ export class CentrifugoClient {
       token,
       getToken,
       websocket: WebSocket,
-      // Server sends an app-level ping every ping_interval (10s in
-      // centrifugo/config.json). centrifuge-js treats the connection as dead if
-      // no server ping arrives within maxServerPingDelay of the previous one.
-      // The library default (10s) leaves ZERO slack: a single inbound-backlog
-      // stall (e.g. a websocket_compression + reconnect re-sync storm delaying
-      // the ping frame past 10s) trips a false "no ping" disconnect and starts
-      // the reconnect flapping. 20s = one full ping_interval of tolerance, so a
-      // ping must be missed entirely (not merely delayed) before we reconnect.
+      // The server pings every ping_interval (centrifugo/config.json) and tells it at
+      // connect. centrifuge-js closes when the next ping is later than that by
+      // maxServerPingDelay. The default of 10s was too little: a stall of the inbound
+      // backlog (compression plus the re-sync after a reconnect) delayed a ping by
+      // more, and the false "no ping" started a row of reconnects.
       maxServerPingDelay: 20_000,
     });
 
