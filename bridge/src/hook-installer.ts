@@ -7,6 +7,8 @@ import { claudeConfigDir } from './config-dirs.js';
 // Claude ignores a settings file with a hook name it does not know, the user's own settings in it included. Before you add a name here,
 // find the oldest version that knows it. Unless every Claude ftown supports does, write it only after a check like claudeKnowsStopFailure.
 const HOOK_EVENTS = ['Notification', 'Stop', 'SessionEnd', 'PreToolUse', 'PostToolUse', 'UserPromptSubmit'] as const;
+/** Known since 2.1.78 (StopFailure) and 2.0.56 or earlier (PostToolUseFailure). One check covers both. */
+const FAILURE_EVENTS = ['StopFailure', 'PostToolUseFailure'] as const;
 const MAIL_PUMP_EVENTS = ['Stop', 'UserPromptSubmit', 'SessionStart'] as const;
 
 import { isFtownNotifyCommand } from './install-notify-script.js';
@@ -200,8 +202,8 @@ export function installClaudeHooks(notifyScriptPath: string, stopFailure = claud
 
   const counters = { added: 0, repaired: 0, kept: 0 };
 
-  if (!stopFailure) removeNotifyHook(hooks, 'StopFailure');
-  for (const event of stopFailure ? [...HOOK_EVENTS, 'StopFailure'] : HOOK_EVENTS) {
+  if (!stopFailure) for (const event of FAILURE_EVENTS) removeNotifyHook(hooks, event);
+  for (const event of stopFailure ? [...HOOK_EVENTS, ...FAILURE_EVENTS] : HOOK_EVENTS) {
     upsertHookEntry(hooks, event, {
       matches: isFtownNotifyCommand,
       desired: { type: 'command', command: notifyScriptPath, async: true },

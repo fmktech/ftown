@@ -3,7 +3,6 @@ import type { AttentionRoutingFields } from "./coordination/contract-b.js";
 import { z } from 'zod';
 import { ATTENTION_PROMPT_LIMITS as L, type AttentionAnswer, type AttentionPrompt } from './attention-prompt-protocol.js';
 import { promptFromAskUserQuestionInput } from './attention-prompt.js';
-import { noQuestionLeft } from './turn-over.js';
 
 export type AttentionType = 'permission_prompt' | 'elicitation_dialog' | 'agent_needs_input' | 'ask_user';
 export type Resolution = 'manual' | 'user_prompt' | 'elicitation_complete' | 'session_end' | 'answered' | 'tool_complete' | 'replied';
@@ -35,11 +34,13 @@ export interface AttentionObservation {
   /** Raw tool_use_id of any tool call that starts or has finished. */
   callStarted?: string;
   callFinished?: string;
-  /** The turn is over and nothing that could still ask for a permission goes on. */
-  noQuestionLeft?: true;
-  /** Claude's prompt_id, and whether a background or sub agent sent the hook. */
+  /** The turn is over, and the tasks with these ids go on in the background. */
+  background?: string[];
+  /** Claude's prompt_id, and the background or sub agent that sent the hook. */
   turn?: string;
-  fromAgent?: true;
+  agent?: string;
+  /** The call runs an agent. */
+  runsAgent?: true;
 }
 
 export const promptSchema = z.object({
@@ -214,9 +215,13 @@ export function classifyAttentionHook(eventName: string, data: Record<string, un
   const callId = text(data.tool_use_id)?.slice(0, 200);
   const turn = text(data.prompt_id)?.slice(0, 200);
   if (turn) observation.turn = turn;
-  if (data.agent_id) observation.fromAgent = true;
+  const agent = text(data.agent_id)?.slice(0, 200);
+  if (agent) observation.agent = agent;
+  if (tool === 'agent' || tool === 'task') observation.runsAgent = true;
   if (eventName === 'PreToolUse' && callId) observation.callStarted = callId;
   if (eventName === 'PostToolUse' && callId) observation.callFinished = callId;
-  if (noQuestionLeft(eventName, data)) observation.noQuestionLeft = true;
+  if (eventName === 'Stop' && Array.isArray(data.background_tasks)) {
+    observation.background = data.background_tasks.map((task: unknown) => String((task as { id?: unknown } | null)?.id));
+  }
   return observation;
 }

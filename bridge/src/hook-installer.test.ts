@@ -201,11 +201,11 @@ after(() => {
   }
 });
 
-test('setup also hooks the end of a turn that failed', () => {
+test('setup also hooks the end of a turn and of a tool that failed', () => {
   withTempHome((_home, settingsPath) => {
     assert.equal(installClaudeHooks('/tmp/notify.sh', true), true);
     const hooks = (JSON.parse(readFileSync(settingsPath, 'utf8')) as { hooks: Record<string, AnyHookEntry[]> }).hooks;
-    assert.deepEqual(hooks.StopFailure.flatMap(entry => entry.hooks?.map(hook => hook.command)), ['/tmp/notify.sh']);
+    for (const event of ['StopFailure', 'PostToolUseFailure']) assert.deepEqual(hooks[event].flatMap(entry => entry.hooks?.map(hook => hook.command)), ['/tmp/notify.sh']);
   });
 });
 
@@ -221,11 +221,42 @@ test('an older Claude, which would ignore the whole file, does not get the hook 
     assert.equal('StopFailure' in read(), true);
     installClaudeHooks(notify, false);
     assert.equal('StopFailure' in read(), false);
+    assert.equal('PostToolUseFailure' in read(), false);
     assert.equal('Stop' in read(), true);
     // The user's own entry is the user's business.
     writeFileSync(settingsPath, JSON.stringify({ hooks: { StopFailure: [own, { matcher: 'rate_limit', hooks: [{ type: 'command', command: notify }, ...own.hooks] }] } }));
     installClaudeHooks(notify, false);
     assert.deepEqual(read().StopFailure, [own, { matcher: 'rate_limit', hooks: own.hooks }]);
+  });
+});
+
+test('the hook for a failed tool is added and taken away without touching another byte', () => {
+  withTempHome((home, settingsPath) => {
+    const notify = join(home, '.ftown', 'notify.sh');
+    const read = () => readFileSync(settingsPath, 'utf8');
+    const own = { type: 'command', command: '/own/hook.sh "ü"', timeout: 7 };
+    mkdirSync(dirname(settingsPath), { recursive: true });
+    writeFileSync(settingsPath, JSON.stringify({ model: 'opus', permissions: { allow: ['Bash(ls:*)'] },
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [own] }] }, env: { A: '1' } }));
+    installClaudeHooks(notify, true);
+    // As 0.30.136 leaves it: all but the new hook, which comes last.
+    const added = `,\n    "PostToolUseFailure": ${JSON.stringify([{ matcher: '', hooks: [{ type: 'command', command: notify, async: true }] }], null, 2).replaceAll('\n', '\n    ')}`;
+    const withHook = read();
+    assert.equal(withHook.split(added).length, 2);
+    const before = withHook.replace(added, '');
+    writeFileSync(settingsPath, before);
+    installClaudeHooks(notify, true);
+    const again = JSON.parse(read()) as { hooks: Record<string, unknown> };
+    assert.notEqual(read(), before);
+    assert.equal(read().replace(added, ''), before);
+    assert.deepEqual(Object.keys(again.hooks).filter(event => !(event in (JSON.parse(before) as typeof again).hooks)), ['PostToolUseFailure']);
+    // An older Claude: both hooks it may not know go, the user's own entry for the same event stays.
+    const mine = JSON.parse(withHook) as { hooks: Record<string, unknown[]> };
+    mine.hooks.PostToolUseFailure.push({ matcher: 'Bash', hooks: [own] });
+    writeFileSync(settingsPath, JSON.stringify(mine, null, 2) + '\n');
+    installClaudeHooks(notify, false);
+    mine.hooks.PostToolUseFailure.shift(); delete mine.hooks.StopFailure;
+    assert.equal(read(), JSON.stringify(mine, null, 2) + '\n');
   });
 });
 

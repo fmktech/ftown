@@ -3103,6 +3103,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       // Claude runs StopFailure instead of Stop when a turn ends on an API error. The agent is idle either way.
       const turnFailed = payload.hook_event_name === 'StopFailure';
       if (turnFailed) payload.hook_event_name = 'Stop';
+      // Likewise for a tool call that fails: it has finished.
+      if (payload.hook_event_name === 'PostToolUseFailure') payload.hook_event_name = 'PostToolUse';
       const hookEventName = typeof payload.hook_event_name === 'string' ? payload.hook_event_name : undefined;
       let ftownSessionId = typeof payload.ftown_session_id === 'string' ? payload.ftown_session_id : undefined;
       let source = typeof payload.ftown_session_source === 'string' ? payload.ftown_session_source : undefined;
@@ -3114,18 +3116,19 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (!ftownSessionId || !hookEventName) { jsonResponse(res, 200, { ok: true }); return; }
       const { ftown_session_id: _, ftown_session_source: __, attentionId: _attentionId,
         attentionSequence: _attentionSequence, attentionCreatedAt: _attentionCreatedAt, ...restWithInjected } = payload;
-      // Never trust a harness-supplied injected flag.
-      const { injected: _incomingInjected, ...rawRest } = restWithInjected;
+      // Never trust harness-supplied flags of the bridge.
+      const { injected: _incomingInjected, questionsSettled: _incomingSettled, ...rawRest } = restWithInjected;
       // Progress heartbeats carry counts and a short status only.
       const rest = hookEventName === 'FtownProgress' ? sanitizeProgressHook(rawRest) : rawRest;
       const isPromptSubmit = hookEventName === 'UserPromptSubmit' || hookEventName === 'beforeSubmitPrompt';
       const injected = isPromptSubmit && this.mail.isInjectedPrompt(ftownSessionId, rest);
-      let committedAttention: Awaited<ReturnType<AttentionStore['record']>> = undefined;
+      let committedAttention: AttentionItem | undefined;
+      let questionsSettled: boolean | undefined;
       // Workspace fallback can identify a foreign agent in the same directory.
       // Only known explicit/native-attributed sessions may produce authoritative records.
       if (this.attention && source !== 'workspace' && /^[a-zA-Z0-9_-]+$/.test(ftownSessionId) && await this.store?.loadSession(ftownSessionId)) {
-        committedAttention = await this.attention.record(ftownSessionId, hookEventName, rest,
-          isPromptSubmit ? { promptOrigin: injected ? 'injected' : 'human' } : undefined);
+        ({ item: committedAttention, questionsSettled } = await this.attention.recordDetailed(ftownSessionId, hookEventName, rest,
+          isPromptSubmit ? { promptOrigin: injected ? 'injected' : 'human' } : undefined));
         if (turnFailed) this.emit('turnFailed', { sessionId: ftownSessionId, error: String(payload.error ?? ''), message: String(payload.last_assistant_message ?? '').slice(0, 2000) });
       }
       if (hookEventName === 'UserPromptSubmit' || hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse') this.mail.markAgentBusy(ftownSessionId, hookEventName);
@@ -3139,6 +3142,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const hookEvent: HookEvent = { sessionId: ftownSessionId, eventName: hookEventName, data: {
         ...rest,
         ...(injected ? { injected: true } : {}),
+        ...(questionsSettled === undefined ? {} : { questionsSettled }),
         ...(committedAttention ? { attentionId: committedAttention.id, attentionSequence: committedAttention.sequence, attentionCreatedAt: committedAttention.createdAt } : {}),
       }, source, ...(turnFailed ? { turnFailed } : {}) };
       // Persistence is complete before listeners can publish and before HTTP success.

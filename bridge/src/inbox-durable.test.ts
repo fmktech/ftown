@@ -196,12 +196,99 @@ describe('mail nudge vs open attention (real handleHook + store)', () => {
     await send('Stop', { background_tasks: [{ id: 'x', type: 'subagent', status: 'running' }, { id: 'y', type: 'subagent', status: 'running' }] });
     await send('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission' });
     await call('PostToolUse', 'call-x', 'x');
+    assert.equal(last().questionsSettled, false);
     await send('UserPromptSubmit', { prompt: '<task-notification>\n<task-id>x</task-id>\n<status>completed</status>\n</task-notification>' });
     assert.equal(await open(), 1);
     assert.equal(last().injected, true, 'the dashboard keeps it as well');
-    await send('Stop', { background_tasks: [{ id: 'y', type: 'subagent', status: 'running' }] });
+    await send('Stop', { background_tasks: [{ id: 'y', type: 'subagent', status: 'running' }], questionsSettled: true });
     assert.equal(await open(), 1);
+    assert.equal(last().questionsSettled, undefined, 'only the bridge says so');
     await call('PostToolUse', 'call-y', 'y');
+    assert.equal(await open(), 0);
+    assert.equal(last().questionsSettled, true);
+  });
+
+  it('the bridge says that a question is still open only when another agent may wait for the answer', async (t) => {
+    const f = await fixture(t);
+    let turn = 'one';
+    const send = async (hook_event_name: string, data: Record<string, unknown> = {}) => {
+      await hook(f.port, f.token, { ftown_session_id: 's1', ftown_session_source: 'env', hook_event_name, prompt_id: turn, ...data });
+      return f.events.at(-1)!;
+    };
+    const tool = async (event: string, id: string, extra = {}) => (await send(event, { tool_name: 'Bash', tool_use_id: id, ...extra })).data.questionsSettled;
+    const asks = () => send('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission' });
+    const open = async () => (await f.attention.list('s1')).events.length;
+
+    await tool('PreToolUse', 'fails');
+    await asks();
+    const failed = await send('PostToolUseFailure', { tool_name: 'Bash', tool_use_id: 'fails', error: 'exit 1' });
+    assert.equal(failed.eventName, 'PostToolUse', 'viewers know the event as the end of a tool');
+    assert.equal(failed.data.questionsSettled, true);
+
+    // Claude reports nothing after a call that a rule refuses. The entry stays, but nothing keeps the notice on the dashboard.
+    await tool('PreToolUse', 'refused by a rule');
+    await tool('PreToolUse', 'approved');
+    await asks();
+    assert.equal(await tool('PostToolUse', 'approved'), undefined);
+    assert.equal(await open(), 1);
+    // Nor after Esc. A new turn has none of the calls of the one before.
+    turn = 'two';
+    await send('UserPromptSubmit', { prompt: 'go on' });
+    await tool('PreToolUse', 'approved in two');
+    await asks();
+    assert.equal(await tool('PostToolUse', 'approved in two'), true);
+
+    // The call that runs an agent goes on as long as the agent, and is not what waits.
+    await tool('PreToolUse', 'runs x', { tool_name: 'Agent' });
+    await tool('PreToolUse', 'of x', { agent_id: 'x' });
+    await asks();
+    assert.equal(await tool('PostToolUse', 'of x', { agent_id: 'x' }), undefined);
+    assert.equal(await tool('PostToolUse', 'runs x', { tool_name: 'Agent' }), true);
+
+    // The main conversation waits while an agent works, and the other way round.
+    await tool('PreToolUse', 'main');
+    await tool('PreToolUse', 'of y', { agent_id: 'y' });
+    await asks();
+    assert.equal(await tool('PostToolUse', 'of y', { agent_id: 'y' }), false);
+    assert.equal(await tool('PostToolUse', 'main'), true);
+
+    // The call of a new agent can come before the end of a turn whose list does not have the agent yet.
+    const agents = (...ids: string[]) => ({ background_tasks: ids.map(id => ({ id, type: 'subagent', status: 'running' })) });
+    await tool('PreToolUse', 'of z', { agent_id: 'z' });
+    await tool('PreToolUse', 'of y, long', { agent_id: 'y' });
+    await send('Stop', agents('y'));
+    await asks();
+    assert.equal(await tool('PostToolUse', 'of y, long', { agent_id: 'y' }), false, 'z may wait');
+    await send('UserPromptSubmit', { prompt: 'yes' });
+
+    // z was refused and is gone: a later list no longer names it.
+    await send('Stop', agents('y', 'z'));
+    await tool('PreToolUse', 'of y again', { agent_id: 'y' });
+    await send('Stop', agents('y'));
+    await asks();
+    assert.equal(await tool('PostToolUse', 'of y again', { agent_id: 'y' }), true);
+  });
+
+  // Recorded from Claude Code 2.1.358: neither a call refused by a rule nor one that Esc ends reports an end.
+  const pre = (turn: string, id: string) => ['PreToolUse', turn, { tool_name: 'Bash', tool_use_id: id }] as const;
+  const post = (turn: string, id: string) => ['PostToolUse', turn, { tool_name: 'Bash', tool_use_id: id }] as const;
+  const says = (turn: string, prompt: string) => ['UserPromptSubmit', turn, { prompt }] as const;
+  const needs = (turn: string) => ['Notification', turn, { message: 'Claude needs your permission', notification_type: 'permission_prompt' }] as const;
+  const stops = (turn: string) => ['Stop', turn, { stop_hook_active: false, background_tasks: [], session_crons: [] }] as const;
+  for (const { name, hooks, approved, answer, inbox } of [
+    { name: 'a call refused by a rule', approved: 'toolu_ask', answer: undefined, inbox: 1,
+      hooks: [says('b8b3', 'GO-DENY'), pre('b8b3', 'toolu_deny'), pre('b8b3', 'toolu_ask'), needs('b8b3'), post('b8b3', 'toolu_ask'), pre('b8b3', 'toolu_l1'), post('b8b3', 'toolu_l1'), stops('b8b3')] },
+    { name: 'Esc on a question', approved: 'toolu_n', answer: true, inbox: 0,
+      hooks: [says('1493', 'GO-ESC'), pre('1493', 'toolu_esc'), needs('1493'), says('02fd', 'GO-NEXT'), pre('02fd', 'toolu_n'), needs('02fd'), post('02fd', 'toolu_n'), pre('02fd', 'toolu_n2'), post('02fd', 'toolu_n2'), stops('02fd')] },
+  ]) it(`after ${name} the dashboard is not told that the next, approved question still waits`, async (t) => {
+    const f = await fixture(t);
+    const open = async () => (await f.attention.list('s1')).events.length;
+    for (const [hook_event_name, prompt_id, data] of hooks) {
+      await hook(f.port, f.token, { ftown_session_id: 's1', ftown_session_source: 'env', hook_event_name, prompt_id, ...data });
+      const said = f.events.at(-1)!.data.questionsSettled;
+      assert.notEqual(said, false);
+      if (hook_event_name === 'PostToolUse' && data.tool_use_id === approved) { assert.equal(said, answer); assert.equal(await open(), inbox); }
+    }
     assert.equal(await open(), 0);
   });
 

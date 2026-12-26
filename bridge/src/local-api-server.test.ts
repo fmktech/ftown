@@ -611,7 +611,7 @@ describe('LocalApiServer durable attention ingress', () => {
     const store = new SessionStore(join(home, 'data'));
     const server = new LocalApiServer();
     await store.saveSession({ id: 's', name: 'S', command: 'test', status: 'running', bridgeId: 'machine-a', createdAt: '', updatedAt: '' });
-    class BrokenStore extends AttentionStore { override async record(): Promise<undefined> { throw new AttentionError('attention_storage_error', 'Attention history could not be persisted', 500); } }
+    class BrokenStore extends AttentionStore { override async recordDetailed(): Promise<never> { throw new AttentionError('attention_storage_error', 'Attention history could not be persisted', 500); } }
     server.setDependencies(store, {} as ProcessRunner, {} as CentrifugoClient, 'user-a');
     server.setAttentionStore(new BrokenStore((id) => store.sessionDir(id)));
     server.setAuthToken('token');
@@ -961,7 +961,7 @@ describe('LocalApiServer explicit session attention and PR metadata', () => {
     const unavailable = await api(f.port, f.token, 'POST', path, { message: 'valid' });
     assert.equal(unavailable.status, 503); assert.equal(unavailable.data.code, 'attention_not_ready');
     class BrokenStore extends AttentionStore {
-      override async record(): Promise<undefined> { throw new AttentionError('attention_storage_error', 'Attention history could not be persisted', 500); }
+      override async recordDetailed(): Promise<never> { throw new AttentionError('attention_storage_error', 'Attention history could not be persisted', 500); }
     }
     f.server.setAttentionStore(new BrokenStore((id) => f.store.sessionDir(id)));
     const failure = await api(f.port, f.token, 'POST', path, { message: 'valid' });

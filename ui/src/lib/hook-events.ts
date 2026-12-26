@@ -198,7 +198,11 @@ export function clearsManualInputNotice(
     return data.notification_type === "elicitation_complete"
       || data.notification_type === "elicitation_response";
   }
-  if (currentNotice?.type === "permission_prompt" && noQuestionLeft(eventName, data)) return true;
+  // Another agent's tool can finish while this question waits. The bridge knows which calls it can belong to; an older one does not say.
+  if (currentNotice?.type === "permission_prompt") {
+    if (typeof data.questionsSettled === "boolean") return data.questionsSettled;
+    if (noQuestionLeft(eventName, data)) return true;
+  }
   return eventName === "PostToolUse"
     || eventName === "postToolUse"
     || eventName === "postToolUseFailure";
