@@ -352,7 +352,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     {action.keeps && action.keeps.length > 0 && !done && <p>{action.keeps.join(" and ")} {action.keeps.length === 1 ? "keeps its" : "keep their"} own “{name}”. Delete it from the details.</p>}
     {nobody && <p>Choose at least one {perComputer ? "account" : <>harness{allAccounts.length > 1 && " and account"}</>}.</p>}
     {!plan && busy === "looking" && gap > 0 && <div style={{ height: gap }} />}
-    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !picking && !backup && <AccountPlan places={places} each={each} value={allowedAt} chosenAt={computer.id} />}<Plan plan={plan} nameOf={nameOf} ends={{ here: computer.name, there: other?.name }} /></div>}
+    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !picking && !backup && <AccountPlan places={places} each={each} value={allowedAt} chosenAt={computer.id} later={askLater ? later : undefined} />}<Plan plan={plan} nameOf={nameOf} ends={{ here: computer.name, there: other?.name }} /></div>}
     {blocked && !done && kind !== "diff" && <p className="skills-problem">{blocked}</p>}
     <div className="skill-buttons">
       {kind === "diff" || done || (error && !error.again) ? <>{error?.again && <button type="button" className="btn-ghost" onClick={() => void compare()}>Try again</button>}<button type="button" className="btn-ghost" onClick={leave}>Close</button></> : <>

@@ -685,6 +685,8 @@ ftown skills restore release-notes --backup <id>  # put one that was not shared 
 
 ftown skills share release-notes --all             # sync it with all your computers
 ftown skills share release-notes --bridge studio   # or only with chosen ones
+ftown skills share release-notes --bridge studio --account here:private --account studio:design   # accounts for each computer
+ftown skills share release-notes --account here:private --move    # give it to that account and take it from the others
 ftown skills diff release-notes --bridge studio    # compare the one here with the one there
 ftown skills pick release-notes studio             # after changes on both: keep that one ("here" for this one)
 ftown skills unshare release-notes                 # this computer stops syncing it; --all: every computer does
@@ -709,6 +711,8 @@ ftown skills backups clean --all --last-copies --on studio  # everything, on ano
 ```
 
 The last copy of a skill that is not on that computer any more stays unless you tick it, and then every version of that skill goes there. A folder without a readable `SKILL.md` counts as such a last copy too; ftown cannot bring it back. These always stay: what an unfinished or undone change needs, versions of a skill where you still have to choose between two, and a version that a skill on the computer is a link into. Things in the folder that ftown did not put there are not touched. If a clean-up is interrupted, each version is there whole or gone, and the next clean-up frees the rest. The computer needs ftown 0.30.138.
+
+**Accounts for each computer.** Computers can have different accounts, so you can choose them for each one: in the dashboard under **Share** or **Change sharing** with **Choose for each computer**, on the command line with `--account <computer>:<account>`. `here` is this computer, `others` stands for every computer you do not name, also ones added later; `all`, `none` and `claude/default` work as accounts. Before you say yes, the plan names the accounts of each computer, and who gets or loses the skill. An account you untick loses its link, the default account too. With `--move` (always so in the dashboard) a copy of its own in an account you did not choose goes to the backup as well, on the computer where you make the change; copies on other computers stay. A computer without a chosen account has the files but no link, and follows later edits. Two bridges that use one home folder count as one computer. Every computer on the list needs ftown 0.30.138; update an older one first or leave it out. If a computer cannot tell any more what was chosen, it changes no links and asks the others, then you.
 
 - **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name, and when the chosen computers, harnesses or accounts were changed on both: then ftown shows both choices, and you pick the right one.
 - **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, or shared again without knowing, you are asked. If you then delete it, a computer that is not on the list of the deleted skill keeps its copy as its own; the plan names it.

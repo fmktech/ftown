@@ -47,8 +47,8 @@ it("names the accounts of each computer before the yes, also when nothing was ch
   const dialog = await dialogFor("Share pdf on Laptop");
   fireEvent.click(dialog.getByRole("radio", { name: "All computers, also those added later" }));
   await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", computers: "all" }));
-  const items = await waitFor(() => { const list = dialog.getByRole("heading", { name: "Who gets it" }).nextElementSibling!; expect(list.children).toHaveLength(2); return [...list.children].map(item => item.textContent); });
-  expect(items).toEqual(["LaptopClaude: Default, Work, Private · Codex", "StudioClaude: Default, Client North"]);
+  const items = await waitFor(() => { const list = dialog.getByRole("heading", { name: "Who gets it" }).nextElementSibling!; expect(list.children).toHaveLength(3); return [...list.children].map(item => item.textContent); });
+  expect(items).toEqual(["LaptopClaude: Default, Work, Private · Codex", "StudioClaude: Default, Client North", "Computers added laterAll harnesses and accounts"]);
   expect(dialog.getByRole("button", { name: "Share" })).toBeTruthy();
 });
 
@@ -78,6 +78,7 @@ it("chooses accounts that only the other computer has; computers added later sta
   fireEvent.click(dialog.getByRole("radio", { name: "Choose for each computer" }));
   const later = dialog.getByRole("checkbox", { name: /^Computers added later/ }) as HTMLInputElement;
   expect(later.checked).toBe(false);
+  expect((await dialog.findByRole("heading", { name: "Who gets it" })).nextElementSibling!.lastElementChild!.textContent).toBe("Computers added laterNobody");
   fireEvent.click(dialog.getAllByRole("checkbox", { name: /^All on this computer/ })[1]);
   fireEvent.click(box(dialog, "Claude on Studio", "Default"));
   const all = { harnesses: "all", accounts: {} }, client = { harnesses: ["claude"], accounts: { claude: ["client"] } };
