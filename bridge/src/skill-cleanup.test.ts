@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, sy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { planCleanup } from './skill-cleanup.js';
 import { createSkillSharing, skillChangeRequest } from './skill-sharing.js';
 import { network, skill } from './skill-sync-network.test.js';
 import { skillBackupsSchema, skillCleanSchema, type SkillChangeRequest, type SkillCleanAnswer } from './skills-protocol.js';
@@ -220,6 +221,43 @@ test('another clean-up may remove the empty folder that both use, at any moment 
   const done = await yes({ last: 'all' });
   assert.deepEqual([done.done, done.goes.count, done.failed, removed], [true, 2, undefined, 2]);
   assert.deepEqual(await left(...units, cleaning), [false, false, false]);
+});
+
+test('a link in other letters than the folder on the disk counts too', async t => {
+  const { home, unit } = await computer(t);
+  const used = await unit('pdf', 40);
+  await unit('notes', 40);
+  const root = join(home, '.ftown/skill-backups');
+  for (const real of [join(home, used, 'shared'), join(home, used), join(root, 'pdf')].map(path => root + path.slice(root.length).toUpperCase())) {
+    const { answer } = await planCleanup('A', home, { what: 'all', last: 'all' }, { root, changes: new Set(), questions: new Set(), places: [{ real, path: '~/x' }], isHere: () => false }, NOW);
+    assert.deepEqual([answer.skills.map(({ name }) => name), reasons(answer)], [['notes'], [['linked', 1]]], real);
+  }
+});
+
+test('a real link in other letters, on a disk that does not tell them apart', async t => {
+  const { home, unit, clean, yes, left } = await computer(t);
+  const used = await unit('pdf', 50), newest = await unit('pdf', 40);
+  if (!await exists(join(home, '.FTOWN'))) return t.skip('this disk tells upper from lower case');
+  await mkdir(join(home, '.claude/skills'), { recursive: true });
+  const link = join(home, '.claude/skills/pdf');
+  await symlink(join(home, used, 'shared').replace('/pdf/', '/PDF/'), link);
+  t.diagnostic(`realpath gives ${(await realpath(link)).slice(home.length)}`);
+  // Only the backup has the skill: the link does not make it one that is here, so its last copy stays too.
+  const plan = await clean({});
+  assert.deepEqual([plan.goes.count, reasons(plan), plan.lastKept.bytes > 0], [0, [['linked', 1]], true]);
+  await yes({ last: 'all' });
+  assert.deepEqual(await left(used, newest), [true, false]);
+});
+
+test('two spellings of one name are one skill, in one folder or in two', async t => {
+  const { unit, clean, yes, left } = await computer(t);
+  const old = await unit('Docx', 50), young = await unit('docx', 40);
+  const plan = await clean({});
+  assert.deepEqual([plan.goes.count, plan.last.length, plan.lastTotal.count], [1, 1, 1]);
+  await yes({});
+  assert.deepEqual(await left(old, young), [false, true]);
+  assert.equal((await yes({ last: ['DOCX'] })).goes.count, 1);
+  assert.deepEqual(await left(old, young), [false, false]);
 });
 
 test('a link to a folder above the versions keeps them all', async t => {
