@@ -51,7 +51,8 @@ export function expectedConfiguration(kind) {
       user_connection_limit: 128, connection_rate_limit: 50 } : {}),
     channel_limit: legacy ? 4096 : 1024,
     queue_max_size: fly ? 8388608 : 67108864, stale_close_delay: '30s',
-    ping_interval: '10s', pong_timeout: '5s',
+    // The answer to a ping waits behind data on its way. With 5 s the relay ended slow lines that still worked.
+    ping_interval: '25s', pong_timeout: '20s',
   };
   const config = {
     client,
@@ -78,7 +79,13 @@ export function expectedConfiguration(kind) {
   };
   return config;
 }
+const seconds = value => { const match = /^(\d+)s$/.exec(value); assert.ok(match, `${value}: expected whole seconds`); return Number(match[1]); };
+/** Centrifugo does not start otherwise, but its own `checkconfig` accepts it. */
+export function assertPingLongerThanPong({ ping_interval, pong_timeout }) {
+  assert.ok(seconds(ping_interval) > seconds(pong_timeout), 'ping_interval must be greater than pong_timeout');
+}
 export function validateConfiguration(config, kind) {
+  assertPingLongerThanPong(config.client);
   assert.deepEqual(config, expectedConfiguration(kind), `${kind}: configuration differs from the reviewed security/behavior contract`);
 }
 export function assertCleanCheckconfigOutput(output) {

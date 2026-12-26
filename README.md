@@ -176,6 +176,13 @@ either bridge. Cancel with `ftown transfer cancel <receive-id>`. An unused
 invitation expires after 15 minutes. An incomplete copy is removed after two
 minutes without a block.
 
+A copy adapts to the speed of the link. It has about one second of data on the
+way at a time, so it also finishes on a slow link, and sessions and forwarded
+ports stay usable meanwhile. Beside a large upload on the same link it takes
+turns and needs longer. When the link stops completely, the copy fails
+within about two minutes and must be started again. This needs 0.30.137 or
+newer on the sending computer.
+
 The recipient checks the snapshot checksum, the file list, and each file's
 contents before installing the directory atomically. Snapshots include ordinary
 files and directories, including empty ones. Symlinks and privileged file modes
