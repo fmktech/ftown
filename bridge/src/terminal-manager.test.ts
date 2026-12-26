@@ -180,3 +180,11 @@ it('the stored screen of a shell fits a page with more rows: typing goes on at t
   assert.equal(active.getLine(active.baseY + active.cursorY)!.translateToString(true), '$ typed');
   manager.destroy('s'); page.dispose();
 });
+
+it('hands over the last screen, with output not read yet, before it lets go of a program', async () => {
+  const manager = new TerminalManager();
+  manager.write('s', 'fatal: disk full');
+  const screen = await new Promise<string>(resolve => { manager.onEnding = id => id === 's' ? resolve : undefined; manager.destroy('s'); });
+  assert.match(screen, /fatal: disk full/);
+  assert.equal(manager.has('s'), false);
+});

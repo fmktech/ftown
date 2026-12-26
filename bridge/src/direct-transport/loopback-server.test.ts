@@ -36,6 +36,7 @@ import { AddressInfo } from 'node:net';
 import WebSocket from 'ws';
 
 import { LoopbackPeerServer } from './loopback-server.js';
+import { ON_THE_WAY_BYTES, WAITING_BYTES } from './reading-pace.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
 import type { DirectMessage } from './contract.js';
 import { waitUntil } from '../wait-until.test.js';
@@ -739,6 +740,12 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     for (let i = 0; i < count; i++) seqs.push((await waitForMessage(socket) as { seq: number }).seq);
     return seqs;
   }
+  /** All output that has been sent until now: the page's own ping comes back behind it. */
+  async function soFar() {
+    const got: string[] = [];
+    socket.send(JSON.stringify({ kind: 'ping' }));
+    for (;;) { const msg = await waitForMessage(socket); if (msg.kind === 'pong') return got; got.push((msg as { data: string }).data); }
+  }
   /** Lets the page fall behind until the computer stops sending to it. */
   async function fallBehind() {
     await print(3); now += 1_100;
@@ -747,7 +754,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
   }
 
   it('never skips anything for a page that reads in time, however much is printed', async () => {
-    for (let round = 0; round < 20; round++) { await print(10); now += 900; await answer(); }
+    for (let round = 0; round < 20; round++) { await print(5); now += 900; await answer(); }
     assert.equal(h.loopback.skippingPeers(), 0);
     assert.equal(catchUps.length, 0);
   });
@@ -769,6 +776,69 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     assert.deepEqual([screen.kind, screen.data, next.data], ['output', 'now', 'after it']);
     assert.equal(next.seq, screen.seq + 1);
     assert.equal(h.loopback.skippingPeers(), 0);
+  });
+
+  it('a burst does not fill the line: what is too much waits here, and follows in order when the page has read', async () => {
+    for (let i = 0; i < 40; i++) h.loopback.sendOutput('s', `${i};${PORTION}`.slice(0, PORTION.length));
+    const got = (await soFar()).map(data => data.split(';')[0]!);
+    assert.equal(got.length, Math.ceil(ON_THE_WAY_BYTES / PORTION.length));
+    while (got.length < 40) { await answer(); const more = await soFar(); assert.ok(more.length > 0); got.push(...more.map(data => data.split(';')[0]!)); }
+    assert.deepEqual(got, Array.from({ length: 40 }, (_, i) => String(i)));
+    assert.equal(h.loopback.skippingPeers(), 0); assert.equal(catchUps.length, 0);
+  });
+
+  it('what waits here is dropped for the screen of now when the page is late, also when the program prints nothing more', async () => {
+    for (let i = 0; i < 20; i++) h.loopback.sendOutput('s', PORTION);
+    await soFar(); now += 1_100; await answer(1);
+    await waitUntil(() => h.loopback.skippingPeers() === 1);
+    await soFar(); await answer();
+    assert.deepEqual(catchUps.map(([id]) => id), ['s']);
+    catchUps[0]![1]('now');
+    assert.equal((await waitForMessage(socket) as { data: string }).data, 'now');
+  });
+
+  it('no more than a limit waits here', () => {
+    for (let bytes = 0; bytes <= WAITING_BYTES + ON_THE_WAY_BYTES + PORTION.length; bytes += PORTION.length) h.loopback.sendOutput('s', PORTION);
+    assert.equal(h.loopback.skippingPeers(), 1);
+  });
+
+  it('a page that missed the end of a program gets its last screen, although the computer has let go of it', async () => {
+    await fallBehind();
+    h.loopback.sendOutput('s', 'fatal: disk full');
+    const deliver = h.loopback.sessionEnding('s');
+    await waitUntil(() => pings() - answered === 2); await answer();
+    assert.equal(catchUps.length, 0); // nobody is left to ask
+    deliver!('last screen');
+    assert.equal((await waitForMessage(socket) as { data: string }).data, 'last screen');
+    h.loopback.sendOutput('s', 'started again');
+    assert.equal((await waitForMessage(socket) as { data: string }).data, 'started again');
+  });
+
+  it('the last screen waits until the page has read what is on its way', async () => {
+    await fallBehind();
+    h.loopback.sendOutput('s', 'fatal: disk full');
+    h.loopback.sessionEnding('s')!('last screen');
+    await waitUntil(() => pings() - answered === 2); await answer();
+    assert.equal((await waitForMessage(socket) as { data: string }).data, 'last screen');
+    assert.equal(catchUps.length, 0);
+  });
+
+  it('nobody needs the last screen of a program when every page has everything', async () => {
+    await print(1);
+    assert.equal(h.loopback.sessionEnding('s'), undefined);
+  });
+
+  it('a catch-up on a page that skips again is followed by a question', async () => {
+    await attach('t'); await waitUntil(() => pings() - answered === 1); await answer();
+    await fallBehind();
+    h.loopback.sendOutput('s', 'lost');
+    await waitUntil(() => pings() - answered === 2); await answer();
+    await print(3, 't'); now += 1_100; h.loopback.sendOutput('t', 'late'); await waitForMessage(socket);
+    await waitUntil(() => h.loopback.skippingPeers() === 1);
+    await waitUntil(() => pings() - answered === 2);
+    catchUps[0]![1]('now');
+    assert.deepEqual(await soFar(), ['now']);
+    assert.equal(pings() - answered, 3); // not only with the regular ping, up to 15 s later
   });
 
   it('a page that missed nothing gets no catch-up', async () => {

@@ -2,6 +2,10 @@
 export const ASK_AFTER_BYTES = 32 * 1024;
 /** Less than this on the way is never too much, whatever the line does. */
 export const BEHIND_BYTES = 64 * 1024;
+/** So much is on the way to a page at most, as on a normal relay line; more output waits here until the page has read. */
+export const ON_THE_WAY_BYTES = 192 * 1024;
+/** So much waits here at most. */
+export const WAITING_BYTES = 2 * 1024 * 1024;
 /** The page is behind when it reads this much later than the line's own delay explains. */
 export const BEHIND_MS = 1_000;
 
@@ -39,6 +43,9 @@ export class ReadingPace {
     const first = this.asked[0];
     return first !== undefined && this.sent - this.read >= BEHIND_BYTES && this.now() - first.at > this.delay + BEHIND_MS;
   }
+
+  /** No more should be put on the way now. */
+  get full(): boolean { return this.sent - this.read >= ON_THE_WAY_BYTES; }
 
   /** Everything written so far has been read. */
   get caughtUp(): boolean { return this.read === this.sent; }
