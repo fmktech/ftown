@@ -472,6 +472,16 @@ function eventWaiter(deps: CoordinationCliDeps, sessionId: string, timeoutSecond
   };
 }
 
+/** The board during a wait: like the wait for events, it carries on over a restart of the bridge, but not after a refusal. */
+async function fetchBoardDuringWait(deps: CoordinationCliDeps, sessionId: string, query: Parameters<typeof fetchBoard>[2]): Promise<Board> {
+  for (let unanswered = 1; ; unanswered++) {
+    try { return await fetchBoard(deps, sessionId, query); } catch (error) {
+      if ((error instanceof ApiHttpError && error.status < 500) || unanswered >= WAIT_WITHOUT_ANSWER_SECONDS) throw error;
+      await deps.sleep!(1000);
+    }
+  }
+}
+
 async function waitForBoard(
   deps: CoordinationCliDeps,
   sessionId: string,
@@ -490,13 +500,13 @@ async function waitForBoard(
   for (let page = await next(cursor); page.events.length; page = await next(cursor)) {
     cursor = page.cursor;
     eventsSinceStart.push(...page.events);
-    const board = await fetchBoard(deps, sessionId, {});
+    const board = await fetchBoardDuringWait(deps, sessionId, {});
     if (evaluateWaitCondition(condition, board, eventsSinceStart)) {
-      printBoard(deps, await fetchBoard(deps, sessionId, query), json);
+      printBoard(deps, await fetchBoardDuringWait(deps, sessionId, query), json);
       return;
     }
   }
-  printBoard(deps, await fetchBoard(deps, sessionId, query), json);
+  printBoard(deps, await fetchBoardDuringWait(deps, sessionId, query), json);
   throw new ExitError(3);
 }
 

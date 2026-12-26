@@ -369,7 +369,7 @@ program
     if (updateRestart && !preferredLocalPort) throw new Error('Update restart endpoint is missing');
     const hookPort = await localApiServer.start(preferredLocalPort);
     if (updateRestart && hookPort !== preferredLocalPort) { localApiServer.stop(); throw new Error('Update restart endpoint is unavailable'); }
-    releaseForRestart = async () => { localApiServer.stop(); };
+    releaseForRestart = () => localApiServer.close();
     writeFileSync(localPortPath, `${hookPort}\n`, { mode: 0o600 });
     console.log(`[Bridge] Local API server started on port ${hookPort}`);
     const localNonce = randomBytes(16).toString('hex');
@@ -592,7 +592,7 @@ program
         workspaceRendezvous?.close();
         workspaceBrowserGateway?.close();
         stopWorkspace?.();
-        localApiServer.stop();
+        await localApiServer.close();
         try { await nativeControl?.close(); }
         finally { await security.close(); }
       };
@@ -625,7 +625,7 @@ program
       const localIdentity = await loadOrCreateIdentity(dataDir, auth.ownerId, 'local-cli');
       const localSecurity = new BridgeSecurityService(identity, bridgeId, dataDir, { relayUserId: auth.userId, relayUrl: auth.centrifugoUrl, browserOrigin, localOrigin });
       security = localSecurity;
-      releaseForRestart = async () => { localApiServer.stop(); await localSecurity.close(); };
+      releaseForRestart = async () => { await localApiServer.close(); await localSecurity.close(); };
       await localSecurity.policy.provisionLocalEndpoint(localIdentity.endpoint);
     }
     const userId = auth.userId;
@@ -1634,7 +1634,7 @@ program
             solo.hub.stop();
           }
           // Close ingress and release pending network requests before draining their callers.
-          localApiServer.stop();
+          await localApiServer.close();
           loopbackServer.closeAll();
           addressed?.listener.stop();
           directPeers.closeAll();

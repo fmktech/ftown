@@ -2785,3 +2785,64 @@ describe('LocalApiServer port forwards', () => {
     assert.deepEqual(calls, []);
   });
 });
+
+describe('LocalApiServer mail that does not reach its reader', () => {
+  async function fixture(t: { after: (fn: () => void) => void }) {
+    const home = mkdtempSync(join(tmpdir(), 'ftown-mail-receipt-'));
+    const store = new SessionStore(join(home, 'data')), server = new LocalApiServer(), mail = new MailStore(id => store.sessionDir(id));
+    await store.saveSession({ id: 'reader', name: 'Reader', command: 'test', shellType: 'pi', status: 'running', bridgeId: 'b', createdAt: '', updatedAt: '' });
+    server.setAuthToken('token');
+    server.setDependencies(store, { isRunning: () => true } as unknown as ProcessRunner, {} as CentrifugoClient, 'user');
+    server.setMailStore(mail);
+    const port = await server.start();
+    t.after(() => { server.stop(); rmSync(home, { recursive: true, force: true }); });
+    let begin!: () => void, go!: () => void;
+    const begun = new Promise<void>(resolve => { begin = resolve; }), gate = new Promise<void>(resolve => { go = resolve; });
+    const mark = mail.markDelivered.bind(mail);
+    return { server, port, pointer: secureFixtures.get(port)!.pointer, begun, go,
+      hold: () => { mail.markDelivered = async (...args) => { mail.markDelivered = mark; begin(); await gate; return mark(...args); }; },
+      send: async (body: string) => assert.equal((await api(port, 'token', 'POST', '/api/sessions/reader/inbox', { body, from: 'x' })).status, 201),
+      read: async (wait = 0) => ((await api(port, 'token', 'GET', `/api/sessions/reader/inbox?wait=${wait}`)).data.messages as MailMessage[]).map(message => message.body),
+      unread: async () => (await mail.listUndelivered('reader')).map(message => message.body) };
+  }
+
+  for (const wait of [0, 30]) it(`goes to the next reader when the client leaves while it is marked, wait=${wait}`, async t => {
+    const f = await fixture(t), client = new AbortController();
+    if (!wait) await f.send('a');
+    f.hold();
+    const left = assert.rejects(apiResponse(f.pointer, 'GET', `/api/sessions/reader/inbox?wait=${wait}`, undefined, undefined, client.signal));
+    const sending = wait ? (async () => {
+      const { mailWaiters } = (f.server as unknown as { mail: { mailWaiters: Map<string, unknown> } }).mail;
+      await waitUntil(() => mailWaiters.has('reader'));
+      await f.send('a');
+    })() : undefined;
+    await f.begun;
+    client.abort();
+    await left;
+    f.go();
+    await sending;
+    assert.deepEqual(await f.read(5), ['a']);
+    assert.deepEqual(await f.unread(), []);
+  });
+
+  it('arrives in several answers when it is too much for one', async t => {
+    const f = await fixture(t), bodies = Array.from({ length: 6 }, (_, index) => String(index) + 'x'.repeat(60_000));
+    for (const body of bodies) await f.send(body);
+    const got = [...await f.read(), ...await f.read()];
+    assert.deepEqual(got, bodies);
+    assert.deepEqual(await f.read(), []);
+  });
+
+  it('arrives before the server closes', async t => {
+    const f = await fixture(t);
+    await f.send('a');
+    f.hold();
+    const reading = f.read();
+    await f.begun;
+    const closing = f.server.close();
+    f.go();
+    assert.deepEqual(await reading, ['a']);
+    await closing;
+    assert.deepEqual(await f.unread(), []);
+  });
+});

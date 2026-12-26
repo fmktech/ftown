@@ -611,3 +611,23 @@ for (const before of [true, false]) test(`status set and clear use the session o
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ['PUT /api/sessions/other-1/card', 'DELETE /api/sessions/other-1/card', 'GET /api/sessions/other-1/card']);
   assert.deepEqual(JSON.parse(out[1]), { ok: true }, '--json has the same fault');
 });
+
+test('board --wait carries on over a restart that begins after the event or at the end, but not after a refusal nor without end', async () => {
+  const run = async (events: boolean, answer: (board: number) => unknown) => {
+    let mono = 0, boards = 0;
+    const h = harness(({ path }) => {
+      if (path.includes('/events')) return events ? page([makeEvent(5)], 5) : page([], 4);
+      return answer(++boards);
+    });
+    h.deps.monotonicNow = () => mono; h.deps.sleep = async ms => { mono += ms; };
+    const code = await runBoard(['--wait', '--until', 'any-change', '--timeout', '30'], h.deps);
+    return { code, boards, err: h.err.join() };
+  };
+  const board = makeBoard([], 4), away = () => { throw new Error('fetch failed'); };
+  assert.equal((await run(true, n => n === 1 ? board : n < 20 ? away() : board)).code, 0);
+  assert.equal((await run(false, n => n === 1 ? board : n < 20 ? away() : board)).code, 3);
+  const gone = await run(true, n => n === 1 ? board : away());
+  assert.deepEqual([gone.code, gone.boards], [1, 61]); assert.match(gone.err, /fetch failed/);
+  const first = await run(true, away);
+  assert.deepEqual([first.code, first.boards], [1, 1]);
+});
