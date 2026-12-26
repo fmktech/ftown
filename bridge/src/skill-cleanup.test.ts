@@ -211,6 +211,36 @@ test('a clean-up that is interrupted anywhere leaves whole versions or none, and
   }
 });
 
+test('another clean-up may remove the empty folder that both use, at any moment between two versions', async t => {
+  const { home, unit, yes, left, hooks } = await computer(t);
+  const units = [await unit('one', 40), await unit('two', 41)];
+  let removed = 0;
+  // The first version is out and deleted by the other one, which then takes the empty folder away.
+  hooks.step = async step => { if (step === 'clean-moving') { await rm(join(home, cleaning), { recursive: true }); removed++; } };
+  const done = await yes({ last: 'all' });
+  assert.deepEqual([done.done, done.goes.count, done.failed, removed], [true, 2, undefined, 2]);
+  assert.deepEqual(await left(...units, cleaning), [false, false, false]);
+});
+
+test('a link to a folder above the versions keeps them all', async t => {
+  const { home, write, unit, clean } = await computer(t);
+  await unit('pdf', 50); await unit('pdf', 40);
+  await write('.ftown/skill-backups/pdf/SKILL.md', md('pdf', 'by hand'));
+  await mkdir(join(home, '.claude/skills'), { recursive: true });
+  await symlink(join(home, '.ftown/skill-backups/pdf'), join(home, '.claude/skills/pdf'));
+  const plan = await clean({ last: 'all' });
+  assert.deepEqual([plan.goes.count, reasons(plan)], [0, [['linked', 2]]]);
+});
+
+test('a version with a file that cannot be read is not the newest one, also when the list ignores that file', async t => {
+  const { home, write, unit, yes, left } = await computer(t);
+  await write('.claude/skills/pdf/SKILL.md', md('pdf', 'now'));
+  const oldest = await unit('pdf', 60), older = await unit('pdf', 50), young = await unit('pdf', 40, { 'shared/SKILL.md': md('pdf', 'x'), 'shared/node_modules/a.js': 'x' });
+  await chmod(join(home, young, 'shared/node_modules/a.js'), 0o000);
+  await yes({ what: 'previous' });
+  assert.deepEqual(await left(oldest, older, young), [false, true, true]);
+});
+
 test('the answer does not wait long for the deleting, and another change can run meanwhile', async t => {
   let go!: () => void;
   const waits = new Promise<void>(resolve => { go = resolve; });

@@ -208,7 +208,11 @@ export async function moveOut({ goes, home }: CleanupPlan, checkpoint: (step: st
   for (const { path } of goes) {
     await checkpoint('clean-moving');
     // A link could lead anywhere.
-    for (const folder of [root, cleaning]) if (!await isFolder(folder)) throw new SkillRefused(`${shown(folder)} is not a folder of its own. Nothing more was deleted`);
+    for (const folder of [root, cleaning]) {
+      // Another clean-up that is ready takes the empty folder away.
+      if (folder === cleaning) await mkdir(cleaning, { mode: 0o700 }).catch(() => undefined);
+      if (!await isFolder(folder)) throw new SkillRefused(`${shown(folder)} is not a folder of its own. Nothing more was deleted`);
+    }
     if (!await isFolder(dirname(path)) || !await isFolder(path)) { failed.push({ path: shown(path), text: 'it is not there any more' }); continue; }
     const to = join(cleaning, randomUUID());
     try { await rename(path, to).catch(async error => { if (code(error) !== 'EACCES' && code(error) !== 'EPERM') throw error; await allow(path); await rename(path, to); }); }
