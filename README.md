@@ -176,6 +176,13 @@ either bridge. Cancel with `ftown transfer cancel <receive-id>`. An unused
 invitation expires after 15 minutes. An incomplete copy is removed after two
 minutes without a block.
 
+A copy adapts to the speed of the link. It has about one second of data on the
+way at a time, so it also finishes on a slow link, and sessions and forwarded
+ports stay usable meanwhile. Beside a large upload on the same link it takes
+turns and needs longer. When the link stops completely, the copy fails
+within about two minutes and must be started again. This needs 0.30.137 or
+newer on the sending computer.
+
 The recipient checks the snapshot checksum, the file list, and each file's
 contents before installing the directory atomically. Snapshots include ordinary
 files and directories, including empty ones. Symlinks and privileged file modes
@@ -694,9 +701,9 @@ What a change replaces goes to `~/.ftown/skill-backups`. The Skills page lists t
 Nothing leaves a computer until you share a skill with others. With `--all`, a computer you add later gets it too. After that, an edit made on any of these computers reaches the others by itself, **new and changed scripts included**, so a script changed on one computer can then run on all of them. An edit travels when it has been unchanged for about half a minute. `ftown skills list` shows who changed a skill last, which scripts that brought, and how each computer stands. To take back an edit, share again with `--from` and a folder from the backups.
 
 - **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name, and when the chosen computers, harnesses or accounts were changed on both: then ftown shows both choices, and you pick the right one.
-- **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, or shared again without knowing, you are asked.
+- **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, or shared again without knowing, you are asked. If you then delete it, a computer that is not on the list of the deleted skill keeps its copy as its own; the plan names it.
 - **Taken off the list:** a computer you take off keeps its copy as its own and gets nothing more, until you put it on the list again. Its list says since when, and who shares the skill. A computer that was never on the list hears nothing of the skill.
-- **Lost record:** if a computer loses `~/.ftown/shared-skills.json` or gets an old one back, its files are not replaced without a question. Share the skill again there and pick. If its copy equals the one of another computer, there is nothing to ask: it joins again, later edits arrive by themselves, and the copy before is in the backups. After restoring `~/.ftown` from a backup, let the computer connect to the others once before you edit shared skills. If it is edited before that, at least as often as the backup is behind, ftown cannot see that the record is old, and an edit can be replaced without a question. It is then in `~/.ftown/skill-backups`.
+- **Lost record:** if a computer loses `~/.ftown/shared-skills.json` or gets an old one back, its files are not replaced without a question. Share the skill again there and pick. If its copy equals the one of another computer, there is nothing to ask: it joins again, later edits arrive by themselves, and the copy before is in the backups. This also holds when you edit skills on the old copy before it reaches the others, when the whole disk was set back, and when two bridges use the home folder. Two limits: every computer involved needs ftown 0.30.137, and a computer that was away for more than 16 changes made on one computer after the restore can still take the newest one without a question. What it had is then in `~/.ftown/skill-backups`.
 - **How it travels:** only between paired computers that may control each other, over their direct encrypted connection, never through the relay. The connection may run through another of your computers, which cannot read it. Both need ftown 0.30.129; an older one is named and skipped.
 - **`--bridge` and `--on`:** with `share`, `--bridge` names the computers that get the skill of this one; with `diff`, the computer to compare with. In 0.30.125 both commands ran on that computer instead. To run a change there, use `--on studio`.
 - **What stays:** `.git`, `node_modules` and other ignored files are not sent, and each computer keeps its own. Two computers that use one home folder, for example on a network disk, do not sync with each other.

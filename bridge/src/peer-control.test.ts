@@ -19,6 +19,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cleanup, PeerConnection } from 'node-datachannel';
+import { FolderTransfers } from './folder-transfer.js';
 import { LocalApiServer } from './local-api-server.js';
 import { createSkillService } from './skill-inventory.js';
 import { INSTRUCTIONS_LOCAL, INSTRUCTIONS_SYNC, INSTRUCTIONS_WIRE } from './instructions-protocol.js';
@@ -45,7 +46,7 @@ import { SessionStore } from './session-store.js';
 import type { ProcessRunner } from './process-runner.js';
 import type { CentrifugoClient } from './centrifugo-client.js';
 import { append, bridge, NOW, T0, world, type Chain, type World } from './peer-fixtures.test.js';
-import { PeerLinkError, PeerLinks, peerLinkChannel, type LinkDataChannel, type LinkPeerConnection, type PeerDialResult } from './peer-link.js';
+import { PeerLinkError, PeerLinks, peerLinkChannel, type ExchangeWait, type LinkDataChannel, type LinkPeerConnection, type PeerDialResult } from './peer-link.js';
 
 const CHANNEL = (w: World) => `commands:rpc#${w.root.accountId}`;
 
@@ -1141,6 +1142,7 @@ function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper
     tunnels: [] as { to: string; via: readonly string[]; signal: AbortSignal }[],
     exchanges: [] as Record<string, unknown>[],
     /** How long each of `exchanges` stays valid, and how long its answer is awaited. */
+    waits: [] as { signedMs: unknown; wait: ExchangeWait | undefined }[],
     budgets: [] as { ttlMs: number | undefined; timeoutMs: number; silentMs: number | undefined }[],
     frames: [] as unknown[][],
   };
@@ -1158,9 +1160,11 @@ function scripted(t: TestContext, { rendezvous = true, roster = ['desk', 'helper
     ensureLan: () => { s.calls.push('lan'); return s.lan(); },
     ensure: (_peer, _signal, options) => { s.calls.push(`direct ${options?.discovery}`); return s.direct(); },
     sendBinary: async (...args) => { s.frames.push(args); },
-    exchange: async (_id, packet, timeoutMs, closeOnTimeout, silentMs) => {
+    handedOver: (id, sealedFor) => id === 'desk' ? { tunnel: 7, better: 8 }[sealedFor] ?? null : null,
+    exchange: async (_id, packet, timeoutMs, closeOnTimeout, silentMs, wait) => {
       const { purpose, channel: sealedFor, body, ttlMs } = packet as any;
       s.budgets.push({ ttlMs, timeoutMs, silentMs });
+      s.waits.push({ signedMs: body.data?.timeoutMs, wait });
       s.exchanges.push({ purpose, channel: sealedFor, closeOnTimeout,
         ...(purpose === 'application' ? { method: body.route.method, path: body.route.path, body: body.data.body } : {}) });
       if (purpose === 'hello') {
@@ -1502,6 +1506,146 @@ limited('an open port request travels only on the link it names, forwarded or no
   assert.equal(getEventListeners(signal, 'abort').length, 0);
   await assert.rejects(control.portRequest('unlisted', 'tunnel', body, signal), (error: unknown) => error instanceof PeerLinkError && error.reason === 'unsent');
   assert.equal(s.exchanges.length, 3);
+});
+
+limited('a request of a folder copy keeps its short life, waits minutes for its answer and never closes the link by its own timeout', async t => {
+  const { s, control } = scripted(t);
+  t.mock.method(performance, 'now', () => 0);
+  const { signal } = new AbortController();
+  s.forwarded = 'tunnel';
+  s.physical = 'better';
+  assert.equal((await control.directHttp('desk', TRANSFER_WIRE, { action: 'flush' }, 'tunnel', signal)).status, 200);
+  assert.equal((await control.directHttp('desk', TRANSFER_WIRE, { action: 'cancel' })).status, 200);
+  assert.deepEqual(s.exchanges.map(({ purpose, channel, closeOnTimeout }) => [purpose, channel, closeOnTimeout]),
+    [['hello', 'tunnel', false], ['application', 'tunnel', false], ['application', 'better', false]]);
+  const patient = { timeoutMs: 300_000, silentMs: 60_000 };
+  assert.deepEqual(s.budgets, [{ ...patient, ttlMs: undefined }, { ...patient, ttlMs: TRANSFER_REQUEST_TTL_MS }, { timeoutMs: 20_000, silentMs: undefined, ttlMs: TRANSFER_REQUEST_TTL_MS }]);
+  // The recipient refuses more than 60 s in the request itself.
+  assert.deepEqual(s.waits, [{ signedMs: undefined, wait: { repeat: true } }, { signedMs: 15_000, wait: { repeat: true, signal } }, { signedMs: 15_000, wait: undefined }]);
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+});
+
+limited('a handshake that took longer than a request may wait does not stop the copy request behind it', async t => {
+  const { s, control } = scripted(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  s.physical = 'own';
+  s.welcomed = Promise.resolve().then(() => { now = 40_000; });
+  assert.equal((await control.directHttp('desk', TRANSFER_WIRE, {}, 'own', new AbortController().signal)).status, 200);
+});
+
+limited('a copy learns what everybody handed to the link it began on', async t => {
+  const { s, control } = scripted(t);
+  s.physical = 'better';
+  assert.deepEqual([control.handedOver('desk', 'tunnel'), control.handedOver('Desk', 'better'), control.handedOver('desk', 'gone')], [7, 8, null]);
+});
+
+limited('a copy request and an ordinary one do not share a handshake, whose waits differ', async t => {
+  const { s, control } = scripted(t);
+  s.physical = 'own';
+  s.welcomed = new Promise(() => {});
+  const { signal } = new AbortController();
+  for (const request of [() => control.directHttp('desk', TRANSFER_WIRE, {}, 'own', signal), () => control.directHttp('desk', TRANSFER_WIRE, {}, 'own', signal),
+    () => control.directHttp('desk', TRANSFER_WIRE, {}), () => control.directHttp('desk', PROJECT_DIRECTORY, {})]) void request().catch(() => {});
+  await turn();
+  assert.deepEqual(s.budgets.map(({ timeoutMs, silentMs }) => [timeoutMs, silentMs]).sort(), [[15_000, undefined], [300_000, 60_000]]);
+});
+
+limited('a copy request refused as expired is signed again while the link is slow, for five minutes, and once when the refusal came quickly', async t => {
+  for (const [name, waitsMs, sent] of [['slow', 50_000, 6], ['quick', 5_000, 2], ['just within its life', 19_999, 2], ['just after it', 20_000, 15]] as const) {
+    const { s, control } = scripted(t);
+    let now = 0;
+    const clock = t.mock.method(performance, 'now', () => now);
+    s.physical = 'own';
+    s.status = () => 403;
+    s.reply = () => { now += waitsMs; return { error: 'expired', code: 'expired', outcomeUnknown: false }; };
+    assert.equal((await control.directHttp('desk', TRANSFER_WIRE, {}, 'own', new AbortController().signal)).status, 403);
+    assert.equal(s.exchanges.length - 1, sent, name);
+    clock.mock.restore();
+  }
+});
+
+limited('a copy request with any other answer, or none, is sent once', async t => {
+  for (const [status, code] of [[500, 'expired'], [403, 'permission_denied'], [400, undefined], [200, 'expired']] as const) {
+    const { s, control } = scripted(t);
+    s.physical = 'own';
+    s.status = () => status;
+    s.reply = () => ({ code });
+    assert.equal((await control.directHttp('desk', TRANSFER_WIRE, {}, 'own', new AbortController().signal)).status, status);
+    assert.equal(s.exchanges.length, 2);
+  }
+  const { s, control } = scripted(t);
+  s.physical = 'own';
+  s.answered = Promise.reject(new PeerLinkError('lost'));
+  await assert.rejects(control.directHttp('desk', TRANSFER_WIRE, {}, 'own', new AbortController().signal), (error: unknown) => error instanceof PeerLinkError && error.reason === 'lost');
+  assert.equal(s.exchanges.length, 2);
+});
+
+limited('an abort ends the wait of a copy request at once, also during the handshake', async t => {
+  for (const waits of ['welcomed', 'answered'] as const) {
+    const { s, control } = scripted(t);
+    s.physical = 'own';
+    s[waits] = new Promise(() => {});
+    const abort = new AbortController();
+    const asked = assert.rejects(control.directHttp('desk', TRANSFER_WIRE, {}, 'own', abort.signal), /stopped/);
+    await turn();
+    abort.abort(new Error('stopped'));
+    await asked;
+    assert.equal(s.exchanges.length, waits === 'welcomed' ? 1 : 2);
+  }
+});
+
+test('a real recipient runs nothing of a copy request that came too late, and each step once when it is signed again', { timeout: 30_000 }, async t => {
+  const w = await world();
+  const studio = await bridge(t, w, w.studio, w.both), desk = await bridge(t, w, w.desk, w.both);
+  const pairId = randomUUID(), channel = peerLinkChannel(desk.bridgeId, pairId);
+  const dir = await mkdtemp(join(tmpdir(), 'ftown-transfer-late-'));
+  const ran: string[] = [], refused: string[] = [];
+  const recipient = new FolderTransfers({ resolve: () => ({ bridgeId: studio.bridgeId, endpoint: studio.endpoint }) } as unknown as PeerControl);
+  const serve = async (message: VerifiedApplication): Promise<ApplicationJson> => {
+    const { body } = message.application.data as { body: { action: string } };
+    ran.push(body.action);
+    return { status: 200, body: await recipient.wire(message.principal.endpoint.id, body, channel) as unknown as ApplicationJson };
+  };
+  let late = false;
+  const direct = {
+    channel: () => channel, ensure: async () => true,
+    sendBinary: async (_id: string, frame: Buffer) => { recipient.binary(studio.endpoint.id, channel, frame); },
+    exchange: async (_id: string, packet: SecureEnvelope) => {
+      // Every request but the handshake arrives one second after the end of its life, and then once more in time.
+      late = packet.purpose === 'application' && !late;
+      const before = ran.length;
+      Object.assign(desk, { now: () => NOW + (late ? TRANSFER_REQUEST_TTL_MS + 1_000 : 0) });
+      const answer = await executeSecurePacket(desk, packet, { transport: 'bridge-link', channel, bridgeId: desk.bridgeId, pairId }, serve);
+      if (late) { assert.equal(ran.length, before, 'nothing ran'); refused.push(packet.messageId); }
+      return answer;
+    },
+  } as unknown as PeerDirect;
+  const sender = new FolderTransfers(new PeerControl(studio, relay(w, desk, echo), direct));
+  t.after(async () => { await sender.close(); await recipient.close(); await rm(dir, { recursive: true, force: true }); });
+  const source = join(dir, 'source'), destination = join(dir, 'copy');
+  await mkdir(source);
+  await writeFile(join(source, 'data'), randomBytes(500_000));
+  const { id } = await recipient.local({ action: 'receive', bridge: 'studio', path: destination }) as { id: string };
+  await sender.local({ action: 'send', bridge: 'Desk', path: source, id });
+  let status: { state: string; error?: string };
+  do { await turn(); status = await sender.local({ action: 'status', id }) as typeof status; } while (['connecting', 'copying', 'verifying', 'installing'].includes(status.state));
+  assert.equal(status.state, 'installed', status.error);
+  assert.deepEqual(await readFile(join(destination, 'data')), await readFile(join(source, 'data')));
+  const steps = ran.filter(action => action !== 'status');
+  assert.deepEqual([steps[0], steps.at(-1), steps.filter(action => action === 'verify').length, new Set(steps.slice(1, -1))], ['begin-binary', 'verify', 1, new Set(['flush'])]);
+  assert.equal(refused.length, ran.length);
+});
+
+test('an answer that comes after its request gave up runs nothing and gets no reply', async t => {
+  const w = await world();
+  const studio = await bridge(t, w, w.studio, w.both), desk = await bridge(t, w, w.desk, w.both);
+  const pairId = randomUUID(), [there, here] = [desk, studio].map(end => ({ transport: 'bridge-link' as const, channel: peerLinkChannel(end.bridgeId, pairId), bridgeId: end.bridgeId, pairId }));
+  const answers: SecureEnvelope[] = [];
+  const peers = new PeerControl(studio, relay(w, desk, echo), { channel: () => there.channel, ensure: async () => true,
+    exchange: async (_id, packet) => { const answer = await executeSecurePacket(desk, packet, there, echo); answers.push(answer); return answer; } });
+  assert.equal((await peers.http('Desk', 'GET', '/api/sessions')).status, 200);
+  for (const answer of answers) await assert.rejects(executeSecurePacket(studio, answer, here, async () => assert.fail('An answer was run')));
 });
 
 limited('an open port request aborted before it was sent ends at once and is never sent', async t => {

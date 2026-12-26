@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { assertCleanCheckconfigOutput, checkConfigurations, CONFIGURATIONS, IMAGE_REFERENCES, validateConfiguration } from './check-centrifugo-config.mjs';
+import { assertCleanCheckconfigOutput, assertPingLongerThanPong, checkConfigurations, CONFIGURATIONS, IMAGE_REFERENCES, validateConfiguration } from './check-centrifugo-config.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const load = kind => JSON.parse(readFileSync(join(root, CONFIGURATIONS[kind]), 'utf8'));
 
@@ -44,10 +44,15 @@ for (const [name, change] of [
   ['workspace channel grants bypassed', c => { c.channel.namespaces[0].allow_publish_for_client = true; }],
   ['workspace history enabled', c => { c.channel.namespaces[0].history_size = 10; }],
   ['account channel restored', c => { c.channel.namespaces.push({ name: 'bridges', allow_user_limited_channels: true }); }],
+  ['an answer limit that ends slow lines', c => { c.client.ping_interval = '10s'; c.client.pong_timeout = '5s'; }],
   ['unnamespaced account subscriptions allowed', c => { c.channel.without_namespace.allow_user_limited_channels = true; }],
 ]) test(`rejects ${name}`, () => {
   const config = load('fly'); change(config);
   assert.throws(() => validateConfiguration(config, 'fly'));
+});
+test('the ping interval must be longer than the time for its answer', () => {
+  assertPingLongerThanPong({ ping_interval: '25s', pong_timeout: '20s' });
+  for (const ping_interval of ['10s', '20s']) assert.throws(() => assertPingLongerThanPong({ ping_interval, pong_timeout: '20s' }), /must be greater/);
 });
 test('unknown-key warnings fail even when upstream checkconfig exits successfully', () => {
   assertCleanCheckconfigOutput('config successfully validated');
