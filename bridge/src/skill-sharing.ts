@@ -48,7 +48,7 @@ export interface SharedSync {
   /** The versions this computer has. An edit counts once it was the same in two looks some time apart, with `now` right away, and with `look` never: that writes nothing. */
   current(edits?: 'settled' | 'now' | 'look'): Promise<Pick<SkillListing, 'place' | 'problems'> & { skills: OwnVersion[] }>;
   /** Before what another computer says is believed: when it knows higher numbers of this one, the record here is an old one, and these numbers must not be used again. */
-  heard(skills: SkillVersion[], /** Other bridges that use this home folder: their numbers are numbers of this record, too. */ mates?: readonly string[]): Promise<void>;
+  heard(skills: SkillVersion[], /** Other bridges that use this home folder: their numbers are numbers of this record, too. */ mates?: readonly string[], /** Choices for each computer that may be the lost one of a skill here. */ passed?: ReadonlyMap<string, readonly Reach[]>): Promise<void>;
   /** The other bridges that use this home folder, and the ones that were found to use another one: all of a home have one choice of accounts. */
   home(mates: readonly string[], apart: readonly string[]): Promise<void>;
   take(from: string, theirs: SkillVersion, files: SkillTree | null): Promise<Taken>;
@@ -646,7 +646,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const anew = Object.values(synced.keys ?? {}).some(key => synced.version[key]);
     return { ...versionOf(name, synced), ...(synced.before && { before: synced.before }), ...(synced.retired && (anew ? { retired: synced.retired } : { stale: synced.retired })), ...(synced.state === 'out' && synced.off && { off: synced.off }) };
   };
-  async function heard(skills: SkillVersion[], mates: readonly string[] = []): Promise<void> {
+  async function heard(skills: SkillVersion[], mates: readonly string[] = [], passed: ReadonlyMap<string, readonly Reach[]> = new Map()): Promise<void> {
     const ids = [bridgeId, ...mates];
     /** Keys of this computer that they count higher than the record here, and that it does not know as retired. */
     const old = (record: SharedRecord) => skills.flatMap(({ name, version }) => {
@@ -665,7 +665,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const found = (record: SharedRecord) => [...new Set(skills.map(({ name }) => name))].flatMap(name => {
       const synced = syncedAs(record, name);
       if (synced?.state !== 'shared' || choiceOfVersion(synced).kind !== 'lost') return [];
-      const { reach } = withReach(synced, [...synced.before ?? [], ...skills.flatMap(theirs => theirs.name === name ? knownReach(theirs) : [])]);
+      const { reach } = withReach(synced, [...synced.before ?? [], ...skills.flatMap(theirs => theirs.name === name ? knownReach(theirs) : []), ...passed.get(name) ?? []]);
       return reach ? [{ name, reach }] : [];
     });
     const before = await readRecord(home);

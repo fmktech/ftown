@@ -65,6 +65,11 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   /** For each place the choices that nobody replaced who knew of them. */
   const last = (target: string) => { const all = events.filter(event => event.target === target); return all.filter(event => !all.some(other => other !== event && covers(other.version, event) && !(other.key === event.key && other.n === event.n))); };
   const contested = () => ['rest', ...ids].filter(target => last(target).some((event, _, all) => !sameValue(event.value, all[0].value)));
+  /** The same for two versions that meet: what a third computer chose later settles nothing between these two before they hear of it. */
+  const contestedBy = (a: Record<string, number>, b: Record<string, number>) => {
+    const only = (one: typeof a, other: typeof a, target: string) => { const known = events.filter(event => event.target === target && covers(one, event)); return known.filter(event => !covers(other, event) && !known.some(later => later !== event && covers(later.version, event) && !(later.key === event.key && later.n === event.n))); };
+    return ['rest', ...ids].filter(target => only(a, b, target).some(mine => only(b, a, target).some(theirs => !sameValue(mine.value, theirs.value))));
+  };
   /** What each bridge counted last, read before anything else can change it. */
   const counted: Record<string, { key: string; n: number; version: Record<string, number> }> = {};
   net.hooks.step = async (id: string, step: string) => {
@@ -134,7 +139,10 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     const states = await Promise.all(ids.map(async id => (await net[id].sync())?.states ?? []));
     const open = states.flat().filter((state: any) => state.state === 'conflict'), about = open.filter((state: any) => state.reach);
     const apart = contested();
-    if (about.length && !apart.length) fail(`a question about the choice, and nobody chose apart: ${JSON.stringify(about)}`);
+    for (const [index, list] of states.entries()) for (const state of list as any[]) if (state.state === 'conflict' && state.reach) {
+      const between = contestedBy(all[index]!.version, (await entry(state.id))!.version);
+      if (!between.length) fail(`${ids[index]} asks about the choice of ${state.id}, and nobody chose apart: ${JSON.stringify(state)}`);
+    }
     if (!about.length && apart.length) fail(`two people chose differently for ${apart} without a question`);
     if (!open.length) {
       for (const [index, one] of all.entries()) {
@@ -152,7 +160,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     if (about.length) used.asked++;
     const who = ids.findIndex((_, index) => states[index].some((state: any) => state.state === 'conflict')), other = states[who].find((state: any) => state.state === 'conflict').id;
     const named = about.length ? new Set(states[who].flatMap((state: any) => state.choices?.flatMap((choice: any) => choice.for.length ? choice.for : ['rest']) ?? [])) : new Set();
-    if (about.length) for (const target of named) if (target !== 'D' && !apart.includes(target as string)) fail(`asked about ${target}, and only ${apart} were chosen apart`);
+    if (about.length) for (const target of named) if (target !== 'D' && !apart.includes(target as string) && !states[who].some((state: any) => state.reach && contestedBy(all[who]!.version, all[ids.indexOf(state.id)]?.version ?? {}).includes(target as string))) fail(`asked about ${target}, and only ${apart} were chosen apart`);
     const pick = random(2) ? 'here' : other;
     await net[ids[who]].pick(pick); log.push(`${ids[who]} picks ${pick}`);
     // The answer is the last word on what it was about; everything else must still count.

@@ -170,6 +170,33 @@ test('an edit from an older computer that knows only an earlier choice joins the
   assert.deepEqual((await reachIn(B)).reach, (await reachIn(A)).reach);
 });
 
+test('an earlier choice that only one computer still knows is told to the others: nobody is asked about it', async t => {
+  const { A, B, C, away, old, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share(['B', 'C'], on({ C: claude('home') }, none));
+  await rounds();
+  // C never sees this choice, only the one after it.
+  away.add('C');
+  await A.share(undefined, on({ A: claude('private') }));
+  await rounds();
+  away.add('B'); old.add('B');
+  await B.restart(async () => { const file = join(B.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); });
+  await B.edit('by B'); await B.serve('A', { action: 'list' }); await B.serve('A', { action: 'list' });
+  await A.share(undefined, on({ B: claude('client') }));
+  await A.edit('by A'); await A.serve('B', { action: 'list' }); await A.serve('B', { action: 'list' });
+  away.delete('C');
+  await rounds();
+  away.clear();
+  await rounds();
+  const asked = async (one: typeof A, id: string) => (await one.sync())?.states?.filter(state => state.id === id).map(({ state, reach }) => [state, reach]);
+  // The files were changed twice, so there is a question, but the accounts are no part of it.
+  assert.deepEqual([await asked(A, 'B'), await asked(C, 'B')], [[['conflict', undefined]], [['conflict', undefined]]]);
+  // After its update B finds its choice again, too.
+  old.clear();
+  await rounds();
+  assert.equal((await reachIn(B)).reach.on.length, 2);
+  assert.deepEqual(await asked(B, 'C'), [['conflict', undefined]]);
+});
+
 test('a choice is sent once to each computer, and again to one that lost it', async t => {
   const { A, B, hooks, rounds } = await net(t, 'A', 'B');
   let sent = 0;

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { writeJson } from './shared-skills-record.js';
 import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
-import { allowedHere, allowedOf, askedChoices, choiceOfVersion, knownReach, markerIn, perComputer, reachesAccount, withReach } from './skill-reach.js';
+import { allowedHere, allowedOf, askedChoices, choiceOfVersion, knownReach, marker, markerIn, perComputer, reachesAccount, withReach, type Reach } from './skill-reach.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
 import { compareCounters, decide, endedApart, isFor, isHidden, joinSettings, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, placeSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
@@ -140,16 +140,25 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     const { reach, ...rest } = skill;
     return knownReach(skill) && has.get(id)?.get(skill.name) === markerIn(skill.accounts) ? { ...rest, reachKnown: true } : skill;
   });
+  /** The choices that each computer passed on for others, by skill. */
+  const passed = new Map<string, Map<string, Reach[]>>();
+  /** Choices of versions whose own computer could not send them: whoever is told may never have seen them, and would ask about them. */
+  const toPass = async (name: string, mark: string | undefined): Promise<Reach[]> => {
+    const found = [...await known()].flatMap(([id, { skills }]) => { const reach = skills.filter(skill => skill.name === name).map(knownReach)[0]; return reach && marker(reach) !== mark && has.get(id)?.get(name) !== marker(reach) ? [[marker(reach), reach] as const] : []; });
+    return [...new Map(found).values()].slice(0, 20);
+  };
   /** What a computer says about itself, unless it has said something newer. */
   async function believe(peer: SyncPeer, statement: Said): Promise<void> {
     const before = latest.get(peer.bridgeId);
     if (before?.run === statement.run && before.turn > statement.turn) return;
     has.set(peer.bridgeId, new Map(statement.skills.flatMap(skill => { const mark = skill.reachKnown || knownReach(skill) ? markerIn(skill.accounts) : undefined; return mark ? [[skill.name, mark] as const] : []; })));
-    const said = { ...statement, skills: statement.skills.map(({ reachKnown: _known, ...skill }): OwnVersion => skill) };
+    const said = { ...statement, skills: statement.skills.map(({ reachKnown: _known, passed: _passed, ...skill }): OwnVersion => skill) };
+    passed.set(peer.bridgeId, new Map(statement.skills.flatMap(({ name, passed }) => passed ? [[name, passed] as const] : [])));
+    const brought = (name: string) => [...passed.values()].flatMap(skills => skills.get(name) ?? []);
     const others = [...(await known()).values()].flatMap(other => other.skills), own = said.skills.some(skill => choiceOfVersion(skill).kind === 'lost') ? (await sharing.sync.current('look')).skills : [];
     // The same for a choice for each computer, which an ftown before 0.30.138 drops.
-    const skills = withMarks(said.skills, others).map(skill => withReach(skill, [...others, ...own].filter(other => other.name === skill.name).flatMap(other => [knownReach(other), ...(other as OwnVersion).before ?? []])));
-    await sharing.sync.heard(skills, await mates());
+    const skills = withMarks(said.skills, others).map(skill => withReach(skill, [...others, ...own].filter(other => other.name === skill.name).flatMap(other => [knownReach(other), ...(other as OwnVersion).before ?? []]).concat(brought(skill.name))));
+    await sharing.sync.heard(skills, await mates(), new Map(skills.map(({ name }) => [name, brought(name)])));
     latest.set(peer.bridgeId, { run: said.run, turn: said.turn });
     await hear(peer, { contact: 'ok', text: undefined, mate: undefined, skills, problems: said.problems, place: said.place });
     await tellHome();
@@ -181,7 +190,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   /** What one computer is told: nothing of a skill that is not for it, except that it was taken off the list. */
   async function saidTo(id: string, own: Said): Promise<Said> {
     const theirs = (await known()).get(id)?.skills ?? [];
-    const skills = own.skills.flatMap(({ before: _before, retired: _retired, stale: _stale, off: _off, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
+    const visible = own.skills.flatMap(({ before: _before, retired: _retired, stale: _stale, off: _off, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
+    const skills = await Promise.all(visible.map(async (skill): Promise<SkillVersion> => { const more = skill.state === 'shared' && !isHidden(skill) ? await toPass(skill.name, markerIn(skill.accounts)) : []; return more.length ? { ...skill, passed: more } : skill; }));
     const names = new Set([...skills, ...theirs].map(skill => skill.name));
     const problems = own.problems.filter(problem => names.has(problem.name));
     // It would wait for a version of its own to be taken here.
