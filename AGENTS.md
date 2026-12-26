@@ -32,5 +32,8 @@ write-ups — publishing them discloses unfixed issues.
 - A re-run is acceptable only for a failure proven to be outside the repo
   (registry/network outage, runner crash), and the reason must be stated
   where the re-run is reported.
+- macOS runs only on the top pull request of a stack. The job `macos` must be
+  green there before the stack is merged ("skipped" is not green), and a macOS
+  fault found there is fixed in the layer it belongs to (`docs/ci.md`).
 
 See `bridge/AGENTS.md` for bridge-specific notes.
