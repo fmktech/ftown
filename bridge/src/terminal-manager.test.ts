@@ -114,3 +114,20 @@ describe('TerminalManager.getSize', () => {
     } finally { manager.destroy('sized'); }
   });
 });
+
+it('the current colour does not fill the screen of a full-screen program', async () => {
+  const manager = new TerminalManager();
+  manager.write('s', 'shell\r\n\x1b[?1049h\x1b[2J\x1b[Hquestion\x1b[41m');
+  await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+  const viewer = new xtermHeadless.Terminal({ cols: 120, rows: 40, allowProposedApi: true });
+  await new Promise<void>(resolve => viewer.write('\x1bc' + manager.serialize('s', 1000), resolve));
+  const screen = viewer.buffer.active;
+  assert.equal(screen.type, 'alternate');
+  assert.equal(screen.getLine(0)!.translateToString(true).trimEnd(), 'question');
+  assert.equal(screen.getLine(5)!.getCell(5)!.isBgDefault(), true);
+  // The colour itself is kept for what the program prints next.
+  await new Promise<void>(resolve => viewer.write('x', resolve));
+  assert.equal(screen.getLine(0)!.getCell(8)!.getBgColor(), 1);
+  manager.destroy('s');
+  viewer.dispose();
+});
