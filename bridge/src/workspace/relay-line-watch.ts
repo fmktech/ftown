@@ -25,13 +25,18 @@ const SLOW_LINE = 5_000;
 const FAST_LINE = 30_000;
 /** Too little data tells the distance and not the speed. */
 const SPEED_BYTES = 16 * 1024;
-/** A look that comes this much too late means that the process did not run: the computer slept, or was very busy. */
+/**
+ * A look that comes this much too late means that the process did not run: the computer slept, or was very busy. The wall clock tells
+ * it, because the other one may stand still during sleep; so a clock set forward looks like a sleep too, once.
+ */
 const SLEPT_MS = 10_000;
 /** After this long the relay has given the connection up by itself. */
 const FORGOTTEN_MS = 45_000;
 const WAIT_FORGOTTEN_MS = 3_000;
 const SILENT_AGAIN_MS = 30_000;
 const NEW_ADDRESS_AGAIN_MS = 5_000;
+/** Starting containers bring new addresses as well. */
+const NEW_ADDRESS_MAX_MS = 30_000;
 const SPREAD_MS = 2_000;
 const SECOND_TIMEOUT_MS = 10_000;
 
@@ -75,6 +80,9 @@ export function canonicalAddress(value: string | undefined): string | null {
   return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
 }
 
+/** Comes before the real address, and leads nowhere but to the next cable. */
+const linkLocal = (address: string) => address.startsWith('169.254.') || /^fe[89ab]/.test(address);
+
 interface Watched {
   line: RelayLine; read: number; quietSince: number;
   written: number; answered: number; asks: Map<string, { at: number; written: number }>; askedAt: number; askedBytes: number; answeredAt: number;
@@ -91,7 +99,8 @@ export class RelayLineWatch {
   private silentPause = { until: 0, delay: SECOND_TIMEOUT_MS };
   private addressPause = { until: 0, delay: 2_000 };
   private silentAt = -Infinity;
-  private triedNowAt = -Infinity;
+  private untried = false;
+  private tryNowPause = { until: 0, delay: NEW_ADDRESS_AGAIN_MS };
   private stopped = false;
   private readonly now: () => number;
   private readonly wall: () => number;
@@ -117,6 +126,8 @@ export class RelayLineWatch {
       // An address that is on no card of this computer (a container, a proxy) tells nothing when it is missing.
       address: address !== null && this.addresses.has(address) ? address : null, missing: 0 };
     this.addressPause = { until: 0, delay: 2_000 };
+    this.untried = false;
+    this.tryNowPause = { until: 0, delay: NEW_ADDRESS_AGAIN_MS };
     this.ask(this.current);
   }
 
@@ -172,11 +183,16 @@ export class RelayLineWatch {
     const now = this.now(), wall = this.wall(), late = wall - this.lookedAt - LOOK_MS;
     this.lookedAt = wall;
     const before = this.addresses, addresses = this.addresses = this.readAddresses();
-    const added = [...addresses].some(address => !before.has(address));
+    const added = [...addresses].some(address => !before.has(address) && !linkLocal(address));
     if (added || before.size !== addresses.size) this.addressPause = { until: 0, delay: 2_000 };
     const watched = this.current;
     if (!watched) {
-      if (added && now - this.triedNowAt >= NEW_ADDRESS_AGAIN_MS) { this.triedNowAt = now; this.options.tryNow(); }
+      this.untried ||= added;
+      if (this.untried && now >= this.tryNowPause.until) {
+        this.untried = false;
+        this.tryNowPause = { until: now + this.tryNowPause.delay, delay: Math.min(this.tryNowPause.delay * 2, NEW_ADDRESS_MAX_MS) };
+        this.options.tryNow();
+      }
       return;
     }
     const read = watched.line.bytesRead();
@@ -248,7 +264,8 @@ export function watchedWebSocket(watch: RelayLineWatch): new (url: string, proto
   const lines = new WeakMap<WebSocket, RelayLine>();
   return class extends WebSocket {
     constructor(url: string, protocols?: string | string[]) {
-      super(url, protocols ?? [], { perMessageDeflate: false });
+      // As Node's own WebSocket: the relay may send compressed data, which a slow line needs (a full frame is a quarter smaller).
+      super(url, protocols ?? [], { perMessageDeflate: true });
       this.on('upgrade', ({ socket }) => {
         lines.set(this, { url, localAddress: socket.localAddress, bytesRead: () => socket.bytesRead, ask: id => this.ping(id), end: () => this.terminate() });
       });
@@ -257,10 +274,11 @@ export function watchedWebSocket(watch: RelayLineWatch): new (url: string, proto
       this.on('pong', data => tell(line => watch.answered(line, data.toString())));
       this.on('close', () => tell(line => watch.closed(line)));
     }
-    override send(data: string | Uint8Array, ...rest: unknown[]): void {
+    override send(data: string | Uint8Array): void {
+      super.send(data, { compress: false });
+      // After the data: the watch may ask right away, and that ask must stand behind what it counts.
       const line = lines.get(this);
       if (line) watch.wrote(line, Buffer.byteLength(data));
-      (super.send as (...args: unknown[]) => void)(data, ...rest);
     }
   };
 }

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import type { networkInterfaces } from 'node:os';
 import { test, type TestContext } from 'node:test';
-import { canonicalAddress, proxyFromEnvironment, RelayLineWatch, type RelayLine } from './relay-line-watch.js';
+import { WebSocketServer } from 'ws';
+import { canonicalAddress, proxyFromEnvironment, RelayLineWatch, watchedWebSocket, type RelayLine } from './relay-line-watch.js';
 
 const wifi = '192.168.1.20', docker = '172.17.0.1';
 type Cards = ReturnType<typeof networkInterfaces>;
@@ -224,6 +227,68 @@ test('not connected: a new address is tried at once, but at most every 5 s', asy
   await c.pass(12, second => { c.state.addresses = [docker, `10.0.0.${second}`]; });
   assert.ok(c.tries.length >= 2 && c.tries.length <= 3, String(c.tries));
   assert.ok(c.tries.every((at, n) => n === 0 || at - c.tries[n - 1] >= 5_000));
+});
+
+test('not connected: an address that comes right after another one is tried too, a link-local one is not', async t => {
+  const c = computer(t);
+  await c.pass(3);
+  c.state.addresses = ['fe80::1%en0', docker];
+  await c.pass(2);
+  assert.deepEqual(c.tries, []);
+  c.state.addresses = ['10.0.0.6', docker];
+  await c.pass(2);
+  c.state.addresses = ['10.0.0.6', '10.0.0.7', docker];
+  await c.pass(10);
+  assert.equal(c.tries.length, 2);
+});
+
+test('not connected: many new addresses, as containers bring them, are tried less and less often', async t => {
+  const c = computer(t);
+  await c.pass(60, second => { if (second % 3 === 0) c.state.addresses = [...c.state.addresses, `172.18.0.${second}`]; });
+  assert.ok(c.tries.length <= 5, String(c.tries));
+  c.connect(); c.watch.closed(c.connect().line);
+  const before = c.tries.length;
+  c.state.addresses = [...c.state.addresses, '10.0.0.9'];
+  await c.pass(6);
+  assert.equal(c.tries.length, before + 1);
+});
+
+test('on the wire an ask stands behind the data it counts', async t => {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(server, 'listening');
+  let received = 0, claimed = 0;
+  const asks: { claims: number; received: number }[] = [], done = Promise.withResolvers<void>();
+  server.on('connection', peer => {
+    peer.on('message', (data: Buffer) => { received += data.length; });
+    peer.on('ping', (data: Buffer) => { asks.push({ claims: Number(data.toString()), received }); if (asks.length === 3) done.resolve(); });
+  });
+  // A watch that asks at every write, at the moment it hears of it.
+  const Line = watchedWebSocket({ opened() {}, answered() {}, closed() {}, wrote(line: RelayLine, bytes: number) { claimed += bytes; line.ask(String(claimed)); } } as unknown as RelayLineWatch);
+  const socket = new Line(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  t.after(() => { socket.terminate(); server.close(); });
+  await once(socket, 'open');
+  for (const size of [60_000, 10, 65_600]) socket.send('x'.repeat(size));
+  await done.promise;
+  assert.deepEqual(asks.map(ask => ask.received), [60_000, 60_010, 125_610]);
+  assert.deepEqual(asks.map(ask => ask.claims), [60_000, 60_010, 125_610]);
+});
+
+test('takes compressed data from the relay, and sends as it always did', async t => {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1', perMessageDeflate: { threshold: 0 } });
+  await once(server, 'listening');
+  const lines: RelayLine[] = [], text = 'x'.repeat(100_000);
+  let wire = 0;
+  server.on('connection', (peer, request) => { peer.on('message', () => { wire = request.socket.bytesRead; peer.send(text); }); });
+  const Line = watchedWebSocket({ opened: (line: RelayLine) => lines.push(line), answered() {}, closed() {}, wrote() {} } as unknown as RelayLineWatch);
+  const socket = new Line(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  t.after(() => { socket.terminate(); server.close(); });
+  await once(socket, 'open');
+  const before = lines[0].bytesRead();
+  socket.send(text);
+  const [answer] = await once(socket, 'message') as [Buffer];
+  assert.equal(answer.toString(), text);
+  assert.ok(lines[0].bytesRead() - before < 10_000, `${lines[0].bytesRead() - before} bytes came`);
+  assert.ok(wire > 100_000, `${wire} bytes went`);
 });
 
 test('one spelling for one address', () => {
