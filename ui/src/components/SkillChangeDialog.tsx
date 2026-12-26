@@ -19,7 +19,7 @@ interface Props {
   action: SkillAction;
   send: (command: Command) => Promise<CommandResponse>;
   /** Harnesses of that computer, with their accounts. */ harnesses?: readonly SkillHarnessInfo[];
-  /** The user's other computers, and what keeps one from syncing now. */ others?: ReadonlyArray<{ id: string; name: string; note?: string; /** The harnesses and accounts it had when it was last heard. */ info?: readonly SkillHarnessInfo[]; /** Its ftown does not know a choice for each computer. */ older?: boolean; copies?: readonly Skill[] }>;
+  /** The user's other computers, and what keeps one from syncing now. */ others?: ReadonlyArray<{ id: string; name: string; note?: string; /** The harnesses and accounts it had when it was last heard. */ info?: readonly SkillHarnessInfo[]; /** Its ftown does not know a choice for each computer. */ older?: boolean; /** This page knows its version. */ versionKnown?: boolean; copies?: readonly Skill[] }>;
   /** Whether that computer can choose for each one; without it the choice is one for all. */ perComputer?: boolean;
   /** The copies of the skill on that computer. */ copies?: readonly Skill[];
   /** Bridges that use one home folder: they are one place. */ homes?: ReadonlyArray<readonly string[]>;
@@ -106,9 +106,9 @@ function EndField({ everywhere, kind, computer, disabled, change }: { everywhere
   </fieldset>;
 }
 
-function Plan({ plan, nameOf, ends, at }: { /** The computer whose paths these are. */ at: string; plan: SkillChangeAnswer; nameOf: (id: string) => string; ends: { here: string; there?: string } }) {
+function Plan({ plan, nameOf, ends, at, versionKnown }: { /** What the computer cannot tell about another one, this page may know. */ versionKnown: (id: string) => boolean; /** The computer whose paths these are. */ at: string; plan: SkillChangeAnswer; nameOf: (id: string) => string; ends: { here: string; there?: string } }) {
   const scripts = plan.files.filter(file => file.script).length;
-  const sync = skillSyncPlanText(plan, nameOf, ends);
+  const unsure = plan.sync?.unsure?.filter(id => !versionKnown(id)), sync = skillSyncPlanText(plan.sync ? { ...plan, sync: { ...plan.sync, unsure } } : plan, nameOf, ends);
   return <>
     {sync.length > 0 && <div className="skill-also">{sync.map(line => <p key={line}>{line}</p>)}</div>}
     {!!plan.brought?.length && <p className="skill-brought"><strong>New or changed scripts:</strong> {plan.brought.map(path => <code key={path}>{path}</code>)}</p>}
@@ -300,7 +300,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     const chosenLater = next.later ?? later ?? (recorded ? undefined : NOBODY), lateToo = nextReach === "all" && accountsOf(chosenLater ?? restNow);
     // Only what the user chose, and computers that are new on the list. The others keep what is recorded there, which can be newer than this page.
     const on = all.flatMap(place => { const choice = value(place), picked = (next.picks ?? picks)[place.ids[0]]; return choice && (picked || (!onList(place) && choice !== recorded)) ? [{ for: place.ids, choice }] : []; });
-    return { all, value, each: true, late: lateToo, request: { ...((on.length > 0 || chosenLater) && { chosen: { ...(chosenLater && { later: chosenLater }), on }, move: true as const }), ...scope } };
+    return { all, value, each: true, late: lateToo, request: { ...((on.length > 0 || chosenLater) && { chosen: { ...(chosenLater && { later: chosenLater }), on, ...(nextReach === "all" && { known: all.flatMap(place => place.ids) }) }, move: true as const }), ...scope } };
   };
   const plansWith = (next: Parameters<typeof requestFor>[0], source = from) => {
     const { all, value, each: apart, late, request } = requestFor(next);
@@ -346,7 +346,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
       {done && <><p className="skill-done">{skillDoneText(plan)}</p></>}
       {plan?.unfinished && <p>{SKILL_UNFINISHED_TEXT}</p>}
       {plan?.nothing && <p>It is already shared like this. There is nothing to do.</p>}</div>
-    {error && <p role="alert" className="skills-problem">{error.text}</p>}
+    {error && <p role="alert" className="skills-problem">{others.reduce((text, { id, name }) => id.length > 30 ? text.replaceAll(id, name) : text, error.text)}</p>}
     {conflict.length > 0 && !done && <fieldset className="skill-pick" disabled={changing}><legend>{computer.name} has {conflict.length} different versions. Which one do you want to keep?</legend>
       {conflict.map(copy => <label key={copy.paths[0]}><input type="radio" name={pickName} disabled={!copy.readable} checked={from === copy.paths[0]} onChange={() => { setFrom(copy.paths[0]); setPlan(null); if (nobody || nowhere || older.length) return; if (perComputer && chose.current) plansWith({}, copy.paths[0]); else void look(copy.paths[0], chosen, scope); }} />
         {letter(copy.paths[0])}<span>{copy.paths.map(path => <code key={path}>{path}</code>)}<span className="skills-changed">{copy.readable ? `${copy.files.toLocaleString()} ${copy.files === 1 ? "file" : "files"}${copy.modifiedAt === null ? "" : ` · ${moment(copy.modifiedAt, times)}`}` : "cannot be read"}{copy === newest && <strong> · {conflict.length === 2 ? "newer" : "newest"}</strong>}</span>
@@ -363,7 +363,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     {nobody && <p>Choose at least one {perComputer ? "account" : <>harness{allAccounts.length > 1 && " and account"}</>}.</p>}
     {unset.length > 0 && !done && <p>Choose who gets it on {unset.map(place => place.name).join(" and ")}.</p>}
     {!plan && busy === "looking" && gap > 0 && <div style={{ height: gap }} />}
-    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !backup && (!picking || (plan.goesTo && plan.sync?.computers)) && <AccountPlan places={picking ? placesFor(plan.sync!.computers!) : places} each={each || picking} value={plannedAt} chosenAt={computer.id} later={(picking ? plan.sync!.computers === "all" : askLater) ? plan.goesTo?.rest ?? restNow : undefined} />}<Plan plan={plan} nameOf={nameOf} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
+    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !backup && (!picking || (plan.goesTo && plan.sync?.computers)) && <AccountPlan places={picking ? placesFor(plan.sync!.computers!) : places} each={each || picking} value={plannedAt} chosenAt={computer.id} later={(picking ? plan.sync!.computers === "all" : askLater) ? plan.goesTo?.rest ?? restNow : undefined} />}<Plan plan={plan} nameOf={nameOf} versionKnown={id => !!others.find(item => item.id === id)?.versionKnown} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
     {blocked && !done && kind !== "diff" && <p className="skills-problem">{blocked}</p>}
     </div>
     <div className="skill-buttons">

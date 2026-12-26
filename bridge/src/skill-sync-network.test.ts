@@ -24,7 +24,7 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
   const away = new Set<string>();
   /** Lets a test change something between two pages of a list. */
   const hooks: { /** A clean-up has the lock and is about to read, or has read, the open questions. */ questions?: (id: string, when: 'before' | 'after') => Promise<void>; /** A look that may write a new edit has begun. */ looking?: (id: string) => void; asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; packed?: (from: string, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
-  /** Computers that are paired no more. */ const gone = new Set<string>();
+  /** Computers that are paired no more; `A C`: only A does not know C. */ const gone = new Set<string>();
   const make = async (id: string) => {
     const shared = homes.get(homeOf.get(id) ?? '');
     const home = shared ?? await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
@@ -41,7 +41,7 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
       sharing.clean = (request, asked) => clean(request, async () => { await hooks.questions?.(id, 'before'); const names = await asked!(); await hooks.questions?.(id, 'after'); return names; });
       sharing.sync.current = edits => { if (edits !== 'look') hooks.looking?.(id); return current(edits); };
       const sync = createSkillSync({ bridgeId: id, home, sharing, ...limits,
-        peers: { list: () => ids.filter(other => other !== id && !gone.has(other)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
+        peers: { list: () => ids.filter(other => other !== id && !gone.has(other) && !gone.has(`${id} ${other}`)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
           connect: async peer => !away.has(id) && !away.has(peer.bridgeId), linked: peer => !away.has(id) && !away.has(peer.bridgeId), turn: () => () => {},
           ask: async (peer, body) => { await hooks.asked?.(id, body, peer.bridgeId); const answer = JSON.parse(JSON.stringify(await syncs.get(peer.bridgeId)!.serve(id, plain(id, peer.bridgeId, body)))); hooks.answered?.(id, body, answer, peer.bridgeId); return { status: 200, body: plain(id, peer.bridgeId, answer) }; } } });
       syncs.set(id, sync);

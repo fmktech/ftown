@@ -390,7 +390,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
     {action && <SkillChangeDialog homes={heard(action.computer.id)?.computers?.flatMap(({ home }) => home ? [home] : []) ?? []} harnesses={computers.find(computer => computer.id === action.computer.id)?.inventory?.harnesses} key={`${action.kind} ${action.computer.id} ${action.name} ${action.backup?.id}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
       perComputer={!!known.find(computer => computer.id === action.computer.id)?.version && !isOlder(known.find(computer => computer.id === action.computer.id)?.version, SKILLS_PER_COMPUTER_SINCE)} copies={copiesAt(action.computer.id)}
       canSync={!isOlder(known.find(computer => computer.id === action.computer.id)?.version, SKILLS_SYNC_SINCE)}
-      others={known.filter(computer => computer.id !== action.computer.id).map(({ id, name, ready, version }) => ({ id, name, info: heard(id)?.harnesses, copies: copiesAt(id), older: isOlder(version, SKILLS_PER_COMPUTER_SINCE), ...(!ready ? { note: "offline, gets it later" } : isOlder(version, SKILLS_SYNC_SINCE) && { note: `needs ftown ${SKILLS_SYNC_SINCE}` }) }))}
+      others={known.filter(computer => computer.id !== action.computer.id).map(({ id, name, ready, version }) => ({ id, name, info: heard(id)?.harnesses, copies: copiesAt(id), older: isOlder(version, SKILLS_PER_COMPUTER_SINCE), versionKnown: !!version, ...(!ready ? { note: "offline, gets it later" } : isOlder(version, SKILLS_SYNC_SINCE) && { note: `needs ftown ${SKILLS_SYNC_SINCE}` }) }))}
       changed={ended => { setFollow({ name: action.name, ended: !!ended }); setRounds(0); void refresh(true); }} close={() => setAction(null)} />}
   </dialog>;
 }

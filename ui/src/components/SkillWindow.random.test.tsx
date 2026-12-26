@@ -23,9 +23,9 @@ const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
 const { createSkillService } = await bridge("skill-inventory") as { createSkillService: (options: { scan: () => Promise<SkillInventory> }) => { page(request: unknown): Promise<unknown> } };
 const { allowedOf, choiceOfVersion, sameAllowed } = await bridge("skill-reach") as { allowedOf: (one: Entry) => SkillAllowed; choiceOfVersion: (one: Entry) => { kind: "plain" | "lost" } | { kind: "known"; reach: { rest: { choice: SkillAllowed }; on: SkillPerComputer["on"] } }; sameAllowed: (a: SkillAllowed, b: SkillAllowed) => boolean };
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
-const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; rounds(times?: number): Promise<void> }> };
+const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
 const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
-const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, plain: 0, untouched: 0, later: 0, confirmed: 0 };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, plain: 0, everybody: 0, untouched: 0, later: 0, confirmed: 0 };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -52,7 +52,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     const who = ids.filter(id => id !== "A" && !net.away.has(id)), one = who[random(who.length)], target = ids[random(3)];
     if (!one || !await state()) return false;
     const value = some(target); log.push(`${one} chooses ${JSON.stringify(value)} for ${target}`);
-    const request = { action: "share", name: "pdf", chosen: { on: [{ for: [target], choice: value }] } }, plan = await net[one].ask(request);
+    const request = { action: "share", name: "pdf", chosen: { on: [{ for: [target], choice: value }], known: [...ids] } }, plan = await net[one].ask(request);
     // It can be like that already.
     if (plan.nothing) return false;
     expect((await net[one].ask({ ...request, expect: plan.digest })).done).toBe(true);
@@ -60,14 +60,18 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     return true;
   };
 
-  const start = random(4);
+  // The page sees every computer, also one that is paired only with another one.
+  const unpaired = !random(3);
+  if (unpaired) { net.gone.add("A C").add("C A"); used.unpaired++; log.push("A and C are not paired"); }
+  const start = unpaired && random(2) ? 4 : random(5);
   if (start) {
-    const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
+    const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { known: [...ids], rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
     await net.A.share("all", settings); log.push(`start ${JSON.stringify(settings)}`);
     await net.rounds(2);
   }
   for (const id of ["B", "C"] as const) if (!random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
-  const lost = start > 1 && net.away.size === 2 && !!random(3);
+  const lost = (start === 2 || start === 3) && !!random(2);
+  if (lost) net.away.add("B").add("C");
   if (lost) {
     used.lost++; log.push("A lost the choice");
     await net.A.restart(async () => { const file = JSON.parse(await readFile(record("A"), "utf8")); delete file.sync.pdf.reach; delete file.sync.pdf.before; await writeFile(record("A"), JSON.stringify(file)); await writeFile(join(net.A.home, ".ftown/skill-sync/heard.json"), "{}").catch(() => undefined); });

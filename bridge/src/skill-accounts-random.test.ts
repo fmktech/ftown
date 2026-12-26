@@ -17,7 +17,7 @@ import type { SkillAllowed } from './skills-protocol.js';
  * In every third run a second bridge uses the home of B. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 6)];
-const used = { choices: 0, apart: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0 };
+const used = { choices: 0, apart: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0 };
 const ACCOUNTS: Record<string, string[]> = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home', 'codex:cx'] };
 type Entry = { state: string; version: Record<string, number>; harnesses: 'all' | string[]; accounts: 'all' | string[]; reach?: Reach };
 interface Event { target: string; value: SkillAllowed | null; key: string; n: number; version: Record<string, number> }
@@ -28,6 +28,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   const mate = seed % 3 === 0;
   const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C', ...mate ? ['D=B'] : []) as any;
   const ids = ['A', 'B', 'C'], log: string[] = [];
+  // A and C hear of each other only through B; the page sees all three.
+  if (seed % 5 === 1) { net.gone.add('A C').add('C A'); used.unpaired++; log.push('A and C are not paired'); }
   const fail = (text: string) => assert.fail(`${text}\n${log.join('\n')}`);
   const file = (id: string) => join(net[id].home, '.ftown/shared-skills.json');
   const entry = async (id: string): Promise<Entry | undefined> => { const record = JSON.parse(await readFile(file(id), 'utf8').catch(() => '{}')); return record.sync?.pdf?.state === 'shared' ? record.sync.pdf : undefined; };
@@ -90,7 +92,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   await net.rounds(2);
   // From here on every choice is one for each computer.
   { const before = counted.A, rest: SkillAllowed = random(2) ? { harnesses: [], accounts: {} } : { harnesses: 'all', accounts: {} };
-    await net.A.share(undefined, { chosen: { rest, on: [{ for: ['A'], choice: choiceFor('A') }] } });
+    await net.A.share(undefined, { chosen: { known: ids, rest, on: [{ for: ['A'], choice: choiceFor('A') }] } });
     const { reach } = (await entry('A'))!;
     note('A', before, { rest, A: reach!.on[0]?.choice ?? null }); }
   await net.rounds(2);
@@ -106,17 +108,17 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         if (net.away.has(id)) used.apart++;
         if (now && choiceOfVersion(now).kind === 'lost') {
           // Without knowing what was chosen, a person says it for everybody, or not at all.
-          await assert.rejects(one.share(undefined, { chosen: { rest: choiceFor('rest'), on: [] } }), /Choose for every computer/);
+          await assert.rejects(one.share(undefined, { chosen: { known: ids, rest: choiceFor('rest'), on: [] } }), /Choose for every computer/);
           const values: Record<string, SkillAllowed> = Object.fromEntries(['rest', ...ids].map(target => [target, choiceFor(target)]));
           what = `${one.id} does not know it and chooses ${JSON.stringify(values)}`;
-          await one.share(undefined, { chosen: { rest: values.rest, on: ids.map(id => ({ for: [id], choice: values[id] })) } });
+          await one.share(undefined, { chosen: { known: ids, rest: values.rest, on: ids.map(id => ({ for: [id], choice: values[id] })) } });
           note(one.id, before, values); used.choices++;
         } else if (target === 'rest' && now?.reach && value && random(2)) {
           const mine = now.reach;
           // Only for computers that are added later: who followed the rest until now gets that as a choice of its own.
           const pins = Object.fromEntries(ids.filter(id => !mine.on.some(entry => entry.choice && entry.for.includes(id))).map(id => [id, mine.rest.choice])), changes = !sameValue(mine.rest.choice, value);
           what += ' (later)';
-          await one.share(undefined, { chosen: { later: value, on: [] } });
+          await one.share(undefined, { chosen: { known: ids, later: value, on: [] } });
           used.choices++;
           note(one.id, before, changes ? { rest: value, ...pins } : {});
         } else { await one.share(undefined, { chosen: target === 'rest' ? { rest: value, on: [] } : { on: [{ for: [target], choice: value }] } });

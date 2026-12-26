@@ -13,6 +13,7 @@ import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './ski
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
 import { fitting, writeRecord, backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, syncedAs, unfinishedPaths, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
+import { z } from 'zod';
 import { plainText, skillAllowedSchema, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillAllowed, type SkillReader, skillPerComputerSchema } from './skills-protocol.js';
 import { allowedHere, allowedOf, choiceOfVersion, chosenReach, dropComputers, joinReach, knownReach, marker, NotOnList, oldChoice, oldLists, perComputer, reachesAccount, sameAllowed, settledReach, withLater, withReach, readReach, type Reach } from './skill-reach.js';
 import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backups.js';
@@ -1199,7 +1200,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   }
 }
 
-const chosenSchema = skillPerComputerSchema.partial({ rest: true }).extend({ later: skillAllowedSchema.optional() }).strict().refine(({ on, rest, later }) => { if (rest && later) return false; const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+const chosenSchema = skillPerComputerSchema.partial({ rest: true }).extend({ later: skillAllowedSchema.optional(), known: z.array(z.string().min(1).max(200)).max(1_000).optional() }).strict().refine(({ on, rest, later }) => { if (rest && later) return false; const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
   const { action, name, from, harnesses, accounts, chosen, move, computers, everywhere, pick, against, backup, back, copies, expect, what, before, last, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;

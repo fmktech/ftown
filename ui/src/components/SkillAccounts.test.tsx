@@ -32,19 +32,22 @@ function goesTo(request: Record<string, unknown>, recorded: SkillPerComputer | u
   const pins = chosen.later ? ids.filter(id => ![...kept, ...chosen.on].some(entry => entry.for.includes(id))).map(id => ({ for: [id], choice: from.rest })) : [];
   return { rest: chosen.later ?? chosen.rest ?? from.rest, on: [...kept, ...chosen.on, ...pins] };
 }
-function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more: Partial<SkillInventory> = {}, /** What the engine has on record now, when that is not what the page was told. */ now?: () => SkillPerComputer | undefined) {
-  const requests: Array<Record<string, unknown>> = [];
+function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more: Partial<SkillInventory> = {}, /** What the engine has on record now, when that is not what the page was told. */ now?: () => SkillPerComputer | undefined, { unsure, refusal }: { unsure?: string[]; refusal?: string } = {}) {
+  const requests: Array<Record<string, unknown>> = [], known: string[][] = [];
   const send = async (command: Command): Promise<CommandResponse> => {
     const { bridgeId, ...request } = command.payload as unknown as Record<string, unknown>;
     if ((command.type as string) === "list_skills") return ok({ bridgeId, takenAt: 1, incomplete: false, issues: [], total: 1, nextCursor: null, skills: skills[bridgeId as string] ?? [], harnesses: HARNESSES[bridgeId as string], ...more });
+    if (refusal && Array.isArray(request.computers)) return { requestId: "r", success: false, error: refusal } as CommandResponse;
     if (request.action !== "share") return ok({ bridgeId, name: request.name, skills: [], bytes: 0, versions: [], more: 0 });
+    // Which computers the page sees goes with every choice for all of them, and is looked at in one place.
+    if (request.chosen) { const { known: seen, ...chosen } = request.chosen as { known?: string[] }; if (seen) known.push(seen); request.chosen = chosen; }
     requests.push(request);
     const shown = skills[bridgeId as string]?.[0], plain = shown?.shared && !shown.sync?.unknown ? { rest: shown.shared.allowed ?? { harnesses: shown.shared.harnesses, accounts: shown.shared.accounts === "all" ? {} : { claude: shown.shared.accounts, codex: shown.shared.accounts } }, on: [] } : undefined;
     const answer = goesTo(request, now ? now() : shown?.sync?.perComputer ?? plain, computers.map(({ id }) => id));
-    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect, ...(!(shown?.sync?.unknown && !request.chosen) && answer && { goesTo: answer }), ...(!!request.pick && { sync: { computers: "all" as const, before: "all" as const, everywhere: false } }) }));
+    return ok(plan({ bridgeId: bridgeId as string, done: !!request.expect, ...(!(shown?.sync?.unknown && !request.chosen) && answer && { goesTo: answer }), ...((!!request.pick || unsure) && { sync: { computers: "all" as const, before: "all" as const, everywhere: false, ...(unsure && { unsure }) } }) }));
   };
   const view = render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
-  return { requests, again: (next: SkillsComputer[]) => view.rerender(<SkillsPage computers={next} send={send} close={vi.fn()} />) };
+  return { requests, known, again: (next: SkillsComputer[]) => view.rerender(<SkillsPage computers={next} send={send} close={vi.fn()} />) };
 }
 const dialogFor = async (button: string) => {
   fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
@@ -248,7 +251,7 @@ it("a choice that got lost is asked for on every computer, and nothing is filled
 
 it("names who gets it on computers that are added later, also when that is neither everybody nor nobody", async () => {
   const there = skill({ places: [{ path: "~/.claude-client/skills/pdf", link: "~/.ftown/shared-skills/pdf", readers: [{ harness: "claude", accounts: ["client"] }] }], shared: { harnesses: ["claude"], accounts: ["chosen-per-computer-0123456789ab"], changed: [] } });
-  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor({ rest: claude("work"), on: [{ for: ["b"], choice: claude("client") }] })], b: [there] });
+  const { requests, known } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor({ rest: claude("work"), on: [{ for: ["b"], choice: claude("client") }] })], b: [there] });
   const dialog = await change();
   expect(await gets(dialog)).toEqual(["LaptopClaude: Work", "StudioClaude: Client North", "Computers added laterClaude: work"]);
   const later = dialog.getByRole("checkbox", { name: /^Computers added later/ }) as HTMLInputElement;
@@ -257,6 +260,7 @@ it("names who gets it on computers that are added later, also when that is neith
   fireEvent.click(later);
   // The engine keeps who followed it until now.
   await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { later: all, on: [] } }));
+  expect(known.at(-1)).toEqual(["a", "b"]);
   expect(await gets(dialog)).toEqual(["LaptopClaude: Work", "StudioClaude: Client North", "Computers added laterAll harnesses and accounts"]);
   fireEvent.click(later);
   await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { later: nobody, on: [] } }));
@@ -290,4 +294,15 @@ it("says who gets it on every computer when one of two versions is kept, with wh
   const dialog = within(await screen.findByRole("dialog", { name: "Keep the “pdf” of Laptop?" }));
   expect((await gets(dialog)).map(line => line!.replace(/[+−].*/, ""))).toEqual(["LaptopClaude: Work", "StudioClaude: Client North", "OfficeClaude", "Computers added laterNobody, until you choose there"]);
   expect(last(requests)).toEqual({ action: "share", name: "pdf", pick: "here" });
+});
+
+it("says of which computer nobody knows whether it can take the choice, and names a computer in a refusal", async () => {
+  const id = "0f0f0f0f-1111-4222-8333-444444444444";
+  open([computer("a", "Laptop"), computer("b", "Studio"), computer(id, "Office", { version: undefined })], { a: [sharedFor({ rest: nobody, on: [{ for: ["a"], choice: claude("work") }] })] }, {}, undefined, { unsure: ["b", id], refusal: `${id} is not paired with this computer, so it cannot be added from here.` });
+  const dialog = await change();
+  fireEvent.click(box(dialog, "Claude on Laptop", "Private"));
+  // The page knows the version of Studio itself.
+  expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.138 gives the skill to fewer accounts, never to more.");
+  fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
+  expect((await dialog.findByText(/is not paired/)).textContent).toBe("Office is not paired with this computer, so it cannot be added from here.");
 });

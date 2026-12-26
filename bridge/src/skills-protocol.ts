@@ -141,7 +141,7 @@ export const skillChangeSchema = z.object({
   /** With `share`: the harnesses and accounts on each computer. Absent when the choice is not known here. */ goesTo: skillPerComputerSchema.optional(), /** None of the chosen harnesses and accounts is on this computer. */ noneHere: z.boolean().optional(),
   sync: z.object({ computers: computers.nullable(), before: computers.nullable(), everywhere: z.boolean(),
     /** Bridges that use one home folder count as one computer. `added`: on the list although the user did not name them, because of another one of that home. */
-    homes: z.array(z.object({ for: z.array(computerId).min(2).max(100), added: z.array(computerId).max(100) })).max(100).optional(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
+    homes: z.array(z.object({ for: z.array(computerId).min(2).max(100), added: z.array(computerId).max(100) })).max(100).optional(), /** After a choice of accounts: this computer cannot tell whether these know such a choice. */ unsure: z.array(computerId).max(1_000).optional(), /** Not on the list of a skill that is deleted, so each keeps its copy as its own. */ keeps: z.array(computerId).max(1_000).optional(), /** The version of this computer replaces the ones it differs from, or the other way round. */ picked: z.enum(['here', 'there']).optional() }).optional(),
   backup: place.nullable(), /** The change is made, but moving old folders to the backup did not end. */ unfinished: z.boolean().optional(), recovered,
 });
 export type SkillChangeAnswer = z.infer<typeof skillChangeSchema>;
@@ -203,7 +203,7 @@ export interface SkillChangeRequest {
   /**
    * In place of `harnesses` and `accounts`: other ones on each computer. A computer that is not named keeps what it has. `for` can be the
    * name of a computer. `rest`: every other computer, also added later.
-   */ chosen?: { rest?: SkillAllowed; /** In place of `rest`: only for computers that are added after this. Those on the list keep what they have. */ later?: SkillAllowed; on: SkillPerComputer['on'] };
+   */ chosen?: { rest?: SkillAllowed; /** In place of `rest`: only for computers that are added after this. Those on the list keep what they have. */ later?: SkillAllowed; /** Ids of all computers that the page sees: this one need not be paired with each of them. */ known?: string[]; on: SkillPerComputer['on'] };
   /** Set by the bridge itself: the computers it knows, by home folder. */ places?: string[][];
   /** With `share`: copies of its own at places that were not chosen go to the backup. */ move?: true;
   /** Computers that sync it: this one alone, all, or these and this one. */ computers?: 'here' | 'all' | string[];

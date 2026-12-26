@@ -510,3 +510,69 @@ test('a home with two bridges goes on the list as a whole, also when one of them
   const answer = await B.ask({ action: 'share', name: 'other', computers: ['A', 'C'] }) as import('./skills-protocol.js').SkillChangeAnswer;
   assert.deepEqual([...answer.sync!.computers as string[]].sort(), ['A', 'B', 'C', 'D']);
 });
+
+test('a choice for computers added later leaves alone one on the list that is paired only with another computer', async t => {
+  for (const list of [['A', 'B', 'C'], 'all'] as const) {
+    const { A, B, C, gone, rounds } = await net(t, 'A', 'B', 'C');
+    gone.add('A C').add('C A');
+    await B.write('.claude/skills/pdf/SKILL.md', skill('one'));
+    await B.share(list as 'all' | string[]);
+    await rounds();
+    const had = await C.where();
+    assert.equal(had, 'agents claude claude:home');
+    // With a list the engine knows by itself who is on it; with all of them the page names those it sees.
+    await A.share(undefined, { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }], ...(list === 'all' && { known: ['A', 'B', 'C'] }) } });
+    await rounds();
+    assert.deepEqual([await A.where(), await C.where()], ['claude:work', had], String(list));
+    await A.share(undefined, { chosen: { on: [{ for: ['C'], choice: claude('home') }], ...(list === 'all' && { known: ['C'] }) } });
+    await rounds();
+    assert.equal(await C.where(), 'claude:home', 'and it can be chosen for from there');
+    await quiet(A, B, C);
+  }
+});
+
+test('a lost choice is asked for on every computer the skill goes to, also one that is paired only with another', async t => {
+  for (const list of [['A', 'B', 'C'], 'all'] as const) for (const known of list === 'all' ? [true, false] : [false]) {
+    const { A, B, C, gone, away, rounds } = await net(t, 'A', 'B', 'C');
+    gone.add('A C').add('C A');
+    await B.write('.claude/skills/pdf/SKILL.md', skill('one'));
+    await B.share(list as 'all' | string[], on({ A: claude('work'), B: claude('client') }, none));
+    await C.now(); await rounds();
+    await C.share(undefined, on({ C: claude('home') }));
+    await rounds();
+    away.add('B').add('C');
+    await A.restart(async () => { const file = join(A.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
+    // Without what the page sees, the numbers of the version still tell that C changed this skill.
+    const choose = (choices: Record<string, SkillAllowed>) => ({ chosen: { later: none, on: Object.entries(choices).map(([id, choice]) => ({ for: [id], choice })), ...(known && { known: ['A', 'B', 'C'] }) } });
+    const text = `${list} ${known}`;
+    await assert.rejects(A.plan({ action: 'share', ...choose({ A: claude('work'), B: claude('client') }) }), /Choose for every computer, also for C/, text);
+    away.clear();
+    await A.share(undefined, choose({ A: claude('work'), B: claude('client'), C: claude('home') }));
+    await rounds();
+    assert.equal(await C.where(), 'claude:home', text);
+  }
+});
+
+test('says when it is not known whether a computer can take a choice of accounts', async t => {
+  const { A, B, gone, rounds } = await net(t, 'A', 'B', 'C');
+  gone.add('A C').add('C A');
+  await B.write('.claude/skills/pdf/SKILL.md', skill('one'));
+  await B.share(['A', 'C']);
+  await rounds();
+  const plan = await A.plan({ action: 'share', ...on({ A: claude('work') }) });
+  assert.deepEqual(plan.sync?.unsure, ['C']);
+  assert.ok(skillSyncPlanText(plan, id => id === 'C' ? 'Office' : id).includes('Not known whether Office can take this choice. An ftown before 0.30.138 gives the skill to fewer accounts, never to more.'));
+  assert.equal((await A.plan({ action: 'share', harnesses: ['claude'], accounts: 'all' })).sync?.unsure, undefined);
+});
+
+test('from all computers to chosen ones, also when one of them is paired only with another', async t => {
+  const { A, B, C, gone, rounds } = await net(t, 'A', 'B', 'C');
+  gone.add('A C').add('C A');
+  await B.write('.claude/skills/pdf/SKILL.md', skill('one'));
+  await B.share('all');
+  await C.now(); await rounds(); await C.edit('two'); await rounds();
+  await A.share(['B', 'C']);
+  await rounds();
+  assert.deepEqual(await C.list(), ['A', 'B', 'C']);
+  await quiet(A, B, C);
+});

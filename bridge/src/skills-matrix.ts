@@ -1,4 +1,4 @@
-import { PER_COMPUTER_MARK, type Skill, type SkillAllowed, type SkillHarnessInfo, type SkillPerComputer, type SkillSyncState, type SkillChange, type SkillChangeAnswer, type SkillInventory, type SkillSource, type SkillState, type SkillReach } from './skills-protocol.js';
+import { PER_COMPUTER_MARK, SKILLS_PER_COMPUTER_SINCE, type Skill, type SkillAllowed, type SkillHarnessInfo, type SkillPerComputer, type SkillSyncState, type SkillChange, type SkillChangeAnswer, type SkillInventory, type SkillSource, type SkillState, type SkillReach } from './skills-protocol.js';
 
 /** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
 export interface SkillComputer {
@@ -192,6 +192,7 @@ export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAns
       : picked === 'here' ? [`The version ${ends ? `of ${ends.here}` : 'here'} replaces the others, on every computer that syncs it. Each of them keeps its own in the backup.`] : [],
     `Computers: ${skillComputersText(computers, nameOf, homes, goesTo)}.`,
     ...skillHomeText(sync, nameOf),
+    ...sync.unsure?.length ? [`Not known whether ${skillPlaceNames(sync.unsure, nameOf, homes).join(', ')} can take this choice. An ftown before ${SKILLS_PER_COMPUTER_SINCE} gives the skill to fewer accounts, never to more.`] : [],
     ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${skillPlaceNames(before.filter(id => !computers.includes(id)), nameOf, homes).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],
     'An edit on any of these computers reaches the others later without a question, new and changed scripts too. The version it replaces stays in the backup of each computer.',
