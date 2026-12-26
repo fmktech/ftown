@@ -1457,6 +1457,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   endMailWaits(): void { this.mail.endWaits(); }
   /** Cards that wait for the state of their pull request. They hold up an update, so they end as mail waits do. */
   private readonly cardWaits = new Set<AbortController>();
+  private cardWaitOpen: () => boolean = () => true;
+  /** While this says no, a card does not begin to wait. */
+  setCardWaitGate(open: () => boolean): void { this.cardWaitOpen = open; }
   endCardWaits(): void { for (const wait of this.cardWaits) wait.abort(); }
   setMailStore(mailStore: MailStore): void {
     if (this.mailStore !== mailStore) this.recoveryEpoch++;
@@ -2136,6 +2139,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           // It ends when the caller has gone, and before a caller on another computer gives up.
           const wait = new AbortController(), end = () => wait.abort(), limit = setTimeout(end, CARD_WAIT_MS);
           this.cardWaits.add(wait);
+          // An update can have begun while the session was loaded.
+          if (!this.cardWaitOpen()) end();
           res.once('close', end);
           try {
             pr = await coordination.prStatusFresh(targetSession.pullRequestUrl, wait.signal);

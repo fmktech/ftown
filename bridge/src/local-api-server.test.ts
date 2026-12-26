@@ -1560,7 +1560,8 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
       prStatusFresh: (_url, signal) => new Promise(resolve => {
         const status = (state: string) => ({ state: state as 'passed', stale: false, checkedAt: '2026-11-13T12:00:00.000Z' });
         answer = state => resolve({ status: status(state), fresh: true });
-        signal!.addEventListener('abort', () => { ended++; resolve({ status: status('passed'), fresh: late }); });
+        const end = () => { ended++; resolve({ status: status('passed'), fresh: late }); };
+        if (signal!.aborted) end(); else signal!.addEventListener('abort', end);
         begin();
       }),
       mail: { unreadCount: async () => 0 }, publishSession: () => {}, now: () => Date.parse('2026-11-13T12:00:00.000Z'),
@@ -1621,9 +1622,16 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     answer('passed'); assert.equal((await second.result).status, 200);
     assert.equal((await card())?.state, 'done');
 
+    // An update has begun just before the wait.
+    f.server.setCardWaitGate(() => false);
+    wait = waiting(); await wait.begun;
+    assert.equal(ended, 5, 'at once');
+    assert.equal((await wait.result).status, 409);
+    f.server.setCardWaitGate(() => true);
+
     wait = waiting(); await wait.begun;
     f.server.stop();
-    assert.equal(ended, 5, 'at once');
+    assert.equal(ended, 6, 'at once');
     await wait.result;
   });
 

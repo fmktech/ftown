@@ -1170,6 +1170,7 @@ program
     sessionController.setPreviewWaitGate(() => !updateAdmission.isFrozen);
     // The same for an agent that waits for mail.
     localApiServer.setMailWaitGate(() => !updateAdmission.isFrozen);
+    localApiServer.setCardWaitGate(() => !updateAdmission.isFrozen);
     updateAdmission.onFreeze = () => { localApiServer.endMailWaits(); localApiServer.endCardWaits(); };
 
     localApiServer.setSessionController(sessionController);
