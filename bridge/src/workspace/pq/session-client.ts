@@ -49,6 +49,8 @@ export interface BrowserSession {
   /** Resolves once the bridge opened the socket; rejects when it refused. */
   openSocket(id: string): Promise<SessionSocket>;
   offerDirect(sdp: string, hostOnly?: boolean): Promise<string>;
+  /** Resolves with the computer's answer: this same connection carries data in both directions now. Rejects when it closes. */
+  ping(): Promise<void>;
   onLocked(listener: () => void): void;
   onClose(listener: (error?: Error) => void): void;
   close(): void;
@@ -229,6 +231,7 @@ export function connectBrowserSession(options: {
   };
   const sockets = new Map<string, SocketEntry>();
   const offers = new Map<string, ReturnType<typeof deferred<string>>>();
+  const pings = new Map<string, ReturnType<typeof deferred<void>>>();
   let nextOffer = 1, nextPing = 1;
   let awaitingHeartbeat = false;
   const lockedListeners: (() => void)[] = [];
@@ -256,6 +259,8 @@ export function connectBrowserSession(options: {
     for (const [id, entry] of [...sockets]) endSocket(id, entry);
     for (const offer of offers.values()) offer.reject(failure);
     offers.clear();
+    for (const ping of pings.values()) ping.reject(failure);
+    pings.clear();
     if (phase === 'open') for (const listener of closeListeners.splice(0)) { try { listener(error); } catch { /* ignore */ } }
   });
 
@@ -375,7 +380,7 @@ export function connectBrowserSession(options: {
         return;
       }
       case 'ping': void channel.send({ t: 'pong', id: message.id }).catch(() => undefined); return;
-      case 'pong': return;
+      case 'pong': pings.get(message.id)?.resolve(); pings.delete(message.id); return;
       case 'error': {
         const locked = new Error('Session locked');
         if (typeof message.id === 'number') {
@@ -514,6 +519,13 @@ export function connectBrowserSession(options: {
       offers.set(id, done);
       channel.send({ t: 'rtc-offer', id, sdp, ...(hostOnly ? { hostOnly: true } : {}) }).catch(() => undefined);
       return done.promise;
+    },
+    ping() {
+      if (channel.closed) return Promise.reject(new SessionClosed('Session closed'));
+      const id = 'p' + nextPing++, answered = deferred<void>();
+      pings.set(id, answered);
+      channel.send({ t: 'ping', id }).catch(() => undefined);
+      return answered.promise;
     },
     onLocked(listener) { lockedListeners.push(listener); },
     onClose(listener) {

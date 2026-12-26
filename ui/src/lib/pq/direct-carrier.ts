@@ -2,8 +2,13 @@ import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
 import type { BrowserSession } from '../../../../bridge/src/workspace/pq/session-client';
 import { STUN_SERVERS } from '@ftown/protocol/direct-transport';
 
+export interface DirectCarrier extends ByteCarrier {
+  /** The browser hears nothing from the other end; the connection may still come back. Without a listener it is closed. */
+  onInterrupted(listener: () => void): void;
+}
+
 /** Non-trickle ICE. An unsupported or unreachable direct path leaves the relay session usable. */
-export async function openDirectCarrier(session: BrowserSession, signal: AbortSignal, hostOnly: boolean): Promise<ByteCarrier> {
+export async function openDirectCarrier(session: BrowserSession, signal: AbortSignal, hostOnly: boolean): Promise<DirectCarrier> {
   signal.throwIfAborted();
   const pc = new RTCPeerConnection({ iceServers: hostOnly ? [] : [{ urls: STUN_SERVERS }] });
   const channel = pc.createDataChannel('ftown-browser-session', { ordered: true });
@@ -12,6 +17,7 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
   const closed = new AbortController();
   const listeners: ((e?: Error) => void)[] = [];
   let data: ((bytes: Uint8Array) => void) | undefined;
+  let interrupted: (() => void) | undefined;
   const close = () => {
     if (closed.signal.aborted) return;
     closed.abort(); signal.removeEventListener('abort', close);
@@ -21,7 +27,10 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
   signal.addEventListener('abort', close, { once: true });
   channel.onclose = close;
   channel.onerror = close;
-  pc.onconnectionstatechange = () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) close(); };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'disconnected' && interrupted) interrupted();
+    else if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) close();
+  };
   channel.onmessage = ev => {
     if (!data || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength > 65536) close();
     else data(new Uint8Array(ev.data));
@@ -44,7 +53,7 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
     if (answer.length > 20_000 || /(?:^|\n)\s*a=candidate:[^\r\n]*\btyp\s+relay\b/i.test(answer)) throw new Error('Invalid direct path');
     await pc.setRemoteDescription({ type: 'answer', sdp: answer });
     await wait(channel, 'open', () => channel.readyState === 'open');
-    return { kind: 'direct', close, onData(fn) { data = fn; }, onClose(fn) { if (closed.signal.aborted) fn(); else listeners.push(fn); },
+    return { kind: 'direct', close, onInterrupted(fn) { interrupted = fn; if (pc.connectionState === 'disconnected') fn(); }, onData(fn) { data = fn; }, onClose(fn) { if (closed.signal.aborted) fn(); else listeners.push(fn); },
       async write(bytes) {
         for (let offset = 0; offset < bytes.length; offset += 16384) {
           if (channel.bufferedAmount > 256 * 1024) await wait(channel, 'bufferedamountlow', () => channel.bufferedAmount <= 65536);

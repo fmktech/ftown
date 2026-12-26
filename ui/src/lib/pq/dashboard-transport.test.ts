@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DeviceConnection } from './workspace-connection';
 import { openDirectCarrier } from './direct-carrier';
-import { workspaceDashboardTransport } from './dashboard-transport';
+import { INTERRUPTED_ALONE_MS, INTERRUPTED_WITH_RELAY_MS, workspaceDashboardTransport } from './dashboard-transport';
 
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn() }));
 afterEach(() => { vi.useRealTimers(); vi.resetAllMocks(); });
@@ -132,7 +132,7 @@ it('does not redial the relay while the page is hidden and resumes when it becom
 async function switching() {
   vi.useFakeTimers();
   const controller = new AbortController(), input = Promise.withResolvers<void>(), changed = vi.fn(), ends: Array<() => void> = [];
-  vi.mocked(openDirectCarrier).mockResolvedValueOnce({} as never).mockReturnValue(new Promise(() => {}));
+  vi.mocked(openDirectCarrier).mockResolvedValueOnce({ onInterrupted() {} } as never).mockReturnValue(new Promise(() => {}));
   const session = (rpc: () => Promise<unknown>) => ({ rpc: vi.fn(rpc), close: vi.fn(), unlockState: { unlocked: true, until: Date.now() + 900_000 }, onLocked() {} });
   const reply = async () => ({ status: 200, body: 'reply' });
   const relay = { ...session(reply), onClose() {} }, direct = { ...session(reply), onClose: (end: () => void) => { ends.push(end); } };
@@ -161,5 +161,70 @@ it('stays on the relay when the direct connection ends during the wait', async (
     s.end(); s.settle(); await vi.advanceTimersByTimeAsync(5);
     expect(s.changed).not.toHaveBeenCalled();
     await s.transport.request('/api/security/envelope', {}); expect(s.relay.rpc).toHaveBeenCalledOnce();
+  } finally { s.controller.abort(); }
+});
+
+/** On the direct connection. `answer` is the computer's reply to the page's ping. */
+async function onDirect() {
+  vi.useFakeTimers();
+  const controller = new AbortController(), events: string[] = [], answers: Array<() => void> = [];
+  let silent!: () => void, dropRelay!: () => void, ended: () => void = () => {};
+  vi.mocked(openDirectCarrier).mockResolvedValueOnce({ onInterrupted(fn: () => void) { silent = fn; } } as never).mockReturnValue(new Promise(() => {}));
+  const unlockState = { unlocked: true, until: Date.now() + 900_000 };
+  const direct = { unlockState, rpc: vi.fn(async () => ({ status: 200, body: "reply" })), onLocked() {}, onClose(fn: () => void) { ended = fn; }, close: vi.fn(() => { events.push('closed'); ended(); }),
+    ping: vi.fn(() => new Promise<void>(resolve => { answers.push(resolve); })) };
+  const relay = (): DeviceConnection => ({ close() {}, authenticate: async () => direct, session: { unlockState, onLocked() {}, onClose(fn: () => void) { dropRelay = fn; } } }) as unknown as DeviceConnection;
+  const dial = Promise.withResolvers<DeviceConnection>();
+  const transport = workspaceDashboardTransport(relay(), controller.signal, { reconnect: () => dial.promise, changed: path => { events.push(path); }, locked() {}, unavailable() {},
+    interrupted: is => { events.push(is ? 'silent' : 'back'); } });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(events.splice(0)).toEqual(['Direct connection']);
+  return { controller, events, direct, transport, silent: () => silent(), dropRelay: () => dropRelay(), relayBack: () => dial.resolve(relay()), answer: () => { answers.shift()!(); return vi.advanceTimersByTimeAsync(0); } };
+}
+
+it('keeps a direct connection that answers again, asking at once and only once', async () => {
+  const s = await onDirect();
+  try {
+    s.silent(); s.silent();
+    expect(s.direct.ping).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1);
+    await s.answer();
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_ALONE_MS * 2);
+    expect(s.events).toEqual(['silent', 'back']);
+    await s.transport.request('/api/security/envelope', {}); expect(s.direct.rpc).toHaveBeenCalledOnce();
+    s.silent(); // counts anew
+    await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1);
+    expect(s.events).toEqual(['silent', 'back', 'silent']);
+  } finally { s.controller.abort(); }
+});
+
+it('goes to an open relay soon when no answer comes', async () => {
+  const s = await onDirect();
+  try {
+    s.silent(); await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS - 1);
+    expect(s.events).toEqual(['silent']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
+    await s.answer(); // too late
+    expect(s.events).toHaveLength(3);
+  } finally { s.controller.abort(); }
+});
+
+it('waits longer when there is no relay', async () => {
+  const s = await onDirect();
+  try {
+    s.dropRelay(); s.silent(); await vi.advanceTimersByTimeAsync(INTERRUPTED_ALONE_MS - 1);
+    expect(s.events).toEqual(['silent']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.events).toEqual(['silent', 'closed', 'Reconnecting']);
+  } finally { s.controller.abort(); }
+});
+
+it('stops the longer wait when a relay opens meanwhile', async () => {
+  const s = await onDirect();
+  try {
+    s.dropRelay(); s.silent(); await vi.advanceTimersByTimeAsync(INTERRUPTED_WITH_RELAY_MS + 500);
+    s.relayBack(); await vi.advanceTimersByTimeAsync(0);
+    expect(s.events).toEqual(['silent', 'closed', 'Encrypted relay']);
   } finally { s.controller.abort(); }
 });
