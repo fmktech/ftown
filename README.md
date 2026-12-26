@@ -716,6 +716,8 @@ Open **Board** beside a project to create tickets, change their stage, and link 
 
 Click a ticket title to edit its description, assign it to yourself or a paired bridge, add comments, and create subtasks. Each subtask has its own stage, assignee and linked workers. Drag a card to a column or use its stage selector. Linked sessions show their last reported status. On the default board, running work advances a ticket from **Backlog** to **In progress**. Renaming those columns preserves that automation. Removing either column disables the transition. New tickets start in the first column.
 
+If the connection ends while you save, the page looks up a new ticket, a subtask, a comment or a move as soon as the computer answers. It then shows **Saved**, or keeps your text and offers **Try again**. Trying again never creates a second copy. For other changes it says that it is not known whether they were saved, so look before you try again.
+
 Open **Board settings** to add, rename, reorder or remove columns for that project. Choose a destination for tickets when removing an occupied column. Open a ticket to delete it. Deleting a board removes its tickets and comments and keeps the project and its sessions available. Open the project’s board again to create an empty board.
 
 Assigning a ticket to a bridge or changing its stage while assigned sends a message to that bridge. The project home retries delivery when a bridge is offline. Run `ftown tickets inbox` on the assigned bridge, or `ftown tickets inbox --bridge <assigned-bridge>` from a paired bridge. Use `--json` for automation and pass the returned `nextCursor` to `--after` to read the next page.
