@@ -7,6 +7,13 @@ const HOUR = 60 * MINUTE;
 /** A check that stays away this long was removed, not repeated. */
 const GONE_FOR_GOOD = 10 * MINUTE;
 const CHECKS_PER_PAGE = 100;
+/**
+ * A result this young counts as fresh, and a request waits this long for the next look. Together they are the minute between
+ * two looks, so a request that was part of the last look never fails. A request through another computer ends after 40 s.
+ */
+const FRESH_FOR = 25_000, WAIT_FOR_LOOK = MINUTE - FRESH_FOR;
+/** A refused request stays part of the next looks this long. */
+const WANTED_FOR = 2 * MINUTE;
 const MAX_OUTPUT = 1024 * 1024;
 type RunnerResult = { stdout: string; stderr: string; exitCode: number };
 type Runner = (input: string) => Promise<RunnerResult>;
@@ -18,7 +25,7 @@ export interface PullRequestObservation extends PullRequestStatus {
 }
 /** What earlier looks at the same head commit found. */
 interface History { headOid: string; checks: Set<string>; total: number; missingSince?: number; result?: { state: PullRequestState; since: number } }
-type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; attempt: number; lastAttempt: number; nextAttempt: number; used: number };
+type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; attempt: number; lastAttempt: number; nextAttempt: number; used: number; /** Until then the next look takes it first. */ wantedUntil?: number };
 
 /** Run a single bounded gh process; credentials stay in gh's environment. */
 export function runGh(input: string): Promise<RunnerResult> {
@@ -155,7 +162,14 @@ export class PullRequestStatusService {
   private attemptSequence = 0;
   private background = new Set<string>();
   private inFlight = new Set<string>();
-  constructor(private readonly now: () => number = Date.now, private readonly runner: Runner = runGh) {}
+  constructor(private readonly now: () => number = Date.now, private readonly runner: Runner = runGh,
+    private readonly wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); })) {}
+
+  /** When the next look at GitHub is allowed, for all sessions together. */
+  private nextLook(now: number): number {
+    this.launches = this.launches.filter(time => time > now - HOUR);
+    return Math.max(this.cooldown, (this.launches.at(-1) ?? -Infinity) + MINUTE, this.launches.length >= 60 ? this.launches[0] + HOUR : 0);
+  }
 
   private entry(value: string): string | undefined {
     let url: string;
@@ -196,10 +210,11 @@ export class PullRequestStatusService {
 
   /**
    * Gate-time read: the cached entry is used only when younger than maxAgeMs (merged is final);
-   * otherwise one refresh bypasses the TTL. `fresh` is false when the refresh could not run
-   * (quota spacing, cooldown, failure), so callers must not trust the state.
+   * otherwise one refresh bypasses the TTL. It waits for the next look when that is near. When it is not, `fresh` is false,
+   * also after a failure, so callers must not trust the state; the next look then takes this pull request first, whoever
+   * starts it, and trying again a minute later works.
    */
-  async getFresh(url: string, maxAgeMs = 15_000): Promise<{ status: PullRequestStatus; fresh: boolean } | null> {
+  async getFresh(url: string, maxAgeMs = FRESH_FOR): Promise<{ status: PullRequestStatus; fresh: boolean } | null> {
     const started = this.now();
     let last: PullRequestObservation | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -209,6 +224,9 @@ export class PullRequestStatusService {
       if (last.state === 'merged' || (last.checkedAt !== null && Date.parse(last.checkedAt) >= started - maxAgeMs && !(last.reason && last.reason !== 'no_checks'))) {
         return { status: publicStatus(last), fresh: true };
       }
+      const now = this.now(), entry = this.cache.get(last.url.toLowerCase()), ms = this.nextLook(now) - now;
+      if (entry) entry.wantedUntil = now + WANTED_FOR;
+      if (attempt === 0 && ms > 0 && ms <= WAIT_FOR_LOOK) await this.wait(ms);
     }
     return { status: publicStatus(last!), fresh: false };
   }
@@ -223,14 +241,14 @@ export class PullRequestStatusService {
     if (this.flight) await this.flight;
     else {
       const now = this.now();
-      this.launches = this.launches.filter(time => time > now - HOUR);
-      const allowed = Math.max(this.cooldown, (this.launches.at(-1) ?? -Infinity) + MINUTE, this.launches.length >= 60 ? this.launches[0] + HOUR : 0);
+      const allowed = this.nextLook(now);
       const due = (key: string) => { const e = this.cache.get(key); return !!e && e.state !== 'merged' && (forceFresh && keys.includes(key) ? true : now >= e.nextAttempt) && (forceFresh && keys.includes(key) ? e.checkedAt === null || now > e.checkedAt + 15_000 : e.checkedAt === null || now >= e.checkedAt + ttl(e.state)); };
       const sort = (a: Entry, b: Entry) => a.lastAttempt - b.lastAttempt || a.used - b.used;
       const foregroundDue = (foreground ? keys : []).filter(due).map(key => this.cache.get(key)!).sort(sort);
       const backgroundDue = [...this.background].filter(due).map(key => this.cache.get(key)!).sort(sort);
       const selected: Entry[] = [];
       const add = (entry: Entry | undefined) => { if (entry && !selected.includes(entry) && selected.length < 20) selected.push(entry); };
+      for (const entry of this.cache.values()) if (entry.wantedUntil !== undefined && entry.wantedUntil > now && entry.state !== 'merged') add(entry);
       if (foregroundDue.length && backgroundDue.length) { add(foregroundDue[0]); add(backgroundDue[0]); }
       for (const entry of [...new Set([...foregroundDue, ...backgroundDue])].sort(sort)) add(entry);
       if (selected.length && now >= allowed) {
@@ -289,7 +307,7 @@ export class PullRequestStatusService {
           entry.reason = 'unavailable'; entry.nextAttempt = now + 5 * MINUTE;
         } else {
           const { state, unsettled } = settle(entry, mapped, now);
-          entry.state = state; entry.unsettled = unsettled; entry.reason = mapped.reason; entry.headOid = mapped.headOid; entry.checkedAt = now; entry.nextAttempt = now + ttl(state);
+          entry.state = state; entry.unsettled = unsettled; entry.reason = mapped.reason; entry.headOid = mapped.headOid; entry.checkedAt = now; entry.wantedUntil = undefined; entry.nextAttempt = now + ttl(state);
         }
       });
     } catch {
