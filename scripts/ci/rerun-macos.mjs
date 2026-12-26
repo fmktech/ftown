@@ -18,6 +18,11 @@ export function decide(run, jobs, newestRunId, above) {
   if (run.head_repository?.id !== run.repository.id) return skip('The run belongs to a fork.');
   if (run.status !== 'completed') return skip('The run has already been started again.');
   // A run that a person or a newer push cancelled ends as "cancelled"; one that got no machine ends as "failure".
+  // Tools count a cancelled job as failed. The repeated run finds the layer on top and shows macos as skipped; it asks for no Mac.
+  if (run.conclusion === 'cancelled' && run.event === 'pull_request' && above && newestRunId === run.id && run.run_attempt < MAX_ATTEMPTS
+    && jobs.some(job => job.name === 'macos' && job.conclusion === 'cancelled')) {
+    return { rerun: true, reason: `#${above} is based on this pull request and ended its Mac. The repeated run shows macos as skipped.` };
+  }
   if (run.conclusion !== 'failure') return skip(`The run ended as ${run.conclusion}.`);
   const unsuccessful = jobs.filter(job => job.conclusion !== 'success' && job.conclusion !== 'skipped');
   if (!unsuccessful.length || !unsuccessful.every(gotNoRunner)) return skip('A job ran and failed. That needs a fix, not a re-run.');
