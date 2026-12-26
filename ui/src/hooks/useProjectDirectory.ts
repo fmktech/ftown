@@ -1,5 +1,6 @@
 "use client";
 
+import { NOT_KNOWN, outcomeOfAnswer, outcomeOfError, writeError } from "@/lib/command-failure";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Command, CommandResponse } from "@/types";
 
@@ -110,8 +111,12 @@ export function useProjectDirectory(account: string | null, targets: string[], s
 
   async function mutate(project: HomeProject, action: string, name?: string) {
     const reply = await send({ type: "mutate_project_board", requestId: crypto.randomUUID(),
-      payload: { bridgeId: project.bridgeId, projectId: project.id, action, ...(name === undefined ? {} : {name}) } });
-    if (!reply.success) throw Error(reply.error || "Project change failed");
+      payload: { bridgeId: project.bridgeId, projectId: project.id, action, ...(name === undefined ? {} : {name}) } })
+      .catch((error: unknown) => { void refresh(project.bridgeId); throw outcomeOfError(error) === "unknown" ? Error(NOT_KNOWN) : error; });
+    if (!reply.success) {
+      if (outcomeOfAnswer(reply) === "unknown") void refresh(project.bridgeId);
+      throw writeError(reply, "Project change failed");
+    }
     if (accountKey.current !== key) throw Error("The active account changed.");
     generation.current++;
     update(rows => {

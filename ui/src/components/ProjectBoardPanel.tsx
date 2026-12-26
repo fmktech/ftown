@@ -4,6 +4,9 @@ import { type CSSProperties, useCallback, useEffect, useRef, useState } from "re
 import type { Command, CommandResponse, Session } from "@/types";
 
 import { ProjectTicketDetail, assignmentLabel, type Ticket } from "./ProjectTicketDetail";
+import { checkWrite } from "@/lib/check-write";
+import { idInUse, outcomeOfAnswer, outcomeOfError, type Outcome } from "@/lib/command-failure";
+import { WriteNotice, newIdOf, textOf, writeKind, type WriteKind, type WriteNoticeState } from "./WriteNotice";
 import { projectDatabaseError, ProjectDatabaseUpdate } from "./ProjectDatabaseUpdate";
 import { ProjectIcon } from "./ProjectIcon";
 import "./project-workspace.css";
@@ -15,6 +18,7 @@ import { defaultBoardColumns, type BoardColumn } from "../../../bridge/src/board
 type Project = { id: string; name: string; bridgeId: string };
 type Board = { project: Project; tickets: Ticket[]; columns?: BoardColumn[]; boardEnabled?: boolean };
 type BoardPage = Board & { nextCursor?: string };
+type Found = { is: "saved"; board?: Board } | { is: "missing" | "earlier" } | { is: "refused"; error: string } | { is: "changed"; to: string };
 type CachedBoard = { board: Board; blocked: string[] };
 type Props = {
   project: Project;
@@ -61,16 +65,19 @@ export function ProjectBoardPanel(props: Props) {
   return <ProjectBoard key={storageKey} {...props} storageKey={storageKey} />;
 }
 
-/** Answers that do not tell whether the computer made the change. */
-const UNKNOWN_OUTCOME = new Set(["outcome_unknown", "bridge_offline", "epoch_changed"]);
-
 function ProjectBoard({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
   const panel = useRef<HTMLElement>(null);
   const [cached, setCached] = useState(() => readCache(storageKey, project));
   const [fresh, setFresh] = useState(false);
   const [error, setError] = useState("");
-  /** Reading the board again does not answer whether a change was saved, so this stays until the person has seen it. */
-  const [unsaved, setUnsaved] = useState("");
+  const [notice, setNotice] = useState<WriteNoticeState | null>(null);
+  /** What to do once the person agrees to leave a text that is not saved. */
+  const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
+  /** IDs sent without an answer, with every title sent with them. Until their fate is known a new text goes with the same ID. */
+  const unsettled = useRef(new Map<string, string[]>());
+  const decide = useRef<((again: boolean) => void) | null>(null);
+  /** Goes up when the person leaves a change (nobody waits for its check any more), and when an open ticket closes with its texts. */
+  const left = useRef({ change: 0, ticket: 0 });
   const [title, setTitle] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tab, setTab] = useState<"Tickets" | "Discussion">("Tickets");
@@ -99,30 +106,35 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
           response = await send({ type: "get_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId } });
           continue;
         }
-        throw Error(response.error || "Board request failed");
+        throw Object.assign(Error(response.error || "Board request failed"), { data: response.data, refused: outcomeOfAnswer(response) === "refused" });
       }
       const page = parseBoard(response.data, { id: projectId, bridgeId, name: "" }) as BoardPage | null;
-      if (!page) throw Error("Invalid board response");
+      if (!page) throw Error("The computer sent a board that could not be read.");
       tickets.push(...page.tickets);
       if (page.nextCursor === undefined) {
         const board = { project: page.project, tickets, columns: page.columns, boardEnabled: page.boardEnabled };
         setCached(previous => ({ board, blocked: previous?.blocked ?? [] }));
         setFresh(true);
         setError("");
-        return;
+        return board;
       }
       const cursor = page.nextCursor;
-      if (typeof cursor !== "string" || !cursor || !page.tickets.length || seen.has(cursor)) throw Error("Invalid board cursor");
+      if (typeof cursor !== "string" || !cursor || !page.tickets.length || seen.has(cursor)) throw Error("The computer sent a board that could not be read.");
       seen.add(cursor);
       response = await send({ type: "get_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId, cursor } });
     }
   }, [projectId, bridgeId, send]);
   const mounted = useRef(false);
+  const latest = useRef({ send, receive, online });
+  latest.current = { send, receive, online };
+  const waiting = useRef(new Set<() => void>());
+  useEffect(() => { for (const call of [...waiting.current]) call(); }, [online, connection]);
   useEffect(() => {
     panel.current?.focus();
     mounted.current = true;
 
-    return () => { mounted.current = false; };
+    const calls = waiting.current;
+    return () => { mounted.current = false; for (const call of [...calls]) call(); decide.current?.(false); };
   }, []);
   useEffect(() => {
     if (!online) { setFresh(false); return; }
@@ -177,36 +189,170 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     try { localStorage.setItem(storageKey, JSON.stringify({ board, blocked: blockedIds })); } catch { /* Storage may be full. */ }
     setCached(previous => previous && JSON.stringify(previous.blocked) !== blockedKey ? { board, blocked: blockedIds } : previous);
   }, [storageKey, board, online, fresh, blockedKey]);
+  /** Resolves when it is decided whether the change is saved; while nobody knows, this checks and then asks. */
   async function change(payload: Record<string, unknown>) {
     if (!editable || mutating.current) return false;
+    decide.current?.(false);
+    const kind = writeKind(payload);
+    const from = kind === "stage" ? cached?.board.tickets.find(ticket => ticket.id === payload.ticketId)?.stage : undefined;
+    const { change: run, ticket: opened } = left.current;
+    const alive = () => mounted.current && left.current.change === run;
+    const about = () => textOf(payload, kind) === "ticket" && left.current.ticket !== opened ? undefined : textOf(payload, kind);
+    let checkOnly = false;
+    for (;;) {
+      const result = await attempt(payload, kind, from, checkOnly, alive, about);
+      if (!alive() || !("again" in result)) return result.saved;
+      checkOnly = result.again === "check";
+      const again = await new Promise<boolean>(resolve => { decide.current = resolve; });
+      decide.current = null;
+      if (!alive()) return false;
+      setNotice(null); setLeaving(null);
+      if (!again) return false;
+    }
+  }
+  async function attempt(payload: Record<string, unknown>, kind: WriteKind, from: string | undefined, checkOnly: boolean,
+    alive: () => boolean, about: () => ReturnType<typeof textOf>): Promise<{ saved: boolean } | { saved: false; again: "send" | "check" }> {
     mutating.current = true;
     revision.current++;
     setBusy(true);
     setError("");
-    setUnsaved("");
-    let acknowledged = false, refused = false;
+    setNotice(checkOnly ? { kind: "checking" } : null);
+    let unknown = checkOnly;
+    const slow = checkOnly ? undefined : window.setTimeout(() => { if (alive()) setNotice({ kind: "saving", about: about() }); }, 1_000);
+    const id = newIdOf(payload);
     try {
-      const response = await send({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId, ...payload } });
-      acknowledged = response.success;
-      refused = !response.success && !UNKNOWN_OUTCOME.has(String((response.data as { code?: unknown } | undefined)?.code));
-      await receive(response, () => mounted.current);
-      return true;
-    } catch (err) {
-      if (acknowledged) {
-        setFresh(false);
-        setError("Saved on the home computer. Refresh to load the updated board.");
-      } else if (refused) {
-        setError(err instanceof Error ? err.message : "The change was refused.");
-      } else {
-        const reason = err instanceof Error ? err.message : "";
-        setUnsaved(`${reason ? `${reason.replace(/[.\s]+$/, "")}. ` : ""}Your last change may not be saved. Check the board before you try again.`);
+      let outcome: Outcome = "unknown";
+      if (!checkOnly) {
+        if (id) unsettled.current.set(id, [...unsettled.current.get(id) ?? [], String(payload.title ?? "")]);
+        let response: CommandResponse | undefined;
+        let reason = "";
+        try {
+          response = await latest.current.send({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId, ...payload } });
+          outcome = outcomeOfAnswer(response);
+          reason = response.error ?? "";
+        } catch (err) { outcome = outcomeOfError(err); }
+        window.clearTimeout(slow);
+        unknown = outcome === "unknown";
+        if (!alive()) return { saved: outcome === "saved" };
+        setNotice(null);
+        if (outcome === "saved") {
+          let saved: Board | undefined;
+          try { saved = await latest.current.receive(response!, () => mounted.current); }
+          catch {
+            setFresh(false);
+            setError("Saved on the home computer. Refresh to load the updated board.");
+          }
+          return id && saved && kind === "ticket" ? await sameTitle(id, String(payload.title), saved) : (settle(id), { saved: true });
+        }
+        const earlier = !!id && unsettled.current.get(id)!.length > 1;
+        if (outcome === "refused") {
+          if (earlier && idInUse(reason)) {
+            settle(id);
+            unknown = true;
+            setNotice({ kind: "earlier" });
+          } else {
+            if (!earlier || reason === "Ticket has been deleted") settle(id);
+            setError(reason || "The change was refused.");
+          }
+          return { saved: false };
+        }
+        if (outcome === "unsent") {
+          if (!earlier) settle(id);
+          setNotice({ kind: "unsent", about: about() });
+          return { saved: false, again: "send" };
+        }
       }
-      return acknowledged;
+      if (kind === "other") {
+        setNotice({ kind: "unknown" });
+        return { saved: false };
+      }
+      setNotice({ kind: "checking", about: about() });
+      const found = await checkWrite(current => find(payload, kind, from, current), {
+        online: () => latest.current.online, wanted: alive,
+        changed: call => { waiting.current.add(call); return () => { waiting.current.delete(call); }; },
+      });
+      if (!alive()) return { saved: false };
+      if (found?.is === "saved") {
+        setNotice({ kind: "saved" });
+        if (id && found.board) return await sameTitle(id, String(payload.title), found.board);
+        settle(id);
+        return { saved: true };
+      }
+      if (found?.is === "earlier") { settle(id); setNotice({ kind: "earlier" }); return { saved: false }; }
+      if (found?.is === "refused") { setNotice(null); setError(found.error); return { saved: false }; }
+      if (found?.is === "changed") {
+        setNotice({ kind: "changed", to: found.to });
+        return { saved: false };
+      }
+      setNotice({ kind: found ? "missing" : "unchecked", about: about(), check: !found && kind === "stage" });
+      return { saved: false, again: !found && kind === "stage" ? "check" : "send" };
     } finally {
+      window.clearTimeout(slow);
       mutating.current = false;
-      setBusy(false);
+      if (mounted.current) { setBusy(false); if (unknown) setRefresh(n => n + 1); }
     }
   }
+  function settle(id: string | undefined) { if (id) unsettled.current.delete(id); }
+  /** The computer keeps the first title it got for an ID and calls that saved, also when the text was changed since. */
+  async function sameTitle(id: string, title: string, saved: Board): Promise<{ saved: boolean }> {
+    const now = saved.tickets.find(ticket => ticket.id === id)?.title;
+    const sent = unsettled.current.get(id) ?? [];
+    if (now !== undefined && now !== title && sent.includes(now)) {
+      let response: CommandResponse | undefined;
+      try { response = await latest.current.send({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId, action: "update_ticket", ticketId: id, title } }); } catch { /* Not known, said below. */ }
+      if (!mounted.current) return { saved: false };
+      if (!response || outcomeOfAnswer(response) !== "saved") { setNotice({ kind: "older", title: now }); return { saved: false }; }
+      try { await latest.current.receive(response, () => mounted.current); } catch { setFresh(false); }
+    } else if (now !== undefined && now !== title) {
+      settle(id);
+      setNotice({ kind: "older", title: now });
+      return { saved: false };
+    }
+    settle(id);
+    return { saved: true };
+  }
+  async function find(payload: Record<string, unknown>, kind: WriteKind, from: string | undefined, current: () => boolean): Promise<Found | undefined> {
+    const { send: ask, receive: take } = latest.current;
+    try {
+      const read = (type: "get_project_board" | "get_ticket_comments", fields = {}) =>
+        ask({ type, requestId: crypto.randomUUID(), payload: { bridgeId, projectId, ...fields } });
+      if (kind === "comment") {
+        const response = await read("get_ticket_comments", { ticketId: payload.ticketId });
+        const outcome = outcomeOfAnswer(response);
+        if (outcome === "refused") return { is: "refused", error: response.error || "The computer did not show the comments." };
+        const comments = (response.data as { comments?: { id: string; text: string }[] } | undefined)?.comments;
+        if (outcome !== "saved" || !Array.isArray(comments)) return undefined;
+        const comment = comments.find(row => row.id === payload.commentId);
+        return { is: !comment ? "missing" : comment.text === payload.text ? "saved" : "earlier" };
+      }
+      const now = await take(await read("get_project_board"), current);
+      if (!now) return undefined;
+      const ticket = now.tickets.find(row => row.id === payload.ticketId);
+      if (kind === "ticket") return ticket ? { is: "saved", board: now } : { is: "missing" };
+      if (!ticket) return { is: "refused", error: "This ticket is no longer on the board." };
+      if (ticket.stage === payload.stage) return { is: "saved" };
+      return ticket.stage === from ? { is: "missing" } : { is: "changed", to: now.columns?.find(column => column.id === ticket.stage)?.label ?? ticket.stage };
+    } catch (err) {
+      return err && typeof err === "object" && "refused" in err && err.refused ? { is: "refused", error: err instanceof Error ? err.message : "Could not load board" } : undefined;
+    }
+  }
+  /** The ID for a new ticket or comment: the one before as long as nobody knows what became of it. */
+  const idFor = useCallback((before: string | null) => before && unsettled.current.has(before) ? before : crypto.randomUUID(), []);
+  /** Asks first when a text written in what is being closed is not saved. */
+  function leave(from: "board" | "ticket", go: () => void) {
+    const close = () => { if (from === "ticket") left.current.ticket++; go(); };
+    const about = notice && "about" in notice ? notice.about : undefined;
+    if (!about || (from === "ticket" && about !== "ticket")) { close(); return; }
+    setLeaving({ go: () => {
+      left.current.change++;
+      decide.current?.(false);
+      for (const call of [...waiting.current]) call();
+      setNotice(null); setLeaving(null); close();
+    } });
+  }
+  const written = notice && <WriteNotice notice={notice} computer={bridgeNames?.get(bridgeId) ?? "the home computer"} ready={online && fresh && !busy}
+    again={() => decide.current?.(true)} dismiss={() => { decide.current?.(false); setNotice(null); setLeaving(null); }}
+    leaving={leaving && { stay: () => setLeaving(null), leave: leaving.go }} />;
   const ticketById = new Map(board?.tickets.map(ticket => [ticket.id, ticket]));
   const detail = detailId ? ticketById.get(detailId) : undefined;
   const sessionById = new Map(sessions.map(session => [session.id, session]));
@@ -231,7 +377,7 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
           <button className="project-header-action" disabled={!editable} onClick={() => setSettingsOpen(true)} aria-label="Board settings" title="Board settings">
             <ProjectIcon name="settings" /><span>Board settings</span>
           </button>}
-        <button className="project-header-action" onClick={close} aria-label="Back to workspace" title="Back to workspace">
+        <button className="project-header-action" onClick={() => leave("board", close)} aria-label="Back to workspace" title="Back to workspace">
           <ProjectIcon name="back" /><span>Back</span>
         </button>
       </div>
@@ -251,7 +397,7 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     {error && online && (projectDatabaseError(error)
       ? <ProjectDatabaseUpdate bridgeName={bridgeNames?.get(bridgeId) ?? bridgeId} onOpenUpdates={onOpenUpdates} />
       : <p role="alert" className="ticket-board-notice">{error} <button className="btn-ghost" onClick={() => setRefresh(n => n + 1)}>Refresh</button></p>)}
-    {unsaved && <p role="alert" className="ticket-board-notice">{unsaved} <button className="btn-ghost" onClick={() => setUnsaved("")}>OK</button></p>}
+    {!detail && !settingsOpen && written}
     {board?.boardEnabled === false && <div className="ticket-board-empty"><ProjectIcon name="tickets" size={24} /><p>This project has no board.</p>
       <button className="btn-accent" disabled={!editable} onClick={() => void change({ action: "create_board" })}>Create board</button></div>}
     {board && board.boardEnabled !== false && <>
@@ -260,14 +406,11 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
         <form className="ticket-board-compose" onSubmit={async event => {
           event.preventDefault();
           if (!title.trim()) return;
-          newTicketId.current ??= crypto.randomUUID();
-          if (await change({ action: "create_ticket", ticketId: newTicketId.current, title: title.trim() })) {
-            newTicketId.current = null;
-            setTitle("");
-          }
+          newTicketId.current = idFor(newTicketId.current);
+          if (await change({ action: "create_ticket", ticketId: newTicketId.current, title: title.trim() })) setTitle(now => now === title ? "" : now);
         }}>
           <input aria-label="Ticket title" placeholder="New ticket title…" maxLength={512}
-            disabled={!editable} value={title} onChange={event => { newTicketId.current = null; setTitle(event.target.value); }} />
+            disabled={!editable} value={title} onChange={event => setTitle(event.target.value)} />
           <button className="ticket-primary" disabled={!editable || !title.trim()}><ProjectIcon name="plus" size={15} />Add ticket</button>
         </form>
       </div>
@@ -343,7 +486,7 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
                       return <li className="my-1 flex items-center justify-between gap-1 text-xs" key={id}>
                         {onOpenSession && linked
                           ? <button className="btn-ghost min-w-0 truncate" title={bridgeNames?.get(linked.bridgeId) ?? linked.bridgeId}
-                              onClick={() => onOpenSession(id)}>{linked.name}</button>
+                              onClick={() => leave("board", () => onOpenSession(id))}>{linked.name}</button>
                           : <span className="break-all">{linked?.name ?? id}</span>}
                         <span className="text-[var(--text-muted)]">{ticket.sessionStatuses?.[id] ?? linked?.status ?? "Unknown status"}</span>
                         <button className="btn-ghost" aria-label={'Unlink ' + (linked?.name ?? id)} disabled={!editable}
@@ -367,10 +510,10 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     </>}
     </div>}
     {settingsOpen && board?.boardEnabled === true && <ProjectBoardSettingsDialog
-      columns={columns} tickets={board.tickets} projectName={project.name} editable={editable} error={error}
+      columns={columns} tickets={board.tickets} projectName={project.name} editable={editable} error={error} notice={written}
       change={change} close={() => setSettingsOpen(false)} />}
     {tab === "Tickets" && detail && <ProjectTicketDetail discussion={<TicketThreads project={project} ticketId={detail.id} bridgeName={bridgeNames?.get(bridgeId)}
-      online={online} connection={connection} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} open={row => { setThread(row); setDetailId(null); setTab("Discussion"); }} />} columnNames={columnNames} key={detail.id} ticket={detail} tickets={board?.tickets ?? []} sessionById={sessionById} openTicket={setDetailId} openSession={onOpenSession} project={project} editable={editable} online={online} connection={connection}
-      bridgeNames={bridgeNames} send={send} change={change} error={error} close={() => setDetailId(null)} />}
+      online={online} connection={connection} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} open={row => leave("ticket", () => { setThread(row); setDetailId(null); setTab("Discussion"); })} />} columnNames={columnNames} key={detail.id} ticket={detail} tickets={board?.tickets ?? []} sessionById={sessionById} openTicket={id => leave("ticket", () => setDetailId(id))} openSession={onOpenSession && (id => leave("ticket", () => onOpenSession(id)))} project={project} editable={editable} online={online} connection={connection}
+      bridgeNames={bridgeNames} send={send} change={change} idFor={idFor} error={error} notice={written} close={() => leave("ticket", () => setDetailId(null))} />}
   </section>;
 }

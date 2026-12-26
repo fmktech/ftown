@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResponse } from "@/types";
 import { ProjectBoardPanel } from "./ProjectBoardPanel";
 
@@ -281,35 +281,165 @@ it("asks for the board again soon when the connection was interrupted, ever more
   } finally { vi.useRealTimers(); }
 });
 
-it("a change nobody confirmed stays named after the board is there again, and is not sent again by itself", async () => {
-  vi.useFakeTimers();
-  try {
-    const send = vi.fn(async (command: { type: string }) => command.type === "get_project_board" ? boardOf(["Build"]) : interrupted);
-    openBoard(send); await act(() => vi.advanceTimersByTimeAsync(0));
-    fireEvent.change(screen.getByLabelText("Ticket title"), { target: { value: "Ship" } });
-    fireEvent.click(screen.getByText("Add ticket")); await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getByRole("alert").textContent).toContain("may not be saved");
-    await act(() => vi.advanceTimersByTimeAsync(40_000));
-    expect(screen.getByRole("alert").textContent).toContain("may not be saved");
-    expect(send.mock.calls.filter(([command]) => command.type === "mutate_project_board")).toHaveLength(1);
-    fireEvent.click(screen.getByText("OK"));
-    expect(screen.queryByRole("alert")).toBeNull();
-  } finally { vi.useRealTimers(); }
-});
-
-it("a change the computer refuses is not called uncertain; one that throws is", async () => {
-  const send = vi.fn(async (command: { type: string }): Promise<CommandResponse> => {
-    if (command.type === "get_project_board") return boardOf(["Build"]) as CommandResponse;
-    if (send.mock.calls.filter(([c]) => c.type === "mutate_project_board").length > 1) throw new Error("Bridge did not respond in time");
-    return { success: false, requestId: "r", error: "Title is too long", data: { code: "invalid" } } as CommandResponse;
+type Row = { id: string; title: string; stage: string; sessionIds: string[]; parentTicketId?: string };
+/** A computer with one board. `next` says what becomes of the next requests: answered, or lost before or after the computer has them. */
+function home(rows: Row[] = [{ id: "build", title: "Build", stage: "Backlog", sessionIds: [] }]) {
+  const comments: { id: string; text: string; author: string; createdAt: string }[] = [];
+  const held: (() => void)[] = [];
+  const state = { write: "ok" as "ok" | "request lost" | "answer lost" | "held" | "unsent" | "refused", reads: "ok" as "ok" | "lost" | "refused" };
+  const apply = (p: Record<string, string>) => {
+    if (p.action === "create_ticket" && !rows.some(row => row.id === p.ticketId)) rows.push({ id: p.ticketId, title: p.title, stage: "Backlog", sessionIds: [], ...(p.parentTicketId && { parentTicketId: p.parentTicketId }) });
+    if (p.action === "update_ticket") rows = rows.map(row => row.id === p.ticketId ? { ...row, ...(p.title && { title: p.title }), ...(p.stage && { stage: p.stage }) } : row);
+    if (p.action === "add_ticket_comment") {
+      const known = comments.find(comment => comment.id === p.commentId);
+      if (known && known.text !== p.text) return "Comment ID is already in use";
+      if (!known) comments.unshift({ id: p.commentId, text: p.text, author: "You", createdAt: "2026-01-01" });
+    }
+  };
+  const board = () => ({ success: true, requestId: "r", data: { project: { id: "p", bridgeId: "home", name: "Tooling" }, boardEnabled: true, tickets: structuredClone(rows) } });
+  const send = vi.fn(async (command: { type: string; payload: unknown }): Promise<unknown> => {
+    const payload = command.payload as Record<string, string>;
+    if (command.type !== "mutate_project_board") {
+      if (state.reads === "lost") return interrupted;
+      if (state.reads === "refused") return { success: false, requestId: "r", error: "Project has been deleted" };
+      return command.type === "get_ticket_comments" ? { success: true, requestId: "r", data: { comments: [...comments] } } : board();
+    }
+    if (state.write === "unsent") return { success: false, requestId: "r", error: "x", data: { code: "unsent" } };
+    if (state.write === "refused") return { success: false, requestId: "r", error: "Title is too long" };
+    if (state.write === "held") { held.push(() => { apply(payload); }); return interrupted; }
+    if (state.write === "request lost") return interrupted;
+    const error = apply(payload);
+    if (state.write === "answer lost") return interrupted;
+    return error ? { success: false, requestId: "r", error } : board();
   });
-  openBoard(send); await screen.findByText("Build");
-  const add = async () => { fireEvent.change(screen.getByLabelText("Ticket title"), { target: { value: "Ship" } }); fireEvent.click(screen.getByText("Add ticket")); };
-  await add();
-  const refused = (await screen.findByRole("alert")).textContent!;
-  expect(refused).toContain("Title is too long"); expect(refused).not.toContain("may not be saved");
-  await add();
-  expect(await screen.findByText(/may not be saved/)).toBeTruthy();
+  const props = { project: { id: "p", bridgeId: "home", name: "Tooling" }, bridgeNames: new Map([["home", "attic"]]), attentionIds: new Set<string>(), send: send as never, cacheKey: "account", sessions: [], close: vi.fn() };
+  const view = render(<ProjectBoardPanel {...props} online connection={1} />);
+  const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+  return { state, comments, props, wait, rows: () => rows, arrive: () => { for (const late of held.splice(0)) late(); },
+    connect: async (online: boolean, connection: number) => { view.rerender(<ProjectBoardPanel {...props} online={online} connection={connection} />); await wait(); },
+    writes: () => send.mock.calls.filter(([command]) => command.type === "mutate_project_board").map(([command]) => command.payload as Record<string, string>),
+    add: async (title: string) => { fireEvent.change(title1(), { target: { value: title } }); fireEvent.click(screen.getByText("Add ticket")); await wait(); },
+    press: async (name: string) => { fireEvent.click(screen.getByRole("button", { name })); await wait(); } };
+}
+const title1 = () => screen.getByLabelText<HTMLInputElement>("Ticket title");
+const says = (text: RegExp | string) => expect(screen.getByText(text)).toBeTruthy();
+
+describe("a change without an answer", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("that was saved is found and called saved, and is not sent again", async () => {
+    const h = home(); await h.wait();
+    h.state.write = "answer lost"; await h.add("Ship");
+    says("Saved."); expect(title1().value).toBe(""); expect(screen.getByRole("button", { name: "Ship" })).toBeTruthy();
+    expect(h.writes()).toHaveLength(1);
+  });
+  it("that is not there keeps its text; Try again sends it with the same ID, and one that arrives late does not double it", async () => {
+    const h = home(); await h.wait();
+    h.state.write = "held"; await h.add("Ship");
+    says("Not saved so far. Your text is still here."); expect(title1().value).toBe("Ship");
+    await h.wait(60_000); expect(h.writes()).toHaveLength(1); says("Not saved so far. Your text is still here.");
+    h.arrive(); h.state.write = "ok"; await h.press("Try again");
+    expect(h.writes()).toHaveLength(2); expect(h.writes()[1].ticketId).toBe(h.writes()[0].ticketId);
+    expect(h.rows().map(row => row.title)).toEqual(["Build", "Ship"]); expect(title1().value).toBe(""); expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it.each([["Add ticket", "ok"], ["Add ticket after another lost answer", "answer lost"]] as const)("whose text was changed afterwards and that arrives late ends as one ticket with the new title: %s", async (_name, write) => {
+    const h = home(); await h.wait();
+    h.state.write = "held"; await h.add("Ship"); h.arrive();
+    // The second one finds the first; the title that follows is answered.
+    h.state.write = write; const done = h.add("Ship it"); if (write !== "ok") h.state.write = "ok"; await done;
+    expect(h.rows().map(row => row.title)).toEqual(["Build", "Ship it"]); expect(title1().value).toBe("");
+  });
+  it("does not overwrite a title somebody else has given the ticket meanwhile", async () => {
+    const h = home(); await h.wait();
+    h.state.write = "held"; await h.add("Ship"); h.arrive(); h.rows()[1].title = "Renamed by another";
+    h.state.write = "ok"; await h.add("Ship it");
+    expect(h.rows().map(row => row.title)).toEqual(["Build", "Renamed by another"]); says(/The ticket is there with the title “Renamed by another”/);
+  });
+  it("gets a new ID once the one before is decided", async () => {
+    const h = home(); await h.wait(); await h.add("One"); await h.add("One");
+    expect(new Set(h.writes().map(write => write.ticketId)).size).toBe(2);
+    h.state.write = "refused"; await h.add("Two"); says("Title is too long"); h.state.write = "unsent"; await h.add("Two"); says(/^Not sent/);
+    h.state.write = "ok"; await h.add("Two"); expect(new Set(h.writes().map(write => write.ticketId)).size).toBe(5);
+    expect(h.rows().map(row => row.title)).toEqual(["Build", "One", "One", "Two"]);
+  });
+  it.each([["the new connection stays", false], ["the computer goes away right after it", true]])("is decided by the first read that succeeds: %s", async (_name, away) => {
+    const h = home(); await h.wait();
+    h.state.reads = "lost"; h.state.write = "answer lost"; await h.add("Ship");
+    says("No answer from attic. Checking whether it was saved…"); expect(title1().disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Back to workspace" }).disabled).toBe(false);
+    await h.connect(true, 2); says(/Checking whether/);
+    if (away) { await h.connect(false, 2); await h.wait(60_000); says(/Checking whether/); h.state.reads = "ok"; await h.connect(true, 2); }
+    else { h.state.reads = "ok"; await h.connect(true, 3); }
+    says("Saved."); expect(title1().value).toBe("");
+  });
+  it("says that it could not check when the connected computer does not answer, and can be tried again", async () => {
+    const h = home(); await h.wait();
+    h.state.reads = "lost"; h.state.write = "answer lost"; await h.add("Ship"); await h.wait(20_000);
+    says("Could not check whether it was saved. Your text is still here."); expect(title1().value).toBe("Ship");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Try again" })).toMatchObject({ disabled: true, title: "Waiting for attic" });
+    h.state.reads = "ok"; h.state.write = "ok"; await h.connect(true, 2); await h.press("Try again");
+    expect(h.rows()).toHaveLength(2); expect(title1().value).toBe("");
+  });
+  it("shows why the computer does not show the board any more", async () => {
+    const h = home(); await h.wait();
+    h.state.reads = "refused"; h.state.write = "answer lost"; await h.add("Ship");
+    says(/Project has been deleted/); expect(screen.queryByText(/Checking/)).toBeNull(); expect(title1().value).toBe("Ship");
+  });
+  it("of the stage says whether the ticket was moved, and does not move it back when somebody else has", async () => {
+    const h = home(); await h.wait();
+    const move = async (stage: string) => { fireEvent.change(screen.getByLabelText("Stage for Build"), { target: { value: stage } }); await h.wait(); };
+    h.state.write = "answer lost"; await move("Review"); says("Saved.");
+    h.state.write = "request lost"; await move("Done"); says("Not saved so far."); expect(h.rows()[0].stage).toBe("Review");
+    h.rows()[0].stage = "Blocked"; await move("Done"); says("Somebody else has moved this ticket to Blocked."); expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    // Nobody knows where it is now, so it is looked at again and not sent.
+    h.state.reads = "lost"; h.state.write = "answer lost"; await h.wait(15_000); h.state.reads = "ok"; await h.wait(15_000);
+    h.state.reads = "lost"; await move("Done"); await h.wait(20_000); says("Could not check whether it was saved.");
+    h.state.reads = "ok"; await h.wait(15_000); const sent = h.writes().length; await h.press("Check again");
+    says("Saved."); expect(h.writes()).toHaveLength(sent);
+  });
+  it("that cannot be checked says so, also in the open ticket", async () => {
+    const h = home(); await h.wait(); await h.press("Build");
+    h.state.write = "answer lost"; fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Build Mac" } }); await h.press("Save changes");
+    expect(within(screen.getByRole("dialog")).getByRole("alert").textContent).toContain("Not known whether it was saved. Look before you try again.");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(); expect(h.writes()).toHaveLength(1);
+  });
+  it("of a comment is found by its ID; a changed text goes as a new comment only when the first one is there", async () => {
+    const h = home(); await h.wait(); await h.press("Build");
+    const text = () => screen.getByLabelText<HTMLTextAreaElement>("New comment");
+    const comment = async (value: string) => { fireEvent.change(text(), { target: { value } }); await h.press("Add comment"); };
+    h.state.write = "answer lost"; await comment("Passed"); says("Saved."); expect(text().value).toBe("");
+    h.state.write = "held"; await comment("On Linux"); says("Not saved so far. Your text is still here."); h.arrive();
+    h.state.write = "ok"; await comment("On Linux and Mac"); says("Your earlier text was saved. This one is not sent yet.");
+    expect(text().value).toBe("On Linux and Mac"); await h.press("Add comment");
+    expect(h.comments.map(row => row.text)).toEqual(["On Linux and Mac", "On Linux", "Passed"]); expect(text().value).toBe("");
+  });
+  it("asks before its text is lost, and leaves without asking otherwise", async () => {
+    const h = home(); await h.wait(); await h.press("Build");
+    h.state.write = "request lost"; fireEvent.change(screen.getByLabelText("New comment"), { target: { value: "Passed" } }); await h.press("Add comment");
+    await h.press("Close ticket"); says(/Not saved so far. Leave anyway\?/);
+    await h.press("Stay"); expect(screen.getByLabelText<HTMLTextAreaElement>("New comment").value).toBe("Passed");
+    await h.press("Close ticket"); await h.press("Leave"); expect(screen.queryByRole("dialog")).toBeNull(); expect(screen.queryByRole("alert")).toBeNull();
+    await h.press("Back to workspace"); expect(h.props.close).toHaveBeenCalledTimes(1);
+    await h.add("Ship"); await h.press("Back to workspace"); expect(h.props.close).toHaveBeenCalledTimes(1);
+    await h.press("Leave"); expect(h.props.close).toHaveBeenCalledTimes(2);
+  });
+  it("stops checking when the person leaves, and the board can be changed again", async () => {
+    const h = home(); await h.wait();
+    h.state.reads = "lost"; h.state.write = "request lost"; await h.add("Ship"); says(/Checking/);
+    await h.press("Back to workspace"); h.state.reads = "ok"; await h.press("Leave"); await h.wait();
+    expect(screen.queryByText(/Checking|Not saved/)).toBeNull(); expect(title1().disabled).toBe(false);
+  });
+  it("says after a second that it is still being saved", async () => {
+    const h = home(); await h.wait();
+    let answer!: (value: unknown) => void;
+    const slow = vi.fn((command: { type: string }) => command.type === "get_project_board" ? Promise.resolve(boardOf(["Build"])) : new Promise(resolve => { answer = resolve; }));
+    cleanup(); openBoard(slow); await h.wait();
+    fireEvent.change(title1(), { target: { value: "Ship" } }); fireEvent.click(screen.getByText("Add ticket"));
+    await h.wait(999); expect(screen.queryByRole("status")).toBeNull();
+    await h.wait(1); says(/^Saving on/);
+    answer(boardOf(["Build", "Ship"])); await h.wait(); expect(screen.queryByRole("status")).toBeNull();
+  });
 });
 
 it("reads the board at once over a new connection, and what the old one was asked counts no more", async () => {

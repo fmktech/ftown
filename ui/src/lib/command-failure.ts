@@ -28,3 +28,24 @@ export function commandFailure(error: unknown): { error: string; data: { code: s
   if (code === 'epoch_changed') return { error: 'ftown was started again on this computer.', data: { code } };
   return { error: error instanceof UnreadableAnswer ? UNREADABLE : INTERRUPTED, data: { code: 'outcome_unknown' } };
 }
+
+export type Outcome = 'saved' | 'refused' | 'unsent' | 'unknown';
+export const NOT_KNOWN = 'Not known whether it was saved. Look before you try again.';
+const codeOf = (value: unknown) => value && typeof value === 'object' && 'code' in value ? String(value.code) : '';
+const UNSENT = new Set(['unsent', 'no_data_connection']);
+
+/** What an answer says about a change. Most refusals of a computer have only a text, so an unknown code is a refusal here ... */
+export function outcomeOfAnswer(response: { success: boolean; data?: unknown }): Outcome {
+  if (response.success) return 'saved';
+  const code = codeOf(response.data);
+  return UNSENT.has(code) ? 'unsent' : UNKNOWN_OUTCOME.has(code) ? 'unknown' : 'refused';
+}
+/** ... and the other way round for an error of this page: only what is known not to have been sent was not saved. */
+export function outcomeOfError(error: unknown): Outcome { return UNSENT.has(codeOf(error)) ? 'unsent' : 'unknown'; }
+
+/** The error to show for a change that failed and is not checked. */
+export function writeError(response: { success: boolean; error?: string; data?: unknown }, otherwise: string): Error {
+  return new Error(outcomeOfAnswer(response) === 'unknown' ? NOT_KNOWN : response.error || otherwise);
+}
+/** The computer has something else under this ID, so what was sent first with it has arrived (bridge/src/project-board-store.ts, project-discussion.ts). */
+export const idInUse = (error: string | undefined) => /^(?:Comment|Post|Thread) ID (?:is )?already in use$/.test(error ?? '');

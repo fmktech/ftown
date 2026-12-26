@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { SecurityError } from '@security/crypto';
-import { commandFailure, INTERRUPTED, markNeverSent, NO_ANSWER_IN_TIME, NOT_SENT } from './command-failure';
+import { commandFailure, idInUse, outcomeOfAnswer, outcomeOfError, INTERRUPTED, markNeverSent, NO_ANSWER_IN_TIME, NOT_SENT } from './command-failure';
 
 it.each(['Carrier closed', 'Session closed', 'TLS failed: 0x1234', 'Bridge heartbeat timed out', 'The relay lost a stream frame', 'Failed to fetch', 'Load failed', 'words nobody knows yet'])(
   'never shows the text of a failure on the way: %s', text => {
@@ -28,3 +28,15 @@ it('tells what was never sent, but a lost permission keeps its own sentence', ()
   expect(commandFailure(failure)).toEqual({ error: NOT_SENT, data: { code: 'unsent' } });
   expect(commandFailure(revoked).data.code).toBe('endpoint_revoked');
 });
+
+it.each([
+  [{ success: true }, 'saved'], [{ success: false }, 'refused'], [{ success: false, data: { code: 'a_new_code' } }, 'refused'], [{ success: false, data: { code: 'bridge_starting' } }, 'refused'],
+  [{ success: false, data: { code: 'outcome_unknown' } }, 'unknown'], [{ success: false, data: { code: 'bridge_offline' } }, 'unknown'], [{ success: false, data: { code: 'epoch_changed' } }, 'unknown'],
+  [{ success: false, data: { code: 'unsent' } }, 'unsent'], [{ success: false, data: { code: 'no_data_connection' } }, 'unsent'],
+])('an answer without a known code is a refusal: %j', (answer, outcome) => { expect(outcomeOfAnswer(answer)).toBe(outcome); });
+
+it.each([[new Error('x'), 'unknown'], [Object.assign(new Error('x'), { code: 'a_new_code' }), 'unknown'], [undefined, 'unknown'], [Object.assign(new Error('x'), { code: 'unsent' }), 'unsent']])(
+  'an error without a known code is not known: %s', (error, outcome) => { expect(outcomeOfError(error)).toBe(outcome); });
+
+it.each([['Comment ID is already in use', true], ['Post ID already in use', true], ['Thread ID already in use', true], ['Channel name already in use', false], [undefined, false]])(
+  'knows that something was saved under this ID: %s', (text, used) => { expect(idInUse(text)).toBe(used); });

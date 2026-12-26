@@ -31,6 +31,8 @@ type Props = {
   online: boolean;
   connection?: number;
   error: string;
+  notice?: React.ReactNode;
+  idFor: (before: string | null) => string;
   send: (cmd: Command) => Promise<CommandResponse>;
   change: (payload: Record<string, unknown>) => Promise<boolean>;
   close: () => void;
@@ -44,7 +46,7 @@ function readPage(data: unknown) {
   return { comments: page.comments, nextAfter: page.nextAfter };
 }
 
-export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, connection = 0, send, change, error, close }: Props) {
+export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, connection = 0, send, change, error, notice, idFor, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<{title?: string; body?: string; assignee?: TicketAssignee}>({});
   const [comment, setComment] = useState("");
@@ -112,6 +114,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
       </div>
       <button className="btn-ghost ticket-close" aria-label="Close ticket" onClick={close}>×</button>
     </header>
+    {notice}
     <div className="ticket-detail-content">
       {!online && <p role="status" className="text-xs">Home computer offline · read-only</p>}
       {error && <p role="alert">{error}</p>}
@@ -147,13 +150,11 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
         <form className="flex gap-2" onSubmit={async event => {
           event.preventDefault();
           if (!subtask.trim()) return;
-          subtaskId.current ??= crypto.randomUUID();
-          if (await change({ action: "create_ticket", ticketId: subtaskId.current, parentTicketId: ticket.id, title: subtask.trim() })) {
-            subtaskId.current = null; setSubtask("");
-          }
+          subtaskId.current = idFor(subtaskId.current);
+          if (await change({ action: "create_ticket", ticketId: subtaskId.current, parentTicketId: ticket.id, title: subtask.trim() })) setSubtask(now => now === subtask ? "" : now);
         }}>
           <input aria-label="Subtask title" placeholder="Subtask title" maxLength={512} className="ticket-input" disabled={!editable}
-            value={subtask} onChange={e => { subtaskId.current = null; setSubtask(e.target.value); }} />
+            value={subtask} onChange={e => setSubtask(e.target.value)} />
           <button className="btn-ghost shrink-0" disabled={!editable || !subtask.trim()}>Add subtask</button>
         </form>
       </section>
@@ -180,15 +181,14 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
         <form onSubmit={async event => {
           event.preventDefault();
           if (!comment.trim() || !validComment) return;
-          commentId.current ??= crypto.randomUUID();
+          commentId.current = idFor(commentId.current);
           if (await change({ action: "add_ticket_comment", ticketId: ticket.id, commentId: commentId.current, text: comment.trim() })) {
-            commentId.current = null;
-            setComment("");
+            setComment(now => now === comment ? "" : now);
             setRefresh(value => value + 1);
           }
         }}>
           <textarea aria-label="New comment" className="ticket-input" rows={2} placeholder="Write a comment…" value={comment} disabled={!editable}
-            onChange={event => { setComment(event.target.value); commentId.current = null; }} />
+            onChange={event => setComment(event.target.value)} />
           {!validComment && <p role="alert">Comment exceeds 8 KiB.</p>}
           <button className="btn-ghost mt-1" disabled={!editable || !validComment || !comment.trim()}>Add comment</button>
         </form>

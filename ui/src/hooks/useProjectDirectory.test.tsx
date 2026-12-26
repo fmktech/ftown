@@ -113,3 +113,17 @@ it("reads the projects of a computer at once over a new connection, while the ol
   expect(hook.result.current.projects).toEqual([project]);
   expect(send).toHaveBeenCalledTimes(2);
 });
+
+it("a change of a project without an answer says that it is not known, and the list is read again", async () => {
+  const project = { id: "tools", name: "Tools", bridgeId: "A" };
+  let name = "Tools";
+  const send = vi.fn(async (command: Command) => {
+    if (command.type === "list_projects") return { requestId: command.requestId, success: true, data: { projects: [{ ...project, name }] } };
+    name = (command.payload as { name: string }).name;
+    return { requestId: command.requestId, success: false, error: "The connection to the computer was interrupted.", data: { code: "outcome_unknown" } };
+  });
+  const hook = renderHook(() => useProjectDirectory("account", ["A"], send));
+  await act(async () => {});
+  await act(async () => { await expect(hook.result.current.mutate(project, "rename_project", "Workshop")).rejects.toThrow("Not known whether it was saved. Look before you try again."); });
+  expect(hook.result.current.projects).toEqual([{ ...project, name: "Workshop" }]);
+});
