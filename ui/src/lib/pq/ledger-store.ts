@@ -120,6 +120,24 @@ type AcceptedRoster = { snapshot: WorkspaceSnapshot; changed: boolean; unlockRec
  * quarantines the roster until the device is deleted. Runs inside one transaction: verification is synchronous.
  */
 export async function acceptRosterUpdate(workspaceId: string, next: unknown, wasm: FtownTls): Promise<AcceptedRoster> {
+  const accepted = await updateRoster(workspaceId, () => next, wasm);
+  if (!accepted) throw new Error("Workspace roster could not be stored");
+  return accepted;
+}
+
+/**
+ * The stored roster in place of a download, when it is exactly the one the computer named in its authenticated welcome.
+ * Everything is read and verified again as for a downloaded one, because another tab may have stored something meanwhile.
+ * Null when it must be downloaded: it differs, or its lease has ended. The lease is the stored, signed one, never the welcome's.
+ */
+export function acceptStoredRoster(workspaceId: string, view: Pick<WorkspaceSnapshot, "generation" | "revision" | "head">, wasm: FtownTls): Promise<AcceptedRoster | null> {
+  return updateRoster(workspaceId, (bundle, state) => state && state.generation === view.generation && state.revision === view.revision &&
+    state.head === view.head && state.leaseUntil > Date.now() ? bundle : null, wasm);
+}
+
+/** `choose` gets the stored bundle, verified, and returns the one to accept. Null: nothing is changed. */
+async function updateRoster(workspaceId: string, choose: (stored: WorkspaceBundle | null, state: WorkspaceSnapshot | null) => unknown,
+  wasm: FtownTls): Promise<AcceptedRoster | null> {
   const context = appContext();
   const key = deviceKey(workspaceId, context);
   const hooks = browserLedgerHooks(wasm);
@@ -128,7 +146,7 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
     const transaction = db.transaction([DEVICES, ROSTERS], "readwrite");
     const done = transactionDone(transaction);
     const rosters = transaction.objectStore(ROSTERS);
-    let outcome: AcceptedRoster | undefined;
+    let outcome: AcceptedRoster | null | undefined;
     let failure: unknown;
     const fail = (error: unknown) => { failure = error; try { transaction.abort(); } catch { /* already finished */ } };
     const device = transaction.objectStore(DEVICES).getKey(key);
@@ -138,6 +156,7 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
       stored.onsuccess = () => {
         try {
           let previous: WorkspaceBundle | null = null;
+          let state: WorkspaceSnapshot | null = null;
           let cachedReceipt: unknown;
           let cachedLegacyReceipt: unknown;
           if (stored.result !== undefined) {
@@ -146,10 +165,12 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
             cachedLegacyReceipt = record.legacyUnlockReceipt;
             if (record.bundle !== null) {
               // Re-verify what is stored, including signatures, before it decides what may replace it.
-              verifyWorkspaceState(record.bundle, workspaceId, hooks);
+              state = verifyWorkspaceState(record.bundle, workspaceId, hooks);
               previous = bundleSchema.parse(record.bundle);
             }
           }
+          const next = choose(previous, state);
+          if (next === null) { outcome = null; return; }
           let result;
           try {
             result = advanceWorkspaceView(previous, next, workspaceId, hooks);
@@ -174,7 +195,7 @@ export async function acceptRosterUpdate(workspaceId: string, next: unknown, was
     };
     try { await done; } catch (error) { throw failure ?? error; }
     if (failure) throw failure;
-    if (!outcome) throw new Error("Workspace roster could not be stored");
+    if (outcome === undefined) throw new Error("Workspace roster could not be stored");
     return outcome;
   } finally { db.close(); }
 }

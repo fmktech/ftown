@@ -622,6 +622,13 @@ To go back yourself, without a network, run `ftown setup --previous` and then
 options. The private operation receipt is `~/.ftown/updates/operation.json`. Application updates are
 separate: reload the page only when ready to reconnect and lose any unsent input.
 
+What you type while a session's computer is not connected is held for up to 10 seconds.
+It is sent by itself when the terminal comes back with exactly the same screen. Otherwise
+it waits: the terminal shows how many characters were not sent, and you can show, send,
+copy or discard them. Held text stays in the page's memory and is forgotten after five
+minutes, when you leave the terminal, or when the workspace locks. A session that was started
+again meanwhile is not recognized as another one if its screen is exactly the same.
+
 Factory and recurring interval/cron automation was retired in bridge 0.19.38.
 Saved definitions, run histories and project files are preserved but inactive.
 Read the [retirement and rollback notes](docs/automation-sunset.md) before upgrading
@@ -696,9 +703,19 @@ Copies are compared by content, so equal skills match whatever their folder, dat
 
 Sharing keeps one copy in `~/.ftown/shared-skills` and puts links to it into the folders the harnesses read. First you see the files, with scripts marked, and every place that changes. Copies that differ are never merged: pick one with `--from <folder>`. `--harness` and `--account` narrow the choice, though some harnesses also read Claude's folder; ftown names them. A harness or account you add later gets the skill with `ftown setup` or `ftown accounts add`. The same actions are in the opened skill in the dashboard. Without a terminal, every change needs `--yes`.
 
-What a change replaces goes to `~/.ftown/skill-backups`. The Skills page lists these earlier versions below each skill, with **Compare** and **Use this version**, and skills that were removed at the end of the list. On the command line: `ftown skills backups [<name>]`, then `ftown skills diff <name> --backup <id>` or `ftown skills share <name> --backup <id>`. Using one again is an ordinary edit: it goes to the computers that sync the skill, and the version it replaces is kept in turn. ftown never deletes these backups; remove old ones yourself. If a change is interrupted, the next bridge start or skills change finishes or undoes it. ftown refuses skills of a project, a plugin, claude.ai or ftown itself, skills with a `.env` file or links to files outside their folder, and skills with more than 2,000 files or 20 MB.
+What a change replaces goes to `~/.ftown/skill-backups`. The Skills page lists these earlier versions below each skill, with **Compare** and **Use this version**, and skills that were removed at the end of the list. On the command line: `ftown skills backups [<name>]`, then `ftown skills diff <name> --backup <id>` or `ftown skills share <name> --backup <id>`. Using one again is an ordinary edit: it goes to the computers that sync the skill, and the version it replaces is kept in turn. ftown deletes these backups only when you ask for it (see below). If a change is interrupted, the next bridge start or skills change finishes or undoes it. ftown refuses skills of a project, a plugin, claude.ai or ftown itself, skills with a `.env` file or links to files outside their folder, and skills with more than 2,000 files or 20 MB.
 
 Nothing leaves a computer until you share a skill with others. With `--all`, a computer you add later gets it too. After that, an edit made on any of these computers reaches the others by itself, **new and changed scripts included**, so a script changed on one computer can then run on all of them. An edit travels when it has been unchanged for about half a minute. `ftown skills list` shows who changed a skill last, which scripts that brought, and how each computer stands. To take back an edit, share again with `--from` and a folder from the backups.
+
+**Clean up earlier versions.** Below the list, the Skills page says how much room they take on each computer, with a **Clean up…** button. Tick the computers and choose: older than 30 days, all but the newest version of each skill, or everything. Each computer first shows what would go, by name and size, and then deletes exactly that, or nothing if something changed since. **It cannot be undone.** On the command line:
+
+```sh
+ftown skills backups clean --older-than-30-days --dry-run   # or --keep-newest, or --all
+ftown skills backups clean --all --last old-skill,other     # also the last copies of these deleted skills
+ftown skills backups clean --all --last-copies --on studio  # everything, on another computer
+```
+
+The last copy of a skill that is not on that computer any more stays unless you tick it, and then every version of that skill goes there. A folder without a readable `SKILL.md` counts as such a last copy too; ftown cannot bring it back. These always stay: what an unfinished or undone change needs, versions of a skill where you still have to choose between two, and a version that a skill on the computer is a link into. Things in the folder that ftown did not put there are not touched. If a clean-up is interrupted, each version is there whole or gone, and the next clean-up frees the rest. The computer needs ftown 0.30.138.
 
 - **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name, and when the chosen computers, harnesses or accounts were changed on both: then ftown shows both choices, and you pick the right one.
 - **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, or shared again without knowing, you are asked. If you then delete it, a computer that is not on the list of the deleted skill keeps its copy as its own; the plan names it.

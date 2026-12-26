@@ -211,6 +211,7 @@ export class WorkspaceDashboard {
     owner.client?.close();
     this.client.remove(id);
     this.terminals.remove(id);
+    this.terminals.forgetHeld(id);
     this.security.disconnected(id);
     this.changed();
   }
@@ -252,7 +253,16 @@ export class WorkspaceDashboard {
       },
       locked,
       unavailable: detach,
-      handover: change => this.terminals.handover(id, change),
+      // The initial connection has no terminals yet: nothing to prepare.
+      prepare: async socket => {
+        if (!owner.client) return;
+        const next = terminalOver(owner.client, socket);
+        if (await next.open(id) && !signal.aborted) { prepared?.dispose(); prepared = next; return; }
+        next.dispose();
+        throw new Error('The terminal connection did not open');
+      },
+      handover: (change, usable) => this.terminals.handover(id, change, usable),
+      interrupted: silent => { if (!signal.aborted) this.terminals.setSilent(id, silent); },
       changed: path => {
         if (signal.aborted) return;
         if (owner.path === path) return;
@@ -277,15 +287,22 @@ export class WorkspaceDashboard {
     const boot = { version: 1 as const, protocolVersion: 1 as const, ownerId: this.device.workspaceId,
       userId: this.device.workspaceId, relayUserId: this.device.workspaceId, hostname: verified.label,
       bridgeId: id, endpoint: verified.endpoint, localPort: verified.lan?.port ?? 1 };
+    /** Opened over the coming connection, for the next change of path. */
+    let prepared: HybridTerminalTransport | undefined;
+    signal.addEventListener('abort', () => prepared?.dispose(), { once: true });
+    const terminalOver = (client: LocalBrowserClient, socket: typeof tunnel.socket) => new HybridTerminalTransport({
+      centrifuge: client, userId: boot.userId, clientId: crypto.randomUUID(), localOnly: true,
+      securityRuntime: this.security, publishCommand: () => {},
+      loopbackPeerFactory: options => new LoopbackPeer({ ...options, sessionSocket: socket }),
+      getLocalAdvert: async target => target === id ? { localPort: boot.localPort } : null,
+      upgradeBackoffMs: [2000, 5000, 10000],
+    });
     const replaceTerminal = (client: LocalBrowserClient) => {
       owner.terminalGeneration = ++this.terminalGeneration;
-      this.terminals.add(id, new HybridTerminalTransport({
-        centrifuge: client, userId: boot.userId, clientId: crypto.randomUUID(), localOnly: true,
-        securityRuntime: this.security, publishCommand: () => {},
-        loopbackPeerFactory: options => new LoopbackPeer({ ...options, sessionSocket: tunnel.socket }),
-        getLocalAdvert: async target => target === id ? { localPort: boot.localPort } : null,
-        upgradeBackoffMs: [2000, 5000, 10000],
-      }));
+      const ready = owner.path === 'Direct connection' ? prepared : undefined;
+      if (!ready) prepared?.dispose();
+      prepared = undefined;
+      this.terminals.add(id, ready ?? terminalOver(client, tunnel.socket));
     };
     try {
       this.security.discover(id, verified.endpoint);

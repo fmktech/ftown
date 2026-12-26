@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { openSession } from "../helpers/app";
+import { bridgeApiFetch, waitForSessionId } from "../helpers/bridge-api";
 import { E2E_DIR } from "../helpers/config";
 import { test } from "../helpers/fixtures";
 import { controlBroker, controlDirect, expectTerminalPath, terminalRoundTrip, withShells } from "../helpers/pq-transport";
@@ -40,31 +41,106 @@ test("switching terminal views preserves the running shell on the direct PQ conn
   });
 });
 
-test("a disconnected workspace terminal reconnects without replaying offline input", async ({ page }) => {
+/** What the page says about text typed while the terminal is not connected. */
+const heldInput = (page: Page) => page.getByTestId("held-input");
+
+/** Types a command while the relay is gone. The page says at once that the text waits, and never what it is: it can be a password. */
+async function typeOffline(page: Page, command: string) {
+  await terminalInput(page, command);
+  await expect(heldInput(page).getByRole("status")).toHaveText(new RegExp(`^${command.length + 1} characters not sent`));
+  await expect(heldInput(page)).not.toContainText(command);
+}
+
+test("text typed while the terminal is disconnected for long waits for the person: Discard drops it, Send sends it once", async ({ page }) => {
   test.setTimeout(180_000);
   await controlDirect(page, true);
   const broker = await controlBroker(page);
   const name = "Reconnected shell " + randomUUID();
-  await withShells([name], async () => {
-    await loginWorkspace(page, { bridge: "writer" });
-    await openSession(page, name);
-    await expectTerminalPath(page, "Encrypted relay");
-    await terminalRoundTrip(page);
-
+  const rows = page.locator(".xterm:visible .xterm-rows"), action = (label: string) => heldInput(page).getByRole("button", { name: label, exact: true });
+  const awayWith = async (command: string) => {
     await broker.disconnect();
     await page.getByRole("button", { name: "Computers", exact: true }).click();
     const computers = page.getByRole("dialog", { name: "Computers" });
     const writer = computers.getByRole("region", { name: "E2E Writer", exact: true });
     await expect(writer.getByText("Reconnecting", { exact: true })).toBeVisible();
     await computers.getByRole("button", { name: "Close computers" }).click();
-    await terminalInput(page, "export E2E_OFFLINE=replayed");
-    await expect(inputNotice(page)).toContainText("Not connected: your input was not sent");
-
+    await typeOffline(page, command);
+    await expect(heldInput(page).getByRole("status")).toHaveText(/not sent$/, { timeout: 20_000 }); // too old to be sent by itself
+    await expect(action("Send")).toBeDisabled();
     await broker.reconnect();
     await expectTerminalPath(page, "Encrypted relay");
+    await expect(action("Send")).toBeEnabled({ timeout: 30_000 });
+  };
+  await withShells([name], async () => {
+    await loginWorkspace(page, { bridge: "writer" });
+    await openSession(page, name);
+    await expectTerminalPath(page, "Encrypted relay");
+    await terminalRoundTrip(page);
+
+    await awayWith("export E2E_OFFLINE=replayed");
     await terminalRoundTrip(page);
     await terminalInput(page, 'printf "AFTER%s\\n" "${E2E_OFFLINE:-paused}"');
-    await expect(page.locator(".xterm:visible .xterm-rows")).toContainText("AFTERpaused");
+    await expect(rows).toContainText("AFTERpaused");
+    await action("Discard").click();
+    await expect(heldInput(page)).toBeHidden();
+    await terminalInput(page, 'printf "DISCARDED%s\\n" "${E2E_OFFLINE:-paused}"');
+    await expect(rows).toContainText("DISCARDEDpaused");
+
+    await awayWith("E2E_SENT=$((E2E_SENT + 1))");
+    await action("Send").click();
+    await expect(heldInput(page)).toBeHidden();
+    await terminalInput(page, 'printf "SENT%s\\n" "${E2E_SENT:-0}"');
+    await expect(rows).toContainText("SENT1");
+    await expect(inputNotice(page)).toBeHidden();
+  });
+});
+
+test("text typed during a short gap is sent once by itself, but only to the screen it was typed for", async ({ page }) => {
+  test.setTimeout(180_000);
+  await controlDirect(page, true);
+  const broker = await controlBroker(page);
+  const name = "Short gap shell " + randomUUID(), changed = test.info().outputPath("screen-changes");
+  const rows = page.locator(".xterm:visible .xterm-rows");
+  // How long a reconnect takes depends on the machine. For the page no time passes until it is back, so a gap of up to 30 s is a short one.
+  // (After more than that it takes the computer's messages for messages from the future, and ignores them.)
+  const shortGap = async (during: () => Promise<void>) => {
+    await expect(rows).toHaveText(/[$%#>]\s*$/); // the prompt is there: nothing more comes to this screen by itself
+    await page.clock.setFixedTime(Date.now());
+    await broker.disconnect();
+    await expect(page.getByTestId("terminal-header").getByText("Encrypted relay", { exact: true })).toBeHidden();
+    await during();
+    await broker.reconnect();
+    await expectTerminalPath(page, "Encrypted relay");
+  };
+  const count = async (label: string) => {
+    await page.clock.setFixedTime(Date.now());
+    await terminalInput(page, `printf "${label}%s\\n" "\${E2E_COUNT:-0}"`);
+  };
+  await withShells([name], async () => {
+    await loginWorkspace(page, { bridge: "writer" });
+    await openSession(page, name);
+    await expectTerminalPath(page, "Encrypted relay");
+    await terminalRoundTrip(page);
+
+    await shortGap(() => typeOffline(page, "E2E_COUNT=$((E2E_COUNT + 1))"));
+    await expect(heldInput(page)).toBeHidden({ timeout: 30_000 });
+    await count("SAME");
+    await expect(rows).toContainText("SAME1");
+
+    await terminalInput(page, `( until [ -e '${changed}' ]; do sleep 0.1; done; printf 'ANOTHER%s\\n' SCREEN ) &`);
+    await terminalRoundTrip(page);
+    const id = await waitForSessionId(name);
+    await shortGap(async () => {
+      await typeOffline(page, "E2E_COUNT=$((E2E_COUNT + 1))");
+      writeFileSync(changed, "");
+      // The computer itself has the other screen before the page is back.
+      await expect.poll(async () => JSON.stringify((await bridgeApiFetch("GET", `/api/sessions/${id}/screen`)).body)).toContain("ANOTHERSCREEN");
+    });
+    await expect(rows).toContainText("ANOTHERSCREEN", { timeout: 30_000 });
+    await expect(heldInput(page).getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
+    await expect(heldInput(page).getByRole("status")).toHaveText(/not sent$/);
+    await count("OTHER");
+    await expect(rows).toContainText("OTHER1");
     await expect(inputNotice(page)).toBeHidden();
   });
 });

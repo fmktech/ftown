@@ -196,6 +196,18 @@ function closed(session: BrowserSession) {
   return new Promise<Error | undefined>(resolve => session.onClose(resolve));
 }
 
+test('a ping is answered by the computer over the same connection, and fails with it', async () => {
+  const f = fixture();
+  const { session, control } = await unlocked(f);
+  await session.ping();
+  await Promise.all([session.ping(), session.ping()]);
+  control.inject('a', 'stall');
+  const lost = session.ping();
+  session.close();
+  await assert.rejects(lost);
+  await assert.rejects(session.ping());
+});
+
 test('an unlocked browser detects a silent carrier after a bridge disappears', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const f = fixture();
