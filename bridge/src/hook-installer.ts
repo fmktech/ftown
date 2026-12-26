@@ -195,6 +195,7 @@ export function installClaudeHooks(notifyScriptPath: string, stopFailure = claud
     return false;
   }
 
+  const before = JSON.stringify(parsed);
   if (!isObject(parsed.hooks)) {
     parsed.hooks = {};
   }
@@ -247,6 +248,7 @@ export function installClaudeHooks(notifyScriptPath: string, stopFailure = claud
     counters,
   });
 
+  if (JSON.stringify(parsed) === before) return true; // Nothing to change: the file stays as the user laid it out.
   const serialized = JSON.stringify(parsed, null, 2) + '\n';
   const tmpPath = `${settingsPath}.tmp`;
   try {

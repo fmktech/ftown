@@ -260,6 +260,18 @@ test('the hook for a failed tool is added and taken away without touching anothe
   });
 });
 
+test('a settings file with nothing to change is not written again, however it is laid out', () => {
+  withTempHome((home, settingsPath) => {
+    const notify = join(home, '.ftown', 'notify.sh');
+    mkdirSync(dirname(settingsPath), { recursive: true });
+    installClaudeHooks(notify, true);
+    const laidOut = '\n' + JSON.stringify(JSON.parse(readFileSync(settingsPath, 'utf8')), null, '\t') + '\n\n';
+    writeFileSync(settingsPath, laidOut);
+    assert.equal(installClaudeHooks(notify, true), true);
+    assert.equal(readFileSync(settingsPath, 'utf8'), laidOut);
+  });
+});
+
 test('the oldest Claude on the computer decides whether the hook is known', () => {
   withTempHome(home => {
     const place = (dir: string, body: string) => {
