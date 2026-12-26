@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { chmod, lstat, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SESSION_IMAGE_CHUNK_BYTES, SESSION_IMAGE_MAX_BYTES, sessionImageType, type SessionImageErrorCode, type SessionImageType,
+import { SESSION_IMAGE_CHUNK_BYTES, SESSION_IMAGE_UNIT_BYTES, SESSION_IMAGE_MAX_BYTES, sessionImageType, type SessionImageErrorCode, type SessionImageType,
   type UploadSessionImagePayload, type UploadSessionImageResult } from './protocol/session-images.js';
 import type { SessionStore } from './session-store.js';
 
@@ -9,6 +9,10 @@ const IMAGES_DIR = 'pasted-images';
 const SWEEP_EVERY_MS = 60 * 60_000;
 /** How long a finished upload answers a repeated chunk and can still be pasted. */
 const FINISHED_MS = 10 * 60_000;
+/** A piece of a cancelled upload can still be on its way over another connection for this long. */
+const CANCELLED_MS = 2 * 60_000;
+const MAX_CANCELLED = 256;
+const UPLOAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** An image this new may still be waiting to be read by its program, so no size limit deletes it. */
 const RECENT_MS = 60 * 60_000;
 
@@ -48,7 +52,8 @@ interface Upload {
   sha256: string;
   totalBytes: number;
   received: number;
-  chunks: Map<number, Buffer>;
+  /** By offset. */
+  units: Map<number, Buffer>;
   idle: NodeJS.Timeout;
   /** Set once every byte is here; repeated chunks wait for the same answer. */
   finishing?: Promise<string>;
@@ -59,22 +64,22 @@ interface Upload {
 function parse(input: Omit<UploadSessionImagePayload, 'bridgeId'>): Buffer {
   const { sessionId, uploadId, sha256, totalBytes, offset, dataBase64 } = input;
   if (typeof sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(sessionId)
-    || typeof uploadId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(uploadId)
+    || typeof uploadId !== 'string' || !UPLOAD_ID.test(uploadId)
     || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)
     || !Number.isSafeInteger(totalBytes) || totalBytes < 1) throw new SessionImageError('invalid');
   if (totalBytes > SESSION_IMAGE_MAX_BYTES) throw new SessionImageError('too_large');
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= totalBytes || offset % SESSION_IMAGE_CHUNK_BYTES !== 0
-    || typeof dataBase64 !== 'string') throw new SessionImageError('invalid');
-  const size = Math.min(SESSION_IMAGE_CHUNK_BYTES, totalBytes - offset);
-  if (dataBase64.length !== Math.ceil(size / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(dataBase64)) throw new SessionImageError('invalid');
-  const bytes = Buffer.from(dataBase64, 'base64');
-  if (bytes.length !== size) throw new SessionImageError('invalid');
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= totalBytes || offset % SESSION_IMAGE_UNIT_BYTES !== 0
+    || typeof dataBase64 !== 'string' || dataBase64.length > Math.ceil(SESSION_IMAGE_CHUNK_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(dataBase64)) throw new SessionImageError('invalid');
+  const bytes = Buffer.from(dataBase64, 'base64'), size = bytes.length;
+  if (!size || dataBase64.length !== Math.ceil(size / 3) * 4 || offset + size > totalBytes || (size % SESSION_IMAGE_UNIT_BYTES !== 0 && offset + size !== totalBytes)) throw new SessionImageError('invalid');
   return bytes;
 }
 
 /** Receives pasted images in chunks and keeps them in the owning session's private folder, which goes with the session. */
 export class SessionImages {
   private readonly uploads = new Map<string, Upload>();
+  /** Cancelled uploads and when. */
+  private readonly cancelled = new Map<string, number>();
   private readonly limits: SessionImageLimits;
   private readonly now: () => number;
   private sweptAt = -Infinity;
@@ -93,14 +98,28 @@ export class SessionImages {
     if (!upload.finishing) {
       if (input.offset === 0 && !sessionImageType(bytes)) { this.drop(input.uploadId); throw new SessionImageError('unsupported_type'); }
       upload.idle.refresh();
-      if (!upload.chunks.has(input.offset)) { upload.chunks.set(input.offset, bytes); upload.received += bytes.length; }
-      if (upload.received < upload.totalBytes) return { state: 'partial' };
+      for (let from = 0; from < bytes.length; from += SESSION_IMAGE_UNIT_BYTES) {
+        if (upload.units.has(input.offset + from)) continue;
+        const unit = bytes.subarray(from, from + SESSION_IMAGE_UNIT_BYTES);
+        upload.units.set(input.offset + from, unit); upload.received += unit.length;
+      }
+      if (upload.received < upload.totalBytes) return { state: 'partial', received: upload.received };
       clearTimeout(upload.idle);
       upload.finishing = this.finish(upload);
       // A failed upload is forgotten, so the same image can be sent again.
       upload.finishing.catch(() => this.drop(input.uploadId));
     }
     return { state: 'complete', path: await upload.finishing };
+  }
+
+  /** Forgets the pieces of an upload, unless it is being stored already. No error for an unknown one. */
+  cancel({ sessionId, uploadId }: { sessionId: string; uploadId: string }): void {
+    if (typeof uploadId !== 'string' || !UPLOAD_ID.test(uploadId)) throw new SessionImageError('invalid');
+    const upload = this.uploads.get(uploadId);
+    if (upload && (upload.sessionId !== sessionId || upload.finishing)) return;
+    this.drop(uploadId);
+    this.cancelled.delete(uploadId); this.cancelled.set(uploadId, this.now());
+    if (this.cancelled.size > MAX_CANCELLED) this.cancelled.delete(this.cancelled.keys().next().value!);
   }
 
   /** The files of finished uploads, or null when one of them is not a finished upload of this session. */
@@ -158,20 +177,21 @@ export class SessionImages {
       if (known.sessionId !== sessionId || known.sha256 !== sha256 || known.totalBytes !== totalBytes) throw new SessionImageError('invalid');
       return known;
     }
+    if (this.now() - (this.cancelled.get(uploadId) ?? -Infinity) <= CANCELLED_MS) throw new SessionImageError('invalid');
     for (const [id, upload] of this.uploads) if (upload.finishedAt !== undefined && this.now() - upload.finishedAt > FINISHED_MS) this.drop(id);
     const active = [...this.uploads.values()].filter(upload => upload.finishedAt === undefined);
     if (active.length >= this.limits.bridgeUploads
       || active.filter(upload => upload.sessionId === sessionId).length >= this.limits.sessionUploads) throw new SessionImageError('busy');
     const idle = setTimeout(() => this.drop(uploadId), this.limits.idleMs);
     idle.unref();
-    const upload: Upload = { sessionId, sha256, totalBytes, received: 0, chunks: new Map(), idle };
+    const upload: Upload = { sessionId, sha256, totalBytes, received: 0, units: new Map(), idle };
     this.uploads.set(uploadId, upload);
     return upload;
   }
 
   private async finish(upload: Upload): Promise<string> {
-    const bytes = Buffer.concat([...upload.chunks].sort(([a], [b]) => a - b).map(([, chunk]) => chunk));
-    upload.chunks.clear();
+    const bytes = Buffer.concat([...upload.units].sort(([a], [b]) => a - b).map(([, unit]) => unit));
+    upload.units.clear();
     if (createHash('sha256').update(bytes).digest('hex') !== upload.sha256) throw new SessionImageError('corrupt');
     const type = sessionImageType(bytes);
     if (!type) throw new SessionImageError('unsupported_type');
