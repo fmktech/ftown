@@ -453,7 +453,7 @@ it('whatever the lines do, the terminal gets the text once and in order, and the
       case 9: count.woken++; line.wake(); break;
       case 10: if (!pick(3)) { count.replaced++; old.push(line); line = line.replace(); } else router.sendInput(S, '\x1b[I', false); break;
       // Not during a planned change: then keys are dropped with a note, see above.
-      case 12: if ((router as unknown as { handovers: Map<string, unknown> }).handovers.size) break; count.silences++; router.setSilent(B, true); line.both(); router.setSilent(B, false); line.both(); await vi.advanceTimersByTimeAsync(0); break;
+      case 12: if ((router as unknown as { handovers: Map<string, unknown> }).handovers.size) break; count.silences++; router.setSilent(B, true, !!pick(2)); line.both(); router.setSilent(B, false); line.both(); await vi.advanceTimersByTimeAsync(0); break;
       case 11: if (!changing) { changing = router.handover(B, () => { count.planned++; old.push(line); line = connect(); }).finally(() => { changing = undefined; }); } await vi.advanceTimersByTimeAsync(0); break;
     }
     const got = computer.typed.join('').replaceAll('\x1b[I', ''); expect(all.startsWith(got), `seed ${seed}: ${got} of ${all}`).toBe(true);
@@ -497,3 +497,40 @@ it('whatever the person does, nothing is lost without a word or written twice', 
   }
   expect(Math.min(...Object.values(count)), JSON.stringify(count)).toBeGreaterThan(50);
 }, 60_000);
+
+it.each([['Esc', '\x1b'], ['Ctrl-C', '\x03'], ['text while the screen moves', 'ls']])('after a return to the page over a good line nothing waits: %s', async (_name, keys) => {
+  const one = connect(); one.both(); type('a'); one.both(); router.setSilent(B, true, true); type(keys);
+  one.toPage.push({ kind: 'output', sessionId: S, data: '.', seq: 2 } as DirectMessage); one.both(); expect(computer.typed).toEqual(['a', keys]);
+  router.setSilent(B, false); await vi.advanceTimersByTimeAsync(300); one.both(); expect(computer.typed).toEqual(['a', keys]); expect([view, told()]).toEqual([null, []]);
+});
+
+it('after a return over a dead line all of it goes by itself over the next one', () => {
+  const one = connect(); one.both(); type('a'); one.both(); router.setSilent(B, true, true); type('l', 's'); vi.advanceTimersByTime(5000);
+  router.remove(B); type('\r'); connect().both(); expect(computer.typed.join('')).toBe('als\r'); expect([view, told()]).toEqual([null, []]);
+});
+
+it('the same over a line that opened after the return and has not answered yet', () => {
+  const one = connect(); one.both(); type('a'); one.both(); router.remove(B); const two = connect(); router.setSilent(B, true, true); type('l');
+  router.remove(B); type('s'); expect(two.toComputer.some(message => message.kind === 'input')).toBe(false); connect().both(); expect(computer.typed.join('')).toBe('als'); expect(told()).toEqual([]);
+});
+
+it('a computer that does not number input gets nothing after a return until it has answered', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('l', 's'); one.both(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'holding', characters: 2 });
+  router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both(); expect(computer.typed).toEqual(['l', 's']); expect([view, told()]).toEqual([null, []]);
+});
+
+it('holds after a return as soon as the browser itself reports the line as silent', () => {
+  const one = connect(); one.both(); router.setSilent(B, true, true); type('l'); router.setSilent(B, true); type('s'); one.both(); expect(computer.typed).toEqual(['l']); expect(view).toMatchObject({ characters: 1 });
+});
+
+it('knows after each attach whether the computer numbers input: an older one, or one without room, gets nothing before its answer', () => {
+  const one = connect(); one.both(); router.remove(B); computer.numbers = false; const two = connect(); two.both(); router.setSilent(B, true, true); type('a'); two.both(); expect(computer.typed).toEqual([]);
+  router.remove(B); router.discardHeld(S); computer.numbers = true; const other = {};
+  for (let i = 0; i < 256; i++) computer.writers.attach(other, 'device', { sessionId: 'x', writer: `writer-number-${i}-x`, a: 1, sent: 0 });
+  hide(); vi.advanceTimersByTime(0); hide = router.showTerminal(S, B, terminal); router.subscribeTerminal(S, B, { onScreen: data => { shows = data; }, onOutput() {} }); const three = connect(); three.both(); type('b'); three.both(); expect(computer.typed).toEqual(['b']);
+  router.setSilent(B, true, true); type('c'); three.both(); expect(computer.typed).toEqual(['b']);
+});
+
+it('a terminal of another computer does not decide it', () => {
+  router.showTerminal('other', 'b2', { ...terminal, heldInput() {} }); const one = connect(); one.both(); router.setSilent(B, true, true); type('\x03'); one.both(); expect(computer.typed).toEqual(['\x03']);
+});

@@ -123,13 +123,13 @@ it('uses the terminal connection that was opened over the direct one, and change
     expect(dashboard.terminals.getMode('s')).toBe('local'); expect(direct.openSocket).toHaveBeenCalledOnce();
     // Back on the page: typed input waits at once, and the line above the terminal says so if there is no quick answer.
     const path = () => dashboard.snapshot()[0].path, silent = vi.spyOn(dashboard.terminals, 'setSilent');
-    window.dispatchEvent(new Event('pageshow')); expect(silent.mock.calls).toEqual([['air', true]]);
+    window.dispatchEvent(new Event('pageshow')); expect(silent.mock.calls).toEqual([['air', true, true]]);
     await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS - 1); expect(path()).toBe('Direct connection'); pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS);
-    expect(silent.mock.calls.at(-1)).toEqual(['air', false]); expect(path()).toBe('Direct connection');
-    window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
+    expect(silent.mock.calls.at(-1)).toEqual(['air', false, undefined]); expect(path()).toBe('Direct connection');
+    await vi.advanceTimersByTimeAsync(1_000); window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
     pongs.splice(0).forEach(pong => pong()); await vi.advanceTimersByTimeAsync(0); expect(path()).toBe('Direct connection');
     // It ends unproven: the relay is shown, and checked in its turn.
-    window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); endDirect(); expect(path()).toBe('Encrypted relay');
+    await vi.advanceTimersByTimeAsync(1_000); window.dispatchEvent(new Event('pageshow')); await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); endDirect(); expect(path()).toBe('Encrypted relay');
     await vi.advanceTimersByTimeAsync(CHECKING_AFTER_MS); expect(path()).toBe('Checking connection');
   } finally { dashboard.dispose(); for (const spy of spies) spy.mockRestore(); vi.useRealTimers(); }
 });

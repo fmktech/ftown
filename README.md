@@ -629,6 +629,10 @@ last keys can be gone without a note. Computers before 0.30.139 cannot tell. For
 last input may not have arrived. "Taken" means handed to the terminal, not read by the
 program in it.
 
+When you come back to the page, ftown first checks that the connection is still alive. If that takes
+longer than half a second, the header says "Checking connection". You can type at once. For computers
+before 0.30.139 your typing waits until the answer is there, and Ctrl-C and Esc then need **Send**.
+
 What the terminal has not taken, and what you type while its computer is not connected, is
 held for up to 10 seconds. It is sent by itself when the terminal comes back with exactly
 the same screen. Otherwise, and always when Ctrl-C, Ctrl-D, Ctrl-Z, Ctrl-\ or Esc was

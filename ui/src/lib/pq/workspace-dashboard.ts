@@ -273,9 +273,9 @@ export class WorkspaceDashboard {
         throw new Error('The terminal connection did not open');
       },
       handover: (change, usable) => this.terminals.handover(id, change, usable),
-      interrupted: silent => {
+      interrupted: (silent, returned) => {
         if (signal.aborted) return;
-        this.terminals.setSilent(id, silent);
+        this.terminals.setSilent(id, silent, returned);
         check(silent);
       },
       changed: path => {

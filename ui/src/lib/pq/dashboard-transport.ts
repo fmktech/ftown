@@ -4,7 +4,7 @@ import type { BrowserSession, SessionSocket } from '../../../../bridge/src/works
 import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { WebSocketLike } from '../direct-transport/loopback-peer';
 import type { DeviceConnection } from './workspace-connection';
-import { openDirectCarrier } from './direct-carrier';
+import { openDirectCarrier, type DirectCarrier } from './direct-carrier';
 
 const STABLE_RELAY_MS = 60_000;
 const MAX_RELAY_BACKOFF_MS = 5 * 60_000;
@@ -14,6 +14,8 @@ const MAX_RELAY_BACKOFF_MS = 5 * 60_000;
  */
 export const INTERRUPTED_WITH_RELAY_MS = 3_500;
 export const INTERRUPTED_MAX_MS = 30_000;
+/** What arrives sooner after a silence began may have waited for the page. Later it shows that the connection is only busy. */
+export const STALE_MS = 1_000;
 /** Without a relay, a direct connection that is just being prepared has this long to get ready before the relay is dialled again. */
 export const PREPARE_ALONE_MS = 3_000;
 
@@ -31,11 +33,14 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   prepare?(socket: (pairId: string) => WebSocketLike): Promise<void>;
   /** Runs `change` once typed input has arrived over the old connection, and keeps newer input back for the new one. Without a call the old one stays. */
   handover?(change: () => void, usable: () => boolean): Promise<void>;
-  /** True: the connection is silent, or not proven since the page was away. False: it answered. When it ends instead, `changed` follows. */
-  interrupted?(silent: boolean): void;
+  /**
+   * True: the connection is silent, or not proven since the page was away. False: it answered. When it ends instead, `changed` follows.
+   * `returned`: only because the page was away. It may well be alive.
+   */
+  interrupted?(silent: boolean, returned?: boolean): void;
 }) {
   let relay: DeviceConnection | undefined;
-  let direct: BrowserSession | undefined;
+  let direct: BrowserSession | undefined, line: DirectCarrier | undefined;
   // A direct upgrade may land between displaying a comparison and confirming it.
   let approval: { id: string; session: BrowserSession } | undefined;
   let busy = false, retryMs = 1000, hostOnly = true;
@@ -70,14 +75,14 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     if (!signal.aborted) timer = setTimeout(recover, ms);
   };
   /** A direct connection from which nothing arrives. `relayed`: when the computer answered over the relay during this silence. */
-  let silence: { since: number; relayed?: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+  let silence: { since: number; returned: boolean; relayed?: number; timer?: ReturnType<typeof setTimeout> } | undefined;
   const endSilence = () => { clearTimeout(silence?.timer); silence = undefined; };
   /** Ends a silent direct connection once its time is over. */
   const limitSilence = () => {
     if (!silence) return;
     clearTimeout(silence.timer);
-    const max = silence.since + INTERRUPTED_MAX_MS;
-    const left = Math.min(max, relay && silence.relayed !== undefined ? silence.relayed + INTERRUPTED_WITH_RELAY_MS : max) - Date.now();
+    const heard = line && line.heardAt > silence.since + STALE_MS ? line.heardAt : 0, max = Math.max(silence.since, heard) + INTERRUPTED_MAX_MS;
+    const left = Math.min(max, relay && silence.relayed !== undefined ? Math.max(silence.relayed, heard) + INTERRUPTED_WITH_RELAY_MS : max) - Date.now();
     if (left <= 0) direct?.close(); else silence.timer = setTimeout(limitSilence, left);
   };
   const reachedOverRelay = (during: typeof silence) => {
@@ -85,10 +90,14 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     silence.relayed = Date.now();
     limitSilence();
   };
-  const interrupt = (session: BrowserSession) => {
-    if (direct !== session || silence || signal.aborted) return;
-    const started = silence = { since: Date.now() };
-    options.interrupted?.(true);
+  const interrupt = (session: BrowserSession, returned = false) => {
+    if (direct !== session || signal.aborted) return;
+    if (silence) {
+      if (silence.returned) { silence.returned = false; options.interrupted?.(true); }
+      return;
+    }
+    const started = silence = { since: Date.now(), returned };
+    options.interrupted?.(true, returned);
     limitSilence();
     relay?.session.ping().then(() => reachedOverRelay(started), () => undefined);
     // Only an answer proves that it is alive: the browser's own state can say so before anything arrives.
@@ -100,22 +109,26 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   };
   /** Set while the relay has not answered since the page came back. */
   let relayProof: object | undefined;
+  let away = false, provedAt = -Infinity;
   /**
-   * A page that was away hears seconds late that its connection is dead, and input sent meanwhile would be lost. So each connection
-   * counts as silent until it answers a question asked now: an older answer may have waited for the page.
+   * A page that was away hears seconds late that its connection is dead. So each connection counts as unproven until it answers a
+   * question asked now: an older answer may have waited for the page.
    */
   const prove = () => {
+    // A phone reports one return in two events.
+    if (!away && Date.now() - provedAt < STALE_MS) return;
+    away = false; provedAt = Date.now();
     const link = relay;
     if (link) {
       const proof = relayProof = {};
-      if (!direct) options.interrupted?.(true);
+      if (!direct) options.interrupted?.(true, true);
       link.session.ping().then(() => {
         if (relayProof !== proof) return;
         relayProof = undefined;
         if (!direct) options.interrupted?.(false);
       }, () => undefined);
     }
-    if (direct) { endSilence(); interrupt(direct); }
+    if (direct) { endSilence(); interrupt(direct, true); }
   };
   const limitPreparation = () => {
     const alone = preparing;
@@ -168,7 +181,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           if (direct !== next || signal.aborted) return;
           direct = undefined; endSilence();
           options.changed(relay ? 'Encrypted relay' : 'Reconnecting');
-          if (relayProof) options.interrupted?.(true);
+          if (relayProof) options.interrupted?.(true, true);
           schedule(1000);
         });
         if (options.prepare) {
@@ -179,7 +192,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         const change = () => {
           if (ended) return;
           if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
-          direct = next; hostOnly = true;
+          direct = next; line = carrier; hostOnly = true;
           next.onLocked(options.locked);
           for (const [close, session] of [...sockets]) if (session !== next) close();
           options.changed('Direct connection');
@@ -199,6 +212,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     }
   }
   const wake = () => {
+    if (document.hidden) away = true;
     if (document.hidden || signal.aborted) return;
     if (Date.now() >= unlockUntil) { options.locked(); return; }
     // Resuming keeps a pending relay backoff; it only cuts short an idle wait while connected.

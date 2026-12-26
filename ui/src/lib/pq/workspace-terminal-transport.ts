@@ -267,10 +267,15 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     }
   }
 
-  /** True: the connection is silent, so input is held from now on. False: the same connection answered again. */
-  setSilent(bridgeId: string, silent: boolean): void {
+  /**
+   * True: the connection is silent, so input is held from now on. False: the same connection answered again. `returned`: it is probably
+   * alive, but nothing has proved that since the page was away. Then a key that stops something must not wait, and where input is numbered it
+   * goes out: on a dead connection it is not lost. Only for a computer that does not number it, it is held.
+   */
+  setSilent(bridgeId: string, silent: boolean, returned = false): void {
     const transport = this.bridges.get(bridgeId)?.transport;
     if (!transport) return;
+    if (silent && returned && [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || this.writers.get(id)?.numbers)) return;
     if (silent) { this.silent.set(bridgeId, {}); this.unready(bridgeId); return; }
     const silence = this.silent.get(bridgeId);
     if (!silence) return;

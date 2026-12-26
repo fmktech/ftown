@@ -5,6 +5,8 @@ import { STUN_SERVERS } from '@ftown/protocol/direct-transport';
 export interface DirectCarrier extends ByteCarrier {
   /** The browser hears nothing from the other end; the connection may still come back. Without a listener it is closed. */
   onInterrupted(listener: () => void): void;
+  /** When something last arrived, by the clock. */
+  readonly heardAt: number;
 }
 
 /** Non-trickle ICE. An unsupported or unreachable direct path leaves the relay session usable. */
@@ -17,7 +19,7 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
   const closed = new AbortController();
   const listeners: ((e?: Error) => void)[] = [];
   let data: ((bytes: Uint8Array) => void) | undefined;
-  let interrupted: (() => void) | undefined;
+  let interrupted: (() => void) | undefined, heardAt = Date.now();
   const close = () => {
     if (closed.signal.aborted) return;
     closed.abort(); signal.removeEventListener('abort', close);
@@ -33,7 +35,7 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
   };
   channel.onmessage = ev => {
     if (!data || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength > 65536) close();
-    else data(new Uint8Array(ev.data));
+    else { heardAt = Date.now(); data(new Uint8Array(ev.data)); }
   };
   const timeout = setTimeout(close, hostOnly ? 5000 : 12_000);
   function wait(target: EventTarget, event: string, ready: () => boolean) {
@@ -53,7 +55,7 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
     if (answer.length > 20_000 || /(?:^|\n)\s*a=candidate:[^\r\n]*\btyp\s+relay\b/i.test(answer)) throw new Error('Invalid direct path');
     await pc.setRemoteDescription({ type: 'answer', sdp: answer });
     await wait(channel, 'open', () => channel.readyState === 'open');
-    return { kind: 'direct', close, onInterrupted(fn) { interrupted = fn; if (pc.connectionState === 'disconnected') fn(); }, onData(fn) { data = fn; }, onClose(fn) { if (closed.signal.aborted) fn(); else listeners.push(fn); },
+    return { kind: 'direct', close, get heardAt() { return heardAt; }, onInterrupted(fn) { interrupted = fn; if (pc.connectionState === 'disconnected') fn(); }, onData(fn) { data = fn; }, onClose(fn) { if (closed.signal.aborted) fn(); else listeners.push(fn); },
       async write(bytes) {
         for (let offset = 0; offset < bytes.length; offset += 16384) {
           if (channel.bufferedAmount > 256 * 1024) await wait(channel, 'bufferedamountlow', () => channel.bufferedAmount <= 65536);
