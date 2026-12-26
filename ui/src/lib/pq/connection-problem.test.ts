@@ -13,4 +13,5 @@ it.each([
   [new Error('Unlock refused'), 'The computer did not accept this passkey. Try again.'],
   [new Error('passkey_cancelled'), 'The passkey prompt was cancelled. Nothing was changed.'],
   [new Error('Stored device key is invalid; pair this browser again'), 'Stored device key is invalid; pair this browser again'],
+  [new Error('Stored workspace roster is invalid; remove this device and pair again'), 'Stored workspace roster is invalid; remove this device and pair again'],
 ])('shows what was written for people: %s', (error, shown) => { expect(connectionProblem(error, OTHERWISE)).toBe(shown); });

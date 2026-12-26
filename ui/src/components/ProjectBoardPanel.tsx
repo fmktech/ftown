@@ -1,12 +1,12 @@
 "use client";
 
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Command, CommandResponse, Session } from "@/types";
 
 import { ProjectTicketDetail, assignmentLabel, type Ticket } from "./ProjectTicketDetail";
 import { checkWrite } from "@/lib/check-write";
 import { idInUse, outcomeOfAnswer, outcomeOfError, type Outcome } from "@/lib/command-failure";
-import { WriteNotice, newIdOf, textOf, writeKind, type WriteKind, type WriteNoticeState } from "./WriteNotice";
+import { WriteNotice, newIdOf, sentText, textOf, writeKind, type WriteField, type WriteKind, type WriteNoticeState } from "./WriteNotice";
 import { projectDatabaseError, ProjectDatabaseUpdate } from "./ProjectDatabaseUpdate";
 import { ProjectIcon } from "./ProjectIcon";
 import "./project-workspace.css";
@@ -73,12 +73,19 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
   const [notice, setNotice] = useState<WriteNoticeState | null>(null);
   /** What to do once the person agrees to leave a text that is not saved. */
   const [leaving, setLeaving] = useState<{ go: () => void } | null>(null);
-  /** IDs sent without an answer, with every title sent with them. Until their fate is known a new text goes with the same ID. */
-  const unsettled = useRef(new Map<string, string[]>());
-  const decide = useRef<((again: boolean) => void) | null>(null);
+  /** IDs sent without an answer, with every text sent with them and the field it stands in. Until their fate is known a corrected text goes with the same ID. */
+  const unsettled = useRef(new Map<string, { texts: string[]; field?: WriteField }>());
+  /** The ID of the change that is running; it finds out itself what became of it. */
+  const running = useRef<string | undefined>(undefined);
+  /** Whose decision `decide` waits for. */
+  const asked = useRef<string | undefined>(undefined);
+  const decide = useRef<((next: "again" | "drop" | "arrived") => void) | null>(null);
   /** Goes up when the person leaves a change (nobody waits for its check any more), and when an open ticket closes with its texts. */
   const left = useRef({ change: 0, ticket: 0 });
   const [title, setTitle] = useState("");
+  const titleNow = useRef(title);
+  titleNow.current = title;
+  const titleField = useMemo<WriteField>(() => ({ text: () => titleNow.current.trim(), clear: () => setTitle("") }), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tab, setTab] = useState<"Tickets" | "Discussion">("Tickets");
   const [thread, setThread] = useState<DiscussionThread | null>(null);
@@ -92,6 +99,23 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
   const [refresh, setRefresh] = useState(0);
   const projectId = project.id;
   const bridgeId = project.bridgeId;
+  /** What has arrived after all is no longer in doubt: the next text is a new ticket or comment and must not replace it. */
+  const arrivedNow = useRef<(rows: { id: string; text: string }[]) => void>(() => {});
+  arrivedNow.current = rows => {
+    for (const { id, text } of rows) {
+      const known = unsettled.current.get(id);
+      if (!known || id === running.current) continue;
+      unsettled.current.delete(id);
+      // A notice about something else stays.
+      if (mutating.current || (decide.current && asked.current !== id)) continue;
+      decide.current?.("arrived");
+      const now = known.field?.text();
+      if (now) setNotice({ kind: now === text ? "saved" : "earlier" });
+      else setNotice(null);
+      if (now === text) known.field?.clear();
+      setLeaving(null);
+    }
+  };
   const receive = useCallback(async (initial: CommandResponse, current: () => boolean) => {
     const tickets: Ticket[] = [];
     const seen = new Set<string>();
@@ -114,6 +138,7 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
       if (page.nextCursor === undefined) {
         const board = { project: page.project, tickets, columns: page.columns, boardEnabled: page.boardEnabled };
         setCached(previous => ({ board, blocked: previous?.blocked ?? [] }));
+        arrivedNow.current(tickets.map(ticket => ({ id: ticket.id, text: ticket.title })));
         setFresh(true);
         setError("");
         return board;
@@ -134,7 +159,7 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     mounted.current = true;
 
     const calls = waiting.current;
-    return () => { mounted.current = false; for (const call of [...calls]) call(); decide.current?.(false); };
+    return () => { mounted.current = false; for (const call of [...calls]) call(); decide.current?.("drop"); };
   }, []);
   useEffect(() => {
     if (!online) { setFresh(false); return; }
@@ -189,10 +214,11 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     try { localStorage.setItem(storageKey, JSON.stringify({ board, blocked: blockedIds })); } catch { /* Storage may be full. */ }
     setCached(previous => previous && JSON.stringify(previous.blocked) !== blockedKey ? { board, blocked: blockedIds } : previous);
   }, [storageKey, board, online, fresh, blockedKey]);
-  /** Resolves when it is decided whether the change is saved; while nobody knows, this checks and then asks. */
-  async function change(payload: Record<string, unknown>) {
+  /** Resolves when it is decided whether the change is saved; while nobody knows, this checks and then asks. Empties the field of what was saved. */
+  async function change(first: Record<string, unknown>, field?: WriteField) {
     if (!editable || mutating.current) return false;
-    decide.current?.(false);
+    decide.current?.("drop");
+    let payload = first;
     const kind = writeKind(payload);
     const from = kind === "stage" ? cached?.board.tickets.find(ticket => ticket.id === payload.ticketId)?.stage : undefined;
     const { change: run, ticket: opened } = left.current;
@@ -200,18 +226,26 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     const about = () => textOf(payload, kind) === "ticket" && left.current.ticket !== opened ? undefined : textOf(payload, kind);
     let checkOnly = false;
     for (;;) {
-      const result = await attempt(payload, kind, from, checkOnly, alive, about);
+      const result = await attempt(payload, kind, from, checkOnly, alive, about, field);
+      if (result.saved && field?.text() === sentText(payload)) field.clear();
       if (!alive() || !("again" in result)) return result.saved;
       checkOnly = result.again === "check";
-      const again = await new Promise<boolean>(resolve => { decide.current = resolve; });
+      asked.current = newIdOf(payload);
+      const next = await new Promise<"again" | "drop" | "arrived">(resolve => { decide.current = resolve; });
       decide.current = null;
-      if (!alive()) return false;
+      if (!alive() || next === "arrived") return false;
       setNotice(null); setLeaving(null);
-      if (!again) return false;
+      if (next === "drop") return false;
+      // What stands in the field now is meant, not what was sent first.
+      if (field && about()) {
+        const now = field.text();
+        if (!now) return false;
+        payload = { ...payload, [kind === "comment" ? "text" : "title"]: now };
+      }
     }
   }
   async function attempt(payload: Record<string, unknown>, kind: WriteKind, from: string | undefined, checkOnly: boolean,
-    alive: () => boolean, about: () => ReturnType<typeof textOf>): Promise<{ saved: boolean } | { saved: false; again: "send" | "check" }> {
+    alive: () => boolean, about: () => ReturnType<typeof textOf>, field?: WriteField): Promise<{ saved: boolean } | { saved: false; again: "send" | "check" }> {
     mutating.current = true;
     revision.current++;
     setBusy(true);
@@ -220,10 +254,11 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     let unknown = checkOnly;
     const slow = checkOnly ? undefined : window.setTimeout(() => { if (alive()) setNotice({ kind: "saving", about: about() }); }, 1_000);
     const id = newIdOf(payload);
+    running.current = id;
     try {
       let outcome: Outcome = "unknown";
       if (!checkOnly) {
-        if (id) unsettled.current.set(id, [...unsettled.current.get(id) ?? [], String(payload.title ?? "")]);
+        if (id) unsettled.current.set(id, { texts: [...unsettled.current.get(id)?.texts ?? [], sentText(payload)], field });
         let response: CommandResponse | undefined;
         let reason = "";
         try {
@@ -240,11 +275,13 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
           try { saved = await latest.current.receive(response!, () => mounted.current); }
           catch {
             setFresh(false);
-            setError("Saved on the home computer. Refresh to load the updated board.");
+            // Whether the computer has kept an earlier title is only seen on the board.
+            unknown = kind === "ticket" && unsettled.current.get(id!)!.texts.some(text => text !== payload.title);
+            if (!unknown) setError("Saved on the home computer. Refresh to load the updated board.");
           }
-          return id && saved && kind === "ticket" ? await sameTitle(id, String(payload.title), saved) : (settle(id), { saved: true });
+          if (!unknown) return id && saved && kind === "ticket" ? await sameTitle(id, String(payload.title), saved) : (settle(id), { saved: true });
         }
-        const earlier = !!id && unsettled.current.get(id)!.length > 1;
+        const earlier = !!id && (unsettled.current.get(id)?.texts.length ?? 0) > 1;
         if (outcome === "refused") {
           if (earlier && idInUse(reason)) {
             settle(id);
@@ -289,26 +326,30 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     } finally {
       window.clearTimeout(slow);
       mutating.current = false;
-      if (mounted.current) { setBusy(false); if (unknown) setRefresh(n => n + 1); }
+      running.current = undefined;
+      if (mounted.current) { setBusy(false); setLeaving(null); if (unknown) setRefresh(n => n + 1); }
     }
   }
   function settle(id: string | undefined) { if (id) unsettled.current.delete(id); }
-  /** The computer keeps the first title it got for an ID and calls that saved, also when the text was changed since. */
-  async function sameTitle(id: string, title: string, saved: Board): Promise<{ saved: boolean }> {
+  /**
+   * The ticket is there. The computer keeps the first title it got for an ID and calls that saved, also when the text was changed
+   * since, so a corrected title follows. From here on the ID is settled, whatever becomes of the title.
+   */
+  async function sameTitle(id: string, title: string, saved: Board): Promise<{ saved: true }> {
     const now = saved.tickets.find(ticket => ticket.id === id)?.title;
-    const sent = unsettled.current.get(id) ?? [];
-    if (now !== undefined && now !== title && sent.includes(now)) {
-      let response: CommandResponse | undefined;
-      try { response = await latest.current.send({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId, action: "update_ticket", ticketId: id, title } }); } catch { /* Not known, said below. */ }
-      if (!mounted.current) return { saved: false };
-      if (!response || outcomeOfAnswer(response) !== "saved") { setNotice({ kind: "older", title: now }); return { saved: false }; }
-      try { await latest.current.receive(response, () => mounted.current); } catch { setFresh(false); }
-    } else if (now !== undefined && now !== title) {
-      settle(id);
-      setNotice({ kind: "older", title: now });
-      return { saved: false };
-    }
+    const sent = unsettled.current.get(id)?.texts ?? [];
     settle(id);
+    if (now === undefined || now === title) return { saved: true };
+    // Neither text of this page: somebody else has renamed it, and that stays.
+    if (!sent.includes(now)) { setNotice({ kind: "title", now, wanted: title, known: true }); return { saved: true }; }
+    let outcome: Outcome = "unknown", response: CommandResponse | undefined;
+    try {
+      response = await latest.current.send({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId, action: "update_ticket", ticketId: id, title } });
+      outcome = outcomeOfAnswer(response);
+    } catch (err) { outcome = outcomeOfError(err); }
+    if (!mounted.current) return { saved: true };
+    if (outcome !== "saved") { setNotice({ kind: "title", now, wanted: title, known: outcome !== "unknown" }); setRefresh(n => n + 1); return { saved: true }; }
+    try { await latest.current.receive(response!, () => mounted.current); } catch { setFresh(false); setRefresh(n => n + 1); }
     return { saved: true };
   }
   async function find(payload: Record<string, unknown>, kind: WriteKind, from: string | undefined, current: () => boolean): Promise<Found | undefined> {
@@ -345,13 +386,13 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
     if (!about || (from === "ticket" && about !== "ticket")) { close(); return; }
     setLeaving({ go: () => {
       left.current.change++;
-      decide.current?.(false);
+      decide.current?.("drop");
       for (const call of [...waiting.current]) call();
       setNotice(null); setLeaving(null); close();
     } });
   }
   const written = notice && <WriteNotice notice={notice} computer={bridgeNames?.get(bridgeId) ?? "the home computer"} ready={online && fresh && !busy}
-    again={() => decide.current?.(true)} dismiss={() => { decide.current?.(false); setNotice(null); setLeaving(null); }}
+    again={() => decide.current?.("again")} dismiss={() => { decide.current?.("drop"); setNotice(null); setLeaving(null); }}
     leaving={leaving && { stay: () => setLeaving(null), leave: leaving.go }} />;
   const ticketById = new Map(board?.tickets.map(ticket => [ticket.id, ticket]));
   const detail = detailId ? ticketById.get(detailId) : undefined;
@@ -407,10 +448,14 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
           event.preventDefault();
           if (!title.trim()) return;
           newTicketId.current = idFor(newTicketId.current);
-          if (await change({ action: "create_ticket", ticketId: newTicketId.current, title: title.trim() })) setTitle(now => now === title ? "" : now);
+          await change({ action: "create_ticket", ticketId: newTicketId.current, title: title.trim() }, titleField);
         }}>
           <input aria-label="Ticket title" placeholder="New ticket title…" maxLength={512}
-            disabled={!editable} value={title} onChange={event => setTitle(event.target.value)} />
+            disabled={!editable} value={title} onChange={event => {
+              // An emptied field starts a new ticket; anything else corrects the one before.
+              if (!event.target.value.trim()) newTicketId.current = null;
+              setTitle(event.target.value);
+            }} />
           <button className="ticket-primary" disabled={!editable || !title.trim()}><ProjectIcon name="plus" size={15} />Add ticket</button>
         </form>
       </div>
@@ -514,6 +559,6 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
       change={change} close={() => setSettingsOpen(false)} />}
     {tab === "Tickets" && detail && <ProjectTicketDetail discussion={<TicketThreads project={project} ticketId={detail.id} bridgeName={bridgeNames?.get(bridgeId)}
       online={online} connection={connection} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} open={row => leave("ticket", () => { setThread(row); setDetailId(null); setTab("Discussion"); })} />} columnNames={columnNames} key={detail.id} ticket={detail} tickets={board?.tickets ?? []} sessionById={sessionById} openTicket={id => leave("ticket", () => setDetailId(id))} openSession={onOpenSession && (id => leave("ticket", () => onOpenSession(id)))} project={project} editable={editable} online={online} connection={connection}
-      bridgeNames={bridgeNames} send={send} change={change} idFor={idFor} error={error} notice={written} close={() => leave("ticket", () => setDetailId(null))} />}
+      bridgeNames={bridgeNames} send={send} change={change} idFor={idFor} seen={rows => arrivedNow.current(rows)} error={error} notice={written} close={() => leave("ticket", () => setDetailId(null))} />}
   </section>;
 }

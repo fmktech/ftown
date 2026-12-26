@@ -11,7 +11,7 @@ export function connectionProblem(error: unknown, otherwise: string): string {
   if (error instanceof Error) {
     if (/^passkey_|^secure_context_required$/.test(error.message)) return securityErrorMessage(error);
     if (error.message === 'Unlock refused') return 'The computer did not accept this passkey. Try again.';
-    if (/; pair this browser again$/.test(error.message)) return error.message;
+    if (/; (?:remove this device and pair|pair this browser) again$/.test(error.message)) return error.message;
   }
   console.debug('Connection problem', error);
   return otherwise;
