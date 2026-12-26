@@ -394,7 +394,7 @@ export class MailStore {
     leftOver: string[] = [],
   ): Promise<MailMessage[]> {
     return this.withLock(sessionId, async () => {
-      if (ids.length === 0) {
+      if (ids.length + leftOver.length === 0) {
         return [];
       }
       const inbox = await this.readInbox(sessionId);
@@ -410,10 +410,11 @@ export class MailStore {
           marked.push(msg);
         }
       }
-      if (marked.length === 0) {
+      const renewed = all.filter((msg) => !msg.deliveredAt && msg.nudgedAt && leftOver.includes(msg.id));
+      for (const msg of renewed) delete msg.nudgedAt;
+      if (marked.length + renewed.length === 0) {
         return [];
       }
-      for (const msg of all) if (!msg.deliveredAt && leftOver.includes(msg.id)) delete msg.nudgedAt;
       // Cap drops oldest DELIVERED messages only — undelivered mail must survive
       // until a session reads it, even if the file temporarily exceeds the cap.
       await this.compact(sessionId, inbox, all);

@@ -901,7 +901,7 @@ export class MailDeliveryService {
         if (settled || this.mailWaiters.get(session.id) !== waiter) return;
         void this.withSelection(session.id, async () => {
           const page = choosePage(await mailStore.listUndelivered(session.id));
-          if (settled || this.mailWaiters.get(session.id) !== waiter || page.selected.length === 0) waiter.deliver([]);
+          if (this.closing || settled || this.mailWaiters.get(session.id) !== waiter || page.selected.length === 0) waiter.deliver([]);
           else await this.handTo(session, waiter, page);
         }).catch(() => waiter.deliver([]));
       }, effectiveWait * 1000);

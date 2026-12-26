@@ -157,6 +157,24 @@ test('a mail that never fits is announced once, holds nothing up, and stays unre
   }
 });
 
+test('what waits behind notices alone wakes the agent again too', async t => {
+  const f = fixture(t, { shellType: 'claude' }), body = '漢'.repeat(MAX_MAIL_BODY_LENGTH);
+  await f.add(huge, huge, huge, huge);
+  await f.mail.markNudged(session.id, await f.add(body));
+  assert.equal((await (await f.read()).bodies()).length, 4);
+  assert.deepEqual((await f.mail.listUnnudgedWaking(session.id)).map(message => message.body), [body]);
+  assert.deepEqual(await (await f.read()).bodies(), [body]);
+});
+
+test('a wait that ends just when the stop begins marks nothing', async t => {
+  const f = fixture(t), waiting = await f.read(30);
+  await f.add('a');
+  f.fire(30_000);
+  await f.first.finish();
+  assert.deepEqual(await waiting.bodies(), []);
+  assert.deepEqual(await f.unread(), ['a']);
+});
+
 test('a notice that did not arrive comes again', async t => {
   const f = fixture(t);
   await f.add(huge);
