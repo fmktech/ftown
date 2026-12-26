@@ -13,7 +13,7 @@ import type { ApplicationJson, SecureEnvelope } from './security/protocol.js';
 import type { LedgerBridge } from './security/ledger/protocol.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { applicationJson } from './security/bridge/security.js';
-import { DIAL_OUTCOME_MS, MAX_LINK_SDP_CHARS, PeerLinkError, PeerLinkRefusedError, type PeerLinkDialOptions, type PeerLinkNetwork, type PeerLinkSignal, type PeerDialResult } from './peer-link.js';
+import { DIAL_OUTCOME_MS, MAX_LINK_SDP_CHARS, PeerLinkError, PeerLinkRefusedError, type ExchangeWait, type PeerLinkDialOptions, type PeerLinkNetwork, type PeerLinkSignal, type PeerDialResult } from './peer-link.js';
 import type { ForwardRequest } from './peer-forward.js';
 import type { Introduction, WorkspaceRendezvous } from './workspace/rendezvous.js';
 
@@ -67,10 +67,12 @@ export interface PeerDirect {
   /** Protection of the best link of its own; a forwarded link never counts. */
   physicalProtection?(peerBridgeId: string): 'pinned-pq-tls' | 'hybrid-tls' | 'classical' | null;
   sendBinary?(peerBridgeId: string, frame: Buffer, signal: AbortSignal, channel?: string): Promise<void>;
+  /** Bytes that everybody has handed to that link so far. */
+  handedOver?(peerBridgeId: string, channel: string): number | null;
   /** With `physical`, only a link of its own. */
   channel(peerBridgeId: string, physical?: boolean): string | null;
   /** With `silentMs`, a link on which nothing at all arrived for that long after an unanswered request is closed. */
-  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number): Promise<SecureEnvelope>;
+  exchange(peerBridgeId: string, packet: SecureEnvelope, timeoutMs: number, closeOnTimeout?: boolean, silentMs?: number, wait?: ExchangeWait): Promise<SecureEnvelope>;
   ensureLan?(peer: LedgerBridge): Promise<boolean>;
   ensure(peer: LedgerBridge, signal: PeerLinkSignal, options?: PeerLinkDialOptions): Promise<boolean>;
 }
@@ -85,6 +87,8 @@ interface PeerPath {
   direct: boolean;
   channel: string;
   send(packet: SecureEnvelope, timeoutMs: number): Promise<SecureEnvelope>;
+  /** The wait for an answer is the path's own, so a slow handshake takes nothing from the request behind it. */
+  patient?: boolean;
 }
 
 export interface PeerSummary {
@@ -126,6 +130,12 @@ const FORWARD_REQUEST_TIMEOUT_MS = 6_000;
 const PORT_ANSWER_MS = TRANSFER_REQUEST_TTL_MS + 10_000;
 /** A link that stays silent this long after an open port request is dead. */
 const PORT_SILENT_MS = 15_000;
+/** A folder copy waits this long for one answer. Its requests stand behind data that is on its way, and a slow link may take minutes for it. */
+const TRANSFER_PATIENCE_MS = 5 * 60_000;
+/** A link that stays silent this long while a folder copy waits for an answer is dead. */
+const TRANSFER_SILENT_MS = 60_000;
+/** A folder copy stops after so many refusals as expired that came while the request was still valid here: signing again does not help. */
+const MAX_QUICK_REFUSALS = 2;
 /** Failed forwarding is not repeated for requests this long, doubling up to the maximum. */
 const FORWARD_BACKOFF_MS = 60_000;
 const FORWARD_BACKOFF_MAX_MS = 600_000;
@@ -154,7 +164,7 @@ interface LinkAttempt { result: Promise<boolean>; background: boolean; forwards:
 export class PeerControl {
   /** Receiver epoch per peer bridgeId, learned by handshake; a peer restart changes it (answered `epoch_changed`, then re-learned). */
   private readonly epochs = new Map<string, string>();
-  /** Concurrent handshakes share a challenge only for the same peer, channel and timeout. */
+  /** Concurrent handshakes share a challenge only for the same peer, channel and wait. */
   private readonly handshakes = new Map<string, Promise<string>>();
   /** Link attempts in progress, by peer bridgeId. */
   private readonly linking = new Map<string, LinkAttempt>();
@@ -347,20 +357,62 @@ export class PeerControl {
     return `No data connection to ${name}.${forwarding}`;
   }
 
+  /** Bytes that everybody, not only a folder copy, has handed so far to the link requests on `channel` are sealed for. */
+  handedOver(target: string, channel: string): number | null {
+    return this.direct?.handedOver?.(this.resolve(target).bridgeId, channel) ?? null;
+  }
+
   /** With `channel`, only on the link requests on it are sealed for. */
   async sendBinary(target: string, frame: Buffer, signal: AbortSignal, channel?: string): Promise<void> {
     if (!this.direct?.sendBinary) throw new PeerTargetError(503, 'Direct binary transfer unavailable');
     await (channel === undefined ? this.direct.sendBinary(target, frame, signal) : this.direct.sendBinary(target, frame, signal, channel));
   }
 
-  /** With `channel`, the request travels only on the link it is sealed for, so a better link opening meanwhile cannot move it. */
-  async directHttp(target: string, path: typeof PEER_BROWSER_PACKET | typeof PROJECT_MOVE | typeof TICKET_NOTIFICATION_WIRE | typeof PROJECT_DIRECTORY | typeof TRANSFER_WIRE | typeof INSTRUCTIONS_SYNC | typeof INSTRUCTIONS_WIRE | typeof SKILLS_SYNC_PATH, body: unknown, channel?: string): Promise<{ status: number; body: ApplicationJson }> {
+  /**
+   * With `channel`, the request travels only on the link it is sealed for, so a better link opening meanwhile cannot move it. A folder copy
+   * passes `signal`: its request then waits patiently for the answer, until an abort.
+   */
+  async directHttp(target: string, path: typeof PEER_BROWSER_PACKET | typeof PROJECT_MOVE | typeof TICKET_NOTIFICATION_WIRE | typeof PROJECT_DIRECTORY | typeof TRANSFER_WIRE | typeof INSTRUCTIONS_SYNC | typeof INSTRUCTIONS_WIRE | typeof SKILLS_SYNC_PATH, body: unknown, channel?: string, signal?: AbortSignal): Promise<{ status: number; body: ApplicationJson }> {
     const peer = this.resolve(target);
+    if (path === TRANSFER_WIRE) return this.transferRequest(peer, body, channel, signal);
     const route = channel === undefined ? this.directPath(peer) : this.pinnedPath(peer, channel);
     if (!route) throw new PeerTargetError(503, 'Direct bridge link unavailable');
     // A forwarded dashboard request may hold a preview read or await a command for up to 40 seconds.
     const timeoutMs = path === PEER_BROWSER_PACKET ? DEFAULT_TIMEOUT_MS : TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS;
     return this.request(peer, route, 'POST', path, body, timeoutMs);
+  }
+
+  /**
+   * One request of a folder copy. Its signature lives as shortly as ever, but the data before it can take longer than that on a slow link.
+   * The recipient then refuses it as expired before anything runs, and it is signed again. Without any other answer it is never repeated. No such
+   * request closes the link by running out of time; a dead link is found by its silence.
+   */
+  private async transferRequest(peer: LedgerBridge, body: unknown, channel?: string, signal?: AbortSignal): Promise<{ status: number; body: ApplicationJson }> {
+    const direct = this.direct;
+    const sealedFor = channel ?? direct?.channel(peer.bridgeId);
+    if (!direct || !sealedFor) throw new PeerTargetError(503, 'Direct bridge link unavailable');
+    const timeoutMs = TRANSFER_REQUEST_TTL_MS - ANSWER_SLACK_MS;
+    if (!signal) {
+      return this.request(peer, { direct: true, channel: sealedFor, send: (packet, waitMs) => direct.exchange(peer.bridgeId, packet, waitMs, false) },
+        'POST', TRANSFER_WIRE, body, timeoutMs);
+    }
+    signal.throwIfAborted();
+    const giveUpAt = performance.now() + TRANSFER_PATIENCE_MS;
+    let sentAt = 0;
+    const route: PeerPath = { direct: true, channel: sealedFor, patient: true, send: packet => {
+      sentAt = performance.now();
+      // Other requests may wait for the same handshake, so an abort does not stop it.
+      return direct.exchange(peer.bridgeId, packet, Math.max(1, Math.ceil(giveUpAt - sentAt)), false, TRANSFER_SILENT_MS,
+        { repeat: true, ...(packet.purpose === 'application' ? { signal } : {}) });
+    } };
+    for (let quick = 0; ;) {
+      const answer = await orAborted(this.request(peer, route, 'POST', TRANSFER_WIRE, body, timeoutMs), signal);
+      const refusal = answer.body && typeof answer.body === 'object' && !Array.isArray(answer.body) ? answer.body : null;
+      if (answer.status !== 403 || refusal?.code !== 'expired') return answer;
+      const now = performance.now();
+      if (now - sentAt < TRANSFER_REQUEST_TTL_MS) quick += 1;
+      if (quick >= MAX_QUICK_REFUSALS || now >= giveUpAt) return answer;
+    }
   }
 
   async directRendezvous(endpointId: string, message: Introduction, signal: AbortSignal): Promise<unknown> {
@@ -427,7 +479,7 @@ export class PeerControl {
           throw error;
         }
       }
-      const remaining = Math.ceil(deadline - performance.now());
+      const remaining = route.patient ? timeoutMs : Math.ceil(deadline - performance.now());
       if (remaining <= 0) throw new PeerTargetError(504, 'Request expired before it could be sent');
       const result = await this.exchange(peer, route, epoch, method, path, body, remaining);
       const answer = result.body;
@@ -609,7 +661,7 @@ export class PeerControl {
 
   private hello(peer: LedgerBridge, route: PeerPath, timeoutMs: number): Promise<string> {
     const channel = route.channel;
-    const key = JSON.stringify([peer.bridgeId, peer.endpoint.id, channel, timeoutMs]);
+    const key = JSON.stringify([peer.bridgeId, peer.endpoint.id, channel, timeoutMs, route.patient === true]);
     const pending = this.handshakes.get(key);
     if (pending) return pending;
     const handshake = (async () => {
