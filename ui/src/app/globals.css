@@ -993,6 +993,7 @@ body {
 .skill-audience > .skill-who { margin-top:4px; padding:0; border:1px solid var(--border-muted); border-radius:var(--radius-md); }
 .skill-who > * + * { border-top:1px solid var(--border-subtle); }
 .skill-who > label { display:flex; padding:4px 12px; margin:0; }
+.skill-who > label .skills-changed { display:block; }
 .skill-change .skill-who details { margin:0; }
 .skill-change .skill-who summary { display:flex; align-items:center; gap:10px; min-height:52px; padding:8px 12px; list-style:none; cursor:pointer; }
 .skill-who summary::-webkit-details-marker { display:none; }

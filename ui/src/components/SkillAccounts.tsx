@@ -42,15 +42,18 @@ function withAccounts(allowed: SkillAllowed, harness: SkillHarnessInfo, ids: str
 export function accountChanges({ info, copies }: AccountPlace, allowed: SkillAllowed | undefined): { gets: string[]; loses: string[]; /** Has a copy of its own there, which another computer cannot take away. */ keeps: string[] } {
   const gets: string[] = [], loses: string[] = [], keeps: string[] = [];
   if (!allowed) return { gets, loses, keeps };
+  const chosenReader = ({ harness, accounts }: { harness: string; accounts?: string[] }) => { const known = (info ?? []).find(one => one.id === harness), chosen = known && chosenIn(allowed, known); return chosen === null || (!!chosen && (!accounts || accounts.some(id => chosen.includes(id)))); };
+  /** A folder that somebody chosen reads stays, and everybody else who reads it keeps the skill. The one for all harnesses stays only when all of them were chosen. */
+  const stays = ({ path, readers }: Skill["places"][number]) => path.includes("/.agents/") ? readers.every(chosenReader) : readers.some(chosenReader);
   for (const harness of usableHarnesses(info ?? [])) {
     const chosen = chosenIn(allowed, harness);
     const all = hasAccounts(harness) ? harness.accounts! : [undefined];
     for (const account of all) {
-      const has = copies.filter(copy => copy.places.some(place => !place.path.includes("/.ftown/") && place.readers.some(reader => reader.harness === harness.id && (!account || !reader.accounts || reader.accounts.includes(account.id)))));
+      const read = copies.flatMap(copy => copy.places.filter(place => !place.path.includes("/.ftown/") && place.readers.some(reader => reader.harness === harness.id && (!account || !reader.accounts || reader.accounts.includes(account.id)))).map(place => ({ copy, place })));
       const name = account && all.length > 1 ? `${harnessOf(harness.id)} ${skillAccountName(account)}` : harnessOf(harness.id);
       const wanted = chosen === null || (!!chosen && !!account && chosen.includes(account.id));
-      if (wanted && !has.length) gets.push(name);
-      else if (!wanted && has.length) (has.some(copy => copy.shared) ? loses : keeps).push(name);
+      if (wanted && !read.length) gets.push(name);
+      else if (!wanted && read.length && !read.some(({ place }) => stays(place))) (read.some(({ copy }) => copy.shared) ? loses : keeps).push(name);
     }
   }
   return { gets, loses, keeps };

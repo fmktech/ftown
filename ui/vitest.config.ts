@@ -7,6 +7,8 @@ export default defineConfig({
       runtime: "automatic",
     },
   },
+  // A test of the Skills window loads the engine of the bridge while it runs.
+  server: { fs: { allow: [path.resolve(__dirname, "..")] } },
   test: {
     environment: "node",
     include: ["src/**/*.test.{ts,tsx}"],

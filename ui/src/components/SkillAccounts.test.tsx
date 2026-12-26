@@ -261,3 +261,23 @@ it("names who gets it on computers that are added later, also when that is neith
   fireEvent.click(later);
   await waitFor(() => expect(last(requests)).toEqual({ action: "share", name: "pdf", move: true, chosen: { later: nobody, on: [] } }));
 });
+
+it("says that a harness loses it only when the folder it reads goes", async () => {
+  const link = (path: string, ...readers: Array<{ harness: string; accounts?: string[] }>) => ({ path, link: "~/.ftown/shared-skills/pdf", readers });
+  const shared = { ...sharedFor({ rest: nobody, on: [{ for: ["a"], choice: all }] }), places: [{ path: "~/.ftown/shared-skills/pdf", readers: [] }, link("~/.claude/skills/pdf", { harness: "claude", accounts: ["default"] }, { harness: "opencode" }), link("~/.agents/skills/pdf", { harness: "codex", accounts: ["default"] }, { harness: "opencode" })] };
+  const { requests } = open([computer("a", "Laptop")], { a: [{ ...shared, places: shared.places.slice(0, 2) }] }, { harnesses: [...HARNESSES.a, { id: "opencode", known: true, installed: true }] });
+  const dialog = await change();
+  fireEvent.click(dialog.getByRole("checkbox", { name: "All on this computer, also those added later" }));
+  fireEvent.click(box(dialog, "OpenCode on Laptop", "OpenCode"));
+  await waitFor(() => expect(requests.length).toBeGreaterThan(2));
+  // OpenCode still reads the folder of Claude, which stays; the plan names it as "also gets".
+  expect((await gets(dialog))[0]).not.toContain("loses");
+  cleanup();
+  open([computer("a", "Laptop")], { a: [shared] }, { harnesses: [...HARNESSES.a, { id: "opencode", known: true, installed: true }] });
+  const again = await change();
+  fireEvent.click(again.getByRole("checkbox", { name: "All on this computer, also those added later" }));
+  fireEvent.click(box(again, "Claude on Laptop", "Claude"));
+  fireEvent.click(box(again, "OpenCode on Laptop", "OpenCode"));
+  // The folder for everybody goes when not all who read it were chosen: Codex gets its own.
+  await again.findByText(/OpenCode loses? it|OpenCode lose it/);
+});

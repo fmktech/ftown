@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Command, CommandResponse } from "@/types";
+import { skillAllowedOn } from "../../../bridge/src/skills-matrix";
+import type { SkillAllowed, SkillChangeAnswer, SkillChangeRequest, SkillInventory, SkillPerComputer } from "../../../bridge/src/skills-protocol";
+import { SkillsPage } from "./SkillsPage";
+
+/**
+ * Clicks through the real window against the real engine of three computers. Its list can be old, computers can be out of reach, and somebody else
+ * can choose while it is open. Whoever was not touched in the window keeps what counted at the moment of the yes, and the plan says what comes.
+ * SKILL_WINDOW_SEED and SKILL_WINDOW_RUNS choose the runs.
+ */
+const SEED = Number(process.env.SKILL_WINDOW_SEED ?? 1), RUNS = Number(process.env.SKILL_WINDOW_RUNS ?? 8);
+const ACCOUNTS = { A: ["claude:work", "claude:private"], B: ["claude:work", "claude:client"], C: ["claude:home"] }, ids = ["A", "B", "C"] as const;
+type Id = typeof ids[number];
+interface Computer { home: string; share(computers: "all", more: Partial<SkillChangeRequest>): Promise<unknown>; restart(change: () => Promise<void>): Promise<void>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer> }
+type Entry = Record<string, unknown>;
+/** The engine is no part of the page and uses Node, so it is loaded only here, and the types of the page do not include it. */
+const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
+const { createSkillService } = await bridge("skill-inventory") as { createSkillService: (options: { scan: () => Promise<SkillInventory> }) => { page(request: unknown): Promise<unknown> } };
+const { allowedOf, choiceOfVersion, sameAllowed } = await bridge("skill-reach") as { allowedOf: (one: Entry) => SkillAllowed; choiceOfVersion: (one: Entry) => { kind: "plain" | "lost" } | { kind: "known"; reach: { rest: { choice: SkillAllowed }; on: SkillPerComputer["on"] } }; sameAllowed: (a: SkillAllowed, b: SkillAllowed) => boolean };
+const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
+const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; rounds(times?: number): Promise<void> }> };
+const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, plain: 0, untouched: 0, later: 0, confirmed: 0 };
+const ends: Array<() => unknown> = [];
+afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
+beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+});
+const numbers = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
+  const next = numbers(SEED + run), random = (n: number) => Math.floor(next() * n), log: string[] = [];
+  const net = await networkWith({ after: end => { ends.push(end); } }, ACCOUNTS, ...ids);
+  const record = (id: Id) => join(net[id].home, ".ftown/shared-skills.json");
+  const state = async () => { const file = JSON.parse(await readFile(record("A"), "utf8").catch(() => "{}")); return file.sync?.pdf?.state === "shared" ? file.sync.pdf : undefined; };
+  /** Who gets it at each place by the record of A. */
+  const counts = async (): Promise<Record<string, SkillAllowed> | undefined> => {
+    const one = await state(), choice = one && choiceOfVersion(one);
+    if (!choice || choice.kind === "lost") return undefined;
+    if (choice.kind !== "known") return Object.fromEntries(["rest", ...ids].map(id => [id, allowedOf(one!)]));
+    const { rest, on } = choice.reach, plain = { rest: rest.choice, on };
+    return Object.fromEntries(["rest", ...ids].map(id => [id, id === "rest" ? rest.choice : skillAllowedOn(plain, id)]));
+  };
+  const some = (id: Id | "rest"): SkillAllowed => { if (!random(4)) return NOBODY; const all = ["default", ...ACCOUNTS[id === "rest" ? "B" : id].map(name => name.slice(7))].filter(() => random(2)); return { harnesses: ["claude"], accounts: { claude: all } }; };
+  const elsewhere = async () => {
+    const who = ids.filter(id => id !== "A" && !net.away.has(id)), one = who[random(who.length)], target = ids[random(3)];
+    if (!one || !await state()) return false;
+    const value = some(target); log.push(`${one} chooses ${JSON.stringify(value)} for ${target}`);
+    const request = { action: "share", name: "pdf", chosen: { on: [{ for: [target], choice: value }] } }, plan = await net[one].ask(request);
+    // It can be like that already.
+    if (plan.nothing) return false;
+    expect((await net[one].ask({ ...request, expect: plan.digest })).done).toBe(true);
+    await net.rounds(1);
+    return true;
+  };
+
+  const start = random(4);
+  if (start) {
+    const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
+    await net.A.share("all", settings); log.push(`start ${JSON.stringify(settings)}`);
+    await net.rounds(2);
+  }
+  for (const id of ["B", "C"] as const) if (!random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
+  const lost = start > 1 && net.away.size === 2 && !!random(3);
+  if (lost) {
+    used.lost++; log.push("A lost the choice");
+    await net.A.restart(async () => { const file = JSON.parse(await readFile(record("A"), "utf8")); delete file.sync.pdf.reach; delete file.sync.pdf.before; await writeFile(record("A"), JSON.stringify(file)); await writeFile(join(net.A.home, ".ftown/skill-sync/heard.json"), "{}").catch(() => undefined); });
+  }
+  const services = Object.fromEntries(ids.map(id => [id, createSkillService({ scan: () => net[id].listed() })]));
+  const send = async (command: Command): Promise<CommandResponse> => {
+    const { bridgeId, ...payload } = command.payload as unknown as { bridgeId: Id };
+    try {
+      const data = (command.type as string) === "list_skills" ? await services[bridgeId].page(payload) : await net[bridgeId].ask(skillChangeRequest(payload));
+      return { requestId: "r", success: true, data: JSON.parse(JSON.stringify(data)) } as CommandResponse;
+    } catch (error) { return { requestId: "r", success: false, error: (error as Error).message } as CommandResponse; }
+  };
+  render(<SkillsPage computers={ids.map(id => ({ id, name: `Computer ${id}`, ready: !net.away.has(id), control: true, version: "0.30.138" }))} send={send} close={vi.fn()} />);
+  const context = () => log.join("\n");
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }, { timeout: 10_000 }));
+    await waitFor(() => expect(document.querySelector(".skeleton, [aria-busy=true]")).toBeNull());
+    if (random(2) && await elsewhere()) used.stale++;
+    fireEvent.click(await screen.findByRole("button", { name: /^(Share|Change sharing) pdf on Computer A$/ }));
+    const element = await screen.findByRole("dialog", { name: /^Share “pdf”/ }), dialog = within(element);
+    const settled = () => waitFor(() => expect(dialog.queryByText("Looking at the folders…")).toBeNull(), { timeout: 10_000 });
+    await settled();
+    if (!start) { fireEvent.click(dialog.getByRole("radio", { name: /^All computers/ })); await settled(); }
+    const each = dialog.getByRole("radio", { name: "Choose for each computer" }) as HTMLInputElement, switched = !each.checked;
+    if (switched) { fireEvent.click(each); await settled(); log.push("each"); }
+    const touched = new Set<string>(), place = (id: Id) => [...element.querySelectorAll(".skill-who details")].find(one => one.querySelector("strong")!.textContent === `Computer ${id}`)!;
+    let later = switched;
+    const touch = async (id: Id) => { const boxes = place(id).querySelectorAll<HTMLInputElement>("input"), box = boxes[random(boxes.length)]; log.push(`click ${id} ${box.closest("label")!.textContent}`); touched.add(id); fireEvent.click(box); await settled(); };
+    for (let clicks = 1 + random(3); clicks > 0; clicks--) {
+      if (random(6)) await touch(ids[random(3)]);
+      else { later = true; used.later++; log.push("click later"); fireEvent.click(dialog.getByRole("checkbox", { name: /^Computers added later/ })); await settled(); }
+    }
+    if (random(3) === 0 && await elsewhere()) used.meanwhile++;
+    const yes = () => dialog.getByRole("button", { name: /^(Share|Move|Save)$/ }) as HTMLButtonElement;
+    if (lost) for (const id of ids) if (!touched.has(id)) { expect(dialog.getByText(/^Choose who gets it on/), context()).toBeTruthy(); expect(yes().disabled, context()).toBe(true); await touch(id); }
+    let before: Awaited<ReturnType<typeof counts>>, said: string[] = [], fields: string[] = [], done = false;
+    for (let tries = 0; tries < 3 && !done; tries++) {
+      const again = dialog.queryByRole("button", { name: "Try again" });
+      if (again) { fireEvent.click(again); await settled(); }
+      if (yes().disabled) return;
+      before = await counts();
+      said = [...element.querySelectorAll(".skill-gets li")].map(line => line.querySelector("span")!.textContent!);
+      fields = [...element.querySelectorAll(".skill-who-line")].map(line => line.textContent!);
+      fireEvent.click(yes());
+      await waitFor(() => expect(dialog.queryByText("Changing…")).toBeNull(), { timeout: 10_000 });
+      done = !!element.querySelector(".skill-done");
+      if (!done) log.push(`not done: ${dialog.queryByRole("alert")?.textContent}`);
+    }
+    expect(done, context()).toBe(true);
+    used.confirmed++;
+    const after = (await counts())!;
+    expect(after, context()).toBeTruthy();
+    if (before) for (const id of ids) if (!touched.has(id)) { used.untouched++; expect(sameAllowed(after[id], before[id]), `${id} was not touched and went from ${JSON.stringify(before[id])} to ${JSON.stringify(after[id])}\n${context()}`).toBe(true); }
+    if (before && !later) expect(sameAllowed(after.rest, before.rest), `later computers changed\n${context()}`).toBe(true);
+    // The plan and the boxes say the same, and that is what counts now. The names are looked up in the harnesses of that computer when the page knows them.
+    ids.forEach((id, index) => {
+      const claude = after[id].harnesses === "all" || after[id].harnesses.includes("claude") ? after[id].accounts.claude ?? "all" : [], own = ["default", ...ACCOUNTS[id].map(name => name.slice(7))];
+      const gets = own.filter(account => claude === "all" || claude.includes(account)), text = `${id}: ${said[index]} | ${fields[index]} | ${JSON.stringify(after[id])}\n${context()}`;
+      if (net.away.has(id)) { if (claude !== "all") for (const account of claude) expect(said[index], text).toContain(account); else expect(said[index], text).toMatch(/^All/); return; }
+      expect(own.filter(account => new RegExp(`\\b${account}\\b`, "i").test(said[index].match(/Claude: ([^·]*)/)?.[1] ?? "")), text).toEqual(gets);
+      if (!/^All,/.test(fields[index])) expect(fields[index], text).toBe(said[index]);
+    });
+    expect(/^Nobody/.test(said[3]), `later: ${said[3]} ${JSON.stringify(after.rest)}\n${context()}`).toBe(!after.rest.harnesses.length || (after.rest.harnesses !== "all" && !!after.rest.accounts.claude && !after.rest.accounts.claude.length));
+  } catch (error) { if (error instanceof Error && !error.message.includes("start") && !error.message.includes("each")) error.message += `\n${context()}`; throw error; }
+}, 60_000);
+
+afterAll(() => {
+  if (process.env.SKILL_WINDOW_RUNS) process.stderr.write(`USED ${JSON.stringify(used)}\n`);
+  if (RUNS >= 40) for (const [what, count] of Object.entries(used)) expect(count, `never happened: ${what}`).toBeGreaterThan(0);
+});
