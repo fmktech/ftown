@@ -96,6 +96,19 @@ it("tells what became of a failed update, until that version or a newer one is i
   expect(screen.getByText("Update failed")).toBeTruthy();
 });
 
+it("names the way by hand when an older ftown could not start its update, and only then", () => {
+  const operation = { id: "op", targetVersion: "1.1.0", phase: "failed" as const, startedAt: "2026-01-01", updatedAt: "2026-01-01", error: "Update could not be started" };
+  const shown = (error: string, more = {}) => { cleanup(); render(<BridgeUpdatesDialog {...props} view={{ ...view, status: { ...view.status!, ...more, operation: { ...operation, error } } }} />); return screen.queryByRole("list", { name: "Update by hand" }); };
+  for (const error of ["Update could not be started", "Automatic update could not be started"]) {
+    const list = shown(error)!;
+    expect(within(list).getByText("npx ftown@1.1.0 setup")).toBeTruthy(); expect(within(list).getByText("ftown restart")).toBeTruthy();
+    expect(screen.getAllByText("npx ftown@1.1.0 setup")).toHaveLength(1);
+  }
+  // A restart would end the sessions that the computer waits for.
+  expect(shown(operation.error, { blockedReason: "busy", canUpdate: false })).toBeNull();
+  expect(shown("1.1.0 did not get ready. 1.0.0 is running again.")).toBeNull();
+});
+
 it("says that others can change the folder of ftown, with the one command that corrects it", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined); vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
   const status = { ...view.status!, canUpdate: false, blockedReason: "setup_record" as const, openFolder: true as const, manualCommand: "chmod 700 ~/.ftown" };

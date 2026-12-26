@@ -1,3 +1,4 @@
+import { isUpdating } from '@/lib/bridge-updating';
 import type { SecurityCommand, SecurityCommandResults } from '@security/protocol';
 import { SecurityError } from '@security/crypto';
 import type { Command, CommandResponse } from '@/types';
@@ -68,8 +69,8 @@ class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSu
         const body = response.data;
         if (record(body) && (('bridgeId' in body && body.bridgeId !== bridgeId) ||
           (record(body.session) && body.session.bridgeId !== bridgeId))) throw new Error('Workspace response owner mismatch');
-        // useBridgeRpc can retry bridge_starting. Reconnection only starts fresh reads.
-        if (!response.success && record(body) && body.code === 'bridge_starting' && command.type !== 'list_sessions') {
+        // useBridgeRpc can retry bridge_starting. Reconnection only starts fresh reads. An updating computer is still connected.
+        if (!response.success && record(body) && body.code === 'bridge_starting' && !isUpdating(body) && command.type !== 'list_sessions') {
           response = { ...response, data: { ...body, retryable: false } };
         }
         if (command.type === 'list_sessions' && response.success) {

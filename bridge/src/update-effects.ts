@@ -1,27 +1,46 @@
-import { classifyCommand, classifyHttp, classifyTerminal } from './security/bridge/permissions.js';
+import { classifyCommand, classifyHttp, classifyTerminal, type OperationPermission } from './security/bridge/permissions.js';
 import type { SecureExecutionObserver } from './security/bridge/execution-observer.js';
 import type { ApplicationJson, VerifiedApplication } from './security/protocol.js';
+import { BridgeUpdatingError } from './security/bridge/errors.js';
 import { UpdateAdmission, UpdateResponseTicket } from './update-admission.js';
 import type { ServerResponse } from 'node:http';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 type Entry = { message: VerifiedApplication; release: () => void; ticket?: UpdateResponseTicket; timer?: ReturnType<typeof setTimeout>; sealed: boolean };
 
+/**
+ * A call that the command line sends on to another computer counts as what it asks for there. What this version does not know, for
+ * example because the other computer is newer, counts as a change.
+ */
+function changesSomething(permission: OperationPermission, body: unknown): boolean {
+  if (permission.operation !== 'peers_http') return permission.mutating;
+  const inner = record(body) && record(body.body) ? body.body : {};
+  try { return classifyHttp(String(inner.method), String(inner.path)).mutating; } catch { return true; }
+}
+
+const permissionOf = ({ application: { route, data } }: VerifiedApplication): OperationPermission | null =>
+  route.kind === 'command' ? classifyCommand(route.command, record(data) ? data.payload as ApplicationJson : undefined)
+    : route.kind === 'http' ? classifyHttp(route.method, route.path)
+      : route.kind === 'terminal' ? classifyTerminal(route.frameType) : null;
+
 /** Tracks only authenticated in-process requests. Transport completion releases their admission fence. */
 export class UpdateEffects implements SecureExecutionObserver {
   private readonly entries = new Map<string, Entry>();
   constructor(private readonly admission: UpdateAdmission) {}
   admitted(message: VerifiedApplication): void {
-    const route = message.application.route;
-    const body = message.application.data;
-    const permission = route.kind === 'command' ? (classifyCommand(route.command, record(body) ? body.payload as ApplicationJson : undefined))
-      : route.kind === 'http' ? classifyHttp(route.method, route.path)
-      : route.kind === 'terminal' ? classifyTerminal(route.frameType) : null;
+    const permission = permissionOf(message);
     const key = message.envelope.messageId;
     if (!key || this.entries.has(key)) throw new Error('Duplicate secure request');
-    const release = permission?.mutating ? this.admission.enter() : () => {};
+    // What a dashboard sends through another computer is sealed. The request in it gets the refusal, so that the dashboard can read it.
+    const wrapped = permission?.operation === 'peer_browser_wire' && this.admission.isFrozen;
+    const release = permission && !wrapped && changesSomething(permission, message.application.data) ? this.admission.enter(permission.operation) : () => {};
     this.entries.set(key, { message, release, sealed: false });
   }
+  /** For the request in a packet that came through another computer. The packet itself is what keeps an update waiting. */
+  readonly inner: SecureExecutionObserver = {
+    admitted: message => { const permission = permissionOf(message); if (this.admission.isFrozen && permission?.mutating) throw new BridgeUpdatingError(); },
+    sealed: () => {}, delivered: () => {}, failed: () => {},
+  };
   attachTicket(message: VerifiedApplication, ticket: UpdateResponseTicket): void {
     const entry = this.entries.get(message.envelope.messageId);
     if (!entry || entry.message !== message || entry.ticket || message.application.route.kind !== 'command' || message.application.route.command !== 'update_bridge') {

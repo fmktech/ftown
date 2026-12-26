@@ -4,11 +4,14 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { Command, CommandResponse, BridgeExecPayload } from "@/types";
 import { commandTimeoutError, type CommandDelivery, type MessageEvents, type MessagePublishOptions } from "@/lib/message-client";
+import { isUpdating, UPDATING_MESSAGE } from "@/lib/bridge-updating";
 import { accountChannel } from "@security/ledger/channels";
 
 /** How long a request/response RPC waits before rejecting. */
 const RPC_TIMEOUT_MS = 30_000;
 const BRIDGE_STARTING_RETRY_DELAYS_MS = [250, 500, 1000, 2000];
+/** An update waits up to 15 s for open changes before the restart, and longer for what goes through the computer. */
+const BRIDGE_UPDATING_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000, 8000, 8000];
 
 /** Matches centrifuge's SubscriptionState.Subscribed without importing centrifuge. */
 const SUBSCRIBED_STATE = "subscribed";
@@ -113,7 +116,8 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
         const data = response.data && typeof response.data === "object" && !Array.isArray(response.data)
           ? response.data as Record<string, unknown> : undefined;
         const code = data?.code;
-        const delay = BRIDGE_STARTING_RETRY_DELAYS_MS[retryIndex];
+        const updating = isUpdating(data);
+        const delay = (updating ? BRIDGE_UPDATING_RETRY_DELAYS_MS : BRIDGE_STARTING_RETRY_DELAYS_MS)[retryIndex];
         const retryable = data?.retryable === true && response.error === "Bridge is starting";
         if (options.retryBridgeStarting !== false && !response.success && code === "bridge_starting" && retryable && delay !== undefined && deadline - Date.now() > delay) {
           retryIndex++;
@@ -129,7 +133,8 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
           }, delay);
           return;
         }
-        settled = true; clearTimeout(timeout); cancellation.abort(); resolve({ ...response, requestId: command.requestId });
+        settled = true; clearTimeout(timeout); cancellation.abort(); 
+        resolve({ ...response, ...(updating && options.retryBridgeStarting !== false && { error: UPDATING_MESSAGE }), requestId: command.requestId });
       };
       timeout = setTimeout(() => {
         settled = true; if (retryTimer !== undefined) clearTimeout(retryTimer);

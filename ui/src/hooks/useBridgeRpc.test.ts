@@ -101,6 +101,15 @@ describe("createRpcCore", () => {
       expect(published).toHaveLength(5);
     });
 
+    it("keeps repeating longer while the computer waits for its update, then says so", async () => {
+      const refuse = () => core.handleResponse(resp(published.at(-1)!.requestId, { success: false, error: "Bridge is starting", data: { code: "bridge_starting", retryable: true, reason: "updating" } }));
+      const pending = core.sendCommand(cmd("updating", "send_message"));
+      for (const delay of [250, 500, 1000, 2000, 4000, 8000, 8000]) { refuse(); await vi.advanceTimersByTimeAsync(delay); }
+      expect(published).toHaveLength(8);
+      refuse();
+      await expect(pending).resolves.toMatchObject({ requestId: "updating", success: false, error: "The computer is updating ftown. Try again in a minute." });
+    });
+
     it("can disable shared retries for callers with their own retry policy", async () => {
       const pending = core.sendCommand(cmd("starting"), { retryBridgeStarting: false });
       core.handleResponse(resp("starting", { success: false, error: "Bridge is starting", data: { code: "bridge_starting", retryable: true } }));

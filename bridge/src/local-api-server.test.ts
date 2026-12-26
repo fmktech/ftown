@@ -1778,6 +1778,41 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal(eventWaiters.waiters.get('root-1')?.size ?? 0, 0, 'aborted long-poll must deregister its waiter');
   });
 
+  it('a wait for mail ends when its client is gone, before or during it, and the mail stays for the next reader', async t => {
+    const f = await coordFixture(t);
+    for (const early of [true, false]) {
+      const client = new AbortController();
+      if (early) client.abort();
+      const call = f.call('GET', '/api/sessions/child-a/inbox?wait=30', undefined, client.signal);
+      const ended = assert.rejects(call, /client is gone/);
+      if (!early) {
+        const { mailWaiters } = (f.server as unknown as { mail: { mailWaiters: Map<string, unknown> } }).mail;
+        while (!mailWaiters.has('child-a')) await new Promise(resolve => setImmediate(resolve));
+        client.abort();
+      }
+      await ended;
+    }
+    assert.equal((await f.call('POST', '/api/sessions/child-a/inbox', { body: 'kept', from: 'root-1' })).status, 201);
+    assert.equal(((await f.call('GET', '/api/sessions/child-a/inbox')).body.messages as unknown[]).length, 1);
+  });
+
+  it('a running change is not over while it still writes, although its client is gone', async t => {
+    const f = await coordFixture(t);
+    const store = (f.server as unknown as { mail: { mailStore: MailStore } }).mail.mailStore, append = store.append.bind(store);
+    let go!: () => void, began!: () => void;
+    const gate = new Promise<void>(resolve => { go = resolve; }), writing = new Promise<void>(resolve => { began = resolve; });
+    store.append = async message => { began(); await gate; return append(message); };
+    const client = new AbortController();
+    let over = false;
+    const call = f.call('POST', '/api/sessions/child-a/inbox', { body: 'x', from: 'root-1' }, client.signal).finally(() => { over = true; });
+    await writing;
+    client.abort();
+    for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(over, false);
+    go();
+    await call;
+  });
+
   it('emits attention tree event on POST /attention and /attention/ask only when session has a parent', async (t) => {
     const f = await coordFixture(t);
 

@@ -78,3 +78,24 @@ test('other post-dispatch exceptions remain outcome_unknown', async () => {
   assert.deepEqual(sealedApplication, { type: 'application', route: { kind: 'response', requestId: 'id' },
     data: { status: 500, body: { error: 'outcome_unknown', code: 'outcome_unknown', outcomeUnknown: true } }, mcp: null });
 });
+
+test('a refusal before a restart says that nothing ran: as a starting computer to pages of any version, as a 503 to HTTP callers', async () => {
+  for (const [frozen, reason] of [[true, 'bridge_updating'], [false, 'bridge_starting']] as const) for (const kind of ['command', 'http'] as const) {
+    let sealed: any, dispatched = false;
+    const admission = new UpdateAdmission(); if (frozen) admission.freeze();
+    const route_ = kind === 'command' ? { kind, command: 'send_message', requestId: 'id', sessionId: 's' } : { kind, method: 'POST', path: '/api/sessions/s/inbox', requestId: 'id' };
+    const message = { ...verified, application: { type: 'application', route: route_, data: { payload: {} }, mcp: null } };
+    const security = { acceptApplication: async () => message, revalidate: async () => {}, revokeSelfWithReceipt: async () => null,
+      sealTo: async (_sender: string, application: unknown) => { sealed = application; return packet; } } as unknown as BridgeSecurityService;
+    await executeSecurePacket(security, packet, route, async () => { dispatched = true; throw new BridgeStartingError(); }, undefined, new UpdateEffects(admission));
+    assert.equal(dispatched, !frozen);
+    if (kind === 'http') {
+      const { error, ...body } = sealed.data.body;
+      assert.equal(sealed.data.status, 503); assert.match(error, frozen ? /being updated.*try again in a minute/ : /^Bridge is starting$/);
+      assert.deepEqual(body, { code: reason, retryable: true, outcomeUnknown: false });
+    } else {
+      const { success, error, data } = sealed.data.response;
+      assert.deepEqual([success, error, data.code, data.retryable, data.reason], [false, 'Bridge is starting', 'bridge_starting', true, frozen ? 'updating' : undefined]);
+    }
+  }
+});

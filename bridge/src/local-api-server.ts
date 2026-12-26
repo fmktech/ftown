@@ -677,7 +677,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       if (packet.purpose !== 'hello' && packet.purpose !== 'application') return { status: 400, body: { error: 'invalid_packet' } };
       const bridgeId = this.security.bridgeId;
       const context = { transport: 'peer-hop' as const, bridgeId, pairId: gateway.bridgeId, channel: peerRouteChannel(gateway.bridgeId, bridgeId) };
-      const answer = await executeSecurePacket(this.security, packet, context, inner => this.dispatchSecure(inner));
+      const answer = await executeSecurePacket(this.security, packet, context, inner => this.dispatchSecure(inner), undefined, this.secureObserver?.inner);
       return { status: 200, body: applicationJson({ packet: answer }) };
     }
     if (routePath === '/api/team-questions') {
@@ -850,7 +850,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       response.destroyed = true; response.emit('close');
     };
     if (clientGone) { if (clientGone.aborted) onClientGone(); else clientGone.addEventListener('abort', onClientGone, { once: true }); }
+    let endWithoutAnswer = () => {};
     const completed = new Promise<ApplicationJson>((resolve, reject) => {
+      endWithoutAnswer = () => reject(new Error('The client is gone'));
       response.writeHead = status => { response.statusCode = status; response.headersSent = true; };
       response.setHeader = () => undefined;
       response.end = text => {
@@ -869,7 +871,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         else if (error instanceof RouteError) jsonResponse(response as unknown as ServerResponse, error.status, { error: error.message });
         else if (error instanceof AttentionError) jsonResponse(response as unknown as ServerResponse, error.status, { error: error.message, code: error.code });
         else jsonResponse(response as unknown as ServerResponse, 500, { error: 'bridge_error', code: 'bridge_error' });
-      });
+      }).then(() => { if (response.destroyed && !responseEnded) endWithoutAnswer(); });
     return completed;
   }
   private port: number = 0;
@@ -1447,6 +1449,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     await this.mail.notifyCommittedMail(session, sender, requireRunning);
   }
 
+  /** Whoever waits for mail gets an answer at once and may ask again, so that an update need not wait. */
+  setMailWaitGate(open: () => boolean): void { this.mail.setWaitGate(open); }
+  endMailWaits(): void { this.mail.endWaits(); }
   setMailStore(mailStore: MailStore): void {
     if (this.mailStore !== mailStore) this.recoveryEpoch++;
     this.mailStore = mailStore;
@@ -3061,10 +3066,11 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
 
     // Long poll: the promise resolves when mail arrives or the wait elapses.
     // On client disconnect abandon the waiter — the promise then never resolves
-    // and no response is written (the socket is gone anyway).
-    res.on('close', result.abandon);
-    const messages = await result.messages;
-    jsonResponse(res, 200, { messages });
+    // and no response is written, but the request has to end: an update waits for it.
+    const gone = new Promise<null>(end => { res.on('close', () => { result.abandon(); end(null); }); });
+    if (res.destroyed) { result.abandon(); return; }
+    const messages = await Promise.race([result.messages, gone]);
+    if (messages) jsonResponse(res, 200, { messages });
   }
 
   private async handleHook(req: IncomingMessage, res: ServerResponse): Promise<void> {
