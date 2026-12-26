@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { MAX_ATTEMPTS, decide } from './rerun-macos.mjs';
 
 // Shapes recorded from the API of this repository; the comments name the runs.
@@ -50,9 +55,55 @@ test('does not re-run an older push, which would cancel the newer run', () => {
   assert.match(result.reason, /newer push/);
 });
 
+test('does not re-run a layer of a stack that has another one on top, but a commit on main', () => {
+  const result = decide(noRunnerRun, [noRunnerJob], noRunnerRun.id, 449);
+  assert.equal(result.rerun, false);
+  assert.match(result.reason, /#449 is based on this pull request/);
+  assert.equal(decide({ ...noRunnerRun, event: 'push' }, [noRunnerJob], 0, 449).rerun, true);
+});
+
+test('does not re-run when macOS was left out or ended because of the layer above', () => {
+  // The deciding job ended well and the Mac job was skipped: the run counts as a success.
+  const decided = { name: 'stack', conclusion: 'success', runner_id: 5, steps: [step('Decide', 'success')] };
+  const skipped = { name: 'macos', conclusion: 'skipped', runner_id: 0, steps: [] };
+  assert.equal(decide(recordedRun(1, 'success'), [decided, skipped], 1).rerun, false);
+  // Ended by the layer above, whichever way GitHub counts the run.
+  for (const conclusion of ['cancelled', 'failure']) assert.equal(decide(recordedRun(1, conclusion), [decided, noRunnerJob], 1, 449).rerun, false);
+  // The deciding job alone does not keep a run without a Mac from its re-run.
+  assert.equal(decide(noRunnerRun, [decided, noRunnerJob], noRunnerRun.id).rerun, true);
+});
+
 test('stops at the attempt limit', () => {
   const at = run_attempt => decide({ ...noRunnerRun, run_attempt }, [noRunnerJob], noRunnerRun.id);
   assert.equal(at(MAX_ATTEMPTS - 1).rerun, true);
   assert.equal(at(MAX_ATTEMPTS).rerun, false);
   assert.match(at(MAX_ATTEMPTS).reason, /no Mac in any of 5 attempts/);
+});
+
+test('the script looks for a layer on top, and repeats the run when GitHub does not say', { skip: process.platform === 'win32' }, () => {
+  const run = { ...noRunnerRun, workflow_id: 7, head_branch: 'fix/a' };
+  const layers = 'repos/o/r/pulls?state=open&per_page=100&base=fix%2Fa';
+  const answers = { [`repos/o/r/actions/runs/${run.id}`]: run, [`repos/o/r/actions/runs/${run.id}/rerun`]: {},
+    [`repos/o/r/actions/runs/${run.id}/jobs?filter=latest&per_page=100`]: { jobs: [noRunnerJob] },
+    'repos/o/r/actions/workflows/7/runs?event=pull_request&per_page=100&branch=fix%2Fa': { workflow_runs: [run] } };
+  const layer = { number: 449, state: 'open', head: { ref: 'fix/b', repo: repository }, base: { ref: 'fix/a' } };
+  for (const [more, repeated, text] of [[{ [layers]: [layer] }, false, /#449 is based on/], [{ [layers]: [] }, true, /Started attempt 2/], [{}, true, /Started attempt 2/]]) {
+    const folder = mkdtempSync(join(tmpdir(), 'rerun-macos-'));
+    try {
+      const asked = join(folder, 'asked');
+      writeFileSync(join(folder, 'gh'), `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(asked)}, process.argv.slice(3).join(' ') + '\\n');
+const answer = ${JSON.stringify({ ...answers, ...more })}[process.argv[3]];
+if (!answer) { console.error('HTTP 502'); process.exit(1); }
+console.log(JSON.stringify(answer));
+`);
+      chmodSync(join(folder, 'gh'), 0o755);
+      const log = execFileSync(process.execPath, [fileURLToPath(new URL('rerun-macos.mjs', import.meta.url))], { encoding: 'utf8', stdio: 'pipe',
+        env: { PATH: `${folder}${delimiter}${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', RUN_ID: String(run.id) } });
+      assert.match(log, text);
+      assert.equal(readFileSync(asked, 'utf8').includes('/rerun --method POST'), repeated);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
 });

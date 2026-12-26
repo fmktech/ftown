@@ -105,6 +105,8 @@ start_bridge() { # <home> <pid name>
   local home="$1" name="$2" tmuxdir lan enrollment native
   tmuxdir="$(cat "$E2E_DIR/.$name.tmux")"
   { read -r lan; read -r enrollment; read -r native; } < "$home/workspace-ports"
+  # wait_bridge may read the log before the background process has emptied it: a "Ready" of the run before must not count.
+  : > "$E2E_DIR/$name.log"
   run_isolated "$home" "$tmuxdir" env \
     FTOWN_PEER_LAN_PORT="$lan" FTOWN_WORKSPACE_ENROLLMENT_PORT="$enrollment" FTOWN_WORKSPACE_NATIVE_PORT="$native" \
     node "$REPO/bridge/dist/index.js" --api-url "$FTOWN_PUBLIC_URL" > "$E2E_DIR/$name.log" 2>&1 &
