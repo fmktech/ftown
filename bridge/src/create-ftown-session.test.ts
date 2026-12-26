@@ -36,6 +36,7 @@ import type { CreatePlanStoreDep, CreateFtownSessionDeps } from './create-ftown-
 import type { SessionWorktree, WorktreeCreateRequest } from './coordination/contract-b.js';
 import type { Session } from './types.js';
 import { checkSessionAccount, type CreateFtownSessionInput } from './create-ftown-session.js';
+import { BridgeUpdatingError } from './security/bridge/errors.js';
 
 describe('account-aware session creation', () => {
   it('injects account configuration only into process env and inherits/narrows child policy', async () => {
@@ -1336,7 +1337,7 @@ describe('update launch admission', () => {
     deps.centrifugo.publishSessionUpdate = async () => { publishStarted(); await gate; };
     const launch = relaunchFtownSession(deps, fakeSession('existing'), 'retry');
     await started; admission.freeze();
-    await assert.rejects(createFtownSession(deps, { projectName: 'Test project', command: 'safe', shellType: 'shell' }), /update in progress/i);
+    await assert.rejects(createFtownSession(deps, { projectName: 'Test project', command: 'safe', shellType: 'shell' }), BridgeUpdatingError);
     let drained = false; const drain = admission.drain(1000).then(() => { drained = true; });
     await Promise.resolve(); assert.equal(drained, false);
     resume(); await launch; await drain;

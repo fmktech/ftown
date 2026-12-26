@@ -10,4 +10,6 @@ export interface SecureExecutionObserver {
   delivered(requestId: string): void;
   /** Dispatch/audit/seal/transport failure. Never signals successful delivery. */
   failed(requestId: string): void;
+  /** For the request inside a packet that came through another computer. */
+  readonly inner?: SecureExecutionObserver;
 }

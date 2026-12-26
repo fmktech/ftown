@@ -1,6 +1,6 @@
 import type { ApplicationJson, EnrollmentPacket, InboundTransportContext, SecureEnvelope, VerifiedApplication } from '../protocol.js';
 import { BridgeSecurityService } from './security.js';
-import { BridgeSecurityError, BridgeStartingError } from './errors.js';
+import { BridgeSecurityError, BridgeStartingError, BridgeUpdatingError } from './errors.js';
 import type { SecureExecutionObserver } from './execution-observer.js';
 
 /** Seals the refusal for a packet that failed, or rethrows when nothing may be said on behalf of an unauthenticated packet. */
@@ -10,10 +10,14 @@ async function refusal(security: BridgeSecurityService, packet: SecureEnvelope, 
   if (!verified && (!(error instanceof BridgeSecurityError)
     || (!['permission_denied', 'epoch_changed', 'expired', 'replayed', 'capacity_exceeded', 'audit_unavailable', 'invalid_account_trust'].includes(error.code)
       && !error.code.startsWith('account_')))) throw error;
-  const bridgeStarting = error instanceof BridgeStartingError;
-  const code = error instanceof BridgeSecurityError ? error.code : bridgeStarting ? 'bridge_starting' : dispatchStarted ? 'outcome_unknown' : 'permission_denied';
-  if (bridgeStarting) return security.sealTo(packet.senderId, { type: 'application', route: { kind: 'response', requestId: packet.messageId },
-    data: { type: 'command_response', response: { requestId: packet.messageId, success: false, error: 'Bridge is starting', data: { code, retryable: true } } }, mcp: null }, route, verified?.principal);
+  const updating = error instanceof BridgeUpdatingError && !dispatchStarted;
+  const code = error instanceof BridgeSecurityError ? error.code : dispatchStarted ? 'outcome_unknown' : 'permission_denied';
+  // Both mean that nothing has run. Open pages of any version repeat a command by exactly this sentence and code, so what is new goes beside them.
+  if (updating || error instanceof BridgeStartingError) return security.sealTo(packet.senderId, { type: 'application', route: { kind: 'response', requestId: packet.messageId },
+    data: verified?.application.route.kind === 'http'
+      ? { status: 503, body: { error: error.message, code: updating ? 'bridge_updating' : 'bridge_starting', retryable: true, outcomeUnknown: false } }
+      : { type: 'command_response', response: { requestId: packet.messageId, success: false, error: 'Bridge is starting',
+        data: { code: 'bridge_starting', retryable: true, ...(updating && { reason: 'updating', message: error.message }) } } }, mcp: null }, route, verified?.principal);
   return security.sealTo(packet.senderId, { type: 'application', route: { kind: 'response', requestId: packet.messageId },
     data: { status: dispatchStarted ? 500 : 403, body: { error: code, code, outcomeUnknown: dispatchStarted } }, mcp: null }, route, verified?.principal);
 }

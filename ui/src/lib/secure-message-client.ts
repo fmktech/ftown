@@ -1,3 +1,4 @@
+import { isUpdating } from "@/lib/bridge-updating";
 import { DashboardEventPositions, startDashboardEvents } from "./dashboard-event-feed";
 import type { Centrifuge, PublicationContext, StateContext, SubscribedContext, Subscription } from "centrifuge";
 import type { ApplicationRoute, EndpointDirectory, SecureApplication, SecurityCommand, SecurityCommandResults } from "@security/protocol";
@@ -140,6 +141,9 @@ export function heldReadMs(command: string, payload: unknown): number {
   return typeof wait === "number" && Number.isInteger(wait) && wait > 0 && wait <= PREVIEW_MAX_WAIT_MS ? wait : 0;
 }
 
+/** The computer in between refused to pass a packet on, because it is about to restart for its update. */
+class GatewayUpdatingError extends Error {}
+
 /** The raw broker is private to this adapter, including signaling and terminal I/O. */
 export class SecureMessageClient implements MessageClient {
   bridgePresence?: import("./bridge-presence").BridgePresence;
@@ -196,7 +200,10 @@ export class SecureMessageClient implements MessageClient {
     if (!handle) throw new Error("No direct command connection to gateway");
     return { answer: handle.answer.then(reply => {
       if (!record(reply) || reply.type !== "command_response" || !record(reply.response) ||
-          reply.response.requestId !== requestId || reply.response.success !== true) throw new Error("Gateway did not confirm forwarding");
+          reply.response.requestId !== requestId || reply.response.success !== true) {
+        if (record(reply) && record(reply.response) && isUpdating(reply.response.data)) throw new GatewayUpdatingError();
+        throw new Error("Gateway did not confirm forwarding");
+      }
       return reply.response.data;
     }) };
   }
@@ -245,7 +252,7 @@ export class SecureMessageClient implements MessageClient {
         if (!record(value.response) || value.response.requestId !== id) throw new Error("Invalid destination response");
         return applicationJson({ ...value, response: { ...value.response, requestId: route.requestId } });
       }, (error: unknown) => {
-        if (error instanceof Error && error.name === "DirectUnsentError") throw error;
+        if (error instanceof GatewayUpdatingError || (error instanceof Error && error.name === "DirectUnsentError")) throw error;
         // The gateway already accepted the packet. A later transport failure cannot prove whether the owner executed it.
         throw new Error("Destination did not confirm delivery");
       }) };
@@ -275,12 +282,14 @@ export class SecureMessageClient implements MessageClient {
     const timeout = readOnly ? DIRECT_READ_TIMEOUT_MS + heldReadMs(route.command, payload) : this.commandTimeoutMs;
     const direct = this.direct;
     const canForward = isPeerRoutedCommand(route.command);
+    let gatewayUpdating = false;
     const send = async (path: "attached" | "gateway" | "owner", remaining: number) => {
       if (!direct) return null;
       const gateway = path === "gateway" ? this.peerRoutes.get(bridgeId) : undefined;
       if (path === "gateway" && !gateway) return null;
       const id = crypto.randomUUID(); // A fresh replay ID per attempt. The subscriber keeps its original ID.
       let attempted = false;
+      const seen = (error: unknown) => { if (error instanceof GatewayUpdatingError) gatewayUpdating = true; };
       let handle: Awaited<ReturnType<DirectCommandSender>>;
       try {
         const mark = () => { beforeSend(); attempted = true; };
@@ -291,6 +300,7 @@ export class SecureMessageClient implements MessageClient {
           ? await this.peerCommand(bridgeId, gateway, request, body, ms, admit, mark)
           : await direct(bridgeId, request, body, ms, path === "attached", mark);
       } catch (error) {
+        seen(error);
         if (!attempted && error instanceof SecurityError && !error.retryable) throw error;
         throw new RequestRouteError(attempted ? "unconfirmed" : "unsent", "The connection to the computer was lost before it answered.");
       }
@@ -308,6 +318,7 @@ export class SecureMessageClient implements MessageClient {
         }
         throw new RequestRouteError("unconfirmed", "The computer did not confirm this action.");
       }, (error: unknown) => {
+        seen(error);
         const unsent = error instanceof Error && error.name === "DirectUnsentError";
         throw new RequestRouteError(unsent ? "unsent" : "unconfirmed", "The connection to the computer was lost before it answered.");
       }) };
@@ -328,9 +339,14 @@ export class SecureMessageClient implements MessageClient {
 
     const reportRouteFailure = (error: RequestRouteError) => {
       const unknown = !readOnly && error.delivery === "unconfirmed";
+      // Only the destination can prove that a change has not run. A read, or what never left this page, may simply be sent again.
+      if (gatewayUpdating && !unknown) {
+        this.deliverDirect(bridgeId, route.requestId, { success: false, error: "Bridge is starting", data: { code: "bridge_starting", retryable: true, reason: "updating" } });
+        return;
+      }
       this.deliverDirect(bridgeId, route.requestId, {
         success: false,
-        error: unknown ? error.message + " Delivery may be uncertain; refresh before retrying." : "No data connection to the computer. Reconnect a direct link and try again.",
+        error: unknown ? (gatewayUpdating ? "The computer that connects this one is updating ftown." : error.message) + " Delivery may be uncertain; refresh before retrying." : "No data connection to the computer. Reconnect a direct link and try again.",
         data: { code: unknown ? "outcome_unknown" : "no_data_connection" },
       });
     };
