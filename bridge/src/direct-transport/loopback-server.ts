@@ -187,7 +187,7 @@ class LoopbackPeer {
 
   sendOutput(sessionId: string, data: string): void {
     if (!this.attached.has(sessionId)) return;
-    if (this.missed.has(sessionId)) { this.ended.delete(sessionId); return; }
+    if (this.missed.has(sessionId)) return;
     if (this.skipping) { this.missed.set(sessionId, {}); return; }
     if (this.server.onCatchUp && (this.waiting.length || this.pace.full)) {
       this.waiting.push({ sessionId, data });
@@ -269,10 +269,11 @@ class LoopbackPeer {
   private catchUp(): void {
     this.skipping = false;
     for (const [sessionId, request] of [...this.missed]) {
-      if (!this.ended.has(sessionId)) this.server.onCatchUp?.(sessionId, screen => {
-        if (!this.closed && this.missed.get(sessionId) === request) this.sendCatchUp(sessionId, screen);
+      this.server.onCatchUp?.(sessionId, screen => {
+        if (this.closed || this.missed.get(sessionId) !== request) return;
+        const text = screen || this.ended.get(sessionId); // without an emulator the program has ended
+        if (text !== undefined || !this.ended.has(sessionId)) this.sendCatchUp(sessionId, text ?? '');
       });
-      else if (this.ended.get(sessionId) !== undefined) this.sendCatchUp(sessionId, this.ended.get(sessionId)!);
     }
   }
 

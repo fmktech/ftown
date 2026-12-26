@@ -807,9 +807,11 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     h.loopback.sendOutput('s', 'fatal: disk full');
     const deliver = h.loopback.sessionEnding('s');
     await waitUntil(() => pings() - answered === 2); await answer();
-    assert.equal(catchUps.length, 0); // nobody is left to ask
+    catchUps[0]![1](''); // the computer has nothing any more
+    h.loopback.sendOutput('s', 'held back while the catch-up was made');
+    assert.deepEqual(await soFar(), []);
     deliver!('last screen');
-    assert.equal((await waitForMessage(socket) as { data: string }).data, 'last screen');
+    assert.deepEqual(await soFar(), ['last screen']);
     h.loopback.sendOutput('s', 'started again');
     assert.equal((await waitForMessage(socket) as { data: string }).data, 'started again');
   });
@@ -819,8 +821,31 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     h.loopback.sendOutput('s', 'fatal: disk full');
     h.loopback.sessionEnding('s')!('last screen');
     await waitUntil(() => pings() - answered === 2); await answer();
-    assert.equal((await waitForMessage(socket) as { data: string }).data, 'last screen');
-    assert.equal(catchUps.length, 0);
+    catchUps[0]![1]('');
+    assert.deepEqual(await soFar(), ['last screen']);
+  });
+
+  it('a program that ends while its catch-up is made is seen to its end, and seen again when it starts again', async () => {
+    await fallBehind();
+    h.loopback.sendOutput('s', 'lost');
+    await waitUntil(() => pings() - answered === 2); await answer();
+    const deliver = h.loopback.sessionEnding('s')!;
+    catchUps[0]![1]('');
+    h.loopback.sendOutput('s', 'held back while the catch-up was made');
+    deliver('last screen');
+    h.loopback.sendOutput('s', 'started again');
+    assert.deepEqual(await soFar(), ['last screen', 'started again']);
+  });
+
+  it('a program that was started again is shown as it is now, not as it ended', async () => {
+    for (let i = 0; i < 20; i++) h.loopback.sendOutput('s', PORTION);
+    h.loopback.sessionEnding('s')!('old last screen');
+    h.loopback.sendOutput('s', 'started again');
+    await soFar(); now += 1_100; await answer(1);
+    await waitUntil(() => h.loopback.skippingPeers() === 1);
+    await soFar(); await answer();
+    catchUps[0]![1]('now');
+    assert.deepEqual(await soFar(), ['now']);
   });
 
   it('nobody needs the last screen of a program when every page has everything', async () => {
