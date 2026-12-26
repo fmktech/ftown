@@ -378,11 +378,11 @@ function ProjectBoard({ project, online, connection = 0, unavailableMessage = "H
       return err && typeof err === "object" && "refused" in err && err.refused ? { is: "refused", error: err instanceof Error ? err.message : "Could not load board" } : undefined;
     }
   }
-  /** The ID for a new ticket or comment: the one before as long as nobody knows what became of it. */
   /** The field was emptied: what is typed next is new, so nobody is asked about the text before any more. */
   function giveUp(id: string | null) {
     if (id && asked.current === id) decide.current?.("drop");
   }
+  /** The ID for a new ticket or comment: the one before as long as nobody knows what became of it. */
   const idFor = useCallback((before: string | null) => before && unsettled.current.has(before) ? before : crypto.randomUUID(), []);
   /** Asks first when a text written in what is being closed is not saved. */
   function leave(from: "board" | "ticket", go: () => void) {
