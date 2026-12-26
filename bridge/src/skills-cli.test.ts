@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -309,4 +309,49 @@ test('the list says since when a skill is not synced here any more, and names no
   const off = { ...skill('pdf', '1'), sync: { computers: null, off: { by: 'b', at: 1_700_000_000_000 }, brought: [], more: 0, states: [] } };
   const listed = await run(['list'], async (_method, path) => ({ status: 200, body: path.startsWith('/api/peers') ? { peers: [{ bridgeId: 'b', label: 'desk', online: true }] } : page('a', [off]) }));
   assert.match(listed.out, /pdf is no longer synced here since 2023-11-1\d \d\d:\d\d: this computer was taken off the list\./);
+});
+
+test('accounts for each computer from the command line: named before the yes, shown in the list, and moved with one yes', async t => {
+  const homes = new Map<string, string>(), syncs = new Map<string, SkillSync>();
+  const labels: Record<string, string> = { A: 'laptop', B: 'studio:2' }, accounts: Record<string, string[]> = { A: ['work', 'private'], B: ['client'] };
+  const other = (id: string) => id === 'A' ? 'B' : 'A';
+  const asks = new Map<string, SkillsAsk>();
+  for (const id of ['A', 'B']) {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skills-accounts-')));
+    homes.set(id, home);
+    await mkdir(join(home, 'bin')); await writeFile(join(home, 'bin/claude'), '#!/bin/sh\n', { mode: 0o755 });
+    const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: accounts[id].map(account => ({ id: account, harness: 'claude' as const, label: account === 'client' ? 'Client North' : undefined, configDir: join(home, `.claude-${account}`) })), systemFolders: false };
+    const sync = createSkillSync({ bridgeId: id, home, sharing: createSkillSharing(scan), peers: { list: () => [{ bridgeId: other(id), label: labels[other(id)] }], allowed: async () => async () => {}, connect: async () => true,
+      linked: () => true, turn: () => () => {}, ask: async (_peer, body) => ({ status: 200, body: JSON.parse(JSON.stringify(await syncs.get(other(id))!.serve(id, body))) }) } });
+    syncs.set(id, sync);
+    t.after(async () => { await sync.close(); await rm(home, { recursive: true, force: true }); });
+    const service = createSkillService({ scan: async () => sync.annotate(await scanSkills(scan)) });
+    asks.set(id, async (method, path, body) => {
+      if (path === '/api/peers/http') { const { bridge, path: to, body: sent } = body as { bridge: string; path: string; body: unknown }; assert.equal(bridge, other(id)); return asks.get(bridge)!(method, to, sent); }
+      const answer = async () => path.startsWith('/api/peers') ? { peers: [{ bridgeId: other(id), label: labels[other(id)] }] } : path === '/api/skills' ? service.page({}) : path === '/api/skills/change' ? sync.request(skillChangeRequest(body)) : sync.now();
+      try { return { status: 200, body: JSON.parse(JSON.stringify(await answer())) }; } catch (error) { return { status: 400, body: { error: (error as Error).message } }; }
+    });
+  }
+  const cli = (id: string, ...args: string[]) => run(args, asks.get(id)!, undefined, labels[id]);
+  await mkdir(join(homes.get('A')!, '.claude-work/skills/pdf'), { recursive: true });
+  await writeFile(join(homes.get('A')!, '.claude-work/skills/pdf/SKILL.md'), '---\nname: pdf\ndescription: d\n---\none\n');
+
+  const all = await cli('A', 'share', 'pdf', '--bridge', 'studio:2', '--dry-run');
+  assert.match(all.out, /Who gets it:\n {2}this computer: Claude: Default, work, private\n {2}studio:2: Claude: Default, Client North\n/, 'also when nothing was chosen');
+  assert.match((await cli('A', 'share', 'pdf', '--account', 'client')).err, /Unknown account client/);
+  assert.match((await cli('A', 'share', 'pdf', '--account', 'other:client')).err, /No paired computer is called other/);
+  const args = ['share', 'pdf', '--bridge', 'studio:2', '--account', 'here:private,studio:2:claude/client', '--account', 'others:none', '--move'];
+  const plan = await cli('A', ...args);
+  assert.equal(plan.err.replace(/^Nothing was changed.*/, ''), '');
+  assert.match(plan.out, /~\/\.claude-work\/skills\/pdf: goes to the backup \(not chosen\)[^]*Who gets it:\n {2}this computer: Claude: private\n {2}studio:2: Claude: Client North\n/);
+  assert.equal(plan.status, 1);
+  assert.equal((await cli('A', ...args, '--yes')).status, 0);
+  await cli('A', 'sync');
+  const list = await cli('B', 'list');
+  assert.match(list.out + list.err, /studio:2: Claude: Client North\n/);
+  assert.match(list.out + list.err, /laptop: accounts private · all other harnesses\n/);
+  await assert.rejects(readFile(join(homes.get('A')!, '.claude-work/skills/pdf/SKILL.md')));
+  assert.match(await readFile(join(homes.get('B')!, '.claude-client/skills/pdf/SKILL.md'), 'utf8'), /one/);
+  for (const [wrong, expected] of [[['--account', 'studio:2:all,studio:2:client'], /go with no other account/], [['--account', 'x:pi/home'], /is not <account>/], [['--account', 'work,others:none'], /not both/], [['--account', ':work'], /is not <computer>:<account>/]] as const)
+    assert.match((await cli('A', 'share', 'pdf', ...wrong)).err, expected);
 });

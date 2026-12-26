@@ -53,6 +53,8 @@ export const skillAllowedSchema = z.object({ harnesses: choice, accounts: z.obje
 export type SkillAllowed = z.infer<typeof skillAllowedSchema>;
 /** A choice for each computer. `rest`: for every other one, also added later. `for`: several ids when these bridges use one home folder. Without a choice: as the rest. */
 export const skillPerComputerSchema = z.object({ rest: skillAllowedSchema, on: z.array(z.object({ for: z.array(computerId).min(1).max(100), choice: skillAllowedSchema.nullable() })).max(1_000) });
+/** Among the account ids of a skill with a choice for each computer: an older ftown takes it for an account it does not have. */
+export const PER_COMPUTER_MARK = 'chosen-per-computer-';
 export type SkillPerComputer = z.infer<typeof skillPerComputerSchema>;
 const reachSchema = z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]), harnesses: choice, accounts: choice });
 /** For whom a shared skill is. */

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Counters } from './skill-sync-protocol.js';
-import { skillAllowedSchema, type SkillAllowed as Allowed, type SkillPerComputer } from './skills-protocol.js';
+import { PER_COMPUTER_MARK as MARK, skillAllowedSchema, type SkillAllowed as Allowed, type SkillPerComputer } from './skills-protocol.js';
 
 /** Harnesses with accounts of their own; their ids can be the same. */
 const WITH_ACCOUNTS = ['claude', 'codex'] as const;
@@ -99,7 +99,6 @@ export function askedChoices(a: ReachOf, b: ReachOf): Array<{ for: string[]; her
     : { for: ids, here: allowedHere(a.reach, ids) ?? a.reach.rest.choice, there: allowedHere(b.reach, ids) ?? b.reach.rest.choice }) : [];
 }
 
-const MARK = 'chosen-per-computer-';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32 - MARK.length);
 /**
  * Stands among the accounts of a version whose skill is for other accounts on each computer. An older ftown drops the choice itself, but takes this

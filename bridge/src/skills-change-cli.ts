@@ -2,9 +2,9 @@ import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { localSyncSchema, SKILLS_SYNC_PATH, SKILLS_SYNC_SINCE, syncResultSchema } from './skill-sync-protocol.js';
-import { newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText, SKILL_BACKUP_TEXT } from './skills-matrix.js';
-import { errorText, skillsUsage, type SkillsAsk } from './skills-cli.js';
-import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillCleanSchema, SKILLS_CLEAN_SINCE, type SkillCleanAnswer, type SkillCleanReason, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
+import { skillGoesToLines, newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText, SKILL_BACKUP_TEXT } from './skills-matrix.js';
+import { errorText, readComputer, skillsUsage, type SkillsAsk } from './skills-cli.js';
+import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillCleanSchema, SKILLS_CLEAN_SINCE, type SkillCleanAnswer, type SkillCleanReason, type SkillAllowed, type SkillHarnessInfo, SKILLS_PER_COMPUTER_SINCE, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
 interface Options { /** Where it runs; null: here. */ target: string | null; /** For diff: the computer to compare with. */ against: string | null; request: SkillChangeRequest; dryRun: boolean; yes: boolean; json: boolean }
 
@@ -14,7 +14,7 @@ function parse(raw: string[], cwd: string): Options {
   const options: Options = { target: null, against: null, request, dryRun: false, yes: false, json: false };
   const listed = (text: string) => [...new Set(text.split(',').map(item => item.trim()).filter(Boolean))];
   const names: string[] = [], bridges: string[] = [];
-  const computers = new Set<string>();
+  const computers = new Set<string>(), accounts: string[] = [];
   const changes = action !== 'diff' && action !== 'backups';
   for (let index = 0; index < rest.length; index++) {
     const [name, inline] = rest[index].split(/=(.*)/s);
@@ -30,6 +30,7 @@ function parse(raw: string[], cwd: string): Options {
     else if (name === '--on') { if (options.target) throw new Error('Use --on once'); options.target = value(); }
     else if (name === '--bridge') { const list = listed(value()); if (!list.length) throw new Error('--bridge needs a value'); bridges.push(...list); }
     else if (rest[index] === '--all' && action === 'share') computers.add('all');
+    else if (rest[index] === '--move' && action === 'share') request.move = true;
     else if (rest[index] === '--only-here' && action === 'share') computers.add('here');
     else if (rest[index] === '--all' && (action === 'unshare' || action === 'remove')) request.everywhere = true;
     else if (name === '--copy' && action === 'remove') (request.copies ??= []).push(value());
@@ -40,7 +41,8 @@ function parse(raw: string[], cwd: string): Options {
       else {
         const list = listed(given);
         if (!list.length) throw new Error(`${name} needs a value`);
-        request[name === '--harness' ? 'harnesses' : 'accounts'] = list.includes('all') ? 'all' : list;
+        if (name === '--account') accounts.push(...list);
+        else request.harnesses = list.includes('all') ? 'all' : list;
       }
     } else if (rest[index].startsWith('-')) throw new Error(`Unknown option ${rest[index]} for ${action}`);
     else names.push(rest[index]);
@@ -57,6 +59,7 @@ function parse(raw: string[], cwd: string): Options {
     if (!request.backup) throw new Error(`--backup is missing; ftown skills backups ${request.name} shows the ids`);
     request.back = true;
   }
+  if (accounts.length) chooseAccounts(request, accounts);
   if (request.copies && request.everywhere) throw new Error('Use --copy or --all, not both');
   if (action === 'share') {
     if (computers.size + (bridges.length ? 1 : 0) > 1) throw new Error('Use one of --all, --bridge and --only-here');
@@ -81,6 +84,40 @@ function parse(raw: string[], cwd: string): Options {
   return options;
 }
 
+/** `work`: this account on every computer. `studio:work`: there only; also `studio:codex/default`, `studio:all` and `studio:none`. */
+function chooseAccounts(request: SkillChangeRequest, given: string[]): void {
+  const on = new Map<string, string[]>(), plain: string[] = [];
+  for (const item of given) {
+    // The name of a computer can have a colon, an account cannot.
+    const end = item.lastIndexOf(':');
+    if (end < 0) { plain.push(item); continue; }
+    const computer = item.slice(0, end).trim(), account = item.slice(end + 1).trim();
+    if (!computer || !account) throw new Error(`"${item}" is not <computer>:<account>`);
+    on.set(computer, [...on.get(computer) ?? [], account]);
+  }
+  if (!on.size) { request.accounts = plain.includes('all') ? 'all' : plain; return; }
+  const allowed = (computer: string, accounts: string[]): SkillAllowed => {
+    if (accounts.length > 1 && accounts.some(account => account === 'all' || account === 'none')) throw new Error(`${computer}: "all" and "none" go with no other account`);
+    if (accounts[0] === 'none') return { harnesses: [], accounts: {} };
+    const harnesses = request.harnesses ?? 'all';
+    if (accounts[0] === 'all') return { harnesses, accounts: {} };
+    const chosen: { claude: string[]; codex: string[] } = { claude: [], codex: [] };
+    for (const account of accounts) {
+      const [harness, id, ...more] = account.split('/');
+      if (id === undefined) { chosen.claude.push(account); chosen.codex.push(account); }
+      else if (more.length || !id || (harness !== 'claude' && harness !== 'codex')) throw new Error(`"${account}" is not <account>, claude/<account> or codex/<account>`);
+      else chosen[harness].push(id);
+    }
+    return { harnesses, accounts: chosen };
+  };
+  const others = on.get('others');
+  if (others && plain.length) throw new Error('Use others:<account> or an account without a computer, not both');
+  on.delete('others');
+  const rest = others ?? (plain.length ? plain : undefined);
+  request.chosen = { ...(rest && { rest: allowed('others', rest) }), on: [...on].map(([computer, accounts]) => ({ for: [computer], choice: allowed(computer, accounts) })) };
+  delete request.harnesses;
+}
+
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 const two = (value: number) => String(value).padStart(2, '0');
 function stamp(time: number): string {
@@ -89,12 +126,14 @@ function stamp(time: number): string {
 }
 const day = (time: number | null, what = 'changed') => time === null ? '' : `, ${what} ${stamp(time)}`;
 
-function planText(plan: SkillChangeAnswer, names: ReadonlyMap<string, string>): string {
+function planText(plan: SkillChangeAnswer, names: ReadonlyMap<string, string>, infos: ReadonlyMap<string, readonly SkillHarnessInfo[]>): string {
   const lines = plan.fileCount === 0 ? [] : [`Files of ${plan.name} (${plan.fileCount}, ${size(plan.bytes)}):`, ...plan.files.map(file => `  ${file.path}${file.script ? '   script' : ''}`)];
   if (plan.fileCount > plan.files.length) lines.push(`  … and ${plan.fileCount - plan.files.length} more`);
   if (plan.steps.length) lines.push('', plan.done ? 'Changed:' : 'Changes:', ...plan.steps.map(step => `  ${step.path}: ${skillStepText(step, plan.back)}`));
   if (plan.gone?.length) lines.push('', `Files that go away: ${plan.gone.join(', ')}`);
   if (plan.brought?.length) lines.push('', `New or changed scripts: ${plan.brought.join(', ')}`);
+  const goes = skillGoesToLines(plan, { nameOf: id => names.get(id) ?? (id === plan.bridgeId ? 'this computer' : id), infoOf: id => infos.get(id) }, [...names.keys()]);
+  if (goes.length) lines.push('', 'Who gets it:', ...goes.map(({ name, text }) => `  ${name}: ${text}`));
   return [...lines, ...leftText(plan), ...skillSyncPlanText(plan, id => names.get(id) ?? id).flatMap(line => ['', line]),
     ...plan.sync && !plan.sync.computers && !plan.sync.everywhere ? ['For all of them use --all.'] : []].join('\n').trimStart();
 }
@@ -156,6 +195,18 @@ export async function computerNames(ask: SkillsAsk, plan?: Pick<SkillChangeAnswe
   const unknown = Array.isArray(plan?.sync?.computers) ? plan.sync.computers.filter(id => !names.has(id)) : [];
   if (unknown.length === 1 && names.get(plan!.bridgeId) !== 'this computer') names.set(unknown[0], 'this computer');
   return names;
+}
+
+/** The harnesses and accounts of the computers that get the skill, so that the plan can name them. One that does not answer is left out. */
+async function infosFor(ask: SkillsAsk, plan: SkillChangeAnswer, target: string | null): Promise<Map<string, readonly SkillHarnessInfo[]>> {
+  const infos = new Map<string, readonly SkillHarnessInfo[]>();
+  if (!plan.goesTo) return infos;
+  const read = async (id: string, bridge: string | null) => { const { inventory } = await readComputer(ask, { id, name: id }, bridge); if (inventory) infos.set(inventory.bridgeId, inventory.harnesses); };
+  const computers = plan.sync?.computers ?? [];
+  const listed = computers.length ? await ask('GET', '/api/peers?probe=1').catch(() => null) : null;
+  const peers = ((listed?.status === 200 ? (listed.body as { peers?: Array<{ bridgeId: string; online?: boolean }> } | null)?.peers : null) ?? []).filter(({ bridgeId, online }) => online !== false && bridgeId !== plan.bridgeId && (computers === 'all' || computers.includes(bridgeId)));
+  await Promise.all([read(plan.bridgeId, target), ...target !== null && computers.length ? [read('this', null)] : [], ...peers.map(({ bridgeId }) => read(bridgeId, bridgeId))]);
+  return infos;
 }
 
 const CONTACT_TEXT: Record<string, string> = { waiting: 'waiting', outdated: 'update needed', 'same-folder': 'nothing to sync', failed: 'failed' };
@@ -280,6 +331,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
         : await ask('POST', '/api/peers/http', { bridge: target, method: 'POST', path: SKILLS_CHANGE_PATH, body, timeoutMs: 60_000 });
       if (answer.status === 403) throw new Error(`${target ?? 'The bridge of this computer'} does not accept this: its ftown is older than ${SKILLS_CHANGE_SINCE}, or it does not let this computer make changes`);
       const text = answer.status === 200 ? '' : errorText(answer.body, answer.status);
+      if (text === 'Invalid skills request' && (body.chosen || body.move)) throw new Error(`${target ?? 'The bridge of this computer'} cannot choose accounts for each computer yet: its ftown is older than ${SKILLS_PER_COMPUTER_SINCE}`);
       if (text === 'Invalid skills request' && (body.computers !== undefined || body.everywhere || body.pick !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot sync skills yet: its ftown is older than ${SKILLS_SYNC_SINCE}`);
       if (text === 'Invalid skills request' && (body.back || body.copies)) throw new Error(`${target ?? 'The bridge of this computer'} cannot do this yet: its ftown is older than ${SKILLS_DELETE_SINCE}`);
       if (text === 'Invalid skills request' && (body.action === 'backups' || body.backup !== undefined)) throw new Error(`${target ?? 'The bridge of this computer'} cannot show earlier versions yet: its ftown is older than ${SKILLS_BACKUPS_SINCE}`);
@@ -327,7 +379,7 @@ export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd
     if (plan.unfinished) err(SKILL_UNFINISHED_TEXT);
     if (plan.nothing) { out(json ? JSON.stringify(plan, null, 2) : [`${plan.name} is already shared like this. Nothing to do.`, ...leftText(plan)].join('\n')); return 0; }
     const names = json ? new Map<string, string>() : await computerNames(ask, plan);
-    if (!json) out(planText(plan, names));
+    if (!json) out(planText(plan, names, await infosFor(ask, plan, target)));
     if (options.dryRun) { out(json ? JSON.stringify(plan, null, 2) : '\nNothing was changed (--dry-run).'); return 0; }
     if (!options.yes) {
       const confirm = deps.confirm ?? (!deps.ask && !json && process.stdin.isTTY ? askOnTerminal : undefined);

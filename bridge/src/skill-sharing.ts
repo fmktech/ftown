@@ -432,16 +432,16 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const { harnesses, accounts } = settings(UNCOUNTED), allowed = allowedBy(view.record, settings(UNCOUNTED));
     // A harness or account another computer chose may not exist here.
     const earlier = allowedBy(view.record, presentSettings(view.record, name));
-    const named = mode === 'user' && !how.settled ? request.chosen ? allowed : request.harnesses || request.accounts || !entry ? allowedOf({ harnesses, accounts }) : undefined : undefined;
+    const named = mode === 'user' && !how.settled ? request.chosen ? request.chosen.on.find(({ for: ids }) => ids.some(id => id === bridgeId || view.record.here?.includes(id)))?.choice ?? undefined : request.harnesses || request.accounts || !entry ? allowedOf({ harnesses, accounts }) : undefined : undefined;
     for (const id of !named || named.harnesses === 'all' ? [] : named.harnesses) {
       if (!Object.hasOwn(SKILL_FOLDERS, id)) throw new SkillRefused(`Unknown harness ${id}`);
       if (!SKILL_FOLDERS[id as SkillHarness]) throw new SkillRefused(`Which folder ${id} reads skills from is not known, so it cannot get this one`);
     }
     const idsOf = (harness?: string) => new Set(view.inventory.harnesses.flatMap(item => harness === undefined || item.id === harness ? item.accounts?.map(account => account.id) ?? [] : []));
     for (const harness of ['claude', 'codex'] as const) {
-      const list = named && reachesAccount(named, harness) ? named.accounts[harness] : undefined, ids = request.chosen ? idsOf(harness) : idsOf();
+      const list = named && reachesAccount(named, harness) ? named.accounts[harness] : undefined, other = named?.accounts[harness === 'claude' ? 'codex' : 'claude'];
       // One that was chosen before and is gone since stays in the choice.
-      for (const id of !list || list === 'all' ? [] : list) if (!ids.has(id) && !(request.chosen && earlier && earlier.accounts[harness]?.includes(id))) throw new SkillRefused(`Unknown account ${id}; see ftown accounts list`);
+      for (const id of !list || list === 'all' ? [] : list) if (!(Array.isArray(other) && other.includes(id) ? idsOf() : idsOf(harness)).has(id) && !(request.chosen && earlier && earlier.accounts[harness]?.includes(id))) throw new SkillRefused(`Unknown account ${id}; see ftown accounts list`);
     }
 
     const copies = await placesOf(view, name);
