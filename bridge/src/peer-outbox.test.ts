@@ -178,10 +178,10 @@ test('a session that cannot take its mail does not hold up another session on th
   assert.deepEqual(await w.bodies('stuck'), ['a', 'b', 'd']);
 });
 
-test('mail to a bridge that is still starting is retried shortly, without a maintenance tick', async t => {
+for (const code of ['peer_unavailable', 'bridge_updating']) test(`mail to a bridge that answers ${code} is retried shortly, without a maintenance tick`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = await world(t);
-  w.answer = () => ({ status: 503, body: { error: 'Bridge is starting', code: 'peer_unavailable' } });
+  w.answer = () => ({ status: 503, body: { error: 'Not now', code } });
   assert.equal((await w.outbox.sendMail('B', 'parent', mailInput('hello'))).state, 'queued');
   await w.outbox.flush();
   assert.equal(w.attempts.length, 1, 'not due yet');

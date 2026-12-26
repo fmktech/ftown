@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { chmod, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PreparedRelease, StableRelease, UpdateReleaseApi } from './update-runtime-contract.js';
@@ -29,8 +29,15 @@ export function validateStableMetadata(value: unknown, nodeVersion = process.ver
   if (!supportsNode(release.nodeEngine, nodeVersion)) throw new Error('Unsupported release metadata');
   return release;
 }
+/** npm could not be asked. Another time it may be. */
+export class NpmUnreachableError extends Error {}
+const NETWORK = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|ERR_SOCKET_TIMEOUT|E429|E50[0-4])\b/;
 async function readBounded(url: string, limit: number, signal: AbortSignal): Promise<Buffer> {
-  const response = await fetch(url, { signal, redirect: 'error', headers: { accept: 'application/json, application/octet-stream' } });
+  const response = await fetch(url, { signal, redirect: 'error', headers: { accept: 'application/json, application/octet-stream' } }).catch((error: Error) => {
+    const cause = error.cause as { code?: unknown } | undefined;
+    throw new NpmUnreachableError(`npm could not be reached: ${typeof cause?.code === 'string' ? cause.code : error.message}`);
+  });
+  if (response.status === 429 || response.status >= 500) throw new NpmUnreachableError(`npm answered ${response.status}`);
   if (!response.ok || !response.body) throw new Error('Release unavailable');
   const length = response.headers.get('content-length');
   if (length && (!/^\d+$/.test(length) || Number(length) > limit)) throw new Error('Release too large');
@@ -74,13 +81,22 @@ export function waitForUpdateChild(child: import('node:child_process').ChildProc
     if (signal?.aborted) onStop();
   });
 }
-async function command(binary: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal, timeout: number): Promise<void> {
+export async function runUpdateCommand(binary: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal, timeout: number): Promise<void> {
   if (signal.aborted) throw new Error('Update cancelled');
-  const child = spawn(binary, args, { cwd, env, shell: false, stdio: 'ignore', detached: true });
-  await waitForUpdateChild(child, () => {
+  // A file and not a pipe, which a process left behind could hold open.
+  const log = join(cwd, 'errors.log'), errors = await open(log, 'w', 0o600);
+  const child = spawn(binary, args, { cwd, env, shell: false, stdio: ['ignore', 'ignore', errors.fd], detached: true });
+  const ended = waitForUpdateChild(child, () => {
     try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); }
     catch { try { child.kill('SIGKILL'); } catch {} }
   }, timeout, 5_000, signal);
+  try { await ended; }
+  catch (error) {
+    if (error instanceof UpdateProcessUncertainError) throw error;
+    const said = (await readFile(log, 'utf8').catch(() => '')).replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(-2_000);
+    const text = `${(error as Error).message}${said && `: ${said}`}`;
+    throw NETWORK.test(said) ? new NpmUnreachableError(text) : new Error(text);
+  } finally { await errors.close(); }
 }
 export async function createStagingEnvironment(jobDir: string, cache: string): Promise<NodeJS.ProcessEnv> {
   const userConfig = join(jobDir, 'user.npmrc'); const globalConfig = join(jobDir, 'global.npmrc');
@@ -92,12 +108,12 @@ export async function createStagingEnvironment(jobDir: string, cache: string): P
 }
 export interface ReleaseDependencies {
   read: typeof readBounded;
-  run: typeof command;
+  run: typeof runUpdateCommand;
   nowNode: string;
   currentVersion: () => Promise<string>;
 }
 const defaults: ReleaseDependencies = {
-  read: readBounded, run: command, nowNode: process.versions.node,
+  read: readBounded, run: runUpdateCommand, nowNode: process.versions.node,
   currentVersion: async () => (JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version,
 };
 export function createUpdateReleaseApi(overrides: Partial<ReleaseDependencies> = {}): UpdateReleaseApi {

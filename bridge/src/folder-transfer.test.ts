@@ -501,6 +501,13 @@ async function overLink(t: TestContext, bytes: number, link: { rate: number; del
   const waits: { action: string; signal?: AbortSignal }[] = [];
   const copies = new Map<string, { waiting: number; startedAt: number; total: number }>();
   const copy = (id: string) => copies.get(id) ?? copies.set(id, { waiting: 0, startedAt: 0, total: 0 }).get(id)!;
+  /**
+   * With several copies each part is answered only when all others that still send wait for an answer, too, the oldest first. Their data comes
+   * from the disk in real time, so otherwise the load of the machine would decide who shares the link with whom.
+   */
+  const asking: (() => void)[] = [];
+  let sending = link.copies ?? 1;
+  const answerOldest = () => { if (sending > 0 && asking.length === sending) asking.shift()!(); };
   /** When the last byte so far has left the link, and what was handed to it. */
   let busyUntil = 0, handed = 0, sentBytes = 0;
   const hand = (length: number) => { handed += length; busyUntil = Math.max(busyUntil, now.ms) + length / link.rate * 1_000; };
@@ -524,11 +531,11 @@ async function overLink(t: TestContext, bytes: number, link: { rate: number; del
       if (action === 'flush') {
         assert.equal(total, job.total);
         if (link.others) hand(link.others);
-        // The other copies hand over their parts meanwhile.
-        if (link.copies) await new Promise<void>(resolve => setImmediate(resolve));
+        if (link.copies) await new Promise<void>(resolve => { asking.push(resolve); answerOldest(); });
         now.ms = Math.max(now.ms, arrivesAt);
         parts.push({ id, bytes: job.waiting, ms: now.ms - job.startedAt }); job.waiting = 0;
       } else now.ms = Math.max(now.ms, arrivesAt);
+      if (action === 'verify') { sending--; answerOldest(); }
       return { status: 200, body: { state: action === 'verify' ? link.installing ? 'installing' : 'installed' : action === 'status' ? 'installed' : action === 'cancel' ? 'cancelled' : 'copying' } };
     },
   } as unknown as PeerControl;

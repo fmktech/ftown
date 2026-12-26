@@ -29,6 +29,7 @@ export interface CoordinationCliDeps {
   now: () => number;
   /** Elapsed-time clock for wait budgets. */
   monotonicNow?: () => number;
+  sleep?: (ms: number) => Promise<void>;
   env: NodeJS.ProcessEnv;
   log: (text: string) => void;
   errorLog: (text: string) => void;
@@ -36,7 +37,10 @@ export interface CoordinationCliDeps {
 
 export const WAIT_DEFAULT_TIMEOUT_SECONDS = 300;
 export const WAIT_MAX_TIMEOUT_SECONDS = 300;
-const EVENTS_WAIT_CHUNK_SECONDS = 300;
+/** One request waits this long at most: through another computer an answer has 40 s, and an update waits for open requests. */
+const EVENTS_WAIT_CHUNK_SECONDS = 25;
+/** How long a wait goes on without an answer, which covers a restart of the bridge. */
+const WAIT_WITHOUT_ANSWER_SECONDS = 60;
 
 const STATUS_SET_USAGE =
   'Usage: ftown status set [--state <s>] [--headline <t>] [--progress <d>/<t>|--no-progress] ' +
@@ -88,6 +92,7 @@ function resolveDeps(partial?: Partial<CoordinationCliDeps>): CoordinationCliDep
     api: partial?.api ?? defaultApi,
     now: partial?.now ?? (() => Date.now()),
     monotonicNow: partial?.monotonicNow ?? (() => performance.now()),
+    sleep: partial?.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
     env: partial?.env ?? process.env,
     log: partial?.log ?? ((text: string) => console.log(text)),
     errorLog: partial?.errorLog ?? ((text: string) => console.error(text)),
@@ -425,6 +430,33 @@ interface BoardOptions {
   timeout?: string;
 }
 
+/** Waits for events in pieces and carries on after a piece that got no answer, for example because the bridge restarts. */
+function eventWaiter(deps: CoordinationCliDeps, sessionId: string, timeoutSeconds: number, limit?: number) {
+  const now = () => deps.monotonicNow?.() ?? performance.now();
+  const deadline = now() + timeoutSeconds * 1000;
+  let remainingMs = timeoutSeconds * 1000, unanswered = 0;
+  const spent = (ms: number) => { remainingMs = Math.min(remainingMs - ms, deadline - now()); };
+  /** The next events, or an empty page when the time is over. */
+  return async (cursor: number): Promise<TreeEventPage> => {
+    let page: TreeEventPage = { events: [], cursor };
+    while (remainingMs > 0) {
+      const waitSeconds = Math.min(Math.ceil(remainingMs / 1000), EVENTS_WAIT_CHUNK_SECONDS);
+      try {
+        page = await fetchEventsPage(deps, sessionId, { since: page.cursor, limit, waitSeconds });
+        unanswered = 0;
+        spent(page.events.length ? 0 : waitSeconds * 1000);
+        if (page.events.length) return page;
+      } catch (error) {
+        if ((error instanceof ApiHttpError && error.status < 500) || ++unanswered >= WAIT_WITHOUT_ANSWER_SECONDS) throw error;
+        await deps.sleep!(1000);
+        spent(1000);
+        if (remainingMs <= 0) throw error;
+      }
+    }
+    return page;
+  };
+}
+
 async function waitForBoard(
   deps: CoordinationCliDeps,
   sessionId: string,
@@ -438,26 +470,15 @@ async function waitForBoard(
   // uses an unfiltered board; the user-filtered board is what prints.
   const start = await fetchBoard(deps, sessionId, {});
   let cursor = start.cursor;
-  const timeoutMs = timeoutSeconds * 1000;
-  const deadline = (deps.monotonicNow?.() ?? performance.now()) + timeoutMs;
-  let remainingMs = timeoutMs;
+  const next = eventWaiter(deps, sessionId, timeoutSeconds);
   const eventsSinceStart: TreeEvent[] = [];
-  while (remainingMs > 0) {
-    const waitSeconds = Math.min(Math.ceil(remainingMs / 1000), EVENTS_WAIT_CHUNK_SECONDS);
-    const page = await fetchEventsPage(deps, sessionId, { since: cursor, waitSeconds });
+  for (let page = await next(cursor); page.events.length; page = await next(cursor)) {
     cursor = page.cursor;
-    if (page.events.length > 0) {
-      eventsSinceStart.push(...page.events);
-      const board = await fetchBoard(deps, sessionId, {});
-      if (evaluateWaitCondition(condition, board, eventsSinceStart)) {
-        printBoard(deps, await fetchBoard(deps, sessionId, query), json);
-        return;
-      }
-      remainingMs = Math.min(remainingMs, deadline - (deps.monotonicNow?.() ?? performance.now()));
-    } else {
-      remainingMs -= waitSeconds * 1000;
-      const wallRemaining = deadline - (deps.monotonicNow?.() ?? performance.now());
-      if (wallRemaining < remainingMs) remainingMs = wallRemaining;
+    eventsSinceStart.push(...page.events);
+    const board = await fetchBoard(deps, sessionId, {});
+    if (evaluateWaitCondition(condition, board, eventsSinceStart)) {
+      printBoard(deps, await fetchBoard(deps, sessionId, query), json);
+      return;
     }
   }
   printBoard(deps, await fetchBoard(deps, sessionId, query), json);
@@ -527,25 +548,10 @@ async function waitForEvents(
   json: boolean,
 ): Promise<void> {
   // Without --since, wait only for events from the current head (board cursor).
-  let cursor = since ?? (await fetchBoard(deps, sessionId, {})).cursor;
-  const timeoutMs = timeoutSeconds * 1000;
-  const deadline = (deps.monotonicNow?.() ?? performance.now()) + timeoutMs;
-  let remainingMs = timeoutMs;
-  let lastPage: TreeEventPage = { events: [], cursor };
-  while (remainingMs > 0) {
-    const waitSeconds = Math.min(Math.ceil(remainingMs / 1000), EVENTS_WAIT_CHUNK_SECONDS);
-    const page = await fetchEventsPage(deps, sessionId, { since: cursor, limit, waitSeconds });
-    lastPage = page;
-    cursor = page.cursor;
-    if (page.events.length > 0) {
-      printEvents(deps, page, json);
-      return;
-    }
-    remainingMs -= waitSeconds * 1000;
-    const wallRemaining = deadline - (deps.monotonicNow?.() ?? performance.now());
-    if (wallRemaining < remainingMs) remainingMs = wallRemaining;
-  }
-  printEvents(deps, lastPage, json);
+  const cursor = since ?? (await fetchBoard(deps, sessionId, {})).cursor;
+  const page = await eventWaiter(deps, sessionId, timeoutSeconds, limit)(cursor);
+  printEvents(deps, page, json);
+  if (page.events.length) return;
   throw new ExitError(3);
 }
 

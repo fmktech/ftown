@@ -88,6 +88,11 @@ ftown board [--wait --until any-change|any-done|any-blocked|all-done|any-ready [
 ftown events [--json] [--since <n>] [--limit <n>] [--wait [--timeout <s≤300>]] [--session-id <id>]
 ```
 
+Both keep waiting for events while the bridge restarts, for example for its
+update, and end with an error when it does not answer for about a minute.
+`ftown board --wait` also reads the board after each event. If the bridge does
+not answer that, the command ends with an error: run it again.
+
 `--ready` lists only children whose PR checks passed and who are not done;
 `--all` includes retired (archived) children after the live ones, newest
 first, capped at 50 and suffixed `(retired)` in plain output; `--since <n>`
