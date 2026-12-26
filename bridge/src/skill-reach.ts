@@ -9,8 +9,8 @@ const list = z.union([z.literal('all'), z.array(id).max(200)]);
 /** Where a skill goes on one computer. Of a harness that is not named under `accounts`: all accounts, also those added later. */
 const allowedSchema = z.object({ harnesses: list, accounts: z.object({ claude: list.optional(), codex: list.optional() }) });
 export type Allowed = z.infer<typeof allowedSchema>;
-/** The number with which it was chosen. */
-const setSchema = z.object({ key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/), n: z.number().int().positive().max(1e12) });
+/** The number with which it was chosen; several when people made the same choice apart, so that it goes only when all of them are taken back. */
+const setSchema = z.array(z.object({ key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/), n: z.number().int().positive().max(1e12) })).min(1).max(100);
 const reachSchema = z.object({
   /** For every computer without a choice of its own, also one added later. */ rest: z.object({ choice: allowedSchema, set: setSchema }),
   /** `for`: more than one id when several bridges use one home. Without a choice: as the rest. */
@@ -18,7 +18,7 @@ const reachSchema = z.object({
 }).refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
 export type Reach = z.infer<typeof reachSchema>;
 type Entry = Reach['on'][number];
-type Set_ = z.infer<typeof setSchema>;
+type Numbered = z.infer<typeof setSchema>[number];
 type Choice = 'all' | string[];
 
 export const readReach = (value: unknown): Reach | undefined => reachSchema.safeParse(value).data;
@@ -27,6 +27,8 @@ const sorted = (choice: Choice | undefined): Choice => choice === undefined || c
 /** The same choice always looks the same: accounts of a harness that does not get the skill say nothing. */
 const plain = (choice: Allowed | null) => choice && [sorted(choice.harnesses), ...WITH_ACCOUNTS.map(harness => choice.harnesses === 'all' || choice.harnesses.includes(harness) ? sorted(choice.accounts[harness]) : null)];
 const same = (a: Allowed | null, b: Allowed | null) => JSON.stringify(plain(a)) === JSON.stringify(plain(b));
+/** The same choice written the same way. */
+const tidy = <T extends Allowed | null>(choice: T): T => choice && { ...choice, harnesses: sorted(choice.harnesses), accounts: Object.fromEntries(WITH_ACCOUNTS.flatMap(harness => choice.accounts[harness] === undefined ? [] : [[harness, sorted(choice.accounts[harness])]])) };
 const inOrder = (on: Entry[]): Entry[] => on.map(entry => ({ ...entry, for: [...entry.for].sort() })).sort((a, b) => a.for[0] < b.for[0] ? -1 : 1);
 
 export const allowedFor = (reach: Reach, computerId: string): Allowed => reach.on.find(entry => entry.for.includes(computerId))?.choice ?? reach.rest.choice;
@@ -36,30 +38,43 @@ export const reachesAccount = ({ harnesses, accounts }: Allowed, harness: string
   return chosen === undefined || chosen === 'all' || chosen.includes(account!);
 };
 
-/** One choice for each of these homes, each named by the ids of its bridges. `null`: as the rest. */
-export function setChoice(reach: Reach, homes: ReadonlyArray<readonly string[]>, choice: Allowed | null, set: Set_): Reach {
-  const left = dropComputers(reach, homes.flat());
-  return { ...left, on: inOrder([...left.on, ...homes.map(ids => ({ for: [...ids], choice, set }))]) };
+/** One choice for each of these homes, each named by the ids of its bridges; an entry they share with others stays whole. `null`: as the rest. */
+export function setChoice(reach: Reach, homes: ReadonlyArray<readonly string[]>, choice: Allowed | null, set: Numbered): Reach {
+  const whole: string[][] = [];
+  for (const home of [...homes, ...reach.on.map(entry => entry.for).filter(ids => ids.some(one => homes.some(home => home.includes(one))))]) {
+    const met = whole.filter(ids => ids.some(one => home.includes(one)));
+    whole.splice(0, whole.length, ...whole.filter(ids => !met.includes(ids)), [...new Set([...met.flat(), ...home])]);
+  }
+  const left = reach.on.filter(entry => !whole.some(ids => ids.includes(entry.for[0])));
+  return { ...reach, on: inOrder([...left, ...whole.map(ids => ({ for: ids, choice, set: [set] }))]) };
 }
-/** Without the choices of computers that are no longer on the list. */
-export const dropComputers = (reach: Reach, ids: readonly string[]): Reach =>
-  ({ ...reach, on: reach.on.flatMap(entry => { const left = entry.for.filter(one => !ids.includes(one)); return left.length === entry.for.length ? [entry] : left.length ? [{ ...entry, for: left }] : []; }) });
+/**
+ * Without the choices of computers that are no longer on the list, taken off with `set`. What is left of the entry of a home is a new one:
+ * with its old number it could not be told from the whole one that others still have.
+ */
+export const dropComputers = (reach: Reach, ids: readonly string[], set: Numbered): Reach =>
+  ({ ...reach, on: reach.on.flatMap(entry => { const left = entry.for.filter(one => !ids.includes(one)); return left.length === entry.for.length ? [entry] : left.length ? [{ ...entry, for: left, set: [set] }] : []; }) });
 
 /** A choice with the version it belongs to. */
 export interface ReachOf { reach: Reach; version: Counters }
-const covers = (version: Counters, { key, n }: Set_) => Object.hasOwn(version, key) && version[key] >= n;
-const setId = ({ key, n }: Set_) => `${key} ${n}`;
-const first = (a: Set_, b: Set_) => a.key < b.key || (a.key === b.key && a.n <= b.n) ? a : b;
+const covers = (version: Counters, { key, n }: Numbered) => Object.hasOwn(version, key) && version[key] >= n;
+const nameOf = ({ key, n }: Numbered) => `${key} ${n}`;
+/** Each number once, in one order. */
+const numbers = (...sets: Numbered[][]): Numbered[] => [...new Map(sets.flat().map(one => [nameOf(one), one]))].sort(([a], [b]) => a < b ? -1 : 1).map(([, one]) => one).slice(0, 100);
+/** The numbers that the other side has as well, or has not heard of. One that it covers and no longer has was replaced or taken away there. */
+const alive = (set: Numbered[], there: Numbered[], version: Counters) => { const has = new Set(there.map(nameOf)); return set.filter(one => has.has(nameOf(one)) || !covers(version, one)); };
 /**
  * One choice out of two made apart, the same whichever side does it. Each computer counts for itself: the later choice for it wins, and one that
  * a version covers and no longer has was taken away. `asks`: two people chose differently for these. `homes`: ids known to be bridges on one home.
  */
 export function joinReach(a: ReachOf, b: ReachOf, homes: ReadonlyArray<readonly string[]> = []): { reach: Reach } | { asks: Array<string[] | 'rest'> } {
   const asks: Array<string[] | 'rest'> = [];
-  const known = (entry: Entry, { reach }: ReachOf) => reach.on.some(other => setId(other.set) === setId(entry.set) && other.for.some(one => entry.for.includes(one)));
-  const alive = [...a.reach.on.filter(entry => known(entry, b) || !covers(b.version, entry.set)), ...b.reach.on.filter(entry => known(entry, a) || !covers(a.version, entry.set))];
+  const left = (from: ReachOf, to: ReachOf) => from.reach.on.flatMap(entry => {
+    const set = alive(entry.set, to.reach.on.filter(other => other.for.some(one => entry.for.includes(one))).flatMap(other => other.set), to.version);
+    return set.length ? [{ ...entry, set }] : [];
+  });
   const groups: Entry[][] = [];
-  for (const entry of alive) {
+  for (const entry of [...left(a, b), ...left(b, a)]) {
     const near = new Set([...entry.for, ...homes.filter(home => home.some(one => entry.for.includes(one))).flat()]);
     const met = groups.filter(group => group.some(other => other.for.some(one => near.has(one))));
     groups.splice(0, groups.length, ...groups.filter(group => !met.includes(group)), [...met.flat(), entry]);
@@ -67,12 +82,11 @@ export function joinReach(a: ReachOf, b: ReachOf, homes: ReadonlyArray<readonly 
   const on = groups.map((group): Entry => {
     const ids = [...new Set(group.flatMap(entry => entry.for))].sort();
     if (group.some(entry => !same(entry.choice, group[0].choice))) asks.push(ids);
-    return { for: ids, choice: group.reduce((one, two) => first(one.set, two.set) === one.set ? one : two).choice, set: group.map(entry => entry.set).reduce(first) };
+    return { for: ids, choice: tidy(group[0].choice), set: numbers(...group.map(entry => entry.set)) };
   });
-  const [mine, theirs] = [a.reach.rest, b.reach.rest];
-  const older = (one: typeof mine, version: Counters, other: typeof mine) => setId(one.set) !== setId(other.set) && covers(version, one.set);
-  const rest = older(mine, b.version, theirs) ? theirs : older(theirs, a.version, mine) ? mine : first(mine.set, theirs.set) === mine.set ? mine : theirs;
-  if (!older(mine, b.version, theirs) && !older(theirs, a.version, mine) && !same(mine.choice, theirs.choice)) asks.unshift('rest');
+  const [mine, theirs] = [a.reach.rest, b.reach.rest], [here, there] = [alive(mine.set, theirs.set, b.version), alive(theirs.set, mine.set, a.version)];
+  if (here.length && there.length && !same(mine.choice, theirs.choice)) asks.unshift('rest');
+  const rest = { choice: tidy(here.length ? mine.choice : theirs.choice), set: here.length || there.length ? numbers(here, there) : numbers(mine.set, theirs.set) };
   return asks.length ? { asks } : { reach: { rest, on: inOrder(on) } };
 }
 
@@ -82,7 +96,7 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
  * Stands among the accounts of a version whose skill is for other accounts on each computer. An older ftown drops the choice itself, but takes this
  * for an account it does not have, and keeps it until a person there chooses other accounts. So a version always says which choice belongs to it.
  */
-export const marker = ({ rest, on }: Reach): string => MARK + digest([[plain(rest.choice), setId(rest.set)], ...inOrder(on).map(entry => [entry.for, plain(entry.choice), setId(entry.set)])]);
+export const marker = ({ rest, on }: Reach): string => MARK + digest([[plain(rest.choice), numbers(rest.set).map(nameOf)], ...inOrder(on).map(entry => [entry.for, plain(entry.choice), numbers(entry.set).map(nameOf)])]);
 export const markerIn = (accounts: 'all' | readonly string[]): string | undefined => accounts === 'all' ? undefined : accounts.find(account => account.startsWith(MARK));
 /** What was chosen, without who chose it and when: for the mark of a counted number. */
 export const reachContent = ({ rest, on }: Reach): unknown => [plain(rest.choice), ...inOrder(on).map(entry => [entry.for, plain(entry.choice)])];

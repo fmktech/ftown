@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Allowed, type Reach } from './skill-reach.js';
+import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Allowed, type Reach, type ReachOf } from './skill-reach.js';
+import { joinCounters } from './skill-versions.js';
 
 const all: Allowed = { harnesses: 'all', accounts: {} }, none: Allowed = { harnesses: [], accounts: {} };
 const claude = (...accounts: string[]): Allowed => ({ harnesses: ['claude'], accounts: { claude: accounts } });
-const start = (rest = all): Reach => ({ rest: { choice: rest, set: { key: 'A.1', n: 1 } }, on: [] });
+const start = (rest = all): Reach => ({ rest: { choice: rest, set: [{ key: 'A.1', n: 1 }] }, on: [] });
 const at = (key: string, n: number) => ({ key, n });
 
 test('a computer has its own choice, or that of the rest', () => {
@@ -12,6 +13,7 @@ test('a computer has its own choice, or that of the rest', () => {
   assert.deepEqual(allowedFor(reach, 'B'), claude('work'));
   assert.deepEqual(allowedFor(reach, 'D'), claude('work'), 'both bridges of a home have one choice');
   assert.deepEqual(allowedFor(reach, 'C'), none);
+  assert.deepEqual(setChoice(reach, [['D']], claude('home'), at('A.1', 3)).on.map(entry => entry.for), [['B', 'D']], 'also when only one of them is named');
   assert.deepEqual(allowedFor(setChoice(reach, [['B', 'D']], null, at('A.1', 3)), 'B'), none, 'back to that of the rest');
 });
 
@@ -35,7 +37,7 @@ test('for the same computer the later choice counts; made apart it is a question
 });
 
 test('the rest is one choice as well', () => {
-  const base = start(), one = { reach: { ...base, rest: { choice: none, set: at('A.1', 2) } }, version: { 'A.1': 2 } }, two = { reach: { ...base, rest: { choice: claude('work'), set: at('C.1', 1) } }, version: { 'A.1': 1, 'C.1': 1 } };
+  const base = start(), one = { reach: { ...base, rest: { choice: none, set: [at('A.1', 2)] } }, version: { 'A.1': 2 } }, two = { reach: { ...base, rest: { choice: claude('work'), set: [at('C.1', 1)] } }, version: { 'A.1': 1, 'C.1': 1 } };
   assert.deepEqual(joinReach(one, two), { asks: ['rest'] });
   assert.deepEqual(joinReach(one, { reach: base, version: { 'A.1': 1 } }), { reach: one.reach });
 });
@@ -53,11 +55,61 @@ test('two bridges on one home are one computer, also when somebody knew only one
 
 test('a choice that went with its computer does not come back from one that was away', () => {
   const away = { reach: setChoice(start(), [['B']], claude('work'), at('A.1', 2)), version: { 'A.1': 2 } };
-  const now = { reach: dropComputers(away.reach, ['B']), version: { 'A.1': 3 } };
+  const now = { reach: dropComputers(away.reach, ['B'], at('A.1', 3)), version: { 'A.1': 3 } };
   for (const pair of [[away, now], [now, away]] as const) assert.deepEqual(joinReach(...pair), { reach: now.reach });
   const edited = { reach: setChoice(away.reach, [['C']], claude('x'), at('C.1', 1)), version: { 'A.1': 2, 'C.1': 1 } }, joined = joinReach(edited, now);
   assert.ok('reach' in joined);
   assert.deepEqual(joined.reach.on.map(entry => entry.for), [['C']]);
+});
+
+test('two people made the same choice, and one of them takes it back: the other one still counts', () => {
+  const base = start(), a = { reach: setChoice(base, [['B']], claude('work'), at('A.1', 2)), version: { 'A.1': 2 } }, c = { reach: setChoice(base, [['B']], claude('work'), at('C.1', 1)), version: { 'A.1': 1, 'C.1': 1 } };
+  const back = { reach: dropComputers(a.reach, ['B'], at('A.1', 3)), version: { 'A.1': 3 } }, both = joinReach(a, c);
+  assert.ok('reach' in both);
+  const end = joinReach({ reach: both.reach, version: { 'A.1': 2, 'C.1': 1 } }, back);
+  assert.ok('reach' in end);
+  assert.deepEqual(allowedFor(end.reach, 'B'), claude('work'));
+  assert.deepEqual(end, joinReach(back, c), 'whoever is met first');
+});
+
+test('one of two bridges on a home is taken off: it does not come back, and the other one keeps its choice', () => {
+  const away = { reach: setChoice(start(none), [['D', 'E']], claude('work'), at('A.1', 2)), version: { 'A.1': 2 } };
+  const now = { reach: dropComputers(away.reach, ['D'], at('A.1', 3)), version: { 'A.1': 3 } };
+  for (const pair of [[away, now], [now, away]] as const) {
+    const joined = joinReach(...pair);
+    assert.ok('reach' in joined);
+    assert.deepEqual([allowedFor(joined.reach, 'D'), allowedFor(joined.reach, 'E')], [none, claude('work')]);
+  }
+  const apart = joinReach(now, { reach: setChoice(away.reach, [['D', 'E']], claude('home'), at('C.1', 1)), version: { 'A.1': 2, 'C.1': 1 } });
+  assert.deepEqual(apart, { asks: [['D', 'E']] }, 'and somebody else chose for the home meanwhile');
+});
+
+test('three computers come to the same choice in every order', () => {
+  let state = 11; const random = (n: number) => { state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9 >>> 0; return state % n; };
+  const ids = ['A', 'B', 'C', 'D', 'E'], homes = [['D', 'E']], choices = [claude('work'), claude('home'), all, none];
+  const together = (a: ReachOf, b: ReachOf): ReachOf | null => { const joined = joinReach(a, b, homes); return 'reach' in joined ? { reach: joined.reach, version: joinCounters(a.version, b.version) } : null; };
+  let settled = 0, asked = 0;
+  for (let run = 0; run < 4_000; run++) {
+    const base: ReachOf = { reach: setChoice(start(), [['D', 'E']], claude('work'), at('A.1', 2)), version: { 'A.1': 2 } };
+    // Each one changes its own copy, now and then after it has heard of the one before.
+    const made: ReachOf[] = [];
+    for (const who of ['A', 'B', 'C']) {
+      let own = (made.length && !random(3) && together(base, made.at(-1)!)) || base;
+      for (let step = random(3); step >= 0; step--) {
+        const key = `${who}.1`, n = (own.version[key] ?? 0) + 1, set = at(key, n), one = ids[random(ids.length)], home = random(4) ? homes.find(ids => ids.includes(one)) ?? [one] : [one];
+        const reach = random(5) === 0 ? dropComputers(own.reach, home, set) : random(6) === 0 ? { ...own.reach, rest: { choice: choices[random(4)], set: [set] } } : setChoice(own.reach, [home], random(5) ? choices[random(4)] : null, set);
+        own = { reach, version: { ...own.version, [key]: n } };
+      }
+      made.push(own);
+    }
+    const ends = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map(([x, y, z]) => { const two = together(made[x], made[y]); return two && together(two, made[z]); });
+    const found = ends.filter(end => end !== null);
+    for (const end of found) assert.deepEqual(end, found[0], JSON.stringify(made));
+    // Who meets first makes a difference only when a third one had heard of a choice already.
+    if (found.length) settled++; else asked++;
+    for (const [a, b] of [[0, 1], [1, 2], [0, 2]]) assert.equal(!together(made[a], made[b]), !together(made[b], made[a]));
+  }
+  assert.ok(settled > 400 && asked > 400, `${settled} settled, ${asked} asked`);
 });
 
 test('a version says which choice belongs to it, also when an older ftown lost the choice itself', () => {
@@ -69,7 +121,7 @@ test('a version says which choice belongs to it, also when an older ftown lost t
   assert.deepEqual(choiceOfVersion({ harnesses: ['claude'], accounts: ['work'], reach }), { kind: 'plain' }, 'a person chose for all computers on an older ftown');
   assert.equal(markerIn('all'), undefined);
   assert.notEqual(marker(reach), marker(setChoice(reach, [['B']], claude('work'), at('C.1', 9))), 'the same choice made by another one');
-  const shuffled: Reach = { on: [...reach.on].reverse().map(entry => ({ set: { n: entry.set.n, key: entry.set.key }, choice: entry.choice, for: [...entry.for].reverse() })), rest: reach.rest };
+  const shuffled: Reach = { on: [...reach.on].reverse().map(entry => ({ set: entry.set.map(({ key, n }) => ({ n, key })), choice: entry.choice, for: [...entry.for].reverse() })), rest: reach.rest };
   assert.equal(marker(reach), marker(shuffled), 'order makes no difference');
 });
 
