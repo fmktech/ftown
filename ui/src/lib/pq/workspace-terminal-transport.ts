@@ -302,7 +302,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   /** The session's terminal is attached to the new connection: its held input goes first, then whatever is typed next. */
   private releaseHeld(id: string): void {
     const handover = this.handoverOf(id), owner = this.owner(id);
-    if (!handover?.target || owner !== handover.target || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
+    // Not while it is silent: keys typed since then are held and would be overtaken.
+    if (!handover?.target || owner !== handover.target || !this.isAttached(id) || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
     handover.open.add(id);
     const shown = this.shown.get(id);
     if (shown) shown.planned = owner;

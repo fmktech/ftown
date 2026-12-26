@@ -192,3 +192,16 @@ it("treats a silence after a planned change like any other", async () => {
   next.handlers.onOutput("another question"); next.settled[0](true); await vi.advanceTimersByTimeAsync(0);
   type("y"); expect(next.sent).toEqual(["a", "b"]);
 });
+
+it("keeps the order when a planned change falls silent before the terminal is attached, and comes back in time", async () => {
+  const { next, open } = await plannedChange(); router.setSilent("b", true); type("c"); open();
+  expect(next.sent).toEqual([]);
+  next.handlers.onScreen("question 1"); router.setSilent("b", false); next.settled[0](true); await vi.advanceTimersByTimeAsync(0); term.draw();
+  expect(next.sent).toEqual(["a", "b", "c"]); expect(term.view).toBeNull();
+});
+
+it("leaves the rest to the person when such a silence lasts longer than the change may take", async () => {
+  const { next, open } = await plannedChange(); router.setSilent("b", true); type("c"); open(); await vi.advanceTimersByTimeAsync(HANDOVER_MS);
+  next.handlers.onScreen("question 1"); router.setSilent("b", false); next.settled[0](true); await vi.advanceTimersByTimeAsync(0); term.draw();
+  expect(next.sent).toEqual([]); expect(term.events).toContain("unsent"); expect(term.view).toMatchObject({ state: "waiting", characters: 1 });
+});
