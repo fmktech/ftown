@@ -65,7 +65,7 @@ export interface CoordinationDeps {
   attention: CoordinationAttentionStore;
   prStatus: (url: string) => Promise<CoordinationPrStatusResult | null>;
   /** Gate-time status that must be fresh (see PullRequestStatusService.getFresh). */
-  prStatusFresh?: (url: string) => Promise<{ status: CoordinationPrStatusResult; fresh: boolean } | null>;
+  prStatusFresh?: (url: string, signal?: AbortSignal) => Promise<{ status: CoordinationPrStatusResult; fresh: boolean } | null>;
   mail: CoordinationMailStore;
   publishSession: (s: Session) => void;
   now: () => number;
@@ -94,7 +94,8 @@ export interface Coordination {
   digest: DigestProvider;
   mailSink: MailEventSink;
   prStatus(url: string): Promise<CoordinationPrStatusResult | null>;
-  prStatusFresh(url: string): Promise<{ status: CoordinationPrStatusResult; fresh: boolean } | null>;
+  /** `signal` ends a wait at once; the status is then not fresh. */
+  prStatusFresh(url: string, signal?: AbortSignal): Promise<{ status: CoordinationPrStatusResult; fresh: boolean } | null>;
   emit(session: Session, kind: TreeEventKind, summary: string, ref?: string): Promise<void>;
   /**
    * `snapshot`, when passed, is the session as it existed before the record was
@@ -406,8 +407,8 @@ export function createCoordination(deps: CoordinationDeps): Coordination {
     digest,
     mailSink,
     prStatus: (url) => deps.prStatus(url),
-    prStatusFresh: async (url) => {
-      if (deps.prStatusFresh) return deps.prStatusFresh(url);
+    prStatusFresh: async (url, signal) => {
+      if (deps.prStatusFresh) return deps.prStatusFresh(url, signal);
       const status = await deps.prStatus(url);
       return status ? { status, fresh: true } : null;
     },

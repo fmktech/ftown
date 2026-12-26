@@ -885,7 +885,7 @@ program
       remoteResultSender: (id, manager) => localApiServer.remoteResultSender(id, manager),
       attention: attentionStore,
       prStatus: async (url) => (await pullRequestStatuses.get([url])).statuses[0] ?? null,
-      prStatusFresh: (url) => pullRequestStatuses.getFresh(url),
+      prStatusFresh: (url, signal) => pullRequestStatuses.getFresh(url, signal),
       mail: mailStore,
       publishSession: (session) => { void centrifugo.publishSessionUpdate(userId, session); },
       now: Date.now,
@@ -1174,7 +1174,8 @@ program
     sessionController.setPreviewWaitGate(() => !updateAdmission.isFrozen);
     // The same for an agent that waits for mail.
     localApiServer.setMailWaitGate(() => !updateAdmission.isFrozen);
-    updateAdmission.onFreeze = () => localApiServer.endMailWaits();
+    localApiServer.setCardWaitGate(() => !updateAdmission.isFrozen);
+    updateAdmission.onFreeze = () => { localApiServer.endMailWaits(); localApiServer.endCardWaits(); };
 
     localApiServer.setSessionController(sessionController);
     const pullRequestReview = createPrReviewService({ bridgeId, loadSession: id => sessionController.get(id), revalidate: principal => security.policy.revalidate(principal, 'read') });
