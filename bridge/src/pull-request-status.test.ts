@@ -183,9 +183,9 @@ test('getFresh waits for the next look when that is near, and is refused when it
   const service = new PullRequestStatusService(() => now, async () => { calls++; return reply([pr(calls < 3 ? 'SUCCESS' : 'FAILURE')]); }, async ms => { waited.push(ms); now += ms; });
   await service.getFresh(url(1)); now += 61_000; await service.getFresh(url(1));
   // 26 s after a look its result is too old, and the next one is 34 s away.
-  now += 20_000;
-  assert.deepEqual([(await service.getFresh(url(1)))?.fresh, calls, waited], [true, 2, []], 'no wait of 40 s, when a request through another computer ends');
-  now += 6_000;
+  now += 14_000;
+  assert.deepEqual([(await service.getFresh(url(1)))?.fresh, calls], [true, 2]);
+  now += 12_000;
   const result = await service.getFresh(url(1));
   assert.deepEqual([result?.status.state, result?.fresh, calls, waited], ['failed', true, 3, [34_000]], 'never the old state');
   // Another pull request, right after that look: 60 s are too long for one request.
@@ -208,6 +208,50 @@ test('a refused getFresh is part of the next look, so trying again a minute late
     await others(now + later);
     assert.equal((await service.getFresh(url(1)))?.fresh, true, `${later} ms later`);
   }
+});
+
+test('an ordinary look is fresh for 15 s, and one that was made for a refused request for 25 s', async () => {
+  for (const [age, wanted, fresh] of [[15, false, true], [16, false, false], [25, true, true], [26, true, false]] as const) {
+    let now = 1_000_000, calls = 0;
+    // No wait: only what is there already counts.
+    const service = new PullRequestStatusService(() => now, async input => { calls++; return reply(Array.from({ length: input.split('pullRequest(').length - 1 }, () => pr('PENDING'))); }, async () => { throw new Error('waits'); });
+    service.setBackgroundUrls([url(2), ...(wanted ? [] : [url(1)])]);
+    await service.getObservations([url(2)]);
+    now += 20_000;
+    if (wanted) assert.equal((await service.getFresh(url(1)))?.fresh, false);
+    now += 40_000;
+    await service.getObservations([url(2)]);
+    now += age * 1_000;
+    assert.equal(await service.getFresh(url(1)).then(result => result?.fresh, () => false), fresh, `${age} s, ${wanted}`);
+    assert.equal(calls, 2);
+  }
+});
+
+test('a timer that ends a little early does not cost the look', async () => {
+  let now = 1_000_000, early = true;
+  const service = new PullRequestStatusService(() => now, async () => reply([pr('PENDING')]), async ms => { now += early ? ms - 1 : ms; early = false; });
+  await service.getFresh(url(1)); now += 30_000;
+  assert.equal((await service.getFresh(url(1)))?.fresh, true);
+});
+
+test('a signal ends the wait and a slow look at once, as not fresh', async () => {
+  let now = 1_000_000, slow: (() => void) | undefined;
+  const waiting: Array<() => void> = [];
+  const service = new PullRequestStatusService(() => now, () => new Promise(resolve => { const answer = () => resolve(reply([pr()])); if (now === 1_000_000) answer(); else { slow = answer; for (const go of waiting.splice(0)) go(); } }),
+    (_ms, signal) => new Promise(resolve => { signal!.addEventListener('abort', () => resolve()); for (const go of waiting.splice(0)) go(); }));
+  await service.getFresh(url(1)); now += 30_000;
+  const stop = new AbortController(), begun = new Promise<void>(resolve => { waiting.push(resolve); }), result = service.getFresh(url(1), stop.signal);
+  await begun; stop.abort();
+  assert.equal((await result)?.fresh, false);
+  now += 60_000;
+  const second = new AbortController(), looking = new Promise<void>(resolve => { waiting.push(resolve); }), late = service.getFresh(url(1), second.signal);
+  await looking; second.abort();
+  assert.equal((await late)?.fresh, false);
+  slow!();
+  // The result of that look is there for the next try.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await service.getFresh(url(1)))?.fresh, true);
+  assert.equal((await service.getFresh(url(1), AbortSignal.abort()))?.fresh, false);
 });
 
 test('getFresh does not wait while GitHub refuses, and nobody asks again for a request that was given up', async () => {

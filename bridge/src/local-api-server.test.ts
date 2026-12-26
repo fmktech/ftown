@@ -1550,6 +1550,83 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal((afterClear.body as unknown as SessionCard).declared, null);
   });
 
+  it('a done that waited for its pull request changes nothing that is newer, and ends with an update, a stop or its caller', async (t) => {
+    const f = await coordFixture(t);
+    let begin = () => {}, answer = (_state: string) => {}, begun: Promise<void>, ended = 0, late = false;
+    const arm = () => { begun = new Promise(resolve => { begin = resolve; }); };
+    arm();
+    f.server.setCoordination(createCoordination({
+      store: f.store, attention: new AttentionStore((id) => f.store.sessionDir(id), 500), prStatus: async () => null,
+      prStatusFresh: (_url, signal) => new Promise(resolve => {
+        const status = (state: string) => ({ state: state as 'passed', stale: false, checkedAt: '2026-11-13T12:00:00.000Z' });
+        answer = state => resolve({ status: status(state), fresh: true });
+        signal!.addEventListener('abort', () => { ended++; resolve({ status: status('passed'), fresh: late }); });
+        begin();
+      }),
+      mail: { unreadCount: async () => 0 }, publishSession: () => {}, now: () => Date.parse('2026-11-13T12:00:00.000Z'),
+    }));
+    const [one, two] = [1, 2].map(number => `https://github.com/org/repo/pull/${number}`);
+    const session = { id: 'waits', name: 'waits', command: 'claude', status: 'running' as const, bridgeId: 'bridge-1', createdAt: '2026-11-13T11:00:00.000Z', updatedAt: '2026-11-13T11:00:00.000Z', requireGreenPr: true, pullRequestUrl: one };
+    await f.store.saveSession(session);
+    const waiting = () => { arm(); return { result: f.call('PUT', '/api/sessions/waits/card', { state: 'done', headline: 'done' }), begun: begun! }; };
+    const card = async () => (await f.store.loadSession('waits'))?.card;
+
+    // Newer words stay.
+    let wait = waiting(); await wait.begun;
+    assert.equal((await f.call('PUT', '/api/sessions/waits/card', { state: 'working', headline: 'found a bug' })).status, 200);
+    answer('passed');
+    let result = await wait.result;
+    assert.equal(result.status, 409); assert.match(String(result.body.error), /changed meanwhile/);
+    assert.deepEqual([(await card())?.state, (await card())?.headline], ['working', 'found a bug']);
+
+    // The answer was for the other pull request.
+    wait = waiting(); await wait.begun;
+    await f.store.saveSession({ ...(await f.store.loadSession('waits'))!, pullRequestUrl: two });
+    answer('passed');
+    assert.equal((await wait.result).status, 409);
+    assert.equal((await card())?.state, 'working');
+
+    // An update, or the stop of the bridge.
+    wait = waiting(); await wait.begun;
+    f.server.endCardWaits();
+    assert.equal(ended, 1, 'at once');
+    result = await wait.result;
+    assert.equal(result.status, 409); assert.match(String(result.body.error), /retry in ~1 min/);
+    // Also when the answer comes in the same moment.
+    late = true;
+    wait = waiting(); await wait.begun;
+    f.server.endCardWaits();
+    assert.equal((await wait.result).status, 409);
+    // By itself before a caller on another computer gives up, after 40 s.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    wait = waiting(); await wait.begun;
+    t.mock.timers.tick(34_000); assert.equal(ended, 2);
+    t.mock.timers.tick(5_000); assert.equal(ended, 3);
+    t.mock.timers.reset();
+    assert.equal((await wait.result).status, 409);
+    late = false;
+
+    // The caller has gone: nothing is written later.
+    arm();
+    const caller = new AbortController(), gone = f.call('PUT', '/api/sessions/waits/card', { state: 'done', headline: 'done' }, caller.signal).catch(() => null);
+    await begun!; caller.abort();
+    assert.equal(ended, 4, 'at once');
+    await gone;
+    assert.equal((await card())?.state, 'working');
+
+    // Two at once are both right.
+    const first = waiting(); await first.begun; const answerFirst = answer;
+    const second = waiting(); await second.begun;
+    answerFirst('passed'); assert.equal((await first.result).status, 200);
+    answer('passed'); assert.equal((await second.result).status, 200);
+    assert.equal((await card())?.state, 'done');
+
+    wait = waiting(); await wait.begun;
+    f.server.stop();
+    assert.equal(ended, 5, 'at once');
+    await wait.result;
+  });
+
   it('enforces requireGreenPr on PUT /api/sessions/:id/card when state=done and allows parent --force', async (t) => {
     const f = await coordFixture(t);
     const prStates = new Map<string, 'in_progress' | 'failed' | 'passed' | 'merged' | 'closed' | 'unknown'>();

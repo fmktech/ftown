@@ -226,6 +226,9 @@ export interface BridgeLifecycle {
   restart(options: RestartOptions): Promise<ProcessReply>;
 }
 
+/** The longest wait for the state of a pull request. A request through another computer ends after 40 s. */
+const CARD_WAIT_MS = 37_000;
+
 function constantTimeEq(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf-8');
   const bufB = Buffer.from(b, 'utf-8');
@@ -1452,6 +1455,9 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   /** Whoever waits for mail gets an answer at once and may ask again, so that an update need not wait. */
   setMailWaitGate(open: () => boolean): void { this.mail.setWaitGate(open); }
   endMailWaits(): void { this.mail.endWaits(); }
+  /** Cards that wait for the state of their pull request. They hold up an update, so they end as mail waits do. */
+  private readonly cardWaits = new Set<AbortController>();
+  endCardWaits(): void { for (const wait of this.cardWaits) wait.abort(); }
   setMailStore(mailStore: MailStore): void {
     if (this.mailStore !== mailStore) this.recoveryEpoch++;
     this.mailStore = mailStore;
@@ -1612,6 +1618,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
     this.runnerReadyListener = null;
     this.browserAccess?.close();
     this.mail.stop();
+    this.endCardWaits();
     if (this.server) {
       this.server.close();
       this.server = null;
@@ -2125,11 +2132,21 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
             return;
           }
           let pr: { status: { state: string }; fresh: boolean } | null = null;
+          const cardBefore = JSON.stringify(targetSession.card);
+          // It ends when the caller has gone, and before a caller on another computer gives up.
+          const wait = new AbortController(), end = () => wait.abort(), limit = setTimeout(end, CARD_WAIT_MS);
+          this.cardWaits.add(wait);
+          res.once('close', end);
           try {
-            pr = await coordination.prStatusFresh(targetSession.pullRequestUrl);
+            pr = await coordination.prStatusFresh(targetSession.pullRequestUrl, wait.signal);
           } catch {
             pr = null;
+          } finally {
+            clearTimeout(limit);
+            res.off('close', end);
+            this.cardWaits.delete(wait);
           }
+          if (wait.signal.aborted && pr) pr.fresh = false;
           if (pr && !pr.fresh) {
             jsonResponse(res, 409, { error: 'Checking PR status, retry in ~1 min' });
             return;
@@ -2137,6 +2154,13 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           const prState = pr?.status.state ?? 'unknown';
           if (prState !== 'passed' && prState !== 'merged') {
             jsonResponse(res, 409, { error: `PR checks are ${prState}; wait for green` });
+            return;
+          }
+          // The answer can take a while. It is for the pull request and the card of that moment only.
+          const current = await this.store?.loadSession(id);
+          if (!current) { jsonResponse(res, 404, { error: 'Session not found' }); return; }
+          if (current.pullRequestUrl !== targetSession.pullRequestUrl || (JSON.stringify(current.card) !== cardBefore && current.card?.state !== 'done')) {
+            jsonResponse(res, 409, { error: 'The card or its pull request changed meanwhile; look at it and try again' });
             return;
           }
         }

@@ -7,11 +7,13 @@ const HOUR = 60 * MINUTE;
 /** A check that stays away this long was removed, not repeated. */
 const GONE_FOR_GOOD = 10 * MINUTE;
 const CHECKS_PER_PAGE = 100;
+/** A result this young counts as fresh. */
+const FRESH_FOR = 15_000;
 /**
- * A result this young counts as fresh, and a request waits this long for the next look. Together they are the minute between
- * two looks, so a request that was part of the last look never fails. A request through another computer ends after 40 s.
+ * The same for a look that took a refused request with it, and how long a request waits for the next look. Together they are
+ * the minute between two looks, so trying again a minute after a refusal never fails.
  */
-const FRESH_FOR = 25_000, WAIT_FOR_LOOK = MINUTE - FRESH_FOR;
+const FRESH_FOR_WANTED = 25_000, WAIT_FOR_LOOK = MINUTE - FRESH_FOR_WANTED;
 /** A refused request stays part of the next looks this long. */
 const WANTED_FOR = 2 * MINUTE;
 const MAX_OUTPUT = 1024 * 1024;
@@ -25,7 +27,7 @@ export interface PullRequestObservation extends PullRequestStatus {
 }
 /** What earlier looks at the same head commit found. */
 interface History { headOid: string; checks: Set<string>; total: number; missingSince?: number; result?: { state: PullRequestState; since: number } }
-type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; attempt: number; lastAttempt: number; nextAttempt: number; used: number; /** Until then the next look takes it first. */ wantedUntil?: number };
+type Entry = { url: string; state: PullRequestState; checkedAt: number | null; reason?: PullRequestStatusReason; headOid?: string; unsettled?: boolean; history?: History; attempt: number; lastAttempt: number; nextAttempt: number; used: number; /** Until then the next look takes it first. */ wantedUntil?: number; /** The last look was made for a refused request. */ lookedForWanted?: boolean };
 
 /** Run a single bounded gh process; credentials stay in gh's environment. */
 export function runGh(input: string): Promise<RunnerResult> {
@@ -163,7 +165,11 @@ export class PullRequestStatusService {
   private background = new Set<string>();
   private inFlight = new Set<string>();
   constructor(private readonly now: () => number = Date.now, private readonly runner: Runner = runGh,
-    private readonly wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); })) {}
+    private readonly wait = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+      const end = () => { clearTimeout(timer); signal?.removeEventListener('abort', end); resolve(); };
+      const timer = setTimeout(end, ms);
+      signal?.addEventListener('abort', end, { once: true });
+    })) {}
 
   /** When the next look at GitHub is allowed, for all sessions together. */
   private nextLook(now: number): number {
@@ -209,26 +215,40 @@ export class PullRequestStatusService {
   }
 
   /**
-   * Gate-time read: the cached entry is used only when younger than maxAgeMs (merged is final);
-   * otherwise one refresh bypasses the TTL. It waits for the next look when that is near. When it is not, `fresh` is false,
-   * also after a failure, so callers must not trust the state; the next look then takes this pull request first, whoever
-   * starts it, and trying again a minute later works.
+   * Gate-time read: the cached entry is used only when it is young (merged is final); otherwise one refresh bypasses the TTL.
+   * It waits for the next look when that is near. When it is not, `fresh` is false, also after a failure, so callers must not
+   * trust the state; the next look then takes this pull request first, whoever starts it, and trying again a minute later works.
+   * `signal` ends the call at once, as not fresh.
    */
-  async getFresh(url: string, maxAgeMs = FRESH_FOR): Promise<{ status: PullRequestStatus; fresh: boolean } | null> {
-    const started = this.now();
+  async getFresh(url: string, signal?: AbortSignal): Promise<{ status: PullRequestStatus; fresh: boolean } | null> {
+    if (!signal) return this.lookFresh(url);
+    let end = () => {};
+    const ended = new Promise<'ended'>(resolve => { end = () => resolve('ended'); });
+    if (signal.aborted) end(); else signal.addEventListener('abort', end, { once: true });
+    try {
+      const result = signal.aborted ? 'ended' : await Promise.race([this.lookFresh(url, signal), ended]);
+      if (result !== 'ended') return result;
+      const entry = this.cache.get(this.entry(url) ?? '');
+      return entry ? { status: { url: entry.url, state: entry.state, checkedAt: null, stale: true }, fresh: false } : null;
+    } finally { signal.removeEventListener('abort', end); }
+  }
+
+  private async lookFresh(url: string, signal?: AbortSignal): Promise<{ status: PullRequestStatus; fresh: boolean } | null> {
     let last: PullRequestObservation | undefined;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 2 && !signal?.aborted; attempt++) {
+      const started = this.now();
       const { observations } = await this.read([url], true, true);
       last = observations[0];
       if (!last) return null;
-      if (last.state === 'merged' || (last.checkedAt !== null && Date.parse(last.checkedAt) >= started - maxAgeMs && !(last.reason && last.reason !== 'no_checks'))) {
+      const entry = this.cache.get(last.url.toLowerCase()), maxAge = entry?.lookedForWanted ? FRESH_FOR_WANTED : FRESH_FOR;
+      if (last.state === 'merged' || (last.checkedAt !== null && Date.parse(last.checkedAt) >= started - maxAge && !(last.reason && last.reason !== 'no_checks'))) {
         return { status: publicStatus(last), fresh: true };
       }
-      const now = this.now(), entry = this.cache.get(last.url.toLowerCase()), ms = this.nextLook(now) - now;
-      if (entry) entry.wantedUntil = now + WANTED_FOR;
-      if (attempt === 0 && ms > 0 && ms <= WAIT_FOR_LOOK) await this.wait(ms);
+      if (entry) entry.wantedUntil = this.now() + WANTED_FOR;
+      // A timer can end a little early, and somebody else can start the look.
+      for (let ms: number; attempt === 0 && !signal?.aborted && (ms = this.nextLook(this.now()) - this.now()) > 0 && ms <= WAIT_FOR_LOOK;) await this.wait(ms, signal);
     }
-    return { status: publicStatus(last!), fresh: false };
+    return last ? { status: publicStatus(last), fresh: false } : null;
   }
 
   private async read(urls: readonly string[], foreground: boolean, forceFresh = false): Promise<{ observations: PullRequestObservation[]; nextRefreshAt: string }> {
@@ -307,7 +327,7 @@ export class PullRequestStatusService {
           entry.reason = 'unavailable'; entry.nextAttempt = now + 5 * MINUTE;
         } else {
           const { state, unsettled } = settle(entry, mapped, now);
-          entry.state = state; entry.unsettled = unsettled; entry.reason = mapped.reason; entry.headOid = mapped.headOid; entry.checkedAt = now; entry.wantedUntil = undefined; entry.nextAttempt = now + ttl(state);
+          entry.state = state; entry.unsettled = unsettled; entry.reason = mapped.reason; entry.headOid = mapped.headOid; entry.checkedAt = now; entry.lookedForWanted = (entry.wantedUntil ?? 0) > now; entry.wantedUntil = undefined; entry.nextAttempt = now + ttl(state);
         }
       });
     } catch {
