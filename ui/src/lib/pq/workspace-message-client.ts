@@ -8,6 +8,9 @@ import type { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
+/** What a session says to requests that were waiting when it ended (session-client.ts). */
+const CLOSED = /^(?:Carrier|Session|TLS) closed$/;
+
 class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSubscription {
   private listening = false;
   get state() { return !this.listening ? 'unsubscribed' : this.attached.size ? 'subscribed' : 'subscribing'; }
@@ -80,7 +83,9 @@ class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSu
           response = { ...response, data: { ...body, bridgeId } };
         }
       } catch (error) {
-        response = { requestId, success: false, error: error instanceof Error ? error.message : 'Workspace command failed',
+        response = error instanceof Error && CLOSED.test(error.message)
+          ? { requestId, success: false, error: 'The connection to the computer was interrupted.', data: { code: 'connection_interrupted' } }
+          : { requestId, success: false, error: error instanceof Error ? error.message : 'Workspace command failed',
           ...(error instanceof SecurityError ? { data: { code: error.code } } : {}) };
       }
       if (this.attached.get(child) !== binding) {

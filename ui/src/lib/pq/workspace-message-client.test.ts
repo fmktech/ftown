@@ -103,3 +103,12 @@ it('lets a change be repeated when the computer refused it for its update, and n
   }
   workspace.dispose();
 });
+
+it('says in plain words that the connection was interrupted', async () => {
+  const { workspace, rpc, bridge, replies } = await fixture();
+  const a = await bridge('a'); workspace.add(a.child);
+  a.command.mockRejectedValueOnce(new Error('Carrier closed'));
+  await rpc.publish({ requestId: 'r', type: 'get_project_board', payload: { bridgeId: 'a' } });
+  expect(replies).toEqual([{ requestId: 'r', success: false, error: 'The connection to the computer was interrupted.', data: { code: 'connection_interrupted' } }]);
+  workspace.dispose();
+});

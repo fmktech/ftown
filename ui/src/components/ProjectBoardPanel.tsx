@@ -59,11 +59,16 @@ export function ProjectBoardPanel(props: Props) {
   return <ProjectBoard key={storageKey} {...props} storageKey={storageKey} />;
 }
 
+/** Answers that do not tell whether the computer made the change. */
+const UNKNOWN_OUTCOME = new Set(["connection_interrupted", "outcome_unknown"]);
+
 function ProjectBoard({ project, online, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
   const panel = useRef<HTMLElement>(null);
   const [cached, setCached] = useState(() => readCache(storageKey, project));
   const [fresh, setFresh] = useState(false);
   const [error, setError] = useState("");
+  /** Reading the board again does not answer whether a change was saved, so this stays until the person has seen it. */
+  const [unsaved, setUnsaved] = useState("");
   const [title, setTitle] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tab, setTab] = useState<"Tickets" | "Discussion">("Tickets");
@@ -121,27 +126,34 @@ function ProjectBoard({ project, online, unavailableMessage = "Home computer off
     if (!online) { setFresh(false); return; }
     let active = true;
     let reading = false;
+    let failures = 0;
+    let again: number | undefined;
     async function load() {
       if (reading || mutating.current || document.hidden) return;
       reading = true;
+      window.clearTimeout(again);
       const token = revision.current;
       try {
         const res = await send({ type: "get_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId } });
         await receive(res, () => active && revision.current === token);
+        failures = 0;
       } catch (err) {
         if (active && revision.current === token) {
           setFresh(false);
           setError(err instanceof Error ? err.message : "Could not load board");
+          // After an interruption the next connection is often there within seconds.
+          again = window.setTimeout(load, Math.min(1_000 * 2 ** failures++, 15_000));
         }
       } finally { reading = false; }
     }
     void load();
-    if (tab === "Discussion") return () => { active = false; };
+    if (tab === "Discussion") return () => { active = false; window.clearTimeout(again); };
     const timer = window.setInterval(load, 15_000);
     document.addEventListener("visibilitychange", load);
     return () => {
       active = false;
       clearInterval(timer);
+      window.clearTimeout(again);
       document.removeEventListener("visibilitychange", load);
     };
   }, [online, send, projectId, bridgeId, receive, refresh, tab]);
@@ -169,18 +181,23 @@ function ProjectBoard({ project, online, unavailableMessage = "Home computer off
     revision.current++;
     setBusy(true);
     setError("");
-    let acknowledged = false;
+    setUnsaved("");
+    let acknowledged = false, refused = false;
     try {
       const response = await send({ type: "mutate_project_board", requestId: crypto.randomUUID(), payload: { bridgeId, projectId, ...payload } });
       acknowledged = response.success;
+      refused = !response.success && !UNKNOWN_OUTCOME.has(String((response.data as { code?: unknown } | undefined)?.code));
       await receive(response, () => mounted.current);
       return true;
     } catch (err) {
       if (acknowledged) {
         setFresh(false);
         setError("Saved on the home computer. Refresh to load the updated board.");
+      } else if (refused) {
+        setError(err instanceof Error ? err.message : "The change was refused.");
       } else {
-        setError(err instanceof Error ? err.message : "Could not confirm the change. Try again.");
+        const reason = err instanceof Error ? err.message : "";
+        setUnsaved(`${reason ? `${reason.replace(/[.\s]+$/, "")}. ` : ""}Your last change may not be saved. Check the board before you try again.`);
       }
       return acknowledged;
     } finally {
@@ -232,6 +249,7 @@ function ProjectBoard({ project, online, unavailableMessage = "Home computer off
     {error && online && (projectDatabaseError(error)
       ? <ProjectDatabaseUpdate bridgeName={bridgeNames?.get(bridgeId) ?? bridgeId} onOpenUpdates={onOpenUpdates} />
       : <p role="alert" className="ticket-board-notice">{error} <button className="btn-ghost" onClick={() => setRefresh(n => n + 1)}>Refresh</button></p>)}
+    {unsaved && <p role="alert" className="ticket-board-notice">{unsaved} <button className="btn-ghost" onClick={() => setUnsaved("")}>OK</button></p>}
     {board?.boardEnabled === false && <div className="ticket-board-empty"><ProjectIcon name="tickets" size={24} /><p>This project has no board.</p>
       <button className="btn-accent" disabled={!editable} onClick={() => void change({ action: "create_board" })}>Create board</button></div>}
     {board && board.boardEnabled !== false && <>

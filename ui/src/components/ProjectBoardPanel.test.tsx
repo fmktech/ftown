@@ -260,3 +260,54 @@ it("names the column a card is in as its stage, and still moves the ticket", asy
   await act(async () => { fireEvent.change(stage, { target: { value: "Review" } }); });
   expect(JSON.stringify(send.mock.calls.map(call => call[0]))).toContain('"stage":"Review"');
 });
+
+const boardOf = (titles: string[]) => ({ success: true, requestId: "r", data: { project: { id: "p", bridgeId: "home", name: "Tooling" }, boardEnabled: true,
+  tickets: titles.map(title => ({ id: title, title, stage: "Backlog", sessionIds: [] })) } });
+const interrupted = { success: false, requestId: "r", error: "The connection to the computer was interrupted.", data: { code: "connection_interrupted" } };
+const openBoard = (send: ReturnType<typeof vi.fn>) => render(<ProjectBoardPanel project={{ id: "p", bridgeId: "home", name: "Tooling" }} online
+  attentionIds={new Set()} send={send as never} cacheKey="account" sessions={[]} close={vi.fn()} />);
+
+it("asks for the board again soon when the connection was interrupted, ever more rarely, and stops when it is there", async () => {
+  vi.useFakeTimers();
+  try {
+    const send = vi.fn().mockResolvedValueOnce(interrupted).mockResolvedValueOnce(interrupted).mockResolvedValue(boardOf(["Build"]));
+    openBoard(send); await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1_000)); expect(send).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1_000)); expect(send).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(1_000)); expect(send).toHaveBeenCalledTimes(3);
+    expect(screen.getByText("Build")).toBeTruthy(); expect(screen.queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(10_000)); expect(send).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("a change nobody confirmed stays named after the board is there again, and is not sent again by itself", async () => {
+  vi.useFakeTimers();
+  try {
+    const send = vi.fn(async (command: { type: string }) => command.type === "get_project_board" ? boardOf(["Build"]) : interrupted);
+    openBoard(send); await act(() => vi.advanceTimersByTimeAsync(0));
+    fireEvent.change(screen.getByLabelText("Ticket title"), { target: { value: "Ship" } });
+    fireEvent.click(screen.getByText("Add ticket")); await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByRole("alert").textContent).toContain("may not be saved");
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(screen.getByRole("alert").textContent).toContain("may not be saved");
+    expect(send.mock.calls.filter(([command]) => command.type === "mutate_project_board")).toHaveLength(1);
+    fireEvent.click(screen.getByText("OK"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
+it("a change the computer refuses is not called uncertain; one that throws is", async () => {
+  const send = vi.fn(async (command: { type: string }): Promise<CommandResponse> => {
+    if (command.type === "get_project_board") return boardOf(["Build"]) as CommandResponse;
+    if (send.mock.calls.filter(([c]) => c.type === "mutate_project_board").length > 1) throw new Error("Bridge did not respond in time");
+    return { success: false, requestId: "r", error: "Title is too long", data: { code: "invalid" } } as CommandResponse;
+  });
+  openBoard(send); await screen.findByText("Build");
+  const add = async () => { fireEvent.change(screen.getByLabelText("Ticket title"), { target: { value: "Ship" } }); fireEvent.click(screen.getByText("Add ticket")); };
+  await add();
+  const refused = (await screen.findByRole("alert")).textContent!;
+  expect(refused).toContain("Title is too long"); expect(refused).not.toContain("may not be saved");
+  await add();
+  expect(await screen.findByText(/may not be saved/)).toBeTruthy();
+});
