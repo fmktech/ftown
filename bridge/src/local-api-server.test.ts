@@ -1796,6 +1796,23 @@ describe('LocalApiServer coordination routes and attention tree events (via disp
     assert.equal(((await f.call('GET', '/api/sessions/child-a/inbox')).body.messages as unknown[]).length, 1);
   });
 
+  it('a running change is not over while it still writes, although its client is gone', async t => {
+    const f = await coordFixture(t);
+    const store = (f.server as unknown as { mail: { mailStore: MailStore } }).mail.mailStore, append = store.append.bind(store);
+    let go!: () => void, began!: () => void;
+    const gate = new Promise<void>(resolve => { go = resolve; }), writing = new Promise<void>(resolve => { began = resolve; });
+    store.append = async message => { began(); await gate; return append(message); };
+    const client = new AbortController();
+    let over = false;
+    const call = f.call('POST', '/api/sessions/child-a/inbox', { body: 'x', from: 'root-1' }, client.signal).finally(() => { over = true; });
+    await writing;
+    client.abort();
+    for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(over, false);
+    go();
+    await call;
+  });
+
   it('emits attention tree event on POST /attention and /attention/ask only when session has a parent', async (t) => {
     const f = await coordFixture(t);
 
