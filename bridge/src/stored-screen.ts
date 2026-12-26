@@ -71,8 +71,11 @@ function secondScreen(terminal: Terminal, screen: string): string {
 
 /** Everything that draws the terminal's screen again, on a terminal that was reset and has the same size. */
 export function storedScreen(terminal: Terminal, serializer: SerializeAddon, scrollback?: number): string {
-  const letter = letterBeforeCursor(terminal);
-  return secondScreen(terminal, serializer.serialize({ scrollback })) + paintedRows(terminal) + (letter ? `\x1b[${letter.x + 1}G${letter.text}` : '');
+  const letter = letterBeforeCursor(terminal), { cursorX, cursorY, type } = terminal.buffer.active, column = (letter?.x ?? cursorX) + 1;
+  // The serializer can end one column too far left. A shell keeps the row it gave: on a page with more rows, history stands above.
+  // With origin mode on, xterm also changes the row when it goes to a column.
+  const place = type === 'alternate' ? `\x1b[${cursorY + 1};${column}H` : terminal.modes.originMode ? '' : `\x1b[${column}G`;
+  return secondScreen(terminal, serializer.serialize({ scrollback })) + paintedRows(terminal) + place + (letter?.text ?? '');
 }
 
 /** What the public interface does not show. Every field is checked by the tests of the catch-up. */
