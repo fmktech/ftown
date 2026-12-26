@@ -19,6 +19,8 @@ type CachedBoard = { board: Board; blocked: string[] };
 type Props = {
   project: Project;
   online: boolean;
+  /** Which connection to the home computer this is. With a new one everything shown is read again at once. */
+  connection?: number;
   unavailableMessage?: string;
   send: (command: Command) => Promise<CommandResponse>;
   sessions: Session[];
@@ -62,7 +64,7 @@ export function ProjectBoardPanel(props: Props) {
 /** Answers that do not tell whether the computer made the change. */
 const UNKNOWN_OUTCOME = new Set(["outcome_unknown", "bridge_offline", "epoch_changed"]);
 
-function ProjectBoard({ project, online, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
+function ProjectBoard({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
   const panel = useRef<HTMLElement>(null);
   const [cached, setCached] = useState(() => readCache(storageKey, project));
   const [fresh, setFresh] = useState(false);
@@ -156,7 +158,7 @@ function ProjectBoard({ project, online, unavailableMessage = "Home computer off
       window.clearTimeout(again);
       document.removeEventListener("visibilitychange", load);
     };
-  }, [online, send, projectId, bridgeId, receive, refresh, tab]);
+  }, [online, send, projectId, bridgeId, receive, refresh, tab, connection]);
   const board = cached?.board;
   const columns = board?.columns ?? defaultBoardColumns;
   const columnNames = new Map(columns.map(c => [c.id, c.label]));
@@ -240,7 +242,7 @@ function ProjectBoard({ project, online, unavailableMessage = "Home computer off
       </button>)}
     </nav>
     {tab === "Discussion" ? <ProjectDiscussion project={project} sessions={sessions} bridgeNames={bridgeNames}
-      online={online} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} boardEnabled={board?.boardEnabled !== false} tickets={board?.tickets ?? []}
+      online={online} connection={connection} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} boardEnabled={board?.boardEnabled !== false} tickets={board?.tickets ?? []}
       initialThread={thread} onThread={setThread} openTicket={id => {
         setDetailId(id); setTab("Tickets"); setRefresh(n => n + 1);
       }} onTicketCreated={() => setRefresh(n => n + 1)} /> : <div className="ticket-board">
@@ -368,7 +370,7 @@ function ProjectBoard({ project, online, unavailableMessage = "Home computer off
       columns={columns} tickets={board.tickets} projectName={project.name} editable={editable} error={error}
       change={change} close={() => setSettingsOpen(false)} />}
     {tab === "Tickets" && detail && <ProjectTicketDetail discussion={<TicketThreads project={project} ticketId={detail.id} bridgeName={bridgeNames?.get(bridgeId)}
-      online={online} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} open={row => { setThread(row); setDetailId(null); setTab("Discussion"); }} />} columnNames={columnNames} key={detail.id} ticket={detail} tickets={board?.tickets ?? []} sessionById={sessionById} openTicket={setDetailId} openSession={onOpenSession} project={project} editable={editable} online={online}
+      online={online} connection={connection} unavailableMessage={unavailableMessage} onOpenUpdates={onOpenUpdates} send={send} open={row => { setThread(row); setDetailId(null); setTab("Discussion"); }} />} columnNames={columnNames} key={detail.id} ticket={detail} tickets={board?.tickets ?? []} sessionById={sessionById} openTicket={setDetailId} openSession={onOpenSession} project={project} editable={editable} online={online} connection={connection}
       bridgeNames={bridgeNames} send={send} change={change} error={error} close={() => setDetailId(null)} />}
   </section>;
 }

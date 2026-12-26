@@ -58,3 +58,18 @@ it("keeps an empty channel and its controls steady during a slow background read
     await act(async () => { finish(); });
   } finally { vi.useRealTimers(); }
 });
+
+it.each([[null, "Build log"], [thread, "It passed"]])("reads the discussion at once over a new connection", async (initialThread, text) => {
+  let connected = false;
+  const send = vi.fn(async (cmd: Command) => {
+    const { action } = cmd.payload as { action: string };
+    if (!connected) return new Promise<never>(() => {});
+    return { requestId: cmd.requestId, success: true, data: action === "channels" ? { channels: [{ id: "builds", name: "builds", archived: false }] }
+      : action === "threads" ? { threads: [thread] } : { posts: [{ id: "post", threadId: "thread", text: "It passed", author: { name: "User" }, createdAt: "2026-01-01", seq: 2 }] } };
+  });
+  const view = render(<ProjectDiscussion {...props} initialThread={initialThread} online connection={1} send={send} />);
+  connected = true;
+  await act(async () => { view.rerender(<ProjectDiscussion {...props} initialThread={initialThread} online connection={2} send={send} />); });
+  expect(screen.getByText(text)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "#builds" })).toBeTruthy();
+});

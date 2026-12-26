@@ -8,7 +8,7 @@ import type { Ticket } from "./ProjectTicketDetail";
 import { ProjectIcon } from "./ProjectIcon";
 import "./ProjectDiscussion.css";
 
-type Context = { project: { id: string; bridgeId: string; name: string }; online: boolean; unavailableMessage?: string; send: (cmd: Command) => Promise<CommandResponse> };
+type Context = { project: { id: string; bridgeId: string; name: string }; online: boolean; connection?: number; unavailableMessage?: string; send: (cmd: Command) => Promise<CommandResponse> };
 type Call = (action: string, fields?: Record<string, unknown>, write?: boolean) => Promise<Record<string, unknown>>;
 type Selection = { action: "create" | "rename" | "archive"; channel: DiscussionChannel | null };
 const input = "w-full min-w-0 rounded border border-[var(--border-muted)] bg-[var(--bg-base)] px-3 py-2 text-sm";
@@ -37,7 +37,7 @@ function useCall({ project, online, send }: Context): Call {
   }, [online, send, project.id, project.bridgeId]);
 }
 
-function usePage<T>(call: Call, enabled: boolean, action: string, filter: string, id: string, revision: number, live = false) {
+function usePage<T>(call: Call, enabled: boolean, action: string, filter: string, id: string, revision: string, live = false) {
   const [rows, setRows] = useState<T[] | null>(null);
   const [next, setNext] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -249,7 +249,7 @@ function TicketLinks({ thread, call, tickets, createEnabled, writable, openTicke
 export function TicketThreads({ ticketId, open, onOpenUpdates, bridgeName, ...ctx }: Context & { ticketId: string; open: (row: DiscussionThread) => void; onOpenUpdates?: () => void; bridgeName?: string }) {
   const [expanded, setExpanded] = useState(false);
   const call = useCall(ctx);
-  const page = usePage<DiscussionThread>(call, expanded && ctx.online, "threads", "ticketId", ticketId, 0);
+  const page = usePage<DiscussionThread>(call, expanded && ctx.online, "threads", "ticketId", ticketId, String(ctx.connection));
   return <section aria-label="Linked discussions"><button className="btn-ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Linked discussions</button>
     {expanded && <div className="mt-2 space-y-1">
       {!ctx.online && <p className={muted}>{ctx.unavailableMessage ?? "Home computer offline"}</p>}
@@ -265,19 +265,19 @@ type Props = Context & {
   onOpenUpdates?: () => void; initialThread: DiscussionThread | null; onThread: (row: DiscussionThread | null) => void; openTicket: (id: string) => void; onTicketCreated: () => void;
 };
 
-export function ProjectDiscussion({ project, online, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
+export function ProjectDiscussion({ project, online, connection = 0, unavailableMessage = "Home computer offline", send, sessions, bridgeNames, tickets, boardEnabled, initialThread: thread, onThread, openTicket, onTicketCreated, onOpenUpdates }: Props) {
   const call = useCall({ project, online, send });
   const [channelId, setChannelId] = useState(thread?.channelId ?? "general");
   const [channelRev, setChannelRev] = useState(0);
   const [channelEdit, setChannelEdit] = useState<Selection | null>(null);
   const [compose, setCompose] = useState(false);
   const [error, setError] = useState("");
-  const channels = usePage<DiscussionChannel>(call, online, "channels", "", "", channelRev);
-  const threads = usePage<DiscussionThread>(call, online && !thread, "threads", "channelId", channelId, 0, true);
+  const channels = usePage<DiscussionChannel>(call, online, "channels", "", "", `${connection}/${channelRev}`);
+  const threads = usePage<DiscussionThread>(call, online && !thread, "threads", "channelId", channelId, String(connection), true);
   const channel = channels.rows.find(c => c.id === channelId);
   const navigation = useRef(0);
   const [replySaved, setReplySaved] = useState(false);
-  const posts = usePage<DiscussionPost>(call, online && !!thread, "posts", "threadId", thread?.id ?? "", 0, true);
+  const posts = usePage<DiscussionPost>(call, online && !!thread, "posts", "threadId", thread?.id ?? "", String(connection), true);
   const projectSessions = sessions.filter(s => s.projectName === project.name);
   const versionError = projectDatabaseError(channels.error) || projectDatabaseError(thread ? posts.error : threads.error) || projectDatabaseError(error);
   const writableChannel = !!channel && !channel.archived;

@@ -311,3 +311,30 @@ it("a change the computer refuses is not called uncertain; one that throws is", 
   await add();
   expect(await screen.findByText(/may not be saved/)).toBeTruthy();
 });
+
+it("reads the board at once over a new connection, and what the old one was asked counts no more", async () => {
+  const lost: ((response: unknown) => void)[] = [];
+  let connected = 0;
+  const send = vi.fn(async () => connected ? boardOf(["Build"]) : new Promise(resolve => { lost.push(resolve); }));
+  const props = { project: { id: "p", bridgeId: "home", name: "Tooling" }, attentionIds: new Set<string>(), send: send as never, cacheKey: "account", sessions: [], close: vi.fn() };
+  const view = render(<ProjectBoardPanel {...props} online connection={1} />);
+  expect(screen.getByText("Loading board…")).toBeTruthy();
+  connected = 1;
+  await act(async () => { view.rerender(<ProjectBoardPanel {...props} online connection={2} />); });
+  expect(screen.getByText("Build")).toBeTruthy();
+  await act(async () => { for (const answer of lost) answer(interrupted); });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("reads the comments of an open ticket at once over a new connection", async () => {
+  let connected = false;
+  const send = vi.fn(async (command: { type: string }) => command.type === "get_project_board" ? boardOf(["Build"])
+    : connected ? { success: true, requestId: "r", data: { comments: [{ id: "c", text: "Passed", author: "You", createdAt: "2026-01-01" }] } } : new Promise(() => {}));
+  const props = { project: { id: "p", bridgeId: "home", name: "Tooling" }, attentionIds: new Set<string>(), send: send as never, cacheKey: "account", sessions: [], close: vi.fn() };
+  const view = render(<ProjectBoardPanel {...props} online connection={1} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Build" }));
+  connected = true;
+  await act(async () => { view.rerender(<ProjectBoardPanel {...props} online connection={2} />); });
+  expect(screen.getByText("Passed")).toBeTruthy();
+});

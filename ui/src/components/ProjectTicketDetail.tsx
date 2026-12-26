@@ -29,6 +29,7 @@ type Props = {
   columnNames: ReadonlyMap<string, string>;
   editable: boolean;
   online: boolean;
+  connection?: number;
   error: string;
   send: (cmd: Command) => Promise<CommandResponse>;
   change: (payload: Record<string, unknown>) => Promise<boolean>;
@@ -43,7 +44,7 @@ function readPage(data: unknown) {
   return { comments: page.comments, nextAfter: page.nextAfter };
 }
 
-export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, send, change, error, close }: Props) {
+export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, connection = 0, send, change, error, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<{title?: string; body?: string; assignee?: TicketAssignee}>({});
   const [comment, setComment] = useState("");
@@ -96,7 +97,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
     if (online) void load();
     else setLoading(false);
     return () => { generation.current++; };
-  }, [load, ticket.commentCount, online, refresh]);
+  }, [load, ticket.commentCount, online, refresh, connection]);
   return <dialog ref={dialog} aria-labelledby="ticket-detail-heading" className="computers-dialog ticket-detail"
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="ticket-detail-header">

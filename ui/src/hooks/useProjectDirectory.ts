@@ -27,10 +27,10 @@ function cached(key: string): HomeProject[] {
   } catch { return []; }
 }
 
-export function useProjectDirectory(account: string | null, targets: string[], send: Send, selectedProject?: HomeProject | null) {
+export function useProjectDirectory(account: string | null, targets: string[], send: Send, selectedProject?: HomeProject | null, connections?: ReadonlyMap<string, number>) {
   const key = "ftown:project-directory:" + account;
   const [directory, setDirectory] = useState({ key: "", rows: [] as HomeProject[] });
-  const targetKey = JSON.stringify([...targets].sort());
+  const targetKey = JSON.stringify([...targets].sort().map(id => [id, connections?.get(id) ?? 0]));
   const selected = useRef(selectedProject);
   selected.current = selectedProject;
   const sendRef = useRef(send);
@@ -52,7 +52,7 @@ export function useProjectDirectory(account: string | null, targets: string[], s
     return () => { accountGeneration.current++; };
   }, [key]);
   // Keep an in-flight read and its authority while this particular home is reachable.
-  const homes = useRef(new Map<string, { reading: boolean; answered: boolean }>());
+  const homes = useRef(new Map<string, { reading: boolean; answered: boolean; connection: number }>());
   const refresh = useCallback(async (id: string) => {
     const home = homes.current.get(id);
     if (!home || home.reading || !account || document.hidden) return;
@@ -92,10 +92,11 @@ export function useProjectDirectory(account: string | null, targets: string[], s
     };
   }, [refresh]);
   useEffect(() => {
-    const ids = new Set<string>(JSON.parse(targetKey));
+    const ids = new Map<string, number>(JSON.parse(targetKey));
     for (const id of homes.current.keys()) if (!ids.has(id)) homes.current.delete(id);
-    for (const id of ids) if (!homes.current.has(id)) {
-      homes.current.set(id, { reading: false, answered: false });
+    for (const [id, connection] of ids) if (homes.current.get(id)?.connection !== connection) {
+      // What the old connection was asked counts no more; what the computer has told before still does.
+      homes.current.set(id, { reading: false, answered: homes.current.get(id)?.answered ?? false, connection });
       void refresh(id);
     }
   }, [targetKey, refresh]);
