@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, sy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { planCleanup } from './skill-cleanup.js';
 import { createSkillSharing, skillChangeRequest } from './skill-sharing.js';
 import { network, skill } from './skill-sync-network.test.js';
 import { skillBackupsSchema, skillCleanSchema, type SkillChangeRequest, type SkillCleanAnswer } from './skills-protocol.js';
@@ -222,6 +223,43 @@ test('another clean-up may remove the empty folder that both use, at any moment 
   assert.deepEqual(await left(...units, cleaning), [false, false, false]);
 });
 
+test('a link in other letters than the folder on the disk counts too', async t => {
+  const { home, unit } = await computer(t);
+  const used = await unit('pdf', 40);
+  await unit('notes', 40);
+  const root = join(home, '.ftown/skill-backups');
+  for (const real of [join(home, used, 'shared'), join(home, used), join(root, 'pdf')].map(path => root + path.slice(root.length).toUpperCase())) {
+    const { answer } = await planCleanup('A', home, { what: 'all', last: 'all' }, { root, changes: new Set(), questions: new Set(), places: [{ real, path: '~/x' }], isHere: () => false }, NOW);
+    assert.deepEqual([answer.skills.map(({ name }) => name), reasons(answer)], [['notes'], [['linked', 1]]], real);
+  }
+});
+
+test('a real link in other letters, on a disk that does not tell them apart', async t => {
+  const { home, unit, clean, yes, left } = await computer(t);
+  const used = await unit('pdf', 50), newest = await unit('pdf', 40);
+  if (!await exists(join(home, '.FTOWN'))) return t.skip('this disk tells upper from lower case');
+  await mkdir(join(home, '.claude/skills'), { recursive: true });
+  const link = join(home, '.claude/skills/pdf');
+  await symlink(join(home, used, 'shared').replace('/pdf/', '/PDF/'), link);
+  t.diagnostic(`realpath gives ${(await realpath(link)).slice(home.length)}`);
+  // Only the backup has the skill: the link does not make it one that is here, so its last copy stays too.
+  const plan = await clean({});
+  assert.deepEqual([plan.goes.count, reasons(plan), plan.lastKept.bytes > 0], [0, [['linked', 1]], true]);
+  await yes({ last: 'all' });
+  assert.deepEqual(await left(used, newest), [true, false]);
+});
+
+test('two spellings of one name are one skill, in one folder or in two', async t => {
+  const { unit, clean, yes, left } = await computer(t);
+  const old = await unit('Docx', 50), young = await unit('docx', 40);
+  const plan = await clean({});
+  assert.deepEqual([plan.goes.count, plan.last.length, plan.lastTotal.count], [1, 1, 1]);
+  await yes({});
+  assert.deepEqual(await left(old, young), [false, true]);
+  assert.equal((await yes({ last: ['DOCX'] })).goes.count, 1);
+  assert.deepEqual(await left(old, young), [false, false]);
+});
+
 test('a link to a folder above the versions keeps them all', async t => {
   const { home, write, unit, clean } = await computer(t);
   await unit('pdf', 50); await unit('pdf', 40);
@@ -269,15 +307,17 @@ test('a real change: its new last version, an unfinished one and an undone one a
   hooks.step = undefined;
   await during;
   assert.deepEqual(await left(shared.backup!.slice(2)), [true]);
-  // A made change whose old folder waits for the backup: also a name in other letters stays.
+  // A made change whose old folder waits for the backup, because it cannot be moved from its place: also a name in other
+  // letters stays. Some disks, such as a Mac's, have one folder for both names.
   const waiting = await unit('Docx', 5), folder = waiting.split('/').at(-1)!;
+  await write('locked/aside/SKILL.md', 'x');
+  await chmod(join(home, 'locked'), 0o500);
   await write('.ftown/shared-skills/.unfinished-0a.json', JSON.stringify({ version: 1, id: '0a', action: 'remove', name: 'docx', at: NOW, hash: '', phase: 'switching', backup: join(home, '.ftown/skill-backups/docx', folder),
-    steps: [{ path: join(home, 'x'), aside: join(home, 'aside'), old: { backup: '0-docx' } }] }));
-  await write('aside/SKILL.md', 'x');
-  await mkdir(join(home, '.ftown/skill-backups/docx'), { recursive: true });
-  await write(`.ftown/skill-backups/docx/${folder}`, 'in the way');
-  assert.deepEqual(reasons(await clean({ last: 'all' })), [['change', 1]]);
-  await rm(join(home, `.ftown/skill-backups/docx/${folder}`));
+    steps: [{ path: join(home, 'x'), aside: join(home, 'locked/aside'), old: { backup: '0-docx' } }] }));
+  const stays = await clean({ last: 'all' }).finally(() => chmod(join(home, 'locked'), 0o700));
+  assert.deepEqual([stays.skills.map(({ name }) => name), stays.kept.map(({ reason }) => reason)], [['pdf'], ['change']]);
+  assert.ok(stays.kept[0].skills.some(({ name }) => name === 'Docx'));
+  assert.ok(await exists(join(home, 'locked/aside')), 'the change still waits');
   // Where an undone change put what was edited meanwhile, as long as the list points there.
   const undone = await unit('notes', 1, { 'edited/SKILL.md': md('notes', 'e') }, null), path = '.ftown/shared-skills.json', record = JSON.parse(await readFile(join(home, path), 'utf8'));
   await write(path, JSON.stringify({ ...record, recovered: { action: 'share', name: 'notes', result: 'undone', at: NOW, kept: join(home, undone) } }));

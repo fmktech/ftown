@@ -24,10 +24,12 @@ const LIST_BYTES = 40_000;
 
 const code = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
 const gone = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes(code(error) ?? '');
-const inside = (root: string, path: string) => path === root || path.startsWith(root + sep);
 const isFolder = (path: string) => lstat(path).then(info => info.isDirectory(), error => { if (gone(error)) return false; throw error; });
 /** A Mac has one folder for `PDF` and `pdf`. */
 export const foldName = (name: string) => name.normalize('NFC').toLowerCase();
+const inside = (root: string, path: string) => path === root || path.startsWith(root + sep);
+/** Also when a link spells the path in other letters. On a disk that tells them apart, this at worst keeps more. */
+export const insideAnyCase = (root: string, path: string) => inside(foldName(root), foldName(path));
 
 interface Walk { bytes: number; /** Changes with every entry that is added, removed or written. */ signature: string }
 /** Lets everything else in the bridge run between two slices of a long walk. */
@@ -139,8 +141,10 @@ export async function planCleanup(bridgeId: string, home: string, request: Clean
   const skills = new Map<string, Unit[]>();
   for (const unit of units) { const key = foldName(unit.name); skills.set(key, [...skills.get(key) ?? [], unit]); }
   const held = new Map<Unit, { reason: SkillCleanReason; path?: string }>();
+  // As `insideAnyCase`, with each path folded once: there can be many of both.
+  const places = view.places.map(({ real, path }) => ({ real: foldName(real), path }));
   for (const unit of units) {
-    const real = join(view.root, unit.name, unit.folder), linked = view.places.find(place => inside(real, place.real) || inside(place.real, real));
+    const real = foldName(join(view.root, unit.name, unit.folder)), linked = places.find(place => inside(real, place.real) || inside(place.real, real));
     if (view.changes.has(unit.folder)) held.set(unit, { reason: 'change' });
     else if (view.questions.has(foldName(unit.name))) held.set(unit, { reason: 'question' });
     else if (linked) held.set(unit, { reason: 'linked', path: linked.path });
