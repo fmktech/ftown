@@ -949,6 +949,10 @@ body {
 .skill-actions .skills-facts { margin:0; }
 :is(.skill-actions,.skill-buttons,.skill-pick) button:is(:disabled,[aria-disabled=true]) { opacity:.45; cursor:not-allowed; }
 .skill-change { width:min(40rem,94vw); padding:20px; font-size:13px; line-height:1.5; color:var(--text-secondary); overflow-wrap:anywhere; }
+/* The buttons are below what scrolls, not over it: at an edge inside of a pixel a line of it would show. */
+.skill-change:has(> .skill-scroll)[open] { display:flex; flex-direction:column; padding:0; overflow:hidden; }
+.skill-scroll { flex:0 1 auto; min-height:0; overflow:auto; padding:20px 20px 16px; }
+.skill-scroll + .skill-buttons { position:static; flex:none; margin:0; }
 .skill-change h2 { margin-bottom:8px; font-size:16px; font-weight:650; color:var(--text-primary); }
 .skill-change h3 { margin:16px 0 4px; font-size:13px; font-weight:600; color:var(--text-primary); }
 .skill-change p { margin-top:6px; }
@@ -986,6 +990,36 @@ body {
 .skill-audience input { flex:none; width:16px; height:16px; accent-color:var(--accent); }
 .skill-reach { display:grid; }
 .skill-reach > div label { margin-right:18px; }
+.skill-audience > .skill-who { margin-top:4px; padding:0; border:1px solid var(--border-muted); border-radius:var(--radius-md); }
+.skill-who > * + * { border-top:1px solid var(--border-subtle); }
+.skill-who > label { display:flex; padding:4px 12px; margin:0; }
+.skill-who > label .skills-changed { display:block; }
+.skill-change .skill-who details { margin:0; }
+.skill-change .skill-who summary { display:flex; align-items:center; gap:10px; min-height:52px; padding:8px 12px; list-style:none; cursor:pointer; }
+.skill-who summary::-webkit-details-marker { display:none; }
+.skill-who summary::before { content:""; flex:none; width:7px; height:7px; border-right:1.5px solid var(--text-muted); border-bottom:1.5px solid var(--text-muted); transform:rotate(-45deg); transition:transform .12s; }
+.skill-who details[open] > summary::before { transform:rotate(45deg); }
+.skill-who summary > span { display:grid; flex:1; min-width:0; overflow-wrap:anywhere; }
+.skill-who summary strong { font-weight:600; color:var(--text-primary); }
+.skill-who-line { font-size:12px; color:var(--text-secondary); }
+.skill-who-line[data-warn=true] { color:var(--status-pending); }
+.skill-who details > div { padding:0 12px 10px 29px; }
+.skill-who details label { display:flex; min-height:36px; margin:0; color:var(--text-primary); }
+.skill-who .skill-who-accounts { display:grid; grid-template-columns:repeat(auto-fill,minmax(11rem,1fr)); padding-left:26px; }
+.skill-who .skill-who-accounts label { color:var(--text-secondary); }
+.skill-gets { display:grid; gap:10px; margin:6px 0 14px; }
+.skill-gets li { display:grid; gap:1px; font-size:12px; color:var(--text-secondary); }
+.skill-gets strong { font-size:13px; font-weight:600; color:var(--text-primary); }
+.skill-gets [data-change] { display:grid; grid-template-columns:14px 1fr; }
+.skill-gets [data-change=gets] { color:var(--accent); }
+.skill-gets [data-change=loses] { color:var(--status-pending); }
+.skill-stop { flex:1 0 100%; display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px 14px; }
+.skill-stop p { flex:1 1 15rem; margin:0; }
+.skill-buttons button:is(.btn-accent,.btn-danger):disabled { border-color:var(--border-muted); background:transparent; color:var(--text-muted); box-shadow:none; opacity:.55; }
+.skill-sum { flex:1; align-self:center; min-width:7rem; font-size:12px; color:var(--text-primary); }
+.skill-sum strong { font-weight:600; color:var(--status-pending); }
+.skill-choose { min-height:44px; padding-inline:14px; }
+@media (pointer:coarse),(max-width:640px) { .skill-who details label { min-height:44px; } .skill-who .skill-who-accounts { grid-template-columns:1fr; } }
 .skills-tag[data-question=true] { padding:0 5px; border:1px solid currentColor; border-radius:4px; color:var(--status-pending); }
 .skill-earlier summary,.skills-removed summary { min-height:44px; align-content:center; cursor:pointer; }
 .skill-earlier summary h4 { display:inline; margin:0; }

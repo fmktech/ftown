@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MARKS_PER_KEY, MARKS_PER_VERSION, versionSchema, type Marks, type SkillVersion } from './skill-sync-protocol.js';
-import { compareCounters, countedMarks, decide, forked, joinMarks, joinVersions, nextCounters, seenBy } from './skill-versions.js';
+import { compareCounters, countedMarks, decide, forked, joinMarks, joinVersions, nextCounters, seenBy, isHidden } from './skill-versions.js';
+import { oldChoice, type Reach } from './skill-reach.js';
 
 /** Counts under `A` stand for keys like `A.1f2e3d4c`. */
 const h = (letter: string) => letter.repeat(64);
@@ -150,4 +151,23 @@ test('marks come from what was counted, travel only to who may know the version,
   assert.ok(keys.every(key => many[key][40]), 'each key keeps its newest number');
   assert.deepEqual(joinMarks(counters, ...keys.map(key => all(key, 40)).reverse()), many);
   assert.deepEqual(versionSchema.parse({ ...v(counters), hash: h('a'), marks: many }).marks, many, 'what is written can be read');
+});
+
+test('a choice for each computer in a version: its mark, who may know it, and who joins when it got lost', () => {
+  const claude = (account: string) => ({ harnesses: ['claude'], accounts: { claude: [account] } });
+  const chosen = (key: string, n: number, account = 'work'): Reach => ({ rest: { choice: { harnesses: 'all', accounts: {} }, set: [{ key, n }] }, on: [{ for: ['B'], choice: claude(account), set: [{ key, n }] }] });
+  const version = (counted: Record<string, number>, reach: Reach) => v(counted, { reach, ...oldChoice(reach) });
+  // Made again after a record was put back, the same choice is the same thing, whatever number it got.
+  const mark = (reach: Reach) => countedMarks('A.1', version({ 'A.1': 3 }, reach));
+  assert.deepEqual(mark(chosen('A.1', 2)), mark(chosen('A.1', 3)));
+  assert.notDeepEqual(mark(chosen('A.1', 3)), mark(chosen('A.1', 3, 'home')));
+  // One that was taken off the list hears nothing of the choice.
+  const hidden = seenBy({ ...version({ 'A.1': 3 }, chosen('A.1', 3)), computers: ['A'], former: ['B'] }, 'B');
+  assert.ok(hidden && isHidden(hidden));
+  assert.equal(hidden.reach, undefined);
+  assert.doesNotMatch(JSON.stringify(hidden), /work|chosen-per-computer/);
+  // Only the side that knows its choice can tell whether there is something to ask.
+  const mine = version({ 'A.1': 3 }, chosen('A.1', 3)), theirs = version({ 'A.1': 1, 'B.1': 1 }, chosen('A.1', 1, 'home')), lost = { ...mine, reach: undefined };
+  assert.deepEqual([decide(lost, theirs, 'A', 'B'), decide(theirs, lost, 'B', 'A')], ['behind', 'conflict']);
+  assert.equal(decide(lost, { ...theirs, reach: undefined }, 'A', 'B'), 'conflict');
 });

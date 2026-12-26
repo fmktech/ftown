@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { plainText, SKILL_NAME_CHARS } from './skills-protocol.js';
+import { plainText, SKILL_NAME_CHARS, skillAllowedSchema } from './skills-protocol.js';
 
 /** Between two paired bridges over their own link, and from the command line of this computer (`now`, `compare`). */
 export const SKILLS_SYNC_PATH = '/api/skills/sync';
@@ -25,6 +25,16 @@ const choice = z.union([z.literal('all'), z.array(z.string().regex(/^[a-z0-9-]{1
 const counterKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/);
 export const countersSchema = z.record(counterKey, z.number().int().positive().max(1e12)).refine(value => Object.keys(value).length <= 1_000);
 export type Counters = z.infer<typeof countersSchema>;
+/** Who gets a skill on each computer, as it is passed on. */
+const computer = z.string().min(1).max(200);
+/** The number with which it was chosen; several when people made the same choice apart, so that it goes only when all of them are taken back. */
+const setSchema = z.array(z.object({ key: counterKey, n: z.number().int().positive().max(1e12) })).min(1).max(100);
+export const reachSchema = z.object({
+  /** For every computer without a choice of its own, also one added later. */ rest: z.object({ choice: skillAllowedSchema, set: setSchema }),
+  /** `for`: more than one id when several bridges use one home. Without a choice: as the rest. */
+  on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema.nullable(), set: setSchema })).max(1_000),
+}).refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+export type Reach = z.infer<typeof reachSchema>;
 /** Of one version: the newest numbers of each key, and all of them together. */
 export const MARKS_PER_KEY = 16, MARKS_PER_VERSION = 128;
 /**
@@ -50,8 +60,10 @@ export const versionFields = {
   harnesses: choice, accounts: choice,
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
+  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.139 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
 };
-export const versionSchema = z.object({ name, ...versionFields });
+export const versionSchema = z.object({ name, ...versionFields, /** The choice for each computer that belongs to it is left out: whoever reads this said that it has it. */ reachKnown: z.literal(true).optional().catch(undefined),
+  /** Choices that belong to versions of other computers which could not send them themselves. */ passed: z.array(reachSchema).max(20).optional().catch(undefined) });
 export type SkillVersion = z.infer<typeof versionSchema>;
 
 /** Why a computer does not have the newest version. `different`: another skill of that name is there and stays until someone picks. */
@@ -62,7 +74,7 @@ export const placeSchema = z.object({ id: z.string().max(100), seen: z.array(bri
 /** Orders what one computer says: an answer can arrive after later news. `run` changes when its bridge restarts. */
 const order = { run: z.string().min(1).max(100), turn: z.number().int().nonnegative().safe() };
 const page = { ...order, place: placeSchema.nullable(), skills: z.array(versionSchema).max(5_000), problems: z.array(problemSchema).max(200) };
-export const listingSchema = z.object({ ...page, /** Still fetching after what it was told. */ busy: z.boolean(), next: name.nullable() });
+export const listingSchema = z.object({ ...page, /** Still fetching after what it was told. */ busy: z.boolean(), next: name.nullable(), /** It knows a choice of accounts for each computer. */ perComputer: z.boolean().optional().catch(undefined) });
 export type SkillListing = z.infer<typeof listingSchema>;
 export const pieceSchema = z.object({ total: z.number().int().positive().safe(), data: z.string().max(Math.ceil(SYNC_PIECE_BYTES / 3) * 4) });
 

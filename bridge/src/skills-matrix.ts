@@ -1,11 +1,11 @@
-import type { Skill, SkillSyncState, SkillChange, SkillChangeAnswer, SkillInventory, SkillSource, SkillState, SkillReach } from './skills-protocol.js';
+import { PER_COMPUTER_MARK, SKILLS_PER_COMPUTER_SINCE, type Skill, type SkillAllowed, type SkillHarnessInfo, type SkillPerComputer, type SkillSyncState, type SkillChange, type SkillChangeAnswer, type SkillInventory, type SkillSource, type SkillState, type SkillReach } from './skills-protocol.js';
 
 /** Compares the skills of several computers. Used by the CLI and the dashboard; no Node imports. */
 export interface SkillComputer {
   id: string; name: string;
   /** `outdated`: its ftown is too old to list skills. Only `ready` computers can be said to lack a skill. */
   status: 'loading' | 'ready' | 'offline' | 'outdated' | 'error';
-  inventory?: SkillInventory; error?: string;
+  inventory?: SkillInventory; /** What it said before the connection was lost. */ last?: SkillInventory; error?: string;
 }
 /** `unknown`: this computer gave no complete list. `unchecked`: found, but not read completely. `single`: no other computer has a copy to compare with. */
 export type SkillCellState = 'same' | 'single' | 'differs' | 'broken' | 'unchecked' | 'missing' | 'unknown';
@@ -107,27 +107,94 @@ export function newestCopy<T extends { modifiedAt: number | null }>(copies: read
 }
 
 type NameOf = (id: string) => string;
-export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf): string =>
-  computers === 'all' ? 'all your computers, also ones you add later' : computers.map(nameOf).join(', ');
+type Homes = ReadonlyArray<readonly string[]>;
+/** The names of these computers. Bridges on one home folder are one computer with both names. */
+export function skillPlaceNames(ids: readonly string[], nameOf: NameOf, homes: Homes = []): string[] {
+  const left = new Set(ids);
+  return ids.flatMap(id => {
+    if (!left.has(id)) return [];
+    const place = homes.find(home => home.includes(id))?.filter(one => left.has(one)) ?? [id];
+    for (const one of place) left.delete(one);
+    return [place.map(nameOf).join(' and ')];
+  });
+}
+/** What a computer that is added later gets when nobody was chosen for it. */
+export const SKILL_LATER_NOBODY = 'nobody, until you choose there';
+const laterGetNothing = (choice: SkillPerComputer | undefined): boolean => !!choice && skillAllowedText(choice.rest) === 'nobody';
+/** `choice`: who gets it on each computer, because ones that are added later can get nothing. */
+export const skillComputersText = (computers: 'all' | readonly string[], nameOf: NameOf, homes?: Homes, choice?: SkillPerComputer): string =>
+  computers === 'all' ? laterGetNothing(choice) ? 'all your computers' : 'all your computers, also ones you add later' : skillPlaceNames(computers, nameOf, homes).join(', ');
+/** Bridges that are on the list only because another one of their home folder is. */
+export const skillHomeText = (sync: SkillChangeAnswer['sync'], nameOf: NameOf): string[] => (sync?.homes ?? []).flatMap(({ for: home, added }) => {
+  if (!added.length) return [];
+  const before = sync!.before, names = (ids: readonly string[]) => ids.map(nameOf).join(' and '), stays = added.filter(id => before === 'all' || before?.includes(id)), comes = added.filter(id => !stays.includes(id));
+  const same = (ids: string[]) => `${ids.length === 1 ? 'it uses' : 'they use'} the same home folder as ${names(home.filter(id => !added.includes(id)))}, so they count as one computer`;
+  return [...stays.length ? [`Nothing changes for ${names(stays)}: ${same(stays)}. To take it off the list, leave out ${names(home)}.`] : [], ...comes.length ? [`${names(comes)} ${comes.length === 1 ? 'gets' : 'get'} it too: ${same(comes)}.`] : []];
+});
 /** Whom a skill is for on one of two computers that differ in it. Harnesses and accounts are named only when they differ. */
 export function skillReachText(reach: SkillReach, other: SkillReach, nameOf: NameOf, harnessOf: NameOf = id => id): string {
   const differs = (a: 'all' | readonly string[], b: 'all' | readonly string[]) => a === 'all' || b === 'all' ? a !== b : [...a].sort().join() !== [...b].sort().join();
   const { computers, harnesses, accounts } = reach;
   return [`for ${skillComputersText(computers, nameOf)}`,
     ...differs(harnesses, other.harnesses) ? [harnesses === 'all' ? 'in all harnesses' : `only in ${harnesses.map(harnessOf).join(', ')}`] : [],
-    ...differs(accounts, other.accounts) ? [accounts === 'all' ? 'with all accounts' : `only with the accounts ${accounts.join(', ')}`] : []].join('; ');
+    ...differs(accounts, other.accounts) ? [accounts === 'all' ? 'with all accounts' : accounts.some(id => id.startsWith(PER_COMPUTER_MARK)) ? 'with a choice for each computer' : `only with the accounts ${accounts.join(', ')}`] : []].join('; ');
 }
+/** Names for one computer. `infoOf`: its harnesses and accounts, when they are known. */
+export interface SkillNames { nameOf: NameOf; harnessOf?: NameOf; infoOf?: (id: string) => readonly SkillHarnessInfo[] | undefined }
+export const skillAccountName = ({ id, label }: { id: string; label?: string }): string => label ?? (id === 'default' ? 'Default' : id);
+const HARNESS_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' };
+/** The harnesses that can get a skill on this computer. */
+export const usableHarnesses = (info: readonly SkillHarnessInfo[]): SkillHarnessInfo[] => info.filter(harness => harness.known && (harness.installed || (harness.accounts?.length ?? 0) > 1));
+const accountsIn = ({ harnesses, accounts }: SkillAllowed, harness: string): 'all' | readonly string[] =>
+  harnesses !== 'all' && !harnesses.includes(harness) ? [] : harness === 'claude' || harness === 'codex' ? accounts[harness] ?? 'all' : 'all';
+/** Who gets a skill on one computer. With `info` the accounts are named, also where all of them get it. */
+export function skillAllowedText(allowed: SkillAllowed, info?: readonly SkillHarnessInfo[], harnessOf: NameOf = id => HARNESS_NAMES[id] ?? id): string {
+  if (info) {
+    const parts = usableHarnesses(info).flatMap(harness => {
+      const chosen = accountsIn(allowed, harness.id), all = harness.accounts ?? [];
+      const names = all.filter(({ id }) => chosen === 'all' || chosen.includes(id)).map(skillAccountName);
+      return all.length > 1 ? names.length ? [`${harnessOf(harness.id)}: ${names.join(', ')}`] : [] : chosen === 'all' || names.length ? [harnessOf(harness.id)] : [];
+    });
+    return parts.join(' · ') || 'nobody';
+  }
+  const { harnesses, accounts } = allowed;
+  const part = (harness: 'claude' | 'codex') => { const chosen = accountsIn(allowed, harness); return chosen === 'all' ? [`${harnessOf(harness)}: all accounts`] : chosen.length ? [`${harnessOf(harness)}: ${chosen.join(', ')}`] : []; };
+  const named = [accounts.claude, accounts.codex].some(list => list !== undefined && list !== 'all');
+  if (harnesses === 'all' && !named) return 'all harnesses and accounts';
+  // An account named without a harness counts for both, and which one has it is not known here.
+  const both = named && accounts.claude?.length && String(accounts.claude) === String(accounts.codex) && accountsIn(allowed, 'claude').length && accountsIn(allowed, 'codex').length ? [`accounts ${(accounts.claude as readonly string[]).join(', ')}`] : undefined;
+  return [...both ?? [...part('claude'), ...part('codex')], ...harnesses === 'all' ? ['all other harnesses'] : harnesses.filter(id => id !== 'claude' && id !== 'codex').map(harnessOf)].join(' · ') || 'nobody';
+}
+export const skillAllowedOn = ({ rest, on }: SkillPerComputer, id: string): SkillAllowed => on.find(entry => entry.for.includes(id))?.choice ?? rest;
+/** One line for each computer that gets the skill: who gets it there. Two bridges on one home folder are one place. */
+export function skillGoesToLines({ bridgeId, goesTo, sync }: Pick<SkillChangeAnswer, 'bridgeId' | 'goesTo' | 'sync'>, { nameOf, harnessOf, infoOf }: SkillNames, known: readonly string[] = []): Array<{ name: string; text: string }> {
+  if (!goesTo) return [];
+  const computers = sync?.computers ?? [bridgeId], ids = [...new Set([bridgeId, ...computers === 'all' ? [...goesTo.on.flatMap(entry => entry.for), ...known] : computers])], seen = new Set<string>();
+  const lines = ids.flatMap(id => {
+    if (seen.has(id)) return [];
+    const home = (goesTo.on.find(entry => entry.for.includes(id)) ?? sync?.homes?.find(home => home.for.includes(id)))?.for.filter(one => ids.includes(one)) ?? [id];
+    for (const one of home) seen.add(one);
+    return [{ name: home.map(nameOf).join(' and '), text: skillAllowedText(skillAllowedOn(goesTo, id), infoOf?.(id), harnessOf) }];
+  });
+  return computers === 'all' ? [...lines, { name: 'Computers added later', text: laterGetNothing(goesTo) ? SKILL_LATER_NOBODY : skillAllowedText(goesTo.rest, undefined, harnessOf) }] : lines;
+}
+/** The choices of two computers that differ, one line for each place they are about. */
+export const skillChoiceLines = (choices: NonNullable<NonNullable<Skill['sync']>['states'][number]['choices']>, { nameOf, harnessOf, infoOf }: SkillNames): Array<{ place: string; here: string; there: string }> =>
+  choices.map(({ for: ids, here, there }) => { const text = (allowed: SkillAllowed) => skillAllowedText(allowed, ids.length ? infoOf?.(ids[0]) : undefined, harnessOf); return { place: ids.length ? ids.map(nameOf).join(' and ') : 'computers added later', here: text(here), there: text(there) }; });
 /** What a change means for other computers, before the user says yes. */
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
-export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
+export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
   if (!sync) return [];
-  const { computers, before, everywhere, picked, keeps } = sync;
+  const { computers, before, everywhere, picked, keeps } = sync, homes = sync.homes?.map(home => home.for);
   const here = ends ? `the one of ${ends.here}` : 'the one here', there = ends?.there ?? 'the other computer';
   if (computers) return [
     ...picked === 'there' ? [`The version of ${there} replaces ${here}, on every computer that syncs it. ${here[0].toUpperCase()}${here.slice(1)} goes to the backup.`]
       : picked === 'here' ? [`The version ${ends ? `of ${ends.here}` : 'here'} replaces the others, on every computer that syncs it. Each of them keeps its own in the backup.`] : [],
-    `Computers: ${skillComputersText(computers, nameOf)}.`,
-    ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${before.filter(id => !computers.includes(id)).map(nameOf).join(', ')}.`]
+    `Computers: ${skillComputersText(computers, nameOf, homes, goesTo)}.`,
+    ...skillHomeText(sync, nameOf),
+    ...sync.unsure?.length ? [`Not known whether ${skillPlaceNames(sync.unsure, nameOf, homes).join(', ')} can take this choice. An ftown before ${SKILLS_PER_COMPUTER_SINCE} gives the skill to fewer accounts, never to more.`] : [],
+    ...sync.unseen ? [`${sync.unseen === 1 ? 'One more computer' : `${sync.unseen} more computers`} had this skill, and this page does not show ${sync.unseen === 1 ? 'it. It gets' : 'them. They get'} what you chose for computers added later.`] : [],
+    ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${skillPlaceNames(before.filter(id => !computers.includes(id)), nameOf, homes).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],
     'An edit on any of these computers reaches the others later without a question, new and changed scripts too. The version it replaces stays in the backup of each computer.',
   ];

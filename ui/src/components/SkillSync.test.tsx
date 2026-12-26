@@ -116,7 +116,7 @@ it("shares with chosen computers, and never with none", async () => {
   await openSkill();
   press("Share pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
-  await dialog.findByText("What changes");
+  await dialog.findByText(/^What changes on /);
   expect(last(requests).computers).toBeUndefined();
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   await waitFor(() => expect(last(requests).computers).toEqual(["b", "c"]));
@@ -170,7 +170,7 @@ it("shows no plan of an earlier choice, and carries out only the one on screen",
   press("Share pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
   const share = () => dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement;
-  await dialog.findByText("What changes");
+  await dialog.findByText(/^What changes on /);
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   await dialog.findByText("Computers: Laptop, Desk, Server.");
   slow = true;
@@ -189,7 +189,7 @@ it("shows no plan of an earlier choice, and carries out only the one on screen",
   fireEvent.click(dialog.getByRole("checkbox", { name: /^Desk/ }));
   await act(async () => { late(); answerNow(); });
   expect(share().disabled).toBe(true);
-  expect(dialog.queryByText("What changes")).toBeNull();
+  expect(dialog.queryByText(/^What changes on /)).toBeNull();
   slow = false;
   fireEvent.click(dialog.getByRole("checkbox", { name: /^Desk/ }));
   await dialog.findByText("Computers: Laptop, Desk.");
@@ -206,7 +206,7 @@ it("shows no plan of an earlier choice when removing either", async () => {
   slow = true;
   fireEvent.click(screen.getByRole("radio", { name: "On every computer that syncs it" }));
   press("Delete");
-  expect(screen.queryByText("What changes")).toBeNull();
+  expect(screen.queryByText(/^What changes on /)).toBeNull();
   expect(requests.some(request => request.expect)).toBe(false);
 });
 
@@ -353,7 +353,7 @@ it("ends 'refreshing' also when the list is asked for quietly meanwhile", async 
   await openSkill();
   press("Share pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
-  await dialog.findByText("What changes");
+  await dialog.findByText(/^What changes on /);
   slow = true;
   press("Refresh");
   await waitFor(() => expect(screen.getAllByText("Refreshing…").length).toBe(2));
