@@ -28,12 +28,16 @@ const REPEATS_MS = [2, 5, 10].map(minutes => minutes * 60_000);
 
 /** Sessions that would not survive a restart now. */
 class BusyError extends Error {}
-/** For the person at the dashboard. The log has the reason itself. */
-function sentenceFor(error: unknown): string {
+/**
+ * For the person at the dashboard. The log has the reason itself. The way by hand is named only where it helps and does no harm:
+ * it needs npm too, and `ftown restart` ends the sessions that would not survive it.
+ */
+function sentenceFor(error: unknown, version: string): string {
+  const byHand = `If this happens again, run this on the selected computer: npx ftown@${version} setup, then ftown restart.`;
   if (error instanceof UpdateNotBegun) return error.message;
   if (error instanceof StillOpenError) return error.operations.has(FORWARDED)
-    ? 'Update not started: a dashboard was still waiting for another computer through this one. Try again in a moment.'
-    : 'Update not started: something on this computer was still being changed. Try again in a moment.';
+    ? `Update not started: a dashboard was still waiting for another computer through this one. Try again in a moment. ${byHand}`
+    : `Update not started: something on this computer was still being changed. Try again in a moment. ${byHand}`;
   if (error instanceof BusyError) return 'Update not started: a session was just starting or ending, or would not survive the restart. Try again in a moment.';
   if (error instanceof NpmUnreachableError) return 'Update not started: npm, where new versions come from, could not be reached. Check the network and try again.';
   return 'Update could not be started. The reason is in ~/.ftown/logs/bridge.log on that computer.';
@@ -310,7 +314,7 @@ export class BridgeUpdateCoordinator {
       if (!safeToReopen || committed) {
         await this.transition(operation, 'restarting', 'Update handoff outcome is uncertain').catch(() => undefined);
       } else {
-        await this.fail(operation, sentenceFor(error));
+        await this.fail(operation, sentenceFor(error, operation.targetVersion));
         if (automatic && !helperStarted && passing(error)) this.repeatSoon(operation.targetVersion);
       }
     }

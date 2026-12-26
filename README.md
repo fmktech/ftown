@@ -587,6 +587,10 @@ cannot start because a request stays open, a session is just starting or ending,
 npm cannot be reached, the bridge tries again after 2, 5 and 10 minutes, then every
 half hour. Computers shows the reason, and `~/.ftown/logs/bridge.log` has the details.
 
+ftown up to 0.30.136 often cannot start an update while omp or pi agents wait for mail.
+If such a computer does not update by itself, run `npx ftown@<version> setup` there
+once, then `ftown restart`. Sessions in tmux keep running.
+
 `--allow-updates` and `--no-allow-updates` apply when a bridge starts. To change
 this for a background bridge, run `ftown restart` with the option.
 

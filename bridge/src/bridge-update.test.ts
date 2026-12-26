@@ -337,6 +337,7 @@ test('a request that never ends stops the update, opens both doors, and the log 
     await update;
     assert.deepEqual(f.effects.slice(-3), ['discard', 'release', 'receipt:failed']);
     assert.match(f.receipt()!.operation.error!, sentence);
+    assert.match(f.receipt()!.operation.error!, /npx ftown@2\.0\.0 setup, then ftown restart/);
     assert.match(lines.at(-1)!, new RegExp(`Update to 2\\.0\\.0 not started after \\d+ s: still open after ${ms / 1000} s: ${operation} \\(2\\)`));
     admission.enter(FORWARDED)(); admission.enter()();
     for (const release of held) release();
@@ -357,6 +358,7 @@ test('every reason reaches the log, and the dashboard gets a sentence that fits 
   f.deps.prepare = async () => { f.setBusy(true); return prepared; };
   await coordinator.checkAutomaticUpdate();
   assert.match(f.receipt()!.operation.error!, /a session was just starting or ending/);
+  assert.doesNotMatch(f.receipt()!.operation.error!, /ftown restart/, 'a restart by hand would end that session');
   assert.match(lines.at(-1)!, /a session is just starting or ending/);
 });
 
