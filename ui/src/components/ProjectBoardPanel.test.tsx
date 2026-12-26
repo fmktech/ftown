@@ -263,7 +263,7 @@ it("names the column a card is in as its stage, and still moves the ticket", asy
 
 const boardOf = (titles: string[]) => ({ success: true, requestId: "r", data: { project: { id: "p", bridgeId: "home", name: "Tooling" }, boardEnabled: true,
   tickets: titles.map(title => ({ id: title, title, stage: "Backlog", sessionIds: [] })) } });
-const interrupted = { success: false, requestId: "r", error: "The connection to the computer was interrupted.", data: { code: "connection_interrupted" } };
+const interrupted = { success: false, requestId: "r", error: "The connection to the computer was interrupted.", data: { code: "outcome_unknown" } };
 const openBoard = (send: ReturnType<typeof vi.fn>) => render(<ProjectBoardPanel project={{ id: "p", bridgeId: "home", name: "Tooling" }} online
   attentionIds={new Set()} send={send as never} cacheKey="account" sessions={[]} close={vi.fn()} />);
 

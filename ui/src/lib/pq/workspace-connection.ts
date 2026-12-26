@@ -1,3 +1,4 @@
+import { ConnectionProblem } from './connection-problem';
 import { fromBase64Url, fromHex } from '../../../../bridge/src/workspace/pq/bytes';
 import { mlDsa87Spki, type WorkspaceMember, type WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
@@ -89,7 +90,7 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
     () => openRelay(wasm, invite.workspaceId, invite.namespace, inviteRelayId(invite.inviteId),
       inviteRelaySecret(wasm, invite.secret), invite.writerId, signal),
     signal, invite.expiresAt, onWaiting).catch(error => {
-    if (error instanceof RelayAuthorizationError && error.status === 401) throw new Error(INVITATION_UNKNOWN);
+    if (error instanceof RelayAuthorizationError && error.status === 401) throw new ConnectionProblem(INVITATION_UNKNOWN);
     throw error;
   });
   try {
@@ -105,7 +106,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
-  if (!roster?.rendezvousNamespace || !device.account) throw new Error('Workspace enrollment unavailable');
+  if (!roster?.rendezvousNamespace || !device.account) throw new ConnectionProblem('Workspace enrollment unavailable');
   function checked(state: WorkspaceSnapshot) {
     const member = state.members.find(m => m.id === device.endpoint.endpoint.id && m.role === 'pq-browser');
     const bridge = state.members.find(m => m.role === 'bridge' && m.id === target.id);
@@ -113,7 +114,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
         member.account !== device.account!.id) throw new InactiveWorkspaceDevice('This workspace enrollment is no longer active');
     if (!bridge?.certFingerprint || bridge.publicKey !== target.publicKey ||
         bridge.certFingerprint !== target.certFingerprint || bridge.endpoint.publicKey !== target.endpoint.publicKey)
-      throw new Error('The enrollment of the selected computer is no longer active');
+      throw new ConnectionProblem('The enrollment of the selected computer is no longer active');
     return bridge;
   }
   const bridge = checked(roster);
@@ -130,7 +131,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     signal.throwIfAborted();
     const { snapshot, unlockReceipt, legacyUnlockReceipt } = await acceptRosterUpdate(workspaceId, bundle, wasm);
     checked(snapshot);
-    if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new Error('The selected computer needs a current workspace roster');
+    if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new ConnectionProblem('The selected computer needs a current workspace roster');
     signal.throwIfAborted();
     const unlock: typeof session.unlock = async assert => {
       const result = await session.unlock(assert);

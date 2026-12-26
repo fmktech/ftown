@@ -60,7 +60,7 @@ export function ProjectBoardPanel(props: Props) {
 }
 
 /** Answers that do not tell whether the computer made the change. */
-const UNKNOWN_OUTCOME = new Set(["connection_interrupted", "outcome_unknown"]);
+const UNKNOWN_OUTCOME = new Set(["outcome_unknown", "bridge_offline", "epoch_changed"]);
 
 function ProjectBoard({ project, online, unavailableMessage = "Home computer offline", send, sessions, attentionIds, bridgeNames, onOpenUpdates, onLaunch, onOpenSession, storageKey, close }: Props & { storageKey: string }) {
   const panel = useRef<HTMLElement>(null);

@@ -742,7 +742,7 @@ export function useSessions(
 
       const requestGeneration = usageGenerationRef.current;
       const requestCutoff = mutationRef.current;
-      // sendCommand rejects with "create_session timed out" after 30s.
+      // sendCommand rejects after 30s without an answer.
       return sendCommand(command).then((resp) => {
         if (!resp.success) {
           throw new CreateSessionBridgeError(resp.error ?? "create_session failed", resp.data);

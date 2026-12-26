@@ -1,15 +1,12 @@
 import { isUpdating } from '@/lib/bridge-updating';
 import type { SecurityCommand, SecurityCommandResults } from '@security/protocol';
-import { SecurityError } from '@security/crypto';
 import type { Command, CommandResponse } from '@/types';
+import { commandFailure, INTERRUPTED, NOT_SENT, UnreadableAnswer } from '../command-failure';
 import { LocalSubscriptionEvents, type LocalBrowserClient } from '../local-browser-client';
 import type { MessageClient, MessagePublishOptions, MessageSubscription } from '../message-client';
 import type { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-
-/** What a session says to requests that were waiting when it ended (session-client.ts). */
-const CLOSED = /^(?:Carrier|Session|TLS) closed$/;
 
 class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSubscription {
   private listening = false;
@@ -60,7 +57,7 @@ class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSu
     const command = data as unknown as Command;
     const broadcast = command.type === 'list_sessions' && !('bridgeId' in command.payload);
     const targets = [...this.attached.entries()].filter(([child]) => broadcast || targetBridgeId === child.boot.bridgeId);
-    if (!targets.length) throw new Error('Select a connected workspace computer');
+    if (!targets.length) throw Object.assign(new Error(NOT_SENT), { code: 'unsent' });
     await Promise.all(targets.map(async ([child, binding]) => {
       const bridgeId = child.boot.bridgeId;
       const requestId = broadcast ? crypto.randomUUID() : command.requestId;
@@ -68,28 +65,26 @@ class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSu
       try {
         if (options?.delivery) options.delivery.phase = 'attempted';
         response = await child.command({ ...command, requestId, payload: { ...command.payload, bridgeId } }, options);
-        if (response.requestId !== requestId) throw new Error('Workspace response request ID mismatch');
+        if (response.requestId !== requestId) throw new UnreadableAnswer('Workspace response request ID mismatch');
         const body = response.data;
         if (record(body) && (('bridgeId' in body && body.bridgeId !== bridgeId) ||
-          (record(body.session) && body.session.bridgeId !== bridgeId))) throw new Error('Workspace response owner mismatch');
+          (record(body.session) && body.session.bridgeId !== bridgeId))) throw new UnreadableAnswer('Workspace response owner mismatch');
         // useBridgeRpc can retry bridge_starting. Reconnection only starts fresh reads. An updating computer is still connected.
         if (!response.success && record(body) && body.code === 'bridge_starting' && !isUpdating(body) && command.type !== 'list_sessions') {
           response = { ...response, data: { ...body, retryable: false } };
         }
         if (command.type === 'list_sessions' && response.success) {
           if (!record(body) || !Array.isArray(body.sessions) || body.sessions.some(row => !record(row) || row.bridgeId !== bridgeId)) {
-            throw new Error('Invalid workspace session snapshot');
+            throw new UnreadableAnswer('Invalid workspace session snapshot');
           }
           response = { ...response, data: { ...body, bridgeId } };
         }
       } catch (error) {
-        response = error instanceof Error && CLOSED.test(error.message)
-          ? { requestId, success: false, error: 'The connection to the computer was interrupted.', data: { code: 'connection_interrupted' } }
-          : { requestId, success: false, error: error instanceof Error ? error.message : 'Workspace command failed',
-          ...(error instanceof SecurityError ? { data: { code: error.code } } : {}) };
+        console.debug('Workspace command failed', command.type, error);
+        response = { requestId, success: false, ...commandFailure(error) };
       }
       if (this.attached.get(child) !== binding) {
-        if (!broadcast) throw new Error('Workspace connection changed. Delivery may be uncertain. Refresh before retrying.');
+        if (!broadcast) throw Object.assign(new Error(INTERRUPTED), { code: 'outcome_unknown' });
         return;
       }
       this.emit('publication', { data: { type: 'command_response', response: { ...response, requestId: command.requestId } }, info: { user: child.boot.userId } });

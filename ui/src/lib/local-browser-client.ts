@@ -1,3 +1,4 @@
+import { commandFailure, markNeverSent } from './command-failure';
 import { workspaceGatewayOrigin } from '../../../bridge/src/workspace/browser-invitation';
 import type { Command, CommandResponse } from '@/types';
 import { UNRECOVERED_SUBSCRIBED_CONTEXT, type MessageClient, type MessageEvents, type MessageSubscription, type MessagePublishOptions } from './message-client';
@@ -97,9 +98,8 @@ class LocalSubscription extends LocalSubscriptionEvents implements MessageSubscr
     } catch (error) {
       // Resolve the shared RPC immediately with an explicit failure, never retry
       // a mutation whose request might already have reached the controller.
-      response = { requestId: command.requestId, success: false,
-        error: `${error instanceof SecurityError ? 'Encrypted local command failed' : error instanceof Error ? error.message : 'Local request failed'}. Delivery may be uncertain; refresh before retrying.`,
-        ...(error instanceof SecurityError && /^[a-z][a-z0-9_]{0,63}$/.test(error.code) ? { data: { code: error.code } } : {}) };
+      console.debug('Command failed', command.type, error);
+      response = { requestId: command.requestId, success: false, ...commandFailure(error) };
     }
     this.owner.deliver(this.channel, { type: 'command_response', response });
   }
@@ -156,10 +156,12 @@ export class LocalBrowserClient implements MessageClient {
     const legacySummary = command.type === 'get_attention_summary' && 'bridgeId' in command.payload && command.payload.bridgeId === this.boot.bridgeId;
     const unsupportedSummary = (): CommandResponse => ({ requestId: command.requestId, success: false,
       error: 'Encrypted request rejected', data: { code: 'invalid_command' } });
+    let sent = false;
     try {
       this.admit(options);
       await this.ensureReady();
       this.admit(options);
+      sent = true;
       const channel = `local-http:${this.boot.bridgeId}`;
       const reply = await this.securityRuntime!.request(this.boot.bridgeId, channel,
         { kind: 'command', requestId: command.requestId, command: command.type, sessionId: 'sessionId' in command.payload ? String(command.payload.sessionId) : null },
@@ -168,8 +170,11 @@ export class LocalBrowserClient implements MessageClient {
       if (legacySummary && reply && typeof reply === 'object' && !Array.isArray(reply) && reply.status === 400
         && reply.body && typeof reply.body === 'object' && !Array.isArray(reply.body) && reply.body.code === 'invalid_command') return unsupportedSummary();
       if (isEpochChangedReply(reply)) throw new SecurityError('epoch_changed', 'ftown restarted; refresh encrypted state before trying a new action');
+      const refusal = reply && typeof reply === 'object' && !Array.isArray(reply) && reply.body && typeof reply.body === 'object' && !Array.isArray(reply.body) ? reply.body : null;
+      if (refusal?.outcomeUnknown === true || refusal?.code === 'outcome_unknown') throw new SecurityError('outcome_unknown', 'The computer failed after it had begun');
       throw new SecurityError('permission_denied', 'Encrypted local command was rejected');
     } catch (error) {
+      if (!sent) markNeverSent(error);
       if (legacySummary && error instanceof LocalAccessError && error.status === 400 && error.code === 'invalid_command') return unsupportedSummary();
       // The event poll owns connection health. A single rejected, cancelled or
       // timed-out command must not disconnect the bridge and replay dashboard reads.
