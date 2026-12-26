@@ -3,12 +3,13 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
-import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
+import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_CLEAN_SINCE, SKILLS_DELETE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
 import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
   skillRecoveredText, type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import { shortNames } from "@/lib/short-names";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 import { SkillDeleteDialog, type DeleteTarget } from "./SkillDeleteDialog";
+import { SkillCleanDialog, type CleanTarget } from "./SkillCleanDialog";
 import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
 import { isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
 import { EarlierVersions, formatBytes, RemovedSkills, useBackups, useTurns } from "./SkillVersions";
@@ -64,7 +65,7 @@ function StateLabel({ many, ...stated }: Stated & { /** Letters instead of words
 
 /** From this many computers on a column has room for a sign only. */
 const MANY = 4;
-const SIGNS: ReadonlyArray<[mark: string, text: string]> = [["✓", "OK"], ["≠", "Differs; the letter is the version"], ["–", "Missing"], ["!", "Broken"], ["?", "Not compared"], ["·", "Not known"]];
+const SIGNS: ReadonlyArray<[mark: string, text: string]> = [["✓", "OK"], ["≠", "Differs; the letter is the version"], ["–", "Not there"], ["!", "Broken"], ["?", "Not compared"], ["·", "Not known"]];
 /** What the signs in these rows mean. A screen reader reads the words in each cell instead. */
 function Signs({ rows, shown }: { rows: readonly SkillRow[]; shown: readonly SkillComputer[] }) {
   const ids = new Set(shown.map(computer => computer.id));
@@ -93,6 +94,12 @@ const nameIn = (known: readonly SkillsComputer[]) => (id: string) => known.find(
 /** Why a skill that ftown does not share cannot be deleted on a computer now. */
 function deleteBlocked(computer: SkillsComputer | undefined): string | undefined {
   return blockedReason(computer) ?? (computer && isOlder(computer.version, SKILLS_DELETE_SINCE) ? `${computer.name} needs ftown ${SKILLS_DELETE_SINCE} or later to delete a skill that is not shared (it has ${computer.version}). Update it in Computers.` : undefined);
+}
+
+/** Why earlier versions cannot be cleaned up on a computer now. */
+function cleanBlocked(computer: SkillsComputer): string | undefined {
+  if (!computer.ready) return "Offline or not connected.";
+  return blockedReason(computer) ?? (isOlder(computer.version, SKILLS_CLEAN_SINCE) ? `Needs ftown ${SKILLS_CLEAN_SINCE} or later (it has ${computer.version}). Update it first, in Computers.` : undefined);
 }
 
 function SkillActions({ cell, computer, name, synced, act, erase }: { /** Deletes a skill that is not shared. */ erase: () => void; cell: SkillCell; computer: SkillsComputer; name: string; synced: SkillAction["synced"]; act: (action: SkillAction) => void }) {
@@ -220,6 +227,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const [action, setAction] = useState<SkillAction | null>(null);
   /** A skill that is not shared, and the computers chosen at first. */
   const [erasing, setErasing] = useState<{ name: string; targets: DeleteTarget[]; initial: string[]; keeps: string[] } | null>(null);
+  const [cleaning, setCleaning] = useState(false);
   /** The skill that was changed last: the list follows it until every computer that is there has it. */
   const [follow, setFollow] = useState<{ name: string; ended: boolean } | null>(null);
   const [rounds, setRounds] = useState(0);
@@ -271,7 +279,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   }, [underway, loading, rounds]);
   const differs = listed.filter(row => row.differs).length;
   // A removed skill leaves the list, and its details with it.
-  const vanished = openKey !== null && !open && !loading && !action && !erasing;
+  const vanished = openKey !== null && !open && !loading && !action && !erasing && !cleaning;
   useEffect(() => { if (vanished) { setOpenKey(null); if (!document.activeElement || document.activeElement === document.body) heading.current?.focus(); } }, [vanished]);
   const questions = all.filter(row => questionsOf(row).length > 0);
   const asked = new Set(questions.map(row => row.name));
@@ -361,10 +369,13 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                 })}
               </tbody>)}
             </table></>}
-        {!filtered && <RemovedSkills kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
+        {!filtered && <RemovedSkills clean={() => setCleaning(true)} kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
       </div>
       {open && <SkillDetails row={open} computers={computers} known={known} kept={kept} later={later} fresh={taken} send={send} act={setAction} erase={id => erase(open, id)} close={closeDetails} />}
     </div>
+    {cleaning && <SkillCleanDialog targets={known.map((computer): CleanTarget => { const own = kept.known.find(({ id }) => id === computer.id); return { id: computer.id, name: computer.name, bytes: own?.answer.bytes, blocked: cleanBlocked(computer) }; }).filter(target => target.blocked || target.bytes !== 0)}
+      alsoOn={(name, id) => all.filter(row => row.name === name && !isManaged(row.source)).flatMap(row => row.cells.filter(cell => cell.computerId !== id && cell.copies.some(copy => copy.hash)).map(cell => nameIn(known)(cell.computerId)))}
+      size={formatBytes} send={send} changed={() => void refresh(true)} close={() => setCleaning(false)} />}
     {erasing && <SkillDeleteDialog key={erasing.name} {...erasing} targets={erasing.targets.map(target => { const computer = known.find(candidate => candidate.id === target.id); return { ...target, blocked: deleteBlocked(computer) }; })}
       away={computers.filter(computer => computer.status === "offline" && !erasing.targets.some(target => target.id === computer.id)).map(computer => computer.name)} send={send} changed={() => void refresh(true)}
       close={() => { setErasing(null); requestAnimationFrame(() => { if (!document.activeElement || document.activeElement === document.body) heading.current?.focus(); }); }} />}

@@ -4,7 +4,7 @@ import { apiResponse, loadPointer } from './cli-client.js';
 import { localSyncSchema, SKILLS_SYNC_PATH, SKILLS_SYNC_SINCE, syncResultSchema } from './skill-sync-protocol.js';
 import { newestCopy, SKILL_UNFINISHED_TEXT, skillSyncPlanText, skillDoneText, skillRecoveredText, skillStepText, SKILL_BACKUP_TEXT } from './skills-matrix.js';
 import { errorText, skillsUsage, type SkillsAsk } from './skills-cli.js';
-import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
+import { plainText, SKILL_NAME_CHARS, SKILLS_BACKUPS_SINCE, skillBackupsSchema, skillChangeSchema, skillCleanSchema, SKILLS_CLEAN_SINCE, type SkillCleanAnswer, type SkillCleanReason, skillDiffSchema, SKILLS_CHANGE_PATH, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillDiffAnswer } from './skills-protocol.js';
 
 interface Options { /** Where it runs; null: here. */ target: string | null; /** For diff: the computer to compare with. */ against: string | null; request: SkillChangeRequest; dryRun: boolean; yes: boolean; json: boolean }
 
@@ -23,6 +23,7 @@ function parse(raw: string[], cwd: string): Options {
       if (!given || given.startsWith('--')) throw new Error(`${name} needs a value`);
       return given;
     };
+    if (rest[index] === '--' && action === 'backups') { names.push(...rest.slice(index + 1)); break; }
     if (rest[index] === '--json') options.json = true;
     else if (rest[index] === '--dry-run' && changes) options.dryRun = true;
     else if (rest[index] === '--yes' && changes) options.yes = true;
@@ -120,11 +121,12 @@ export function diffLines(diff: SkillDiffAnswer): string {
   return lines.join('\n');
 }
 
-export function backupLines({ name, skills, bytes, versions, more, links }: SkillBackupsAnswer, target: string | null, nameOf: (id: string) => string): string {
+export function backupLines({ name, skills, bytes, versions, more, links, folders }: SkillBackupsAnswer, target: string | null, nameOf: (id: string) => string): string {
   const on = target === null ? '' : ` --on ${target}`;
   if (!name) return skills.length ? [...skills.map(skill => `${skill.name}: ${skill.count} earlier version${skill.count === 1 ? '' : 's'}${day(skill.at, 'the last from')}${skill.here ? '' : '; the skill is not here any more'}`),
-    '', `All of them take ${size(bytes)} in ~/.ftown/skill-backups. ftown deletes none.`, `Look at them: ftown skills backups <name>${on}`].join('\n') : 'No earlier versions of any skill.';
-  const gone = links?.length ? ['', 'Deleted links; what they led to was not touched:', ...links.map(({ path, link, at }) => `  ${stamp(at)}  ${path} -> ${link}`)] : [];
+    '', `All of them take ${size(bytes)} in ~/.ftown/skill-backups. ftown deletes none by itself.`, `Clean up: ftown skills backups clean --older-than-30-days | --keep-newest | --all${on}`, `Look at them: ftown skills backups <name>${on}`].join('\n') : 'No earlier versions of any skill.';
+  const gone = [...links?.length ? ['', 'Deleted links; what they led to was not touched:', ...links.map(({ path, link, at }) => `  ${stamp(at)}  ${path} -> ${link}`)] : [],
+    ...folders?.length ? ['', 'Folders without a readable SKILL.md; ftown cannot bring them back:', ...folders.map(({ path, at, bytes }) => `  ${stamp(at)}  ${size(bytes)}  ${path}`)] : []];
   if (!versions.length) return [`No earlier versions of ${name}.`, ...gone].join('\n');
   const usable = versions.find(version => !version.current), deleted = versions.find(version => version.places);
   return [`Earlier versions of ${name}, newest first:`, ...versions.flatMap(({ id, at, action, by, files, bytes, current }) => [
@@ -180,8 +182,90 @@ async function askOnTerminal(question: string): Promise<boolean> {
   try { return /^y(es)?$/i.test((await terminal.question(`${question} [y/N] `)).trim()); } finally { terminal.close(); }
 }
 
+const CLEAN_CHOICES = { '--older-than-30-days': 'older', '--keep-newest': 'previous', '--all': 'all' } as const;
+const CLEAN_REASONS: Record<SkillCleanReason, string> = { change: 'an unfinished or undone change needs it', question: 'you still have to choose between two versions of the skill', linked: 'a skill on this computer is a link into it', newest: 'the newest version', recent: 'not older than 30 days' };
+const units = ({ count, bytes }: { count: number; bytes: number }) => `${count} earlier version${count === 1 ? '' : 's'}, ${size(bytes)}`;
+
+export function cleanLines(plan: SkillCleanAnswer): string {
+  const lines: string[] = [], { goes, choices, last, lastTotal, lastKept, rest, other, more } = plan;
+  const listed = (skills: ReadonlyArray<{ name: string; count: number; bytes: number }>) => skills.map(skill => `  ${skill.name}: ${units(skill)}`);
+  if (goes.count) lines.push(`${plan.done ? 'Deleted' : 'This deletes'} ${units(goes)}:`, ...listed(plan.skills), ...more.count ? [`  … and ${units(more)}`] : []);
+  else lines.push(plan.what === 'older' ? 'Nothing that may go is older than 30 days.' : plan.what === 'previous' ? 'There is only the newest version of each skill.' : 'Nothing goes with this choice alone.');
+  if (rest.count) lines.push('', `${plan.done ? 'Also deleted' : 'Also goes'}, left by a clean-up that was interrupted: ${size(rest.bytes)}`);
+  if (lastKept.count) {
+    const stays = last.filter(skill => !skill.chosen), named = stays.reduce((count, skill) => count + skill.count, 0);
+    lines.push('', `The last copies of skills that are not on this computer any more stay (${units(lastKept)}):`,
+      ...stays.map(skill => `  ${skill.name}: ${size(skill.bytes)}${day(skill.at, 'from')}${skill.skill ? '' : '; no readable SKILL.md, so ftown cannot bring it back'}${skill.undone ? '; kept when a change was undone' : ''}`), ...named < lastKept.count ? [`  … and ${lastKept.count - named} more`] : [],
+      'To delete them too: --last <skill>,… or --last-copies');
+  }
+  if (lastTotal.count > lastKept.count) lines.push('', `${plan.done ? 'Among them were' : 'Among them are'} the last copies of ${last.filter(skill => skill.chosen).map(skill => skill.name).join(', ')}.`);
+  for (const { reason, skills, ...amount } of plan.kept) lines.push('', `Stays, ${CLEAN_REASONS[reason]}: ${units(amount)}`, ...reason === 'newest' || reason === 'recent' ? [] : skills.map(({ name, path }) => `  ${name}${path ? ` (${path})` : ''}`));
+  if (other) lines.push('', `Not made by ftown, stays: ${size(other)}`);
+  if (!plan.done && !goes.count && Object.values(choices).some(({ count }) => count)) lines.push('', ...Object.entries(CLEAN_CHOICES).filter(([, what]) => choices[what].count).map(([option, what]) => `${option} would delete ${units(choices[what])}.`));
+  return lines.join('\n');
+}
+
+/** `ftown skills backups clean`: deletes earlier versions for good. */
+async function runClean(raw: string[], deps: { ask?: SkillsAsk; confirm?: (question: string) => Promise<boolean> }, out: (text: string) => void, err: (text: string) => void): Promise<number> {
+  const request: SkillChangeRequest = { action: 'clean', name: '' };
+  let target: string | null = null, dryRun = false, yes = false, json = false;
+  try {
+    for (let index = 0; index < raw.length; index++) {
+      const [name, inline] = raw[index].split(/=(.*)/s);
+      const value = () => { const given = inline ?? raw[++index]; if (!given || given.startsWith('--')) throw new Error(`${name} needs a value`); return given; };
+      if (Object.hasOwn(CLEAN_CHOICES, raw[index])) {
+        if (request.what) throw new Error(`Use one of ${Object.keys(CLEAN_CHOICES).join(', ')}`);
+        request.what = CLEAN_CHOICES[raw[index] as keyof typeof CLEAN_CHOICES];
+      } else if (raw[index] === '--json') json = true;
+      else if (raw[index] === '--dry-run') dryRun = true;
+      else if (raw[index] === '--yes') yes = true;
+      else if (name === '--on') { if (target) throw new Error('Use --on once'); target = value(); }
+      else if (raw[index] === '--last-copies') request.last = 'all';
+      else if (name === '--last') { const names = value().split(',').map(item => item.trim()).filter(Boolean); if (request.last !== 'all') request.last = [...new Set([...request.last ?? [], ...names])]; }
+      else throw new Error(raw[index].startsWith('-') ? `Unknown option ${raw[index]} for backups clean` : `Expected no name after "backups clean". For the earlier versions of a skill that is called "clean": ftown skills backups -- clean`);
+    }
+    if (!request.what) throw new Error(`Say what goes: --older-than-30-days, --keep-newest (all but the newest version of each skill) or --all. Nothing was deleted. For the earlier versions of a skill that is called "clean": ftown skills backups -- clean`);
+  } catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); return 1; }
+  const where = target ?? 'The bridge of this computer';
+  try {
+    const pointer = deps.ask ? null : loadPointer();
+    const ask: SkillsAsk = deps.ask ?? ((method, path, body) => apiResponse(pointer!, method, path, body));
+    const send = async (body: SkillChangeRequest): Promise<SkillCleanAnswer> => {
+      const answer = target === null ? await ask('POST', SKILLS_CHANGE_PATH, body) : await ask('POST', '/api/peers/http', { bridge: target, method: 'POST', path: SKILLS_CHANGE_PATH, body, timeoutMs: 60_000 });
+      if (answer.status === 403) throw new Error(`${where} does not accept this: its ftown is older than ${SKILLS_CLEAN_SINCE}, or it does not let this computer make changes`);
+      const text = answer.status === 200 ? '' : errorText(answer.body, answer.status);
+      if (text === 'Invalid skills request') throw new Error(`${where} cannot clean up yet: its ftown is older than ${SKILLS_CLEAN_SINCE}. Update it first`);
+      if (text) throw new Error(text);
+      const parsed = skillCleanSchema.safeParse(answer.body);
+      if (!parsed.success || parsed.data.what !== request.what) throw new Error('Invalid skills answer');
+      return parsed.data;
+    };
+    const plan = await send(request);
+    const unknown = Array.isArray(request.last) ? request.last.filter(name => !plan.last.some(skill => skill.chosen && skill.name.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase())) : [];
+    // With a long list some are not named in the answer.
+    if (unknown.length && plan.last.reduce((count, skill) => count + skill.count, 0) >= plan.lastTotal.count) throw new Error(`There is no last copy of ${unknown.join(', ')} to delete. Nothing was deleted`);
+    if (!json) out(cleanLines(plan));
+    if (!plan.goes.count && !plan.rest.count) { if (json) out(JSON.stringify(plan, null, 2)); return 0; }
+    if (dryRun) { out(json ? JSON.stringify(plan, null, 2) : '\nNothing was deleted (--dry-run).'); return 0; }
+    if (!json) out('\nThis cannot be undone: ftown keeps no other copy.');
+    if (!yes) {
+      const confirm = deps.confirm ?? (!deps.ask && !json && process.stdin.isTTY ? askOnTerminal : undefined);
+      if (!confirm) { if (json) out(JSON.stringify(plan, null, 2)); err('Nothing was deleted. Look at the plan, then use --yes.'); return 1; }
+      if (!await confirm(`Delete ${units(plan.goes)}${target === null ? '' : ` on ${target}`} for good?`)) { err('Nothing was deleted.'); return 1; }
+    }
+    const done = await send({ ...request, ...(plan.before !== undefined && { before: plan.before }), expect: plan.digest });
+    if (!done.done) throw new Error('Nothing was deleted; look at the plan again');
+    const failed = done.failed ?? [];
+    if (json) out(JSON.stringify(done, null, 2));
+    else out(`\n${failed.length ? 'Done, but not everything could be deleted.' : `Deleted: ${units(done.goes)}.`}${done.freeing ? ' The room gets free in the next moments.' : ''}`);
+    for (const { path, text } of failed) err(`  ${path}: ${text}`);
+    return failed.length ? 1 : 0;
+  } catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); return 1; }
+}
+
 export async function runSkillChange(raw: string[], deps: { ask?: SkillsAsk; cwd?: string; confirm?: (question: string) => Promise<boolean> },
   out: (text: string) => void, err: (text: string) => void): Promise<number> {
+  if (raw[0] === 'backups' && raw[1] === 'clean') return runClean(raw.slice(2), deps, out, err);
   let options: Options;
   try { options = parse(raw, deps.cwd ?? process.cwd()); }
   catch (error) { err(`ftown skills: ${error instanceof Error ? error.message : String(error)}`); err(skillsUsage); return 1; }

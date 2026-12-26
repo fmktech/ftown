@@ -18,7 +18,7 @@ export async function network(t: TestContext, ...ids: string[]) {
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
   /** Lets a test change something between two pages of a list. */
-  const hooks: { asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; packed?: (from: string, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
+  const hooks: { /** A clean-up has the lock and is about to read, or has read, the open questions. */ questions?: (id: string, when: 'before' | 'after') => Promise<void>; /** A look that may write a new edit has begun. */ looking?: (id: string) => void; asked?: (from: string, body: SyncRequest, to: string) => Promise<void>; answered?: (from: string, body: SyncRequest, /** Can be changed. */ answer: any, to: string) => void; packed?: (from: string, to: string) => void; /** While a change is made. */ step?: (id: string, step: string) => void | Promise<void> } = {};
   /** Computers that are paired no more. */ const gone = new Set<string>();
   const make = async (id: string) => {
     const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-net-')));
@@ -29,6 +29,9 @@ export async function network(t: TestContext, ...ids: string[]) {
     const boot = () => {
       const sharing = createSkillSharing({ ...scan, settleMs: 0, checkpoint: step => hooks.step?.(id, step) }), { pack } = sharing.sync;
       sharing.sync.pack = (name, hash, to) => { hooks.packed?.(id, to); return pack(name, hash, to); };
+      const { clean } = sharing, { current } = sharing.sync;
+      sharing.clean = (request, asked) => clean(request, async () => { await hooks.questions?.(id, 'before'); const names = await asked!(); await hooks.questions?.(id, 'after'); return names; });
+      sharing.sync.current = edits => { if (edits !== 'look') hooks.looking?.(id); return current(edits); };
       const sync = createSkillSync({ bridgeId: id, home, sharing, ...limits,
         peers: { list: () => ids.filter(other => other !== id && !gone.has(other)).map(other => ({ bridgeId: other, label: other })), allowed: async () => async () => {},
           connect: async peer => !away.has(id) && !away.has(peer.bridgeId), linked: peer => !away.has(id) && !away.has(peer.bridgeId), turn: () => () => {},
