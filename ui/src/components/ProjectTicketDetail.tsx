@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Command, CommandResponse, Session } from "@/types";
+import type { WriteField } from "./WriteNotice";
 import { ProjectIcon } from "./ProjectIcon";
 import "./project-tickets.css";
 
@@ -29,9 +30,16 @@ type Props = {
   columnNames: ReadonlyMap<string, string>;
   editable: boolean;
   online: boolean;
+  connection?: number;
   error: string;
+  notice?: React.ReactNode;
+  idFor: (before: string | null) => string;
+  /** The field of this ID was emptied. */
+  giveUp: (id: string | null) => void;
   send: (cmd: Command) => Promise<CommandResponse>;
-  change: (payload: Record<string, unknown>) => Promise<boolean>;
+  change: (payload: Record<string, unknown>, field?: WriteField) => Promise<boolean>;
+  /** Told of every comment that the computer has. */
+  seen: (rows: { id: string; text: string }[]) => void;
   close: () => void;
 };
 type TicketComment = { id: string; text: string; author: string; createdAt: string };
@@ -43,7 +51,7 @@ function readPage(data: unknown) {
   return { comments: page.comments, nextAfter: page.nextAfter };
 }
 
-export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, send, change, error, close }: Props) {
+export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, sessionById, openTicket, openSession, project, bridgeNames, editable, online, connection = 0, send, change, error, notice, idFor, giveUp, seen, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState<{title?: string; body?: string; assignee?: TicketAssignee}>({});
   const [comment, setComment] = useState("");
@@ -54,6 +62,14 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
   const generation = useRef(0);
   const [subtask, setSubtask] = useState("");
   const subtaskId = useRef<string | null>(null);
+  const typed = useRef({ comment, subtask });
+  typed.current = { comment, subtask };
+  const fields = useMemo<Record<"comment" | "subtask", WriteField>>(() => ({
+    comment: { text: () => typed.current.comment.trim(), clear: () => setComment("") },
+    subtask: { text: () => typed.current.subtask.trim(), clear: () => setSubtask("") },
+  }), []);
+  const seenNow = useRef(seen);
+  seenNow.current = seen;
   const parent = tickets.find(t => t.id === ticket.parentTicketId);
   const subtasks = tickets.filter(t => t.parentTicketId === ticket.id);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -72,7 +88,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
   useEffect(() => {
     const el = dialog.current;
     el?.showModal();
-    return () => el?.close();
+    return () => { typed.current = { comment: "", subtask: "" }; el?.close(); };
   }, []);
   const load = useCallback(async (after?: number) => {
     const request = ++generation.current;
@@ -88,6 +104,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
       if (page.nextAfter !== undefined && (page.nextAfter === after || !page.comments.length)) throw Error("Invalid comment cursor");
       setComments(previous => after === undefined ? page.comments : [...previous, ...page.comments]);
       setNextAfter(page.nextAfter);
+      seenNow.current(page.comments);
     } catch (cause) {
       if (request === generation.current) setCommentsError(cause instanceof Error ? cause.message : "Could not load comments");
     } finally { if (request === generation.current) setLoading(false); }
@@ -96,7 +113,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
     if (online) void load();
     else setLoading(false);
     return () => { generation.current++; };
-  }, [load, ticket.commentCount, online, refresh]);
+  }, [load, ticket.commentCount, online, refresh, connection]);
   return <dialog ref={dialog} aria-labelledby="ticket-detail-heading" className="computers-dialog ticket-detail"
     onCancel={event => { event.preventDefault(); close(); }}>
     <header className="ticket-detail-header">
@@ -111,6 +128,7 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
       </div>
       <button className="btn-ghost ticket-close" aria-label="Close ticket" onClick={close}>×</button>
     </header>
+    {notice}
     <div className="ticket-detail-content">
       {!online && <p role="status" className="text-xs">Home computer offline · read-only</p>}
       {error && <p role="alert">{error}</p>}
@@ -146,13 +164,11 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
         <form className="flex gap-2" onSubmit={async event => {
           event.preventDefault();
           if (!subtask.trim()) return;
-          subtaskId.current ??= crypto.randomUUID();
-          if (await change({ action: "create_ticket", ticketId: subtaskId.current, parentTicketId: ticket.id, title: subtask.trim() })) {
-            subtaskId.current = null; setSubtask("");
-          }
+          subtaskId.current = idFor(subtaskId.current);
+          await change({ action: "create_ticket", ticketId: subtaskId.current, parentTicketId: ticket.id, title: subtask.trim() }, fields.subtask);
         }}>
           <input aria-label="Subtask title" placeholder="Subtask title" maxLength={512} className="ticket-input" disabled={!editable}
-            value={subtask} onChange={e => { subtaskId.current = null; setSubtask(e.target.value); }} />
+            value={subtask} onChange={e => { if (!e.target.value.trim()) { giveUp(subtaskId.current); subtaskId.current = null; } setSubtask(e.target.value); }} />
           <button className="btn-ghost shrink-0" disabled={!editable || !subtask.trim()}>Add subtask</button>
         </form>
       </section>
@@ -179,15 +195,13 @@ export function ProjectTicketDetail({ discussion, ticket, tickets, columnNames, 
         <form onSubmit={async event => {
           event.preventDefault();
           if (!comment.trim() || !validComment) return;
-          commentId.current ??= crypto.randomUUID();
-          if (await change({ action: "add_ticket_comment", ticketId: ticket.id, commentId: commentId.current, text: comment.trim() })) {
-            commentId.current = null;
-            setComment("");
+          commentId.current = idFor(commentId.current);
+          if (await change({ action: "add_ticket_comment", ticketId: ticket.id, commentId: commentId.current, text: comment.trim() }, fields.comment)) {
             setRefresh(value => value + 1);
           }
         }}>
           <textarea aria-label="New comment" className="ticket-input" rows={2} placeholder="Write a comment…" value={comment} disabled={!editable}
-            onChange={event => { setComment(event.target.value); commentId.current = null; }} />
+            onChange={event => { if (!event.target.value.trim()) { giveUp(commentId.current); commentId.current = null; } setComment(event.target.value); }} />
           {!validComment && <p role="alert">Comment exceeds 8 KiB.</p>}
           <button className="btn-ghost mt-1" disabled={!editable || !validComment || !comment.trim()}>Add comment</button>
         </form>

@@ -1,3 +1,4 @@
+import { ConnectionProblem } from './connection-problem';
 import { ENROLLMENT_CAPABILITY_REQUEST, type EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { BrowserSession, SessionSocket } from '../../../../bridge/src/workspace/pq/session-client';
 import { RelayAuthorizationError } from '../../../../bridge/src/workspace/pq/relay-client';
@@ -7,14 +8,29 @@ import { openDirectCarrier } from './direct-carrier';
 
 const STABLE_RELAY_MS = 60_000;
 const MAX_RELAY_BACKOFF_MS = 5 * 60_000;
+/**
+ * An interrupted direct connection has this long to answer once the computer has answered over the relay. Without that answer the
+ * computer itself is away: changing would only lose the input that is already on its way, so there is a longer limit.
+ */
+export const INTERRUPTED_WITH_RELAY_MS = 3_500;
+export const INTERRUPTED_MAX_MS = 30_000;
+/** Without a relay, a direct connection that is just being prepared has this long to get ready before the relay is dialled again. */
+export const PREPARE_ALONE_MS = 3_000;
 
 export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
 export function workspaceDashboardTransport(initial: DeviceConnection, signal: AbortSignal, options: {
   reconnect(): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void; unavailable(): void;
-  /** Runs `change` once typed input has arrived over the old connection, and keeps newer input back for the new one. */
-  handover?(change: () => void): Promise<void>;
+  /**
+   * Opens what the terminals need over a proven direct connection while the relay still carries them, so that the change itself is
+   * short. Rejects when it cannot be opened; it is then dropped and the relay stays.
+   */
+  prepare?(socket: (pairId: string) => WebSocketLike): Promise<void>;
+  /** Runs `change` once typed input has arrived over the old connection, and keeps newer input back for the new one. Without a call the old one stays. */
+  handover?(change: () => void, usable: () => boolean): Promise<void>;
+  /** True: the direct connection is silent and may come back. False: it answered again. When it ends instead, `changed` follows. */
+  interrupted?(silent: boolean): void;
 }) {
   let relay: DeviceConnection | undefined;
   let direct: BrowserSession | undefined;
@@ -22,6 +38,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   let approval: { id: string; session: BrowserSession } | undefined;
   let busy = false, retryMs = 1000, hostOnly = true;
   let restoreRelay = false;
+  let preparing: BrowserSession | undefined;
   // Each relay dial mints a broker token. A relay that drops soon after it opened (a suspended phone, a
   // refused stream) must not reset the backoff, or reconnects run at network speed.
   let relayOpenedAt = 0, relayBackoffMs = 0, shortDrops = 0;
@@ -37,7 +54,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     }, Math.max(0, Math.min(unlockUntil - Date.now(), 0x7fffffff)));
   };
   scheduleUnlockExpiry();
-  const sockets = new Set<() => void>();
+  /** The open sockets by what closes them, each with the session that carries it. */
+  const sockets = new Map<() => void, BrowserSession>();
   const current = () => {
     const session = direct ?? relay?.session;
     if (!session?.unlockState.unlocked) throw new Error('Workspace session unavailable');
@@ -49,8 +67,42 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     dueAt = Date.now() + ms;
     if (!signal.aborted) timer = setTimeout(recover, ms);
   };
+  /** A direct connection from which nothing arrives. `relayed`: when the computer answered over the relay during this silence. */
+  let silence: { since: number; relayed?: number; timer?: ReturnType<typeof setTimeout> } | undefined;
+  const endSilence = () => { clearTimeout(silence?.timer); silence = undefined; };
+  /** Ends a silent direct connection once its time is over. */
+  const limitSilence = () => {
+    if (!silence) return;
+    clearTimeout(silence.timer);
+    const max = silence.since + INTERRUPTED_MAX_MS;
+    const left = Math.min(max, relay && silence.relayed !== undefined ? silence.relayed + INTERRUPTED_WITH_RELAY_MS : max) - Date.now();
+    if (left <= 0) direct?.close(); else silence.timer = setTimeout(limitSilence, left);
+  };
+  const reachedOverRelay = (during: typeof silence) => {
+    if (!silence || silence !== during) return;
+    silence.relayed = Date.now();
+    limitSilence();
+  };
+  const interrupt = (session: BrowserSession) => {
+    if (direct !== session || silence || signal.aborted) return;
+    const started = silence = { since: Date.now() };
+    options.interrupted?.(true);
+    limitSilence();
+    relay?.session.ping().then(() => reachedOverRelay(started), () => undefined);
+    // Only an answer proves that it is alive: the browser's own state can say so before anything arrives.
+    session.ping().then(() => {
+      if (direct !== session) return;
+      endSilence();
+      options.interrupted?.(false);
+    }, () => undefined);
+  };
+  const limitPreparation = () => {
+    const alone = preparing;
+    if (alone) setTimeout(() => { if (preparing === alone && !relay) alone.close(); }, PREPARE_ALONE_MS);
+  };
   const adopt = (link: DeviceConnection) => {
     relay = link;
+    reachedOverRelay(silence); // the computer has just proved itself over it
     relayOpenedAt = Date.now();
     link.session.onLocked(options.locked);
     link.session.onClose(() => {
@@ -61,6 +113,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       relayBackoffMs = shortDrops <= 1 ? 0 : Math.min(MAX_RELAY_BACKOFF_MS, 1000 * 2 ** (shortDrops - 2));
       restoreRelay = true; retryMs = 1000;
       if (!direct) options.changed('Reconnecting');
+      limitPreparation();
       schedule(relayBackoffMs);
     });
   };
@@ -92,18 +145,25 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         next.onClose(() => {
           ended = true;
           if (direct !== next || signal.aborted) return;
-          direct = undefined; options.changed(relay ? 'Encrypted relay' : 'Reconnecting'); schedule(1000);
+          direct = undefined; endSilence();
+          options.changed(relay ? 'Encrypted relay' : 'Reconnecting'); schedule(1000);
         });
+        if (options.prepare) {
+          preparing = next;
+          if (!relay) limitPreparation();
+          try { await options.prepare(pairId => socketOver(next, pairId)); } catch (error) { next.close(); throw error; } finally { preparing = undefined; }
+        }
         const change = () => {
           if (ended) return;
           if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
           direct = next; hostOnly = true;
           next.onLocked(options.locked);
-          for (const close of [...sockets]) close();
+          for (const [close, session] of [...sockets]) if (session !== next) close();
           options.changed('Direct connection');
+          carrier.onInterrupted(() => interrupt(next));
         };
-        if (options.handover) await options.handover(change); else change();
-        if (direct !== next) { if (signal.aborted) return; throw new Error('Direct connection ended before use'); }
+        if (options.handover) await options.handover(change, () => !ended && !signal.aborted && next.unlockState.unlocked); else change();
+        if (direct !== next) { next.close(); if (signal.aborted) return; throw new Error('Direct connection ended before use'); }
       }
       retryMs = 1000;
     } catch (error) {
@@ -121,12 +181,29 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     // Resuming keeps a pending relay backoff; it only cuts short an idle wait while connected.
     else schedule(relay ? 0 : Math.max(0, dueAt - Date.now()));
   };
+  const socketOver = (session: BrowserSession, pairId: string): WebSocketLike => {
+    let inner: SessionSocket | undefined;
+    let state = 0;
+    const finish = () => { if (state === 3) return; state = 3; sockets.delete(finish); inner?.close(); socket.onclose?.({}); };
+    const socket: WebSocketLike = { get readyState() { return state; }, onclose: null, onmessage: null, onopen: null, onerror: null,
+      close: finish, send(data) {
+        if (!inner || state !== 1) throw new Error('Terminal socket closed');
+        void inner.send(data).catch(finish);
+      } };
+    sockets.set(finish, session);
+    void session.openSocket(pairId).then(open => {
+      if (state === 3) { open.close(); return; }
+      inner = open; state = 1; open.onClose(finish); open.onMessage(data => socket.onmessage?.({ data }));
+      if (state === 1) socket.onopen?.({});
+    }).catch(finish);
+    return socket;
+  };
   adopt(initial);
   window.addEventListener('online', wake);
   window.addEventListener('pageshow', wake);
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
-    clearTimeout(timer); clearTimeout(unlockTimer); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    clearTimeout(timer); clearTimeout(unlockTimer); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);
@@ -144,42 +221,25 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     async enrollment(packet: EnrollmentRequest, requestSignal: AbortSignal) {
       const session = packet.op === 'approve' && approval?.id === packet.challengeId ? approval.session : current();
       if (packet.op === 'approve' || packet.op === 'cancel') approval = undefined;
-      if (!session.unlockState.unlocked) throw new Error('Unlock the workspace to manage devices.');
+      if (!session.unlockState.unlocked) throw new ConnectionProblem('Unlock the workspace to manage devices.');
       if (packet.op === 'create') {
         // Older bridges reject an unknown RPC path at the framing layer.
         const probe = await session.rpc('envelope', ENROLLMENT_CAPABILITY_REQUEST, requestSignal);
         if (probe.status !== 200 || (probe.body as { enrollment?: number } | undefined)?.enrollment !== 1) {
-          throw new Error('Update the workspace writer to invite devices from the dashboard.');
+          throw new ConnectionProblem('Update the workspace writer to invite devices from the dashboard.');
         }
       }
       const reply = await session.rpc('enrollment', packet, requestSignal);
-      if (reply.status === 409) throw new Error('This installation already has a different enrollment. Open its original workspace profile or pair a separate browser profile.');
-      if (reply.status === 429) throw new Error('The writer has too many recent invitations. Try again later.');
-      if (reply.status === 403) throw new Error(packet.op === 'create' ? 'This browser needs invitation permission from the workspace writer.' : 'The writer declined this request. Check the current device request before trying again.');
-      if (reply.status !== 200) throw new Error('The writer could not complete this enrollment action.');
+      if (reply.status === 409) throw new ConnectionProblem('This installation already has a different enrollment. Open its original workspace profile or pair a separate browser profile.');
+      if (reply.status === 429) throw new ConnectionProblem('The writer has too many recent invitations. Try again later.');
+      if (reply.status === 403) throw new ConnectionProblem(packet.op === 'create' ? 'This browser needs invitation permission from the workspace writer.' : 'The writer declined this request. Check the current device request before trying again.');
+      if (reply.status !== 200) throw new ConnectionProblem('The writer could not complete this enrollment action.');
       if (packet.op === 'challenge' && reply.body && typeof reply.body === 'object' && 'challengeId' in reply.body && typeof reply.body.challengeId === 'string') {
         approval = { id: reply.body.challengeId, session };
       }
       return reply.body;
     },
-    socket(pairId: string): WebSocketLike {
-      let inner: SessionSocket | undefined;
-      let state = 0;
-      const finish = () => { if (state === 3) return; state = 3; sockets.delete(finish); inner?.close(); socket.onclose?.({}); };
-      const socket: WebSocketLike = { get readyState() { return state; }, onclose: null, onmessage: null, onopen: null, onerror: null,
-        close: finish, send(data) {
-          if (!inner || state !== 1) throw new Error('Terminal socket closed');
-          void inner.send(data).catch(finish);
-        } };
-      const session = current();
-      sockets.add(finish);
-      void session.openSocket(pairId).then(open => {
-        if (state === 3) { open.close(); return; }
-        inner = open; state = 1; open.onClose(finish); open.onMessage(data => socket.onmessage?.({ data }));
-        if (state === 1) socket.onopen?.({});
-      }).catch(finish);
-      return socket;
-    },
+    socket(pairId: string): WebSocketLike { return socketOver(current(), pairId); },
   };
 }
 export type WorkspaceDashboardTransport = ReturnType<typeof workspaceDashboardTransport>;

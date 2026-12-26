@@ -15,6 +15,19 @@ export interface TerminalDataHandlers extends TerminalDataEvents {
   onInputEvent?: (event: TerminalInputEvent) => void;
 }
 
+/** Never carries the input itself, so that it can be kept in page state. `waiting`: it is sent only when the person says so. */
+export interface HeldInputView { state: 'holding' | 'waiting'; characters: number; /** The new screen is there, so the person can send it. */ canSend?: boolean }
+
+export interface HeldInputTerminal {
+  /** The whole visible screen as one comparable value, or null while nothing is drawn. */
+  screen(): string | null;
+  /** Calls back once everything handed to the terminal so far is on the screen. */
+  drawn(done: () => void): void;
+  heldInput(view: HeldInputView | null): void;
+  /** Typed input was dropped while the terminal was not attached, so no other handler hears of it. */
+  unsent(): void;
+}
+
 /** How long a connection to a remembered address may take. The address either answers at once or is not reachable from here. */
 export const ADDRESSED_TIMEOUT_MS = 2_500;
 /** Loopback WS rung: TCP connect + hello round-trip budget on 127.0.0.1. */
@@ -60,6 +73,14 @@ export interface TerminalTransportApi {
   getInputNotice?(sessionId: string): TerminalInputNotice | null;
   /** True as soon as all input to this bridge has arrived; false when the connection ended before. */
   inputSettled?(bridgeId: string): Promise<boolean>;
+  /** True once everything the computer had sent to its terminals before this call has been handed on; false when the connection ends before. */
+  outputSettled?(bridgeId: string): Promise<boolean>;
+  /** A terminal for this session is on the page. Input it types while the computer is away is then held, see HeldInput. */
+  showTerminal?(sessionId: string, bridgeId: string, terminal: HeldInputTerminal): () => void;
+  /** Input that waits for the person: its text to look at or copy, sending it, forgetting it. */
+  heldText?(sessionId: string): string;
+  sendHeld?(sessionId: string): void;
+  discardHeld?(sessionId: string): void;
   /** Input was typed while the computer was offline and not attached: `getInputNotice` returns it from now on. */
   noteUnsentInput?(sessionId: string): void;
   /** The person closed the line about lost input. */

@@ -1,5 +1,6 @@
 'use client';
 
+import { connectionProblem, ConnectionProblem } from '@/lib/pq/connection-problem';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { parseWorkspacePairingLink } from '../../../../../bridge/src/workspace/pq/pairing-link';
@@ -13,7 +14,7 @@ const pending = z.object({ status: z.literal('ready'), requestId: z.string(), co
 const review = z.discriminatedUnion('status', [z.object({ status: z.literal('waiting') }), pending,
   z.object({ status: z.literal('approved'), memberId: z.string() })]);
 const challenge = z.object({ challengeId: z.string(), challenge: z.string(), expiresAt: z.number(), credentialIds: z.array(z.string()).min(1) });
-const message = (cause: unknown) => cause instanceof Error ? cause.message : 'Could not reach the workspace writer.';
+const message = (cause: unknown) => connectionProblem(cause, 'Could not reach the computer that manages this workspace. Try again.');
 
 export function InviteDevice({ workspace }: { workspace: WorkspaceDashboard }) {
   const [open, setOpen] = useState(false);
@@ -54,7 +55,7 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
       const url = new URL(created.url);
       const pair = parseWorkspacePairingLink(url.hash, location.origin);
       if (url.origin !== location.origin || url.pathname !== '/workspace/connect' || pair.workspaceId !== workspace.device.workspaceId ||
-        pair.inviteId !== created.inviteId || pair.expiresAt !== created.expiresAt) throw new Error('The invitation does not match this workspace.');
+        pair.inviteId !== created.inviteId || pair.expiresAt !== created.expiresAt) throw new ConnectionProblem('The invitation does not match this workspace.');
       setInvite(created);
       const { default: qrcode } = await import('qrcode-generator');
       const qr = qrcode(0, 'M');
@@ -82,7 +83,7 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
         signal.throwIfAborted();
         if (result.status === 'waiting') { timer = setTimeout(check, 2500); return; }
         if (result.status === 'approved') { setApproved(true); return; }
-        if (result.member.account !== workspace.device.account?.id) throw new Error('This device requested another account.');
+        if (result.member.account !== workspace.device.account?.id) throw new ConnectionProblem('This device requested another account.');
         setCandidate(result);
         const fresh = challenge.parse(await rpc({ op: 'challenge', inviteId, requestId: result.requestId, head: result.head, comparison: result.comparison }, signal));
         signal.throwIfAborted();
@@ -106,12 +107,12 @@ function DeviceInvitation({ workspace, close }: { workspace: WorkspaceDashboard;
     setBusy(true); setError('');
     try {
       const policy = workspace.getRoster().browserDevices;
-      if (!policy || policy.origin !== location.origin) throw new Error('Workspace browser policy changed.');
+      if (!policy || policy.origin !== location.origin) throw new ConnectionProblem('Workspace browser policy changed.');
       const assertion = await confirmWorkspacePasskey({ rpId: policy.rpId, credentialId: credential, challenge: proof.challenge });
       lifetime.current!.signal.throwIfAborted();
       const receipt = await rpc({ op: 'approve', inviteId: invite.inviteId, requestId: candidate.requestId, head: candidate.head,
         comparison: candidate.comparison, challengeId: proof.challengeId, credentialId: credential, assertion });
-      if (z.object({ memberId: z.string() }).parse(receipt).memberId !== candidate.member.id) throw new Error('Could not confirm this device.');
+      if (z.object({ memberId: z.string() }).parse(receipt).memberId !== candidate.member.id) throw new ConnectionProblem('Could not confirm this device.');
       setApproved(true);
     } catch (cause) {
       setError(cause instanceof Error && cause.message === 'passkey_cancelled' ? 'Passkey confirmation cancelled.' : message(cause));

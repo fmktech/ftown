@@ -224,6 +224,8 @@
 }
 .ticket-board-empty { display: grid; justify-items: start; gap: 12px; }
 
+/* These windows scroll as a whole; what became of a change must be seen from every field. */
+.computers-dialog > .ticket-board-notice { position: sticky; top: 0; z-index: 1; margin-bottom: 0; border-radius: 0; background: var(--bg-elevated); }
 .ticket-detail.computers-dialog {
   width: min(40rem, 95vw);
   max-height: 88dvh;

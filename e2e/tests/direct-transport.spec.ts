@@ -69,7 +69,7 @@ test("a disconnected workspace terminal reconnects without replaying offline inp
   });
 });
 
-test("input typed while the computer stands still is reported, and never shown", async ({ page }) => {
+test("input typed while the computer stands still is reported, and does not reach the shell later", async ({ page }) => {
   test.setTimeout(180_000);
   await controlDirect(page, true);
   const name = "Frozen shell " + randomUUID().slice(0, 8);
@@ -94,8 +94,12 @@ test("input typed while the computer stands still is reported, and never shown",
     }
     await expectTerminalPath(page, "Encrypted relay");
     await expect(inputNotice(page)).toBeVisible(); // also after the reconnect, until later input is confirmed
+    // The shell runs this first command after the reconnect as it was typed: nothing of the input before stands in front of it.
     await terminalRoundTrip(page);
     await expect(inputNotice(page)).toBeHidden();
+    const rows = page.locator(".xterm:visible .xterm-rows");
+    await expect(rows).not.toContainText("secret");
+    await expect(rows).not.toContainText("command not found");
   });
 });
 

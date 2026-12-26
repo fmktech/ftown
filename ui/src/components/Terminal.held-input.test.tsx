@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+/** Input typed while the computer is away: what the person sees and can do. The real router, a stand-in for the connection. */
+import { createRef, type ComponentProps } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { Terminal, type TerminalHandle } from "@/components/Terminal";
+import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
+import { WorkspaceTerminalTransport } from "@/lib/pq/workspace-terminal-transport";
+
+beforeAll(() => {
+  window.matchMedia ??= ((q: string) => ({ matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+  (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+});
+afterEach(cleanup);
+
+function connection() {
+  let handlers: TerminalDataHandlers | undefined;
+  const sent: string[] = [];
+  const api = { subscribeTerminal: (_s: string, _b: string, h: TerminalDataHandlers) => { handlers = h; return () => {}; }, sendInput: (_s: string, data: string) => { sent.push(data); }, sendResize() {}, dispose() {},
+    getMode: () => "local", getFallbackReason: () => null, onModeChange: () => () => {}, onBridgeReachabilityChange: () => () => {}, getDirectlyReachableBridgeIds: () => ["b1"], onDirectCommandBridgesChange: () => () => {} } as unknown as TerminalTransportApi;
+  return { api, sent, screen: (data: string) => act(async () => { handlers!.onScreen("\x1bc" + data); await new Promise(done => setTimeout(done, 20)); }) };
+}
+const OFFLINE = { offlineNotice: "laptop is offline", isRunning: false };
+/** Shows a session with `$ ` on its screen, then takes the connection away as the dashboard does. */
+async function away() {
+  const router = new WorkspaceTerminalTransport(), ref = createRef<TerminalHandle>(), first = connection();
+  const element = (key: number, props: Partial<ComponentProps<typeof Terminal>> = {}) => <Terminal key={key} ref={ref} transport={router} sessionId="s1" bridgeId="b1" isRunning shellType="shell" {...props} />;
+  router.add("b1", first.api);
+  const { rerender, unmount } = render(element(1)); await first.screen("$ ");
+  act(() => router.remove("b1")); rerender(element(1, OFFLINE));
+  return { router, first, unmount, type: (data: string) => act(() => ref.current!.sendInput(data)), show: (props?: Partial<ComponentProps<typeof Terminal>>) => rerender(element(1, props)),
+    /** The dashboard builds a new terminal for the new connection. */
+    back: async (text: string) => { const next = connection(); act(() => router.add("b1", next.api)); rerender(element(2)); await next.screen(text); return next; } };
+}
+const button = (name: string) => screen.queryByRole("button", { name }) as HTMLButtonElement | null;
+
+it("shows only how much waits, and sends it by itself to the same screen in a new terminal", async () => {
+  const s = await away(); s.type("ls"); s.type("\r");
+  expect(screen.getByText("3 characters not sent yet")).toBeTruthy(); expect(button("Send")).toBeNull();
+  const next = await s.back("$ ");
+  await waitFor(() => expect(next.sent).toEqual(["ls", "\r"]));
+  expect(screen.queryByTestId("held-input")).toBeNull(); expect(s.first.sent).toEqual([]);
+});
+
+it("leaves it to the person when the screen is another one, and shows the text only when asked", async () => {
+  const s = await away(); s.type("secret\r");
+  const next = await s.back("Password: ");
+  await waitFor(() => expect(screen.getByText("7 characters not sent")).toBeTruthy());
+  expect(next.sent).toEqual([]); expect(document.body.textContent).not.toContain("secret");
+  fireEvent.click(button("Show")!); expect(screen.getByTestId("held-input").textContent).toContain("secret⏎");
+  fireEvent.click(button("Hide")!); expect(document.body.textContent).not.toContain("secret");
+  fireEvent.click(button("Send")!); expect(next.sent).toEqual(["secret\r"]); expect(screen.queryByTestId("held-input")).toBeNull();
+});
+
+it("discards it", async () => {
+  const s = await away(); s.type("abc"); fireEvent.click(button("Discard")!);
+  expect(screen.queryByTestId("held-input")).toBeNull(); expect((await s.back("$ ")).sent).toEqual([]);
+});
+
+it("drops it when the session has ended", async () => {
+  const s = await away(); s.type("abc"); s.show({ isRunning: false });
+  expect(screen.queryByTestId("held-input")).toBeNull(); expect(s.router.heldText("s1")).toBe("");
+});
+
+it("says that input was not sent when no screen was there to type it for", () => {
+  const router = new WorkspaceTerminalTransport(), ref = createRef<TerminalHandle>();
+  render(<Terminal ref={ref} transport={router} sessionId="s1" bridgeId="b1" {...OFFLINE} />);
+  act(() => ref.current!.sendInput("a"));
+  expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy(); expect(screen.queryByTestId("held-input")).toBeNull();
+});

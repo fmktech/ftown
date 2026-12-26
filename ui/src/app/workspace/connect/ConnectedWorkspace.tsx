@@ -1,5 +1,6 @@
 'use client';
 
+import { connectionProblem, ConnectionProblem } from '@/lib/pq/connection-problem';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { toBase64Url } from '../../../../../bridge/src/workspace/pq/bytes';
@@ -99,7 +100,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       pending.current = null;
       attempt.controller.abort();
       attempt.link?.close();
-      setError(cause instanceof Error ? cause.message : 'Could not connect to the selected computer.');
+      setError(connectionProblem(cause, 'Could not connect to this computer. Try again.'));
       setLink(undefined); setBusy(false);
     };
     if (workspace && !workspace.reserveConnection(member, attempt.controller)) {
@@ -112,7 +113,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       workspace?.updateRoster(connection.snapshot);
       onRoster?.(connection.snapshot);
       const ended = () => {
-        if (!attempt.attaching) fail(new Error('The connection to the selected computer ended.'));
+        if (!attempt.attaching) fail(new ConnectionProblem('The connection to the selected computer ended.'));
       };
       connection.session.onClose(ended);
       connection.session.onLocked(ended);
@@ -145,7 +146,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
         attempt.controller.abort();
         link.close(); setLink(undefined);
       }
-      setError(cause instanceof Error ? cause.message : 'Could not unlock the selected computer.');
+      setError(connectionProblem(cause, 'Could not unlock this computer. Try again.'));
       setBusy(false);
     }
   };

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { INVITATION_WAIT_MS, openPair, refreshDeviceRoster } from './workspace-connection';
+import { INVITATION_WAIT_MS, openDeviceSession, openPair, refreshDeviceRoster } from './workspace-connection';
 import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
 import { RelayAuthorizationError, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { StoredDevice } from './device-store';
@@ -8,6 +8,7 @@ import { ML_DSA_87_PUBLIC_BYTES, ML_DSA_87_SPKI_PREFIX } from '../../../../bridg
 
 const connectSession = vi.hoisted(() => vi.fn());
 const accept = vi.hoisted(() => vi.fn());
+const acceptStored = vi.hoisted(() => vi.fn());
 const receive = vi.hoisted(() => vi.fn());
 const receiveEcho = vi.hoisted(() => vi.fn());
 const publications: ((data: unknown) => void)[] = [];
@@ -36,7 +37,7 @@ vi.mock('../../../../bridge/src/workspace/pq/relay-stream', () => ({
   relayCarrier: () => ({}),
 }));
 vi.mock('./ledger-store', () => ({
-  loadRoster: async () => cached, acceptRosterUpdate: accept, RosterQuarantinedError: class extends Error {},
+  loadRoster: async () => cached, acceptRosterUpdate: accept, acceptStoredRoster: acceptStored, RosterQuarantinedError: class extends Error {},
 }));
 
 const publicKey = Buffer.concat([ML_DSA_87_SPKI_PREFIX, new Uint8Array(ML_DSA_87_PUBLIC_BYTES)]).toString('base64url');
@@ -59,6 +60,8 @@ it('uses a reachable replica and publishes its verified roster without presentin
   expect(await refreshDeviceRoster(device, new AbortController().signal, publish)).toBe(true);
   expect(relayPeers).toEqual(['writer', 'replica']);
   expect(accept).toHaveBeenCalledWith('workspace', 'signed bundle', expect.anything());
+  // A refresh is there to renew the lease as well, so it never settles for the stored roster.
+  expect(acceptStored).not.toHaveBeenCalled();
   expect(publish).toHaveBeenCalledWith(next, 'replica');
   expect(session.unlock).not.toHaveBeenCalled();
   expect(session.resumeUnlock).not.toHaveBeenCalled();
@@ -97,6 +100,44 @@ it('automatically opens the writer after its new browser grant becomes available
     expect(publish).toHaveBeenCalledExactlyOnceWith(next, 'writer');
     expect(relayPeers).toEqual(['writer', 'writer']);
   } finally { vi.useRealTimers(); }
+});
+
+const enrolled = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+function opening(stored: unknown) {
+  relayFailure.mockReset();
+  accept.mockReset(); acceptStored.mockReset().mockResolvedValue(stored);
+  const session = { view: { generation: 1, revision: 2, head: 'head' }, fetchRoster: vi.fn(async () => 'signed bundle'),
+    unlockState: { unlocked: true }, close: vi.fn() };
+  connectSession.mockResolvedValue(session);
+  return { session, open: () => openDeviceSession(enrolled, cached.members[1] as never, new AbortController().signal) };
+}
+
+it('opens a session without downloading a roster the browser already has', async () => {
+  const { session, open } = opening({ snapshot: { ...cached, head: 'head' } });
+  expect((await open()).session).toBe(session);
+  expect(acceptStored).toHaveBeenCalledWith('workspace', session.view, expect.anything());
+  expect(session.fetchRoster).not.toHaveBeenCalled();
+});
+
+it('downloads the roster when the stored one does not do', async () => {
+  const { session, open } = opening(null);
+  accept.mockResolvedValue({ snapshot: { ...cached, head: 'head' } });
+  await open();
+  expect(session.fetchRoster).toHaveBeenCalledOnce();
+  expect(accept).toHaveBeenCalledWith('workspace', 'signed bundle', expect.anything());
+});
+
+it('checks device, computer and lease of a stored roster as it does for a downloaded one', async () => {
+  const [replica, , browser] = cached.members;
+  for (const [snapshot, message] of [
+    [{ ...cached, head: 'head', members: [cached.members[1]] }, 'This workspace enrollment is no longer active'],
+    [{ ...cached, head: 'head', members: [replica, browser] }, 'The enrollment of the selected computer is no longer active'],
+    [{ ...cached, head: 'head', leaseUntil: Date.now() - 1 }, 'The selected computer needs a current workspace roster'],
+  ] as const) {
+    const { session, open } = opening({ snapshot });
+    await expect(open()).rejects.toThrow(message);
+    expect(session.fetchRoster).not.toHaveBeenCalled();
+  }
 });
 
 const invitation = (minutes: number) => ({ workspaceId: 'workspace', namespace: 'namespace', inviteId: 'invite', secret: 'secret', writerId: 'writer',

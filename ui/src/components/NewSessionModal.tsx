@@ -1,5 +1,6 @@
 "use client";
 
+import { NO_ANSWER_IN_TIME, UNKNOWN_OUTCOME } from "@/lib/command-failure";
 import { isUpdating, UPDATING_MESSAGE } from "@/lib/bridge-updating";
 import { nameComputer } from "@/lib/computer-name";
 import { sessionLineage } from "@/lib/session-lineage";
@@ -563,7 +564,7 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
           : { bridgeId: effectiveBridgeId, status: "ready", accounts });
       } catch (error) {
         if (!cancelled) {
-          console.warn(`[get_accounts] ${diagnosticContext} send:${error instanceof Error && error.message === "get_accounts timed out" ? "timeout" : "rejected"}`);
+          console.warn(`[get_accounts] ${diagnosticContext} send:${error instanceof Error && error.message === NO_ANSWER_IN_TIME ? "timeout" : "rejected"}`);
           setAccountsView({ bridgeId: effectiveBridgeId, status: "error", accounts: [], error: "Could not load accounts from the selected computer." });
         }
       }
@@ -788,8 +789,10 @@ export function NewSessionModal({ isOpen, onClose, onSubmit, bridges, upgradedBr
       // The disabled Create button has dropped the focus; without it Escape and the shortcut do nothing.
       if (document.activeElement === document.body) firstFieldRef.current?.focus();
       const message = err instanceof Error ? err.message : String(err);
-      setSubmitError(message === "create_session timed out"
-        ? "The computer did not answer in time. The session may have started anyway. Check the session list before you try again." : message);
+      // Nobody knows whether it started, whether the time ran out or the connection ended.
+      const code = err && typeof err === "object" && "code" in err ? String(err.code) : "";
+      setSubmitError(message === NO_ANSWER_IN_TIME || UNKNOWN_OUTCOME.has(code)
+        ? "The computer did not confirm it. The session may have started anyway. Check the session list before you try again." : message);
       return;
     } finally {
       submittingRef.current = false;

@@ -1,3 +1,4 @@
+import { NO_ANSWER_IN_TIME, NOT_SENT } from "./command-failure";
 import type { SecurityCommand, SecurityCommandResults } from "@security/protocol";
 import type { SecureEndpointRuntime } from "./secure-endpoint-runtime";
 
@@ -6,9 +7,8 @@ export interface CommandDelivery { phase?: "queued" | "attempted" }
 export interface MessagePublishOptions { deadline?: number; signal?: AbortSignal; delivery?: CommandDelivery }
 
 export function commandTimeoutMessage(command: string, delivery: CommandDelivery): string {
-  if (delivery.phase === "queued") return `${command} timed out before it was sent. Reconnect a data path and try again.`;
-  if (delivery.phase === "attempted") return `${command} timed out after transmission. The computer did not confirm delivery. Refresh before retrying.`;
-  return `${command} timed out`;
+  console.debug("Command timed out", command, delivery.phase);
+  return delivery.phase === "queued" ? NOT_SENT : NO_ANSWER_IN_TIME;
 }
 export function commandTimeoutError(command: string, delivery: CommandDelivery): Error {
   const error = new Error(commandTimeoutMessage(command, delivery));

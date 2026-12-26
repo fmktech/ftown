@@ -1,7 +1,8 @@
 import type {
-  TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode,
+  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode,
 } from '../direct-transport/contract';
 import { isTypedInput } from '../direct-transport/input-confirmation';
+import { HeldInput } from './held-input';
 import { InputNotices } from './input-notices';
 
 type ModeListener = Parameters<TerminalTransportApi['onModeChange']>[0];
@@ -18,15 +19,46 @@ interface Bridge {
 /** Input typed during a planned change of connection. */
 interface Handover {
   held: Array<{ id: string; data: string; typed?: boolean }>;
+  /** Per session what the person saw, and when, at the first held key. */
+  first: Map<string, { screen: string | null; at: number }>;
   /** The connection that takes the held input, once it is in place. No other one ever gets it. */
   target?: TerminalTransportApi;
   /** Sessions attached to the target: they take input directly again. */
   open: Set<string>;
-  deadline: ReturnType<typeof setTimeout>;
+  deadline?: ReturnType<typeof setTimeout>;
 }
 
-/** Input is held for a planned change at most this long, from its start until the terminal is attached to the new connection. */
+/** Input is held at most this long until the old connection has confirmed what is on it, and as long again until the new one takes input. */
 export const HANDOVER_MS = 2_000;
+/** Only an old connection that confirms its input faster than this is worth holding input for. */
+export const QUICK_MS = 1_000;
+/** An old connection that confirms nothing for this long is taken for dead. */
+export const SETTLE_MS = 15_000;
+/** Pause after a change that was given up. It doubles each time, up to the longest. */
+export const AGAIN_MS = 3_000;
+const AGAIN_MAX_MS = 60_000;
+
+const pause = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
+async function within(answer: Promise<boolean>, ms: number): Promise<boolean | 'late'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([answer, new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), ms); })]); }
+  finally { clearTimeout(timer); }
+}
+
+/** A session's terminal on the page. It is built anew at every change of connection; what is held stays. */
+interface Shown {
+  bridgeId: string;
+  terminal: HeldInputTerminal;
+  held: HeldInput;
+  /** The last screen of the terminal before this one: what the person has seen until the new one draws. */
+  before: string | null;
+  /** The connection whose screen is drawn. Only then input goes straight on and waiting input can be sent. */
+  ready?: TerminalTransportApi;
+  /** The connection that took over in a planned change: nothing was missed, so input goes on over it before its screen is drawn. */
+  planned?: TerminalTransportApi;
+  /** The page took the terminal away. A new one for the same session follows at once, or the person has left it. */
+  leaving?: ReturnType<typeof setTimeout>;
+}
 
 interface Selection {
   sessionId: string;
@@ -51,6 +83,9 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private commands = new Set<CommandsListener>();
   private inputNotices = new InputNotices(id => this.selections.get(id)?.handlers.onInputEvent?.('confirmed'));
   private handovers = new Map<string, Handover>();
+  private shown = new Map<string, Shown>();
+  /** Bridges whose connection stands but is silent: it may come back or be replaced. */
+  private silent = new Map<string, object>();
   private disposed = false;
 
   add(bridgeId: string, transport: TerminalTransportApi): void {
@@ -92,6 +127,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const handover = this.handovers.get(bridgeId);
     if (handover?.target) this.dropHeld(bridgeId, handover); // the new connection is gone as well
     this.bridges.delete(bridgeId);
+    this.silent.delete(bridgeId);
+    this.unready(bridgeId);
     for (const cleanup of bridge.cleanup) cleanup();
     for (const selection of this.selections.values()) {
       if (selection.bridgeId !== bridgeId) continue;
@@ -127,26 +164,164 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** Belongs to the session, whatever the person looks at meanwhile. */
   private inputEvent(sessionId: string, event: TerminalInputEvent): void {
+    // The rest of a line must not be held and sent without its beginning.
+    if (event === 'lost' || event === 'unsent') this.shown.get(sessionId)?.held.refuse();
     if (event === 'lost' || event === 'unsent') this.inputNotices.set(sessionId, event);
     else if (event === 'confirmed') { this.inputNotices.confirm(sessionId); return; }
-    this.selections.get(sessionId)?.handlers.onInputEvent?.(event);
+    const selection = this.selections.get(sessionId);
+    if (selection) selection.handlers.onInputEvent?.(event);
+    else if (event === 'unsent') this.shown.get(sessionId)?.terminal.unsent();
   }
 
   getInputNotice(id: string) { return this.inputNotices.get(id); }
 
+  showTerminal(sessionId: string, bridgeId: string, terminal: HeldInputTerminal): () => void {
+    const before = this.shown.get(sessionId);
+    if (before && before.bridgeId !== bridgeId) this.forget(sessionId);
+    let shown = this.shown.get(sessionId);
+    if (shown) { clearTimeout(shown.leaving); shown.terminal = terminal; }
+    else {
+      const created: Shown = { bridgeId, terminal, before: null, held: new HeldInput({
+        screen: () => created.terminal.screen() ?? created.before,
+        send: data => this.sendInput(sessionId, data, true),
+        changed: () => this.tell(sessionId, created),
+        forgotten: () => this.inputEvent(sessionId, 'unsent'),
+      }) };
+      this.shown.set(sessionId, shown = created);
+    }
+    const entry = shown;
+    this.tell(sessionId, entry);
+    return () => {
+      if (this.shown.get(sessionId) !== entry || entry.terminal !== terminal) return;
+      entry.before = terminal.screen() ?? entry.before;
+      entry.ready = undefined;
+      entry.terminal = { screen: () => null, drawn() {}, heldInput() {}, unsent() {} };
+      entry.leaving = setTimeout(() => this.forget(sessionId), 0);
+    };
+  }
+
+  private forget(sessionId: string): void {
+    const shown = this.shown.get(sessionId);
+    if (!shown) return;
+    clearTimeout(shown.leaving);
+    this.shown.delete(sessionId);
+    const kept = shown.held.view;
+    shown.held.clear();
+    if (kept && !this.disposed) this.inputEvent(sessionId, 'unsent');
+  }
+
+  private tell(id: string, shown: Shown): void {
+    const { view } = shown.held;
+    shown.terminal.heldInput(view && { ...view, canSend: this.isReady(id, shown) });
+  }
+
+  private isReady(id: string, shown: Shown): boolean { return this.isAttached(id) && shown.ready !== undefined && shown.ready === this.owner(id); }
+
+  private unready(bridgeId: string): void {
+    for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) { shown.ready = shown.planned = undefined; if (shown.held.view) this.tell(id, shown); }
+  }
+
+  heldText(id: string) { return this.shown.get(id)?.held.text() ?? ''; }
+  sendHeld(id: string) {
+    const shown = this.shown.get(id);
+    if (shown && this.isReady(id, shown)) shown.held.sendNow();
+  }
+  discardHeld(id: string) {
+    const shown = this.shown.get(id);
+    if (!shown?.held.view) return;
+    shown.held.clear();
+    if (!this.isReady(id, shown)) shown.held.refuse();
+  }
+
+  /** Locked, unlock over, or another enrollment: nothing typed before may reach this computer. */
+  forgetHeld(bridgeId: string): void {
+    const handover = this.handovers.get(bridgeId);
+    if (handover) this.dropHeld(bridgeId, handover);
+    for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) {
+      const typed = shown.held.view;
+      shown.held.clear(); shown.held.refuse();
+      if (typed) this.inputEvent(id, 'unsent');
+    }
+  }
+
+  /** True: the connection is silent, so input is held from now on. False: the same connection answered again. */
+  setSilent(bridgeId: string, silent: boolean): void {
+    const transport = this.bridges.get(bridgeId)?.transport;
+    if (!transport) return;
+    if (silent) { this.silent.set(bridgeId, {}); this.unready(bridgeId); return; }
+    const silence = this.silent.get(bridgeId);
+    if (!silence) return;
+    // Output that waited may have changed the screen. It arrives before this answer.
+    void (transport.outputSettled?.(bridgeId) ?? Promise.resolve(true)).then(settled => {
+      // Silent again, or replaced, meanwhile: that decides now.
+      if (this.silent.get(bridgeId) !== silence) return;
+      this.silent.delete(bridgeId);
+      for (const [id, shown] of this.shown) {
+        if (shown.bridgeId !== bridgeId) continue;
+        if (!settled) shown.held.refuse(); // no answer from the terminal: the person decides
+        this.compare(id, transport);
+      }
+    });
+  }
+
+  /** Once all is drawn: sends what is held if the screen is still the one it was typed for. */
+  private compare(id: string, transport: TerminalTransportApi): void {
+    const shown = this.shown.get(id), terminal = shown?.terminal;
+    if (!shown || !terminal) return;
+    terminal.drawn(() => {
+      if (this.shown.get(id) === shown && shown.terminal === terminal && this.owner(id) === transport && this.isAttached(id)) {
+        shown.ready = transport; shown.before = null;
+        shown.held.connected();
+        if (shown.held.view) this.tell(id, shown);
+      }
+    });
+  }
+
+  private isAttached(id: string): boolean {
+    const selection = this.selections.get(id);
+    return !!selection && this.bridges.has(selection.bridgeId) && !this.silent.has(selection.bridgeId);
+  }
+
   /**
-   * Changes a working connection for another one without reordering input: what was typed before arrives over the old connection
-   * first; what is typed meanwhile, keys and pastes alike, is held in its order and goes over the new one. Held input is sent once
-   * or not at all. It is dropped and reported when the old connection ends unconfirmed, the change fails, or time runs out.
+   * Changes a working connection for another one, already opened, without reordering input: what was typed before arrives over the old
+   * connection first; what is typed meanwhile, keys and pastes alike, is held in its order and goes over the new one. Held input is
+   * sent once or not at all. Input is held only at a moment when all of it has arrived, or when the old connection has just answered
+   * quickly: a key held for long could answer another question. `usable`: whether the new connection still stands. Ends without a change if not.
    */
-  async handover(bridgeId: string, change: () => void): Promise<void> {
-    const from = this.bridges.get(bridgeId)?.transport;
-    if (!from || this.handovers.has(bridgeId)) { change(); return; }
-    let expire!: () => void;
-    const expired = new Promise<boolean>(resolve => { expire = () => resolve(false); });
-    const handover: Handover = { held: [], open: new Set(), deadline: setTimeout(() => { expire(); this.dropHeld(bridgeId, handover); }, HANDOVER_MS) };
+  async handover(bridgeId: string, change: () => void, usable: () => boolean = () => true): Promise<void> {
+    for (let again = AGAIN_MS; usable();) {
+      const from = this.bridges.get(bridgeId)?.transport;
+      if (!from || this.handovers.has(bridgeId)) { change(); return; }
+      const asked = performance.now();
+      const arrived = from.inputSettled?.(bridgeId) ?? Promise.resolve(true);
+      // While somebody types there may never be a moment without input on its way, so one question is asked as well.
+      const answered = from.outputSettled?.(bridgeId);
+      const answer = await within(answered ? Promise.race([arrived, answered]) : arrived, SETTLE_MS);
+      if (!usable()) return;
+      // Ended, or as good as ended: the new one stands ready.
+      if (answer !== true) { change(); return; }
+      // Too slow to hold anything for. The next look finds a pause in typing at once.
+      if (performance.now() - asked >= QUICK_MS) continue;
+      if (await this.holdAndChange(bridgeId, from, change, usable)) return;
+      // Not longer than the old connection stands: without it the new one is needed at once.
+      for (const until = Date.now() + again; Date.now() < until && usable() && this.bridges.get(bridgeId)?.transport === from;) await pause(200);
+      again = Math.min(2 * again, AGAIN_MAX_MS);
+    }
+  }
+
+  /** False: nothing was changed, and what was held went over the old connection after all. */
+  private async holdAndChange(bridgeId: string, from: TerminalTransportApi, change: () => void, usable: () => boolean): Promise<boolean> {
+    const handover: Handover = { held: [], first: new Map(), open: new Set() };
     this.handovers.set(bridgeId, handover);
-    if (!await Promise.race([from.inputSettled?.(bridgeId) ?? true, expired])) this.dropHeld(bridgeId, handover);
+    const settled = await within(from.inputSettled?.(bridgeId) ?? Promise.resolve(true), HANDOVER_MS);
+    const stands = this.bridges.get(bridgeId)?.transport === from;
+    if (this.handovers.get(bridgeId) === handover && stands && settled !== false && (settled === 'late' || !usable())) {
+      this.handovers.delete(bridgeId);
+      for (const { id, data, typed } of handover.held.splice(0)) this.sendInput(id, data, typed);
+      return false;
+    }
+    if (settled !== true) this.offerHeld(bridgeId, handover);
+    else handover.deadline = setTimeout(() => this.dropHeld(bridgeId, handover), HANDOVER_MS);
     try { change(); }
     finally {
       const target = this.bridges.get(bridgeId)?.transport;
@@ -156,6 +331,16 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         for (const { sessionId } of [...this.selections.values()]) this.releaseHeld(sessionId);
       }
     }
+    return true;
+  }
+
+  /** The old connection ended while input was held: from here on it is like any input typed while nothing is connected. */
+  private offerHeld(bridgeId: string, handover: Handover): void {
+    if (this.handovers.get(bridgeId) === handover) for (const [id, { screen, at }] of handover.first) {
+      const mine = handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data)));
+      if (mine.length && this.shown.get(id)?.held.takeOver(mine.map(input => input.data), screen, at)) handover.held = handover.held.filter(input => input.id !== id);
+    }
+    this.dropHeld(bridgeId, handover);
   }
 
   private dropHeld(bridgeId: string, handover: Handover): void {
@@ -172,8 +357,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   /** The session's terminal is attached to the new connection: its held input goes first, then whatever is typed next. */
   private releaseHeld(id: string): void {
     const handover = this.handoverOf(id), owner = this.owner(id);
-    if (!handover?.target || owner !== handover.target || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
+    // Not while it is silent: keys typed since then are held and would be overtaken.
+    if (!handover?.target || owner !== handover.target || !this.isAttached(id) || handover.open.has(id) || ['connecting', 'unavailable'].includes(owner.getMode(id))) return;
     handover.open.add(id);
+    const shown = this.shown.get(id);
+    if (shown) shown.planned = owner;
     const mine = handover.held.filter(input => input.id === id);
     handover.held = handover.held.filter(input => input.id !== id);
     for (const { data, typed } of mine) this.sendInput(id, data, typed);
@@ -186,8 +374,13 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const { sessionId, bridgeId, handlers } = selection;
     const current = () => this.selections.get(sessionId) === selection && this.owner(sessionId) === transport;
     selection.detach = transport.subscribeTerminal(sessionId, bridgeId, {
-      onOutput: data => { if (current()) handlers.onOutput(data); },
-      onScreen: data => { if (current()) handlers.onScreen(data); },
+      onOutput: data => {
+        if (!current()) return;
+        handlers.onOutput(data);
+        const shown = this.shown.get(sessionId);
+        if (shown?.held.view?.state === 'holding' && this.silent.has(bridgeId)) shown.terminal.drawn(() => shown.held.screenChanged());
+      },
+      onScreen: data => { if (current()) { handlers.onScreen(data); this.compare(sessionId, transport); } },
       onInputEvent: event => this.inputEvent(sessionId, event),
     });
   }
@@ -198,8 +391,19 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   }
 
   sendInput(id: string, data: string, typed?: boolean) {
+    const shown = this.shown.get(id);
+    // A terminal that never showed a screen hands its input to the connection, which reports what it cannot send.
+    const opening = shown && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
+    // Input of a planned change keeps its order there. What is held already goes first.
+    const change = this.handoverOf(id);
+    const planned = shown && !shown.held.view && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id)));
+    if (shown && !this.disposed && !opening && !planned && !this.isReady(id, shown)) {
+      if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
+      return;
+    }
     const handover = this.handoverOf(id);
     if (handover && !handover.open.has(id)) {
+      if (!handover.first.has(id)) handover.first.set(id, { screen: shown ? shown.terminal.screen() ?? shown.before : null, at: Date.now() });
       handover.held.push({ id, data, typed });
       this.releaseHeld(id);
       return;
@@ -249,6 +453,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   dispose(): void {
     this.disposed = true;
     for (const [bridgeId, handover] of this.handovers) this.dropHeld(bridgeId, handover);
+    for (const id of [...this.shown.keys()]) this.forget(id);
     this.modes.clear();
     this.commands.clear();
     this.reachability.clear();
