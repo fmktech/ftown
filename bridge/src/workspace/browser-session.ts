@@ -19,6 +19,7 @@ import {
   accountUnlockChallenge, deviceAuthChallenge, encodeMessage, exporterContext, pairReceiptApproved, parseClientPair,
   parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type ClientSession, type HelloPair, type HelloSession, type RpcPath,
 } from './pq/session-protocol.js';
+import { MAX_HELD_BYTES, ownStops, PROOF_MS, StopGate } from '../own-stop.js';
 
 export interface BrowserSessionAuthority {
   readonly workspaceId: string;
@@ -50,10 +51,14 @@ export interface Limits {
   inboundBufferBytes: number;
   rpcInFlight: number;
   sockets: number;
+  /** After a stop of this computer: what a page may have waiting, and for how long, until it has answered. */
+  heldBytes: number;
+  proofMs: number;
 }
 const DEFAULT_LIMITS: Limits = {
   handshakeMs: 10_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMember: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
   outboundQueueBytes: 8 * 1024 * 1024, inboundBufferBytes: 1024 * 1024, rpcInFlight: MAX_RPC_IN_FLIGHT, sockets: MAX_SOCKETS,
+  heldBytes: MAX_HELD_BYTES, proofMs: PROOF_MS,
 };
 const ROSTER_LOW_WATER = 1024 * 1024;
 const REFUSAL_LINGER_MS = 1_000;
@@ -102,6 +107,7 @@ export class BrowserSessionServer {
   readonly #monotonic: () => number;
   readonly #limits: Limits;
   readonly #unlockLifetimeMs: number;
+  readonly #stops: () => number;
   readonly #context: SecureContext;
   readonly #sessions = new Set<ServerSession>();
   readonly #windows = new Map<string, UnlockWindow>();
@@ -109,10 +115,11 @@ export class BrowserSessionServer {
   #closed = false;
 
   constructor(authority: BrowserSessionAuthority, application: BrowserSessionApplication, options: {
-    now?(): number; monotonic?(): number; limits?: Partial<Limits>; unlockLifetimeMs?: number;
+    now?(): number; monotonic?(): number; limits?: Partial<Limits>; unlockLifetimeMs?: number; stops?(): number;
   } = {}) {
     this.#authority = authority;
     this.#application = application;
+    this.#stops = options.stops ?? ownStops;
     this.#monotonic = options.monotonic ?? (() => performance.now());
     const wallTime = options.now ?? Date.now;
     let lastWall = wallTime(), lastMono = this.#monotonic();
@@ -169,6 +176,7 @@ export class BrowserSessionServer {
   get application() { return this.#application; }
   get limits() { return this.#limits; }
   get context() { return this.#context; }
+  get stops() { return this.#stops; }
   now() { return this.#now(); }
 
   removed(session: ServerSession) { this.#sessions.delete(session); }
@@ -295,6 +303,9 @@ class ServerSession {
   readonly #sockets = new Map<string, { receive(data: string): void; close(): void }>();
   readonly #offers = new Set<string>();
   #pairInFlight = 0;
+  readonly #gate: StopGate<Record<string, unknown>>;
+  #question = '';
+  #unread = 0;
   #finished = false;
   mode: 'session' | 'pair' | undefined;
   memberId: string | undefined;
@@ -311,6 +322,10 @@ class ServerSession {
     this.#server = server;
     this.#carrier = carrier;
     this.#expect = expect;
+    this.#gate = new StopGate({
+      ask: () => { this.#question = 'stop-' + randomBytes(9).toString('base64url'); this.#send({ t: 'ping', id: this.#question }); },
+      giveUp: () => this.close(), stops: server.stops, maxBytes: server.limits.heldBytes, proofMs: server.limits.proofMs,
+    });
     // Node TLS needs a byte stream; each write completes only when the carrier accepted it (back-pressure).
     this.#wire = new Duplex({
       read() {},
@@ -375,11 +390,22 @@ class ServerSession {
     if (this.#phase !== 'hello' && this.#phase !== 'open') return this.close();
     let messages: Record<string, unknown>[];
     try { messages = this.#decoder.push(data); } catch { return this.close(); }
+    this.#unread += data.length;
     for (const message of messages) {
+      if (this.closed) return;
       if (this.#phase === 'open') this.#arm(this.#server.limits.idleMs);
-      // Messages are handled strictly in order; only unlock verification and pairing awaits inside the queue.
-      this.#queue = this.#queue.then(() => this.closed ? undefined : this.#handle(message)).catch(() => this.close());
+      const bytes = this.#unread;
+      this.#unread = 0;
+      // Before the welcome the page takes a ping for an error; a pairing page answers none.
+      if (this.#phase !== 'open' || this.mode !== 'session') this.#enqueue(message);
+      else if (message.t === 'pong' && message.id === this.#question) for (const held of this.#gate.answered()) this.#enqueue(held);
+      else if (this.#gate.passes(message, bytes)) this.#enqueue(message);
     }
+  }
+
+  /** Messages are handled strictly in order; only unlock verification and pairing awaits inside the queue. */
+  #enqueue(message: Record<string, unknown>) {
+    this.#queue = this.#queue.then(() => this.closed ? undefined : this.#handle(message)).catch(() => this.close());
   }
 
   #send(message: object): boolean {
@@ -710,6 +736,7 @@ class ServerSession {
 
   #teardown() {
     clearTimeout(this.#timer);
+    this.#gate.clear();
     this.#deviceBinding?.fill(0);
     this.#deviceBinding = null;
     this.#unlockBinding?.fill(0);
