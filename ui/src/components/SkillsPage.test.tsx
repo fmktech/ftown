@@ -40,6 +40,38 @@ it("shows per computer whether a skill is the same, differs, is missing, broken 
   expect(send.mock.calls[0][0]).toMatchObject({ type: "list_skills", payload: { bridgeId: "a" } });
 });
 
+it("shows a sign for each of many computers, with its words for a screen reader and on hover", async () => {
+  const names = ["Laptop.local", "Linda-Berg-QX7PL2M9RD.local", "Linda-Berg-QX7PL2M9RK.local", "Desk"];
+  const four = ["a", "b", "a2", "b2"].map((id, index) => ({ id, name: names[index], ready: true }));
+  const { container } = render(<SkillsPage computers={four} send={async command => ok(page(bridgeOf(command), lists[bridgeOf(command)[0]]))} close={vi.fn()} />);
+  await screen.findByText("4 skills on 4 computers · 1 differs");
+  const table = screen.getByRole("table");
+  expect(table.dataset.many).toBe("true");
+  expect(table.style.getPropertyValue("--columns")).toBe("4");
+  expect(screen.getByRole("dialog").style.getPropertyValue("--computers")).toBe("4");
+  // Short to look at, whole to hear and on hover; two similar names stay two.
+  const heads = screen.getAllByRole("columnheader").filter(head => head.title);
+  expect(heads.map(head => head.title)).toEqual(names);
+  expect(heads.map(head => head.querySelector(".sr-only")!.textContent)).toEqual(names);
+  expect(heads.map(head => head.querySelector("[aria-hidden]")!.textContent)).toEqual(["Laptop", "Linda-Berg-Q…PL2M9RD", "Linda-Berg-Q…PL2M9RK", "Desk"]);
+  const row = screen.getByRole("button", { name: /^notes/ }).closest("tr")!;
+  const states = [...row.querySelectorAll("td[data-state]")] as HTMLElement[];
+  const hover = (cell: Element) => (cell.querySelector(".skills-cell") as HTMLElement).title;
+  expect(states.map(hover)).toEqual(["Laptop.local: Version A", `${names[1]}: Version B`, `${names[2]}: Version A`, "Desk: Version B"]);
+  expect(states.map(cell => cell.querySelector(".skills-state-text")!.textContent)).toEqual(["Version A", "Version B", "Version A", "Version B"]);
+  expect(states.map(cell => cell.querySelector(".skills-state-versions[aria-hidden]")!.textContent)).toEqual(["A", "B", "A", "B"]);
+  expect(hover(screen.getByRole("button", { name: /^bad/ }).closest("tr")!.querySelector("td[data-state=broken]")!)).toBe("Laptop.local: Broken: link target is gone");
+  // Only the signs that are there, and not for a screen reader, which has the words.
+  const signs = container.querySelector(".skills-signs[aria-hidden]")!;
+  expect(signs.textContent).toBe("✓ OK≠ Differs; the letter is the version– Missing! Broken");
+  fireEvent.click(screen.getByRole("button", { name: /Differs/ }));
+  expect(container.querySelector(".skills-signs")!.textContent).toBe("≠ Differs; the letter is the version");
+  // One computer has room for words.
+  fireEvent.change(screen.getByRole("combobox", { name: "Computer" }), { target: { value: "a" } });
+  expect(table.dataset.many).toBe("false");
+  expect(container.querySelector(".skills-signs,.skills-state-versions")).toBeNull();
+});
+
 it("filters by name, difference, harness and computer, and clears the filters", async () => {
   render(<SkillsPage computers={computers} send={send} close={vi.fn()} />);
   await screen.findByText(/4 skills/);

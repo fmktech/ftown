@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
 import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_DELETE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
 import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
   skillRecoveredText, type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
+import { shortNames } from "@/lib/short-names";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 import { SkillDeleteDialog, type DeleteTarget } from "./SkillDeleteDialog";
 import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
@@ -44,14 +45,31 @@ const REASON: Partial<Record<SkillState, string>> = {
   unreadable: "cannot be read", "outside-link": "links to files outside it", "too-large": "too large", "timed-out": "took too long to read",
 };
 
-function StateLabel({ cell, managed, alone }: { cell: SkillCell; managed: boolean; /** No other computer has it. */ alone: boolean }) {
-  const { mark, text } = CELL[cell.state];
+interface Stated { cell: SkillCell; managed: boolean; /** No other computer has it. */ alone: boolean }
+function stateText({ cell, managed, alone }: Stated): string {
   // Another program looks after these, so a computer without a copy is normal.
-  if (managed && cell.state === "missing") return <span className="skills-state" data-state="missing"><span aria-hidden="true">–</span><span className="sr-only">Not there</span></span>;
+  if (managed && cell.state === "missing") return "Not there";
   const label = cell.versions.length ? `Version ${cell.versions.join(" + ")}`
-    : managed && (cell.state === "same" || cell.state === "single") ? "Managed" : cell.state === "single" && !alone ? "OK" : text;
+    : managed && (cell.state === "same" || cell.state === "single") ? "Managed" : cell.state === "single" && !alone ? "OK" : CELL[cell.state].text;
   const reason = cell.state === "broken" || cell.state === "unchecked" ? cell.copies.map(copy => REASON[copy.state]).find(Boolean) : undefined;
-  return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span><span>{label}{reason && `: ${reason}`}</span></span>;
+  return reason ? `${label}: ${reason}` : label;
+}
+
+function StateLabel({ many, ...stated }: Stated & { /** Letters instead of words. */ many: boolean }) {
+  const { cell, managed } = stated, { mark } = CELL[cell.state], text = stateText(stated);
+  if (managed && cell.state === "missing") return <span className="skills-state" data-state="missing"><span aria-hidden="true">–</span><span className="sr-only">{text}</span></span>;
+  return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span><span className="skills-state-text">{text}</span>
+    {many && cell.versions.length > 0 && <span className="skills-state-versions" aria-hidden="true">{cell.versions.map(version => <span key={version} className="skills-version">{version}</span>)}</span>}</span>;
+}
+
+/** From this many computers on a column has room for a sign only. */
+const MANY = 4;
+const SIGNS: ReadonlyArray<[mark: string, text: string]> = [["✓", "OK"], ["≠", "Differs; the letter is the version"], ["–", "Missing"], ["!", "Broken"], ["?", "Not compared"], ["·", "Not known"]];
+/** What the signs in these rows mean. A screen reader reads the words in each cell instead. */
+function Signs({ rows, shown }: { rows: readonly SkillRow[]; shown: readonly SkillComputer[] }) {
+  const ids = new Set(shown.map(computer => computer.id));
+  const marks = new Set(rows.flatMap(row => row.cells.flatMap(cell => ids.has(cell.computerId) ? CELL[cell.state].mark : [])));
+  return <p className="skills-signs" aria-hidden="true">{SIGNS.filter(([mark]) => marks.has(mark)).map(([mark, text]) => <span key={mark}><b>{mark}</b> {text}</span>)}</p>;
 }
 
 /** Older by number; an unknown version is asked and answers for itself. */
@@ -228,6 +246,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const words = search.trim().toLowerCase();
   // A computer that gave no list has a notice above the table; a column of "not known" would say nothing more.
   const shown = computers.filter(computer => (!only || computer.id === only) && (computer.inventory || computer.status === "loading"));
+  const short = shortNames(computers.map(computer => computer.name));
+  const shortOf = new Map(computers.map((computer, index) => [computer.id, short[index]]));
   const matching = all.filter(row => (!words || row.name.toLowerCase().includes(words) || row.plugin?.toLowerCase().includes(words))
     && (!differing || row.differs) && (!choosing || questionsOf(row).length > 0) && (!only || row.cells.some(cell => cell.computerId === only && cell.copies.length)));
   const listed = managed ? all : all.filter(row => !isManaged(row.source)), managedCount = all.filter(row => isManaged(row.source)).length;
@@ -285,7 +305,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const back = () => { if (open) closeDetails(); else close(); };
   const notices = computers.filter(computer => computer.status !== "ready" || computer.inventory?.incomplete || computer.inventory?.interrupted || computer.inventory?.recovered || computer.inventory?.unfinished || computer.inventory?.sharedUnreadable || computer.inventory?.syncQuestions?.some(question => !asked.has(question.name)));
 
-  return <dialog ref={ref} className="skills-page" aria-labelledby={title} onCancel={event => { event.preventDefault(); back(); }}
+  return <dialog ref={ref} className="skills-page" style={{ "--computers": known.length } as CSSProperties} aria-labelledby={title} onCancel={event => { event.preventDefault(); back(); }}
     // Chrome closes a dialog on a second Escape in a row without asking it; a handled key does not get that far.
     onKeyDown={event => { if (event.key !== "Escape" || (event.target === field.current && search)) return; event.preventDefault(); back(); }}
     onClose={() => { if (!ref.current?.open) close(); }}>
@@ -316,10 +336,11 @@ export function SkillsPage({ computers: known, send, close }: Props) {
               : filtered && all.length + Number(!!harness) > 0 ? <><p>No skill matches.</p>
               <button type="button" className="btn-ghost" onClick={() => { setSearch(""); setOnly(""); setHarness(""); setDiffering(false); setChoosing(false); showManaged(false); }}>Clear filters</button></>
               : inventories.length ? <p>No skills found{loading ? " yet" : ""}.</p> : !loading && <p>Skills appear here when a computer is online and up to date.</p>}</div>
-            : <table role="table" className="skills-table"><caption className="sr-only">Skills by computer</caption>
-              <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Skill</th>{shown.map(computer => <th role="columnheader" scope="col" key={computer.id} title={computer.name}>{computer.name}</th>)}<th role="columnheader" scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+            : <>{shown.length >= MANY && <Signs rows={rows} shown={shown} />}
+            <table role="table" className="skills-table" data-many={shown.length >= MANY} style={{ "--columns": shown.length } as CSSProperties}><caption className="sr-only">Skills by computer</caption>
+              <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Skill</th>{shown.map(computer => <th role="columnheader" scope="col" key={computer.id} title={computer.name}><span aria-hidden="true">{shortOf.get(computer.id)}</span><span className="sr-only">{computer.name}</span></th>)}<th role="columnheader" scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               {groups.map(group => <tbody role="rowgroup" key={group.name}>
-                <tr role="row" className="skills-group"><th role="columnheader" scope="colgroup" colSpan={shown.length + 2}>{group.name} <span>{group.rows.length}</span></th></tr>
+                <tr role="row" className="skills-group"><th role="columnheader" scope="colgroup" colSpan={shown.length + 2}><div>{group.name} <span>{group.rows.length}</span></div></th></tr>
                 {group.rows.map(row => {
                   const foreign = isManaged(row.source);
                   const alone = shown.length > 1 && !loading && row.cells.filter(cell => cell.copies.length).length === 1;
@@ -330,8 +351,8 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                     {(row.description || row.cells.some(cell => cell.copies.some(copy => copy.state === "ok"))) && <span className="skills-summary">{row.description || "No description"}</span>}</th>
                   {shown.map(computer => {
                     const cell = row.cells.find(candidate => candidate.computerId === computer.id)!;
-                    return <td role="cell" key={computer.id} data-state={cell.state}><span className="skills-cell-name" aria-hidden="true">{computer.name}</span>
-                      <span className="skills-cell"><StateLabel cell={cell} managed={foreign} alone={alone} /><Harnesses copies={cell.copies} computer={computer} /></span></td>;
+                    return <td role="cell" key={computer.id} data-state={cell.state}><span className="skills-cell-name" aria-hidden="true">{shortOf.get(computer.id)}</span>
+                      <span className="skills-cell" title={`${computer.name}: ${stateText({ cell, managed: foreign, alone })}`}><StateLabel cell={cell} managed={foreign} alone={alone} many={shown.length >= MANY} /><Harnesses copies={cell.copies} computer={computer} /></span></td>;
                   })}
                   <td role="cell" className="skills-row-actions">{row.source === "user" && <button type="button" className="btn-ghost" aria-label={`Delete ${row.name}`} onClick={() => erase(row)}>Delete</button>}</td>
                   {/* Phones show this line instead of one line per computer. */}
@@ -339,7 +360,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                 </tr>;
                 })}
               </tbody>)}
-            </table>}
+            </table></>}
         {!filtered && <RemovedSkills kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
       </div>
       {open && <SkillDetails row={open} computers={computers} known={known} kept={kept} later={later} fresh={taken} send={send} act={setAction} erase={id => erase(open, id)} close={closeDetails} />}
