@@ -26,7 +26,7 @@ const plural = (count: number, word: string): string => `${count.toLocaleString(
 
 const CELL: Record<SkillCell["state"], { mark: string; text: string }> = {
   same: { mark: "✓", text: "Same" }, single: { mark: "✓", text: "Only here" }, differs: { mark: "≠", text: "Differs" }, broken: { mark: "!", text: "Broken" },
-  unchecked: { mark: "?", text: "Not compared" }, missing: { mark: "–", text: "Missing" }, unknown: { mark: "·", text: "Not known" },
+  unchecked: { mark: "?", text: "Not compared" }, missing: { mark: "–", text: "Not there" }, unknown: { mark: "·", text: "Not known" },
 };
 
 /** Icons of the harnesses that read these copies; faded when none of their programs is on that computer. */
@@ -48,8 +48,6 @@ const REASON: Partial<Record<SkillState, string>> = {
 
 interface Stated { cell: SkillCell; managed: boolean; /** No other computer has it. */ alone: boolean }
 function stateText({ cell, managed, alone }: Stated): string {
-  // Another program looks after these, so a computer without a copy is normal.
-  if (managed && cell.state === "missing") return "Not there";
   const label = cell.versions.length ? `Version ${cell.versions.join(" + ")}`
     : managed && (cell.state === "same" || cell.state === "single") ? "Managed" : cell.state === "single" && !alone ? "OK" : CELL[cell.state].text;
   const reason = cell.state === "broken" || cell.state === "unchecked" ? cell.copies.map(copy => REASON[copy.state]).find(Boolean) : undefined;
@@ -58,6 +56,7 @@ function stateText({ cell, managed, alone }: Stated): string {
 
 function StateLabel({ many, ...stated }: Stated & { /** Letters instead of words. */ many: boolean }) {
   const { cell, managed } = stated, { mark } = CELL[cell.state], text = stateText(stated);
+  // Another program looks after these, so a computer without a copy is normal.
   if (managed && cell.state === "missing") return <span className="skills-state" data-state="missing"><span aria-hidden="true">–</span><span className="sr-only">{text}</span></span>;
   return <span className="skills-state" data-state={cell.state}><span aria-hidden="true">{mark}</span><span className="skills-state-text">{text}</span>
     {many && cell.versions.length > 0 && <span className="skills-state-versions" aria-hidden="true">{cell.versions.map(version => <span key={version} className="skills-version">{version}</span>)}</span>}</span>;
@@ -191,7 +190,7 @@ function SkillDetails({ row, computers, known, kept, later, fresh, send, act, er
         {version.modifiedAt !== null && <span className="skills-changed"> · changed {new Date(version.modifiedAt).toLocaleDateString(undefined, { dateStyle: "medium" })}</span>}
         {version.letter === newest && <strong> · changed last</strong>}</span></li>)}</ul>
       : <p>{holders.length > 1 ? `The same on ${holders.join(", ")}.` : holders.length ? `Only on ${holders[0]}.` : "Could not be compared."}</p>}
-    {missing.length > 0 && <p>Missing on {missing.join(", ")}.</p>}
+    {missing.length > 0 && <p>Not on {missing.join(", ")}.</p>}
     {away.length > 0 && <p>Offline: {away.map(computer => computer.name).join(", ")}. What is there is not known, and it cannot be changed now.</p>}
     <div className="skills-computers">{row.cells.filter(cell => cell.copies.length).map(cell => {
       const computer = computers.find(candidate => candidate.id === cell.computerId);
@@ -364,7 +363,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                   })}
                   <td role="cell" className="skills-row-actions">{row.source === "user" && <button type="button" className="btn-ghost" aria-label={`Delete ${row.name}`} onClick={() => erase(row)}>Delete</button>}</td>
                   {/* Phones show this line instead of one line per computer. */}
-                  {absent.length > 0 && <td role="cell" className="skills-absent">Missing on {absent.map(computer => computer.name).join(", ")}</td>}
+                  {absent.length > 0 && <td role="cell" className="skills-absent">Not on {absent.map(computer => computer.name).join(", ")}</td>}
                 </tr>;
                 })}
               </tbody>)}
