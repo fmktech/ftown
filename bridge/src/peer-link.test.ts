@@ -1560,6 +1560,12 @@ test('an abort takes a waiting request off its link at once, with its timers', a
   assert.equal(getEventListeners(abort.signal, 'abort').length, 0);
   await advance(400_000);
   assert.equal(open(), true, 'nothing watches for a request that nobody waits for');
+  const patient = new AbortController();
+  const answered = ask({ timeoutMs: 300_000, close: false, wait: { signal: patient.signal } });
+  assert.equal(getEventListeners(patient.signal, 'abort').length, 1);
+  answered.reply();
+  assert.equal(await answered.outcome, 'answered');
+  assert.equal(getEventListeners(patient.signal, 'abort').length, 0, 'a copy asks thousands of times with one signal');
   const late = ask({ timeoutMs: 1_000, close: false, wait: { signal: abort.signal } });
   assert.equal(await late.outcome, 'stopped');
   assert.equal(waiting(), 0);
