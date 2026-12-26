@@ -154,10 +154,15 @@ test('a recorded restart counts only while its own process runs', posix, async t
   await once(child, 'exit');
   assert.equal(pendingRestart(dir), undefined);
   // An ended process that nobody has collected yet still has its PID.
-  const parent = spawn('/bin/sh', ['-c', 'sleep 0 & echo $!; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  // The shell would collect it, so it ends only when another program has taken the place of the shell.
+  const parent = spawn('/bin/sh', ['-c', 'sleep 60 & echo $!; exec "$0" -e "console.log(\'ready\'); setInterval(() => {}, 1000)"', process.execPath], { stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => { parent.kill('SIGKILL'); });
-  const zombie = Number(String((await once(parent.stdout, 'data'))[0]));
+  let output = '';
+  while (!output.includes('ready')) output += String((await once(parent.stdout, 'data'))[0]);
+  const zombie = Number.parseInt(output, 10);
   recordRestart(dir, zombie);
+  assert.equal(pendingRestart(dir), zombie);
+  process.kill(zombie, 'SIGKILL');
   while (!(await promisify(execFile)('ps', ['-o', 'stat=', '-p', String(zombie)])).stdout.trim().startsWith('Z')) { /* Not ended yet. */ }
   assert.equal(pendingRestart(dir), undefined);
   clearRestart(dir);
