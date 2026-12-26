@@ -121,7 +121,7 @@ export function skillReachText(reach: SkillReach, other: SkillReach, nameOf: Nam
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
 export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
   if (!sync) return [];
-  const { computers, before, everywhere, picked } = sync;
+  const { computers, before, everywhere, picked, keeps } = sync;
   const here = ends ? `the one of ${ends.here}` : 'the one here', there = ends?.there ?? 'the other computer';
   if (computers) return [
     ...picked === 'there' ? [`The version of ${there} replaces ${here}, on every computer that syncs it. ${here[0].toUpperCase()}${here.slice(1)} goes to the backup.`]
@@ -132,7 +132,8 @@ export function skillSyncPlanText({ action, sync, name }: SkillChangeAnswer, nam
     'An edit on any of these computers reaches the others later without a question, new and changed scripts too. The version it replaces stays in the backup of each computer.',
   ];
   if (everywhere) return [action === 'remove' ? `This deletes ${name} on every computer that syncs it (${skillComputersText(before ?? 'all', nameOf)}). Each keeps a backup; a computer that is off now follows when it is back.`
-    : `Every computer stops syncing it and keeps its copy (${skillComputersText(before ?? 'all', nameOf)}).`];
+    : `Every computer stops syncing it and keeps its copy (${skillComputersText(before ?? 'all', nameOf)}).`,
+    ...action === 'remove' && keeps?.length ? [`${keeps.map(nameOf).join(', ')} ${keeps.length === 1 ? 'keeps its copy as its own: it is' : 'keep their copies as their own: they are'} not on the list of this skill.`] : []];
   return [`Only ${ends?.here ?? 'this computer'} stops syncing it; the others go on.`];
 }
 export const SKILL_SYNC_TEXT: Record<SkillSyncState, string> = {

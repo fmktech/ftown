@@ -7,7 +7,7 @@ import { writeJson } from './shared-skills-record.js';
 import { PACKAGE_BYTES, unpackSkill } from './skill-package.js';
 import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
-import { compareCounters, decide, endedApart, isFor, isHidden, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
+import { compareCounters, decide, endedApart, isFor, isHidden, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
 import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillBackupsAnswer, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
@@ -35,8 +35,9 @@ const PACK_MS = 60_000;
 /** One exchange with everything it fetches, and one skill of it. A computer that needs longer is asked again in a later round. */
 const EXCHANGE_MS = 15 * 60_000, TRANSFER_MS = 10 * 60_000;
 const heardSchema = z.object({ version: z.literal(1), computers: z.record(z.string(), z.object({ contact: z.enum(['ok', 'waiting', 'outdated', 'same-folder', 'failed']), text: z.string().optional(),
-  skills: z.array(versionSchema), problems: z.array(problemSchema) })) });
+  skills: z.array(versionSchema), problems: z.array(problemSchema), /** Another bridge on this home folder, as of the last contact. */ mate: z.boolean().optional() })) });
 type Heard = z.infer<typeof heardSchema>['computers'][string];
+const SAME_FOLDER = { contact: 'same-folder' as const, text: 'It uses the same home folder as this computer, so there is nothing to sync', mate: true };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Exchanges lists of versions with every paired computer. Whichever is behind fetches; nothing is ever pushed. */
@@ -74,7 +75,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   async function hear(peer: SyncPeer, value: Partial<Heard> & { contact: Contact }): Promise<void> {
     const all = await known();
     const before = all.get(peer.bridgeId);
-    const next: Heard = { skills: before?.skills ?? [], problems: before?.problems ?? [], ...value };
+    const next: Heard = { skills: before?.skills ?? [], problems: before?.problems ?? [], ...(before?.mate && { mate: true }), ...value };
     if (JSON.stringify(before) === JSON.stringify(next) || (!before && !next.skills.length && !next.problems.length && value.contact === 'ok')) return;
     all.set(peer.bridgeId, next);
     onChange();
@@ -84,13 +85,19 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   let turn = 0;
   /** The latest statement heard of each computer. */
   const latest = new Map<string, Pick<Said, 'run' | 'turn'>>();
+  /** An ftown before 0.30.137 passes a version on without its marks. When another computer has told of the very same version, they are known. */
+  const withMarks = (skills: OwnVersion[], heard: SkillVersion[]): OwnVersion[] => skills.map(skill => {
+    const same = skill.marks || isHidden(skill) ? undefined : heard.find(other => other.marks && other.name === skill.name && other.state === skill.state && other.hash === skill.hash && compareCounters(other.version, skill.version) === 'equal' && sameSettings(other, skill));
+    return same ? { ...skill, marks: same.marks } : skill;
+  });
   /** What a computer says about itself, unless it has said something newer. */
   async function believe(peer: SyncPeer, said: Said): Promise<void> {
     const before = latest.get(peer.bridgeId);
     if (before?.run === said.run && before.turn > said.turn) return;
-    await sharing.sync.heard(said.skills);
+    const skills = withMarks(said.skills, [...(await known()).values()].flatMap(other => other.skills));
+    await sharing.sync.heard(skills, [...await known()].flatMap(([id, { mate }]) => mate ? [id] : []));
     latest.set(peer.bridgeId, { run: said.run, turn: said.turn });
-    await hear(peer, { contact: 'ok', text: undefined, skills: said.skills, problems: said.problems });
+    await hear(peer, { contact: 'ok', text: undefined, mate: undefined, skills, problems: said.problems });
   }
   /** One exchange with a computer at a time, whoever began it. */
   function inTurn<T>(id: string, run: () => Promise<T>): Promise<T> {
@@ -111,7 +118,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     // The other computer cannot see that this record is an old one: it would only wait for its version to be taken.
     for (const { skills } of (await known()).values()) for (const theirs of skills) {
       const here = own.skills.find(skill => skill.name === theirs.name);
-      if (here?.state === 'shared' && decide(here, theirs, bridgeId, theirs.by) === 'conflict' && compareCounters(here.version, theirs.version) === 'older') problems.set(theirs.name, { name: theirs.name, kind: 'different', text: 'The record of this computer is older than what the others know of it, so its version is not replaced' });
+      if (here?.state === 'shared' && decide(here, theirs, bridgeId, theirs.by) === 'conflict' && compareCounters(here.version, theirs.version) === 'older' && recordIsOld(bridgeId, here, theirs.version)) problems.set(theirs.name, { name: theirs.name, kind: 'different', text: 'The record of this computer is older than what the others know of it, so its version is not replaced' });
     }
     for (const { problem } of refused.values()) if (!problems.has(problem.name)) problems.set(problem.name, problem);
     return { ...own, problems: [...problems.values()].slice(0, 200) };
@@ -119,7 +126,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   /** What one computer is told: nothing of a skill that is not for it, except that it was taken off the list. */
   async function saidTo(id: string, own: Said): Promise<Said> {
     const theirs = (await known()).get(id)?.skills ?? [];
-    const skills = own.skills.flatMap(({ retired: _retired, off: _off, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
+    const skills = own.skills.flatMap(({ retired: _retired, stale: _stale, off: _off, ...skill }) => seenBy(theirs.some(other => other.name === skill.name && endedApart(skill, other, id)) ? { ...skill, state: 'left' } : skill, id, theirs.some(other => other.name === skill.name && other.state === 'shared' && isFor(other, bridgeId))) ?? []);
     const names = new Set([...skills, ...theirs].map(skill => skill.name));
     const problems = own.problems.filter(problem => names.has(problem.name));
     // It would wait for a version of its own to be taken here.
@@ -268,7 +275,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         oldUntil.delete(peer.bridgeId);
         await check();
         // Read again: the other bridge may have put its name into the same file just now.
-        if (isSameFolder((await mine()).place, theirs.place, peer)) return await end('same-folder', 'It uses the same home folder as this computer, so there is nothing to sync');
+        if (isSameFolder((await mine()).place, theirs.place, peer)) { await hear(peer, SAME_FOLDER); return { contact: 'same-folder', text: SAME_FOLDER.text, took }; }
         await believe(peer, theirs);
         if (byUser) for (const key of refused.keys()) if (theirs.skills.some(skill => key === `${skill.name}\n${skill.hash}`)) refused.delete(key);
         took.push(...await catchUp(peer, check));
@@ -299,7 +306,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     try {
       const check = await peers.allowed(peer);
       const own = await mine();
-      if (isSameFolder(own.place, places.get(peer.bridgeId) ?? null, peer)) { await hear(peer, { contact: 'same-folder', text: 'It uses the same home folder as this computer, so there is nothing to sync' }); return; }
+      if (isSameFolder(own.place, places.get(peer.bridgeId) ?? null, peer)) { await hear(peer, SAME_FOLDER); return; }
       await catchUp(peer, check);
       const after = await mine();
       // Only news, so that two computers do not answer each other forever.
@@ -409,12 +416,12 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     if (chosen) await exchange(chosen, true);
     const others = await against(name);
     if (!others.length) throw new SkillRefused(`There is nothing to pick for ${name}: no other computer has a version that stands against the one here`);
-    const over = others.map(other => other.version);
+    const over = others.map(other => other.version), on = others.map(other => other.peer.bridgeId);
     const change: SkillChangeRequest = { action: 'share', name, /* Which copy, when several here differ. */ ...(!chosen && from !== undefined && { from }), ...(expect !== undefined && { expect }) };
-    if (!chosen) return sharing.sync.pick(change, { over });
+    if (!chosen) return sharing.sync.pick(change, { over, on });
     const theirs = others.find(other => other.peer.bridgeId === chosen.bridgeId)?.version;
     if (!theirs) throw new SkillRefused(`${chosen.label} has no version of ${name} to pick`);
-    const picked = (more: Partial<Picked>) => sharing.sync.pick(change, { over, theirs, ...more });
+    const picked = (more: Partial<Picked>) => sharing.sync.pick(change, { over, on, theirs, ...more });
     if (theirs.state === 'removed') return picked({});
     if (isHidden(theirs)) throw new SkillRefused(`${chosen.label} does not share ${name} with this computer. Choose there: ftown skills pick ${name} here --on ${chosen.label}`);
     const check = await peers.allowed(chosen);

@@ -5,6 +5,7 @@ import { homedir } from './home.js';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import type { HarnessAccount } from './accounts.js';
 import { CLUTTER, locateSkills, mergeReaders, type LocatedSkill, type ScanOptions } from './skill-inventory.js';
 import { readFrontMatter } from './skill-front-matter.js';
@@ -17,7 +18,7 @@ import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backu
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
-import { decide, isFor, joinVersions, nextCounters, sameChoice, union, type OwnVersion } from './skill-versions.js';
+import { compareCounters, countedMarks, decide, isFor, joinMarks, joinVersions, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
 
 export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'> {
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
@@ -35,14 +36,14 @@ export interface SkillSharing {
   sync: SharedSync;
 }
 /** A version of another computer that the user weighs against the one here. `tree`: its files, already fetched. */
-export interface Picked { over: SkillVersion[]; /** Set to use this one of `over`. */ theirs?: SkillVersion; tree?: SkillTree }
+export interface Picked { over: SkillVersion[]; /** The computers these are on. */ on: readonly string[]; /** Set to use this one of `over`. */ theirs?: SkillVersion; tree?: SkillTree }
 export type Taken = 'done' | 'nothing' | /** Fetch the files, then ask again with them. */ 'files' | SyncProblem;
 /** What syncing between computers needs of this one. */
 export interface SharedSync {
   /** The versions this computer has. An edit counts once it was the same in two looks some time apart, with `now` right away, and with `look` never: that writes nothing. */
   current(edits?: 'settled' | 'now' | 'look'): Promise<Pick<SkillListing, 'place' | 'problems'> & { skills: OwnVersion[] }>;
   /** Before what another computer says is believed: when it knows higher numbers of this one, the record here is an old one, and these numbers must not be used again. */
-  heard(skills: SkillVersion[]): Promise<void>;
+  heard(skills: SkillVersion[], /** Other bridges that use this home folder: their numbers are numbers of this record, too. */ mates?: readonly string[]): Promise<void>;
   take(from: string, theirs: SkillVersion, files: SkillTree | null): Promise<Taken>;
   /** For the computer `to`, if the skill is for it. */ pack(name: string, hash: string, to: string): Promise<Buffer>;
   pick(request: SkillChangeRequest, picked: Picked): Promise<SkillChangeAnswer>;
@@ -548,30 +549,42 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const key = synced?.keys?.[bridgeId] ?? newKey();
     return { version: nextCounters(key, synced?.version ?? {}, ...others), keys: { ...synced?.keys, [bridgeId]: key }, ...(synced?.retired && { retired: synced.retired }) };
   }
+  /** With what its new number stands for. `over`: the versions it was chosen over. */
+  const marked = <T extends SyncedEntry>(entry: T, over: readonly SkillVersion[] = []): T => ({ ...entry, marks: countedMarks(entry.keys![bridgeId], entry, ...over.map(version => version.marks)) });
   const newKey = () => `${bridgeId}.${randomBytes(4).toString('hex')}`;
   const renewed = (synced: SyncedEntry): SyncedEntry => ({ ...synced, keys: { [bridgeId]: newKey() }, retired: [...synced.retired ?? [], ...Object.values(synced.keys ?? {})].slice(-100) });
-  /** With the retired keys, once a version was counted under the present one: only who has seen that version can be newer than it. */
+  /** With the retired keys. Once a version was counted under a present one, by any bridge of this home, only who has seen that version can be newer than it. */
   const ownVersion = (name: string, synced: SyncedEntry): OwnVersion => {
-    const key = synced.keys?.[bridgeId];
-    return { ...versionOf(name, synced), ...(synced.retired && key && synced.version[key] && { retired: synced.retired }), ...(synced.state === 'out' && synced.off && { off: synced.off }) };
+    const anew = Object.values(synced.keys ?? {}).some(key => synced.version[key]);
+    return { ...versionOf(name, synced), ...(synced.retired && (anew ? { retired: synced.retired } : { stale: synced.retired })), ...(synced.state === 'out' && synced.off && { off: synced.off }) };
   };
-  async function heard(skills: SkillVersion[]): Promise<void> {
+  async function heard(skills: SkillVersion[], mates: readonly string[] = []): Promise<void> {
+    const ids = [bridgeId, ...mates];
     /** Keys of this computer that they count higher than the record here, and that it does not know as retired. */
     const old = (record: SharedRecord) => skills.flatMap(({ name, version }) => {
       const synced = syncedAs(record, name);
-      const higher = synced ? Object.keys(version).filter(key => key.slice(0, key.lastIndexOf('.')) === bridgeId && !synced.retired?.includes(key) && version[key] > (synced.version[key] ?? 0)) : [];
+      const higher = synced ? Object.keys(version).filter(key => ids.includes(key.slice(0, key.lastIndexOf('.'))) && !synced.retired?.includes(key) && version[key] > (synced.version[key] ?? 0)) : [];
       return higher.length ? [{ name, version, higher }] : [];
     });
-    if (!old(await readRecord(home)).length) return;
+    /** The same version, of which they know more: it came here through an ftown that knew no marks. */
+    const more = (record: SharedRecord) => skills.flatMap(theirs => {
+      const synced = theirs.marks && syncedAs(record, theirs.name);
+      if (!synced || synced.state !== theirs.state || synced.hash !== theirs.hash || compareCounters(synced.version, theirs.version) !== 'equal' || !sameSettings(versionOf(theirs.name, synced), theirs)) return [];
+      const marks = joinMarks(synced.version, synced.marks, theirs.marks);
+      return isDeepStrictEqual(marks, synced.marks) ? [] : [{ name: theirs.name, marks }];
+    });
+    const before = await readRecord(home);
+    if (!old(before).length && !more(before).length) return;
     await exclusively(async () => {
       await recover();
       const record = await readRecord(home);
       for (const { name, version, higher } of old(record)) {
-        const synced = record.sync![name], key = synced.keys?.[bridgeId];
+        const synced = record.sync![name];
         // A key they have never heard of is newer than all of these. Any other one may come from the same old record.
-        const next = key && synced.version[key] && !Object.hasOwn(version, key) ? synced : renewed(synced);
+        const next = Object.values(synced.keys ?? {}).some(key => synced.version[key] && !Object.hasOwn(version, key)) ? synced : renewed(synced);
         setSync(record, name, { ...next, retired: [...new Set([...next.retired ?? [], ...higher])].slice(-100) });
       }
+      for (const { name, marks } of more(record)) setSync(record, name, { ...record.sync![name], marks });
       await writeRecord(home, record);
     });
   }
@@ -594,10 +607,10 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const files = ended ? synced.base ?? { version: {}, hash: '' } : synced && { version: synced.edited, hash: synced.hash };
     const next = counted(ended ? { ...renewed(synced), version: files!.version } : synced, ...over.map(version => version.version));
     // Also after leaving or an end: one that was away then may still sync the earlier version.
-    const former = union(...synced ? [synced.former, synced.computers] : [], ...over.flatMap(other => other.state === 'shared' ? [other.former, other.computers] : []));
-    return fitting({ ...synced, ...next, former, state: 'shared', edited: files && !over.length && !restored && files.hash === hash ? files.version : next.version, base: undefined, start: active ? synced.start : next.version,
+    const former = formerOf(synced, over);
+    return fitting(marked({ ...synced, ...next, former, state: 'shared' as const, edited: files && !over.length && !restored && files.hash === hash ? files.version : next.version, base: undefined, start: active ? synced.start : next.version,
       hash, content: tree.hash, computers, harnesses, accounts,
-      by: bridgeId, at: 0, scripts, brought: synced ? newScripts(synced.scripts, scripts) : [] });
+      by: bridgeId, at: 0, scripts, brought: synced ? newScripts(synced.scripts, scripts) : [] }, over));
   }
   const readersOfFolder = (root: string): string[] => Object.entries(SKILL_FOLDERS).flatMap(([id, folders]) => folders?.user(dirs).some(path => resolve(path) === resolve(root)) ? [id] : []);
   async function nameIn(root: string): Promise<string | null> {
@@ -608,7 +621,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     } finally { await file.close(); }
   }
 
-  async function planEnd(view: View, action: 'unshare' | 'remove', name: string, how: { everywhere?: boolean; over?: SkillVersion[]; sync?: SyncedEntry } = {}): Promise<Plan> {
+  async function planEnd(view: View, action: 'unshare' | 'remove', name: string, how: { everywhere?: boolean; over?: SkillVersion[]; on?: readonly string[]; sync?: SyncedEntry } = {}): Promise<Plan> {
     const entry = recordedAs(view, name);
     if (!entry) throw new SkillRefused(`${name} is not shared`);
     const own = view.canonical(name);
@@ -649,7 +662,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
     const synced = syncedAs(view.record, name);
     const active = synced?.state === 'shared';
-    if (active) answer.sync = { computers: null, before: synced.computers, everywhere: !!how.everywhere };
+    if (active) answer.sync = { computers: null, before: synced.computers, everywhere: !!how.everywhere, ...(how.over && notListed(synced, how.over, how.on)) };
     const next = counted(synced, ...(how.over ?? []).map(other => other.version));
     if (synced) fitting({ ...synced, ...next });
     answer.digest = digestOf([action, name, tree?.hash, steps, seen, active && [synced.version, how.over?.map(other => other.version), !!how.everywhere]]);
@@ -657,9 +670,17 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       delete record.skills[name];
       if (action === 'remove') record.removed[name] = { hash: tree?.hash ?? entry.hash, at: now, by: how.sync?.by ?? bridgeId };
       if (how.sync) setSync(record, name, how.sync);
-      else if (active) setSync(record, name, how.everywhere ? { ...synced, base: baseOf(synced), state: action === 'remove' ? 'removed' : 'stopped', ...next, by: bridgeId, at: now } : { ...synced, state: 'left' });
+      else if (active) setSync(record, name, how.everywhere ? marked({ ...synced, base: baseOf(synced), former: formerOf(synced, how.over ?? []), state: action === 'remove' ? 'removed' : 'stopped', ...next, by: bridgeId, at: now }, how.over) : { ...synced, state: 'left' });
     } };
   }
+
+  /** Whoever the versions of an answer were for hears of it: one that is not on the list any more, or never was, would wait for ever. */
+  const formerOf = (synced: SyncedEntry | undefined, over: readonly SkillVersion[]) => union(...synced ? [synced.former, synced.computers] : [], ...over.flatMap(other => other.state === 'shared' ? [other.former, other.computers] : []));
+  /** The computers in the question that a removal does not reach, because its list does not name them. */
+  const notListed = (synced: SyncedEntry, over: readonly SkillVersion[], on: readonly string[] = []) => {
+    const keeps = [...new Set([...on.filter((_, index) => over[index].state === 'shared'), ...over.flatMap(({ state, computers }) => state !== 'shared' || computers === 'all' ? [] : computers)])].filter(id => !isFor(synced, id)).sort();
+    return keeps.length ? { keeps } : {};
+  };
 
   /** Deletes copies and links that ftown does not share. What a link points to is never touched. */
   async function planDelete(view: View, { name, copies: only, everywhere }: SkillChangeRequest): Promise<Plan> {
@@ -727,22 +748,22 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   }
 
   /** Keeps a removal that another computer changed the skill against. Only while no skill of that name is here: a new one is what the user keeps then. */
-  async function planStayRemoved(view: View, name: string, over: SkillVersion[]): Promise<Plan> {
+  async function planStayRemoved(view: View, name: string, over: SkillVersion[], on: readonly string[]): Promise<Plan> {
     const synced = syncedAs(view.record, name)!;
     const answer = await base(view, 'remove', name, null);
-    answer.sync = { computers: null, before: synced.computers, everywhere: true };
+    answer.sync = { computers: null, before: synced.computers, everywhere: true, ...notListed(synced, over, on) };
     const next = counted(synced, ...over.map(other => other.version));
     fitting({ ...synced, ...next });
     answer.digest = digestOf(['stay removed', name, synced.version, over.map(other => other.version)]);
-    return { answer, tree: null, steps: [], seen: [], commit: (record, now) => setSync(record, name, { ...synced, ...next, by: bridgeId, at: now }) };
+    return { answer, tree: null, steps: [], seen: [], commit: (record, now) => setSync(record, name, marked({ ...synced, ...next, former: formerOf(synced, over), by: bridgeId, at: now }, over)) };
   }
 
-  async function planPick(view: View, request: SkillChangeRequest, { over, theirs, tree }: Picked): Promise<Plan> {
+  async function planPick(view: View, request: SkillChangeRequest, { over, on, theirs, tree }: Picked): Promise<Plan> {
     const { name } = request;
-    const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over })
+    const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over, on })
       : theirs ? await planShare(view, { ...request, harnesses: theirs.harnesses, accounts: theirs.accounts, computers: theirs.computers === 'all' ? 'all' : theirs.computers },
         { mode: 'user', over, tree: await withIgnored(view, name, tree!) })
-        : request.from === undefined && syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over)
+        : request.from === undefined && syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over, on)
           : await planShare(view, request, { mode: 'user', over });
     if (plan.answer.sync) plan.answer.sync.picked = theirs ? 'there' : 'here';
     return plan;
@@ -838,7 +859,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         if (edited !== 'now' && hash !== before) { resting.set(name, { hash, since: clock() }); problems.push(editing(name)); continue; }
         const scripts = scriptsOf(tree!), at = clock();
         const next = counted(synced);
-        setSync(record, name, { ...synced, ...next, edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) });
+        setSync(record, name, marked({ ...synced, ...next, edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) }));
         record.skills[name] = { ...record.skills[name], hash: tree!.hash, by: bridgeId, changedAt: at };
       }
       if (record.place && !record.place.seen.includes(bridgeId)) record.place = { ...record.place, seen: [...record.place.seen, bridgeId].slice(-100) };
@@ -859,7 +880,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const mine = synced && ownVersion(name, synced);
     const decision = decide(mine, theirs, bridgeId, from);
     if (decision !== 'take' && decision !== 'join') return 'nothing';
-    const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : theirs;
+    // With its marks as they are, also when it has none: the own ones were made for another version, and would claim to be all there is to know.
+    const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : { ...theirs, marks: theirs.marks };
     fitting({ ...synced, ...target, scripts: {}, brought: [] });
     if (!synced && Object.keys(view.record.sync ?? {}).length >= MAX_SYNCED) return problem('refused', `More than ${MAX_SYNCED.toLocaleString('en')} skills are synced; ftown cannot follow more`);
     const active = mine?.state === 'shared';
@@ -872,7 +894,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     }
     let plan: Plan;
     if (target.state !== 'shared' || !isFor(target, bridgeId)) {
-      const sync: SyncedEntry = target.state === 'shared' ? { ...synced!, base: baseOf(synced!), state: 'out', version: theirs.version, off: { by: theirs.by, at: clock() } } : { ...synced!, base: baseOf(synced!), ...target };
+      const sync: SyncedEntry = target.state === 'shared' ? { ...synced!, base: baseOf(synced!), state: 'out', version: theirs.version, marks: undefined, off: { by: theirs.by, at: clock() } } : { ...synced!, base: baseOf(synced!), ...target };
       if (!active) {
         setSync(view.record, name, sync);
         await writeRecord(home, view.record);
