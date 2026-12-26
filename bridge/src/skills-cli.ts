@@ -9,6 +9,7 @@ import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
        ftown skills diff <name> [--bridge <peer> | --backup <id>]
        ftown skills backups [<name>]
+       ftown skills backups clean --older-than-30-days | --keep-newest | --all [--last-copies | --last <skill>,…]
        ftown skills share <name> [--all | --bridge <peer>,… | --only-here] [--from <folder> | --backup <id>] [--harness a,b] [--account x,y]
        ftown skills unshare <name> [--all]
        ftown skills remove <name> [--all | --copy <path>]
@@ -19,7 +20,9 @@ export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-br
 list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state
 diff     Compare the copies of a skill on this computer, or with --bridge the one here with the one another computer syncs,
          or with --backup the one here with an earlier version
-backups  Earlier versions of a skill on this computer, newest first; without a name every skill that has some, also removed ones
+backups  Earlier versions of a skill on this computer, newest first; without a name every skill that has some, also removed ones.
+         With clean: delete them for good. The last copy of a skill that is not here any more stays, unless --last names it;
+         --last-copies takes them all. For a skill that is called "clean": ftown skills backups -- clean
 share    Keep one copy in ~/.ftown/shared-skills and link it into the folder of every installed harness and account,
          or only the chosen ones. Copies that differ: nothing happens until --from names the one to keep.
          With --all or --bridge other computers get it too, and later every edit made on any of them, scripts included
@@ -31,7 +34,7 @@ pick     After changes on two computers: keep the version here or that of the na
 sync     Exchange changes with the other computers now; the bridge does it by itself every 30 seconds
 
 Without a terminal to ask on, a change needs --yes; otherwise the plan is shown and nothing is changed.
-What a change replaces is kept in ~/.ftown/skill-backups; ftown never deletes it. To take back an edit, share again with
+What a change replaces is kept in ~/.ftown/skill-backups; ftown deletes it only with "backups clean". To take back an edit, share again with
 --backup and an id that ftown skills backups shows. --dry-run and --json work with every change; --on <peer> makes it on another computer.
 
   --bridge <peer>    Another computer of this account (id, id prefix or name; see ftown bridges)

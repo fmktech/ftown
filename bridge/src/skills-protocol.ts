@@ -82,7 +82,7 @@ export const skillsPageSchema = z.object({
   interrupted: z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), at: count }).optional(),
   /** How the last interrupted change ended. */ recovered: z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']), at: count, kept: text(SKILL_PATH_CHARS).optional() }).optional(),
   /** Old folders of a made change that wait for the backup, because it could not be written. */ unfinished: z.array(text(SKILL_PATH_CHARS)).max(500).optional(),
-  /** Folder with what changes replaced, when there is one. ftown never empties it. */ backups: text(SKILL_PATH_CHARS).optional(),
+  /** Folder with what changes replaced, when there is one. ftown empties it only when a person asks. */ backups: text(SKILL_PATH_CHARS).optional(),
   /** ftown's record of shared skills cannot be read. */ sharedUnreadable: z.boolean().optional(),
   /** Removed here, but changed on another computer meanwhile: the user picks. */ syncQuestions: z.array(z.object({ name: text(SKILL_NAME_CHARS), states: syncStates })).max(50).optional(),
   total: count, skills: z.array(skillSchema).max(5_000), nextCursor: z.string().max(100).nullable(),
@@ -96,6 +96,8 @@ export const SKILLS_CHANGE_SINCE = '0.30.125';
 export const SKILLS_BACKUPS_SINCE = '0.30.133';
 /** First bridge version that deletes skills it does not share, and puts them back. */
 export const SKILLS_DELETE_SINCE = '0.30.134';
+/** First bridge version that deletes earlier versions when a person asks for it. */
+export const SKILLS_CLEAN_SINCE = '0.30.138';
 const place = text(SKILL_PATH_CHARS);
 const computers = z.union([z.literal('all'), z.array(computerId).max(1_000)]);
 const recovered = z.object({ action: z.enum(SKILL_CHANGES), name: text(SKILL_NAME_CHARS), result: z.enum(['finished', 'undone']),
@@ -141,11 +143,39 @@ export const skillBackupsSchema = z.object({
     /** Deleted where it was, without being shared: these places can have it back. */ places: z.array(place).max(500).optional(),
     /** Same files as the one in use. */ current: z.boolean() })).max(50), more: count,
   /** Deleted links: they had no files of their own. */ links: z.array(z.object({ path: place, link: place, at: count })).max(200).optional(),
+  /** Kept folders without a readable SKILL.md: ftown cannot bring them back. */ folders: z.array(z.object({ path: place, at: count, bytes: count })).max(50).optional(),
 });
 export type SkillBackupsAnswer = z.infer<typeof skillBackupsSchema>;
+/** `older`: from before a time; `previous`: all but the newest version of each skill. */
+export const SKILL_CLEAN_CHOICES = ['older', 'previous', 'all'] as const;
+export type SkillCleanChoice = typeof SKILL_CLEAN_CHOICES[number];
+/** Why something stays. `change`: an unfinished or undone change needs it; `question`: the user still has to choose between two versions; `linked`: a skill here is a link into it. */
+export const SKILL_CLEAN_REASONS = ['change', 'question', 'linked', 'newest', 'recent'] as const;
+export type SkillCleanReason = typeof SKILL_CLEAN_REASONS[number];
+const amount = z.object({ /** Backups of one change each. */ count, bytes: count });
+const ofSkill = amount.extend({ name: text(SKILL_NAME_CHARS) });
+/**
+ * Deleting earlier versions, planned or done. Everything in the folder is in exactly one part:
+ * `total` = `goes` + the `last` that are not chosen + `kept` + `rest` + `other`.
+ */
+export const skillCleanSchema = z.object({
+  bridgeId: z.string().max(200), action: z.literal('clean'), what: z.enum(SKILL_CLEAN_CHOICES), /** With `older`: the time that counts. */ before: count.optional(),
+  /** Names exactly what goes. */ digest: z.string().regex(/^[a-f0-9]{64}$/), done: z.boolean(),
+  total: count, goes: amount, /** What each choice alone would delete. */ choices: z.object({ older: amount, previous: amount, all: amount }),
+  /** What goes, largest first, and what this list leaves out. */ skills: z.array(ofSkill).max(1_000), more: amount,
+  /** Skills that are not on this computer any more: what is left of them, largest first. It goes only when it is `chosen`. */
+  last: z.array(ofSkill.extend({ at: count, /** ftown can bring it back. */ skill: z.boolean(), /** Kept when a change was undone. */ undone: z.boolean().optional(), chosen: z.boolean() })).max(1_000),
+  lastTotal: amount, /** Of these, the ones that stay. */ lastKept: amount,
+  kept: z.array(amount.extend({ reason: z.enum(SKILL_CLEAN_REASONS), skills: z.array(ofSkill.extend({ /** The link that leads into it. */ path: place.optional() })).max(50) })).max(SKILL_CLEAN_REASONS.length),
+  /** Left by a clean-up that was interrupted; every clean-up takes it. */ rest: amount, /** Bytes that ftown did not put there. */ other: count,
+  /** Done, but the room is not free yet. */ freeing: z.boolean().optional(),
+  failed: z.array(z.object({ path: place, text: text(500) })).max(50).optional(),
+});
+export type SkillCleanAnswer = z.infer<typeof skillCleanSchema>;
 export interface SkillChangeRequest {
+  /** For `clean`, which has an empty name. `last`: skills whose last versions go too. */ what?: SkillCleanChoice; before?: number; last?: 'all' | string[];
   /** `backups` with an empty name: all names with a backup. */
-  action: SkillChange | 'diff' | 'backups'; name: string; from?: string;
+  action: SkillChange | 'diff' | 'backups' | 'clean'; name: string; from?: string;
   /** Id of an earlier version of this skill: with `share` it comes into use again, with `diff` it is compared with the one here. */ backup?: string; harnesses?: SkillChoice; accounts?: SkillChoice;
   /** With `share` and `backup`: put it back where it was deleted, instead of sharing it. */ back?: true;
   /** With `remove`, for a skill that ftown does not share: only these places. */ copies?: string[];

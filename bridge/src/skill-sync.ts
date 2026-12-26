@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import { homedir } from './home.js';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -10,7 +10,7 @@ import { SkillRefused, type SkillTree } from './skill-tree.js';
 import { compareCounters, decide, endedApart, isFor, isHidden, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
 import { listingSchema, pieceSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
-import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillBackupsAnswer, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
+import type { Skill, SkillChangeAnswer, SkillChangeRequest, SkillBackupsAnswer, SkillCleanAnswer, SkillDiffAnswer, SkillInventory, SkillSyncState } from './skills-protocol.js';
 
 export interface SyncPeer { bridgeId: string; label: string }
 /** The paired computers and the links to them. */
@@ -71,6 +71,29 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     const read = await readFile(file, 'utf8').then(text => heardSchema.safeParse(JSON.parse(text)), () => null).catch(() => null);
     // Only what was heard last: the next contact tells it again.
     return heard ??= new Map(read?.success ? Object.entries(read.data.computers) : []);
+  }
+  /**
+   * Names of the skills whose version the user still has to choose; null when that cannot be said. Takes no lock and waits for no round:
+   * a clean-up asks while it holds the lock, and a round may be waiting for that.
+   */
+  async function asked(): Promise<Set<string> | null> {
+    const own = await sharing.sync.current('look');
+    const heardOf = [...(await known()).entries()];
+    // Also what another bridge of this home heard.
+    const files = await readdir(folder).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[]; throw error; });
+    for (const name of files.filter(name => /^computers-[0-9a-f]{16}\.json$/.test(name))) {
+      const read = await readFile(join(folder, name), 'utf8').then(text => heardSchema.safeParse(JSON.parse(text))).catch(() => null);
+      if (!read?.success) return null;
+      heardOf.push(...Object.entries(read.data.computers));
+    }
+    if (!heardOf.length && own.skills.some(({ state }) => state === 'shared')) return null;
+    const names = new Set<string>();
+    for (const [id, { skills, problems }] of heardOf) {
+      for (const theirs of skills) if (decide(own.skills.find(({ name }) => name === theirs.name), theirs, bridgeId, id) === 'conflict') names.add(theirs.name);
+      for (const { name, kind } of problems) if (kind === 'different') names.add(name);
+    }
+    for (const { name, kind } of [...own.problems, ...[...refused.values()].map(({ problem }) => problem)]) if (kind === 'different') names.add(name);
+    return names;
   }
   async function hear(peer: SyncPeer, value: Partial<Heard> & { contact: Contact }): Promise<void> {
     const all = await known();
@@ -488,7 +511,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       clearTimeout(end);
     },
     /** Every change by the user goes through here: names become ids, and the other computers hear of it at once. */
-    async request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer | SkillBackupsAnswer> {
+    async request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer | SkillBackupsAnswer | SkillCleanAnswer> {
+      if (request.action === 'clean') return sharing.clean(request, asked);
       if (request.action === 'backups') return sharing.request(request);
       if (request.action === 'diff') return request.against === undefined ? sharing.request(request) : compare(request.name, request.against);
       const listed = Array.isArray(request.computers) ? (await sharing.sync.current('look')).skills.find(skill => skill.name === request.name)?.computers : undefined;

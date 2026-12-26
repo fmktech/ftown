@@ -13,8 +13,9 @@ import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './ski
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
 import { fitting, writeRecord, backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, syncedAs, unfinishedPaths, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
-import { plainText, SKILL_PATH_CHARS, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
+import { plainText, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
 import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backups.js';
+import { cleaningFolder, deleteMoved, foldName, insideAnyCase, moveOut, planCleanup } from './skill-cleanup.js';
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
@@ -24,10 +25,13 @@ export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
   /** Called when folders may have changed. */ onChange?: () => void;
   /** How long to wait for a change by another process. */ lockMs?: number;
-  /** How long an edit must rest before it goes to other computers. */ settleMs?: number; now?: () => number;
+  /** How long an edit must rest before it goes to other computers. */ settleMs?: number; /** How long the answer of a clean-up waits for the deleting. */ freeMs?: number; now?: () => number;
 }
 export interface SkillSharing {
-  request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer | SkillBackupsAnswer>;
+  /** Everything but `clean`, which needs to know what other computers say. */
+  request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer | SkillBackupsAnswer | SkillCleanAnswer>;
+  /** Deletes earlier versions. `asked`: the skills whose version the user still has to choose; null when nobody can say. */
+  clean(request: SkillChangeRequest, asked?: () => Promise<ReadonlySet<string> | null>): Promise<SkillCleanAnswer>;
   /** Links shared skills into the folders of a harness or account that came later. Returns what the user should know. */
   catchUp(): Promise<string[]>;
   /** Finishes or undoes a change that was interrupted, touching only the places it names. Null: there was none. */
@@ -100,7 +104,7 @@ const DELETE_WHERE = { ftown: 'Every setup puts it back', plugin: 'Remove or tur
   project: 'Delete it in that project', system: 'Only an administrator can delete it' } as const;
 
 export function createSkillSharing(options: SharingOptions): SkillSharing {
-  const { bridgeId, home = homedir(), env = process.env, checkpoint = () => {}, onChange = () => {}, lockMs = 10_000, settleMs = SETTLE_MS, now: clock = Date.now } = options;
+  const { bridgeId, home = homedir(), env = process.env, checkpoint = () => {}, onChange = () => {}, lockMs = 10_000, settleMs = SETTLE_MS, freeMs = 3_000, now: clock = Date.now } = options;
   const dirs = { home, env, platform: process.platform };
   const shown = (path: string) => plainText(within(home, path) ? '~' + path.slice(home.length) : path, SKILL_PATH_CHARS);
   let busy = 0;
@@ -207,7 +211,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     if (committed) unfinished = !await finishOrPostpone(journal) || unfinished;
     else {
       try { kept = await undo(journal); }
-      catch (error) { throw new Error(`An interrupted change (${journal.action} ${journal.name}) cannot be undone yet: ${text(error)}. Nothing is lost; the next skills change tries again`); }
+      catch (error) { throw new Error(`An interrupted change (${journal.action} ${journal.name}) cannot be undone yet: ${text(error)}. Nothing is lost; the next skills change tries again`, { cause: error }); }
     }
     const recovered = { action: journal.action, name: journal.name, result: committed ? 'finished' as const : 'undone' as const };
     // Only a notice for the list: the work is done without it.
@@ -960,9 +964,10 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   };
 
   return {
-    sync,
+    sync, clean,
     changing: () => busy > 0,
     request: request => {
+      if (request.action === 'clean') return Promise.reject(new SkillRefused('Earlier versions are cleaned up only by a running bridge'));
       if (request.action === 'backups' && !request.name) return backups('');
       if (!skillNameSchema.safeParse(request.name).success) return Promise.reject(new SkillRefused('This is not a skill name ftown can use as a folder name'));
       if (request.pick !== undefined) return Promise.reject(new SkillRefused('Computers are compared only by a running bridge'));
@@ -1008,6 +1013,36 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     // Copies with different files: no version is the one in use.
     return { bridgeId, name, skills: [], bytes: 0, ...await backupsOf(home, name, hashes.size === 1 ? [...hashes][0] : null, shown) };
   }
+  async function clean(request: SkillChangeRequest, asked: () => Promise<ReadonlySet<string> | null> = async () => null): Promise<SkillCleanAnswer> {
+    const answer = await exclusively(async () => {
+      // On a full disk a change can wait for room that only a clean-up makes: its backup is known, so the rest can go.
+      await recover().catch(error => { if (code((error as Error).cause) !== 'ENOSPC') throw error; });
+      const journals = [await readJournal(home), ...await Promise.all((await unfinishedPaths(home)).map(path => readJournal(home, path)))];
+      const record = await readRecord(home);
+      const view = await look();
+      const root = await realpath(backupFolder(home)).catch(() => backupFolder(home));
+      const places = (await Promise.all(view.located.flatMap(entry => entry.places.map(async ({ path }) => {
+        const real = await realpath(path).catch(() => null);
+        return real === null ? [] : [{ real, path: shown(path), entry }];
+      })))).flat();
+      const named = new Set(places.filter(({ real, entry }) => entry.skill.source === 'user' && entry.skill.hash !== null && !insideAnyCase(root, real)).flatMap(({ path, entry }) => [foldName(entry.skill.name), foldName(basename(path))]));
+      const names = await asked();
+      const plan = await planCleanup(bridgeId, home, { what: request.what!, before: request.before, last: request.last }, { root,
+        changes: new Set([...journals.map(journal => journal?.backup), record.recovered?.kept].flatMap(path => path === undefined ? [] : [basename(path)])),
+        questions: new Set([...names ?? Object.keys(record.sync ?? {})].map(foldName)), places, isHere: name => named.has(foldName(name)) }, clock());
+      if (request.expect === undefined) return plan.answer;
+      if (request.expect !== plan.answer.digest) throw new SkillRefused('The earlier versions changed since you looked. Nothing was deleted; look at the plan again');
+      const failed = await moveOut(plan, checkpoint, shown, text);
+      return { ...plan.answer, done: true, ...(failed.length && { failed }) };
+    });
+    if (!answer.done) return answer;
+    // Without the lock: nothing knows these folders any more, and other changes need not wait.
+    const deleting = deleteMoved(home, checkpoint, shown, text).catch(error => [{ path: shown(cleaningFolder(home)), text: text(error) }]);
+    let end: NodeJS.Timeout | undefined;
+    const more = await Promise.race([deleting, new Promise<null>(resolve => { end = setTimeout(resolve, freeMs, null); })]).finally(() => clearTimeout(end));
+    const failed = [...answer.failed ?? [], ...more ?? []].slice(0, 50);
+    return { ...answer, ...(more === null && { freeing: true }), ...(failed.length && { failed }) };
+  }
   async function kept(name: string, id: string): Promise<string> {
     const path = await backupPath(home, name, id);
     if (!path) throw new SkillRefused(`There is no such earlier version of ${name}`);
@@ -1028,7 +1063,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
-  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, backup, back, copies, expect, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, backup, back, copies, expect, what, before, last, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const choice = (list: unknown) => list === undefined || list === 'all' || (Array.isArray(list) && list.length > 0 && list.length <= 200 && list.every(id => typeof id === 'string' && /^[a-z0-9-]{1,32}$/.test(id)));
   const computer = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 200;
   if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
@@ -1037,10 +1072,13 @@ export function skillChangeRequest(value: unknown): SkillChangeRequest {
     || (pick !== undefined && (!computer(pick) || (from !== undefined && pick !== 'here') || [harnesses, accounts, computers].some(value => value !== undefined)))) throw new Error('Invalid skills request');
   if ((back !== undefined && (back !== true || action !== 'share' || backup === undefined || [harnesses, accounts, computers].some(value => value !== undefined)))
     || (copies !== undefined && (action !== 'remove' || everywhere !== undefined || !Array.isArray(copies) || !copies.length || copies.length > 500 || !copies.every(path => typeof path === 'string' && /^(~\/|\/)/.test(path) && path.length <= 4_096 && !path.includes('\0'))))) throw new Error('Invalid skills request');
-  if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff', 'backups'].includes(action as string) || typeof name !== 'string'
+  if (action === 'clean' ? name !== '' || !SKILL_CLEAN_CHOICES.includes(what as SkillCleanChoice) || (before !== undefined && (what !== 'older' || !Number.isSafeInteger(before) || (before as number) < 0))
+      || (last !== undefined && last !== 'all' && !(Array.isArray(last) && last.length <= 1_000 && last.every(name => skillNameSchema.safeParse(name).success)))
+    : [what, before, last].some(value => value !== undefined)) throw new Error('Invalid skills request');
+  if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff', 'backups', 'clean'].includes(action as string) || typeof name !== 'string'
     || (from !== undefined && (typeof from !== 'string' || !from || from.length > 4_096 || from.includes('\0')))
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
     || (backup !== undefined && (typeof backup !== 'string' || !backup || backup.length > 400 || (action !== 'share' && action !== 'diff') || [from, against, pick].some(value => value !== undefined)))
     || (action !== 'share' && (from !== undefined || harnesses !== undefined || accounts !== undefined)) || ((action === 'diff' || action === 'backups') && expect !== undefined)) throw new Error('Invalid skills request');
-  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(back !== undefined && { back }), ...(copies !== undefined && { copies: copies as string[] }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }) } as SkillChangeRequest;
+  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(back !== undefined && { back }), ...(copies !== undefined && { copies: copies as string[] }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }), ...(what !== undefined && { what }), ...(before !== undefined && { before }), ...(last !== undefined && { last }) } as SkillChangeRequest;
 }
