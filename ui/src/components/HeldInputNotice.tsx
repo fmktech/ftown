@@ -10,8 +10,8 @@ function readable(text: string): string {
 }
 
 /** Input typed while the computer was not connected. It can be a password, so it is shown only when asked for. */
-export function HeldInputNotice({ view, connected, text, onSend, onDiscard, onCopy }: {
-  view: HeldInputView; connected: boolean; text: () => string; onSend: () => void; onDiscard: () => void; onCopy: (text: string) => void;
+export function HeldInputNotice({ view, text, onSend, onDiscard, onCopy }: {
+  view: HeldInputView; text: () => string; onSend: () => void; onDiscard: () => void; onCopy: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const waiting = view.state === "waiting", count = `${view.characters.toLocaleString("en-US")} character${view.characters === 1 ? "" : "s"}`;
@@ -24,7 +24,7 @@ export function HeldInputNotice({ view, connected, text, onSend, onDiscard, onCo
       <p role="status">{waiting ? `${count} not sent` : `${count} not sent yet`}</p>
       {waiting && open && <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap" style={{ overflowWrap: "anywhere" }}>{readable(text())}</pre>}
       <div className="mt-1 flex flex-wrap gap-1">
-        {waiting && button("Send", onSend, "btn-accent", !connected)}
+        {waiting && button("Send", onSend, "btn-accent", !view.canSend)}
         {waiting && button(open ? "Hide" : "Show", () => setOpen(!open))}
         {waiting && button("Copy", () => onCopy(text()))}
         {button("Discard", onDiscard)}

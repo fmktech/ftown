@@ -788,7 +788,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
         />
         {sessionId && <TerminalClipboardNotices input={inputNotice && INPUT_NOTICES[inputNotice]} paste={clipboard?.pasteNotice ?? null} copy={clipboard ? copyNotice : null}
           onHideInput={dismissInputNotice} onHidePaste={hidePasteNotice} onHideCopy={hideCopyNotice} onCopy={text => void copyFromTerminal(text)} />}
-        {sessionId && held && liveTransport && <HeldInputNotice key={sessionId} view={held} connected={canTypeRef.current()} text={() => liveTransport.heldText?.(sessionId) ?? ""}
+        {sessionId && held && liveTransport && <HeldInputNotice key={sessionId} view={held} text={() => liveTransport.heldText?.(sessionId) ?? ""}
           onSend={() => liveTransport.sendHeld?.(sessionId)} onDiscard={() => liveTransport.discardHeld?.(sessionId)} onCopy={text => void copyFromTerminal(text)} />}
         {scrolledUp && (
           <button

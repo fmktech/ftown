@@ -244,8 +244,9 @@ export class LoopbackPeer implements LoopbackPeerApi {
   outputSettled(): Promise<boolean> {
     if (this.closed) return Promise.resolve(false);
     return new Promise(resolve => {
-      this.closeCbs.add(() => resolve(false));
-      this.heartbeat.ping(() => resolve(true));
+      const ended = () => resolve(false);
+      this.closeCbs.add(ended);
+      this.heartbeat.ping(() => { this.closeCbs.delete(ended); resolve(true); });
     });
   }
 

@@ -2,11 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FORGET_MS, HeldInput, HOLD_MS } from "./held-input";
 import type { HeldInputView } from "../direct-transport/contract";
 
-let screen: string | null, sent: string[], views: (HeldInputView | null)[], held: HeldInput;
+let screen: string | null, sent: string[], views: (HeldInputView | null)[], forgotten: number, held: HeldInput;
 beforeEach(() => {
   vi.useFakeTimers();
-  screen = "question 1"; sent = []; views = [];
-  held = new HeldInput({ screen: () => screen, send: data => sent.push(data), changed: view => views.push(view) });
+  screen = "question 1"; sent = []; views = []; forgotten = 0;
+  held = new HeldInput({ screen: () => screen, send: data => sent.push(data), changed: view => views.push(view), forgotten: () => { forgotten++; } });
 });
 afterEach(() => { vi.useRealTimers(); });
 const type = (...keys: string[]) => keys.map(key => held.add(key));
@@ -78,10 +78,24 @@ it("forgets what the person left waiting", () => {
   type("secret"); vi.advanceTimersByTime(HOLD_MS + FORGET_MS - 1);
   expect(held.text()).toBe("secret");
   vi.advanceTimersByTime(1);
-  expect([held.text(), held.view]).toEqual(["", null]);
+  expect([held.text(), held.view, forgotten]).toEqual(["", null, 1]);
 });
 
 it("never puts the input into what it reports", () => {
   type("secret"); held.refuse(); held.clear();
   expect(JSON.stringify(views)).not.toContain("secret");
+});
+
+it("goes by the clock when timers stood still, as in sleep", () => {
+  type("y", "\r"); vi.setSystemTime(Date.now() + HOLD_MS); held.connected();
+  expect(sent).toEqual([]); expect(held.view?.state).toBe("waiting");
+  vi.setSystemTime(Date.now() + FORGET_MS);
+  held.sendNow(); expect(sent).toEqual([]);
+  expect([held.text(), forgotten]).toEqual(["", 1]);
+});
+
+it("forgets soon after waking, without anyone asking", () => {
+  type("secret"); vi.setSystemTime(Date.now() + 3_600_000); vi.advanceTimersByTime(5_000);
+  expect([held.view, forgotten]).toEqual([null, 1]);
+  expect(type("rest")).toEqual([false]);
 });

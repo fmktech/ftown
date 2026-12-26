@@ -608,7 +608,8 @@ What you type while a session's computer is not connected is held for up to 10 s
 It is sent by itself when the terminal comes back with exactly the same screen. Otherwise
 it waits: the terminal shows how many characters were not sent, and you can show, send,
 copy or discard them. Held text stays in the page's memory and is forgotten after five
-minutes, when you leave the terminal, or when the workspace locks.
+minutes, when you leave the terminal, or when the workspace locks. A session that was started
+again meanwhile is not recognized as another one if its screen is exactly the same.
 
 Factory and recurring interval/cron automation was retired in bridge 0.19.38.
 Saved definitions, run histories and project files are preserved but inactive.
