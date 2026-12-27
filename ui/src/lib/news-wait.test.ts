@@ -162,3 +162,12 @@ it("a list that waits for the terminal still says where the news begin, and what
   c.commands.find(sent => sent.command === "list_sessions")!.answer({ eventPosition: { cursor: 42, epoch: "boot-1" } }); await vi.advanceTimersByTimeAsync(0);
   expect(c.asked[0].path).toContain("after=42"); expect(c.commands.at(-1)!.command).toBe("get_attention_summary"); c.client.close();
 });
+
+it("a terminal picked while the list is on its way goes before the summary too", async () => {
+  let picked = false, go!: () => void; const terminal = new Promise<void>(done => { go = done; });
+  const c = computer(null, undefined, async () => { if (picked) await terminal; });
+  void c.ask("list_sessions"); void c.ask("get_attention_summary"); await vi.advanceTimersByTimeAsync(0);
+  picked = true; c.commands[0].answer({ eventPosition: { cursor: 42, epoch: "boot-1" } }); await vi.advanceTimersByTimeAsync(0);
+  expect(c.commands.map(sent => sent.command)).toEqual(["list_sessions"]); expect(c.asked[0].path).toContain("after=42"); // the news do not wait
+  go(); await vi.advanceTimersByTimeAsync(0); expect(c.commands.at(-1)!.command).toBe("get_attention_summary"); c.client.close();
+});

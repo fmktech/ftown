@@ -199,10 +199,14 @@ export class LocalBrowserClient implements MessageClient {
       this.admit(options);
       await this.ensureReady();
       const early = EARLY[command.type];
-      if (early && this.running) await this.terminalFirst?.(early, this.startedAt, options.signal);
+      const behindTerminal = async () => { if (early && this.running) await this.terminalFirst?.(early, this.startedAt, options.signal); };
+      await behindTerminal();
       const begin = this.running && this.cursor === null ? this.beginning() : null;
       if (command.type === 'list_sessions') begin?.asked();
-      else if (begin && FOLLOWED_BY_NEWS.has(command.type)) await begin.done;
+      else if (begin && FOLLOWED_BY_NEWS.has(command.type)) {
+        await begin.done;
+        await behindTerminal(); // one may have been picked meanwhile
+      }
       this.admit(options);
       sent = true;
       const channel = `local-http:${this.boot.bridgeId}`;
