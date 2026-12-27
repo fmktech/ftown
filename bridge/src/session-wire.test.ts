@@ -108,6 +108,14 @@ interface PublishCapture {
 }
 
 describe('CentrifugoClient.publishSessionUpdate — token never crosses the wire', () => {
+  it('a session that is too large even in its shortest form does not fail the change; the page is told to ask for the list', async () => {
+    const client = new CentrifugoClient('ws://127.0.0.1:0/connection/websocket', 'tok', async () => 'tok'), asked: unknown[][] = [];
+    (client as unknown as { requireSessionReconciliation(...args: unknown[]): void }).requireSessionReconciliation = (...args) => { asked.push(args.slice(0, 2)); };
+    await client.publishSessionUpdate('user-1', makeSession({ workingDir: '/' + 'x'.repeat(400_000) }));
+    await new Promise(resolve => { setImmediate(resolve); });
+    assert.deepEqual(asked, [['user-1', makeSession().bridgeId]]);
+  });
+
   it('seals a session with a maximum legal plan after stripping env and dashboard-only plan data', async t => {
     const client = new CentrifugoClient('ws://127.0.0.1:0/connection/websocket', 'tok', async () => 'tok');
     const ownerId = '7bac2a7f-c58e-4845-856f-8283fb07ad96';
@@ -135,7 +143,7 @@ describe('CentrifugoClient.publishSessionUpdate — token never crosses the wire
       },
     };
 
-    const session = makeSession({ plan: maximumPlan() });
+    const session = makeSession({ plan: maximumPlan(), prompt: 'p'.repeat(5_000), lastError: 'e'.repeat(600_000) });
     assert.ok(Buffer.byteLength(JSON.stringify(toWireSession(session))) > 300_000, 'fixture must exceed inline encrypted publication capacity');
     await client.publishSessionUpdate('user-1', session);
     await delivery;

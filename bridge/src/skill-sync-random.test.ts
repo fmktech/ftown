@@ -71,6 +71,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   const say = (text: string) => log.push(text);
   let n = 0, /** Something was just removed: often it is brought back next, by anyone. */ back = false;
   const check = async (what: string, by?: string) => {
+    // Sharing and the like begin an exchange that goes on after the answer.
+    await net.idle();
     for (const id of ids) {
       const now = await net[id].has();
       const before = last[id];
