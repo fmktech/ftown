@@ -66,6 +66,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     if (!session?.unlockState.unlocked) throw new Error('Workspace session unavailable');
     return session;
   };
+  /** A local connection is direct already: nothing to improve. When it ends, both ways are tried again. */
+  const pathOf = (link: DeviceConnection): WorkspacePath => link.local ? 'Direct connection' : 'Encrypted relay';
   let dueAt = 0;
   const schedule = (ms: number) => {
     clearTimeout(timer);
@@ -163,9 +165,9 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
         if (!link.session.unlockState.unlocked) { link.close(); options.locked(); return; }
         adopt(link);
         dialing = false;
-        if (!direct) options.changed('Encrypted relay');
+        if (!direct) options.changed(pathOf(link));
       }
-      if (!direct && relay) {
+      if (!direct && relay && !relay.local) {
         const source = relay;
         const local = hostOnly;
         hostOnly = !local;
@@ -178,7 +180,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           ended = true;
           if (direct !== next || signal.aborted) return;
           direct = undefined; endSilence();
-          options.changed(relay ? 'Encrypted relay' : 'Reconnecting');
+          options.changed(relay ? pathOf(relay) : 'Reconnecting');
           if (relayProof) options.interrupted?.(true, true);
           schedule(1000);
         });
@@ -206,7 +208,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (dialing) relayBackoffMs = Math.min(MAX_RELAY_BACKOFF_MS, Math.max(1000, 2 * relayBackoffMs));
     } finally {
       busy = false;
-      if (!relay || !direct) schedule(restoreRelay ? relayBackoffMs : retryMs);
+      if (!relay || (!direct && !relay.local)) schedule(restoreRelay ? relayBackoffMs : retryMs);
     }
   }
   const wake = () => {

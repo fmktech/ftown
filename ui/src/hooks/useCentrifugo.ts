@@ -1,6 +1,5 @@
 "use client";
 
-import { parseLocalWay, rememberLocalWay } from '@/lib/pq/local-dial';
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Centrifuge } from "centrifuge";
 import { v4 as uuidv4 } from "uuid";
@@ -216,9 +215,7 @@ export function useCentrifugo(
           const { success, data } = (response && typeof response === "object" ? response : {}) as { success?: unknown; data?: unknown };
           if (success !== true || !data || typeof data !== "object" || (data as { bridgeId?: unknown }).bridgeId !== bridgeId) { retry(); return; }
           ask.asking = false; ask.done = true;
-          const { address, localTicket } = data as { address?: unknown; localTicket?: unknown };
-          if (securityRuntime.accountManaged) rememberLocalWay(bridgeId, parseLocalWay(address, localTicket));
-          if (transportRef.current === hybridTransport) hybridTransport.rememberAddress(bridgeId, address, (data as { localPort?: unknown }).localPort);
+          if (transportRef.current === hybridTransport) hybridTransport.rememberAddress(bridgeId, (data as { address?: unknown }).address, (data as { localPort?: unknown }).localPort);
         }, retry);
       }
     };

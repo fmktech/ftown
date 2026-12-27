@@ -8,6 +8,7 @@ import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
+import { parseLocalWay, rememberLocalWay } from './local-dial';
 import { openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
@@ -250,7 +251,7 @@ export class WorkspaceDashboard {
     } catch (error) {
       controller.abort(); link.close(); throw error;
     }
-    const owner: Owner = { controller, member: verified, path: 'Encrypted relay', online: false, terminalGeneration: 0 };
+    const owner: Owner = { controller, member: verified, path: link.local ? 'Direct connection' : 'Encrypted relay', online: false, terminalGeneration: 0 };
     this.pending.delete(id);
     this.lockedMembers.delete(id);
     this.autoRetry.delete(id);
@@ -313,7 +314,7 @@ export class WorkspaceDashboard {
     const setOnline = (online: boolean) => {
       if (signal.aborted || !owner.client || online === owner.online || (online && owner.path === 'Reconnecting')) return;
       owner.online = online;
-      if (online) this.client.add(owner.client);
+      if (online) { this.client.add(owner.client); void this.learnLocalWay(id, owner); }
       else this.client.remove(id);
       this.changed();
     };
@@ -352,6 +353,17 @@ export class WorkspaceDashboard {
       owner.client.start();
       this.changed();
     } catch (error) { detach(); throw error; }
+  }
+
+  /** Asked at every new connection, since an address changes. Kept for the time without internet; an older computer has none. */
+  private async learnLocalWay(id: string, owner: Owner) {
+    const { client, member } = owner;
+    try {
+      const { success, data } = await client!.command({ type: 'get_direct_address', requestId: crypto.randomUUID(), payload: { bridgeId: id } });
+      if (!success || !data || typeof data !== 'object' || this.owners.get(id) !== owner) return;
+      const { address, localTicket } = data as { address?: unknown; localTicket?: unknown };
+      rememberLocalWay(member.id, parseLocalWay(address, localTicket));
+    } catch { /* What is known stays; the next connection asks again. */ }
   }
 
   dispose() {

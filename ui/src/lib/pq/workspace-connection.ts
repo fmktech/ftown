@@ -120,6 +120,19 @@ export function rosterArrived(roster: WorkspaceSnapshot): void {
 const LEASE_LEFT_MS = 10 * 60_000;
 
 /**
+ * The local way waits this long for the relay, or until that has failed. With internet everything stays as it is, the relay as the reserve
+ * of a direct connection included, and the computer is not even asked.
+ */
+export const RELAY_HEAD_START_MS = 1_500;
+function headStart(failed: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, RELAY_HEAD_START_MS);
+    void failed.then(resolve);
+    signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  });
+}
+
+/**
  * `renew`: the caller wants the newest lease as well. The greeting names the end of the lease the computer holds, so the
  * roster is downloaded only when that is later than the stored one. It decides about the download alone: what counts is the
  * signed lease in the roster. `soon`: a stored lease that lasts a while will do; the renewal can come later.
@@ -146,13 +159,16 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     bridge: { memberId: bridge.id, spki: mlDsa87Spki(bridge.publicKey), certSha256: fromHex(bridge.certFingerprint!.replaceAll(':', '').toLowerCase()) },
     device: { ...signer, accountId: device.account!.id, ...(claim && { sign: (message: Uint8Array) => { claim(); return signer.sign(message); } }) }, view: roster });
   const namespace = roster.rendezvousNamespace;
-  const relay: Way = { open: attempt => dialWhileGrantPublishes(
+  let relayFailed = () => {};
+  const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
+  const relay: Way = { ended: () => relayFailed(), open: attempt => dialWhileGrantPublishes(
     () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt), attempt, roster.leaseUntil) };
   const near = localWay(bridge.id);
   if (!near) noteLocalTry(bridge.id, 'no-address');
+  let direct = false;
   const local: Way[] = near && typeof RTCPeerConnection !== 'undefined' ? [{
-    async open(attempt) { const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
-    ended: how => noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how) }] : [];
+    async open(attempt) { await headStart(noRelay, attempt); const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
+    ended(how) { direct = how === 'connected'; noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how); } }] : [];
   const { session, line: link } = await firstSession([relay, ...local], authenticate, signal);
   try {
     // The last word of the writer counts.
@@ -183,7 +199,8 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
       }
       return result;
     };
-    return { session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
+    /** `local`: over the network that both are in, without the relay. */
+    return { local: direct, session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
   } catch (error) { session.close(); void link.close(); throw error; }
 }
 
