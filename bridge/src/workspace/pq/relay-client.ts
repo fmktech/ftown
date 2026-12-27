@@ -28,6 +28,8 @@ export interface RelayClientOptions {
   peers: string[];
   /** WebSocket constructor; browsers omit it. */
   websocket?: unknown;
+  /** 'offline' followed by 'online' ends the socket and connects anew at once, with the same tokens and subscriptions. */
+  networkEvents?: EventTarget;
   onChannelLost?(peer: string): void;
   onState?(state: RelayState, detail?: { code?: number; reason?: string }): void;
 }
@@ -199,6 +201,7 @@ export class RelayClient {
         throw new UnauthorizedError('Relay authorization expired');
       },
       ...(this.options.websocket ? { websocket: this.options.websocket } : {}),
+      ...(this.options.networkEvents ? { networkEventTarget: this.options.networkEvents } : {}),
     });
     this.centrifuge = centrifuge;
     centrifuge.on('connecting', ctx => { if (!this.stopped) this.state('connecting', { code: ctx.code, reason: ctx.reason }); });

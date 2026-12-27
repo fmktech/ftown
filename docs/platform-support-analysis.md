@@ -451,7 +451,7 @@ phase 3 with the harness list narrowed to those that exist natively.
 | unit-minimal, ubuntu (bash only) | required | required | required | required |
 | unit, macos | — | required | required | required |
 | e2e, ubuntu (3 shards) | required | required | required | required |
-| docker-solo, amd64+arm64 | — | — | required | required |
+| docker-solo, amd64+arm64 (each on its own kind of machine) | — | — | required | required |
 | windows smoke | — | informational | informational | replaced |
 | unit, windows | — | — | — | required |
 | Solo e2e, windows | — | — | — | informational, then required |

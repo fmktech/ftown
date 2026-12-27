@@ -237,7 +237,13 @@ export class PeerOutbox {
     else if (this.deps.rosterCurrent()) this.fail(this.rows('owner=?', owner), UNPAIRED);
   }
 
+  /** Runs from timers and after attempts, where nobody could catch an error. The maintenance tick tries again. */
   private pump(owner: string): void {
+    try { this.sendDue(owner); }
+    catch (error) { console.warn('[Peers] Could not read the queued deliveries:', error instanceof Error ? error.message : String(error)); }
+  }
+
+  private sendDue(owner: string): void {
     while (!this.stopped) {
       if ((this.offline.get(owner)?.until ?? 0) > this.now()) return;
       if ([...this.busy.values()].filter(id => id === owner).length >= MAX_PARALLEL) return;
@@ -277,7 +283,8 @@ export class PeerOutbox {
     const timer = setTimeout(() => {
       this.timers.delete(timer);
       // The wait is over, whatever the computer's clock says: it may have been set back meanwhile.
-      this.db.prepare('UPDATE outbox SET next_at=0 WHERE id=? AND attempts=?').run(row.id, row.attempts + 1);
+      try { this.db.prepare('UPDATE outbox SET next_at=0 WHERE id=? AND attempts=?').run(row.id, row.attempts + 1); }
+      catch (error) { console.warn('[Peers] Could not note that a delivery is due:', error instanceof Error ? error.message : String(error)); }
       this.pump(row.owner);
     }, delay);
     timer.unref();
