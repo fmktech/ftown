@@ -158,7 +158,7 @@ it('a page that never answers and has too much waiting gets the screen of now af
 });
 
 it('answers that arrive in bunches do not make a steady line look faster than it is', () => {
-  for (const every of [100, 500, 1500]) for (const [bytes, pause] of [[6000, 250], [40_000, 10_000]] as const) {
+  for (const every of [100, 500, 1500]) for (const [bytes, pause] of [[6000, 250], [36_000, 10_000]] as const) {
     let now = 0, free = 0, top = 0; const pace = new LinePace(() => now), arrive: number[] = [];
     const ask = () => { pace.ask(); arrive.push(Math.max(free, now) + 50); };
     ask();
@@ -167,8 +167,15 @@ it('answers that arrive in bunches do not make a steady line look faster than it
       if (now % pause === 0) for (let left = bytes; left > 0 && !pace.full; left -= 6000) { free = Math.max(free, now) + 6000 / 20; if (pace.wrote(6000)) ask(); }
       if (now > 20_000) top = Math.max(top, pace.speed ?? 0);
     }
-    assert.ok(top > 15 * KB && top < 30 * KB, `${every} ms, ${bytes}: ${top}`);
+    // Two answers of 18 KB cannot say it better when they are given out every 1.5 s.
+    assert.ok(top > 15 * KB && top < (every === 1500 ? 40 : 30) * KB, `${every} ms, ${bytes}: ${top}`);
   }
+});
+
+it('an answer that is faster than all before tells the way, not the speed', () => {
+  let now = 0; const pace = new LinePace(() => now);
+  for (let way = 100; way > 50; way -= 5) { pace.wrote(9000); pace.ask(); now += way; pace.answered(); now += 1000; }
+  assert.equal(pace.speed, undefined);
 });
 
 it('answers that come together after the line stood still do not make a good line slow', () => {

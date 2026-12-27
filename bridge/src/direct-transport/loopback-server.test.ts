@@ -926,6 +926,21 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     assert.deepEqual(got.map(m => m.seq), got.map((_, i) => i + 1));
   });
 
+  it('a page that never answers gets everything after 20 s, or the screen of now if it was too much', async () => {
+    for (const portions of [5, 70]) {
+      socket.terminate(); await stopHarness(h);
+      now = 0; timers = []; catchUps = [];
+      h = await startHarness({ ...clock, onAttach: () => 'screen', onCatchUp: (sessionId, deliver) => { catchUps.push([sessionId, deliver]); } });
+      socket = await handshake(h.port); await attach('s');
+      for (let i = 0; i < portions; i++) h.loopback.sendOutput('s', PORTION);
+      assert.equal((await soFar()).length, 2);
+      pass(19_900); assert.equal((await soFar()).length, 0);
+      pass(200);
+      if (portions === 5) assert.equal((await soFar()).length, 3);
+      else { assert.equal(catchUps.length, 1); catchUps[0]![1]('now'); assert.deepEqual(await soFar(), ['now']); }
+    }
+  });
+
   it('what waits here is dropped for the screen of now when the page is late, also when the program prints nothing more', async () => {
     await slowLine();
     for (let i = 0; i < 20; i++) h.loopback.sendOutput('s', PORTION);
