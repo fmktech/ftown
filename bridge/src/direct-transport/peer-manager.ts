@@ -76,10 +76,10 @@ const MAX_MISSED_PINGS = 2;
 const PAIRING_TIMEOUT_MS = 30_000;
 /**
  * A peer that connected to the bridge's fixed address has proved nothing until its encrypted hello is accepted. It gets this long
- * to do so, and only this many such peers may be waiting at once; a signaled peer, by contrast, was introduced by a sealed offer.
+ * to do so, and only this many such peers may be waiting at once, up to MAX_WAITING of them for a first answer; a signaled peer, by contrast, was introduced by a sealed offer.
  */
 export const ADDRESSED_AUTH_TIMEOUT_MS = 10_000;
-export const MAX_UNAUTHENTICATED_ADDRESSED = 16;
+export const MAX_UNAUTHENTICATED_ADDRESSED = 32;
 /**
  * Max chars per DataChannel frame `data` field. Worst-case UTF-8 is 4 bytes per
  * 2 chars, so 32k chars stays under ~128 KiB — safely below the ~256 KiB max

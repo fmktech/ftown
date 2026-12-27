@@ -35,6 +35,8 @@ export interface AddressedMux {
 export interface AddressedConnection extends DirectPeerConnection {
   setLocalDescription(type: string, init: { iceUfrag: string; icePwd: string }): void;
   createDataChannel(label: string, config: { negotiated: boolean; id: number }): DirectDataChannel;
+  onIceStateChange(cb: (state: string) => void): void;
+  iceState(): string;
 }
 export interface AddressedConnectionConfig {
   iceServers: string[];
@@ -52,6 +54,8 @@ export interface AddressedListenerOptions {
   identity: DtlsIdentity;
   /** Takes the connection over; false means it was refused and is closed here. */
   adopt: (pc: DirectPeerConnection, channel: DirectDataChannel, pairId: string) => boolean;
+  /** Gives up a connection that was taken over, because its browser did not answer. It is closed here as well. */
+  drop?: (pairId: string) => void;
   muxFactory?: (port: number) => AddressedMux;
   connectionFactory?: (name: string, config: AddressedConnectionConfig) => AddressedConnection;
   now?: () => number;
@@ -64,8 +68,22 @@ const MAX_ICE_CHARS = 256;
 /** A STUN check is retransmitted until answered; the same one must not start a second connection. */
 const SEEN_FOR_MS = 30_000;
 const MAX_SEEN = 1_024;
-/** New connections one address may start within SEEN_FOR_MS. */
+/** Connections one address may complete within SEEN_FOR_MS. */
 const MAX_PER_HOST = 16;
+/**
+ * A connection waits until the browser has answered the bridge's own check. A browser does so within a few round trips; when its
+ * answers were lost, its next check starts anew. Newer connections take the place of the oldest waiting ones.
+ */
+export const ANSWER_TIMEOUT_MS = 2_500;
+export const MAX_WAITING = 16;
+export const MAX_WAITING_PER_HOST = 4;
+/** Connections built per second over a longer time, and at once. */
+const BUILDS_PER_SECOND = 32;
+const BUILD_BURST = 64;
+
+const stands = (iceState: string) => iceState === 'connected' || iceState === 'completed';
+
+interface Waiting { host: string; pairId: string; pc: AddressedConnection; timer: ReturnType<typeof setTimeout> }
 
 /**
  * The pair id of an addressed connection. Both sides derive it from the browser's ICE credentials, so the encrypted channel is
@@ -104,18 +122,24 @@ export class AddressedListener {
   readonly port: number;
   private readonly identity: DtlsIdentity;
   private readonly adopt: AddressedListenerOptions['adopt'];
+  private readonly drop: AddressedListenerOptions['drop'];
   private readonly connectionFactory: NonNullable<AddressedListenerOptions['connectionFactory']>;
   private readonly now: () => number;
   private readonly log: (message: string) => void;
   private readonly mux: AddressedMux;
-  /** Requests already acted on, by browser credentials, with when and from where. */
-  private readonly seen = new Map<string, { at: number; host: string }>();
+  /** Connections whose browser has not answered yet, by browser credentials, oldest first. */
+  private readonly waiting = new Map<string, Waiting>();
+  /** Requests that are settled, by browser credentials, with when and from where. A refused one has no `host` to count for. */
+  private readonly seen = new Map<string, { at: number; host?: string }>();
+  private builds = BUILD_BURST;
+  private buildsAt = -Infinity;
   private stopped = false;
 
   constructor(options: AddressedListenerOptions) {
     this.port = options.port;
     this.identity = options.identity;
     this.adopt = options.adopt;
+    this.drop = options.drop;
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (message => console.log(message));
     this.connectionFactory = options.connectionFactory ?? ((name, config) => new PeerConnection(name, config) as unknown as AddressedConnection);
@@ -126,6 +150,7 @@ export class AddressedListener {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    for (const key of [...this.waiting.keys()]) this.giveUp(key);
     try { this.mux.stop(); } catch { /* already stopped */ }
   }
 
@@ -136,25 +161,72 @@ export class AddressedListener {
     const now = this.now();
     for (const [key, entry] of this.seen) if (now - entry.at >= SEEN_FOR_MS) this.seen.delete(key);
     const key = `${peer.clientUfrag}:${peer.clientPwd}`;
-    if (this.seen.has(key)) return;
+    if (this.waiting.has(key) || this.seen.has(key)) return;
     let fromHost = 0;
     for (const entry of this.seen.values()) if (entry.host === peer.host) fromHost++;
     if (fromHost >= MAX_PER_HOST || this.seen.size >= MAX_SEEN) return;
-    this.seen.set(key, { at: now, host: peer.host });
+    if (!this.mayBuild(now)) return;
+    this.makeRoom(peer.host);
 
     const pairId = addressedPairId(peer.clientUfrag, peer.clientPwd);
     const pc = this.connectionFactory(`ftown-addressed-${pairId.slice(0, 12)}`, { iceServers: [], enableIceUdpMux: true, portRangeBegin: this.port, portRangeEnd: this.port,
       disableFingerprintVerification: true, disableAutoNegotiation: true, certificatePemFile: this.identity.certPath, keyPemFile: this.identity.keyPath });
     try {
+      pc.onIceStateChange(state => {
+        if (stands(state)) this.answered(key);
+        else if (state === 'failed') this.giveUp(key);
+      });
       const channel = pc.createDataChannel('', { negotiated: true, id: ADDRESSED_CHANNEL_ID });
       retainChannel(channel);
       pc.setRemoteDescription(inferredOffer(peer), 'offer');
       // The bridge answers under the name the browser gave it; that name is also its password.
       pc.setLocalDescription('answer', { iceUfrag: peer.serverUfrag, icePwd: peer.serverUfrag });
-      if (!this.adopt(pc, channel, pairId)) pc.close();
+      if (!this.adopt(pc, channel, pairId)) {
+        this.seen.set(key, { at: now });
+        pc.close();
+        return;
+      }
+      // After a standstill of this process the timer can come before the news that the browser has answered long ago.
+      const timer = setTimeout(() => { if (stands(pc.iceState())) this.answered(key); else this.giveUp(key); }, ANSWER_TIMEOUT_MS);
+      timer.unref?.();
+      this.waiting.set(key, { host: peer.host, pairId, pc, timer });
     } catch (error) {
+      this.seen.set(key, { at: now });
       try { pc.close(); } catch { /* already gone */ }
       throw error;
     }
+  }
+
+  /** The browser proved that it receives at its address: only now does the connection count for that address. */
+  private answered(key: string): void {
+    const entry = this.waiting.get(key);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.waiting.delete(key);
+    this.seen.set(key, { at: this.now(), host: entry.host });
+  }
+
+  /** Frees the place of a connection whose browser did not answer. Its next check may start a new one. */
+  private giveUp(key: string): void {
+    const entry = this.waiting.get(key);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.waiting.delete(key);
+    this.drop?.(entry.pairId);
+    try { entry.pc.close(); } catch { /* already gone */ }
+  }
+
+  private makeRoom(host: string): void {
+    const own = [...this.waiting].filter(([, entry]) => entry.host === host);
+    if (own.length >= MAX_WAITING_PER_HOST) this.giveUp(own[0][0]);
+    else if (this.waiting.size >= MAX_WAITING) this.giveUp(this.waiting.keys().next().value!);
+  }
+
+  private mayBuild(now: number): boolean {
+    this.builds = Math.min(BUILD_BURST, this.builds + Math.max(0, now - this.buildsAt) / 1000 * BUILDS_PER_SECOND);
+    this.buildsAt = now;
+    if (this.builds < 1) return false;
+    this.builds--;
+    return true;
   }
 }
