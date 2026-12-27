@@ -272,7 +272,7 @@ it.each([
     tabs.connected.mockResolvedValue(others); tabs.hold.mockClear();
     vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue(answer);
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
-    await screen.findByText('Connecting to your computers…');
+    await vi.waitFor(() => expect(refreshDeviceRoster).toHaveBeenCalledOnce());
     for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
     expect(refreshDeviceRoster).toHaveBeenCalledTimes(4);
     expect(screen.getByRole('status').textContent).toMatch(text);
@@ -302,7 +302,7 @@ it('a tab too many opens by itself once another one is closed, and asks no compu
     tabs.connected.mockResolvedValue(4);
     vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue('refused');
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
-    await screen.findByText('Connecting to your computers…');
+    await vi.waitFor(() => expect(refreshDeviceRoster).toHaveBeenCalledOnce());
     for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
     await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
     expect(screen.getByRole('status').textContent).toMatch(TOO_MANY);
@@ -313,5 +313,24 @@ it('a tab too many opens by itself once another one is closed, and asks no compu
     expect(await screen.findByRole('dialog')).toBeTruthy();
     expect(refreshDeviceRoster).toHaveBeenCalledTimes(5);
     expect(screen.queryByText(TOO_MANY)).toBeNull();
+  } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
+});
+
+it('says after the first refusal that there are too many tabs, and goes on trying behind it', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    tabs.connected.mockResolvedValue(4);
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue('refused');
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    expect(await screen.findByText(TOO_MANY)).toBeTruthy();
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Connecting to your computers…')).toBeNull();
+    // Another tab is closed before the tries are over: no wait for the next one.
+    tabs.connected.mockResolvedValue(3);
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
   } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
 });
