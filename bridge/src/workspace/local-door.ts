@@ -18,8 +18,12 @@ function localSecret(dataDir: string): Buffer {
     if (kept.length === 32) return kept;
   } catch { /* The first start. */ }
   const secret = randomBytes(32), next = `${path}.${process.pid}`;
-  writeFileSync(next, secret, { mode: 0o600 });
-  renameSync(next, path);
+  try {
+    writeFileSync(next, secret, { mode: 0o600 });
+    renameSync(next, path);
+  } catch (error) {
+    console.warn(`[Bridge] Local connections: the secret could not be saved, so pages ask for a new ticket after a restart (${error instanceof Error ? error.message : String(error)})`);
+  }
   return secret;
 }
 

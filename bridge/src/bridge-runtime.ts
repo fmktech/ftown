@@ -1532,8 +1532,10 @@ program
               enrollment: { dataDir, writerId: security.endpoint.id } }) });
           workspaceRuntime.setBrowserSessions(browserRelay.sessions);
           partialStartup.push(stopBrowserRelay);
-          if (addressed) localDoor = openLocalDoor(dataDir, addressed.listener, () => browserRelay?.sessions);
         } catch { stopBrowserRelay(); console.warn('[Bridge] Workspace browser relay unavailable'); }
+        // Its own: without the local way everything else goes on.
+        if (addressed && browserRelay) try { localDoor = openLocalDoor(dataDir, addressed.listener, () => browserRelay?.sessions); }
+        catch (error) { console.warn('[Bridge] Local connections of workspace pages unavailable:', error); }
       }
     }
 

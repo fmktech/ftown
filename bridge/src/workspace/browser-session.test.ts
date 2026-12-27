@@ -16,7 +16,7 @@ import {
 import { encodeMessage, type PasskeyAssertion, type RpcPath } from './pq/session-protocol.js';
 import { waitUntil } from '../wait-until.test.js';
 import { PeerConnection, cleanup, type DataChannel } from 'node-datachannel';
-import { AddressedListener } from '../direct-transport/addressed-listener.js';
+import { AddressedListener, type AddressedDoor } from '../direct-transport/addressed-listener.js';
 import { loadOrCreateDtlsIdentity } from '../direct-transport/dtls-identity.js';
 import { freePort } from '../free-port.test.js';
 import { carryLocal } from './browser-rtc.js';
@@ -1076,4 +1076,49 @@ test('local, real packets: no connection without a ticket of this computer, with
 test('local, real packets: the ticket still works after a restart of the computer', { timeout: 30_000 }, async t => {
   const f = fixture(), { door, dir, listener } = await realDoor(t, f);
   assert.equal(openLocalDoor(dir, listener, () => f.server).ticket(f.a.id), door.ticket(f.a.id));
+});
+
+test('local: time that the beginning took is missing for the proof', async () => {
+  const f = fixture({ limits: { localProofMs: 500 } }), [near, far] = carrierPair({ kind: 'direct' });
+  live.carriers.push(near, far);
+  let first = true;
+  const carrier: ByteCarrier = { kind: 'direct', onClose: l => near.onClose(l), onData: l => near.onData(l), close: () => near.close(),
+    async write(bytes) { if (first) { first = false; await sleep(300); } return near.write(bytes); } };
+  await assert.rejects(connect(f, { ...knock(f), carrier, peer: far, signer: async m => { await sleep(350); return new Uint8Array(sign(null, m, f.a.privateKey)); } }).session);
+});
+
+test('local: a silent one is not ended to make room for an offered connection, since it takes none of those places', async () => {
+  const f = fixture(), local = await page(f, knock(f)), offered = await page(f, { kind: 'direct' });
+  local.end(); offered.end();
+  assert.equal(f.server.freeDirect(f.a.id), false);
+  await waitUntil(() => local.state.asked > 0 && offered.state.asked > 0);
+  f.pass(10_000);
+  assert.equal(f.server.freeDirect(f.a.id), true);
+  await waitUntil(() => offered.ended);
+  assert.equal(f.server.freeDirect(f.a.id), false);
+  assert.equal(local.ended, false);
+});
+
+test('local: the door tells the session server who knocked and from where, and an answered name is used up', { timeout: 30_000 }, async t => {
+  const f = fixture(), from: unknown[] = [], accept = f.server.acceptLocal.bind(f.server);
+  f.server.acceptLocal = (carrier, info) => { from.push(info); accept(carrier, info); };
+  const { session, dir } = await realDoor(t, f);
+  await session();
+  assert.deepEqual(from, [{ memberId: f.a.id, address: '127.0.0.1' }]);
+
+  let opened: AddressedDoor<string> | undefined;
+  const { ticket } = openLocalDoor(dir, { open: door => { opened = door as unknown as AddressedDoor<string>; } }, () => f.server);
+  const password = 'abcdefghijklmnopqrstuvwx', request = { ufrag: 'Ab+/', localUfrag: localName(ticket(f.a.id)!, 'Ab+/', password), host: '192.168.1.20', port: 5000 };
+  const read = opened!.read(request as never)!;
+  assert.equal(read.who, f.a.id);
+  assert.ok(opened!.read(request as never));
+  opened!.answered!(read);
+  assert.equal(opened!.read(request as never), null);
+});
+
+test('local: without a place for its secret the door opens all the same', async () => {
+  const f = fixture(), warn = console.warn, said: string[] = [];
+  console.warn = (...args: unknown[]) => { said.push(String(args[0])); };
+  try { assert.ok(openLocalDoor(join(tmpdir(), 'ftown-no-such-folder', 'x'), { open() {} }, () => f.server).ticket(f.a.id)); } finally { console.warn = warn; }
+  assert.equal(said.length, 1);
 });

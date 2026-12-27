@@ -413,7 +413,8 @@ class ServerSession implements PlaceHolder {
   get local() { return this.#expect.local; }
   /** Over the fixed port, and the device has not proved itself. */
   get localUnproven() { return this.#expect.local !== undefined && !this.#proven; }
-  get direct() { return this.#carrier.kind === 'direct'; }
+  /** One that was offered over another session. Those have few places; one over the fixed port takes none of them. */
+  get direct() { return this.#carrier.kind === 'direct' && this.local === undefined; }
   get queued() { return this.#queued(); }
   ask(id: string) { this.#send({ t: 'ping', id }); }
   letGo() {
