@@ -362,8 +362,8 @@ export class SecureEndpointRuntime {
     return this.closed || this.removed ? [] : delivered.filter(value => this.ledgerAllows(value.bridgeId, value.senderId))
       .map(value => ({ bridgeId: value.bridgeId, application: value.application }));
   }
-  async request(bridgeId: string, channel: string, route: Extract<ApplicationRoute, { kind: "http" | "command" }>, data: unknown, transmit: SecureTransmit): Promise<ApplicationJson> {
-    const waiting = this.pending(this.responses, route.requestId, bridgeId, channel, 40_000);
+  async request(bridgeId: string, channel: string, route: Extract<ApplicationRoute, { kind: "http" | "command" }>, data: unknown, transmit: SecureTransmit, timeoutMs = 40_000): Promise<ApplicationJson> {
+    const waiting = this.pending(this.responses, route.requestId, bridgeId, channel, timeoutMs);
     void this.sealApplication(bridgeId, channel, { type: "application", route, data: applicationJson(data), mcp: null })
       .then(packet => { this.recheck(packet); return transmit(packet); }).catch(error => this.rejectPending(this.responses, route.requestId, error));
     return waiting;

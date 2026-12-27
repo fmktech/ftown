@@ -9,7 +9,7 @@ export type CopyNotice = { kind: "offer"; session: string; text: string } | { ki
 const DONE_MS = 2_500;
 const ERROR_MS = 12_000;
 
-function Notice({ text, error, hideAfter, onHide, onCopy }: { text: string; error?: boolean; hideAfter?: number; onHide: () => void; onCopy?: () => void }) {
+function Notice({ text, percent, error, hideAfter, onHide, onCopy, onCancel }: { text: string; percent?: number; error?: boolean; hideAfter?: number; onHide: () => void; onCopy?: () => void; onCancel?: () => void }) {
   useEffect(() => {
     if (hideAfter === undefined) return;
     const timer = window.setTimeout(onHide, hideAfter);
@@ -19,8 +19,11 @@ function Notice({ text, error, hideAfter, onHide, onCopy }: { text: string; erro
     <div className="pointer-events-auto flex items-center gap-2 rounded-md px-3 py-2 text-xs shadow-lg"
       style={{ background: "var(--bg-elevated)", border: `1px solid ${error ? "var(--status-error)" : "var(--border-muted)"}`, color: "var(--text-primary)" }}>
       <span style={{ overflowWrap: "anywhere" }}>{text}</span>
+      {/* Not read aloud: a screen reader would say every step. */}
+      {percent !== undefined && <span aria-hidden="true" className="shrink-0 tabular-nums">{percent} %</span>}
       {/* Keep the keyboard in the terminal: a button that takes the focus would end typing. */}
       {onCopy && <button type="button" className="btn-accent shrink-0 px-2 py-1" onMouseDown={event => event.preventDefault()} onClick={onCopy}>Copy</button>}
+      {onCancel && <button type="button" className="btn-ghost shrink-0 px-2 py-1" onMouseDown={event => event.preventDefault()} onClick={onCancel}>Cancel</button>}
       {(onCopy || error) && <button type="button" className="btn-ghost shrink-0 px-1" aria-label="Dismiss" onMouseDown={event => event.preventDefault()} onClick={onHide}>×</button>}
     </div>
   );
@@ -35,7 +38,7 @@ export function TerminalClipboardNotices({ input, paste, copy, onHideInput, onHi
   return (
     <div role="status" onClick={event => event.stopPropagation()} className="pointer-events-none absolute right-3 top-3 z-10 flex max-w-[min(360px,calc(100%_-_24px))] flex-col items-end gap-2">
       {input && <div data-testid="terminal-input-notice"><Notice text={input} error onHide={onHideInput} /></div>}
-      {paste && <Notice text={paste.text} error={paste.tone === "error"} onHide={onHidePaste}
+      {paste && <Notice text={paste.text} percent={paste.percent} onCancel={paste.cancel} error={paste.tone === "error"} onHide={onHidePaste}
         hideAfter={paste.tone === "busy" ? undefined : paste.tone === "done" ? DONE_MS : ERROR_MS} />}
       {copy?.kind === "offer" && <Notice text={`${copy.session} wants to copy ${count.toLocaleString("en-US")} character${count === 1 ? "" : "s"}`}
         onHide={onHideCopy} onCopy={() => onCopy(copy.text)} />}

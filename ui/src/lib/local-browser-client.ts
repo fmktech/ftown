@@ -165,7 +165,8 @@ export class LocalBrowserClient implements MessageClient {
       const channel = `local-http:${this.boot.bridgeId}`;
       const reply = await this.securityRuntime!.request(this.boot.bridgeId, channel,
         { kind: 'command', requestId: command.requestId, command: command.type, sessionId: 'sessionId' in command.payload ? String(command.payload.sessionId) : null },
-        { ...command, payload: { ...command.payload, bridgeId: this.boot.bridgeId } }, this.transmit(channel, '/api/security/envelope', options));
+        { ...command, payload: { ...command.payload, bridgeId: this.boot.bridgeId } }, this.transmit(channel, '/api/security/envelope', options),
+        Math.max(1, (options.deadline ?? Date.now() + this.commandTimeoutMs) - Date.now()));
       if (reply && typeof reply === 'object' && !Array.isArray(reply) && reply.type === 'command_response' && reply.response) return reply.response as unknown as CommandResponse;
       if (legacySummary && reply && typeof reply === 'object' && !Array.isArray(reply) && reply.status === 400
         && reply.body && typeof reply.body === 'object' && !Array.isArray(reply.body) && reply.body.code === 'invalid_command') return unsupportedSummary();
