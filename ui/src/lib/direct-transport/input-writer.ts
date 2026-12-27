@@ -101,7 +101,7 @@ export class InputWriter {
     if (this.mode === 'plain') { this.state = 'open'; return {}; }
     if (!same) this.mode = 'unknown';
     // On the same connection, and before anything was sent, input can follow at once: the connection keeps the order.
-    if (this.n === 0) this.state = 'open';
+    if (this.n === 0 && !this.kept.length) this.state = 'open';
     else if (!same || !this.free) this.state = 'asked';
     this.a++; this.answered = false; this.sentBefore = this.n;
     if (!this.free) this.deps.changed();
@@ -129,6 +129,15 @@ export class InputWriter {
    */
   arrived(line: object, mark: number): void {
     if (line === this.line) this.settle(input => input.a === this.a && input.mark <= mark);
+  }
+
+  /**
+   * The computer has written everything up to `n`. Returns the number of the last of it on the connection, 0 when this says nothing:
+   * until the present attach is answered, `n` can be of the writer that was here before.
+   */
+  wrote(line: object, n: number): number {
+    if (line !== this.line || !this.answered || this.mode !== 'numbered') return 0;
+    return this.kept.reduce((last, input) => input.n <= n ? Math.max(last, input.mark) : last, 0);
   }
 
   /** `again` sends another attach on this connection. */

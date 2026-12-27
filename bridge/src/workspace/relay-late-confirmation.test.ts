@@ -25,8 +25,9 @@ test('a relay that stands still for 6 s during a large transfer costs neither th
   const secret = config.client.token.hmac_secret_key = id();
   const port = await freePort();
   config.http_server = { address: '127.0.0.1', port };
-  // This test is about confirmations; a ping that is under way when the relay stops would end the connection instead.
+  // This test is about confirmations; a ping or a write that is under way when the relay stops would end the connection instead.
   config.client.ping_interval = '60s';
+  config.websocket.write_timeout = '60s';
   await writeFile(join(dir, 'config.json'), JSON.stringify(config));
   const relay = startWithTest(binary!, ['--config', join(dir, 'config.json')]); relay.stdout.resume(); relay.stderr.resume();
   const clients: RelayClient[] = [];

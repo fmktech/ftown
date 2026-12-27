@@ -19,6 +19,8 @@ class Computer {
   numbers = true;
   /** Very old ones do not even say what they can do. */
   silent = false;
+  /** Its output says what is written. */
+  confirms = false;
   /** What the terminal shows; null: the screen shows everything typed. */
   screen: string | null = '$ ';
   writers = this.fresh();
@@ -39,7 +41,7 @@ class Line {
   /** The connection under it can be replaced by a faster one, while the old one goes on for some time. */
   next: Line = this;
   constructor(readonly computer: Computer) {
-    this.api = { subscribeTerminal: (_s: string, _b: string, handlers: TerminalDataHandlers) => { this.next.wake(handlers); return () => this.next.put({ kind: 'detach', sessionId: S }); },
+    this.api = { subscribeTerminal: (_s: string, _b: string, handlers: TerminalDataHandlers) => { this.next.wake(handlers); return () => this.next.inputs.detach(S); },
       sendInput: (id: string, data: string, typed?: boolean) => { if (!this.next.closed) this.next.inputs.input(id, data, typed); }, sendResize() {}, dispose: () => { this.close(); this.next.close(); }, getMode: () => 'local', getFallbackReason: () => null,
       inputSettled: () => this.next.inputs.settled(), outputSettled: () => new Promise<boolean>(done => { this.next.replies.push(() => done(true)); this.next.put({ kind: 'ping' }); }), onModeChange: (cb: (id: string, mode: 'connecting' | 'local') => void) => { this.setMode = mode => cb(S, mode); return () => {}; }, onBridgeReachabilityChange: () => () => {}, getDirectlyReachableBridgeIds: () => [B], onDirectCommandBridgesChange: () => () => {} } as unknown as TerminalTransportApi;
   }
@@ -55,17 +57,18 @@ class Line {
     const { computer } = this;
     for (const message of this.toComputer.splice(0, count)) {
       const answer = (reply?: DirectMessage) => { if (reply) this.toPage.push(reply); };
-      if (message.kind === 'hello') { if (!computer.silent) answer({ kind: 'capabilities', commands: true, ...(computer.numbers && { numberedInput: true }) }); }
+      if (message.kind === 'hello') { if (!computer.silent) answer({ kind: 'capabilities', commands: true, ...(computer.numbers && { numberedInput: true, outputConfirms: computer.confirms }) }); }
       else if (message.kind === 'ping') answer({ kind: 'pong' });
       else if (message.kind === 'detach') { if (computer.numbers) computer.writers.detach(this, S); }
-      else if (message.kind === 'attach') { if (computer.numbers) answer(computer.writers.attach(this, 'device', message)); answer({ kind: 'screen', sessionId: S, data: computer.shows, seq: 0 }); }
+      else if (message.kind === 'attach') { if (computer.numbers) answer(computer.writers.attach(this, 'device', message)); answer({ kind: 'screen', sessionId: S, data: computer.shows, seq: 0 }); if (computer.confirms) answer(this.output('')); }
       else if (message.kind === 'input') {
         const before = computer.typed.length;
         if (computer.numbers) answer(computer.writers.input(this, 'device', message)); else computer.typed.push(message.data);
-        if (computer.typed.length > before && computer.screen === null) answer({ kind: 'output', sessionId: S, data: message.data, seq: 1 });
+        if (computer.typed.length > before && computer.screen === null) answer(this.output(message.data));
       }
     }
   }
+  output(data: string): DirectMessage { return { kind: 'output', sessionId: S, data, seq: 1, ...(this.computer.confirms && this.computer.writers.writtenOn(this, S)) }; }
   /** The page takes in some of the answers. */
   down(count = Infinity) {
     for (const message of this.toPage.splice(0, count)) {
@@ -435,7 +438,7 @@ function random(seed: number) { return (below: number) => { seed = (seed * 16645
 it('whatever the lines do, the terminal gets the text once and in order, and the offer begins where it stopped', async () => {
   const count = { cuts: 0, planned: 0, replaced: 0, woken: 0, silences: 0, offered: 0, refusals: 0, late: 0 };
   for (let seed = 1; seed <= 1000; seed++) {
-    const pick = random(seed); computer = new Computer(); computer.screen = pick(2) ? '$ ' : null;
+    const pick = random(seed); computer = new Computer(); computer.confirms = seed % 2 === 0; computer.screen = pick(2) ? '$ ' : null;
     router.dispose(); router = new WorkspaceTerminalTransport(); shows = null; view = null; events = [];
     router.showTerminal(S, B, terminal); router.subscribeTerminal(S, B, { onScreen: data => { shows = data; }, onOutput: data => { shows += data; }, onInputEvent: event => { events.push(event); } });
     let line = connect(), n = 0, all = '', changing: Promise<void> | undefined; const old: Line[] = [];
@@ -477,7 +480,7 @@ function rest() { vi.setSystemTime(Date.now() + RUN_MS + 1); }
 it('whatever the person does, nothing is lost without a word or written twice', async () => {
   const count = { left: 0, sent: 0, two: 0, lost: 0, none: 0, planned: 0, joined: 0, past: 0 };
   for (let seed = 1; seed <= 4000; seed++) {
-    const pick = random(seed + 500_000); computer = new Computer(); computer.screen = pick(2) ? '$ ' : null;
+    const pick = random(seed + 500_000); computer = new Computer(); computer.confirms = seed % 2 === 0; computer.screen = pick(2) ? '$ ' : null;
     router.dispose(); router = new WorkspaceTerminalTransport(); shows = null; view = null; events = []; back();
     // Also what is kept as a note for the time when they come back.
     const notes: string[] = [], inner = router as unknown as { inputNotices: { set(id: string, event: string): void } }, set = inner.inputNotices.set.bind(inner.inputNotices); inner.inputNotices.set = (id, event) => { notes.push(event); set(id, event); };

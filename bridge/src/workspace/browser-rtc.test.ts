@@ -36,9 +36,9 @@ async function device(t: TestContext, channels: { label: string; config?: object
   return { pc, dcs, offer: await gathered };
 }
 
-function answerer(t: TestContext, limits = {}) {
+function answerer(t: TestContext, limits = {}, makeRoom?: (memberId: string) => boolean) {
   const carriers: { carrier: ByteCarrier; memberId: string }[] = [];
-  const rtc = createBrowserRtcAnswerer({ localOnly: true, bindAddress: LOOPBACK, limits, onCarrier: (carrier, info) => carriers.push({ carrier, memberId: info.memberId }) });
+  const rtc = createBrowserRtcAnswerer({ localOnly: true, bindAddress: LOOPBACK, limits, makeRoom, onCarrier: (carrier, info) => carriers.push({ carrier, memberId: info.memberId }) });
   t.after(() => rtc.close());
   return { rtc, carriers };
 }
@@ -169,6 +169,22 @@ test('per-member and total limits, closeMember and close', async t => {
   rtc.close();
   assert.equal(rtc.size(), 0);
   assert.equal(await rtc.acceptOffer(session('member-c'), '5', offers[3].offer), null);
+});
+
+test('at the limit of a device an offer is taken once a connection that nobody uses any more has made room', async t => {
+  const asked: string[] = []; let dead: ByteCarrier | undefined;
+  const { rtc, carriers } = answerer(t, { perMember: 1 }, memberId => { asked.push(memberId); dead?.close(); return !!dead; });
+  const offers = await Promise.all([1, 2].map(() => device(t)));
+  const answer = await rtc.acceptOffer(session('member-a'), '1', offers[0].offer);
+  offers[0].pc.setRemoteDescription(answer!.sdp, 'answer');
+  await waitUntil(() => carriers.length === 1);
+  assert.equal(await rtc.acceptOffer(session('member-a'), '2', offers[1].offer), null, 'an offer does not wait');
+  assert.equal(rtc.size('member-a'), 1);
+  dead = { ...carriers[0].carrier, close() {} } as ByteCarrier;
+  assert.equal(await rtc.acceptOffer(session('member-a'), '2b', offers[1].offer), null, 'it counts what is there, not what it was told');
+  dead = carriers[0].carrier;
+  assert.ok(await rtc.acceptOffer(session('member-a'), '3', offers[1].offer));
+  assert.equal(rtc.size('member-a'), 1); assert.deepEqual(asked, ['member-a', 'member-a', 'member-a']);
 });
 
 // Apart from the limits: the window must not end while other offers are still being accepted.

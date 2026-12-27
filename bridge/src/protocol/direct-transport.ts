@@ -71,7 +71,8 @@ export type DirectMessage =
   | { kind: 'hello'; clientId: string; protocolVersion: number }
   | { kind: 'hello_ack'; bridgeId: string; protocolVersion: number }
   /** Bridge → client, once the channel is authorized: what this channel offers beyond terminal frames. Unknown to older clients, which ignore it. */
-  | { kind: 'capabilities'; commands: boolean; /** Input can be numbered, see `attach`. */ numberedInput?: boolean }
+  | { kind: 'capabilities'; commands: boolean; /** Input can be numbered, see `attach`. */ numberedInput?: boolean;
+      /** `output` says how much of it was written. */ outputConfirms?: boolean }
   /**
    * A terminal that numbers its input names itself by a random `writer`, counts its attaches in `a`, and says the last number it has
    * `sent`. It is answered with `written`, and from then on its input is taken only from this connection.
@@ -85,7 +86,8 @@ export type DirectMessage =
   | { kind: 'detach'; sessionId: string }
   /** Full serialized screen; resets the output stream for the session. */
   | { kind: 'screen'; sessionId: string; data: string; seq: number }
-  | { kind: 'output'; sessionId: string; data: string; seq: number }
+  /** `n`: the last input that was handed to the terminal, of the writer that attached last on this channel. Older clients ignore it. */
+  | { kind: 'output'; sessionId: string; data: string; seq: number; n?: number }
   | { kind: 'input'; sessionId: string; data: string; writer?: string; n?: number }
   | { kind: 'resize'; sessionId: string; cols: number; rows: number }
   | { kind: 'ping' }
