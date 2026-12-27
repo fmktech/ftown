@@ -398,3 +398,8 @@ it.each([["question 1", ["l", "s", "\r"], ""], ["question 2", [], "ls\r"]] as co
   next.handlers.onScreen(shows); term.draw(); await vi.advanceTimersByTimeAsync(0); term.draw();
   expect(next.sent).toEqual(sent); expect(router.heldText("s")).toBe(waits); expect(first.sent).toEqual([]); expect(term.events).not.toContain("unsent");
 });
+
+it("older keys that a planned change sends on do not cut the next key from the text that waits", async () => {
+  const next = await silenceInAChange("question 1", () => type("l"), () => type("s", "\x03"));
+  expect(next.sent).toEqual(["l"]); expect(router.heldText("s")).toBe("s\x03"); type("x"); expect(next.sent).toEqual(["l"]); expect(router.heldText("s")).toBe("s\x03x");
+});

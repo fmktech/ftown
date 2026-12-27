@@ -262,7 +262,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   heldText(id: string) { return this.shown.get(id)?.held.text() ?? ''; }
   sendHeld(id: string) {
     const shown = this.shown.get(id);
-    if (shown && this.isReady(id, shown)) shown.held.sendNow();
+    if (shown && this.isReady(id, shown)) { shown.held.sendNow(); shown.held.gap(); }
   }
   discardHeld(id: string) {
     const shown = this.shown.get(id);
@@ -575,7 +575,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       if (byHand && !shown.held.add(data, alive)) this.inputEvent(id, 'unsent');
       return;
     }
-    if (byHand) shown?.held.gap();
+    // What is sent again was typed before what waits: it does not go past it.
+    if (byHand && !shown?.held.isSending) shown?.held.gap();
     const handover = this.handoverOf(id);
     if (handover && !handover.open.has(id)) {
       if (!handover.first.has(id)) handover.first.set(id, { screen: shown ? shown.terminal.screen() ?? shown.before : null, at: Date.now() });
