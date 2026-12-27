@@ -55,6 +55,8 @@ export class InputWriter {
   private state: 'open' | 'unconfirmed' | 'asked' | 'refused' = 'open';
   /** What the computer on this connection does. `plain`: it takes no further writer, so nothing is numbered. */
   private mode: 'unknown' | 'numbered' | 'old' | 'plain' = 'unknown';
+  /** Whether the computer numbered input when it last said so. */
+  private numbered = false;
   private line?: object;
   private answered = false;
   private sentBefore = 0;
@@ -78,6 +80,9 @@ export class InputWriter {
 
   /** Whether input may be sent, as far as this terminal is concerned. */
   get free(): boolean { return this.state === 'open'; }
+
+  /** Whether input sent on a dead connection can be found out and sent again. */
+  get numbers(): boolean { return this.numbered; }
 
   /** Characters that may or may not have arrived, while this is being found out. */
   get unconfirmed(): number { return this.free ? 0 : this.kept.reduce((sum, input) => sum + input.characters, 0); }
@@ -130,7 +135,7 @@ export class InputWriter {
   written(line: object, { writer, a, n, unknown }: Written, again: () => void): void {
     // One refusal is enough: the page may have noticed it before the computer's report comes.
     if (line !== this.line || writer !== this.id || a !== this.a || this.state === 'refused') return;
-    this.mode = 'numbered';
+    this.mode = 'numbered'; this.numbered = true;
     const first = !this.answered;
     this.answered = true;
     if (unknown) { this.start(this.sentBefore === 0, again); return; }
@@ -150,7 +155,7 @@ export class InputWriter {
 
   /** The computer does not know this writer any more, or takes no new one. */
   private start(full: boolean, again: () => void): void {
-    if (full) { this.mode = 'plain'; this.state = 'refused'; this.giveBack(true); }
+    if (full) { this.mode = 'plain'; this.numbered = false; this.state = 'refused'; this.giveBack(true); }
     else {
       this.id = newId(); this.a = this.n = 0; this.state = 'refused';
       if (this.drop()) this.deps.lost();
@@ -162,7 +167,7 @@ export class InputWriter {
   /** The computer on this connection cannot number input. */
   old(line: object): void {
     if (line !== this.line) return;
-    this.mode = 'old'; this.state = 'open';
+    this.mode = 'old'; this.numbered = false; this.state = 'open';
     const before = this.kept.some(input => input.a < this.a);
     this.clear();
     if (before) this.deps.lost();

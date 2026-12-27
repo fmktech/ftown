@@ -108,3 +108,9 @@ test('takes no malformed ids and numbers', () => {
   const one = {}; attach(one, 1); for (const n of [0, -1, 1.5, '1', null]) writers.input(one, DEVICE, { sessionId: S, writer: W, n, data: 'x' } as never);
   assert.deepEqual(typed, []);
 });
+
+test('writers that were answered as unknown make room: they never fill the places of a connection that stays', () => {
+  const line = {};
+  for (let i = 0; i <= MAX_WRITERS; i++) assert.equal(attach(line, 1, 1, `writer-number-${i}-x`)?.unknown, true);
+  assert.deepEqual(attach(line, 1, 0), answer(1, 0));
+});

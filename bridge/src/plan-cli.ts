@@ -4,7 +4,7 @@
  */
 import { Command, CommanderError } from 'commander';
 import { api as request, loadPointer } from './cli-client.js';
-import { UsageError } from './coordination-cli.js';
+import { shareOptions, UsageError } from './coordination-cli.js';
 import {
   PLAN_LIMITS,
   PLAN_ROUTES,
@@ -378,6 +378,7 @@ function planProgram(deps: PlanCliDeps): Command {
     .description("Manager plan list for this session's tree");
   program.exitOverride();
   program.enablePositionalOptions();
+  shareOptions(program);
   program.configureOutput({
     writeOut: (text) => deps.log(text.trimEnd()),
     writeErr: (text) => deps.errorLog(text.trimEnd()),

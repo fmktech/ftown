@@ -69,7 +69,7 @@ export class InputWriters {
     }
     writers.delete(key);
     const room = this.room(writers), unknown = sent > 0;
-    if (room) writers.set(key, { sessionId, id, start, a, line, n: 0, closed: unknown, unknown, left: 0 });
+    if (room) writers.set(key, { sessionId, id, start, a, line: unknown ? undefined : line, n: 0, closed: unknown, unknown, left: unknown ? this.now() : 0 });
     if (unknown || !room) return { kind: 'written', sessionId, writer: id, a, n: 0, unknown: true };
     return { kind: 'written', sessionId, writer: id, a, n: 0 };
   }
