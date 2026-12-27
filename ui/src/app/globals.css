@@ -1014,6 +1014,7 @@ body {
 .skill-gets [data-change=gets] { color:var(--accent); }
 .skill-gets [data-change=loses] { color:var(--status-pending); }
 /* A choice of the user that stayed when the record had changed. */
+.skill-who-name { display:flex; align-items:center; flex-wrap:wrap; }
 .skill-mine { display:inline-block; margin-left:8px; padding:1px 6px; border-radius:4px; font-size:11px; font-weight:500; color:var(--accent); background:color-mix(in srgb, var(--accent) 12%, transparent); }
 .skill-stop { flex:1 0 100%; display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px 14px; }
 .skill-stop p { flex:1 1 15rem; margin:0; }

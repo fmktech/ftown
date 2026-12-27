@@ -78,7 +78,7 @@ export function SkillAccountsField({ mine, places, each, later, value, disabled,
     {each && <div className="skill-who">
       {places.map(place => { const known = value(place), allowed = known ?? NOBODY, all = isEverybody(allowed), harnesses = usableHarnesses(place.info ?? []);
         const line = place.older ? "Needs an update to choose accounts" : !known ? "Not known. Choose who gets it" : all ? "All, also those added later" : place.info ? skillAllowedText(allowed, place.info, harnessOf) : skillAllowedText(allowed, undefined, harnessOf);
-        return <details key={place.ids[0]} open={places.length < 3 || undefined}><summary><span><strong>{place.name}</strong>{mine?.at(place.ids[0]) && <Mine />}<span className="skill-who-line" data-warn={place.older || !known}>{line === "nobody" ? "Nobody" : line}</span>
+        return <details key={place.ids[0]} open={places.length < 3 || undefined}><summary><span><span className="skill-who-name"><strong>{place.name}</strong>{mine?.at(place.ids[0]) && <Mine />}</span><span className="skill-who-line" data-warn={place.older || !known}>{line === "nobody" ? "Nobody" : line}</span>
             {(place.note || !place.info) && <span className="skills-changed">{[place.note, !place.info && "Its accounts are not known now"].filter(Boolean).join(". ")}.</span>}</span></summary>
           <div><label><input type="checkbox" checked={all} onChange={() => change(place, !all ? EVERYBODY : place.info ? spelledOut(allowed, place.info) : NOBODY)} /> <span>All on this computer, also those added later</span></label>
             {!all && harnesses.map(harness => { const chosen = chosenIn(allowed, harness), accounts = hasAccounts(harness) ? harness.accounts! : [];
@@ -104,7 +104,7 @@ export function AccountPlan({ places, each, value, chosenAt, later, was }: { /**
   return <><h3>Who gets it</h3><ul className="skill-gets">{places.map(place => {
     const before = was?.(place), allowed = value(place), { gets, loses, keeps } = accountChanges(place, allowed), here = place.ids.includes(chosenAt), gone = here ? [...loses, ...keeps] : loses;
     return <li key={place.ids[0]}><strong>{place.name}</strong><span>{!allowed ? "Not known" : place.info ? (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, place.info, harnessOf)) : isEverybody(allowed) ? "All its harnesses and accounts. Which ones it has is not known now" : (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, undefined, harnessOf))}</span>
-      {before && allowed && !sameChoice(before, allowed) && <span data-change="gets"><span aria-hidden="true">+</span><span>Until now: {textOf(before, place)}</span></span>}
+      {before && allowed && !sameChoice(before, allowed) && <span>Until now: {textOf(before, place)}</span>}
       {each && gets.length > 0 && <span data-change="gets"><span aria-hidden="true">+</span><span>{list(gets)} {gets.length === 1 ? "gets" : "get"} it</span></span>}
       {each && gone.length > 0 && <span data-change="loses"><span aria-hidden="true">−</span><span>{list(gone)} {gone.length === 1 ? "loses" : "lose"} it</span></span>}
       {!here && keeps.length > 0 && <span>{list(keeps)} {keeps.length === 1 ? "keeps its own copy" : "keep their own copies"}; delete {keeps.length === 1 ? "it" : "them"} from the details</span>}</li>;

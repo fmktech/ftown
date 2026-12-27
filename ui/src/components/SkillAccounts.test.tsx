@@ -359,10 +359,15 @@ it("everybody in place of a choice for some: says who had what until now, and co
   const skills = { a: [sharedFor({ rest: all, on: [{ for: ["b"], choice: claude("client") }] })] };
   const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], skills);
   const dialog = await change();
+  // Ticked here and not saved: that is not what counted until now.
+  fireEvent.click(box(dialog, "Claude on Studio", "Default"));
+  await waitFor(() => expect(last(requests)).toMatchObject({ chosen: { on: [{ for: ["b"] }] } }));
+  await waitFor(() => expect(dialog.getByRole("button", { name: /^(Save|Share|Move)$/ }).getAttribute("aria-disabled")).toBe("false"));
   fireEvent.click(dialog.getByRole("radio", { name: /^All harnesses and accounts/ }));
   await waitFor(() => expect(last(requests)).toMatchObject({ harnesses: "all", accounts: "all" }));
   const list = await waitFor(() => { const found = dialog.getByRole("heading", { name: "Who gets it" }).nextElementSibling!; expect(found.textContent).toContain("Until now"); return found; });
   const [laptop, studio] = [...list.children].map(item => item.textContent);
   expect(laptop).not.toContain("Until now");
-  expect(studio).toContain("Until now: Claude: Client North");
+  expect(studio).toMatch(/Until now: Claude: Client North(?!,)/);
+  expect(dialog.getByText("Until now: Claude: Client North").closest("[data-change]")).toBeNull();
 });

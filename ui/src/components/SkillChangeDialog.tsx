@@ -306,6 +306,8 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   const nowhere = Array.isArray(reach) && !reach.length;
   /** Everybody now, and until now not everybody: the plan says who had what. */
   const hadChoice = perComputer && !!action.shared && !action.shared.unknown && (!!action.shared.perComputer || (!!recorded && !isEverybody(recorded)));
+  /** What the computer has on record, without what is only ticked here. */
+  const was = (place: AccountPlace) => !onList(place) ? undefined : action.shared?.perComputer ? skillAllowedOn(action.shared.perComputer, place.ids.find(id => action.shared!.perComputer!.on.some(entry => entry.for.includes(id))) ?? place.ids[0]) : recorded;
   /** Accounts were chosen one by one, so some can lose it. */
   const moving = perComputer && (each || hadChoice) && kind === "share" && !picking && !backup;
   const newest = newestCopy(conflict);
@@ -397,7 +399,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     {nobody && <p>Choose at least one {perComputer ? "account" : <>harness{allAccounts.length > 1 && " and account"}</>}.</p>}
     {unset.length > 0 && !done && <p>Choose who gets it on {unset.map(place => place.name).join(" and ")}.</p>}
     {!plan && busy === "looking" && gap > 0 && <div style={{ height: gap }} />}
-    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !backup && (!picking || (plan.goesTo && plan.sync?.computers)) && <AccountPlan places={picking ? placesFor(plan.sync!.computers!) : places} each={each || picking || hadChoice} was={!each && !picking && hadChoice ? present : undefined} value={plannedAt} chosenAt={computer.id} later={(picking ? plan.sync!.computers === "all" : askLater) ? plan.goesTo?.rest ?? restNow : undefined} />}<Plan plan={plan} nameOf={nameOf} versionKnown={id => !!others.find(item => item.id === id)?.versionKnown} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
+    {plan && !done && !plan.nothing && <div ref={planBox}>{perComputer && kind === "share" && !backup && (!picking || (plan.goesTo && plan.sync?.computers)) && <AccountPlan places={picking ? placesFor(plan.sync!.computers!) : places} each={each || picking || hadChoice} was={!each && !picking && hadChoice ? was : undefined} value={plannedAt} chosenAt={computer.id} later={(picking ? plan.sync!.computers === "all" : askLater) ? plan.goesTo?.rest ?? restNow : undefined} />}<Plan plan={plan} nameOf={nameOf} versionKnown={id => !!others.find(item => item.id === id)?.versionKnown} at={[computer.name, ...mates.map(({ name }) => name)].join(" and ")} ends={{ here: computer.name, there: other?.name }} /></div>}
     {blocked && !done && kind !== "diff" && <p className="skills-problem">{blocked}</p>}
     </div>
     <div className="skill-buttons">
