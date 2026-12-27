@@ -1048,7 +1048,12 @@ body {
 .skill-question > div { display:flex; flex-wrap:wrap; gap:8px; }
 .skill-sides { display:grid; gap:4px; margin:0; padding:0; list-style:none; overflow-wrap:anywhere; }
 .skill-question > .skill-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:12px 20px; margin:4px 0; }
-.skill-choices h5 { margin:0 0 6px; font-size:12px; font-weight:600; color:var(--text-primary); }
+.skill-choices section { display:grid; align-content:start; gap:8px; }
+.skill-choices section > button { justify-self:start; white-space:normal; text-align:left; }
+.skill-equal { font-size:12px; color:var(--text-secondary); overflow-wrap:anywhere; }
+.skill-equal summary { min-height:44px; align-content:center; cursor:pointer; }
+.skill-equal ul { display:grid; gap:4px; margin:0 0 8px; padding-left:18px; list-style:none; }
+.skill-choices h5 { margin:0; font-size:12px; font-weight:600; color:var(--text-primary); }
 .skill-choices ul { display:grid; gap:8px; margin:0; padding:0; list-style:none; }
 .skill-choices li { display:grid; gap:1px; padding-left:10px; border-left:2px solid var(--border-default); font-size:12px; color:var(--text-secondary); overflow-wrap:anywhere; }
 .skill-choices li[data-differs] { border-left-color:var(--status-pending); }

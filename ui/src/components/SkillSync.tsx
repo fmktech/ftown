@@ -39,8 +39,8 @@ export function questionsOf(row: SkillRow, usable: (id: string) => boolean = () 
       : state === "different" ? { at: other, other: id, kind: "own" as const } : undefined;
     if (!question || answered(id, other)) continue;
     // Whom a skill is for belongs to its version when the two differ in that.
-    // One that the page does not show has the files of the other side when nothing else differs.
-    const files = (computer: string) => reach?.only && !row.cells.some(cell => cell.computerId === computer) ? versionOf(computer === question.at ? question.other : question.at) : versionOf(computer);
+    // Nothing else differs: one whose files are not known here (off, or not on the page) has those of the other side.
+    const files = (computer: string) => reach?.only && !row.cells.some(cell => cell.computerId === computer && cell.copies.length) ? versionOf(computer === question.at ? question.other : question.at) : versionOf(computer);
     const side = (computer: string, whom?: SkillReach) => `${files(computer)} ${whom ? JSON.stringify([whom.computers, whom.harnesses, whom.accounts].map(list => list === "all" ? list : [...list].sort())) : ""}`;
     const at = side(question.at, reach?.here);
     const key = [at, side(question.other, reach?.there)].sort().join("\n");
@@ -63,6 +63,14 @@ export const syncedComputers = (row: SkillRow, id: string): Sync["computers"] =>
 export const isSynced = (row: SkillRow): boolean => syncs(row).some(({ sync }) => sync.computers !== null);
 
 const MARK: Partial<Record<Sync["states"][number]["state"], string>> = { same: "✓", conflict: "≠", different: "≠", here: "≠", refused: "!", outdated: "!", left: "–" };
+
+/** Computers for which it does not matter which of two choices counts. */
+function SameInBoth({ places }: { places: ReadonlyArray<{ ids: string[]; name: string }> }) {
+  const hidden = places.filter(({ name }) => name === UNSHOWN_COMPUTER).length, computers = places.filter(({ ids }) => ids.length).length;
+  const names = [...places.filter(({ ids, name }) => ids.length && name !== UNSHOWN_COMPUTER).map(({ name }) => name), ...hidden ? [hidden === 1 ? UNSHOWN_COMPUTER : `${hidden} computers that this page does not show`] : [], ...places.some(({ ids }) => !ids.length) ? ["Computers added later"] : []];
+  if (places.length <= 3) return <p className="skill-equal">The same in both: {names.join(", ").replace(/, Computers added later$/, ", computers added later")}</p>;
+  return <details className="skill-equal"><summary>The same in both: {computers} computers{computers < places.length && " and those added later"}</summary><ul>{names.map(name => <li key={name}>{name}</li>)}</ul></details>;
+}
 
 export function SkillSyncSection({ row, computers, known, blocked, act }: { row: SkillRow; computers: readonly SkillComputer[]; known: readonly SkillsComputer[];
   blocked: (id: string) => string | undefined; act: (action: SkillAction) => void }) {
@@ -87,26 +95,30 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
     {questions.map(({ at, other, kind, removed, holders, reach }) => {
       const reason = blocked(at);
       const go = (keep: "here" | "there") => act({ kind: "pick", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) }, keep, removed });
-      const [mine, theirs] = holders.map(ids => ids.map(nameOf).join(" and "));
+      // The one on the button comes first; from three on the others are a number.
+      const [mine, theirs] = holders.map((ids, index) => { const first = index ? other : at; return ids.length > 2 ? `${nameOf(first)} and ${ids.length - 1} more computers` : [first, ...ids.filter(id => id !== first)].map(nameOf).join(" and "); });
       const [gone, changed] = removed === "here" ? [mine, theirs] : [theirs, mine];
       const sides = reach && skillSides(reach, names, holders.flat());
+      // Only what differs stands in both choices. Without a visible difference all of it does.
+      const equal = sides?.some(place => place.differs) ? sides.filter(place => !place.differs) : [];
+      const use = (keep: "here" | "there") => <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(keep)}>{keepText(keep === "here" ? at : other, reach)}</button>;
       return <div key={`${at} ${other}`} className="skill-question" role="group" aria-label={`Your choice for ${row.name}`}>
         <strong>{removed ? "Keep it or delete it?" : reach?.only ? "Who gets this skill?" : "Choose a version"}</strong>
         <p>{removed ? `Removed on ${gone}, but changed on ${changed} meanwhile. The changed one is still there.` : kind === "own" ? `${mine} has another skill of this name than the one on ${theirs}. Nothing was replaced.`
           : reach?.only ? "The files are the same, but your computers do not agree on who gets them. Nothing was changed. Choose what is right for all."
           : `It was changed on two computers while they were apart: one version is on ${mine}, the other on ${theirs}. Nothing was replaced.${reach ? " They also do not agree on who gets the skill." : ""}`}</p>
-        {sides ? <div className="skill-choices">{(["here", "there"] as const).map((side, index) => <section key={side} aria-label={`The choice of ${holders[index].map(nameOf).join(" and ")}`}>
-          <h5>The choice of {holders[index].map(nameOf).join(" and ")}</h5>
-          <ul>{sides.map(({ ids, name, differs, ...both }) => { const { text, gets, loses } = both[side], changes = !ids.some(id => holders[index].includes(id)) || !ids.length; return <li key={name} data-differs={differs || undefined}><strong>{name}</strong><span>{text}</span>
+        {sides ? <div className="skill-choices">{(["here", "there"] as const).map((side, index) => <section key={side} aria-label={`The choice of ${index ? theirs : mine}`}>
+          <h5>The choice of {index ? theirs : mine}</h5>
+          <ul>{sides.filter(place => !equal.includes(place)).map(({ ids, name, differs, ...both }) => { const { text, gets, loses } = both[side], changes = !ids.some(id => holders[index].includes(id)) || !ids.length; return <li key={ids.join() || "later"} data-differs={differs || undefined}><strong>{name}</strong><span>{text}</span>
             {/* What a computer has now is the choice it holds: only the other one changes something there. */}
             {changes && gets.length > 0 && <span data-change="gets"><span aria-hidden="true">+</span><span>{gets.join(", ")} {gets.length === 1 ? "gets" : "get"} it</span></span>}
-            {changes && loses.length > 0 && <span data-change="loses"><span aria-hidden="true">−</span><span>{loses.join(", ")} {loses.length === 1 ? "loses" : "lose"} it</span></span>}</li>; })}</ul></section>)}</div>
+            {changes && loses.length > 0 && <span data-change="loses"><span aria-hidden="true">−</span><span>{loses.join(", ")} {loses.length === 1 ? "loses" : "lose"} it</span></span>}</li>; })}</ul>{!removed && use(side)}</section>)}</div>
           : reach && <ul className="skill-sides"><li><strong>{mine}:</strong> <span>{skillReachText(reach.here, reach.there, nameOf, harnessOf)}</span></li><li><strong>{theirs}:</strong> <span>{skillReachText(reach.there, reach.here, nameOf, harnessOf)}</span></li></ul>}
+        {equal.length > 0 && <SameInBoth places={equal} />}
         <div>{removed ? <><button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed === "here" ? "there" : "here")}>Keep it</button>
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Delete it</button></> : <>
           {!reach?.only && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "diff", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) } })}>Compare</button>}
-          <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go("here")}>{keepText(at, reach)}</button>
-          <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go("there")}>{keepText(other, reach)}</button>
+          {!sides && <>{use("here")}{use("there")}</>}
           {reach?.only && sides && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "share", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) }, anew: true })}>Choose anew</button>}</>}</div>
         {reach && <p className="skills-facts">Until you choose, everybody keeps what they have, and changes of its files wait between these computers, too.</p>}
         {reason && <p className="skills-facts">{reason}</p>}

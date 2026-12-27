@@ -180,6 +180,12 @@ export function skillGoesToLines({ bridgeId, goesTo, sync }: Pick<SkillChangeAns
 }
 /** What one of two choices gives a place. `gets` and `loses`: against the other choice, when the accounts there are known. */
 export interface SkillSide { text: string; gets: string[]; loses: string[] }
+/** What is recorded, in one form: a harness without an account is one that does not get it. */
+const recorded = (allowed: SkillAllowed | null): string => {
+  if (!allowed) return '';
+  const [claude, codex] = (['claude', 'codex'] as const).map(harness => { const chosen = accountsIn(allowed, harness); return chosen === 'all' ? chosen : [...chosen].sort(); });
+  return JSON.stringify([allowed.harnesses === 'all' ? 'all' : allowed.harnesses.filter(id => id === 'claude' ? claude.length : id === 'codex' ? codex.length : true).sort(), claude, codex]);
+};
 /** Two choices whole, one line for each place. `ids` is empty for computers added later. Undefined when one of the two is not known. */
 export function skillSides({ here, there }: { here: SkillReach; there: SkillReach }, { nameOf, harnessOf = id => HARNESS_NAMES[id] ?? id, infoOf }: SkillNames, ends: readonly string[] = []): Array<{ ids: string[]; name: string; differs: boolean; here: SkillSide; there: SkillSide }> | undefined {
   const [a, b] = [here.perComputer, there.perComputer];
@@ -192,9 +198,12 @@ export function skillSides({ here, there }: { here: SkillReach; there: SkillReac
     return all.length > 1 ? all.filter(({ id }) => chosen === 'all' || chosen.includes(id)).map(account => `${harnessOf(harness.id)}: ${skillAccountName(account)}`) : chosen === 'all' || all.some(({ id }) => chosen.includes(id)) ? [harnessOf(harness.id)] : [];
   });
   const line = (ids: string[], name: string, text: (side: SkillReach, choice: SkillPerComputer) => string, allowed: (side: SkillReach, choice: SkillPerComputer) => SkillAllowed | null) => {
-    const info = ids.length ? infoOf?.(ids[0]) : undefined, [one, two] = [names(allowed(here, a), info ?? []), names(allowed(there, b), info ?? [])], texts = [text(here, a), text(there, b)];
+    const info = ids.length ? infoOf?.(ids[0]) : undefined, [one, two] = [names(allowed(here, a), info ?? []), names(allowed(there, b), info ?? [])], texts = [text(here, a), text(there, b)], [mine, theirs] = [allowed(here, a), allowed(there, b)];
+    // The accounts of today can be the same while only one of the two counts for later ones: then what is recorded says more.
+    const differs = texts[0] !== texts[1] || recorded(mine) !== recorded(theirs);
+    if (differs && texts[0] === texts[1] && mine && theirs) texts.splice(0, 2, skillAllowedText(mine, undefined, harnessOf), skillAllowedText(theirs, undefined, harnessOf));
     const side = (text: string, mine: string[], other: string[]): SkillSide => ({ text, gets: mine.filter(name => !other.includes(name)), loses: other.filter(name => !mine.includes(name)) });
-    return { ids, name, differs: texts[0] !== texts[1], here: side(texts[0], one, two), there: side(texts[1], two, one) };
+    return { ids, name, differs, here: side(texts[0], one, two), there: side(texts[1], two, one) };
   };
   const of = (home: string[]) => ({ computers }: SkillReach, choice: SkillPerComputer) => computers !== 'all' && !home.some(id => computers.includes(id)) ? null : skillAllowedOn(choice, home.find(id => choice.on.some(entry => entry.for.includes(id))) ?? home[0]);
   return [...homes.map(home => line(home, home.map(nameOf).join(' and '), (side, choice) => { const allowed = of(home)(side, choice); return allowed ? skillAllowedText(allowed, infoOf?.(home[0]), harnessOf) : 'not on the list'; }, of(home))),

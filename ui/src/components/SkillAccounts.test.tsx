@@ -403,8 +403,9 @@ it("shows two choices made apart whole, with who gains and who loses, and offers
   const question = within(await screen.findByRole("group", { name: "Your choice for pdf" }));
   const lines = (name: string) => within(question.getByRole("region", { name })).getAllByRole("listitem").map(item => [...item.children].map(child => child.textContent).join(" | "));
   // Each computer has its own choice now: only the other one changes something there.
-  expect(lines("The choice of Laptop")).toEqual(["Laptop | Claude: Work", "Studio | Claude: Client North | +Claude: Client North gets it | −Claude: Default loses it", "Computers added later | nobody, until you choose there"]);
-  expect(lines("The choice of Studio")).toEqual(["Laptop | Claude: Work", "Studio | Claude: Default", "Computers added later | all harnesses and accounts"]);
+  expect(lines("The choice of Laptop")).toEqual(["Studio | Claude: Client North | +Claude: Client North gets it | −Claude: Default loses it", "Computers added later | nobody, until you choose there"]);
+  expect(lines("The choice of Studio")).toEqual(["Studio | Claude: Default", "Computers added later | all harnesses and accounts"]);
+  question.getByText("The same in both: Laptop");
   question.getByText(/changes of its files wait between these computers, too/);
   fireEvent.click(question.getByRole("button", { name: "Choose anew" }));
   const dialog = within(await screen.findByRole("dialog", { name: "Who gets “pdf”?" }));
@@ -436,4 +437,56 @@ it("asks once when a computer that the page does not show has one of the two cho
   fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
   expect((await screen.findAllByRole("group", { name: "Your choice for pdf" })).length).toBe(1);
   expect(screen.getAllByRole("region", { name: /^The choice of/ }).map(item => item.getAttribute("aria-label"))).toEqual(["The choice of Laptop and a computer that this page does not show", "The choice of Studio"]);
+});
+
+it("six computers: only what differs stands in the two choices, each with its own button; the rest is one line", async () => {
+  const names = ["Laptop", "Studio", "Mini", "Travel", "Lab", "Den"], ids = ["a", "b", "c", "d", "e", "f"];
+  const chosen = (b: SkillAllowed, more: SkillPerComputer["on"] = []): SkillPerComputer => ({ rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: b }, ...ids.slice(2).filter(id => !more.some(entry => entry.for.includes(id))).map(id => ({ for: [id], choice: claude("default") })), ...more] });
+  const side = (perComputer: SkillPerComputer, computers: "all" | string[] = "all") => ({ computers, harnesses: "all" as const, accounts: ["chosen-per-computer-x"], perComputer });
+  const show = async (here: ReturnType<typeof side>, there: ReturnType<typeof side>, shown = 6) => {
+    cleanup();
+    const { requests } = open(ids.slice(0, shown).map((id, index) => computer(id, names[index])), { a: [sharedFor(here.perComputer, { mark: "a1", states: [{ id: "b", state: "conflict", mark: "b1", reach: { here, there, only: true } }] })] });
+    fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+    const element = await screen.findByRole("group", { name: "Your choice for pdf" }), question = within(element);
+    const of = (name: string) => within(question.getByRole("region", { name: `The choice of ${name}` }));
+    return { requests, element, question, of, places: (name: string) => of(name).getAllByRole("listitem").map(item => item.querySelector("strong")!.textContent) };
+  };
+  // More than three: folded, and the line says how many.
+  const many = await show(side(chosen(claude("client"))), side(chosen(claude("default"))));
+  expect([many.places("Laptop"), many.places("Studio")]).toEqual([["Studio"], ["Studio"]]);
+  const folded = many.element.querySelector("details")!;
+  expect([folded.open, folded.querySelector("summary")!.textContent]).toEqual([false, "The same in both: 5 computers and those added later"]);
+  expect([...folded.querySelectorAll("li")].map(item => item.textContent)).toEqual(["Laptop", "Mini", "Travel", "Lab", "Den", "Computers added later"]);
+  many.of("Laptop").getByRole("button", { name: "Use the choice of Laptop" });
+  fireEvent.click(many.of("Studio").getByRole("button", { name: "Use the choice of Studio" }));
+  await waitFor(() => expect(last(many.requests)).toMatchObject({ pick: "b" }));
+  // Up to three: they are named at once.
+  const few = await show(side(chosen(claude("client")), ["a", "b", "c", "d"]), side(chosen(claude("default")), ["a", "b", "c", "d"]));
+  expect(few.element.querySelector("details")).toBeNull();
+  few.question.getByText("The same in both: Laptop, Mini, Travel");
+  // Two that the page does not show are one entry with a number.
+  const hidden = await show(side(chosen(claude("client")), ["a", "b", "e", "f"]), side(chosen(claude("default")), ["a", "b", "e", "f"]), 2);
+  hidden.question.getByText("The same in both: Laptop, 2 computers that this page does not show");
+});
+
+it("does not call two choices the same when they differ only for accounts added later", async () => {
+  const every = claude("default", "work", "client"), mine: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: every }] }, theirs: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: { harnesses: ["claude"], accounts: {} } }] };
+  const side = (perComputer: SkillPerComputer) => ({ computers: ["a", "b"], harnesses: "all" as const, accounts: ["chosen-per-computer-x"], perComputer });
+  open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor(mine, { mark: "a1", states: [{ id: "b", state: "conflict", mark: "b1", reach: { here: side(mine), there: side(theirs), only: true } }] })] });
+  fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+  const question = within(await screen.findByRole("group", { name: "Your choice for pdf" }));
+  expect(within(question.getByRole("region", { name: "The choice of Studio" })).getByRole("listitem").textContent).toBe("StudioClaude: all accounts");
+  question.getByText("The same in both: Laptop");
+});
+
+it("names the computer of the button first and counts the others, also one that is off and has told nothing", async () => {
+  const mine: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }] }, theirs: SkillPerComputer = { rest: nobody, on: [{ for: ["b"], choice: claude("client") }] };
+  const side = (perComputer: SkillPerComputer) => ({ computers: "all" as const, harnesses: "all" as const, accounts: [`chosen-per-computer-${perComputer === mine ? "1" : "2"}`], perComputer });
+  const asks = (id: string) => ({ id, state: "conflict" as const, mark: `${id}1`, reach: { here: side(theirs), there: side(mine), only: true } });
+  const holds = (id: string) => [sharedFor(mine, { states: [{ ...asks("b"), reach: { here: side(mine), there: side(theirs), only: true } }, ...["a", "c", "d"].filter(other => other !== id).map(other => ({ id: other, state: "same" as const }))] })];
+  open([computer("a", "Laptop"), computer("b", "Studio"), computer("c", "Mini"), computer("d", "Lab", { ready: false })], { a: holds("a"), b: [sharedFor(theirs, { states: ["a", "c", "d"].map(asks) })], c: holds("c") });
+  fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+  const question = within(await screen.findByRole("group", { name: "Your choice for pdf" }));
+  within(question.getByRole("region", { name: "The choice of Laptop and 2 more computers" })).getByRole("button", { name: "Use the choice of Laptop" });
+  within(question.getByRole("region", { name: "The choice of Studio" })).getByRole("button", { name: "Use the choice of Studio" });
 });

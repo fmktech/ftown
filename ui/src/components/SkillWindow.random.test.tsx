@@ -70,13 +70,15 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   // This browser may be allowed to use only two of them.
   // In every eighth run C has a choice of its own, is not on the page, and everybody is chosen there: nobody may touch that choice.
   const keeps = (SEED + run) % 8 === 5;
-  const hidden = keeps || !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
+  // Rare by chance, too: the choice is lost, C is not on the page, and the skill goes to all.
+  const forgot = (SEED + run) % 8 === 1;
+  const hidden = keeps || forgot || !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
   if (hidden) { used.hidden++; log.push("the page does not show C"); }
   const start = keeps ? 2 : unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
   if (start) {
     const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(id => random(3) || (keeps && id === "C")).map(id => ({ for: [id], choice: some(id) })) } };
     // The list can name one that the page does not show, and one can have been taken off it.
-    list = keeps ? "all" : unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
+    list = keeps || forgot ? "all" : unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
     if (list !== "all") net.gone.clear();
     await net.A.share(list === "all" ? "all" : ["B", "C"], { ...settings, shows: [...ids] }); log.push(`start ${list} ${JSON.stringify(settings)}`);
     await net.rounds(2);
@@ -88,7 +90,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     if (list === "off") { await net.B.share(["A"], {}); await net.rounds(2); used.off++; } else if (list === "listed") used.listed++;
   }
   for (const id of ["B", "C"] as const) if (!random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
-  const lost = !keeps && !!random(hidden && list === "all" ? 4 : 2) && !!(await state())?.reach;
+  const lost = !keeps && (!!random(hidden && list === "all" ? 4 : 2) || forgot) && !!(await state())?.reach;
   if (lost) net.away.add("B").add("C");
   if (lost) {
     used.lost++; log.push("A lost the choice");
