@@ -71,6 +71,8 @@ class Viewer {
   frames = 0;
   private applied: Promise<void> = Promise.resolve();
   readonly log: string[] = [];
+  /** Output since the last screen, and the widths it was drawn at. */
+  since: Drawn = { data: '', widths: [] };
 
   constructor(readonly name: string, cols: number, rows: number) {
     this.term = new Terminal({ cols, rows, scrollback: 50000, allowProposedApi: true });
@@ -85,10 +87,33 @@ class Viewer {
       this.synced = true;
     }
     const data = frame.data ?? '';
-    this.applied = new Promise<void>((resolve) => this.term.write(data, resolve));
+    if (frame.kind === 'screen') this.since = { data: '', widths: [] };
+    const since = this.since;
+    this.applied = new Promise<void>((resolve) => this.term.write(data, () => {
+      if (frame.kind === 'output') draw(since, data, this.term.cols);
+      resolve();
+    }));
   }
 
   settled(): Promise<void> { return this.applied; }
+}
+
+/** Output in the order it was drawn, with the number of columns the terminal had, letter by letter. */
+interface Drawn { data: string; widths: number[] }
+
+function draw(drawn: Drawn, data: string, cols: number): void {
+  drawn.data += data;
+  for (let i = 0; i < data.length; i++) drawn.widths.push(cols);
+}
+
+/**
+ * The width changed while output was on its way: the computer drew it at one width and the page at another. A long line then has
+ * another number of rows, and a step like "one row up" ends elsewhere. No bridge can prevent that; it lasts until the program draws
+ * again or the next screen. So the pictures cannot be compared then, only the output itself.
+ */
+function drawnAtAnotherWidth(computer: Drawn, page: Drawn): boolean {
+  const before = computer.widths.length - page.widths.length;
+  return page.widths.some((cols, i) => cols !== computer.widths[before + i]);
 }
 
 function textOf(term: TerminalType): string[] {
@@ -340,6 +365,13 @@ async function runInterleavings(options: RunOptions): Promise<void> {
   // Same geometry as the bridge emulator's default (TerminalManager: rows 40).
   const world = await makeWorld(80, 40);
   const counter = { n: 0 };
+  const computer: Drawn = { data: '', widths: [] };
+  const { terminalManager } = world, write = terminalManager.write.bind(terminalManager);
+  terminalManager.write = (id, data) => {
+    write(id, data);
+    terminalManager.whenParsed(id, () => draw(computer, data, terminalManager.getSize(id)!.cols));
+  };
+  let compared = 0, otherWidth = 0;
   const history: string[] = [];
   const remoteWatchers = new Set<string>();
   let loopbackAttached = false;
@@ -415,6 +447,10 @@ async function runInterleavings(options: RunOptions): Promise<void> {
       ];
       for (const [viewer, receiving] of checks) {
         if (!receiving || !viewer.synced) continue;
+        const { since } = viewer;
+        assert.ok(computer.data.endsWith(since.data), `seed ${options.seed} round ${round}: the ${viewer.name} viewer did not get exactly the output after its screen`);
+        if (drawnAtAnotherWidth(computer, since)) { otherWidth++; continue; }
+        compared++;
         const actual = textOf(viewer.term);
         if (actual.join('\n') !== expected.join('\n')) {
           const firstDiff = expected.findIndex((line, index) => line !== actual[index]);
@@ -428,6 +464,9 @@ async function runInterleavings(options: RunOptions): Promise<void> {
         }
       }
     }
+    // The exception must stay one.
+    assert.ok(otherWidth * 5 < compared, `${otherWidth} times another width, ${compared} compared`);
+    if (process.env.STREAM_CONSISTENCY_REPORT) console.log(`seed ${options.seed}: compared ${compared}, another width ${otherWidth}`);
   } finally {
     await world.close();
   }
