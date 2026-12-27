@@ -148,6 +148,8 @@ for (const files of [false, true]) for (const side of files ? ["A", "B"] as cons
   const name = files ? `Keep the files of Computer ${side} and choose anew` : "Choose anew";
   await screen.findByRole("button", { name }, { timeout: 10_000 });
   expect(screen.queryByRole("button", { name: /^(Use the choice|Keep the one) of/ })).toBeNull();
+  // Said for one of them alone it would be refused: the question is the one place for it.
+  expect(screen.queryAllByRole("button", { name: /^Choose who gets it on/ }).map(button => button.textContent)).toEqual([]);
   await press(name);
   const dialog = await window(), looked = () => waitFor(() => expect(dialog.queryByText("Looking at the folders…")).toBeNull(), { timeout: 10_000 });
   await looked();

@@ -87,6 +87,8 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
   const keepText = (id: string, reach: SkillQuestion["reach"]) => `${reach?.only ? "Use the choice of" : "Keep the one of"} ${nameOf(id)}`;
   /** Both sides are in the question then. */
   const disputed = questions.some(question => question.reach);
+  /** The question asks about it already: said for that computer alone, it would be refused or leave the question. */
+  const isAsked = (id: string) => questions.some(({ reach, holders }) => reach && [reach.here, reach.there].some((side, index) => isUnknownReach(side) && holders[index].includes(id)));
   const infoOf = (id: string) => { const computer = computers.find(computer => computer.id === id); return (computer?.inventory ?? computer?.last)?.harnesses; };
   const names = { nameOf, harnessOf, infoOf };
   const problems = all.filter(({ sync }) => sync.problem);
@@ -136,7 +138,7 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
         {lead.sync.states.map(({ id, state, text, removed, reach }) => <li key={id} data-state={state}><span aria-hidden="true">{MARK[state] ?? "…"}</span><strong>{nameOf(id)}</strong><span>{reach?.only ? "has another choice of who gets it" : removed ? removed === "there" ? "removed it" : `changed it after ${nameOf(lead.id)} removed it` : (state === "sending" || state === "waiting") && !online(id) ? "gets it when it is back online" : state === "receiving" ? `has a newer version, on its way to ${nameOf(lead.id)}` : SKILL_SYNC_TEXT[state]}{text && state !== "conflict" && `: ${text}`}</span></li>)}</ul></>}
     {off.map(({ id, sync }) => <p key={`off ${id}`} className="skills-facts">{nameOf(id)}: no longer synced since <time dateTime={new Date(sync.off!.at).toISOString()}>{new Date(sync.off!.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>. It was taken off the list; its copy stays.</p>)}
     {problems.map(({ id, sync }) => <div key={id}><p className="skills-facts">{nameOf(id)}: {sync.problem}</p>
-      {sync.unknown && !blocked(id) && <button type="button" className="btn-ghost skill-choose" onClick={() => act({ kind: "share", name: row.name, computer: { id, name: nameOf(id) }, synced: sync.computers, shared: { harnesses: "all", accounts: "all", unknown: true } })}>Choose who gets it on {nameOf(id)}</button>}</div>)}
+      {sync.unknown && !isAsked(id) && !blocked(id) && <button type="button" className="btn-ghost skill-choose" onClick={() => act({ kind: "share", name: row.name, computer: { id, name: nameOf(id) }, synced: sync.computers, shared: { harnesses: "all", accounts: "all", unknown: true } })}>Choose who gets it on {nameOf(id)}</button>}</div>)}
     {all.filter(({ sync }) => sync.noneHere && !sync.problem).map(({ id }) => <p key={`none ${id}`} className="skills-facts">{nameOf(id)}: nobody gets it there. It has the files, and follows every change.</p>)}
   </section>;
 }
