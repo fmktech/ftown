@@ -29,6 +29,12 @@ test('the name is a valid ICE name, and does not show the member id', () => {
   assert.throws(() => f.name(f.phone, UFRAG, 'a'.repeat(220)));
 });
 
+test('two connections of one device have nothing in common that a stranger could recognise', () => {
+  const f = setup(), one = f.name(), two = f.name(f.phone, 'next', 'zyxwvutsrqponmlkjihgfedc');
+  const rest = (name: string) => name.slice(LOCAL_NAME_PREFIX.length);
+  for (let at = 0; at + 6 <= rest(one).length; at++) assert.equal(rest(two).includes(rest(one).slice(at, at + 6)), false);
+});
+
 test('nothing but the exact name for this connection is read', () => {
   const f = setup(), name = f.name();
   assert.equal(f.knocks.read(name, 'other'), null);
@@ -39,6 +45,7 @@ test('nothing but the exact name for this connection is read', () => {
   for (const bad of ['', LOCAL_NAME_PREFIX, name.slice(0, -1), `${name}A`, `ftown+direct+v1/${PWD}`, `${name}\r\na=x`, 'A'.repeat(300)]) {
     assert.equal(f.knocks.read(bad, UFRAG), null, bad);
   }
+  assert.throws(() => f.name(f.phone, UFRAG, 'tooshort'));
 });
 
 test('a ticket of another computer is not read', () => {

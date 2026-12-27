@@ -999,6 +999,13 @@ test('local: a proven session leaves its place to the next one and counts among 
   assert.equal(pages.some(p => p.ended), false);
 });
 
+test('local: standing sessions over the fixed port have a limit of their own, and the relay is not affected by it', async () => {
+  const f = fixture({ limits: { localTotal: 2 } });
+  await connect(f, knock(f)).session; await connect(f, knock(f, f.b)).session;
+  await assert.rejects(connect(f, knock(f)).session, /refused: unknown/);
+  await connect(f).session;
+});
+
 test('local: a removal ends the standing session, and so does the end of the lease', async () => {
   const f = fixture(), { session } = await unlocked(f, knock(f)), other = await unlocked(f, knock(f, f.b));
   const ended = closed(session);

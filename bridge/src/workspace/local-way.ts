@@ -15,13 +15,11 @@ export const LOCAL_NAME_PREFIX = 'ftown+workspace+v1/';
 export const USED_NAME_MS = 10 * 60_000;
 const MAX_USED_NAMES = 4_096;
 
-export interface LocalTicket { keyId: string; key: string }
-
 const ICE_CHARS = /^[A-Za-z0-9+/]+$/;
-const MAX_NAME = 256, SECRET_BYTES = 32;
+const MAX_NAME = 256, SECRET_BYTES = 32, MIN_PASSWORD = 22;
 /** Base64 without padding is made of ICE characters only. */
-const KEY_ID_CHARS = 16, MAC_CHARS = 43;
-const HEAD = LOCAL_NAME_PREFIX.length + KEY_ID_CHARS + MAC_CHARS;
+const MAC_CHARS = 43;
+const HEAD = LOCAL_NAME_PREFIX.length + MAC_CHARS;
 
 function mac(key: Uint8Array, ...parts: string[]): Buffer {
   const hmac = createHmac('sha256', key);
@@ -30,12 +28,12 @@ function mac(key: Uint8Array, ...parts: string[]): Buffer {
   return hmac.digest();
 }
 const text = (bytes: Buffer) => bytes.toString('base64').replace(/=+$/, '');
-const signature = (ticket: LocalTicket, ufrag: string, password: string) => text(mac(Buffer.from(ticket.key, 'base64'), 'connection', ticket.keyId, ufrag, password));
+const signature = (key: Uint8Array, ufrag: string, password: string) => text(mac(key, 'connection', ufrag, password));
 
 /** What the page does with its ticket. */
-export function localName(ticket: LocalTicket, ufrag: string, password: string): string {
-  const name = `${LOCAL_NAME_PREFIX}${ticket.keyId}${signature(ticket, ufrag, password)}${password}`;
-  if (name.length > MAX_NAME || !ICE_CHARS.test(name)) throw new Error('unusable ICE credentials');
+export function localName(ticket: string, ufrag: string, password: string): string {
+  const name = `${LOCAL_NAME_PREFIX}${signature(Buffer.from(ticket, 'base64'), ufrag, password)}${password}`;
+  if (password.length < MIN_PASSWORD || name.length > MAX_NAME || !ICE_CHARS.test(name)) throw new Error('unusable ICE credentials');
   return name;
 }
 
@@ -52,6 +50,8 @@ export class LocalKnocks {
   readonly #members: () => Iterable<string>;
   readonly #now: () => number;
   readonly #used = new Map<string, number>();
+  /** The keys of the current devices. A key follows from the secret, so this only saves work. */
+  #keys = new Map<string, Buffer>();
 
   constructor(options: LocalKnocksOptions) {
     if (options.secret.byteLength !== SECRET_BYTES) throw new Error('Invalid secret for local connections');
@@ -61,23 +61,21 @@ export class LocalKnocks {
   }
 
   /** Only for the device of a proven, unlocked session. */
-  ticket(memberId: string): LocalTicket {
-    for (const id of this.#members()) if (id === memberId) return this.#ticket(id);
-    throw new Error('Not a device of this workspace');
+  ticket(memberId: string): string {
+    const key = this.#current().get(memberId);
+    if (!key) throw new Error('Not a device of this workspace');
+    return text(key);
   }
 
   /** Who knocks, or null for everything that is not the name of a current device for this very connection. */
   read(name: string, ufrag: string): { memberId: string; password: string } | null {
-    if (name.length <= HEAD || name.length > MAX_NAME || !name.startsWith(LOCAL_NAME_PREFIX) || !ICE_CHARS.test(name)) return null;
+    if (name.length < HEAD + MIN_PASSWORD || name.length > MAX_NAME || !name.startsWith(LOCAL_NAME_PREFIX) || !ICE_CHARS.test(name)) return null;
     const usedAt = this.#used.get(name);
     if (usedAt !== undefined && this.#now() - usedAt < USED_NAME_MS) return null;
-    const keyId = name.slice(LOCAL_NAME_PREFIX.length, LOCAL_NAME_PREFIX.length + KEY_ID_CHARS);
-    const given = Buffer.from(name.slice(LOCAL_NAME_PREFIX.length + KEY_ID_CHARS, HEAD));
+    const given = Buffer.from(name.slice(LOCAL_NAME_PREFIX.length, HEAD));
     const password = name.slice(HEAD);
-    for (const memberId of this.#members()) {
-      const ticket = this.#ticket(memberId);
-      if (ticket.keyId === keyId) return timingSafeEqual(given, Buffer.from(signature(ticket, ufrag, password))) ? { memberId, password } : null;
-    }
+    // The name shows nothing that comes back from one connection to the next, so each current device is tried.
+    for (const [memberId, key] of this.#current()) if (timingSafeEqual(given, Buffer.from(signature(key, ufrag, password)))) return { memberId, password };
     return null;
   }
 
@@ -88,7 +86,9 @@ export class LocalKnocks {
     this.#used.set(name, now);
   }
 
-  #ticket(memberId: string): LocalTicket {
-    return { keyId: text(mac(this.#secret, 'id', memberId)).slice(0, KEY_ID_CHARS), key: text(mac(this.#secret, 'key', memberId)) };
+  #current(): Map<string, Buffer> {
+    const keys = new Map<string, Buffer>();
+    for (const id of this.#members()) keys.set(id, this.#keys.get(id) ?? mac(this.#secret, 'key', id));
+    return this.#keys = keys;
   }
 }

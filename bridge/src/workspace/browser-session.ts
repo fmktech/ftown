@@ -48,6 +48,15 @@ export interface Limits {
   sessionsPerMember: number;
   pairingSessionsPerInvite: number;
   sessionsTotal: number;
+  /**
+   * Connections over this computer's fixed port that have not proved their device yet: places of their own, so that they never take one
+   * of the others, and one time limit for everything up to the proof.
+   */
+  localUnproven: number;
+  localUnprovenPerAddress: number;
+  localProofMs: number;
+  /** Proven sessions over the fixed port. They count among `sessionsPerMember` and `sessionsTotal` as well. */
+  localTotal: number;
   outboundQueueBytes: number;
   inboundBufferBytes: number;
   rpcInFlight: number;
@@ -58,9 +67,11 @@ export interface Limits {
 }
 const DEFAULT_LIMITS: Limits = {
   handshakeMs: 10_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMember: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
+  localUnproven: 8, localUnprovenPerAddress: 3, localProofMs: 5_000, localTotal: 16,
   outboundQueueBytes: 8 * 1024 * 1024, inboundBufferBytes: 1024 * 1024, rpcInFlight: MAX_RPC_IN_FLIGHT, sockets: MAX_SOCKETS,
   heldBytes: MAX_HELD_BYTES, proofMs: PROOF_MS,
 };
+interface Expected { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string; /** The address of a connection over the fixed port. */ local?: string }
 const ROSTER_LOW_WATER = 1024 * 1024;
 const REFUSAL_LINGER_MS = 1_000;
 /** A new session waits for a place this long since it began: the page gives up after 20 s. */
@@ -152,13 +163,36 @@ export class BrowserSessionServer {
   }
 
   accept(carrier: ByteCarrier, expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string } = {}): void {
-    if (this.#closed || this.#sessions.size >= this.#limits.sessionsTotal) {
-      try { carrier.close(); } catch { /* Already closed. */ }
-      return;
-    }
+    if (this.#closed || this.#count(session => !session.localUnproven) >= this.#limits.sessionsTotal) return this.#turnAway(carrier);
+    this.#start(carrier, expect);
+  }
+
+  /** A connection over the fixed port, from the device that knocked. It can only become a session of that device. */
+  acceptLocal(carrier: ByteCarrier, from: { memberId: string; address: string }): void {
+    const unproven = [...this.#sessions].filter(session => session.localUnproven);
+    if (this.#closed || !from.memberId || unproven.length >= this.#limits.localUnproven
+      || unproven.filter(session => session.local === from.address).length >= this.#limits.localUnprovenPerAddress) return this.#turnAway(carrier);
+    this.#start(carrier, { mode: 'session', memberId: from.memberId, local: from.address });
+  }
+
+  #start(carrier: ByteCarrier, expect: Expected) {
     const session = new ServerSession(this, carrier, expect);
     this.#sessions.add(session);
     session.start();
+  }
+
+  #turnAway(carrier: ByteCarrier) { try { carrier.close(); } catch { /* Already closed. */ } }
+
+  #count(which: (session: ServerSession) => boolean): number {
+    let count = 0;
+    for (const session of this.#sessions) if (which(session)) count++;
+    return count;
+  }
+
+  /** Whether one over the fixed port that has just proved its device may leave the places for unproven ones. */
+  roomForLocal(): boolean {
+    return this.#count(session => !session.localUnproven) < this.#limits.sessionsTotal
+      && this.#count(session => session.local !== undefined && !session.localUnproven) < this.#limits.localTotal;
   }
 
   unlockedUntil(memberId: string): number | null {
@@ -298,7 +332,7 @@ type Phase = 'handshake' | 'hello' | 'waiting' | 'open' | 'closing' | 'closed';
 class ServerSession implements PlaceHolder {
   readonly #server: BrowserSessionServer;
   readonly #carrier: ByteCarrier;
-  readonly #expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string };
+  readonly #expect: Expected;
   readonly #wire: Duplex;
   readonly #decoder = new FrameDecoder();
   readonly #sessionId = randomBytes(16).toString('base64url');
@@ -320,6 +354,7 @@ class ServerSession implements PlaceHolder {
   #question = '';
   #unread = 0;
   #finished = false;
+  #proven = false;
   mode: 'session' | 'pair' | undefined;
   memberId: string | undefined;
   /** The proven device while its session waits for a place. */
@@ -336,7 +371,7 @@ class ServerSession implements PlaceHolder {
     return generation === this.#generation && this.#deviceKey === device.member.publicKey && this.#accountId === device.accountId;
   }
 
-  constructor(server: BrowserSessionServer, carrier: ByteCarrier, expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string }) {
+  constructor(server: BrowserSessionServer, carrier: ByteCarrier, expect: Expected) {
     this.#server = server;
     this.#carrier = carrier;
     this.#expect = expect;
@@ -361,6 +396,9 @@ class ServerSession implements PlaceHolder {
   }
 
   get closed() { return this.#phase === 'closed' || this.#phase === 'closing'; }
+  get local() { return this.#expect.local; }
+  /** Over the fixed port, and the device has not proved itself. */
+  get localUnproven() { return this.#expect.local !== undefined && !this.#proven; }
   get direct() { return this.#carrier.kind === 'direct'; }
   get queued() { return this.#queued(); }
   ask(id: string) { this.#send({ t: 'ping', id }); }
@@ -378,7 +416,7 @@ class ServerSession implements PlaceHolder {
       this.#wire.push(Buffer.from(bytes));
     });
     this.#wire.on('error', () => this.close());
-    this.#arm(limits.handshakeMs);
+    this.#arm(this.local === undefined ? limits.handshakeMs : limits.localProofMs);
     try {
       const socket = new TLSSocket(this.#wire, { isServer: true, secureContext: this.#server.context, requestCert: false, rejectUnauthorized: false });
       this.#socket = socket;
@@ -409,7 +447,7 @@ class ServerSession implements PlaceHolder {
       this.#unlockBinding = socket.exportKeyingMaterial(EXPORTER_LENGTH, ACCOUNT_UNLOCK_LABEL, context);
     } catch { return this.close(); }
     this.#phase = 'hello';
-    this.#arm(this.#server.limits.helloMs);
+    if (this.local === undefined) this.#arm(this.#server.limits.helloMs);
   }
 
   #receive(data: Buffer) {
@@ -521,6 +559,8 @@ class ServerSession implements PlaceHolder {
     if (!verifyPq(device.member.publicKey, Buffer.from(challenge), hello.proof)) return refuse('unknown');
     // Only an authenticated device learns that the lease has lapsed.
     if (!(snapshot.leaseUntil > server.now())) return refuse('expired');
+    if (this.localUnproven && !server.roomForLocal()) return refuse('unknown');
+    this.#proven = true;
     this.#accountId = device.accountId;
     this.#deviceKey = device.member.publicKey;
     this.#generation = snapshot.generation;
