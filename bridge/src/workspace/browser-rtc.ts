@@ -15,6 +15,8 @@ const MAX_SDP_BYTES = 20_000;
 const CHUNK_BYTES = 16 * 1024;
 const MAX_INBOUND_MESSAGE = 64 * 1024;
 const BUFFERED_LOW = 256 * 1024;
+/** Kept until the session listens. The page only sends its first TLS message by then. */
+const MAX_EARLY_BYTES = 64 * 1024;
 
 export interface BrowserRtcLimits { perMember: number; total: number; gatherMs: number; openMs: number }
 const DEFAULT_LIMITS: BrowserRtcLimits = { perMember: 2, total: 16, gatherMs: 5_000, openMs: 15_000 };
@@ -51,6 +53,9 @@ class DirectCarrier implements ByteCarrier {
   #closed = false;
   #tail: Promise<void> = Promise.resolve();
   #data: ((bytes: Uint8Array) => void)[] = [];
+  /** Under load a message of the page can be delivered before the news that the channel is open. */
+  #early: Uint8Array[] = [];
+  #earlyBytes = 0;
   #close: ((error?: Error) => void)[] = [];
   #low: (() => void)[] = [];
   #error: Error | undefined;
@@ -64,12 +69,19 @@ class DirectCarrier implements ByteCarrier {
       const bytes = message instanceof ArrayBuffer ? new Uint8Array(message) : new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
       if (bytes.byteLength > MAX_INBOUND_MESSAGE) return this.fail(new Error('Oversized browser session message'));
       const copy = new Uint8Array(bytes);
-      try { for (const listener of this.#data) listener(copy); }
-      catch (error) {
-        console.error('[Bridge] Handling browser session data failed; its connection is closed:', error);
-        this.fail(new Error('Browser session data could not be handled'));
-      }
+      if (this.#data.length) return this.#deliver(copy);
+      this.#earlyBytes += copy.length;
+      if (this.#earlyBytes > MAX_EARLY_BYTES) return void this.fail(new Error('Too much data before the browser session'));
+      this.#early.push(copy);
     });
+  }
+
+  #deliver(bytes: Uint8Array): void {
+    try { for (const listener of this.#data) listener(bytes); }
+    catch (error) {
+      console.error('[Bridge] Handling browser session data failed; its connection is closed:', error);
+      this.fail(new Error('Browser session data could not be handled'));
+    }
   }
 
   write(bytes: Uint8Array): Promise<void> {
@@ -89,7 +101,10 @@ class DirectCarrier implements ByteCarrier {
     return next;
   }
 
-  onData(listener: (bytes: Uint8Array) => void): void { this.#data.push(listener); }
+  onData(listener: (bytes: Uint8Array) => void): void {
+    this.#data.push(listener);
+    for (const bytes of this.#early.splice(0)) if (!this.#closed) this.#deliver(bytes);
+  }
   onClose(listener: (error?: Error) => void): void {
     if (this.#closed) queueMicrotask(() => listener(this.#error));
     else this.#close.push(listener);
@@ -102,7 +117,7 @@ class DirectCarrier implements ByteCarrier {
     this.#closed = true;
     this.#error = error;
     for (const wake of this.#low.splice(0)) wake();
-    this.#data = [];
+    this.#data = []; this.#early = [];
     queueMicrotask(() => { for (const listener of this.#close.splice(0)) listener(error); });
   }
 
