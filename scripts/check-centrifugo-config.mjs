@@ -64,7 +64,7 @@ export function expectedConfiguration(kind) {
       namespaces: namespaces(fly || legacy),
     },
     websocket: { message_size_limit: fly ? 1048576 : 33554432, compression: true, compression_min_size: 1024,
-      // These two can stand on a network without a proxy. There one write to a slow line takes longer than the 1 s of Centrifugo, which then ended lines that still worked.
+      // These two can stand on a network without a proxy. There one write to a slow line takes longer than the 1 s of Centrifugo, which then ended lines that still worked. With very much under way it can still happen.
       ...(kind === 'development' || legacy ? { write_timeout: '10s' } : {}) },
     log: { level: 'info' },
   };

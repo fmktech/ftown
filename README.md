@@ -438,7 +438,7 @@ app deployment does not wait for migration success.
 
 ### Centrifugo
 
-Development config is at `centrifugo/config.json`. For production, create a `config.prod.json` (gitignored) with real secrets and TLS settings.
+Development config is at `centrifugo/config.json`. For production, `centrifugo/config.prod.json` is a template with placeholders. It is part of the repository, so keep real secrets out of it: copy it to `.secrets/config.prod.json`, which Git ignores, and fill in the secrets and TLS settings there.
 
 ## Deployment
 

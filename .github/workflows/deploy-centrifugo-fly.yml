@@ -5,6 +5,8 @@ name: Validate Centrifugo for Fly
 on:
   pull_request:
     paths:
+      - 'README.md'
+      - 'centrifugo/config.json'
       - 'centrifugo/config.fly.json'
       - 'centrifugo/config.prod.json'
       - 'e2e/centrifugo.config.json'
@@ -23,6 +25,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'README.md'
+      - 'centrifugo/config.json'
       - 'centrifugo/config.fly.json'
       - 'centrifugo/config.prod.json'
       - 'e2e/centrifugo.config.json'
