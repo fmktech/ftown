@@ -108,6 +108,9 @@ class Viewer {
 /** Output in the order it was drawn, with the number of columns the terminal had, letter by letter. */
 interface Drawn { data: string; widths: number[] }
 
+/** When a screen was stored: the width, and how much output it contains. */
+interface Stored { cols: number; output: number }
+
 function draw(drawn: Drawn, data: string, cols: number): void {
   drawn.data += data;
   for (let i = 0; i < data.length; i++) drawn.widths.push(cols);
@@ -116,12 +119,11 @@ function draw(drawn: Drawn, data: string, cols: number): void {
 /**
  * The width changed while the screen or output was on its way: the computer had one width and the page another. A long line then has
  * another number of rows, and a step like "one row up" ends elsewhere. It lasts until the program draws again or the next screen.
- * So the pictures cannot be compared then, only the output itself. `stored` has the widths at which each screen was stored.
+ * So the pictures cannot be compared then, only the output itself.
  */
-function drawnAtAnotherWidth(computer: Drawn, stored: Map<string, Set<number>>, { screen, since }: Viewer): boolean {
-  const before = computer.widths.length - since.widths.length, widths = stored.get(screen.data);
-  assert.ok(widths, 'the page got a screen that the computer did not store');
-  return !widths.has(screen.cols) || since.widths.some((cols, i) => cols !== computer.widths[before + i]);
+function drawnAtAnotherWidth(computer: Drawn, stored: Stored[], { screen, since }: Viewer): boolean {
+  const before = computer.widths.length - since.widths.length;
+  return !stored.some(({ cols }) => cols === screen.cols) || since.widths.some((cols, i) => cols !== computer.widths[before + i]);
 }
 
 function textOf(term: TerminalType): string[] {
@@ -379,10 +381,10 @@ async function runInterleavings(options: RunOptions): Promise<void> {
     write(id, data);
     terminalManager.whenParsed(id, () => draw(computer, data, terminalManager.getSize(id)!.cols));
   };
-  const stored = new Map<string, Set<number>>(), serialize = terminalManager.serialize.bind(terminalManager);
+  const stored = new Map<string, Stored[]>(), serialize = terminalManager.serialize.bind(terminalManager);
   terminalManager.serialize = (id, scrollback) => {
     const screen = serialize(id, scrollback), frame = SCREEN_RESET + screen;
-    stored.set(frame, (stored.get(frame) ?? new Set()).add(terminalManager.getSize(id)!.cols));
+    stored.set(frame, [...stored.get(frame) ?? [], { cols: terminalManager.getSize(id)!.cols, output: computer.data.length }]);
     return screen;
   };
   let compared = 0, otherWidth = 0;
@@ -462,8 +464,10 @@ async function runInterleavings(options: RunOptions): Promise<void> {
       for (const [viewer, receiving] of checks) {
         if (!receiving || !viewer.synced) continue;
         const { since } = viewer;
-        assert.ok(computer.data.endsWith(since.data), `seed ${options.seed} round ${round}: the ${viewer.name} viewer did not get exactly the output after its screen`);
-        if (drawnAtAnotherWidth(computer, stored, viewer)) { otherWidth++; continue; }
+        // The same screen can have been stored more than once. After one of those times, exactly this output must have come.
+        const at = (stored.get(viewer.screen.data) ?? []).filter(({ output }) => computer.data.slice(output) === since.data);
+        assert.ok(at.length > 0, `seed ${options.seed} round ${round}: the ${viewer.name} viewer did not get exactly the output after its screen`);
+        if (drawnAtAnotherWidth(computer, at, viewer)) { otherWidth++; continue; }
         compared++;
         const actual = textOf(viewer.term);
         if (actual.join('\n') !== expected.join('\n')) {
