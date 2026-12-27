@@ -1782,7 +1782,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         }
         let tree: ReturnType<typeof peerSessionTree> | undefined;
         // A session that does not fit the short form is no reason to give none.
-        if (url.searchParams.get('tree') === '1') try { tree = peerSessionTree(rows, url.searchParams.get('mark')); } catch { /* whole sessions */ }
+        if (url.searchParams.get('tree') === '1') try { tree = peerSessionTree(rows, url.searchParams.get('mark')); } catch { console.error('A session does not fit the short list for other computers; they get whole sessions'); }
         jsonResponse(res, 200, tree ?? { sessions: rows });
       } else jsonResponse(res, 200, { sessions: sessions.map(toWireSession), ...(pendingParents.length ? { pendingParents } : {}) });
       return;
