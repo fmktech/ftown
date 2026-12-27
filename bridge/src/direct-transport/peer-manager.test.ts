@@ -47,7 +47,7 @@ class FakeDataChannel implements DirectDataChannel {
   private decodeQueue: Promise<void> = Promise.resolve();
   /** Waits for the peer's queued outbound seals; inbound receive no longer does. */
   flushOutbound: () => Promise<void> = async () => {};
-  private open = true;
+  open = true;
   private messageCb?: (msg: string | Buffer | ArrayBuffer) => void;
   private closedCb?: () => void;
 
@@ -248,6 +248,16 @@ describe('DirectPeerManager.handleSignal', async () => {
 
     assert.strictEqual(peers.length, 0);
     assert.deepStrictEqual(sendSignalCalls, []);
+  });
+
+  it('leaves a channel alone that is closing already, so that its end arrives, and closes the connection', async () => {
+    const { manager, peers } = makeManager();
+    manager.handleSignal(offerMsg());
+    const pc = peers[0], channel = pc.dataChannel;
+    pc.triggerDataChannel();
+    Object.assign(channel, { getId: () => 1, open: false });
+    manager.handleSignal({ type: 'webrtc_close', pairId: 'pair-1', bridgeId: OUR_BRIDGE_ID, clientId: 'client-1', payload: '' });
+    assert.deepStrictEqual([channel.closed, pc.closed], [false, true]);
   });
 
   it('webrtc_close tears down the corresponding peer connection', async () => {
