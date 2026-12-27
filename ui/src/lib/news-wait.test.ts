@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SecureEndpointRuntime } from "./secure-endpoint-runtime";
 import { LocalBrowserClient, type BrowserBootstrap } from "./local-browser-client";
+import { TERMINAL_FIRST_MS } from "./pq/workspace-terminal-transport";
 
 /** The dashboard's question for news over a workspace connection. `heard`: something proven came from this very computer. */
-function computer(position: number | null = 0, quiet?: () => Promise<void>) {
+function computer(position: number | null = 0, quiet?: () => Promise<void>, first?: (question: string) => Promise<void>) {
   const boot = { version: 1, protocolVersion: 1, ownerId: "o", bridgeId: "b1", endpoint: {}, relayUserId: "o", userId: "o", hostname: "air", localPort: 1 } as unknown as BrowserBootstrap;
   const asked: { path: string; answer: (cursor: number, events?: unknown[]) => void; fail: (error: Error) => void }[] = []; const old: typeof asked = [];
   let ready = true, epoch = "boot-1";
@@ -19,7 +20,7 @@ function computer(position: number | null = 0, quiet?: () => Promise<void>) {
       (route.path.includes("recent") ? old : asked).push({ path: route.path, answer: (cursor, events = []) => { clearTimeout(limit); link.heardAt = Date.now(); resolve({ cursor, events }); }, fail: error => { clearTimeout(limit); reject(error); } });
     }),
   };
-  const client = new LocalBrowserClient({ port: 1, bridgeId: "b1" }, boot, online => { if (said.at(-1) !== online) said.push(online); }, vi.fn(), undefined, runtime as unknown as SecureEndpointRuntime, async () => ({}), link, quiet);
+  const client = new LocalBrowserClient({ port: 1, bridgeId: "b1" }, boot, online => { if (said.at(-1) !== online) said.push(online); }, vi.fn(), undefined, runtime as unknown as SecureEndpointRuntime, async () => ({}), link, quiet, first);
   const sub = client.newSubscription("sessions#o"), news = vi.fn(); sub.on("publication", news); sub.subscribe(); client.start();
   const hear = async (ms: number, every = 5000) => { for (let at = 0; at < ms; at += every) { await vi.advanceTimersByTimeAsync(every); link.heardAt = Date.now(); } };
   const ask = (type: "list_sessions" | "get_session_board" | "get_attention_summary") => { const answer = client.command({ type, requestId: "r", payload: {} } as never); answer.catch(() => {}); return answer; };
@@ -144,4 +145,20 @@ it("asks for no older news when it began with the oldest, and never before the f
 it("tries again when the connection changes, three times at most, and not after a restart there", async () => {
   const c = computer(812); await pass(); for (let i = 0; i < 3; i++) { expect(c.old).toHaveLength(i + 1); c.old[i].fail(new Error("Session closed")); await pass(5000); } await pass(60_000); expect(c.old).toHaveLength(3); c.client.close();
   const d = computer(812); await pass(); d.old[0].fail(new Error("Session closed")); d.restart(); d.asked[0].fail(new Error("Session closed")); await pass(5000); expect(d.old).toHaveLength(1); d.client.close();
+});
+
+it("a list that waits for the terminal still says where the news begin, and what the page asks by itself waits with it", async () => {
+  let go!: () => void; const terminal = new Promise<void>(done => { go = done; }), questions: string[] = [];
+  const c = computer(null, undefined, question => { questions.push(question); return terminal; });
+  void c.ask("list_sessions"); void c.ask("get_attention_summary");
+  for (const type of ["get_direct_address", "get_bridge_update", "bridge_exec", "list_projects"]) void c.ask(type as "list_sessions");
+  void c.ask("get_session_history" as "list_sessions"); // somebody asked for that
+  await vi.advanceTimersByTimeAsync(TERMINAL_FIRST_MS);
+  expect(c.commands.map(sent => sent.command)).toEqual(["get_session_history"]); expect(c.asked).toEqual([]);
+  expect(questions).toEqual(["list", "seen", "unseen", "unseen", "unseen", "seen"]);
+  go(); await vi.advanceTimersByTimeAsync(0);
+  // The summary still follows the start of the news.
+  expect(c.commands.slice(1).map(sent => sent.command).sort()).toEqual(["bridge_exec", "get_bridge_update", "get_direct_address", "list_projects", "list_sessions"]);
+  c.commands.find(sent => sent.command === "list_sessions")!.answer({ eventPosition: { cursor: 42, epoch: "boot-1" } }); await vi.advanceTimersByTimeAsync(0);
+  expect(c.asked[0].path).toContain("after=42"); expect(c.commands.at(-1)!.command).toBe("get_attention_summary"); c.client.close();
 });
