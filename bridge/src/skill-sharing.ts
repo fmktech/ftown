@@ -47,7 +47,7 @@ export type Taken = 'done' | 'nothing' | /** Fetch the files, then ask again wit
 /** What syncing between computers needs of this one. */
 export interface SharedSync {
   /** The versions this computer has. An edit counts once it was the same in two looks some time apart, with `now` right away, and with `look` never: that writes nothing. */
-  current(edits?: 'settled' | 'now' | 'look'): Promise<Pick<SkillListing, 'place' | 'problems'> & { skills: OwnVersion[] }>;
+  current(edits?: 'settled' | 'now' | 'look' | 'held'): Promise<Pick<SkillListing, 'place' | 'problems'> & { skills: OwnVersion[] }>;
   /** Before what another computer says is believed: when it knows higher numbers of this one, the record here is an old one, and these numbers must not be used again. */
   heard(skills: SkillVersion[], /** Other bridges that use this home folder: their numbers are numbers of this record, too. */ mates?: readonly string[], /** Choices for each computer that may be the lost one of a skill here. */ passed?: ReadonlyMap<string, readonly Reach[]>): Promise<void>;
   /** The other bridges that use this home folder, and the ones that were found to use another one: all of a home have one choice of accounts. */
@@ -1030,33 +1030,35 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     return found;
   }
 
-  /** `tries`: a change by ftown itself moves the folder aside and puts the new one there. Then it is not gone: this looks again when that change has ended. */
-  async function current(edited: 'settled' | 'now' | 'look' = 'settled', tries = 3): Promise<Pick<SkillListing, 'place' | 'skills' | 'problems'>> {
+  /** `look` counts no edit. `held` neither, for one who holds the lock: then nothing is changing, and to wait would never end. `tries`: a change by ftown itself moves the folder aside and puts the new one there. Then it is neither gone nor edited: this looks again when that change has ended. */
+  async function current(edited: 'settled' | 'now' | 'look' | 'held' = 'settled', tries = 3): Promise<Pick<SkillListing, 'place' | 'skills' | 'problems'>> {
     // Most computers sync nothing: leave no trace there.
     if (!await exists(recordPath(home))) return { place: null, skills: [], problems: [] };
     let record = await readRecord(home);
-    const problems: SyncProblem[] = [];
+    const problems: SyncProblem[] = [], counts = edited === 'settled' || edited === 'now';
     const editing = (name: string): SyncProblem => ({ name, kind: 'editing', text: 'It was edited a moment ago; the edit goes to the other computers when it has been the same for half a minute' });
     /** The files that count as an edit, by name. */ const edits = new Map<string, string>();
     for (const name of Object.keys(record.sync ?? {})) {
       const synced = syncedAs(record, name)!;
       if (synced.state !== 'shared') continue;
-      // It can also go while it is read. `look` takes no lock: a clean-up asks with it while it holds the lock.
-      const mayWait = edited !== 'look' && tries > 0;
+      // It can also go while it is read, or be back already.
+      const mayWait = edited !== 'held' && tries > 0;
       const { tree, refused, gone } = await lookAt(name).catch((error): Awaited<ReturnType<typeof lookAt>> => { if (mayWait && code(error) === 'ENOENT') return { gone: true }; throw error; });
-      if (gone && mayWait && (refused === undefined || await exists(journalPath(home)) || (await readRecord(home)).operation !== record.operation)) {
-        await exclusively(async () => {});
-        return current(edited, tries - 1);
-      }
-      if (refused !== undefined) { problems.push({ name, kind: 'refused', text: refused }); continue; }
-      const hash = syncHash(tree!);
+      const hash = tree && syncHash(tree);
       if (hash === synced.hash) { resting.delete(name); continue; }
+      // The new files are there a moment before the record says so: that is no edit.
+      if (mayWait && ((gone && refused === undefined) || await exists(journalPath(home)) || (gone && await exists(sharedFolder(home, name))) || (await readRecord(home)).operation !== record.operation)) {
+        // A page has to show something, also when the lock is held for long.
+        const free = await exclusively(async () => true).catch(error => { if (edited === 'look') return false; throw error; });
+        return current(edited, free ? tries - 1 : 0);
+      }
+      if (hash === undefined) { problems.push({ name, kind: 'refused', text: refused! }); continue; }
       const seen = resting.get(name);
-      if (edited === 'now' || (edited === 'settled' && seen?.hash === hash && clock() - seen.since >= settleMs)) { edits.set(name, hash); resting.delete(name); continue; }
-      if (edited !== 'look' && seen?.hash !== hash) resting.set(name, { hash, since: clock() });
+      if (edited === 'now' || (edited === 'settled' && seen?.hash === hash && clock() - seen.since >= settleMs)) { edits.set(name, hash); continue; }
+      if (counts && seen?.hash !== hash) resting.set(name, { hash, since: clock() });
       problems.push(editing(name));
     }
-    const unseen = edited !== 'look' && record.place && !record.place.seen.includes(bridgeId);
+    const unseen = counts && record.place && !record.place.seen.includes(bridgeId);
     if (edits.size || unseen) await exclusively(async () => {
       await recover();
       record = await readRecord(home);
@@ -1070,6 +1072,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         if (synced.hash === hash) continue;
         if (edited !== 'now' && hash !== before) { resting.set(name, { hash, since: clock() }); problems.push(editing(name)); continue; }
         const scripts = scriptsOf(tree!), at = clock();
+        resting.delete(name);
         const next = counted(synced);
         setSync(record, name, marked({ ...synced, ...next, chosen: chosenOf(versionOf(name, synced)), edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) }));
         record.skills[name] = { ...record.skills[name], hash: tree!.hash, by: bridgeId, changedAt: at };

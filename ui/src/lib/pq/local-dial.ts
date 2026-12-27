@@ -1,4 +1,5 @@
 import { validPeerAddress } from '../direct-transport/webrtc-peer';
+import { installedSince } from '../../hooks/useBridgeUpdates';
 import { openLocalCarrier, type DirectCarrier } from './direct-carrier';
 
 /**
@@ -99,8 +100,19 @@ export function noteLocalTry(bridgeId: string, step: LocalStep): void {
   for (const listener of listeners) listener();
 }
 
-/** For the card of a computer: what the last try over the own network came to, and when. */
-export function localTryText({ at, step }: LocalTry): string {
+/** Since this version a computer tells the page how to reach it without internet. */
+export const LOCAL_WAY_SINCE = '0.30.143';
+/** Without internet, while no computer is connected. Without an address nobody was asked, so nobody can have failed to answer. */
+export const nobodyNearbyText = (tries: readonly (LocalTry | undefined)[]): string => tries.some(last => last && last.step !== 'no-address')
+  ? 'No internet, and no computer on this network answers. ftown keeps trying.'
+  : 'No internet. ftown does not know yet how to reach your computers over this network. It keeps trying.';
+
+/** For the card of a computer: what the last try over the own network came to, and when. `version`: of ftown there, if known. */
+export function localTryText({ at, step }: LocalTry, version?: string): string {
+  if (step === 'no-address' && !(version && installedSince(version, LOCAL_WAY_SINCE))) {
+    return version ? `Without internet: this computer needs ftown ${LOCAL_WAY_SINCE} for that`
+      : `Over this network: no address known yet. The computer needs ftown ${LOCAL_WAY_SINCE} or later for that`;
+  }
   const when = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const what: Record<LocalStep, string> = {
     'no-address': 'no address known yet', 'no-answer': 'the computer did not answer at its address',

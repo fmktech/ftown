@@ -17,10 +17,12 @@ function roster(labels: string[], revision: number) {
 }
 const web = vi.hoisted(() => ({ silent: false, back: () => {} }));
 vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => web.silent, webTrouble: () => web.silent, onWebReach: () => () => {}, onWebBack: (listener: () => void) => { web.back = listener; return () => {}; } }));
-vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, member, opened }: { onCancel(): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
+vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, onConnected, member, opened }: { onCancel(): void; onConnected(workspace: unknown): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button><button onClick={() => onConnected({ connectAvailable() {}, updateRoster() {}, dispose() {}, hasOpenSession: () => false })}>Connected</button></dialog>, ConnectedWorkspace: ({ onDisconnect }: { onDisconnect(): void }) => <button onClick={onDisconnect}>Disconnect</button> }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
+const tabs = vi.hoisted(() => ({ connected: vi.fn(async (_workspace: string) => 0), hold: vi.fn((_workspace: string) => () => {}) }));
+vi.mock('@/lib/pq/open-tabs', () => ({ connectedTabs: tabs.connected, holdTab: tabs.hold }));
 vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), rosterAwaited: vi.fn(() => false), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; });
 
@@ -258,4 +260,98 @@ it('without internet a start page goes on looking in the own network only, and s
     vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
     await go(30_000); expect(await screen.findByRole('dialog', { name: /^Laptop/ })).toBeTruthy();
   } finally { web.silent = false; vi.useRealTimers(); }
+});
+
+const TOO_MANY = /open in too many tabs/;
+it.each([
+  ['refused', 2, TOO_MANY], ['refused', 1, /No computer answered/], [false, 4, /No computer answered/],
+] as const)('no way in: answer %s with %i other connected tabs says %s', async (answer, others, text) => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    tabs.connected.mockResolvedValue(others); tabs.hold.mockClear();
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue(answer);
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await vi.waitFor(() => expect(refreshDeviceRoster).toHaveBeenCalledOnce());
+    for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole('status').textContent).toMatch(text);
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
+    expect(tabs.hold).not.toHaveBeenCalled(); // this tab is not connected
+  } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
+});
+
+it('counts as a connected tab from the connection to its end', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  const free = vi.fn(); tabs.hold.mockReset().mockReturnValue(free);
+  vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+  render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  const connected = await screen.findByRole('button', { name: 'Connected' });
+  expect(tabs.hold).not.toHaveBeenCalled();
+  fireEvent.click(connected);
+  const leave = await screen.findByRole('button', { name: 'Disconnect' });
+  expect(tabs.hold.mock.calls).toEqual([['workspace']]); expect(free).not.toHaveBeenCalled();
+  fireEvent.click(leave);
+  await vi.waitFor(() => expect(free).toHaveBeenCalledOnce());
+});
+
+it('a tab too many opens by itself once another one is closed, and asks no computer until then', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    tabs.connected.mockResolvedValue(4);
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue('refused');
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await vi.waitFor(() => expect(refreshDeviceRoster).toHaveBeenCalledOnce());
+    for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
+    await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+    expect(screen.getByRole('status').textContent).toMatch(TOO_MANY);
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(4);
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    tabs.connected.mockResolvedValue(3);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(5);
+    expect(screen.queryByText(TOO_MANY)).toBeNull();
+  } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
+});
+
+it('says after the first refusal that there are too many tabs, and goes on trying behind it', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    tabs.connected.mockResolvedValue(4);
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue('refused');
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    expect(await screen.findByText(TOO_MANY)).toBeTruthy();
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Connecting to your computers…')).toBeNull();
+    // Another tab is closed before the tries are over: no wait for the next one.
+    tabs.connected.mockResolvedValue(3);
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
+});
+
+it('two tabs wait: the one that was slower for the first place tries again for the next', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    tabs.connected.mockResolvedValue(4);
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue('refused');
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    expect(await screen.findByText(TOO_MANY)).toBeTruthy();
+    // One is closed. This tab tries, but the other waiting tab was faster: four are connected again.
+    tabs.connected.mockResolvedValueOnce(3).mockResolvedValue(4);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(screen.getByRole('status').textContent).toMatch(TOO_MANY);
+    const before = vi.mocked(refreshDeviceRoster).mock.calls.length;
+    tabs.connected.mockResolvedValue(3); // now one more is closed: there is a place
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(vi.mocked(refreshDeviceRoster).mock.calls.length).toBeGreaterThan(before);
+  } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
 });
