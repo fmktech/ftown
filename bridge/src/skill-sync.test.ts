@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import files, { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -888,4 +889,36 @@ test('closing waits for a change that is being made, takes nothing new, and noth
   hooks.step = undefined;
   await rounds();
   assert.equal(await B.shared(), 'two');
+});
+
+test('what two computers say at the same time is kept in the order it was heard: the older note is not written last', async t => {
+  const { A, B, C, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  const notes = join(A.home, '.ftown/skill-sync/computers-'), kept = async (path: string) => JSON.parse(await readFile(path, 'utf8')).computers as Record<string, { skills: Array<{ version: unknown }> }>;
+  const real = files.rename, writes: Array<Record<string, { skills: Array<{ version: unknown }> }>> = [];
+  let release = () => {}, reached = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; }), first = new Promise<void>(resolve => { reached = resolve; });
+  // The first of the notes is slow on its way to the disk.
+  const mock = t.mock.method(files, 'rename', async (from: string, to: string) => {
+    if (!to.startsWith(notes)) return real(from, to);
+    const note = await kept(from);
+    if (writes.push(note) === 1) { reached(); await gate; }
+    await real(from, to);
+    done.push(note);
+  });
+  const done: typeof writes = [];
+  syncBuiltinESMExports();
+  try {
+    await B.edit('of B'); const one = B.now(); await first;
+    await C.edit('of C'); const two = C.now();
+    // A has heard C. A second write that does not wait for the first one ends now.
+    while (['same', undefined].includes((await A.states()).C)) await new Promise(resolve => setImmediate(resolve));
+    for (let turn = 0; turn < 300 && done.length < 1; turn++) await new Promise(resolve => setImmediate(resolve));
+    release();
+    await Promise.all([one, two]);
+  } finally { release(); mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(done.length > 1);
+  assert.deepEqual(done, writes, 'one after the other');
+  await rounds();
 });

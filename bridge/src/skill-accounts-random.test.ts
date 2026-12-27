@@ -295,7 +295,9 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       // A later choice that knew of the one that was picked stays: the plan tells which one it is.
       const own = plan.goesTo, [first, second] = pick === 'here' ? [kept, choiceIn(there.version, other)] : [kept, choiceIn(here.version, at)];
       const goes = own && ids.every(id => { const got = own.on.find(entry => entry.for.includes(id))?.choice ?? own.rest; return !onList(first, id) || alike(got, gives(first, id)); }) && alike(own.rest, first.rest) ? first : own ? second : first;
-      await change(at, { action: 'share', pick }, () => ({ list: goes.list, rest: goes.rest, on: goes.on, ...(goes.later && { later: true }) }));
+      // An answer keeps every computer by its name, as the plan says.
+      const named = Object.fromEntries(own?.on.flatMap(entry => entry.for.map(id => [place(id), entry.choice] as const)).filter(([id]) => ids.includes(id)) ?? []);
+      await change(at, { action: 'share', pick }, () => ({ list: goes.list, rest: goes.rest, on: { ...goes.on, ...named }, ...(goes.later && { later: true }) }));
       return `${at} picks ${pick}`;
     };
     if (!random(4) && met(at, other)) {

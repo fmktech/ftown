@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Command, CommandResponse } from "@/types";
@@ -26,7 +26,7 @@ const { allowedOf, choiceOfVersion, contentMark, sameAllowed } = await bridge("s
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
 const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
 const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
-const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, reset: 0, keeps: 0, relisted: 0, back: 0, anew: 0, sides: 0, untouched: 0, later: 0, confirmed: 0 };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, reset: 0, keeps: 0, relisted: 0, back: 0, anew: 0, sides: 0, copies: 0, untouched: 0, later: 0, confirmed: 0 };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -67,16 +67,16 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   // The page sees every computer, also one that is paired only with another one.
   // In every eighth run C was taken off the list, the page does not show it, and the skill goes to all again.
   const returns = (SEED + run) % 8 === 6;
-  const unpaired = returns || !random(3);
+  // Rare by chance, too: the choice is lost, C is not on the page, and the skill goes to all. An edit there is all that A still has of C, as the two are not paired.
+  const forgot = (SEED + run) % 8 === 1;
+  const unpaired = returns || forgot || !random(3);
   if (unpaired) { net.gone.add("A C").add("C A"); used.unpaired++; log.push("A and C are not paired"); }
   // This browser may be allowed to use only two of them.
   // In every eighth run C has a choice of its own, is not on the page, and everybody is chosen there: nobody may touch that choice.
   const keeps = (SEED + run) % 8 === 5;
-  // Rare by chance, too: the choice is lost, C is not on the page, and the skill goes to all.
-  const forgot = (SEED + run) % 8 === 1;
   const hidden = keeps || forgot || returns || !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
   if (hidden) { used.hidden++; log.push("the page does not show C"); }
-  const start = keeps ? 2 : unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
+  const start = keeps || forgot ? 2 : unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
   if (start) {
     const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(id => random(3) || (keeps && id === "C")).map(id => ({ for: [id], choice: some(id) })) } };
     // The list can name one that the page does not show, and one can have been taken off it.
@@ -87,28 +87,30 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     // The two were paired once: only so A could put C on a list.
     if (unpaired) net.gone.add("A C").add("C A");
     // It then has a number of its own in the version, which A hears of through B.
-    if (hidden && list === "all" && random(2)) { log.push("C edits it"); await net.C.edit("two"); await net.rounds(2); }
+    if (hidden && list === "all" && (forgot || random(2))) { log.push("C edits it"); await net.C.edit("two"); await net.rounds(2); }
     else if (hidden && (list !== "listed" || random(4)) && await elsewhere("C")) await net.rounds(2);
     if (list === "off") { await net.B.share(["A"], {}); await net.rounds(2); used.off++; } else if (list === "listed") used.listed++;
   }
   // In every eighth run A and B chose apart, and the window is opened with "Choose anew": what counts at A is what it begins with.
-  let anew = false;
+  let anew = false, apart = 0;
   if ((SEED + run) % 8 === 3 && list !== "off" && await state()) {
     net.away.add("B");
     for (const [id, one] of [["A", "work"], ["B", "client"]] as const) for (const choice of [{ harnesses: ["claude"], accounts: { claude: [one] } }, NOBODY]) {
       const change = { chosen: { on: [{ for: [id], choice }] }, shows: [...ids] };
-      if ((await net[id].plan({ action: "share", ...change })).nothing) continue;
-      await net[id].share(undefined, change); log.push(`${id} chooses ${JSON.stringify(choice)} for itself, apart`); break;
+      const plan = await net[id].plan({ action: "share", ...change });
+      // With two own copies there, which one counts is asked first.
+      if (plan.nothing || plan.conflict.length) continue;
+      await net[id].share(undefined, change); log.push(`${id} chooses ${JSON.stringify(choice)} for itself, apart`); apart++; break;
     }
     net.away.clear(); await net.rounds(2);
-    anew = true;
+    anew = apart === 2;
   }
   for (const id of ["B", "C"] as const) if (!anew && !random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
   const lost = !keeps && !anew && (!!random(hidden && list === "all" ? 4 : 2) || forgot) && !!(await state())?.reach;
   if (lost) net.away.add("B").add("C");
   if (lost) {
     used.lost++; log.push("A lost the choice");
-    await net.A.restart(async () => { const file = JSON.parse(await readFile(record("A"), "utf8")); delete file.sync.pdf.reach; delete file.sync.pdf.before; await writeFile(record("A"), JSON.stringify(file)); await writeFile(join(net.A.home, ".ftown/skill-sync/heard.json"), "{}").catch(() => undefined); });
+    await net.A.restart(async () => { const file = JSON.parse(await readFile(record("A"), "utf8")); delete file.sync.pdf.reach; delete file.sync.pdf.before; await writeFile(record("A"), JSON.stringify(file)); await rm(join(net.A.home, ".ftown/skill-sync"), { recursive: true, force: true }); });
   }
   /** Whether A has any trace of C. Without one it cannot know that C has the skill. */
   /** Who has it on each computer by the record of A: null when it is not on the list there. */
@@ -133,9 +135,10 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   try {
     fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }, { timeout: 10_000 }));
     await waitFor(() => expect(document.querySelector(".skeleton, [aria-busy=true]")).toBeNull());
-    if (random(2) && await elsewhere()) used.stale++;
     // The three buttons of the question by turns. One of the two choices: it ends the question, and the window has named who gains or loses.
     const side = anew ? [undefined, "A", "B"][Math.floor((SEED + run) / 8) % 3] : undefined;
+    // Not before one of the two is used: a third choice would rightly be shown first, or asked about after the answer.
+    if (!side && random(2) && await elsewhere()) used.stale++;
     if (anew) used[side ? "sides" : "anew"]++;
     if (side) {
       const links = () => Promise.all(ids.map(async id => (await net[id].where()).replaceAll("=", ""))), then = await links();
@@ -183,6 +186,9 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     for (let tries = 0; tries < 3 && !done; tries++) {
       const again = dialog.queryByRole("button", { name: "Try again" });
       if (again) { fireEvent.click(again); await settled(); }
+      // Two copies on this computer: a person says which one counts.
+      const copy = element.querySelector<HTMLInputElement>(".skill-pick input:not(:disabled)");
+      if (copy && !element.querySelector(".skill-pick input:checked")) { log.push("the first of two copies"); used.copies++; fireEvent.click(copy); await settled(); }
       const why = dialog.queryByRole("alert")?.textContent ?? "";
       // Nothing can be done from a page that does not show somebody whom it would concern. It says who, and nothing has changed.
       if (/This page does not show/.test(why)) { used.refused++; expect(hidden, context()).toBe(true); return; }

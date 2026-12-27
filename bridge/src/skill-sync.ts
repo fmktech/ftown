@@ -116,9 +116,12 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     onChange();
     if ([...all.values()].some(item => item.skills.length)) await remember();
   }
-  async function remember(): Promise<void> {
-    const all = await known();
-    if (all.size) await writeJson(file, { version: 1, computers: Object.fromEntries(all) }).catch(error => log(`What other computers said could not be saved: ${message(error)}`));
+  let saving: Promise<void> = Promise.resolve();
+  function remember(): Promise<void> {
+    return saving = saving.then(async () => {
+      const all = await known();
+      if (all.size) await writeJson(file, { version: 1, computers: Object.fromEntries(all) }).catch(error => log(`What other computers said could not be saved: ${message(error)}`));
+    });
   }
   const run = randomUUID();
   let turn = 0;
