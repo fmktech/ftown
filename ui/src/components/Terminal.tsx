@@ -8,7 +8,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { TokenUsage } from "@/hooks/useSessionEvents";
 import { ShellType, SessionUsage } from "@/types";
 import { useTerminal } from "@/hooks/useTerminal";
-import { type HeldInputView, FallbackReason, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { type HeldInputView, FallbackReason, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 import { formatTokens, formatUsage, formatUsageDetail } from "@/lib/format-usage";
 import { isTypedInput } from "@/lib/direct-transport/input-confirmation";
 import { terminalBufferText } from "@/lib/terminal-text";
@@ -213,7 +213,9 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     term.reset();
     if (screenDueRef.current) {
       screenDueRef.current = false;
-      if (!data.startsWith(SCREEN_RESET + SCREEN_REDRAWN)) redrawBySizeRef.current();
+      if (!data.startsWith(SCREEN_RESET + SCREEN_REDRAWN)) {
+        if (sizeDueRef.current) redrawDueRef.current = true; else redrawBySizeRef.current();
+      }
     }
     if (!data) return;
     // Writes are parsed later and in order, so the marks travel with them.
@@ -225,6 +227,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const drawnRef = useRef(false);
   /** The next screen is the first one after opening the terminal. */
   const screenDueRef = useRef(false);
+  /** The terminal was hidden when it was opened: its size is said as soon as it has one, even if xterm sees no change. */
+  const sizeDueRef = useRef(false);
+  /** And its screen has to be drawn again then. */
+  const redrawDueRef = useRef(false);
   const redrawTimerRef = useRef<number | null>(null);
   const cancelRedraw = () => {
     if (redrawTimerRef.current !== null) window.clearTimeout(redrawTimerRef.current);
@@ -339,11 +345,26 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
   const ctrlVPastesHereRef = useRef<() => boolean>(() => false);
   ctrlVPastesHereRef.current = () => !!shellType && CLAUDE_CODE_SHELLS.has(shellType) && !!bridgeId && clipboard?.hostClipboard(bridgeId) === false;
 
+  /** Fits the terminal into its box. Undefined while that is hidden or too small: the size xterm has then is not one of this page. */
+  const fit = (): TerminalSize | undefined => {
+    const box = containerRef.current, addon = fitAddonRef.current, term = xtermRef.current;
+    if (!box?.clientWidth || !box.clientHeight || !addon || !term) return undefined;
+    const fits = addon.proposeDimensions();
+    if (!fits || !(fits.cols > 2 && fits.rows > 1)) return undefined;
+    addon.fit();
+    return { cols: term.cols, rows: term.rows };
+  };
+
+  const saySize = (cols: number, rows: number) => {
+    const redraw = redrawDueRef.current;
+    sizeDueRef.current = redrawDueRef.current = false;
+    if (redraw) redrawBySizeRef.current(); else sendResizeRef.current(cols, rows);
+  };
+
   // Always the real size, see redrawBySize for the one exception.
   const fitAndSyncResize = () => {
-    fitAddonRef.current?.fit();
-    const term = xtermRef.current;
-    if (term && sessionIdRef.current) sendResizeRef.current(term.cols, term.rows);
+    const size = fit();
+    if (size && sessionIdRef.current) saySize(size.cols, size.rows);
   };
 
   useImperativeHandle(ref, () => ({
@@ -434,10 +455,10 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     });
     term.open(containerRef.current);
     term.unicode.activeVersion = "11";
-    fitAddon.fit();
 
     xtermRef.current = term;
     fitAddonRef.current = fitAddon;
+    fit();
 
     // Disable mobile keyboard autocorrect/composition to get instant keystrokes
     const xtermTextarea = containerRef.current.querySelector("textarea");
@@ -456,7 +477,8 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     }
 
     const resizeObserver = new ResizeObserver(() => {
-      fitAddon.fit();
+      const size = fit();
+      if (size && sizeDueRef.current && sessionIdRef.current) saySize(size.cols, size.rows);
     });
     resizeObserver.observe(containerRef.current);
 
@@ -634,15 +656,16 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
       term.clear();
       term.reset();
       drawnRef.current = false;
-      fitAddonRef.current?.fit();
       prevSessionIdRef.current = sessionId;
     }
 
     // subscribe() tears down any previous subscription itself; the transport
     // attaches and delivers a full `screen` resync before incremental output.
     screenDueRef.current = true;
-    subscribe();
-    fitAndSyncResize();
+    const size = fit();
+    sizeDueRef.current = !size;
+    redrawDueRef.current = false;
+    subscribe(size);
 
     // Wire xterm input to the transport
     const dataDisposable = term.onData((data) => {
@@ -650,7 +673,7 @@ export const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Termi
     });
 
     const resizeDisposable = term.onResize(({ cols, rows }) => {
-      sendResizeRef.current(cols, rows);
+      saySize(cols, rows);
     });
 
     return () => {

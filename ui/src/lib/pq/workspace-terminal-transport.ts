@@ -1,5 +1,5 @@
 import type {
-  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalTransportApi, TerminalTransportMode,
+  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalSize, TerminalTransportApi, TerminalTransportMode,
 } from '../direct-transport/contract';
 import { isTypedInput } from '../direct-transport/input-confirmation';
 import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
@@ -160,7 +160,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (bridge.commands) this.notifyCommands();
   }
 
-  subscribeTerminal(sessionId: string, bridgeId: string, handlers: TerminalDataHandlers): () => void {
+  subscribeTerminal(sessionId: string, bridgeId: string, handlers: TerminalDataHandlers, size?: TerminalSize): () => void {
     if (this.disposed) return () => {};
     const previous = this.selections.get(sessionId);
     if (previous?.bridgeId === bridgeId && previous.handlers === handlers) return previous.cancel;
@@ -178,7 +178,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     this.selections.set(sessionId, selection);
     this.inputNotices.show(sessionId);
     const transport = this.bridges.get(bridgeId)?.transport;
-    if (transport) this.attach(selection, transport);
+    if (transport) this.attach(selection, transport, size);
     return selection.cancel;
   }
 
@@ -537,7 +537,12 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   noteUnsentInput(id: string) { this.inputNotices.set(id, 'unsent'); }
   dismissInputNotice(id: string) { this.inputNotices.dismiss(id); }
 
-  private attach(selection: Selection, transport: TerminalTransportApi): void {
+  private inputPending(id: string): boolean {
+    return !!this.shown.get(id)?.held.view || !!this.writers.get(id)?.unconfirmed || !!this.handoverOf(id)?.held.some(input => input.id === id);
+  }
+
+  /** `size`: only when the person opened the terminal. A connection that comes by itself must not take the width from another device. */
+  private attach(selection: Selection, transport: TerminalTransportApi, size?: TerminalSize): void {
     const { sessionId, bridgeId, handlers } = selection;
     const current = () => this.selections.get(sessionId) === selection && this.owner(sessionId) === transport;
     selection.detach = transport.subscribeTerminal(sessionId, bridgeId, {
@@ -551,7 +556,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       onScreen: data => { if (current()) { handlers.onScreen(data); this.noteOutput(sessionId); this.compare(sessionId, transport); } },
       onInputEvent: event => this.inputEvent(sessionId, event),
       writer: this.writer(sessionId),
-    });
+      inputPending: () => this.inputPending(sessionId),
+    }, size);
   }
 
   private owner(id: string) {

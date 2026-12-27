@@ -7,6 +7,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
+import { FitAddon } from "@xterm/addon-fit";
 import { SCREEN_REDRAWN, SCREEN_RESET } from "@ftown/protocol/terminal-screen";
 
 beforeAll(() => {
@@ -15,22 +16,43 @@ beforeAll(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+/** jsdom lays nothing out: the box of the terminal and what fits into it are given here. */
+function page(first: { cols: number; rows: number } | null) {
+  let fits = first, laidOut = () => {};
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => fits ? 800 : 0);
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => fits ? 600 : 0);
+  // A hidden box with a height of "100%" gives a size too, and it is nonsense.
+  const proposed = vi.spyOn(FitAddon.prototype, "proposeDimensions").mockImplementation(() => fits ?? { cols: 11, rows: 5 });
+  vi.spyOn(FitAddon.prototype, "fit").mockImplementation(function (this: FitAddon) {
+    const { cols, rows } = this.proposeDimensions()!, term = (this as unknown as { _terminal: { resize(c: number, r: number): void } })._terminal;
+    term.resize(cols, rows);
+  });
+  const observer = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(cb: () => void) { laidOut = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  const wire: string[] = [];
+  let handlers!: TerminalDataHandlers;
+  const transport = { subscribeTerminal: (_s: string, _b: string, given: TerminalDataHandlers, size?: { cols: number; rows: number }) => {
+    handlers = given; if (size) wire.push(`${size.cols}x${size.rows}`); wire.push("attach"); return () => {}; },
+  sendInput: vi.fn(), sendResize: (_id: string, cols: number, rows: number) => { wire.push(`${cols}x${rows}`); }, getMode: () => "local", onModeChange: () => () => {}, getFallbackReason: () => null } as unknown as TerminalTransportApi;
+  const handle: { current: TerminalHandle | null } = { current: null };
+  render(<Terminal ref={handle} transport={transport} sessionId="s1" bridgeId="b1" isRunning shellType="shell" />);
+  return { wire, handle, get handlers() { return handlers; },
+    layOut(size: { cols: number; rows: number } | null) { fits = size; act(() => laidOut()); },
+    end() { cleanup(); globalThis.ResizeObserver = observer; width.mockRestore(); height.mockRestore(); proposed.mockRestore(); vi.restoreAllMocks(); } };
+}
+
 /** Every size the dashboard sends while it opens a terminal, gets its first screen and more, and fits it once more. */
 function sizesOnOpening(screen: string) {
   vi.useFakeTimers();
-  const sizes: string[] = [];
-  let handlers: TerminalDataHandlers;
-  const transport = { subscribeTerminal: (_s: string, _b: string, given: TerminalDataHandlers) => { handlers = given; return () => {}; }, sendInput: vi.fn(), sendResize: (_id: string, cols: number, rows: number) => { sizes.push(`${cols}x${rows}`); }, getMode: () => "local", onModeChange: () => () => {}, getFallbackReason: () => null } as unknown as TerminalTransportApi;
-  const handle: { current: TerminalHandle | null } = { current: null };
-  render(<Terminal ref={handle} transport={transport} sessionId="s1" bridgeId="b1" isRunning shellType="shell" />);
-  act(() => { handlers.onScreen(screen); vi.advanceTimersByTime(1_000); });
-  // Another viewer opened the session: a screen for everyone.
-  act(() => { handlers.onScreen(screen); vi.advanceTimersByTime(1_000); });
-  handle.current!.refit();
-  act(() => { vi.advanceTimersByTime(1_000); });
-  cleanup();
-  vi.useRealTimers();
-  return sizes;
+  const p = page({ cols: 80, rows: 24 });
+  try {
+    act(() => { p.handlers.onScreen(screen); vi.advanceTimersByTime(1_000); });
+    // Another viewer opened the session: a screen for everyone.
+    act(() => { p.handlers.onScreen(screen); vi.advanceTimersByTime(1_000); });
+    p.handle.current!.refit();
+    act(() => { vi.advanceTimersByTime(1_000); });
+    return p.wire.filter(message => message !== "attach");
+  } finally { p.end(); vi.useRealTimers(); }
 }
 
 it("opening a terminal sends its real size and no other", () => {
@@ -90,3 +112,36 @@ it.skipIf(!hasTmux && !(process.env.CI === "true" && process.platform === "darwi
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("says its size once, and before it asks for the screen", () => {
+  const p = page({ cols: 101, rows: 33 });
+  try { expect(p.wire).toEqual(["101x33", "attach"]); } finally { p.end(); }
+});
+
+it.each([[80, 24], [101, 33]])("a hidden terminal says no size, and its real one as soon as it is shown: %ix%i", (cols, rows) => {
+  const p = page(null);
+  try {
+    p.handle.current!.refit(); p.layOut(null);
+    expect(p.wire).toEqual(["attach"]);
+    p.layOut({ cols, rows }); // 80x24 is what xterm has by itself: no change that would be told
+    expect(p.wire).toEqual(["attach", `${cols}x${rows}`]);
+    p.layOut({ cols, rows }); p.layOut(null); p.layOut({ cols, rows });
+    expect(p.wire).toEqual(["attach", `${cols}x${rows}`]);
+  } finally { p.end(); }
+});
+
+it("a box too small for a terminal is no size", () => {
+  const p = page({ cols: 2, rows: 1 });
+  try { expect(p.wire).toEqual(["attach"]); } finally { p.end(); }
+});
+
+it("a hidden terminal of an older bridge has its screen drawn again once it is shown", () => {
+  vi.useFakeTimers();
+  const p = page(null);
+  try {
+    act(() => { p.handlers.onScreen(`${SCREEN_RESET}text`); vi.advanceTimersByTime(1_000); });
+    expect(p.wire).toEqual(["attach"]);
+    p.layOut({ cols: 80, rows: 24 }); act(() => { vi.advanceTimersByTime(1_000); });
+    expect(p.wire).toEqual(["attach", "79x24", "80x24"]);
+  } finally { p.end(); }
+});
