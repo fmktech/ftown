@@ -83,7 +83,7 @@ const skillSchema = z.object({
   sync: z.object({ /** Digest of its list and choice, without any numbers: a page sends it back with a change. */ mark: z.string().max(64).optional(), computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]).nullable(), by: computerId.optional(), at: count.optional(),
     brought: z.array(text(SKILL_PATH_CHARS)).max(20), more: count, states: syncStates, /** Taken off the list: `by` shares it without this computer. */ off: z.object({ by: computerId, at: count }).optional(),
     /** Who gets it on each computer, when that was chosen for each one. */ perComputer: skillPerComputerSchema.optional(), /** It was, but the choice got lost on the way and no computer has told it yet: the links stay as they are. */ unknown: z.boolean().optional(),
-    /** The bridges of this home folder: they have one choice. */ home: z.array(computerId).max(100).optional(), /** None of the chosen harnesses and accounts is on this computer. */ noneHere: z.boolean().optional(), /** These have it without being chosen: their links were kept when others were chosen. */ kept: z.array(text(200)).max(500).optional(), problem: text(500).optional() }).optional(),
+    /** The bridges of this home folder: they have one choice. */ home: z.array(computerId).max(100).optional(), /** None of the chosen harnesses and accounts is on this computer. */ noneHere: z.boolean().optional(), /** These have it without being chosen: their links stayed. */ kept: z.array(text(200)).max(500).optional(), problem: text(500).optional() }).optional(),
 });
 const harnessSchema = z.object({
   id, /** False: ftown could not confirm which folders this harness reads. */ known: z.boolean(),

@@ -108,7 +108,7 @@ export const versionOf = (name: string, entry: SyncedEntry): SkillVersion => ver
 interface Settings { harnesses: SkillChoice; accounts: SkillChoice; reach?: Reach; allowed?: SkillAllowed }
 /** In a plan, before anything is counted. */
 const UNCOUNTED: Numbered = { key: 'plan', n: 1 };
-interface How { /** With another computer's version: its choice was said with a plan that names what goes, and the links here do not follow it yet. */ takes?: boolean; /** The present files and settings: only the links are put right. */ relink?: true; /** For whom it is after the user answered a question. */ settled?: ReturnType<typeof keptSettings> & { /** An answer names the computers it was asked for. */ names: string[][] }; mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
+interface How { /** With another computer's version: its choice was said with a plan that names what goes, and the links here do not follow it yet. `older`: said on an ftown before 0.30.142, so what goes is what that one takes. */ takes?: boolean | 'older'; /** The present files and settings: only the links are put right. */ relink?: true; /** For whom it is after the user answered a question. */ settled?: ReturnType<typeof keptSettings> & { /** An answer names the computers it was asked for. */ names: string[][] }; mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
 const SOURCE_REASON = { ftown: 'is part of ftown, which updates it', plugin: 'comes from a plugin, which manages it', 'claude.ai': 'comes from claude.ai, which manages it',
   project: 'belongs to a project and is shared with that project', system: 'was installed by an administrator' } as const;
 const DELETE_WHERE = { ftown: 'Every setup puts it back', plugin: 'Remove or turn off the plugin in its harness', 'claude.ai': 'Turn it off in the settings of claude.ai',
@@ -460,7 +460,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     if (known !== name) throw new SkillRefused(known ? `The skill in ${shown(real!)} is named ${known}, not ${name}` : `The name in SKILL.md of ${shown(real!)} cannot be read`);
 
     // A link of somebody who was not chosen goes only by a choice that was said with a plan which names it. An edit alone never takes one.
-    const takes = older() || (mode === 'user' ? isSaid(request, how, entry) || (!!how.settled && isDue(synced, how.settled.settings)) : !!how.takes);
+    const old = older() || how.takes === 'older', takes = old || (mode === 'user' ? isSaid(request, how, entry) || (!!how.settled && isDue(synced, how.settled.settings)) : !!how.takes);
     const folders = allowed ? await targets(view, allowed) : [];
     const sharedWith = computersFor(synced, request, how.over ?? []);
     // On another computer it can still be for somebody, and here for nobody.
@@ -555,7 +555,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const wants = readers.filter(reader => chosen(reader, allowed!));
       // Its program may only be missing from the PATH of whoever asks: the harness must not lose the skill for that. But not at the
       // cost of one that is here, reads the same folder and was not chosen.
-      if (wants.length && !(older() ? wants : readers).some(reader => installed.has(reader.harness))) {
+      if (wants.length && !(old ? wants : readers).some(reader => installed.has(reader.harness))) {
         links.push(link);
         left(link.path, 'no harness that reads this folder was found; the link stays');
         continue;
@@ -593,6 +593,12 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   const isSaid = ({ harnesses, accounts, chosen }: SkillChangeRequest, { settled }: How, entry: SharedEntry | undefined) => settled ? settled.answers : !entry || [harnesses, accounts, chosen].some(value => value !== undefined);
   /** Whether the links here still have to follow the choice in `next`. */
   const isDue = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return !!named && !(synced?.righted && contains(synced.righted, named)); };
+  /**
+   * Whether somebody chose anew on an ftown before 0.30.142: a later version that comes with other harnesses or accounts than this computer knew. An older choice
+   * with a newer edit is not later than what this computer has, so it is a question and does not come here. One that this computer knew already is not new.
+   */
+  const isOlders = (synced: SyncedEntry | undefined, next: SkillVersion | Omit<SkillVersion, 'name'>): boolean => synced?.state === 'shared' && isUnnamed(next)
+    && !(sameChoice(synced.harnesses, next.harnesses) && sameChoice(synced.accounts, next.accounts)) && !(next.chosen && contains(synced.version, next.chosen));
   const rightedBy = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return named ? joinCounters(synced?.righted ?? {}, named) : synced?.righted; };
   /** The present settings of a skill, or those a skill starts with. */
   function presentSettings(record: SharedRecord, name: string): Settings {
@@ -1115,7 +1121,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const scripts = scriptsOf(tree);
       const brought = synced?.hash === target.hash ? synced.brought : tree === files || active ? newScripts(synced?.scripts ?? {}, scripts) : [];
       plan = await planShare(view, { action: 'share', name },
-        { mode: 'synced', tree, takes: isDue(synced, target), keepLinks: !active && !isSaidFor(view.record, target), sync: { ...synced, ...target, righted: rightedBy(synced, target), scripts, brought, first: !active || isFirst(synced!) ? markerIn(target.accounts) : undefined } });
+        { mode: 'synced', tree, takes: isDue(synced, target) || (isOlders(synced, target) && 'older'), keepLinks: !active && !isSaidFor(view.record, target), sync: { ...synced, ...target, righted: rightedBy(synced, target), scripts, brought, first: !active || isFirst(synced!) ? markerIn(target.accounts) : undefined } });
     }
     // After the plan took its fingerprints: from here on an edit makes the change fail and be put back.
     for (const { path, old, aside } of plan.steps) {

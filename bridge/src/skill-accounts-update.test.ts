@@ -3,7 +3,7 @@ import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promi
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { networkWith } from './skill-sync-network.test.js';
-import type { SkillChangeAnswer } from './skills-protocol.js';
+import type { SkillAllowed, SkillChangeAnswer } from './skills-protocol.js';
 import { skillSyncPlanText } from './skills-matrix.js';
 
 /**
@@ -114,7 +114,99 @@ for (const [what, chosen] of [
   if (!hearsay) assert.match(skillSyncPlanText(next, id => id).join('\n'), /Not on this page: C\. It keeps what it has\./);
 });
 
-test('a choice made on 0.30.140 takes no link on an updated computer', async t => {
+const THREE = { A: ['claude:work', 'claude:private'], B: ['claude:work', 'claude:private'], C: ['claude:work', 'claude:private'] }, EVERY = 'agents claude claude:work claude:private';
+for (const [what, updated] of [['none is updated', []], ['the other one is updated', ['A']], ['the other two are updated', ['A', 'C']]] as const) test(`a choice made on 0.30.140 is followed as that one says it: its private account loses it everywhere, the default ones keep it; ${what}`, async t => {
+  const net = await networkWith(t, THREE, 'A', 'B', 'C'), { A, B, C, plainChoice, rounds } = net;
+  for (const id of ['A', 'B', 'C']) if (!updated.some(one => one === id)) plainChoice.add(id);
+  await A.share('all');
+  await rounds();
+  const plan = await B.plan({ action: 'share', harnesses: 'all', accounts: ['work'] });
+  assert.deepEqual(plan.steps.map(step => [step.path, step.to]), [['~/.claude-private/skills/pdf', 'nothing']]);
+  await B.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await rounds();
+  for (const computer of [A, B, C]) assert.equal(await computer.where(), ALL, computer.id);
+  for (const computer of [A, B, C]) { await computer.edit(`by ${computer.id}`); await rounds(); }
+  await B.restart(async () => { plainChoice.clear(); });
+  await rounds();
+  for (const computer of [A, B, C]) assert.deepEqual([await computer.where(), await computer.shared()], [ALL, 'by C'], computer.id);
+});
+
+test('that choice comes later than an edit, or over an updated computer, and is followed all the same', async t => {
+  const net = await networkWith(t, THREE, 'A', 'B', 'C'), { A, B, C, plainChoice, away, rounds } = net;
+  plainChoice.add('B');
+  await A.share('all');
+  await rounds();
+  away.add('C');
+  await B.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await rounds();
+  await A.edit('two');
+  await rounds();
+  // C missed the choice, and hears of it together with an edit of an updated computer.
+  away.add('B'); away.delete('C');
+  await rounds();
+  assert.deepEqual([await A.where(), await C.where(), await C.shared()], [ALL, ALL, 'two']);
+});
+
+for (const [what, older, newer] of [['narrower', ['work'], 'all'], ['wider', 'all', ['work']]] as const) for (const updated of [true, false]) test(`a computer with 0.30.140 that was off brings an older, ${what} choice with a newer edit${updated ? '' : ', and the newer choice is from 0.30.140, too'}: that is a question, and nobody loses anything`, async t => {
+  const net = await networkWith(t, THREE, 'A', 'B', 'C'), { A, B, C, plainChoice, away, rounds } = net;
+  for (const id of ['A', 'B', 'C']) plainChoice.add(id);
+  await A.share('all', { harnesses: 'all', accounts: older as never });
+  await rounds();
+  if (updated) for (const id of ['A', 'C']) plainChoice.delete(id);
+  away.add('B');
+  await rounds();
+  await A.share(undefined, { harnesses: 'all', accounts: newer as never });
+  await rounds();
+  await B.edit('a newer edit');
+  const had = [await A.where(), await B.where(), await C.where()];
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], had);
+  assert.equal((await A.states()).B, 'conflict');
+  await A.edit('of A');
+  await rounds();
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], had);
+});
+
+test('the plan says that a harness which was not chosen gets it on another computer by reading the folder of a chosen account', async t => {
+  const net = await networkWith(t, WORK, 'A', 'B', 'C'), { A, B, rounds } = net, sentence = /On the other computers, a harness that was not chosen but reads the folder of a chosen account gets it too/;
+  await B.write('bin/cursor-agent', '#!/bin/sh\n', 0o755);
+  const said = async (request: Parameters<typeof A.plan>[0]) => sentence.test(skillSyncPlanText(await A.plan(request), id => id).join('\n'));
+  const only: SkillAllowed = { harnesses: ['claude'], accounts: { claude: ['default'] } }, all: SkillAllowed = { harnesses: 'all', accounts: {} }, on = (choices: Record<string, SkillAllowed>) => ({ on: Object.entries(choices).map(([id, choice]) => ({ for: [id], choice })) });
+  const share = { action: 'share' as const, computers: 'all' as const };
+  assert.equal(await said({ ...share }), false, 'everybody gets it');
+  assert.equal(await said({ ...share, chosen: { rest: all, ...on({ A: only }) } }), false, 'somebody is left out only here');
+  assert.equal(await said({ ...share, chosen: { rest: all, ...on({ C: only }) } }), true, 'somebody is left out on one of the others');
+  assert.equal(await said({ ...share, chosen: { rest: { harnesses: [], accounts: {} }, ...on({ A: only }) } }), false, 'nobody gets it there');
+  assert.equal(await said({ action: 'share', harnesses: ['claude'], accounts: ['default'] }), false, 'only this computer');
+  assert.equal(await said({ ...share, harnesses: ['claude'], accounts: ['default'] }), true, 'the same for all');
+  assert.equal(await said({ ...share, chosen: { rest: all, ...on({ B: only }) }, shows: ['A', 'B'] }), true);
+  await A.share('all', { chosen: { rest: all, ...on({ B: only }) } });
+  await rounds();
+  assert.equal(await B.where(), 'claude');
+  assert.ok((await B.listed()).skills.some(({ name, places }) => name === 'pdf' && places.some(({ readers }) => readers.some(({ harness }) => harness === 'cursor'))), 'Cursor on B reads it');
+  assert.equal(await said({ action: 'share', ...{ chosen: on({ A: all }) }, shows: ['A'] }), true, 'also when only a computer off the page is concerned');
+});
+
+test('put on the list again by 0.30.140, an updated computer keeps what it shared itself, and an edit there takes nothing', async t => {
+  const net = await networkWith(t, THREE, 'A', 'B', 'C'), { A, B, C, plainChoice, rounds } = net;
+  plainChoice.add('B');
+  await A.share('all');
+  await rounds();
+  await B.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await rounds();
+  await B.share(['A', 'B']);
+  await rounds();
+  await C.share(undefined, { harnesses: 'all', accounts: 'all' });
+  assert.equal(await C.where(), EVERY);
+  await B.share(['A', 'B', 'C']);
+  await rounds();
+  if ((await B.states()).C === 'conflict') await B.pick('here');
+  await rounds();
+  for (const text of ['two', 'three']) { await B.edit(text); await rounds(); assert.deepEqual([await C.where(), await C.shared()], [EVERY, text]); }
+});
+
+test('a choice made on 0.30.140 takes no default link on an updated computer', async t => {
   const net = await networkWith(t, WORK, 'A', 'B'), { A, B, plainChoice, rounds } = net;
   plainChoice.add('B');
   await A.share('all');
@@ -190,14 +282,15 @@ test('a link that was kept because no program was found stays with an edit, also
 
 /**
  * Three computers with 0.30.140 that are updated one after another while people edit, choose and are away. An updated computer loses a link only when the
- * last choice that it knows was said on an updated one, whose plan names what goes, and only once for that choice. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
+ * last choice that it knows was said on an updated one, whose plan names what goes, and only once for that choice. By one that was said on 0.30.140 it loses
+ * what that one takes: the account that was not chosen, never the default ones. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 6)];
-const used = { held: 0, taken: 0, again: 0, edits: 0, between: 0, asked: 0 };
+const used = { held: 0, taken: 0, older: 0, again: 0, edits: 0, between: 0, asked: 0 };
 for (let seed = first; seed < first + count; seed++) test(`updated in the middle, seed ${seed}`, async t => {
   let state = seed * 2654435761 >>> 0;
   const random = (n: number) => { state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state % n; };
-  const net = await networkWith(t, WORK, 'A', 'B', 'C'), ids = ['A', 'B', 'C'], log: string[] = [];
+  const net = await networkWith(t, THREE, 'A', 'B', 'C'), ids = ['A', 'B', 'C'], log: string[] = [];
   for (const id of ids) net.plainChoice.add(id);
   if (seed % 2) { net.gone.add('A C').add('C A'); log.push('A and C are not paired'); }
   interface Said { key: string; n: number; version: Record<string, number>; updated: boolean; narrow: boolean }
@@ -210,7 +303,11 @@ for (let seed = first; seed < first + count; seed++) test(`updated in the middle
       const now = (await at(net, id).where()).split(' ').filter(Boolean), lost = (links[id] ?? []).filter(name => !now.includes(name)), last = lastIn((await entry(id)).version);
       const text = `${id} lost ${lost.join(' and ')}\n${log.join('\n')}`;
       if (!net.plainChoice.has(id)) {
-        if (lost.length) { used.taken++; assert.ok(last.some(one => one.updated && one.narrow && one !== followed[id]), text); followed[id] = last.find(one => one.updated); }
+        if (lost.length) {
+          const named = last.some(one => one.updated), only = lost.join() === 'claude:private';
+          used[named ? 'taken' : 'older']++;
+          assert.ok(last.some(one => one.narrow && one !== followed[id]) && (named || only), text); followed[id] = last.find(one => one.updated === named);
+        }
         else if (last.length && last.every(one => !one.updated && one.narrow) && now.length > 1) used.held++;
       }
       links[id] = now;

@@ -209,3 +209,25 @@ it("takes a link that was kept from one computer with a choice for each", async 
   await settled(net);
   expect(await net.C.where()).toBe("claude:home");
 }, 60_000);
+
+it("puts a computer on the list again that shared it with everybody itself: what the window says of it is what happens", async () => {
+  const net = await network();
+  await net.A.share("all", { harnesses: ["claude"], accounts: ["default"] });
+  await net.rounds();
+  await net.A.share(["A", "C"]);
+  await net.rounds();
+  await net.B.share(undefined, { harnesses: "all", accounts: "all" });
+  await net.rounds();
+  const had = await net.B.where();
+  expect(had).toBe("agents claude claude:client");
+  await page(net, "A", "B", "C");
+  await waitFor(() => { fireEvent.click(screen.getByRole("button", { name: "Change sharing pdf on Computer A" })); }, { timeout: 10_000 });
+  const dialog = await window();
+  fireEvent.click(await dialog.findByRole("radio", { name: /^All computers/ }));
+  await waitFor(() => { const button = document.querySelector<HTMLButtonElement>(".skill-buttons .btn-accent"); if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") throw new Error(said()); }, { timeout: 10_000 });
+  const loses = [...document.querySelectorAll('.skill-change .skill-gets li')].find(line => line.textContent!.startsWith("Computer B"))?.querySelector('[data-change="loses"]')?.textContent ?? "";
+  await yes(dialog, /^(Share|Save|Move)$/);
+  await settled(net);
+  const now = await net.B.where();
+  expect([loses, now]).toEqual(["−Claude client, Codex lose it", "claude"]);
+}, 60_000);

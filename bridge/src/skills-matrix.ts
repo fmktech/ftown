@@ -263,11 +263,20 @@ export const skillUnshownText = ({ unshown = [] }: Pick<NonNullable<SkillChangeA
   return `Not on this page: ${text}. ${names.length + more === 1 ? 'It' : 'They'} ${UNSHOWN_TEXT[what][names.length + more === 1 ? 0 : 1]}.`;
 });
 /** Who has a skill without being chosen: an ftown before 0.30.142 left such links, and later ones do when the program of a chosen harness is not found. */
-export const skillKeptText = (names: readonly string[]): string => `${names.join(', ')} still ${names.length === 1 ? 'has' : 'have'} it: the link was kept when others were chosen. An edit does not change that`;
+export const skillKeptText = (names: readonly string[]): string => `${names.join(', ')} still ${names.length === 1 ? 'has' : 'have'} it without being chosen. An edit does not change that`;
+/** Somebody is left out on another computer: who reads the folder of a chosen account there gets it all the same, and only that computer knows who does. Cursor and Grok read `~/.claude/skills`; see `SKILL_FOLDERS`. */
+const SKILL_ALSO_THERE = 'On the other computers, a harness that was not chosen but reads the folder of a chosen account gets it too, for example Cursor or Grok, which read the one of Claude Default.';
+function leavesOutElsewhere({ bridgeId, goesTo, sync }: Pick<SkillChangeAnswer, 'bridgeId' | 'goesTo' | 'sync'>): boolean {
+  if (!goesTo || !sync?.computers) return false;
+  const { computers, homes = [] } = sync, own = [bridgeId, ...homes.find(home => home.for.includes(bridgeId))?.for ?? []], some = (allowed: SkillAllowed) => skillAllowedText(allowed) !== 'nobody' && !(allowed.harnesses === 'all' && (['claude', 'codex'] as const).every(harness => accountsIn(allowed, harness) === 'all'));
+  const others = computers === 'all' ? goesTo.on.filter(entry => !entry.for.some(id => own.includes(id))).map(entry => skillAllowedOn(goesTo, entry.for[0])) : computers.filter(id => !own.includes(id)).map(id => skillAllowedOn(goesTo, id));
+  return others.some(some) || (computers === 'all' && some(goesTo.rest));
+}
 const SKILL_KEPT_GO = `Whoever is not chosen loses it on every computer, also where an earlier ftown left the link. A computer with an ftown before ${SKILLS_PER_COMPUTER_SINCE} does that after its update.`;
 /** What a change means for other computers, before the user says yes. */
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
-export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
+export function skillSyncPlanText(answer: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
+  const { action, sync, name, goesTo } = answer;
   if (!sync) return [];
   const { computers, before, everywhere, picked, keeps } = sync, homes = sync.homes?.map(home => home.for);
   const here = ends ? `the one of ${ends.here}` : 'the one here', there = ends?.there ?? 'the other computer';
@@ -278,6 +287,7 @@ export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAns
     ...skillHomeText(sync, nameOf),
     ...sync.unsure?.length ? [`Not known whether ${skillPlaceNames(sync.unsure, nameOf, homes).join(', ')} can take this choice. An ftown before ${SKILLS_PER_COMPUTER_SINCE} gives the skill to fewer accounts, never to more.`] : [],
     ...sync.kept ? [SKILL_KEPT_GO] : [],
+    ...leavesOutElsewhere(answer) ? [SKILL_ALSO_THERE] : [],
     ...skillUnshownText(sync),
     ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${skillPlaceNames(before.filter(id => !computers.includes(id)), nameOf, homes).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],
