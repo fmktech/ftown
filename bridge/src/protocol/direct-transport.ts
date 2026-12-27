@@ -92,9 +92,10 @@ export type DirectMessage =
   | { kind: 'written'; sessionId: string; writer: string; a: number; n: number; unknown?: true }
   | { kind: 'detach'; sessionId: string }
   /** Full serialized screen; resets the output stream for the session. */
-  | { kind: 'screen'; sessionId: string; data: string; seq: number }
+  | { kind: 'screen'; sessionId: string; data: string; seq: number; ask?: true }
+  /** `ask`: also a ping, for a client that has sent `settle`. It answers with one `pong` when it has read this. */
   /** `n`: the last input that was handed to the terminal, of the writer that attached last on this channel. Older clients ignore it. */
-  | { kind: 'output'; sessionId: string; data: string; seq: number; n?: number }
+  | { kind: 'output'; sessionId: string; data: string; seq: number; n?: number; ask?: true }
   | { kind: 'input'; sessionId: string; data: string; writer?: string; n?: number }
   | { kind: 'resize'; sessionId: string; cols: number; rows: number }
   | { kind: 'ping' }

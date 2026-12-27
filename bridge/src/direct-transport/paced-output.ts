@@ -4,10 +4,15 @@ const LOOK_AGAIN_MS = 100;
 /** Not more than one question in this time, of all pages together. */
 export const ASK_EVERY_MS = 60;
 const ASKED_LATELY_MS = 1_000;
+/** Longer than between two messages of a program that goes on printing. */
+export const CARRIED_MS = 40;
 /** Output that follows an input this soon is not held back: it may be the letter somebody has typed. */
 const TYPED_MS = 300;
 const JOINED_LEAST_BYTES = 4_000;
 const JOINED_MOST_BYTES = 16_000;
+const FLOOD_BYTES = 1.5 * 1024 * 1024;
+/** On a good line a terminal with no more than this goes before those that print much. */
+const LITTLE_BYTES = 8_000;
 
 interface Page {
   /** Puts output on its way, and reports it with `wrote`. */
@@ -51,18 +56,27 @@ export class PacedOutput {
     if (this.waitingBytes > WAITING_BYTES) this.skip();
   }
 
-  /** Something with output has been given to the line. */
-  wrote(data: string): void {
-    if (this.pace.wrote(sealedBytes(data) + ENVELOPE_BYTES) || this.pace.slow) this.question();
+  /**
+   * Something with output is given to the line. `carries`: it can carry a question to the page, so call this before it goes.
+   * True: it has to; that question is counted as asked. Otherwise call it when it has gone: a ping may follow at once.
+   */
+  wrote(data: string, carries = false): boolean {
+    if (!this.pace.wrote(sealedBytes(data) + ENVELOPE_BYTES) && !this.pace.slow) return false;
+    if (!carries) { this.question(); return false; }
+    if (this.askIn() <= 0) { this.asked(); return true; }
+    this.question(CARRIED_MS);
+    return false;
   }
   asked(): void {
     this.stopAsking?.(); this.stopAsking = undefined;
     this.askedAt = this.now(); this.pace.ask();
   }
   get askedLately(): boolean { return this.now() - this.askedAt < ASKED_LATELY_MS; }
-  private question(): void {
-    const wait = this.askedAt + ASK_EVERY_MS * Math.max(1, this.page.asking?.() ?? 1) - this.now();
-    if (wait <= 0) this.page.ping(); else this.stopAsking ??= this.later(wait, () => this.page.ping());
+  private askIn(): number { return this.askedAt + ASK_EVERY_MS * Math.max(1, this.page.asking?.() ?? 1) - this.now(); }
+  /** `more`: so much longer the ping waits for output that can carry the question. */
+  private question(more = 0): void {
+    const wait = this.askIn();
+    if (wait <= 0) this.page.ping(); else this.stopAsking ??= this.later(wait + more, () => this.page.ping());
   }
   private later(ms: number, run: () => void): () => void {
     if (this.page.later) return this.page.later(ms, run);
@@ -75,6 +89,8 @@ export class PacedOutput {
   typed(sessionId: string): void { this.typedUntil.set(sessionId, this.now() + TYPED_MS); }
 
   has(sessionId: string): boolean { return this.waiting.some(item => item.sessionId === sessionId); }
+  /** On a good line more is printed than the page reads. What waits would hold up the other terminals. */
+  get floods(): boolean { return !this.pace.slow && this.waitingBytes > FLOOD_BYTES; }
   get empty(): boolean { return !this.waiting.length; }
 
   /** Nothing is owed to the page for this session any more. */
@@ -90,7 +106,7 @@ export class PacedOutput {
     while (this.waiting.length && !this.pace.full) {
       const { slow } = this.pace, now = this.now();
       const most = slow ? Math.min(JOINED_MOST_BYTES, Math.max(JOINED_LEAST_BYTES, this.pace.speed! / 2)) : 0;
-      const next = !slow || answered || this.waitingBytes >= most ? this.waiting[0]
+      const next = !slow ? this.little() ?? this.waiting[0] : answered || this.waitingBytes >= most ? this.waiting[0]
         : this.waiting.find(({ sessionId }) => now <= (this.typedUntil.get(sessionId) ?? -Infinity));
       if (!next) {
         if (this.pace.unanswerable) this.question(); // the answer brings us back here
@@ -101,11 +117,19 @@ export class PacedOutput {
     this.look();
   }
 
+  /** The first piece of a terminal with little output, when others have much. */
+  private little(): (typeof this.waiting)[number] | undefined {
+    if (this.waitingBytes <= LITTLE_BYTES) return undefined;
+    const bytes = new Map<string, number>();
+    for (const item of this.waiting) bytes.set(item.sessionId, (bytes.get(item.sessionId) ?? 0) + item.bytes);
+    return bytes.size > 1 ? this.waiting.find(({ sessionId }) => bytes.get(sessionId)! <= LITTLE_BYTES) : undefined;
+  }
+
   /** One message: the next piece of this terminal, with those that wait behind it as long as it stays below `most` bytes. */
   private send(sessionId: string, most: number): void {
     if (!most && this.waiting.length > 1) most = JOINED_MOST_BYTES; // more is here than a good line takes
     if (!most) { // a good line: each piece as it came
-      const { data, bytes } = this.waiting.shift()!;
+      const [{ data, bytes }] = this.waiting.splice(this.waiting.findIndex(item => item.sessionId === sessionId), 1) as [(typeof this.waiting)[number]];
       this.waitingBytes -= bytes;
       this.page.write(sessionId, data);
       return;

@@ -204,6 +204,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   private handleMessage(msg: DirectMessage): void {
     this.inputs.message(msg);
+    if ((msg.kind === 'output' || msg.kind === 'screen') && msg.ask) this.send({ kind: 'pong' });
     switch (msg.kind) {
       case 'screen':
         this.handlers.get(msg.sessionId)?.onScreen(msg.data);

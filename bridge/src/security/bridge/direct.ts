@@ -94,7 +94,8 @@ export class EncryptedPeerChannel {
       if (!this.closed) {
         try {
           this.wireSend(JSON.stringify(envelope));
-          if (frame.kind === 'ping') { this.pingsSent++; sent?.(this.pingsSent); }
+          // Output that asks is answered by one pong, like a ping.
+          if (frame.kind === 'ping' || ('ask' in frame && frame.ask)) { this.pingsSent++; sent?.(this.pingsSent); }
         } catch { /* Native send failure drops only this frame; keepalive detects dead peers. */ }
       }
     }).catch(() => { this.teardown(); });

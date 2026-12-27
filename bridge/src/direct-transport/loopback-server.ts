@@ -1,5 +1,6 @@
-import { JoinedOutput } from './joined-output.js';
+import { APART_MS, JoinedOutput, MESSAGE_CHARS } from './joined-output.js';
 import type { InputWriters } from './input-writers.js';
+import { MessageRoom } from './message-room.js';
 import { PacedOutput } from './paced-output.js';
 import { timingSafeEqual } from 'node:crypto';
 import { MAX_ENVELOPE_BYTES } from '../security/crypto.js';
@@ -100,6 +101,10 @@ const PAIR_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const WORKSPACE_HELLO_MS = 8_000;
 /** Shorter than an older page waits for the answer to its ping. */
 const PONG_WAITS_MS = 10_000;
+/** An older page is asked by messages of their own, so it gets the output in fewer ones. */
+const OLDER_APART_MS = 50;
+/** A terminal that prints more than the page can take shows its screen of now no more often than this. */
+const SCREEN_EVERY_MS = 500;
 
 function webSocketPeer(ws: WebSocket): PeerSocket {
   return {
@@ -140,6 +145,8 @@ class LoopbackPeer {
   private readonly joined: JoinedOutput;
   /** Output that waits because enough is on the way. */
   private readonly output: PacedOutput;
+  private readonly room: MessageRoom;
+  private stopWaitingForRoom?: () => void;
   /** The page is too far behind: no output until it has read what is on its way. */
   private skipping = false;
   /** Sessions with skipped output, until their catch-up is on its way. */
@@ -160,7 +167,9 @@ class LoopbackPeer {
     this.server = server;
     this.socket = socket;
     this.pairId = pairId;
-    this.joined = new JoinedOutput((sessionId, data) => this.pass(sessionId, data), { now: server.now, later: server.later });
+    this.joined = new JoinedOutput((sessionId, data) => this.pass(sessionId, data), { now: server.now, later: server.later,
+      apart: () => this.asksToSettle || !server.onCatchUp ? APART_MS : OLDER_APART_MS });
+    this.room = new MessageRoom(server.now);
     this.output = new PacedOutput({ now: server.now, later: server.later, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds), asking: () => server.askingPeers(),
       write: (sessionId, data) => { this.sendChunks(sessionId, data); this.gone.set(sessionId, (this.gone.get(sessionId) ?? 0) + data.length); this.answer(); } });
     if (server.security) {
@@ -210,7 +219,18 @@ class LoopbackPeer {
     this.printed.set(sessionId, (this.printed.get(sessionId) ?? 0) + data.length);
     if (this.missed.has(sessionId)) return;
     if (this.skipping) { this.missed.set(sessionId, {}); return; }
+    // Small pieces always go, there are never too many of them.
+    if (data.length >= MESSAGE_CHARS - 1 && (this.room.used || this.output.floods)) { this.output.forget(sessionId); this.missed.set(sessionId, {}); this.waitForRoom(); return; }
     this.output.push(sessionId, data);
+  }
+
+  /** Terminals that printed more than the page can take get their screen of now when there is room for it. */
+  private waitForRoom(): void {
+    this.stopWaitingForRoom ??= this.later(Math.max(SCREEN_EVERY_MS, this.room.screenIn), () => {
+      this.stopWaitingForRoom = undefined;
+      if (this.skipping || !this.missed.size) return; // the answer of the page brings the screen
+      if (this.room.screenIn) this.waitForRoom(); else this.catchUp();
+    });
   }
 
   /**
@@ -275,12 +295,14 @@ class LoopbackPeer {
   }
 
   private sendCounted(msg: Extract<DirectMessage, { kind: 'screen' | 'output' }>): void {
+    this.room.sent();
+    if (this.asksToSettle) { this.send(this.output.wrote(msg.data, true) ? { ...msg, ask: true } : msg); return; }
     this.send(msg);
     this.output.wrote(msg.data);
   }
 
   private ping(): void {
-    this.output.asked();
+    this.output.asked(); this.room.sent();
     this.send({ kind: 'ping' });
   }
 
@@ -309,7 +331,7 @@ class LoopbackPeer {
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.missed.clear(); this.ended.clear(); this.printed.clear(); this.gone.clear(); for (const { stop } of this.unanswered) stop?.();
     this.unanswered = [];
-    this.joined.stop();
+    this.joined.stop(); this.stopWaitingForRoom?.();
     this.output.stop();
     this.attached.clear();
     this.seq.clear();
@@ -422,7 +444,7 @@ class LoopbackPeer {
     if (this.closed || !this.socket.open) return;
     try {
       this.secure?.send(msg);
-      this.joined.sent();
+      if (msg.kind !== 'ping') this.joined.sent(); // questions follow the output and must not hold it up
     } catch {
       // Drop the frame rather than kill the socket; a genuinely dead socket is
       // caught by close/error or missed pings. One socket's failure must never

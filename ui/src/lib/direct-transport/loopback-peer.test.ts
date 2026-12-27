@@ -206,6 +206,14 @@ describe('whether everything printed before has come', () => {
     await expect(f.peer.outputSettled()).resolves.toBe(false); f.runtime.dispose();
   });
 
+  it('answers a question inside output once, also for a terminal that was left, and nothing without a question', async () => {
+    const f = await connected(true);
+    const output = (kind: string, more: object) => f.respond({ type: 'application', route: { kind: 'terminal', sessionId: 'left', frameType: kind, pairId: f.pairId }, data: { kind, sessionId: 'left', data: 'x', seq: 1, ...more }, mcp: null }, 'application');
+    await output('output', {}); await output('output', { ask: true }); await output('screen', { ask: true }); await f.say({ kind: 'ping' });
+    await vi.waitFor(() => expect(f.kinds()).toEqual([{ kind: 'pong' }, { kind: 'pong' }, { kind: 'pong' }]));
+    f.peer.close(); f.runtime.dispose();
+  });
+
   it('gives up when the screen does not come, and the connection stays', async () => {
     const f = await connected(true); vi.useFakeTimers(); const asked = state(f.peer.outputSettled());
     await vi.advanceTimersByTimeAsync(14_999); expect(asked.is).toBeUndefined();
