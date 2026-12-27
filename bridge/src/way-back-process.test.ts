@@ -3,7 +3,7 @@ import { execFileSync, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { describe, test, type TestContext } from 'node:test';
 import * as pty from 'node-pty';
 import { alive, installation, LOCAL, skip } from './bridge-process-fixtures.test.js';
 import { wholeVersion } from './runtime-folders.js';
@@ -108,6 +108,9 @@ async function updated(t: TestContext) {
   return { ...f, old, run, ready, good, done, folders, receipt, helpers, backAgain, launches: (): { pid: number; managed: boolean; background: boolean }[] => existsSync(launches) ? readFileSync(launches, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [], attempt: () => { try { return JSON.parse(readFileSync(join(f.ftown, 'update-attempt.json'), 'utf8')) as { version: string; starts?: number }; } catch { return null; } } };
 }
 const limit = { skip, timeout: 300_000 };
+
+// Each has its own home and mostly waits for its processes, so two run side by side: one after the other, the whole suite waited for this file.
+describe('the way back', { concurrency: 2 }, () => {
 
 test('an update that works leaves the new bridge, the version before it to go back to, and no download', limit, async t => {
   const f = await updated(t);
@@ -262,4 +265,5 @@ for (const [way, args, background] of [
   await f.run({ background, from: '999.0.1', to: '999.0.3' });
   await running('999.0.3');
   assert.deepEqual([f.receipt().phase, f.folders(), f.attempt()], ['succeeded', { cli: '999.0.3', 'cli-saved': '999.0.1' }, null]);
+});
 });
