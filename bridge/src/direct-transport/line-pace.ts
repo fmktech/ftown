@@ -17,6 +17,9 @@ const LATE_MS = 500;
 /** The speed is known after so much, and is that of the last answers. */
 const KNOWN_BYTES = 32 * 1024;
 const REMEMBERED_BYTES = 128 * 1024;
+/** What was written in one go. */
+const ONE_GO_BYTES = 8 * 1024;
+const ONE_GO_MS = 5;
 const SLOW_BYTES_PER_SECOND = 100_000;
 
 /**
@@ -30,8 +33,12 @@ export class LinePace {
   private lastAnswer?: number;
   /** Shortest time an answer took: the way there and back. */
   private delay = Infinity;
-  private readonly asked: { sent: number; at: number }[] = [];
-  /** Of the answers that came while more was on the way. */
+  private readonly asked: { sent: number; at: number; from: number; to: number }[] = [];
+  /** When the first and the last byte since the last question were written. The question itself can come later. */
+  private from?: number;
+  private to = 0;
+  /** Nothing is limited for a page that has not answered for so long. */
+  private silent = false;
   private measured = { bytes: 0, ms: 0 };
 
   constructor(private readonly now: () => number = () => performance.now()) {}
@@ -48,12 +55,20 @@ export class LinePace {
 
   /** True: a ping is due now. */
   wrote(bytes: number): boolean {
+    this.to = this.now(); this.from ??= this.to;
     this.sent += bytes; this.unasked += bytes;
     return this.unasked >= Math.min(32 * 1024, this.limit / 4);
   }
 
   /** A ping goes out, for whatever reason. */
-  ask(): void { this.unasked = 0; this.asked.push({ sent: this.sent, at: this.now() }); }
+  ask(): void {
+    const at = this.now();
+    this.asked.push({ sent: this.sent, at, from: this.from ?? at, to: this.from === undefined ? at : this.to });
+    this.unasked = 0; this.from = undefined;
+  }
+
+  /** The page has never answered, and is not waited for any longer. Every page should answer: this is only so that none gets nothing. */
+  giveUp(): void { this.silent = this.lastAnswer === undefined; }
 
   /** Something has been written behind the last ping. */
   get unanswerable(): boolean { return this.unasked > 0; }
@@ -62,24 +77,26 @@ export class LinePace {
     const first = this.asked.shift();
     if (!first) return; // nobody asked
     const now = this.now(), bytes = first.sent - this.read;
+    const shortest = now - first.at < this.delay;
     this.delay = Math.min(this.delay, now - first.at);
-    // The line was busy all the time between two answers only if this question was on it before the one in front had left it.
-    // The time between them then tells the speed, however far away the page is. If it stood idle, it is at least as fast as this
-    // looks: that counts only when it is more than was known, and never makes a line slow.
-    if (this.lastAnswer !== undefined && bytes > 0) {
-      const { measured } = this, ms = now - this.lastAnswer, busy = first.at <= this.lastAnswer - this.delay;
-      if (busy || bytes / Math.max(ms, 1) * 1000 > (this.speed ?? SLOW_BYTES_PER_SECOND)) { measured.bytes += bytes; measured.ms += ms; }
-      const keep = Math.min(1, REMEMBERED_BYTES / Math.max(1, measured.bytes));
+    // The line began with these bytes when it was done with the ones before or, if it stood idle, when they were given to it. The
+    // first answer after an idle time counts too: answers can arrive together, and are right only in the sum. But then only much
+    // that was written in one go says something, and never the answer that has just set the shortest way.
+    const given = first.from + this.delay, before = this.lastAnswer ?? -Infinity;
+    if (bytes > 0 && !shortest && (given <= before || (bytes >= ONE_GO_BYTES && first.to - first.from <= ONE_GO_MS))) {
+      const { measured } = this;
+      measured.bytes += bytes; measured.ms += now - Math.max(before, given);
+      const keep = Math.min(1, REMEMBERED_BYTES / measured.bytes);
       measured.bytes *= keep; measured.ms *= keep;
     }
-    this.read = first.sent; this.lastAnswer = now;
+    this.read = first.sent; this.lastAnswer = now; this.silent = false;
   }
 
-  /** No more should be put on the way now. Never for a page that has not answered yet. */
-  get full(): boolean { return this.lastAnswer !== undefined && this.sent - this.read >= this.limit; }
+  /** No more should be put on the way now. */
+  get full(): boolean { return !this.silent && this.sent - this.read >= this.limit; }
 
   /** Everything written so far has been read. */
-  get caughtUp(): boolean { return this.read === this.sent; }
+  get caughtUp(): boolean { return this.silent || this.read === this.sent; }
 
   /** What is printed now would be seen too late. `waiting`: bytes that have not been sent. */
   tooFar(waiting: number): boolean {

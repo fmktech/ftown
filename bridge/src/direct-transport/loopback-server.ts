@@ -148,7 +148,7 @@ class LoopbackPeer {
     this.server = server;
     this.socket = socket;
     this.pairId = pairId;
-    this.output = new PacedOutput({ now: server.now, later: server.later, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds),
+    this.output = new PacedOutput({ now: server.now, later: server.later, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds), moved: () => this.moved(),
       write: (sessionId, data) => this.sendChunks(sessionId, data) });
     if (server.security) {
       const route: InboundTransportContext = { transport: 'loopback-ws', channel: `direct:loopback-ws:${server.bridgeId}:${pairId}`,
@@ -191,6 +191,14 @@ class LoopbackPeer {
     if (this.missed.has(sessionId)) return;
     if (this.skipping) { this.missed.set(sessionId, {}); return; }
     if (this.server.onCatchUp) this.output.push(sessionId, data); else this.sendChunks(sessionId, data);
+  }
+
+  /** The page has read more. */
+  private moved(): void {
+    if (this.closed) return;
+    if (this.skipping) { if (this.output.caughtUp) this.catchUp(); return; }
+    this.output.goOn();
+    if (this.output.empty && !this.missed.size) this.ended.clear();
   }
 
   private skip(sessionIds: string[]): void {
@@ -347,9 +355,7 @@ class LoopbackPeer {
       case 'pong': {
         this.missedPings = 0;
         this.output.answered();
-        if (this.skipping) { if (this.output.caughtUp) this.catchUp(); return; }
-        this.output.goOn();
-        if (this.output.empty && !this.missed.size) this.ended.clear();
+        this.moved();
         return;
       }
       default:

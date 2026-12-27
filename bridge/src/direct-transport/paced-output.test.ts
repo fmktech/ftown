@@ -19,7 +19,8 @@ function world({ speed, rtt, then, silent }: Line) {
     return free += bytes / (then && free >= then.at ? then.speed : speed) * 1000;
   };
   const made: { sessionId: string; at: number; end: number }[] = [], printed = new Map<string, number>(), shown = new Map<string, number>();
-  const answer = () => { output.answered(); if (!skipping) output.goOn(); else if (output.caughtUp) { skipping = false; made.length = 0; for (const [id, n] of printed) shown.set(id, n); page.write('s', '#'.repeat(2000)); } };
+  const moved = () => { if (!skipping) output.goOn(); else if (output.caughtUp) { skipping = false; made.length = 0; for (const [id, n] of printed) shown.set(id, n); page.write('s', '#'.repeat(2000)); } };
+  const answer = () => { output.answered(); moved(); };
   const page = {
     now: () => t,
     later: (ms: number, run: () => void) => { let on = true; at(t + ms, () => { if (on) run(); }); return () => { on = false; }; },
@@ -36,6 +37,7 @@ function world({ speed, rtt, then, silent }: Line) {
     },
     ping() { seen.pings++; output.asked(); const left = give(ENVELOPE_BYTES); seen.pingWaited = Math.max(seen.pingWaited, left - t); if (!silent) at(left + rtt, answer); },
     skip() { skipping = true; seen.skips++; page.ping(); },
+    moved,
   };
   const output = new PacedOutput(page);
   const print = (data: string, sessionId = 's') => {
@@ -140,10 +142,33 @@ it('each of two terminals that print by turns is joined, in its own order', () =
   }
 });
 
-it('a page that never answers gets everything at once, as it was printed', () => {
+it('before the first answer no more than 64 KB is on its way, and a page that never answers gets everything after 20 s', () => {
   const w = world({ speed: 5 * MB, rtt: 50, silent: true });
-  w.at(1000, () => { for (let i = 0; i < 300; i++) w.print(`${i};${'x'.repeat(10_000)}`); }); w.run();
-  assert.equal(w.seen.messages.length, 300); assert.equal(w.seen.skips, 0); assert.ok(w.output.empty);
+  w.at(1000, () => { for (let i = 0; i < 100; i++) w.print(`${i};${'x'.repeat(10_000)}`); });
+  w.run(19_900); assert.ok(w.seen.underway <= START_BYTES + 16 * KB, String(w.seen.underway)); assert.ok(w.seen.messages.length < 8);
+  w.at(30_000, () => w.print('later')); w.run();
+  assert.equal(w.seen.messages.length, 101); assert.equal(w.seen.skips, 0); assert.ok(w.output.empty);
+  assert.ok(w.seen.messages.at(-1)!.at < 30_100);
+});
+
+it('a page that never answers and has too much waiting gets the screen of now after 20 s', () => {
+  const w = world({ speed: 5 * MB, rtt: 50, silent: true });
+  w.at(1000, () => { for (let i = 0; i < 300; i++) w.print('x'.repeat(10_000)); }); w.at(25_000, () => w.print('after')); w.run();
+  assert.equal(w.seen.skips, 1); assert.ok(w.text().endsWith(`${'#'.repeat(2000)}after`));
+});
+
+it('answers that arrive in bunches do not make a steady line look faster than it is', () => {
+  for (const every of [100, 500, 1500]) for (const [bytes, pause] of [[6000, 250], [40_000, 10_000]] as const) {
+    let now = 0, free = 0, top = 0; const pace = new LinePace(() => now), arrive: number[] = [];
+    const ask = () => { pace.ask(); arrive.push(Math.max(free, now) + 50); };
+    ask();
+    for (; now < 180_000; now += 5) {
+      if (now % every === 0) while (arrive.length && arrive[0]! <= now) { arrive.shift(); pace.answered(); } // the line back gives them out together
+      if (now % pause === 0) for (let left = bytes; left > 0 && !pace.full; left -= 6000) { free = Math.max(free, now) + 6000 / 20; if (pace.wrote(6000)) ask(); }
+      if (now > 20_000) top = Math.max(top, pace.speed ?? 0);
+    }
+    assert.ok(top > 15 * KB && top < 30 * KB, `${every} ms, ${bytes}: ${top}`);
+  }
 });
 
 it('answers that come together after the line stood still do not make a good line slow', () => {
@@ -187,7 +212,7 @@ it('what is held back never waits for a question that nobody has asked', () => {
 
 it('a page that answers and then falls silent is noticed, also when nothing more is printed', () => {
   let now = 0, timers: { at: number; run: () => void }[] = [], asked = 0, skips = 0;
-  const output: PacedOutput = new PacedOutput({ now: () => now, write: (_id, data) => output.wrote(data), ping: () => { asked++; output.asked(); }, skip: () => { skips++; },
+  const output: PacedOutput = new PacedOutput({ now: () => now, write: (_id, data) => output.wrote(data), ping: () => { asked++; output.asked(); }, skip: () => { skips++; }, moved: () => {},
     later: (ms, run) => { const timer = { at: now + ms, run }; timers.push(timer); return () => { timers = timers.filter(other => other !== timer); }; } });
   const until = (ms: number) => {
     for (;;) { const next = timers.sort((a, b) => a.at - b.at)[0]; if (!next || next.at > ms || skips) break; timers.shift(); now = next.at; next.run(); }
@@ -223,10 +248,9 @@ it('however fast a line is, the page is asked 25 times a second at most, and not
   }
 });
 
-it('no more than a limit waits, and before the first answer of the page nothing does', () => {
+it('no more than a limit is on its way, and no more than a limit waits', () => {
   const pace = new LinePace(() => 0);
-  pace.ask(); pace.wrote(10 * MOST_BYTES); assert.equal(pace.full, false);
-  pace.ask(); pace.answered(); assert.equal(pace.full, true); assert.equal(pace.limit, START_BYTES);
+  pace.wrote(START_BYTES - 1); assert.equal(pace.full, false); pace.wrote(1); assert.equal(pace.full, true); assert.equal(pace.limit, START_BYTES);
   const w = world({ speed: 1000 * MB, rtt: 1000 });
   w.at(5000, () => { for (let bytes = 0; bytes < WAITING_BYTES; bytes += 8000) w.print('x'.repeat(8000)); }); w.run(5500);
   assert.equal(w.seen.skips, 1);
