@@ -40,6 +40,7 @@ const state = vi.hoisted(() => ({
   usageTarget: null as string | null,
   presenceLoaded: true,
   listing: "done" as "waiting" | "done" | "silent",
+  missingLists: new Map<string, "loading" | "failed">(),
   /** The real callback stays the same between renders; most tests here get a fresh one each time. */
   keepSend: false, send: undefined as unknown,
 }));
@@ -47,7 +48,7 @@ const state = vi.hoisted(() => ({
 vi.mock("@/hooks/useSessions", () => ({ useSessions: (_client: unknown, _user: unknown, _rpc: unknown, usageTarget: string | null) => {
   state.usageTarget = usageTarget;
   return {
-  sessions: state.sessions, listing: state.listing, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
+  sessions: state.sessions, listing: state.listing, missingLists: state.missingLists, createSession: state.createSession, handoffSession: state.handoffSession, stopSession: state.stopSession,
   retrySession: state.retrySession, removeSession: state.removeSession,
   renameSession: vi.fn(), setSessionParent: vi.fn(), refreshSessions: vi.fn(),
   };
@@ -120,6 +121,7 @@ beforeEach(() => {
   state.usageTarget = null;
   state.presenceLoaded = true;
   state.listing = "done";
+  state.missingLists = new Map();
   state.rpcCommands = [];
   state.rpcPayloads = [];
   state.createSession.mockResolvedValue(undefined);
@@ -2201,6 +2203,13 @@ describe("while the dashboard is connecting", () => {
     state.listing = "done";
     dashboard();
     expect(screen.getByText("No sessions yet")).toBeTruthy();
+  });
+
+  it("names a connected computer whose sessions could not be loaded, and no other", () => {
+    state.listing = "done"; state.missingLists = new Map([["bridge-a", "failed"], ["not-connected", "failed"]]);
+    dashboard();
+    expect(screen.getAllByText(/could not be loaded/).map(note => note.textContent)).toEqual([expect.stringMatching(/^The sessions on \S+ could not be loaded/)]);
+    expect(screen.queryByText(/not-connected/)).toBeNull();
   });
 
   it("does not say Connecting for ever when no computer is on", () => {

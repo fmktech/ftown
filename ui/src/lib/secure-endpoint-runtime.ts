@@ -181,6 +181,8 @@ export class SecureEndpointRuntime {
   }
   pinnedBridges(): ApprovedBridge[] { return [...this.bridges.values()]; }
   bridge(bridgeId: string): ApprovedBridge | null { return this.bridges.get(bridgeId) ?? null; }
+  /** Which start of ftown on that computer the encryption stands with. Its numbers of news count from there. */
+  epoch(bridgeId: string): string | undefined { return this.epochs.get(bridgeId); }
   state(bridgeId: string): BridgeSecurityState { return this.states.get(bridgeId) ?? { bridgeId, status: "unpaired", endpoint: null }; }
   snapshot(): BridgeSecurityState[] { return [...this.states.values()]; }
   onChange(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }

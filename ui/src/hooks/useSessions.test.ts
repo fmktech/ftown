@@ -9,6 +9,7 @@ import { useSessions, mergeSessionSnapshot } from "./useSessions";
 import { useBridgeRpc } from "./useBridgeRpc";
 import type { MessageClient, MessageEvents, MessageSubscription } from "@/lib/message-client";
 import type { SecureEndpointRuntime } from "@/lib/secure-endpoint-runtime";
+import { WorkspaceMessageClient } from "@/lib/pq/workspace-message-client";
 import { SessionList } from "@/components/SessionList";
 
 const row = (id: string, bridgeId = "a", extra: Partial<Session> = {}): Session => ({
@@ -909,4 +910,129 @@ it("does not report silence over a list that has arrived, or while a newer reque
   h.refresh();
   act(() => vi.advanceTimersByTime(3_000));
   expect(h.result.current.listing).toBe("waiting");
+});
+
+describe("one question for the sessions of each computer", () => {
+  const computers = ["a", "b", "c", "d", "e", "f"];
+  /** A computer that connects says so on both channels in the same turn, and the page then lists it among its direct ones. */
+  const connects = (h: ReturnType<typeof setup>, id: string) => {
+    act(() => {
+      h.subscribed.forEach(cb => (cb as (ready?: string[]) => void)([id]));
+      h.subscriptions.at(-1)!.emit("subscribed", { recovered: false, readyBridgeIds: [id] });
+    });
+    act(() => h.result.current.refreshSessions(id, true));
+  };
+  const lists = (h: ReturnType<typeof setup>, from = 0) => h.commands.slice(from).filter(c => c.type === "list_sessions");
+  const owners = (commands: Command[]) => commands.map(c => (c.payload as { bridgeId?: string }).bridgeId ?? "all");
+  const later = () => act(() => { vi.advanceTimersByTime(120_000); });
+
+  it("asks only the computer that has connected, once", () => {
+    const h = setup(); const start = h.commands.length;
+    for (const id of computers) connects(h, id);
+    expect(owners(lists(h, start))).toEqual(computers);
+  });
+
+  it("asks once when the computer is there before the page, over the real workspace client", async () => {
+    const asked: string[] = [];
+    const runtime = { ownerId: "w", identity: null, snapshot: () => [], onChange: () => () => {}, state: () => ({ status: "ready" }) } as unknown as SecureEndpointRuntime;
+    const computer = (id: string) => ({ boot: { bridgeId: id, userId: "w", ownerId: "w", relayUserId: "w", endpoint: { ownerId: "w" } }, device: { bridgeId: id }, securityRuntime: runtime,
+      presence: () => ({ clients: {} }), removeSubscription() {},
+      newSubscription: () => { const on = new Map<string, (ctx: object) => void>(); return { on: (event: string, listener: (ctx: object) => void) => on.set(event, listener),
+        subscribe: () => on.get("subscribed")?.({ recovered: false }), unsubscribe() {}, removeAllListeners() {} }; },
+      command: async (command: Command) => { if (command.type === "list_sessions") asked.push(id); return { requestId: command.requestId, success: true, data: { bridgeId: id, sessions: [row("s", id)] } }; } });
+    const client = new WorkspaceMessageClient(runtime);
+    client.add(computer("a") as never);
+    const { result, unmount } = renderHook(() => useSessions(client, "w", useBridgeRpc(client, "w")));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    act(() => result.current.refreshSessions("a", true)); // its connection is reported as usable only now
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(asked).toEqual(["a"]); expect(result.current.sessions).toHaveLength(1);
+    act(() => client.add(computer("b") as never)); act(() => result.current.refreshSessions("b", true));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(asked).toEqual(["a", "b"]);
+    // After a gap it is asked again.
+    act(() => { client.remove("a"); client.add(computer("a") as never); }); act(() => result.current.refreshSessions("a", true));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(asked).toEqual(["a", "b", "a"]); unmount();
+  });
+
+  it("asks a computer anew when it connects again, though the first question has no answer", () => {
+    const h = setup(); const start = h.commands.length;
+    connects(h, "a"); act(() => { vi.advanceTimersByTime(1000); }); connects(h, "a");
+    expect(owners(lists(h, start))).toEqual(["a", "a"]);
+  });
+
+  it("asks at once when somebody refreshes, or the way to a computer has changed", () => {
+    const h = setup(); connects(h, "a"); const start = h.commands.length;
+    act(() => h.result.current.refreshSessions("a"));
+    act(() => h.result.current.refreshSessions());
+    expect(owners(lists(h, start))).toEqual(["a", "all"]);
+  });
+
+  it("asks each computer whose answer was lost again, after growing pauses, and none that has answered", () => {
+    const h = setup(false, 40_000); h.reply(h.request(), [], "z"); // the question of the start
+    const start = h.commands.length;
+    for (const id of computers) connects(h, id);
+    h.reply(lists(h, start)[3].requestId, [row("s", "d")], "d");
+    const lost = ["a", "b", "c", "e", "f"];
+    const after = (seconds: number) => { const from = h.commands.length; act(() => { vi.advanceTimersByTime(seconds * 1000); }); return lists(h, from); };
+    expect(after(39)).toEqual([]);
+    expect(owners(after(1))).toEqual(lost);
+    expect(after(79)).toEqual([]);
+    const second = after(1);
+    expect(owners(second)).toEqual(lost);
+    h.reply(second[0].requestId, [], "a"); // one answer arrives now
+    expect(after(159)).toEqual([]);
+    expect(owners(after(1))).toEqual(["b", "c", "e", "f"]);
+    expect(after(39)).toEqual([]); expect(new Set(h.result.current.missingLists.values())).toEqual(new Set(["loading"]));
+    after(1); expect([...h.result.current.missingLists]).toEqual(["b", "c", "e", "f"].map(id => [id, "failed"]));
+    expect(after(179)).toEqual([]); expect(owners(after(1))).toEqual(["b", "c", "e", "f"]);
+  });
+
+  it("asks a computer that refused at once again, then after pauses, whatever others have answered, and gives up", () => {
+    const h = setup(); h.reply(h.request(), [], "z"); // the question of the start
+    const start = h.commands.length;
+    connects(h, "a"); connects(h, "b");
+    const [a, b] = lists(h, start), refuse = (id: string) => h.reply(id, [], undefined, false);
+    const after = (ms: number) => { const from = h.commands.length; act(() => { vi.advanceTimersByTime(ms); }); return lists(h, from); };
+    refuse(a.requestId); h.reply(b.requestId, [], "b");
+    let again = after(1); expect(owners(again)).toEqual(["a"]);
+    for (const pause of [5_000, 20_000]) { refuse(again[0].requestId); expect(after(pause - 10)).toEqual([]); again = after(20); expect(owners(again)).toEqual(["a"]); }
+    expect([...h.result.current.missingLists]).toEqual([["a", "loading"]]);
+    refuse(again[0].requestId); expect(after(179_000)).toEqual([]);
+    expect([...h.result.current.missingLists]).toEqual([["a", "failed"]]);
+    // Given up is not the end: once every three minutes, without a change on the page, and at once when somebody asks.
+    for (let i = 0; i < 3; i++) {
+      again = after(i ? 180_000 : 1_000); expect(owners(again)).toEqual(["a"]); refuse(again[0].requestId);
+      expect([...h.result.current.missingLists]).toEqual([["a", "failed"]]);
+    }
+    visibility = "hidden"; expect(after(600_000)).toEqual([]); visibility = "visible"; expect(owners(after(180_000))).toEqual(["a"]);
+    act(() => h.result.current.refreshSessions("a")); expect([...h.result.current.missingLists]).toEqual([["a", "loading"]]);
+    h.reply(h.request(), [], "a"); expect(h.result.current.missingLists.size).toBe(0); expect(after(3_600_000)).toEqual([]);
+  });
+
+  it("says whose sessions are not known yet, until they are, and does not say it again for a later question", () => {
+    const h = setup(); const start = h.commands.length;
+    connects(h, "a"); connects(h, "b");
+    expect([...h.result.current.missingLists.keys()]).toEqual(["a", "b"]);
+    h.reply(lists(h, start)[0].requestId, [], "a"); expect([...h.result.current.missingLists.keys()]).toEqual(["b"]);
+    connects(h, "a"); expect([...h.result.current.missingLists.keys()]).toEqual(["b"]);
+    act(() => { vi.advanceTimersByTime(3_600_000); }); expect([...h.result.current.missingLists]).toEqual([["b", "failed"]]);
+    h.refresh(); h.reply(h.request(), [], "b"); expect(h.result.current.missingLists.size).toBe(0);
+  });
+
+  it("does not repeat a question when a later question to all was answered by that computer", () => {
+    const h = setup(); connects(h, "a"); h.refresh();
+    h.reply(h.request(), [], "a");
+    const before = h.commands.length; later();
+    expect(lists(h, before)).toEqual([]);
+  });
+
+  it("still asks all when a computer connects while the page is hidden", () => {
+    const h = setup(); visibility = "hidden"; const start = h.commands.length;
+    connects(h, "a");
+    expect(owners(lists(h, start))).toEqual(["a"]); // the explicit question for a new direct computer, as before
+    visibility = "visible"; act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(owners(lists(h, start))).toEqual(["a", "all"]);
+  });
 });

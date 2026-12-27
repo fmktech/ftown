@@ -1,4 +1,5 @@
 import { isDashboardEventChannel } from './security/ledger/channels.js';
+import { RecentSessionEvents } from './recent-session-events.js';
 import { PREVIEW_MAX_INPUTS } from './session-preview-source.js';
 import { applyRemoteChildPlan, CHILD_PLAN_PATH } from './remote-child-plan.js';
 import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-commands.js';
@@ -297,6 +298,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private secureObserver?: SecureExecutionObserver;
   private localEventSequence = 0;
   private localEvents: LocalEventPage['events'] = [];
+  private readonly recentSessionEvents = new RecentSessionEvents();
   private localEventBytes = 0;
   private readonly localEventWaiters = new Set<() => void>();
 
@@ -573,6 +575,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   }
   recordPublication(channel: string, data: unknown): void {
     const item = { channel, data: applicationJson(data), cursor: ++this.localEventSequence };
+    this.recentSessionEvents.add(item);
     this.localEvents.push(item); this.localEventBytes += Buffer.byteLength(JSON.stringify(item));
     while (this.localEvents.length > 1000 || this.localEventBytes > 2_000_000) {
       const removed = this.localEvents.shift(); if (!removed) break;
@@ -855,7 +858,10 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const raw = url.searchParams.get('after') ?? '0';
       if (!/^\d{1,16}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Error('Invalid event cursor');
       const after = Number(raw);
-      const page = await this.readEventPage(after, 20000);
+      // A dashboard that has just been opened wants the last state of each session, not all the news that led there.
+      const page = url.searchParams.get('recent') === '1'
+        ? { events: this.recentSessionEvents.list(100_000), cursor: this.localEventSequence, reset: false }
+        : await this.readEventPage(after, 20000);
       await this.security.revalidate(message.principal);
       return applicationJson(page);
     }

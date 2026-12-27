@@ -3,9 +3,11 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
-import { ConnectedWorkspace } from './ConnectedWorkspace';
+import { BridgeConnectionDialog, ConnectedWorkspace } from './ConnectedWorkspace';
+import { openDeviceSession, type OpenedSession } from '@/lib/pq/workspace-connection';
 
 vi.mock('@/components/Dashboard', () => ({ Dashboard: ({ notice }: { notice: ReactNode }) => <>{notice}<textarea aria-label="Message" /></> }));
+vi.mock('@/lib/pq/workspace-connection', async actual => ({ ...await actual<typeof import('@/lib/pq/workspace-connection')>(), openDeviceSession: vi.fn(() => new Promise(() => {})) }));
 vi.mock('./InviteDevice', () => ({ InviteDevice: () => null }));
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -29,4 +31,21 @@ it('offers a reload after twenty seconds without any computer, and leaves the da
   expect(typed.value).toBe('half a sentence');
   online(true);
   expect(screen.queryByRole('status')).toBeNull();
+});
+
+it('goes on with an open session only for the computer it belongs to', async () => {
+  HTMLDialogElement.prototype.showModal ??= () => {}; HTMLDialogElement.prototype.close ??= () => {};
+  for (const id of ['air', 'studio']) {
+    vi.mocked(openDeviceSession).mockClear();
+    const controller = new AbortController(), onClose = vi.fn();
+    const connection = { snapshot: { accounts: [] }, session: { onClose, onLocked() {}, unlockState: { unlocked: false } }, close() {} };
+    const opened = { current: { bridgeId: 'air', connection, controller } as unknown as OpenedSession };
+    render(<BridgeConnectionDialog device={{ workspaceId: 'w' } as never} member={{ id, label: id } as never} opened={opened} onConnected={vi.fn()} onCancel={vi.fn()} />);
+    await act(async () => {});
+    expect(openDeviceSession).toHaveBeenCalledTimes(id === 'air' ? 0 : 1);
+    expect(onClose).toHaveBeenCalledTimes(id === 'air' ? 1 : 0);
+    expect(controller.signal.aborted).toBe(id !== 'air');
+    expect(opened.current).toBeUndefined();
+    cleanup();
+  }
 });
