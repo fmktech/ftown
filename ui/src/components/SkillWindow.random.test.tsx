@@ -74,36 +74,40 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   // This browser may be allowed to use only two of them.
   // In every eighth run C has a choice of its own, is not on the page, and everybody is chosen there: nobody may touch that choice.
   const keeps = (SEED + run) % 8 === 5;
-  const hidden = keeps || forgot || returns || !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
+  // In every eighth run A and B choose apart: for that the skill goes to both, and nobody edits it: with a copy of its own there, which one counts is asked first.
+  const parts = (SEED + run) % 8 === 3;
+  // In every sixteenth run there is one choice for all of them, as before.
+  const plain = (SEED + run) % 16 === 7;
+  const hidden = !plain && (keeps || forgot || returns || !!random(2)), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
   if (hidden) { used.hidden++; log.push("the page does not show C"); }
-  const start = keeps || forgot ? 2 : unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
+  const start = plain ? 1 : keeps || forgot || parts ? 2 : unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
   if (start) {
     const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(id => random(3) || (keeps && id === "C")).map(id => ({ for: [id], choice: some(id) })) } };
     // The list can name one that the page does not show, and one can have been taken off it.
-    list = keeps || forgot ? "all" : returns ? "off" : unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
+    list = keeps || forgot || parts ? "all" : returns ? "off" : unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
     if (list !== "all") net.gone.clear();
     await net.A.share(list === "all" ? "all" : ["B", "C"], { ...settings, shows: [...ids] }); log.push(`start ${list} ${JSON.stringify(settings)}`);
     await net.rounds(2);
     // The two were paired once: only so A could put C on a list.
     if (unpaired) net.gone.add("A C").add("C A");
     // It then has a number of its own in the version, which A hears of through B.
-    if (hidden && list === "all" && (forgot || random(2))) { log.push("C edits it"); await net.C.edit("two"); await net.rounds(2); }
+    if (hidden && list === "all" && (forgot || (!parts && random(2)))) { log.push("C edits it"); await net.C.edit("two"); await net.rounds(2); }
     else if (hidden && (list !== "listed" || random(4)) && await elsewhere("C")) await net.rounds(2);
     if (list === "off") { await net.B.share(["A"], {}); await net.rounds(2); used.off++; } else if (list === "listed") used.listed++;
   }
-  // In every eighth run A and B chose apart, and the window is opened with "Choose anew": what counts at A is what it begins with.
+  // The window is opened with "Choose anew": what counts at A is what it begins with.
   let anew = false, apart = 0;
-  if ((SEED + run) % 8 === 3 && list !== "off" && await state()) {
+  if (parts) {
     net.away.add("B");
     for (const [id, one] of [["A", "work"], ["B", "client"]] as const) for (const choice of [{ harnesses: ["claude"], accounts: { claude: [one] } }, NOBODY]) {
       const change = { chosen: { on: [{ for: [id], choice }] }, shows: [...ids] };
       const plan = await net[id].plan({ action: "share", ...change });
-      // With two own copies there, which one counts is asked first.
-      if (plan.nothing || plan.conflict.length) continue;
+      if (plan.nothing) continue;
       await net[id].share(undefined, change); log.push(`${id} chooses ${JSON.stringify(choice)} for itself, apart`); apart++; break;
     }
     net.away.clear(); await net.rounds(2);
-    anew = apart === 2;
+    expect(apart, log.join("\n")).toBe(2);
+    anew = true;
   }
   for (const id of ["B", "C"] as const) if (!anew && !random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
   const lost = !keeps && !anew && (!!random(hidden && list === "all" ? 4 : 2) || forgot) && !!(await state())?.reach;
