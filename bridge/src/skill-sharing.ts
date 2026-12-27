@@ -595,10 +595,11 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   const isDue = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return !!named && !(synced?.righted && contains(synced.righted, named)); };
   /**
    * Whether somebody chose anew on an ftown before 0.30.142: a later version that comes with other harnesses or accounts than this computer knew. An older choice
-   * with a newer edit is not later than what this computer has, so it is a question and does not come here. One that this computer knew already is not new.
+   * with a newer edit is not later than what this computer has, so it is a question and does not come here. Its `chosen` cannot tell more:
+   * a computer in between may have filled it in from an earlier choice of the same accounts.
    */
-  const isOlders = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named' | 'chosen'>): boolean => synced?.state === 'shared' && isUnnamed({ ...next, state: 'shared' })
-    && !(sameChoice(synced.harnesses, next.harnesses) && sameChoice(synced.accounts, next.accounts)) && !(next.chosen && contains(synced.version, next.chosen));
+  const isOlders = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>): boolean => synced?.state === 'shared' && isUnnamed({ ...next, state: 'shared' })
+    && !(sameChoice(synced.harnesses, next.harnesses) && sameChoice(synced.accounts, next.accounts));
   const goesBy = (synced: SyncedEntry | undefined, next: Parameters<typeof isOlders>[1]): boolean | 'older' => isDue(synced, next) || (isOlders(synced, next) && 'older');
   const rightedBy = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return named ? joinCounters(synced?.righted ?? {}, named) : synced?.righted; };
   /** The present settings of a skill, or those a skill starts with. */

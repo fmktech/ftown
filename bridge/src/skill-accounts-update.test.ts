@@ -253,6 +253,30 @@ for (const [what, on] of [['on the third one', 'C'], ['on the one in the middle'
   assert.deepEqual([await C.where(), (await C.sync())?.kept], ['claude:work', undefined]);
 });
 
+test('the same choice said again on 0.30.140, after another one, is followed also by one that hears of it through a computer which only knew the first', async t => {
+  const net = await networkWith(t, THREE, 'A', 'B', 'C'), { A, B, C, away, plainChoice, rounds } = net;
+  const work = { harnesses: 'all', accounts: ['work'] } as const, everybody = { harnesses: 'all', accounts: 'all' } as const;
+  plainChoice.add('B');
+  await A.share('all');
+  await rounds();
+  await B.share(undefined, { ...work, accounts: [...work.accounts] });
+  await rounds();
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], [ALL, ALL, ALL]);
+  away.add('C');
+  await B.share(undefined, everybody);
+  await rounds();
+  assert.equal(await A.where(), EVERY);
+  away.add('A');
+  await B.share(undefined, { ...work, accounts: [...work.accounts] });
+  away.delete('C');
+  await rounds();
+  away.add('B'); away.delete('A');
+  await rounds();
+  away.clear();
+  await rounds();
+  assert.deepEqual([await A.where(), await B.where(), await C.where(), await A.states()], [ALL, ALL, ALL, { B: 'same', C: 'same' }]);
+});
+
 test('a later choice of the same accounts, made on 0.30.140 with its promise, is not taken for the earlier one', async t => {
   const net = await networkWith(t, WORK, 'A', 'B', 'C'), { A, B, C, away, gone, plainChoice, rounds } = net;
   plainChoice.add('B');
