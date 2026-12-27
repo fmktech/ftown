@@ -108,6 +108,11 @@ const reaches = (roster: RosterPlace, place: RosterPlace) => roster.generation >
 /** Newer rosters the writer has named and this page has not loaded yet. They are loaded before any computer is opened. */
 const awaited = new Map<string, RosterPlace>();
 export const rosterAwaited = (workspaceId: string) => awaited.has(workspaceId);
+/** For every accepted roster, however it came. */
+export function rosterArrived(roster: WorkspaceSnapshot): void {
+  const wanted = awaited.get(roster.workspaceId);
+  if (wanted && reaches(roster, wanted)) awaited.delete(roster.workspaceId);
+}
 
 /** A stored roster whose lease ends sooner than this is fetched again before anything is opened with it. */
 const LEASE_LEFT_MS = 10 * 60_000;
@@ -143,7 +148,10 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     signal, roster.leaseUntil);
   try {
     const session = await authenticate(link.carrier);
-    if (bridge.id === roster.writerId && !reaches(roster, session.view)) awaited.set(workspaceId, session.view);
+    // The last word of the writer counts.
+    if (bridge.id === roster.writerId) {
+      if (reaches(roster, session.view)) awaited.delete(workspaceId); else awaited.set(workspaceId, session.view);
+    }
     greeted?.();
     // The whole roster is large. On a weak line its download can take longer than the connection lasts.
     let accepted = await acceptStoredRoster(workspaceId, session.view, wasm);
@@ -157,9 +165,8 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     const { snapshot, unlockReceipt, legacyUnlockReceipt } = accepted;
     checked(snapshot);
     if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new ConnectionProblem('The selected computer needs a current workspace roster');
-    const wanted = awaited.get(workspaceId);
-    if (wanted && !reaches(snapshot, wanted)) throw new ConnectionProblem('A newer list of your computers is still being loaded. Try again in a moment.');
-    awaited.delete(workspaceId);
+    rosterArrived(snapshot);
+    if (rosterAwaited(workspaceId)) throw new ConnectionProblem('A newer list of your computers is still being loaded. Try again in a moment.');
     signal.throwIfAborted();
     const unlock: typeof session.unlock = async assert => {
       const result = await session.unlock(assert);

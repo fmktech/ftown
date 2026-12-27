@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { INVITATION_WAIT_MS, openDeviceSession, openPair, refreshDeviceRoster, rosterAwaited } from './workspace-connection';
+import { INVITATION_WAIT_MS, openDeviceSession, openPair, refreshDeviceRoster, rosterArrived, rosterAwaited } from './workspace-connection';
 import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
 import { RelayAuthorizationError, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { StoredDevice } from './device-store';
@@ -271,6 +271,25 @@ it('waits for no list when the writer is silent or knows less than this device',
   expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), enter, loading)).toBe(true);
   expect(entered).toEqual(['replica', 'replica']);
   expect(loading).not.toHaveBeenCalled(); expect(log).toEqual(['greeted by replica', 'unlock to replica']);
+});
+
+it('goes by the last word of the writer, and by any list that has arrived', async () => {
+  const { entered, refresh } = await interrupted({ replica: {} });
+  expect(await refresh()).toBe(false); expect(rosterAwaited('workspace')).toBe(true);
+  // The writer now names the list this device has.
+  computers({ writer: {}, replica: {} });
+  expect(await refresh()).toBe(true); expect(entered).toEqual(['writer']); expect(rosterAwaited('workspace')).toBe(false);
+
+  // Another computer is the writer meanwhile.
+  expect(await (await interrupted({ replica: {} })).refresh()).toBe(false);
+  cached.writerId = 'replica';
+  try { computers({ replica: {} }); expect(await refresh()).toBe(true); expect(entered).toEqual(['writer', 'replica']); expect(rosterAwaited('workspace')).toBe(false); }
+  finally { cached.writerId = 'writer'; }
+
+  expect(await (await interrupted({ replica: {} })).refresh()).toBe(false);
+  rosterArrived({ ...cached, workspaceId: 'another', revision: 3, head: 'next' } as never); expect(rosterAwaited('workspace')).toBe(true);
+  rosterArrived(cached as never); expect(rosterAwaited('workspace')).toBe(true);
+  rosterArrived({ ...cached, revision: 3, head: 'next' } as never); expect(rosterAwaited('workspace')).toBe(false);
 });
 
 it('goes on as before when only another computer has named a newer list and the writer is silent', async () => {

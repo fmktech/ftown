@@ -8,7 +8,7 @@ import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
-import { openDeviceSession, refreshDeviceRoster, rosterAwaited, type DeviceConnection } from './workspace-connection';
+import { openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
 import { loadPageWasm } from './wasm';
@@ -104,6 +104,7 @@ export class WorkspaceDashboard {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         })]);
         const { snapshot } = await acceptRosterUpdate(this.device.workspaceId, bundle, wasm);
+        rosterArrived(snapshot);
         if (this.closed) return null;
         this.updateRoster(snapshot);
         return snapshot;
