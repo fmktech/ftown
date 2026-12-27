@@ -51,6 +51,14 @@ const QUIET_LOOK_MS = 250;
 const NO_TERMINAL_MS = 3_000;
 const QUIET_AT_LATEST_MS = 30_000;
 
+/** While a connection is new: so long the page asks nothing else before the terminal. Less than LIST_ASKED_MS of the browser client. */
+export const TERMINAL_FIRST_MS = 3_000;
+/** What nobody sees waits so long for somebody to pick a terminal: the page has just appeared. */
+export const TERMINAL_WANTED_MS = 1_000;
+const TERMINAL_LOOK_MS = 50;
+/** A question at the beginning of a connection. `list`: the terminal must only be asked for. `seen`: shown on the overview. `unseen`: nobody waits for it. */
+export type EarlyQuestion = 'list' | 'seen' | 'unseen';
+
 const pause = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 async function within(answer: Promise<boolean>, ms: number): Promise<boolean | 'late'> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -153,6 +161,21 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       const stand = shown.length ? shown.every(entry => entry.ready) : waited >= NO_TERMINAL_MS;
       if (stand && shown.every(entry => Date.now() - entry.typedAt >= QUIET_MS)) return;
       await pause(QUIET_LOOK_MS);
+    }
+  }
+
+  /**
+   * Everything goes over one line in turn, so at the beginning of a connection (`since`) a terminal that somebody wants goes before
+   * other questions. With no terminal wanted, whatever the page shows is asked at once.
+   */
+  async terminalFirst(question: EarlyQuestion, since: number, signal?: AbortSignal): Promise<void> {
+    for (let age = Date.now() - since; age >= 0 && age < TERMINAL_FIRST_MS && !signal?.aborted && !this.disposed; age = Date.now() - since) {
+      // One whose computer is not connected may never come.
+      const wanted = [...this.shown].filter(([, entry]) => this.bridges.has(entry.bridgeId));
+      const asked = (id: string) => !['connecting', 'unavailable'].includes(this.getMode(id));
+      if (wanted.length ? wanted.every(([id, entry]) => entry.ready || question === 'list' && asked(id))
+        : question !== 'unseen' || age >= TERMINAL_WANTED_MS) return;
+      await pause(TERMINAL_LOOK_MS);
     }
   }
 
@@ -452,7 +475,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       const asked = performance.now();
       const arrived = from.inputSettled?.(bridgeId) ?? Promise.resolve(true);
       // While somebody types there may never be a moment without input on its way, so one question is asked as well.
-      const answered = from.outputSettled?.(bridgeId);
+      const answered = (from.answers ?? from.outputSettled)?.call(from, bridgeId);
       let done = false;
       const silence = (async () => {
         while (!done && !safe()) await pause(200);

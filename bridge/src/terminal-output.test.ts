@@ -1,4 +1,4 @@
-import { test, type TestContext } from 'node:test';
+import { type TestContext, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -94,6 +94,7 @@ function instantEmulator(): TerminalOutputDeps['terminalManager'] {
     write: (sessionId, data) => { screens.set(sessionId, (screens.get(sessionId) ?? '') + data); },
     destroy: (sessionId) => { screens.delete(sessionId); },
     serialize: (sessionId) => screens.get(sessionId) ?? '',
+    catchUp: () => '',
     whenParsed: (_sessionId, done) => done(),
   };
 }
@@ -312,4 +313,48 @@ test('a screen says whether tmux draws the terminal again, and the redraw is ask
   h.output.publishScreenDump('s1');
   assert.deepEqual(h.channel, [['screen', `${RESET}${SCREEN_REDRAWN}text`]]);
   assert.deepEqual(h.redraws, ['s1', 's1']);
+});
+
+/** What a page shows after `frames`, which came as ordinary output. */
+async function pageOf(t: TestContext, frames: string[]) {
+  const page = new xtermHeadless.Terminal({ cols: 120, rows: 40, allowProposedApi: true });
+  t.after(() => page.dispose());
+  await new Promise<void>(resolve => page.write(frames.join(''), resolve));
+  return Array.from({ length: 3 }, (_, y) => page.buffer.active.getLine(page.buffer.active.baseY + y)!.translateToString(true));
+}
+
+test('a page that missed output is brought up to date exactly at a cut in the stream', async (t) => {
+  const h = makeHarness();
+  t.after(() => h.output.pump.drain());
+  h.emit('\x1b[?1049h\x1b[2J\x1b[Hfirst'); await parsed(h);
+  const seen: string[] = [];
+  h.output.catchUp('s1', screen => { seen.push(screen); h.attachedPeers.add('s1'); });
+  h.emit('\r\nsecond'); // after the cut: must come behind it, and only once
+  await waitUntil(() => h.peer.length > 0);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(await pageOf(t, ['\x1b[Hold text', ...seen, ...h.peer.map(([, data]) => data)]), ['first', 'second', '']);
+});
+
+test('a page is not brought up to date in the middle of a control sequence', async (t) => {
+  const h = makeHarness();
+  t.after(() => h.output.pump.drain());
+  h.emit('red \x1b[3'); await parsed(h);
+  const seen: string[] = [];
+  h.output.catchUp('s1', screen => { seen.push(screen); h.attachedPeers.add('s1'); });
+  await parsed(h); await parsed(h);
+  assert.equal(seen.length, 0);
+  h.emit('1mtext');
+  await waitUntil(() => seen.length > 0);
+  h.output.pump.flush('s1');
+  assert.deepEqual(await pageOf(t, [...seen, ...h.peer.map(([, data]) => data)]), ['red text', '', '']);
+});
+
+test('a program that stops inside a control sequence does not keep the page waiting for ever', async (t) => {
+  const h = makeHarness();
+  t.after(() => h.output.pump.drain());
+  h.emit('text \x1b]0;never ended'); await parsed(h);
+  const seen: string[] = [];
+  h.output.catchUp('s1', screen => { seen.push(screen); });
+  await waitUntil(() => seen.length > 0);
+  assert.deepEqual(await pageOf(t, seen), ['text ', '', '']);
 });

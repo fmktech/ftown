@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { INVITATION_WAIT_MS, openDeviceSession, openPair, refreshDeviceRoster, rosterArrived, rosterAwaited } from './workspace-connection';
 import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
 import { RelayAuthorizationError, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
@@ -19,6 +19,9 @@ const relayReady = vi.fn<() => Promise<void> | undefined>();
 const local = vi.hoisted(() => ({ way: null as unknown, dials: [] as number[], webSilent: false, suspected: 0 }));
 vi.mock('./web-reach', () => ({ askWeb: async () => {}, suspectOutage: () => { local.suspected++; }, webSilent: () => local.webSilent }));
 vi.mock('./local-dial', () => ({ localWay: () => local.way, noteLocalTry() {}, dialLocal: async () => { local.dials.push(Date.now()); return { kind: 'direct', close() {} }; } }));
+const early = vi.hoisted(() => ({ next: undefined as undefined | { websocket: unknown; drop(): void }, asked: 0 }));
+const sockets: unknown[] = [];
+vi.mock('./early-socket', () => ({ earlySocket: () => { early.asked++; const socket = early.next; early.next = undefined; return socket; } }));
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser', sign: async () => new Uint8Array() }) }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-identity', () => ({ relayAddress: (_wasm: unknown, _workspace: string, id: string) => id, inviteRelayId: (id: string) => id, inviteRelaySecret: () => 'secret' }));
@@ -26,7 +29,7 @@ vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBr
 vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../bridge/src/workspace/pq/relay-client')>(),
   RelayClient: class {
-    constructor(readonly options: { peers: string[] }) {}
+    constructor(readonly options: { peers: string[]; websocket?: unknown }) { sockets.push(options.websocket); }
     async connect() {
       const [peer] = this.options.peers;
       relayPeers.push(peer);
@@ -485,4 +488,32 @@ it('a relay that gives no answer, or is not even asked because of that, points t
     // Only the own network, and no address is known: the relay is not asked.
     expect(await suspected(new TypeError('Failed to fetch'), 'local')).toBe(0); expect(relayPeers).toEqual([]);
   } finally { relayFailure.mockReset(); }
+});
+
+describe('the socket that is dialled before the permission', () => {
+  const enrolled = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+  beforeEach(() => { sockets.length = 0; early.asked = 0; early.next = undefined; local.way = null; relayFailure.mockReset(); relayReady.mockReset(); });
+
+  it('goes to the first computer that is asked, and is dropped when that one cannot be reached; the next one dials as always', async () => {
+    const drop = vi.fn(), websocket = class {}; early.next = { websocket, drop };
+    relayFailure.mockImplementation(peer => { if (peer === 'replica') expect(drop).toHaveBeenCalled(); return new Error('Offline'); });
+    expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn())).toBe(false);
+    expect(sockets).toEqual([websocket, undefined]); expect(drop).toHaveBeenCalled();
+  });
+
+  it('is dropped when the attempt is given up while the permission is on its way', async () => {
+    const drop = vi.fn(), controller = new AbortController(); early.next = { websocket: class {}, drop };
+    relayReady.mockImplementation(() => new Promise<void>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason))));
+    const opened = openDeviceSession(enrolled, cached.members[1] as never, controller.signal).catch(() => 'ended');
+    await vi.waitFor(() => expect(sockets).toHaveLength(1)); expect(drop).not.toHaveBeenCalled();
+    controller.abort(); expect(drop).toHaveBeenCalled(); expect(await opened).toBe('ended');
+  });
+
+  it('is not asked for without the relay, nor when a device is paired', async () => {
+    await expect(openDeviceSession(enrolled, cached.members[1] as never, new AbortController().signal, 'local')).rejects.toThrow(); expect(early.asked).toBe(0);
+    relayFailure.mockImplementation(() => new Error('Offline'));
+    await expect(openPair({ workspaceId: 'workspace', namespace: 'namespace', inviteId: 'invite', secret: 'secret', writerId: 'writer',
+      writerKeyDigest: Buffer.alloc(32).toString('base64url'), expiresAt: Date.now() + 60_000 } as unknown as Parameters<typeof openPair>[0], new AbortController().signal)).rejects.toThrow('Offline');
+    expect(sockets).toEqual([undefined]); expect(early.asked).toBe(0);
+  });
 });

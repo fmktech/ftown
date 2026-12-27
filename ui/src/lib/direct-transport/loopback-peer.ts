@@ -62,6 +62,7 @@ export interface LoopbackPeerApi {
   sendInput(sessionId: string, data: string, typed?: boolean): void;
   inputSettled?(): Promise<boolean>;
   outputSettled?(): Promise<boolean>;
+  answers?(): Promise<boolean>;
   sendResize(sessionId: string, cols: number, rows: number): void;
   close(): void;
   onClose(cb: () => void): void;
@@ -78,6 +79,9 @@ const defaultWebSocketFactory: WebSocketFactory = (url) =>
   // structurally assignable under strictFunctionTypes, but its runtime shape
   // matches WebSocketLike exactly.
   new WebSocket(url) as unknown as WebSocketLike;
+
+/** Longer than a screen takes on a slow line. After that the person decides about text that waits. */
+const SETTLED_MS = 15_000;
 
 /**
  * Same-machine loopback WebSocket rung. Connects to the bridge's local API
@@ -113,7 +117,13 @@ export class LoopbackPeer implements LoopbackPeerApi {
   private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
   private readonly inputs = new PeerInputs(onReply => this.heartbeat.ping(onReply), message => this.send(message), () => this.heartbeat.alive());
 
+  /** The computer knows `settle`. */
+  private settles = false;
+  private readonly questions = new Map<number, () => void>();
+  private asked = 0;
+
   private closed = false;
+  private readonly ended = new AbortController();
 
   private readonly handlers = new Map<string, TerminalDataHandlers>();
   private readonly closeCbs = new Set<() => void>();
@@ -163,7 +173,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
     void this.securityRuntime.handshake(this.bridgeId, this.secureChannel(), async packet => {
       if (!this.ws || this.ws.readyState !== WS_OPEN || this.closed) throw new Error('loopback closed');
       this.ws.send(JSON.stringify(packet));
-    }).then(() => {
+    }, undefined, this.ended.signal).then(() => {
       if (this.closed) return;
       if (this.connectTimer) clearTimeout(this.connectTimer);
       this.connectTimer = null; this.heartbeat.start(); this.resolve();
@@ -195,6 +205,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
 
   private handleMessage(msg: DirectMessage): void {
     this.inputs.message(msg);
+    if ((msg.kind === 'output' || msg.kind === 'screen') && msg.ask) this.send({ kind: 'pong' });
     switch (msg.kind) {
       case 'screen':
         this.handlers.get(msg.sessionId)?.onScreen(msg.data);
@@ -209,8 +220,13 @@ export class LoopbackPeer implements LoopbackPeerApi {
         this.heartbeat.onPong();
         break;
       case 'capabilities':
+        // From now on it answers a ping at once, also when output still waits there.
+        if (msg.settles === true && !this.settles) { this.settles = true; this.send({ kind: 'settle', id: 0 }); }
         this.commandsOffered = msg.commands === true;
         this.settleCommands(this.commandsOffered);
+        break;
+      case 'settled':
+        this.questions.get(msg.id)?.();
         break;
       default:
         break;
@@ -233,8 +249,19 @@ export class LoopbackPeer implements LoopbackPeerApi {
     if (!this.closed) this.inputs.input(sessionId, data, typed);
   }
 
-  /** The answer comes behind everything the computer sent before, and is read behind it. */
+  /** The answer comes behind everything that was printed before, or behind a newer screen, and is read behind it. False: not within SETTLED_MS. */
   outputSettled(): Promise<boolean> {
+    if (!this.settles) return this.answers(); // an older computer keeps this answer back as well, or has nothing that waits
+    if (this.closed) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const id = ++this.asked, done = (settled: boolean) => { clearTimeout(timer); this.closeCbs.delete(ended); this.questions.delete(id); resolve(settled); };
+      const ended = () => done(false), timer = setTimeout(ended, SETTLED_MS);
+      this.closeCbs.add(ended); this.questions.set(id, () => done(true));
+      this.send({ kind: 'settle', id });
+    });
+  }
+
+  answers(): Promise<boolean> {
     if (this.closed) return Promise.resolve(false);
     return new Promise(resolve => {
       const ended = () => resolve(false);
@@ -298,6 +325,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.ended.abort();
     if (this.commandsTimer) clearTimeout(this.commandsTimer);
     this.settleCommands(false);
 
