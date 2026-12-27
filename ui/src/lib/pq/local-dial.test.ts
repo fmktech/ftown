@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it } from 'vitest';
 import { LocalKnocks, localName as computerName } from '../../../../bridge/src/workspace/local-way';
-import { forgetLocalWays, LOCAL_WAYS_STORAGE_KEY, localAnswer, localName, localWay, parseLocalWay, rememberLocalWay } from './local-dial';
+import { forgetLocalWays, LOCAL_WAYS_STORAGE_KEY, localAnswer, localName, localTryText, localWay, parseLocalWay, rememberLocalWay } from './local-dial';
 
 const secret = new Uint8Array(32).fill(7), knocks = new LocalKnocks({ secret, members: () => ['phone'] });
 const ticket = knocks.ticket('phone'), fingerprint = Array(32).fill('AB').join(':');
@@ -40,4 +40,12 @@ it('remembers what the computer said last, also that there is none, and survives
 it('leaves nothing behind when the browser is unpaired', () => {
   rememberLocalWay('one', parseLocalWay(address, ticket)); expect(localStorage.length).toBe(1);
   forgetLocalWays(); expect(localStorage.length).toBe(0); expect(localWay('one')).toBeNull();
+});
+
+it('says that a computer is too old for the own network, only where that is known', () => {
+  const none = { at: 0, step: 'no-address' } as const;
+  expect(localTryText(none, '0.30.142')).toBe('Without internet: this computer needs ftown 0.30.143 for that');
+  expect(localTryText(none, '0.30.143')).toMatch(/^Over this network: no address known yet \(/);
+  expect(localTryText(none)).toBe('Over this network: no address known yet. The computer needs ftown 0.30.143 or later for that');
+  expect(localTryText({ at: 0, step: 'no-answer' }, '0.30.142')).toMatch(/did not answer at its address/);
 });

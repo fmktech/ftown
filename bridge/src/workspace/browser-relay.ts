@@ -97,8 +97,8 @@ export function startBrowserRelay(options: Options) {
   };
   function attach(channel: RelayChannel, source: RelayClient) {
     if (client !== source || !endpoints.has(channel.peer)) { source.removePeer(channel.peer); return; }
-    // One more than a device may have sessions: the one that comes on top must be able to prove itself before anybody makes room for it.
-    const mux = new RelayStreamMux({ publish: data => channel.publish(data), maxInboundStreams: sessions.limits.sessionsPerMember + 1, accept(stream) {
+    // One more than a device may have sessions over the relay: the one that comes on top must be able to prove itself before anybody makes room for it.
+    const mux = new RelayStreamMux({ publish: data => channel.publish(data), maxInboundStreams: sessions.limits.sessionsPerMemberEachWay + 1, accept(stream) {
       const expect = endpoints.get(channel.peer);
       if (client !== source || !expect) stream.close();
       else { console.log(`[Bridge] Browser relay: stream opened by ${short(channel.peer)}`); sessions.accept(relayCarrier(stream), expect); }

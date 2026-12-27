@@ -9,6 +9,7 @@ import { CHECKING_AFTER_MS, WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { openDirectCarrier } from './direct-carrier';
+import { forgetLocalWays, rememberLocalWay } from './local-dial';
 
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
 
@@ -56,10 +57,12 @@ it('lists a fourth private-only bridge, then enables its browser route after a s
     dashboard.updateRoster({ ...roster, members, head: 'added', revision: 2 });
     expect(dashboard.snapshot()).toHaveLength(4);
     expect(dashboard.snapshot()[3]).toMatchObject({ label: 'Mac Studio', online: false, privateOnly: true });
+    rememberLocalWay(members[1].id, { port: 47001, fingerprint: Array(32).fill('AB').join(':'), addresses: ['192.168.1.20'], ticket: 'A'.repeat(43) });
     dashboard.updateRoster({ ...roster, members: [...members.slice(0, 3), { ...members[3], rendezvousGrantDigest: members[3].id }],
       head: 'granted', revision: 3 });
     expect(dashboard.snapshot()[3]).toMatchObject({ label: 'Mac Studio', online: false, privateOnly: false });
-  } finally { dashboard.dispose(); }
+    expect(dashboard.snapshot().map(computer => computer.nearby)).toEqual([false, true, false, false]);
+  } finally { dashboard.dispose(); forgetLocalWays(); }
 });
 
 it('keeps an expired bridge marked for passkey confirmation until a fresh unlock attaches', async () => {
@@ -119,9 +122,9 @@ it('uses the terminal connection that was opened over the direct one, and change
     await dashboard.attach(member, { snapshot: roster, close() {}, session: relay, authenticate: async () => direct } as unknown as DeviceConnection, new AbortController());
     await vi.advanceTimersByTimeAsync(1);
     carrier.resolve({ onInterrupted() {} } as never); await vi.advanceTimersByTimeAsync(1_000);
-    expect(direct.openSocket).toHaveBeenCalledOnce(); expect(dashboard.snapshot()[0].path).toBe('Encrypted relay');
+    expect(direct.openSocket).toHaveBeenCalledOnce(); expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Encrypted relay', nearby: false });
     opened.resolve(); await vi.advanceTimersByTimeAsync(1);
-    expect(dashboard.snapshot()[0].path).toBe('Direct connection');
+    expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Direct connection', nearby: true });
     dashboard.terminals.subscribeTerminal('s', 'air', { onScreen() {}, onOutput() {} }); await vi.advanceTimersByTimeAsync(1);
     expect(dashboard.terminals.getMode('s')).toBe('local'); expect(direct.openSocket).toHaveBeenCalledOnce();
     // Back on the page: typed input waits at once, and the line above the terminal says so if there is no quick answer.
