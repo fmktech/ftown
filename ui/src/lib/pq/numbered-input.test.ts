@@ -8,7 +8,7 @@ import type { DirectMessage, HeldInputView, TerminalDataHandlers, TerminalInputE
 import { KEEP_MS, MAX_KEPT_CHARS, REFUSED_MS } from '../direct-transport/input-writer';
 import { PeerInputs } from '../direct-transport/peer-inputs';
 import { FORGET_MS, HOLD_MS } from './held-input';
-import { WorkspaceTerminalTransport } from './workspace-terminal-transport';
+import { RUN_MS, WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 const S = 's1', B = 'b1';
 
@@ -162,7 +162,7 @@ it('a screen that was on its way does not send refused input or let new input ou
 it('a computer that has forgotten the writer: nobody can say, the person decides about the rest, and typing goes on', () => {
   const one = connect(); one.both(); type('a'); router.remove(B); type('b'); computer.writers = computer.fresh();
   const two = connect(); two.both(); expect(told()).toEqual(['lost']); expect(view).toMatchObject({ state: 'waiting', characters: 1 });
-  type('c', 'd'); two.both(); expect(computer.typed).toEqual(['c', 'd']); router.remove(B); type('e'); connect().both(); expect(told()).toEqual(['lost']); expect(computer.typed).toEqual(['c', 'd']);
+  rest(); type('c', 'd'); two.both(); expect(computer.typed).toEqual(['c', 'd']); router.remove(B); type('e'); connect().both(); expect(told()).toEqual(['lost']); expect(computer.typed).toEqual(['c', 'd']);
 });
 
 it('a terminal started anew under the same id gets nothing of the old one by itself', () => {
@@ -187,14 +187,14 @@ it('a computer with no room for another terminal takes its input without numbers
 });
 
 it('older text that waits stays in front, and what was not written goes before what was typed behind it', () => {
-  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; const two = connect(); two.both();
+  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; const two = connect(); two.both(); rest();
   type('x', 'y'); router.remove(B); expect(view).toMatchObject({ state: 'waiting', characters: 1, later: 2 }); type('z'); expect(view).toMatchObject({ later: 3 });
   const three = connect(); three.both(); expect(router.heldText(S)).toBe('A'); router.sendHeld(S); expect(router.heldText(S)).toBe('xyz'); router.sendHeld(S); three.both();
   expect(computer.typed.join('')).toBe('Axyz');
 });
 
 it('without anything typed behind it, it is a text of its own behind the older one, and the next keys join it', () => {
-  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; connect().both(); type('x'); router.remove(B);
+  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; connect().both(); rest(); type('x'); router.remove(B);
   const line = connect(); line.up(); line.down(2); router.remove(B); type('y'); connect().both(); router.sendHeld(S); expect(router.heldText(S)).toBe('xy');
 });
 
@@ -256,7 +256,7 @@ it('keys typed during a planned change are not put behind later ones when the ne
 
 it('keys typed during a planned change are not put behind later ones when older text waits too', async () => {
   const one = connect(); one.both(); type('a'); one.both(); router.remove(B); type('A'); computer.screen = 'other '; const two = connect(); two.both(); vi.advanceTimersByTime(300); two.both();
-  const change = router.handover(B, () => { connect(); }); two.up(); two.down(); await vi.advanceTimersByTimeAsync(0); type('c'); two.both(); await vi.advanceTimersByTimeAsync(0); await change;
+  const change = router.handover(B, () => { connect(); }); two.up(); two.down(); await vi.advanceTimersByTimeAsync(0); rest(); type('c'); two.both(); await vi.advanceTimersByTimeAsync(0); await change;
   router.setSilent(B, true); type('d'); await vi.advanceTimersByTimeAsync(5000); router.remove(B); connect().both(); expect(told()).toEqual(['unsent']);
   router.sendHeld(S); expect(router.heldText(S)).toBe('d');
 });
@@ -357,8 +357,8 @@ it('reports nothing when all of it had arrived before', () => {
 
 /** `A` waits, `B` was typed later and waits as well, and the line is good. */
 const twoTexts = () => {
-  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; const two = connect(); two.both(); type('x'); two.both(); router.remove(B); type('B'); const three = connect(); three.both();
-  expect(router.heldText(S)).toBe('A'); expect(view).toMatchObject({ characters: 1, later: 1 }); return three;
+  const one = connect(); one.both(); router.remove(B); type('A'); computer.screen = 'other '; const two = connect(); two.both(); rest(); type('x'); two.both(); router.remove(B); type('B'); const three = connect(); three.both();
+  expect(router.heldText(S)).toBe('A'); expect(view).toMatchObject({ characters: 1, later: 1 }); rest(); return three;
 };
 const texts = () => { const all: string[] = []; while (router.heldText(S)) { all.push(router.heldText(S)); router.discardHeld(S); } return all; };
 
@@ -467,26 +467,31 @@ it('whatever the lines do, the terminal gets the text once and in order, and the
 
 const size = (now: HeldInputView | null) => (now?.characters ?? 0) + (now?.later ?? 0);
 
+/** The person pauses: what is typed next does not belong to what was typed before. */
+function rest() { vi.setSystemTime(Date.now() + RUN_MS + 1); }
+
 /**
  * Here the person does not wait: types on while something waits, sends when they like, and looks at other sessions. Nothing may vanish without a word
  * or come twice. What was not confirmed when they left can still come later, with its note. A key typed past a waiting text overtakes it, as the person saw; all others keep their order.
  */
 it('whatever the person does, nothing is lost without a word or written twice', async () => {
-  const count = { left: 0, sent: 0, two: 0, lost: 0, none: 0, planned: 0 };
-  for (let seed = 1; seed <= 2500; seed++) {
+  const count = { left: 0, sent: 0, two: 0, lost: 0, none: 0, planned: 0, joined: 0, past: 0 };
+  for (let seed = 1; seed <= 4000; seed++) {
     const pick = random(seed + 500_000); computer = new Computer(); computer.screen = pick(2) ? '$ ' : null;
     router.dispose(); router = new WorkspaceTerminalTransport(); shows = null; view = null; events = []; back();
     // Also what is kept as a note for the time when they come back.
     const notes: string[] = [], inner = router as unknown as { inputNotices: { set(id: string, event: string): void } }, set = inner.inputNotices.set.bind(inner.inputNotices); inner.inputNotices.set = (id, event) => { notes.push(event); set(id, event); };
-    let line = connect(), n = 0, all = ''; const past = new Set<string>(); let changing = false; const old: Line[] = []; line.both();
+    let line = connect(), n = 0, all = ''; const past = new Set<string>(); let changing = false, last = '', at = 0; const old: Line[] = []; line.both();
     for (let step = 0; step < 60; step++) switch (pick(15)) {
-      case 0: case 1: case 2: { const key = String.fromCodePoint(0x4e00 + n++); all += key; const before = view as HeldInputView | null; type(key); if (before?.state === 'waiting' && size(view) === size(before)) past.add(key); break; }
+      case 0: case 1: case 2: { const key = String.fromCodePoint(0x4e00 + n++); all += key; if (!pick(3)) rest();
+        const before = view as HeldInputView | null, follows = !!last && Date.now() - at <= RUN_MS && !before?.later && router.heldText(S).endsWith(last); type(key); last = key; at = Date.now();
+        if (before?.state === 'waiting' && size(view) === size(before)) { past.add(key); count.past++; expect(follows, `seed ${seed}: ${key} cut off`).toBe(false); } else if (before?.state === 'waiting' && before.canSend) count.joined++; break; }
       case 3: line.up(1 + pick(3)); break;
       case 4: line.down(1 + pick(3)); break;
       case 5: line.both(); break;
       case 6: if (pick(2)) { router.remove(B); if (!pick(3)) computer.screen = computer.screen === null ? null : `${pick(3)} $ `; line = connect(); } break;
       case 7: vi.advanceTimersByTime(pick(1500)); break;
-      case 8: case 10: case 13: case 14: { const now = view as HeldInputView | null; if (now?.canSend) { count.sent++; if (now.later) count.two++; router.sendHeld(S); } break; }
+      case 8: case 10: case 13: case 14: { const now = view as HeldInputView | null; if (now?.canSend) { count.sent++; if (now.later) count.two++; router.sendHeld(S); last = ''; } break; }
       case 11: if (!changing) { changing = true; count.planned++; void router.handover(B, () => { old.push(line); line = connect(); }).finally(() => { changing = false; }); } await vi.advanceTimersByTimeAsync(0); break;
       case 12: { const before = old.at(-1); if (before) { before.up(1 + pick(3)); before.down(1 + pick(3)); } break; }
       case 9: if (!pick(3)) { count.left++; for (const key of all) if (!computer.typed.includes(key)) past.add(key); leave(); if (pick(2)) line.both(); if (!pick(4)) { router.remove(B); line = connect(); } back(); } break;
@@ -638,4 +643,14 @@ it('the trust of an earlier return does not last: input a lost line gives back w
   router.remove(B); computer = new Computer(); const two = connect(); two.both(); // updated meanwhile: now it numbers
   type('y', '\r'); router.remove(B); computer.screen = 'Delete all? '; const three = connect(); three.both(); await vi.advanceTimersByTimeAsync(0); three.both();
   expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 2 });
+});
+
+it('text that went by itself and came back is as old as when it was typed', () => {
+  const one = connect(); one.both(); type('a'); one.both(); router.remove(B); type('l'); rest(); const two = connect(); two.up(); two.down(); router.remove(B); computer.screen = 'other '; const three = connect(); three.both();
+  expect(view).toMatchObject({ state: 'waiting', characters: 1 }); type('y'); three.both(); expect(computer.typed).toEqual(['a', 'y']);
+});
+
+it('text sent with Send that comes back at once is still joined by the next key', () => {
+  const one = connect(); one.both(); router.remove(B); type('l'); computer.screen = 'other '; const two = connect(); two.both(); router.sendHeld(S); router.remove(B); computer.screen = 'third '; const three = connect(); three.both();
+  expect(view).toMatchObject({ state: 'waiting', characters: 1 }); type('s'); three.both(); expect(computer.typed).toEqual([]); expect(router.heldText(S)).toBe('ls');
 });

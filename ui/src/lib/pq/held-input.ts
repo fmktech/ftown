@@ -68,7 +68,9 @@ export class HeldInput {
   /** Earlier input was lost: what follows waits for the person. */
   private lost = false;
   private closed = false;
+  /** What is typed next begins a block of its own. `passed`: because something typed went to the terminal since. */
   private apart = false;
+  private passed = false;
   private full = false;
   /** The place of the next block. Places only grow, so they tell the typed order of blocks and of what was sent. */
   private nextPlace = 1;
@@ -101,13 +103,18 @@ export class HeldInput {
   text(): string { this.look(); return this.blocks[0]?.parts.join('') ?? ''; }
 
   /** Earlier input was lost, dropped or not sent. The rest of its line must not follow by itself: it waits, until `connected`. */
-  refuse(): void { this.lost = true; this.gap(); if (this.phase === 'holding') this.wait(); }
+  refuse(): void { this.lost = this.apart = true; if (this.phase === 'holding') this.wait(); }
 
   /** Nothing is held until `connected`: the person discarded it, or nothing typed before may reach this computer. */
   close(): void { this.closed = true; }
 
   /** Something typed took another way. */
-  gap(): void { this.apart = true; }
+  gap(): void { this.apart = this.passed = true; }
+
+  /** Whether text waits and nothing typed went past it since. */
+  get goesOn(): boolean { this.look(); return this.phase === 'waiting' && !this.isSending && !this.passed; }
+
+  get isSending(): boolean { return this.sending !== undefined; }
 
   /** Where input that is sent now belongs if it comes back: in front of the block typed next, or where it was held. */
   get place(): number { return this.sending ?? this.nextPlace; }
@@ -137,7 +144,7 @@ export class HeldInput {
     const at = this.index(span.from), next = this.blocks[at], joins = !cut && next?.place === span.to;
     const block = (joins ? next : this.create(span.from)).after(parts, span.from);
     this.blocks.splice(at, joins ? 1 : 0, block);
-    if (!next) this.apart = cut;
+    if (!next) { this.apart = cut; this.passed = false; }
     if (this.phase === 'waiting') { this.limit(Date.now() + FORGET_MS); this.report(); return true; }
     const trusting = this.quiet;
     this.phase = 'holding'; this.seen = screen; this.until = since + HOLD_MS;
@@ -163,7 +170,7 @@ export class HeldInput {
     }
     if (this.phase === 'idle') {
       this.seen = this.deps.screen();
-      this.blocks = [this.create()]; this.apart = false;
+      this.blocks = [this.create()]; this.apart = this.passed = false;
       this.phase = this.lost ? 'waiting' : 'holding';
       this.trusting = trusting; this.moved = false;
       if (this.phase === 'holding') this.limit(Date.now() + HOLD_MS);
@@ -186,7 +193,7 @@ export class HeldInput {
       this.apart = true;
     } else {
       this.seen = screen; this.phase = this.lost ? 'waiting' : 'holding'; this.trusting = false;
-      this.blocks = [this.create()]; this.apart = false;
+      this.blocks = [this.create()]; this.apart = this.passed = false;
       if (this.phase === 'holding') this.limit(since + HOLD_MS);
     }
     this.append(parts);
@@ -248,7 +255,7 @@ export class HeldInput {
   }
 
   private append(parts: string[]): void {
-    if (this.apart) { this.blocks.push(this.create()); this.apart = false; }
+    if (this.apart) { this.blocks.push(this.create()); this.apart = this.passed = false; }
     for (const part of parts) this.blocks.at(-1)!.add(part);
     if (this.phase === 'holding' && !this.trusting && this.blocks[0].stopKey) { this.wait(); return; }
     if (this.phase === 'waiting') this.limit(Date.now() + FORGET_MS);
