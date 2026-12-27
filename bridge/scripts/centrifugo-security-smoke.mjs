@@ -108,10 +108,10 @@ async function subscribe(client, channel, options = {}, onPublication) {
 }
 try {
   assert.equal(CENTRIFUGO_VERSION, 'v6.10.2');
-  const binary = await bounded(ensureHubBinary({ dataDir, fetchImpl: archive
+  const binary = await bounded(ensureHubBinary({ dataDir, signal: abort.signal, fetchImpl: archive
     ? async () => new Response(archive)
     : (url, init) => fetch(url, { ...init, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]) }),
-  }), 'verified binary download/extraction timeout', 40_000);
+  }), 'verified binary download/extraction timeout', 75_000); // half a minute of it is for pauses between tries
   assert.equal(await ensureHubBinary({ dataDir, fetchImpl: async () => { throw new Error('cache unexpectedly downloaded'); } }), binary, 'verified cache is reusable');
   const port = await freePort();
   await writeHubConfig(configPath, { port, secret });
