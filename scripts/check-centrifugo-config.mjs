@@ -63,7 +63,9 @@ export function expectedConfiguration(kind) {
       without_namespace: fly || legacy ? { allow_user_limited_channels: false, allow_publish_for_client: false, allow_subscribe_for_client: false } : defaults,
       namespaces: namespaces(fly || legacy),
     },
-    websocket: { message_size_limit: fly ? 1048576 : 33554432, compression: true, compression_min_size: 1024 },
+    websocket: { message_size_limit: fly ? 1048576 : 33554432, compression: true, compression_min_size: 1024,
+      // These two can stand on a network without a proxy. There one write to a slow line takes longer than the 1 s of Centrifugo, which then ended lines that still worked.
+      ...(kind === 'development' || legacy ? { write_timeout: '10s' } : {}) },
     log: { level: 'info' },
   };
   if (fly) Object.assign(config, {
@@ -96,6 +98,8 @@ export function checkConfigurations(root = process.cwd()) {
   for (const file of IMAGE_REFERENCES) {
     assert.ok(readFileSync(resolve(root, file), 'utf8').includes(CENTRIFUGO_IMAGE), `${file}: patched image pin drifted`);
   }
+  const version = CENTRIFUGO_IMAGE.split('@')[0];
+  for (const image of readFileSync(resolve(root, 'README.md'), 'utf8').match(/centrifugo\/centrifugo:[\w.-]+/g) ?? []) assert.equal(image, version, 'README.md: another Centrifugo than the one the configs are written for');
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   checkConfigurations();

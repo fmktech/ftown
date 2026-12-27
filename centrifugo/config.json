@@ -122,7 +122,8 @@
   "websocket": {
     "message_size_limit": 33554432,
     "compression": true,
-    "compression_min_size": 1024
+    "compression_min_size": 1024,
+    "write_timeout": "10s"
   },
   "log": {
     "level": "info"

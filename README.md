@@ -245,7 +245,7 @@ not reachable from the hosted browser or from a phone.
 
 - Bridge runtime with native ML-KEM support: Node.js 24.22.1 or later in the 24.x series, or Node.js 26.12.1 and later.
 - For self-hosting the dashboard: a PostgreSQL database (e.g., [Neon](https://neon.tech))
-- For self-hosting the dashboard: a [Centrifugo](https://centrifugal.dev) v5 server
+- For self-hosting the dashboard: a [Centrifugo](https://centrifugal.dev) v6 server
 - On bridge machines: install and authenticate whichever agent CLIs you plan to run. For Pi: `npm install -g @mariozechner/pi-coding-agent`, then run `pi` and `/login` (or provide a supported provider API key).
 
 With Oh My Pi (`omp`) on the bridge PATH, select **Oh My Pi (omp)** in the dashboard or create a session with the CLI.
@@ -318,7 +318,7 @@ This section is for running the dashboard and its services yourself. To use the 
 docker run -d --name centrifugo \
   -p 8000:8000 \
   -v $(pwd)/centrifugo/config.json:/centrifugo/config.json \
-  centrifugo/centrifugo:v5
+  centrifugo/centrifugo:v6.10.2
 ```
 
 ### 2. UI
@@ -470,7 +470,7 @@ psql postgresql://ftown:changeme@localhost:5432/ftown -f ui/schema.sql
 
 **3. Start Centrifugo:**
 
-Edit `centrifugo/config.json` — replace `token_hmac_secret_key` and `api_key` with your generated secrets. Update `allowed_origins` to include your LAN IP:
+Edit `centrifugo/config.json` — replace `client.token.hmac_secret_key` and `http_api.key` with your generated secrets. Update `client.allowed_origins` to include your LAN IP:
 
 ```json
 "allowed_origins": ["http://192.168.1.100:3000"]
@@ -480,7 +480,7 @@ Edit `centrifugo/config.json` — replace `token_hmac_secret_key` and `api_key` 
 docker run -d --name centrifugo \
   -p 8000:8000 \
   -v $(pwd)/centrifugo/config.json:/centrifugo/config.json \
-  centrifugo/centrifugo:v5
+  centrifugo/centrifugo:v6.10.2
 ```
 
 **4. Start the UI:**
@@ -657,7 +657,7 @@ CLI commands for sessions, mail and human-input requests.
 
 ```bash
 # Terminal 1: Centrifugo
-docker run -p 8000:8000 -v $(pwd)/centrifugo/config.json:/centrifugo/config.json centrifugo/centrifugo:v5
+docker run -p 8000:8000 -v $(pwd)/centrifugo/config.json:/centrifugo/config.json centrifugo/centrifugo:v6.10.2
 
 # Terminal 2: UI
 cd ui && npm run dev
