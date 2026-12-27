@@ -1,7 +1,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ENVELOPE_BYTES, LinePace, MOST_BYTES, sealedBytes, START_BYTES, WAITING_BYTES } from './line-pace.js';
-import { PacedOutput } from './paced-output.js';
+import { ASK_EVERY_MS, PacedOutput } from './paced-output.js';
 
 const KB = 1000, MB = 1_000_000;
 type Line = { speed: number; rtt: number; then?: { at: number; speed: number }; silent?: boolean };
@@ -254,13 +254,13 @@ it('what was measured long ago does not count: a line that has turned slow is kn
   carry(400 * KB, 20 * KB); assert.equal(pace.slow, true);
 });
 
-it('however fast a line is, the page is asked 25 times a second at most, and nothing stands still between two questions', () => {
+it('however fast a line is, the page is asked every 60 ms at most, and nothing stands still between two questions', () => {
   for (const rtt of [1, 30]) {
     const w = world({ speed: 100 * MB, rtt }); let expected = 0;
     for (let ms = 1000; ms < 11_000; ms += 5) w.at(ms, () => { expected += 10_000; w.print('x'.repeat(10_000)); }); // 2 MB a second
     w.run();
     assert.equal(w.seen.skips, 0); assert.equal(w.text().length, expected);
-    assert.ok(w.seen.pings <= 10 * 25 + 5, String(w.seen.pings));
+    assert.ok(w.seen.pings <= 10_000 / ASK_EVERY_MS + 5, String(w.seen.pings));
     assert.ok(w.seen.age <= 200, String(w.seen.age));
   }
 });
