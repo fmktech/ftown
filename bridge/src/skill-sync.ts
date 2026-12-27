@@ -617,7 +617,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       const isOn = (list: 'all' | readonly string[], home: readonly string[]) => list === 'all' || home.some(id => list.includes(id));
       // Neither on the page nor chosen by name. Without a page, a person has said it for everybody whom they did not name.
       const seen = saw ? whole([bridgeId, ...saw.shows.flat(), ...chosen?.on.flatMap(entry => entry.for) ?? []]) : [];
-      const near = saw ? placesOf(concern.named).filter(home => !home.some(id => seen.includes(id))) : [], far = saw ? placesOf(concern.heard).filter(home => !home.some(id => concern.named.includes(id))) : [];
+      const near = saw ? placesOf(concern.named).filter(home => !home.some(id => seen.includes(id))) : [], far = saw ? placesOf(concern.heard).filter(home => !home.some(id => concern.named.includes(id) || seen.includes(id))) : [];
       const unseen = (homes: string[][], why: string) => new SkillRefused(`${why}. This page does not show ${homes.map(home => home.map(nameOf).join(' and ')).join(', ')}. Open a page that does, or choose with ftown skills share on the command line. A computer that is gone for good: take it off the list, or end its pairing`);
       const lost = shared && choiceOfVersion(own).kind === 'lost', plain = request.action === 'share' && (request.harnesses !== undefined || request.accounts !== undefined);
       if (chosen && lost) {

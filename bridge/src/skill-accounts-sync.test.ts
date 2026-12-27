@@ -645,6 +645,25 @@ test('a lost choice, said for every computer by name: nobody is reported as not 
   assert.equal(plan.sync?.unshown, undefined);
 });
 
+test('a computer that is known only from the history: chosen by name it is not reported as not shown, by a page or the command line', async t => {
+  for (const lost of [true, false]) {
+    const { A, B, C, gone, away, rounds } = await net(t, 'A', 'B', 'C');
+    gone.add('A C').add('C A');
+    await A.share('all', on({ A: claude('default') }, everybody));
+    await rounds();
+    await C.edit('two');
+    await rounds();
+    if (lost) {
+      away.add('B').add('C');
+      await A.restart(async () => { const file = join(A.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
+    }
+    const named = { action: 'share' as const, ...on({ A: claude('default', 'work'), B: claude('client'), C: claude('home') }, none) };
+    assert.equal(await unshown(A, { ...named, shows: ['A', 'B'] }), undefined, 'chosen by name on the page');
+    assert.equal(await unshown(A, named), undefined, 'on the command line');
+    assert.equal((await unshown(A, { action: 'share', chosen: { later: none, on: named.chosen!.on.slice(0, 2) }, shows: ['A', 'B'] }) as Array<{ more: number }>)[0].more, 1, 'not chosen: told');
+  }
+});
+
 test('two lists grow apart: a choice for later computers does not take the skill from one that only the other one knows', async t => {
   const { A, B, C, gone, away, rounds } = await net(t, 'A', 'B', 'C');
   gone.add('A C').add('C A');
