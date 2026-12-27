@@ -762,8 +762,10 @@ program
       writers: inputWriters,
       onResize: (sid, cols, rows) => { handleClientResize(sid, cols, rows); },
       onAttach: attachDirectScreen,
+      onCatchUp: (sid, deliver) => terminalOutput.catchUp(sid, deliver),
       onCommand: { dispatch: message => serveDirectCommand(message), get observer() { return updateEffects; } },
     });
+    terminalManager.onEnding = sessionId => loopbackServer.sessionEnding(sessionId);
     // Fixed-address rung: a browser that remembers this bridge's address, port and certificate connects with no signaling at
     // all, so a bridge on the same network or VPN stays reachable without the relay. Connections land in the same peer manager,
     // where the encrypted hello decides what they may do. FTOWN_DIRECT_ADDRESS=0 turns the listener off.
