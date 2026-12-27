@@ -67,7 +67,7 @@ it("uses an earlier version only after a yes that names its scripts and computer
   expect(dialog.queryByText("Who gets it?")).toBeNull();
   fireEvent.click(dialog.getByRole("button", { name: "Use this version" }));
   await dialog.findByText("Shared");
-  expect(requests.find(request => request.expect)).toEqual({ bridgeId: "a", name: "pdf", action: "share", backup: "5/shared", expect: "d".repeat(64) });
+  expect(requests.find(request => request.expect)).toEqual({ bridgeId: "a", name: "pdf", action: "share", backup: "5/shared", expect: "d".repeat(64), saw: { mark: null, shows: expect.arrayContaining([["a"]]) } });
 });
 
 it("shows five, then all", async () => {

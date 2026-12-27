@@ -332,6 +332,8 @@ it("somebody changed it since the window opened: shows how it is now, keeps the 
   expect(box(dialog, "Claude on Laptop", "Private").checked).toBe(true);
   await waitFor(() => expect(box(dialog, "Claude on Studio", "Default").checked).toBe(true));
   await waitFor(() => expect(dialog.getByRole("button", { name: /^(Save|Share|Move)$/ }).getAttribute("aria-disabled")).toBe("false"));
+  // Still only the first one: the yes was not carried over to the new plan.
+  expect(requests.filter(request => request.expect)).toHaveLength(1);
   fireEvent.click(dialog.getByRole("button", { name: /^(Save|Share|Move)$/ }));
   await waitFor(() => expect(requests.filter(request => request.expect)).toHaveLength(2));
   expect(last(requests)).toMatchObject({ chosen: { on: [{ for: ["a"] }] } });
