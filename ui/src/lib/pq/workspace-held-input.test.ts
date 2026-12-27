@@ -278,3 +278,29 @@ it("leaves the rest to the person when such a silence lasts longer than the chan
   next.handlers.onScreen("question 1"); router.setSilent("b", false); next.settled[0](true); await vi.advanceTimersByTimeAsync(0); term.draw();
   expect(next.sent).toEqual([]); expect(term.events).toContain("unsent"); expect(term.view).toMatchObject({ state: "waiting", characters: 1 });
 });
+
+/** The line falls silent during a planned change: keys typed before that wait for the new connection, keys typed after it are held. */
+async function silenceInAChange(screen: string, before: () => void, after: () => void) {
+  const next = connection(); let settle!: (value: boolean) => void, calls = 0;
+  Object.assign(first.api, { inputSettled: () => calls++ ? new Promise<boolean>(done => { settle = done; }) : Promise.resolve(true) });
+  const change = router.handover("b", () => { router.add("b", next.api); }); await vi.advanceTimersByTimeAsync(0);
+  before(); router.setSilent("b", true); after();
+  settle(true); await vi.advanceTimersByTimeAsync(0); await change;
+  next.handlers.onScreen(screen); term.draw(); await vi.advanceTimersByTimeAsync(0); term.draw();
+  return next;
+}
+
+it("keys typed before and after a silence in a planned change keep their order on the same screen", async () => {
+  const next = await silenceInAChange("question 1", () => type("l"), () => type("s", "\r"));
+  expect([first.sent, next.sent]).toEqual([[], ["l", "s", "\r"]]); expect(term.view).toBeNull(); expect(term.events).not.toContain("unsent");
+});
+
+it("on another screen they wait together, in that order", async () => {
+  const next = await silenceInAChange("question 2", () => type("l"), () => type("s"));
+  expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("ls"); router.sendHeld("s"); expect(next.sent.join("")).toBe("ls");
+});
+
+it("a stop key pressed after a return, in a planned change, stays before the text typed after it", async () => {
+  const next = await silenceInAChange("question 1", () => { router.setSilent("b", true, true); type("\x03"); }, () => type("l"));
+  expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("\x03l"); expect(term.view).toMatchObject({ state: "waiting", key: "Ctrl-C" });
+});

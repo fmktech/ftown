@@ -477,6 +477,12 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (shown && (!shown.held.view || handover.ready.has(id))) shown.planned = owner;
     const mine = handover.held.filter(input => input.id === id);
     handover.held = handover.held.filter(input => input.id !== id);
+    // Typed before what is held since the line fell silent: it goes in front of that, and both wait for the screen.
+    const first = handover.first.get(id), typed = mine.filter(input => input.typed ?? isTypedInput(input.data));
+    if (shown?.held.view?.state === 'holding' && first && typed.length) {
+      const from = typed.reduce((least, { place }) => Math.min(least, place ?? least), Infinity);
+      if (shown.held.takeBack(typed.map(input => input.data), first.screen, first.at, false, false, { from, to: from })) { shown.planned = undefined; return; }
+    }
     for (const input of mine) this.sendAgain(input);
   }
 
