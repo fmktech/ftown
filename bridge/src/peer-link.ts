@@ -12,7 +12,7 @@ import { privateHost } from './peer-lan-address.js';
 import { FrameAssembler, MAX_MESSAGE_CHARS, frameMessage } from './direct-transport/framing.js';
 import type { PeerForwarder } from './peer-forward.js';
 import type { PortForwarder } from './port-forward.js';
-import { retainChannel } from './webrtc-channels.js';
+import { closeChannel, retainChannel, retainReceivedChannel } from './webrtc-channels.js';
 
 export { FrameAssembler, frameMessage };
 
@@ -358,7 +358,7 @@ class PeerLink {
       ...(raw.sendMessageBinary ? { sendMessageBinary: (message: Buffer) => raw.sendMessageBinary!(message) } : {}),
       ...(raw.bufferedAmount ? { bufferedAmount: () => raw.bufferedAmount!() } : {}),
       isOpen: () => raw.isOpen(),
-      close: () => raw.close(),
+      close: () => closeChannel(raw),
       onOpen: cb => {
         openListener = cb;
         raw.onOpen(() => { this.rawOpened = true; openListener?.(); });
@@ -371,7 +371,7 @@ class PeerLink {
   }
 
   bind(raw: LinkDataChannel, server: boolean, tls: NegotiatedTls | undefined): void {
-    if (this.dc || this.closed) { try { raw.close(); } catch { /* gone */ } return; }
+    if (this.dc || this.closed) { closeChannel(raw); return; }
     this.protection = tls ? (tls.requireMlDsa ? 'pinned-pq-tls' : 'hybrid-tls') : 'classical';
     this.remoteFingerprint = tls?.peerFingerprint;
     if (!this.permitted) { this.refused = true; this.close(); return; }
@@ -1117,7 +1117,7 @@ export class PeerLinks {
     } finally {
       if (link && !link.isOpen) {
         // A channel that was never bound reports its end only if it is closed itself.
-        try { channel?.close(); } catch { /* gone */ }
+        if (channel) closeChannel(channel);
         link.close();
       }
     }
@@ -1139,7 +1139,7 @@ export class PeerLinks {
     const link = new PeerLink(this, pc, peer, pairId, 'webrtc');
     this.links.add(link);
     try {
-      pc.onDataChannel(dc => { retainChannel(dc); link.bind(dc, true, tls); });
+      pc.onDataChannel(dc => { retainReceivedChannel(dc); link.bind(dc, true, tls); });
       const gathered = this.gathered(link);
       pc.setRemoteDescription(publicIce ? remote.sdp : retainPrivateHosts(remote.sdp), 'offer');
       const answer = await gathered;
