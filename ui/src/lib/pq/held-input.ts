@@ -15,6 +15,7 @@ const LOOK_MS = 5_000;
  * nobody can say what they would hit, and a command before one must not run without the key that was to stop it.
  */
 const STOP_KEYS: ReadonlyMap<string, string> = new Map([['\x03', 'Ctrl-C'], ['\x04', 'Ctrl-D'], ['\x1a', 'Ctrl-Z'], ['\x1c', 'Ctrl-\\'], ['\x1b', 'Esc']]);
+export const isStopKey = (data: string) => !!data && [...data].every(key => STOP_KEYS.has(key));
 
 /** What was typed without a gap: nothing typed in between went to the terminal, was lost or did not fit. */
 class Block {
@@ -39,7 +40,7 @@ class Block {
     if (!data) return;
     this.parts.push(data);
     this.size += data.length;
-    if ([...data].every(key => STOP_KEYS.has(key))) this.stopKey ??= STOP_KEYS.get(data[0]);
+    if (isStopKey(data)) this.stopKey ??= STOP_KEYS.get(data[0]);
     for (const key of data) {
       this.characters++;
       if (key === '\r' || (key === '\n' && this.last !== '\r')) this.breaks++;

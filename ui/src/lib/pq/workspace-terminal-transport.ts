@@ -3,7 +3,7 @@ import type {
 } from '../direct-transport/contract';
 import { isTypedInput } from '../direct-transport/input-confirmation';
 import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
-import { HeldInput } from './held-input';
+import { HeldInput, isStopKey } from './held-input';
 import { InputNotices } from './input-notices';
 
 type ModeListener = Parameters<TerminalTransportApi['onModeChange']>[0];
@@ -94,8 +94,11 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private shown = new Map<string, Shown>();
   /** By session, for as long as its terminal is on the page. */
   private writers = new Map<string, InputWriter>();
-  /** Bridges whose connection stands but is silent: it may come back or be replaced. */
-  private silent = new Map<string, object>();
+  /**
+   * Bridges whose connection stands but is silent: it may come back or be replaced. `alive`: nothing speaks against it, the page was only
+   * away. The terminals in it took input until then.
+   */
+  private silent = new Map<string, { alive?: Set<string> }>();
   private disposed = false;
 
   add(bridgeId: string, transport: TerminalTransportApi): void {
@@ -270,13 +273,19 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   /**
    * True: the connection is silent, so input is held from now on. False: the same connection answered again. `returned`: it is probably
    * alive, but nothing has proved that since the page was away. Then a key that stops something must not wait, and where input is numbered it
-   * goes out: on a dead connection it is not lost. Only for a computer that does not number it, it is held.
+   * goes out: on a dead connection it is not lost. Only for a computer that does not number it, text is held; a key that stops something
+   * goes at once if nothing waits before it.
    */
   setSilent(bridgeId: string, silent: boolean, returned = false): void {
     const transport = this.bridges.get(bridgeId)?.transport;
     if (!transport) return;
     if (silent && returned && [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || this.writers.get(id)?.numbers)) return;
-    if (silent) { this.silent.set(bridgeId, {}); this.unready(bridgeId); return; }
+    if (silent) {
+      // Away once more before the answer: `ready` is gone, but it is still the same connection.
+      const alive = returned ? new Set([...this.shown].filter(([id, shown]) => shown.bridgeId === bridgeId && this.isReady(id, shown)).map(([id]) => id)) : undefined;
+      for (const id of (returned && this.silent.get(bridgeId)?.alive) || []) alive!.add(id);
+      this.silent.set(bridgeId, { alive }); this.unready(bridgeId); return;
+    }
     const silence = this.silent.get(bridgeId);
     if (!silence) return;
     // Output that waited may have changed the screen. It arrives before this answer.
@@ -508,7 +517,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     // Input of a planned change keeps its order there. What is held already goes first.
     const change = this.handoverOf(id);
     const planned = shown && shown.held.view?.state !== 'holding' && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
-    if (shown && !this.disposed && !opening && !planned && !this.isReady(id, shown)) {
+    const stops = shown && isStopKey(data) && !shown.held.view && !!this.silent.get(shown.bridgeId)?.alive?.has(id);
+    if (shown && !this.disposed && !opening && !planned && !stops && !this.isReady(id, shown)) {
       if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
       return;
     }

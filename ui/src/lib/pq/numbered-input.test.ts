@@ -519,6 +519,49 @@ it('a computer that does not number input gets nothing after a return until it h
   router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both(); expect(computer.typed).toEqual(['l', 's']); expect([view, told()]).toEqual([null, []]);
 });
 
+it.each([['Esc', '\x1b'], ['Ctrl-C', '\x03'], ['Ctrl-D', '\x04'], ['Ctrl-Z', '\x1a'], ['Ctrl-\\', '\x1c']])('a computer that does not number input gets a stop key at once after a return, each time: %s', async (_name, key) => {
+  computer.numbers = false; const one = connect(); one.both();
+  for (let i = 1; i <= 5; i++) {
+    router.setSilent(B, true, true); type(key); one.up(); expect(computer.typed).toHaveLength(i); expect(view).toBeNull();
+    if (i % 2) { router.setSilent(B, true, true); type(key); one.up(); expect(computer.typed.splice(i)).toEqual([key]); } // back once more before the answer
+    one.both(); router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both();
+  }
+  expect(computer.typed).toEqual(Array(5).fill(key)); expect([view, told()]).toEqual([null, []]);
+});
+
+it('a stop key does not pass text that waits, and text after it is held as before', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('\x1b'); type('l', 's'); type('\x03'); one.up();
+  expect(computer.typed).toEqual(['\x1b']); expect(router.heldText(S)).toBe('ls\x03');
+  router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both(); expect(computer.typed).toEqual(['\x1b']); expect(view).toMatchObject({ state: 'waiting', key: 'Ctrl-C' });
+  router.sendHeld(S); one.both(); expect(computer.typed.join('')).toBe('\x1bls\x03');
+});
+
+it.each([['an arrow key', '\x1b[A'], ['Alt and a letter', '\x1bb'], ['a paste with Esc in it', 'a\x1b']])('only a stop key alone goes at once after a return: %s', (_name, keys) => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type(keys); one.up(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'holding' });
+});
+
+it('a stop key that went into a dead line after a return is told, and the text after it waits for the person', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('\x1b'); type('l', 's'); expect(told()).toEqual([]);
+  router.remove(B); expect(told()).toEqual(['lost']); const two = connect(); two.both(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 2 });
+});
+
+it('a stop key is held when the line is known to be silent, or was so before the return, or was not ready yet', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); router.setSilent(B, true); type('\x1b'); one.up(); expect(computer.typed).toEqual([]);
+  router.discardHeld(S); router.setSilent(B, true, true); type('\x1b'); one.up(); expect(computer.typed).toEqual([]);
+  router.discardHeld(S); router.remove(B); const two = connect(); two.up(); router.setSilent(B, true, true); type('\x1b'); two.up(); expect(computer.typed).toEqual([]);
+});
+
+it('a stop key is held on a line that fell silent while the person looked at it', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true); type('\x1b'); one.up(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ key: 'Esc' });
+});
+
+it('a stop key pressed after a return while the connection changes as planned goes by itself, once', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); let two: Line | undefined;
+  const change = router.handover(B, () => { two = connect(); }); type('\x1b');
+  for (let i = 0; i < 4; i++) { one.both(); two?.both(); await vi.advanceTimersByTimeAsync(0); }
+  await change; two!.both(); expect(computer.typed).toEqual(['\x1b']); expect([view, told()]).toEqual([null, []]);
+});
+
 it('holds after a return as soon as the browser itself reports the line as silent', () => {
   const one = connect(); one.both(); router.setSilent(B, true, true); type('l'); router.setSilent(B, true); type('s'); one.both(); expect(computer.typed).toEqual(['l']); expect(view).toMatchObject({ characters: 1 });
 });

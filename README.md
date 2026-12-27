@@ -631,7 +631,8 @@ program in it.
 
 When you come back to the page, ftown first checks that the connection is still alive. If that takes
 longer than half a second, the header says "Checking connection". You can type at once. For computers
-before 0.30.139 your typing waits until the answer is there, and Ctrl-C and Esc then need **Send**.
+before 0.30.139 text waits until the answer is there. Ctrl-C and Esc go at once if nothing waits before them;
+otherwise they wait with that text for **Send**.
 
 What the terminal has not taken, and what you type while its computer is not connected, is
 held for up to 10 seconds. It is sent by itself when the terminal comes back with exactly
