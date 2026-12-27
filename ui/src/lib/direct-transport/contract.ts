@@ -16,7 +16,14 @@ export interface TerminalDataHandlers extends TerminalDataEvents {
   onInputEvent?: (event: TerminalInputEvent) => void;
   /** Numbers what the terminal sends, across connections. */
   writer?: InputWriter;
+  /**
+   * Whether typed input waits for a screen or for its confirmation. Asked when the attach goes out: then the screen has to come as the
+   * computer has it now, so that it can be compared with the one the person typed for, and a new size is said only after it.
+   */
+  inputPending?: () => boolean;
 }
+
+export interface TerminalSize { cols: number; rows: number }
 
 /** Never carries the input itself, so that it can be kept in page state. `waiting`: it is sent only when the person says so. */
 export interface HeldInputView {
@@ -82,6 +89,8 @@ export interface TerminalTransportApi {
     sessionId: string,
     bridgeId: string,
     handlers: TerminalDataHandlers,
+    /** The size of the terminal on the page, said before the screen is asked for. Leave it out while the terminal is hidden. */
+    size?: TerminalSize,
   ): () => void;
   /** `typed` false: the terminal made this input itself, for example out of scrolling, so nobody misses it. Default: judged by its content. */
   sendInput(sessionId: string, data: string, typed?: boolean): void;

@@ -14,6 +14,7 @@ import {
   type TerminalDataHandlers,
   type TerminalTransportApi,
   type TerminalTransportMode,
+  type TerminalSize,
 } from './contract';
 import { isTypedInput } from './input-confirmation';
 import {
@@ -249,12 +250,6 @@ interface LadderCtx {
   aborted(): boolean;
 }
 
-/** Buffered resize while a session is still on the ladder — latest wins. */
-interface PendingResize {
-  cols: number;
-  rows: number;
-}
-
 /** Outbound frame on the centrifugo terminal-input channel (existing wire shapes). */
 type OutboundInputFrame =
   | { type: 'input'; data: string }
@@ -303,7 +298,7 @@ interface SessionEntry {
   /** Whether a person typed any of it. */
   pendingTyped: boolean;
   /** Latest resize buffered while the ladder runs; coalesced to newest only. */
-  pendingResize: PendingResize | null;
+  pendingResize: TerminalSize | null;
   /**
    * During an upgrade switchover (T3), the freshly-attached-but-not-yet-active
    * peer. Non-null only between attaching over the new peer and its arriving
@@ -438,6 +433,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     sessionId: string,
     bridgeId: string,
     handlers: TerminalDataHandlers,
+    size?: TerminalSize,
   ): () => void {
     if (this.disposed) return () => {};
 
@@ -461,7 +457,7 @@ export class HybridTerminalTransport implements TerminalTransportApi {
       pendingInput: [],
       pendingInputChars: 0,
       pendingTyped: false,
-      pendingResize: null,
+      pendingResize: size ?? null,
       pendingSwitchPeer: null,
       switchWatchdog: null,
       outQueue: [],
@@ -1562,6 +1558,8 @@ export class HybridTerminalTransport implements TerminalTransportApi {
     if (entry.disposed) return;
     entry.direct = true;
     entry.reason = null;
+    // The computer handles both in this order, so the screen it stored is laid out for this page before it is sent.
+    if (!entry.handlers.inputPending?.()) this.flushResize(entry);
     // Bridge replies to attach with a `screen` frame before any `output` (R1).
     peer.attach(entry.sessionId, {
       onScreen: (data) => entry.handlers.onScreen(data),
@@ -1659,16 +1657,20 @@ export class HybridTerminalTransport implements TerminalTransportApi {
 
   /** Flush the buffered latest-resize then queued input, exactly once, onto the active path. */
   private flushPending(entry: SessionEntry): void {
-    const resize = entry.pendingResize;
     const input = entry.pendingInput;
     const typed = entry.pendingTyped;
     entry.pendingTyped = false;
-    entry.pendingResize = null;
     entry.pendingInput = [];
     entry.pendingInputChars = 0;
 
-    if (resize) this.dispatchResize(entry, resize.cols, resize.rows);
+    this.flushResize(entry);
     for (const data of input) this.dispatchInput(entry, data, typed);
+  }
+
+  private flushResize(entry: SessionEntry): void {
+    const size = entry.pendingResize;
+    entry.pendingResize = null;
+    if (size) this.dispatchResize(entry, size.cols, size.rows);
   }
 
   private dispatchInput(entry: SessionEntry, data: string, typed: boolean): void {

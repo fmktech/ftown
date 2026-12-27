@@ -1023,7 +1023,7 @@ describe('HybridTerminalTransport — pre-attach input/resize buffering', () => 
     transport.sendInput('session-1', 'b');
   }
 
-  it('flushes latest resize then queued input in order to the peer after attach; nothing before', async () => {
+  it('says the latest size, attaches, then sends queued input; nothing before', async () => {
     const { transport } = makeTransport((opts) => new DeferredFakePeer(opts.bridgeId));
 
     bufferWhileConnecting(transport);
@@ -1039,11 +1039,58 @@ describe('HybridTerminalTransport — pre-attach input/resize buffering', () => 
 
     // The latest size only, never a made-up one in between.
     expect(peer.events).toEqual([
-      { kind: 'attach', sessionId: 'session-1' },
       { kind: 'resize', sessionId: 'session-1', cols: 100, rows: 40 },
+      { kind: 'attach', sessionId: 'session-1' },
       { kind: 'input', sessionId: 'session-1', data: 'a' },
       { kind: 'input', sessionId: 'session-1', data: 'b' },
     ]);
+  });
+
+  describe('the size of a terminal that is opened', () => {
+    const attach = { kind: 'attach', sessionId: 'session-1' }, size = (cols: number, rows: number) => ({ kind: 'resize', sessionId: 'session-1', cols, rows });
+    /** Another session of the same computer is open already, so there is a connection. */
+    async function connected() {
+      const { transport } = makeTransport((opts) => new DeferredFakePeer(opts.bridgeId));
+      transport.subscribeTerminal('other', 'bridge-1', handlers());
+      const peer = DeferredFakePeer.instances.at(-1)!;
+      peer.settleConnect('resolve');
+      await flush();
+      peer.events.length = 0;
+      return { transport, peer };
+    }
+
+    it('is said before the screen is asked for', async () => {
+      const { transport, peer } = await connected();
+      transport.subscribeTerminal('session-1', 'bridge-1', handlers(), { cols: 100, rows: 40 });
+      expect(peer.events).toEqual([size(100, 40), attach]);
+    });
+
+    it('is not made up when the terminal has none yet', async () => {
+      const { transport, peer } = await connected();
+      transport.subscribeTerminal('session-1', 'bridge-1', handlers());
+      expect(peer.events).toEqual([attach]);
+    });
+
+    it('is the one it has when the connection comes, not the one it was opened with', async () => {
+      const { transport } = makeTransport((opts) => new DeferredFakePeer(opts.bridgeId));
+      transport.subscribeTerminal('session-1', 'bridge-1', handlers(), { cols: 80, rows: 24 });
+      transport.sendResize('session-1', 100, 40);
+      const peer = DeferredFakePeer.instances.at(-1)!;
+      peer.settleConnect('resolve');
+      await flush();
+      expect(peer.events).toEqual([size(100, 40), attach]);
+    });
+
+    it('follows the attach while typed text waits, asked at the moment the attach goes out', async () => {
+      const { transport } = makeTransport((opts) => new DeferredFakePeer(opts.bridgeId));
+      let waits = false;
+      transport.subscribeTerminal('session-1', 'bridge-1', { ...handlers(), inputPending: () => waits }, { cols: 80, rows: 24 });
+      waits = true; // typed after the terminal was opened
+      const peer = DeferredFakePeer.instances.at(-1)!;
+      peer.settleConnect('resolve');
+      await flush();
+      expect(peer.events).toEqual([attach, size(80, 24)]);
+    });
   });
 
   it('flushes latest resize then queued input onto terminal-input:* when the ladder ends at centrifugo', async () => {

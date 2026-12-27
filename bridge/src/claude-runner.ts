@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 
 import type { IPty } from 'node-pty';
 
+import { isTerminalSize } from './terminal-size.js';
 import {
   TMUX_SOCKET_NAME,
   createTmuxSession,
@@ -160,7 +161,7 @@ export class ProcessRunner extends EventEmitter<ProcessRunnerEvents> {
   }
 
   resize(sessionId: string, cols: number, rows: number): boolean {
-    if (!/^[A-Za-z0-9_-]{1,200}$/.test(sessionId) || !Number.isSafeInteger(cols) || !Number.isSafeInteger(rows) || cols < 1 || rows < 1) return false;
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(sessionId) || !isTerminalSize(cols, rows)) return false;
     const proc = this.activeProcesses.get(sessionId);
     const generation = this.generations.get(sessionId);
     if (generation?.stopping || generation?.detachOnly) return false;
