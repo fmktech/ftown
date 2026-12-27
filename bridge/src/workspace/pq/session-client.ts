@@ -41,6 +41,8 @@ export interface SessionSocket {
 export interface BrowserSession {
   readonly view: View & { leaseUntil: number };
   readonly unlockState: UnlockState;
+  /** When something last came from this very computer, opened and proven by the encryption; also a part of a long answer. */
+  readonly heardAt: number;
   unlock(assert: (challenge: Uint8Array) => Promise<{ credentialId: string; assertion: PasskeyAssertion }>): Promise<UnlockState>;
   /** Reuse an existing passkey confirmation. False means a fresh passkey confirmation is required. */
   resumeUnlock(receipt: WorkspaceUnlockReceipt, legacyReceipt?: WorkspaceUnlockReceipt): Promise<boolean>;
@@ -82,7 +84,9 @@ class TlsChannel {
   #established = false;
   #closed = false;
   #closeListeners: ((error?: Error) => void)[] = [];
+  heardAt = Date.now();
   onOpen: () => void = () => {};
+  onHeard: () => void = () => {};
   onMessage: (message: Record<string, unknown>) => void = () => {};
 
   constructor(tls: TlsEngine, pins: TlsPins, carrier: ByteCarrier) {
@@ -177,6 +181,8 @@ class TlsChannel {
         this.onOpen();
       }
       for (const plaintext of this.#engine.read()) {
+        this.heardAt = Date.now();
+        this.onHeard();
         for (const message of this.#decoder.push(plaintext)) {
           if (this.#closed) return;
           this.onMessage(message);
@@ -234,6 +240,8 @@ export function connectBrowserSession(options: {
   const pings = new Map<string, ReturnType<typeof deferred<void>>>();
   let nextOffer = 1, nextPing = 1;
   let awaitingHeartbeat = false;
+  // The answer to a heartbeat can wait behind a long answer on a slow line, so every part of that one counts too.
+  channel.onHeard = () => { awaitingHeartbeat = false; };
   const lockedListeners: (() => void)[] = [];
   const closeListeners: ((error?: Error) => void)[] = [];
   let keepalive: ReturnType<typeof setInterval> | undefined;
@@ -304,7 +312,6 @@ export function connectBrowserSession(options: {
       return;
     }
     const message = parseServerSession(raw);
-    awaitingHeartbeat = false;
     switch (message.t) {
       case 'roster': {
         if (!roster) return violation();
@@ -426,6 +433,7 @@ export function connectBrowserSession(options: {
   const session: BrowserSession = {
     get view() { return bridgeView; },
     get unlockState() { return unlockState; },
+    get heardAt() { return channel.heardAt; },
     async unlock(assert) {
       if (channel.closed) throw new SessionClosed('Session closed');
       if (unlockState.unlocked) return unlockState;

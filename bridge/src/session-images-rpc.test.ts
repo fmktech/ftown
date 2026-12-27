@@ -79,17 +79,27 @@ test('sessions that are missing, stopped or of another bridge receive nothing', 
   assert.deepEqual(written, []);
 });
 
+test('an upload can be cancelled, in exactly one form', async t => {
+  const { send } = await setup(t); const bytes = image(20_000); const uploadId = randomUUID();
+  const piece = { sessionId: 'running', uploadId, sha256: createHash('sha256').update(bytes).digest('hex'), totalBytes: bytes.length, offset: 0, dataBase64: bytes.subarray(0, 8192).toString('base64') };
+  assert.deepEqual((await send('upload_session_image', piece)).data, { state: 'partial', received: 8192 });
+  for (const wrong of [{ sessionId: 'running', uploadId, cancel: false }, { ...piece, cancel: true }, { sessionId: 'running', cancel: true }, { sessionId: 'running', uploadId: 7, cancel: true }, { sessionId: 'running', uploadId: 'x'.repeat(36), cancel: true }]) assert.equal(code(await send('upload_session_image', wrong)), 'invalid', JSON.stringify(wrong).slice(0, 80));
+  assert.deepEqual((await send('upload_session_image', { sessionId: 'running', uploadId, cancel: true })).data, { state: 'cancelled' });
+  assert.equal(code(await send('upload_session_image', { ...piece, offset: 8192, dataBase64: bytes.subarray(8192, 16_384).toString('base64') })), 'invalid');
+});
+
 test('a browser that may only read can neither upload nor paste', async t => {
   const { upload, send, written } = await setup(t, { permission: 'read' });
   assert.equal(code((await upload('running', image(50))).response), 'permission_denied');
+  assert.equal(code(await send('upload_session_image', { sessionId: 'running', uploadId: randomUUID(), cancel: true })), 'permission_denied');
   assert.equal(code(await send('paste_session_images', { sessionId: 'running', uploadIds: [randomUUID()], bracketed: true })), 'permission_denied');
   assert.deepEqual(written, []);
 });
 
 test('the session list says that images are accepted and whether the computer has a clipboard', async t => {
   const { send } = await setup(t);
-  assert.deepEqual((((await send('list_sessions', {})).data) as { clipboard?: unknown }).clipboard, { images: true, host: false });
-  assert.deepEqual((((await send('list_sessions', {}, { hostClipboard: () => undefined })).data) as { clipboard?: unknown }).clipboard, { images: true });
+  assert.deepEqual((((await send('list_sessions', {})).data) as { clipboard?: unknown }).clipboard, { images: true, unitBytes: 8192, host: false });
+  assert.deepEqual((((await send('list_sessions', {}, { hostClipboard: () => undefined })).data) as { clipboard?: unknown }).clipboard, { images: true, unitBytes: 8192 });
   assert.equal('clipboard' in ((await send('list_sessions', {}, { hostClipboard: undefined })).data as object), false);
 });
 

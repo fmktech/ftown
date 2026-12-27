@@ -246,6 +246,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   return {
     /** True while an authenticated session (direct or relayed) is open. */
     get open() { try { current(); return true; } catch { return false; } },
+    /** When something proven last came from this very computer, over either connection. */
+    get heardAt() { return Math.max(direct?.heardAt ?? 0, relay?.session.heardAt ?? 0); },
     /** The bridge's current signed roster bundle, over the open session: no hosted request. */
     fetchRoster() { return current().fetchRoster(); },
     async request(path: string, packet: unknown, requestSignal?: AbortSignal) {

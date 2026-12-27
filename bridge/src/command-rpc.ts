@@ -45,7 +45,7 @@ import type { UpdateEffects } from './update-effects.js';
 import { validFileId, validPreviewId, validRevision } from './session-preview.js';
 import { PREVIEW_CHUNK_BYTES, PREVIEW_MAX_WAIT_MS } from './protocol/session-preview.js';
 import type { DirectAddress } from './direct-transport/contract.js';
-import { SESSION_IMAGE_MAX_PER_PASTE, pastedImagePaths, type BridgeClipboardInfo, type SessionImageErrorCode, type UploadSessionImagePayload } from './protocol/session-images.js';
+import { SESSION_IMAGE_MAX_PER_PASTE, SESSION_IMAGE_UNIT_BYTES, pastedImagePaths, type BridgeClipboardInfo, type CancelSessionImagePayload, type SessionImageErrorCode, type UploadSessionImagePayload } from './protocol/session-images.js';
 import { SessionImageError, type SessionImages } from './session-images.js';
 import type { ModelRoutingService } from './quota/routing-service.js';
 import type { ModelRoutingConfig } from './quota/types.js';
@@ -115,7 +115,7 @@ export interface CommandRpcDeps extends BoardCommandDeps {
   /** Read-only board snapshot for `get_session_board`. Absent → unavailable. */
   sessionBoard?: SessionBoardSource;
   /** Images pasted in a browser; with `hostClipboard` it is announced in the session list. */
-  sessionImages?: Pick<SessionImages, 'upload' | 'finished'>;
+  sessionImages?: Pick<SessionImages, 'cancel' | 'finished' | 'upload'>;
   /** Whether programs on this computer can read a clipboard here; undefined until that is known. */
   hostClipboard?: () => boolean | undefined;
   /** Types into a session's terminal; false when it has none. */
@@ -182,6 +182,7 @@ async function handleGetSessionBoard(
 }
 
 const UPLOAD_IMAGE_KEYS = ['bridgeId', 'dataBase64', 'offset', 'sessionId', 'sha256', 'totalBytes', 'uploadId'].join();
+const CANCEL_IMAGE_KEYS = ['bridgeId', 'cancel', 'sessionId', 'uploadId'].join();
 const PASTE_IMAGES_KEYS = ['bracketed', 'bridgeId', 'sessionId', 'uploadIds'].join();
 
 /** Stores a pasted image for a session, or pastes stored images into it. Both need the permission to type into that session. */
@@ -192,13 +193,15 @@ async function handleSessionImage(deps: CommandRpcDeps, command: Command, verifi
     ({ requestId: command.requestId, success: false, error: new SessionImageError(code).message, data: { code } });
   const payload = command.payload as Record<string, unknown> | null;
   const uploading = command.type === 'upload_session_image';
-  if (!payload || typeof payload !== 'object' || Object.keys(payload).sort().join() !== (uploading ? UPLOAD_IMAGE_KEYS : PASTE_IMAGES_KEYS)
+  const cancelling = uploading && payload?.cancel === true;
+  if (!payload || typeof payload !== 'object' || Object.keys(payload).sort().join() !== (cancelling ? CANCEL_IMAGE_KEYS : uploading ? UPLOAD_IMAGE_KEYS : PASTE_IMAGES_KEYS)
     || payload.bridgeId !== deps.bridgeId || typeof payload.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(payload.sessionId)) return failure('invalid');
   const { sessionId } = payload;
   const session = await deps.sessionController.get(sessionId);
   if (!deps.sessionImages || !session || session.bridgeId !== deps.bridgeId || session.status !== 'running') return failure('session_unavailable');
   if (uploading) {
     try {
+      if (cancelling) { deps.sessionImages.cancel(payload as unknown as CancelSessionImagePayload); return { requestId: command.requestId, success: true, data: { state: 'cancelled' } }; }
       return { requestId: command.requestId, success: true, data: await deps.sessionImages.upload(payload as unknown as UploadSessionImagePayload) };
     } catch (error) {
       if (error instanceof SessionImageError) return failure(error.code);
@@ -706,7 +709,7 @@ export function createCommandHandler(deps: CommandRpcDeps): (command: Command, v
           // from before an identity reset), and browsers reject a whole list that names any other bridge.
           const sessions = (await sessionController.list()).filter(session => session.bridgeId === bridgeId);
           const host = deps.hostClipboard?.();
-          const clipboard: BridgeClipboardInfo | undefined = deps.sessionImages && deps.hostClipboard ? { images: true, ...(host !== undefined && { host }) } : undefined;
+          const clipboard: BridgeClipboardInfo | undefined = deps.sessionImages && deps.hostClipboard ? { images: true, unitBytes: SESSION_IMAGE_UNIT_BYTES, ...(host !== undefined && { host }) } : undefined;
           response = { requestId: command.requestId, success: true, data: { bridgeId, sessions: sessions.map(toDashboardWireSession), ...(clipboard && { clipboard }), ...(eventPosition && { eventPosition }) } };
           break;
         }

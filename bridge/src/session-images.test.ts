@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { SESSION_IMAGE_CHUNK_BYTES, SESSION_IMAGE_MAX_BYTES, pastedImagePaths, sessionImageType } from './protocol/session-images.js';
+import { SESSION_IMAGE_CHUNK_BYTES, SESSION_IMAGE_MAX_BYTES, SESSION_IMAGE_UNIT_BYTES, pastedImagePaths, sessionImageType } from './protocol/session-images.js';
 import { SessionImageError, SessionImages, type SessionImageLimits } from './session-images.js';
 import { SessionStore } from './session-store.js';
 import type { Session } from './types.js';
@@ -49,9 +49,9 @@ test('pasted paths are separated by spaces, with shell characters escaped', () =
 test('chunks in any order become one private file, named by the bridge, in the data directory', async t => {
   const { dataDir, chunk } = await setup(t);
   const bytes = png(SESSION_IMAGE_CHUNK_BYTES * 2 + 5); const uploadId = randomUUID();
-  assert.deepEqual(await chunk(bytes, SESSION_IMAGE_CHUNK_BYTES * 2, { uploadId }), { state: 'partial' });
-  assert.deepEqual(await chunk(bytes, 0, { uploadId }), { state: 'partial' });
-  assert.deepEqual(await chunk(bytes, 0, { uploadId }), { state: 'partial' }, 'a repeated chunk is harmless');
+  assert.deepEqual(await chunk(bytes, SESSION_IMAGE_CHUNK_BYTES * 2, { uploadId }), { state: 'partial', received: 5 });
+  assert.deepEqual(await chunk(bytes, 0, { uploadId }), { state: 'partial', received: SESSION_IMAGE_CHUNK_BYTES + 5 });
+  assert.deepEqual(await chunk(bytes, 0, { uploadId }), { state: 'partial', received: SESSION_IMAGE_CHUNK_BYTES + 5 }, 'a repeated chunk is harmless');
   const done = await chunk(bytes, SESSION_IMAGE_CHUNK_BYTES, { uploadId });
   assert.ok(done.state === 'complete');
   assert.ok(done.path.startsWith(join(dataDir, 'sessions', 'one', 'pasted-images') + '/'));
@@ -61,6 +61,52 @@ test('chunks in any order become one private file, named by the bridge, in the d
   assert.equal((await stat(dirname(done.path))).mode & 0o777, 0o700);
   assert.deepEqual(await chunk(bytes, 0, { uploadId }), done, 'a retry after a lost answer gets the same file');
   assert.equal((await readdir(dirname(done.path))).length, 1);
+});
+
+/** Whole units `from` to `to` of the image as one piece. */
+const units = (bytes: Buffer, from: number, to: number) => ({ dataBase64: bytes.subarray(from * SESSION_IMAGE_UNIT_BYTES, to * SESSION_IMAGE_UNIT_BYTES).toString('base64') });
+const at = (unit: number) => unit * SESSION_IMAGE_UNIT_BYTES;
+
+test('pieces are any row of units: another split after a silence, and the first copy that arrives late', async t => {
+  const { chunk } = await setup(t); const bytes = png(at(14) + 7); const uploadId = randomUUID();
+  assert.deepEqual(await chunk(bytes, at(1), { uploadId, ...units(bytes, 1, 3) }), { state: 'partial', received: at(2) });
+  assert.deepEqual(await chunk(bytes, 0, { uploadId, ...units(bytes, 0, 1) }), { state: 'partial', received: at(3) });
+  assert.deepEqual(await chunk(bytes, 0, { uploadId, ...units(bytes, 0, 12) }), { state: 'partial', received: at(12) }, 'known units count once');
+  assert.deepEqual(await chunk(bytes, at(14), { uploadId, ...units(bytes, 14, 15) }), { state: 'partial', received: at(12) + 7 }, 'the last unit is shorter');
+  const done = await chunk(bytes, at(12), { uploadId, ...units(bytes, 12, 15) }); assert.ok(done.state === 'complete');
+  assert.deepEqual(await readFile(done.path), bytes); assert.deepEqual(await chunk(bytes, at(3), { uploadId, ...units(bytes, 3, 4) }), done, 'any unit again gives the same answer');
+});
+
+test('a piece of broken units, too long or past the end is refused', async t => {
+  const { chunk } = await setup(t); const bytes = png(at(14) + 7);
+  const piece = (from: number, length: number) => ({ dataBase64: Buffer.alloc(length, 1).toString('base64'), offset: from });
+  for (const fields of [piece(0, SESSION_IMAGE_UNIT_BYTES - 1), piece(at(1), SESSION_IMAGE_UNIT_BYTES + 3), piece(0, at(13)), piece(at(14), 8), piece(at(14), 6), piece(at(13), at(2)), piece(0, 0), piece(100, SESSION_IMAGE_UNIT_BYTES)]) {
+    await assert.rejects(chunk(bytes, 0, { uploadId: randomUUID(), ...fields }), code('invalid'), JSON.stringify([fields.offset, fields.dataBase64.length]));
+  }
+});
+
+test('a cancelled upload frees its place, and a piece of it that comes late does not begin it again', async t => {
+  let now = 1; const { images, chunk } = await setup(t, { sessionUploads: 1 }, () => now); const bytes = png(at(3)); const [first, second] = [randomUUID(), randomUUID()];
+  await chunk(bytes, 0, { uploadId: first, ...units(bytes, 0, 1) });
+  images.cancel({ sessionId: 'two', uploadId: first }); await assert.rejects(chunk(bytes, 0, { uploadId: second, ...units(bytes, 0, 1) }), code('busy'), 'only its own session cancels it');
+  images.cancel({ sessionId: 'one', uploadId: first });
+  await assert.rejects(chunk(bytes, at(1), { uploadId: first, ...units(bytes, 1, 2) }), code('invalid'));
+  await chunk(bytes, 0, { uploadId: second, ...units(bytes, 0, 1) });
+  images.cancel({ sessionId: 'one', uploadId: randomUUID() }); // unknown: no error
+  now += 2 * 60_000 + 1; images.cancel({ sessionId: 'one', uploadId: second }); assert.equal((await chunk(bytes, 0, { uploadId: first, ...units(bytes, 0, 1) })).state, 'partial', 'forgotten after two minutes');
+});
+
+test('remembers only the last 256 cancelled uploads', async t => {
+  const { images, chunk } = await setup(t); const bytes = png(at(2)); const first = randomUUID(); images.cancel({ sessionId: 'one', uploadId: first });
+  for (let i = 0; i < 255; i++) images.cancel({ sessionId: 'one', uploadId: randomUUID() });
+  await assert.rejects(chunk(bytes, 0, { uploadId: first, ...units(bytes, 0, 1) }), code('invalid')); images.cancel({ sessionId: 'one', uploadId: randomUUID() });
+  assert.equal((await chunk(bytes, 0, { uploadId: first, ...units(bytes, 0, 1) })).state, 'partial');
+});
+
+test('cancelling does nothing once the image is stored', async t => {
+  const { images, send, chunk } = await setup(t); const bytes = png(100); const { path, uploadId } = await send(bytes);
+  images.cancel({ sessionId: 'one', uploadId }); assert.deepEqual(images.finished('one', [uploadId]), [path]); assert.deepEqual(await chunk(bytes, 0, { uploadId }), { state: 'complete', path });
+  const other = randomUUID(), finishing = chunk(bytes, 0, { uploadId: other }); images.cancel({ sessionId: 'one', uploadId: other }); assert.equal((await finishing).state, 'complete');
 });
 
 test('wrong size, hash, type or payload stores nothing', async t => {

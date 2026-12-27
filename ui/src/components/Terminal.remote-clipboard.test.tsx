@@ -51,7 +51,7 @@ function heldBridge() {
   return { handler, release };
 }
 
-interface Options { shellType?: ShellType; clipboard?: unknown; handler?: Handler; listed?: boolean }
+interface Options { shellType?: ShellType; clipboard?: unknown; handler?: Handler; listed?: boolean; retryDelayMs?: number }
 function setup(options: Options = {}) {
   const sent: Array<[string, string]> = []; const commands: Command[] = [];
   const handlers: { current: TerminalDataHandlers | null } = { current: null };
@@ -70,7 +70,7 @@ function setup(options: Options = {}) {
   const list = (clipboard: unknown) => act(() => { for (const listener of listeners) listener({ requestId: "l", success: true, data: { bridgeId: "b1", sessions: [] as Session[], ...(clipboard ? { clipboard } : {}) } }); });
   const ref = createRef<TerminalHandle>();
   function Harness({ sessionId, offline, stopped }: { sessionId: string; offline?: boolean; stopped?: boolean }) {
-    const clipboard = useSessionClipboard(rpc, 0);
+    const clipboard = useSessionClipboard(rpc, options.retryDelayMs ?? 0);
     return <Terminal ref={ref} transport={transport} sessionId={sessionId} bridgeId="b1" isRunning={!stopped} offlineNotice={offline ? "linux-box is offline" : null} shellType={options.shellType ?? "claude"}
       sessionName={`Session ${sessionId}`} bridgeIdentity={{ number: 1, name: "linux-box" }} clipboard={clipboard} />;
   }
@@ -112,7 +112,7 @@ describe("paste", () => {
   it("pastes several images as several paths", async () => {
     const bridge = heldBridge(); const t = setup(bridge);
     t.paste("", [picture("a.png"), picture("b.png")]);
-    await notice("Sending 2 images to linux-box…");
+    await notice("Sending image 1 of 2 to linux-box…");
     bridge.release();
     await notice("2 images pasted");
     expect(t.bytes()).toEqual([expect.stringMatching(/^\/data\/.\/image\.png \/data\/.\/image\.png$/)]);
@@ -202,14 +202,50 @@ describe("paste", () => {
     await notice("Image pasted");
   });
 
+  it("shows how far the image is, and Cancel stops it without a message and without a paste", async () => {
+    const big = new Uint8Array(200_000); big.set(PNG); const answers: Array<() => void> = []; let received = 0;
+    const t = setup({ clipboard: { images: true, host: false, unitBytes: 8192 }, handler: command => new Promise(resolve => {
+      const payload = command.payload as { dataBase64?: string; cancel?: boolean };
+      if (payload.cancel) { resolve({ requestId: command.requestId, success: true, data: { state: "cancelled" } }); return; }
+      answers.push(() => { received += Buffer.from(payload.dataBase64!, "base64").length; resolve({ requestId: command.requestId, success: true, data: { state: "partial", received } }); });
+    }) });
+    t.paste("", [new File([big], "a.png")]);
+    await notice("Sending image to linux-box…"); expect(screen.getByText("0 %")).toBeTruthy();
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    await act(async () => { answers.shift()!(); }); await notice(/^[1-9]\d* %$/);
+    const button = screen.getByRole("button", { name: "Cancel" }); expect(fireEvent.mouseDown(button)).toBe(false); fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByText(/Sending image/)).toBeNull());
+    expect(t.commands.at(-1)).toMatchObject({ type: "upload_session_image", payload: { bridgeId: "b1", sessionId: "s1", cancel: true } });
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull(); expect(t.bytes()).toEqual([]);
+  });
+
+  it("a paste that waits behind a cancelled one goes on", async () => {
+    let first = true;
+    const t = setup({ handler: command => first ? (first = false, new Promise(() => {})) : stored(command) });
+    t.paste("", [picture()]); await notice("Sending image to linux-box…"); t.paste("", [picture()]);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await notice("Image pasted"); expect(t.bytes()).toHaveLength(1);
+  });
+
   it.each([
     ["session_unavailable", "Session s1 is no longer running. The image was not pasted."],
-    ["no_data_connection", "linux-box cannot be reached. The image was not pasted."],
     ["permission_denied", "This browser is not allowed to type into sessions on linux-box."],
   ])("says so when the session or computer cannot take it (%s)", async (code, text) => {
     const t = setup({ handler: async command => ({ requestId: command.requestId, success: false, error: "RAW", data: { code } }) });
     t.paste("", [picture()]);
     await notice(text);
+    expect(t.bytes()).toEqual([]); expect(screen.queryByText(/RAW/)).toBeNull();
+  });
+
+  it("goes on trying while the computer is away, and says so when it stays away", async () => {
+    const t = setup({ retryDelayMs: 1000, handler: async command => ({ requestId: command.requestId, success: false, error: "RAW", data: { code: "no_data_connection" } }) });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      t.paste("", [picture()]); await act(() => new Promise<void>(resolve => { setImmediate(resolve); }));
+      const pass = async (ms: number) => { for (let i = 0; i < ms; i += 500) await act(() => vi.advanceTimersByTimeAsync(500)); };
+      await pass(60_000); expect(screen.getByText("Sending image to linux-box…")).toBeTruthy();
+      await pass(20_000); expect(screen.getByText("linux-box cannot be reached. The image was not pasted.")).toBeTruthy();
+    } finally { vi.useRealTimers(); }
     expect(t.bytes()).toEqual([]); expect(screen.queryByText(/RAW/)).toBeNull();
   });
 
