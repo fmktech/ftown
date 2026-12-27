@@ -39,7 +39,7 @@ async function session(t: TestContext, watchOptions?: Partial<RelayLineWatchOpti
   const networkEvents = new EventTarget();
   let accepted: RelayStream | undefined, connected = 0;
   let far: RelayStreamMux | undefined;
-  const watch = watchOptions && new RelayLineWatch({ sessions: () => far?.size ?? 0, tryNow() {}, ...watchOptions,
+  const watch = watchOptions && new RelayLineWatch({ tryNow() {}, ...watchOptions,
     startOver() { networkEvents.dispatchEvent(new Event('offline')); networkEvents.dispatchEvent(new Event('online')); } });
   if (watch) cleanup.push(() => watch.stop());
   const open = async (peer: string, other: string, at: number, extra: Partial<ConstructorParameters<typeof RelayClient>[0]> = {}) => {
@@ -83,13 +83,19 @@ test('own address gone, with output running: a new line in seconds, and the page
   await (await s.near.openWhenReady()).close();
 });
 
-test('silence alone, with output running: noticed before the relay ping is missed', { skip, timeout: 60_000 }, async t => {
-  const s = await session(t, {});
+test('woken after a long sleep: a new line in seconds; a line that answers is kept', { skip, timeout: 60_000 }, async t => {
+  let slept = 0;
+  const s = await session(t, { uptime: () => performance.now() + slept });
+  // Nothing else is on the line, so only the answer to the ask keeps it.
+  slept += 60_000;
+  await delay(6_000);
+  assert.deepEqual([s.connected(), s.line.state.connections], [1, 1]);
   s.output();
-  await delay(1_000);
-  s.line.swallow();
+  s.line.swallow(); slept += 60_000;
+  const from = performance.now();
   await s.heard;
-  // The second connection was made and left; the third one is the new line. Had the relay's own ping been missed first, there were two.
+  assert.ok(seconds(from) < 15, `after ${seconds(from)} s`);
+  // The second connection was made and left; the third one is the new line.
   assert.deepEqual([s.connected(), s.line.state.connections], [2, 3]);
 });
 

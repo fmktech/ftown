@@ -27,7 +27,7 @@ interface Options {
   dataDir: string; memberId: string; brokerOrigin: string; application: BrowserSessionApplication; pairingOnly?: boolean;
   refreshMemberGrants?(): Promise<void>;
   /** For tests: what the watch of the relay line sees. */
-  line?: Pick<RelayLineWatchOptions, 'second' | 'interfaces' | 'now' | 'wallClock' | 'random'>;
+  line?: Pick<RelayLineWatchOptions, 'second' | 'interfaces' | 'now' | 'uptime'>;
 }
 
 /** One relay connection per bridge. Each subscribed channel fixes the identity allowed on every stream. */
@@ -84,7 +84,6 @@ export function startBrowserRelay(options: Options) {
   const watch = proxyFromEnvironment() ? undefined : new RelayLineWatch({ ...options.line,
     startOver: connectAnew,
     tryNow() { retryAt = coolUntil; delay = 1000; connectAnew(); tick(); },
-    sessions: () => [...muxes.values()].reduce((count, mux) => count + mux.size, 0),
     log: message => console.log(`[Bridge] Browser relay: ${message}`) });
   const websocket = watch && watchedWebSocket(watch);
   const reset = () => {
