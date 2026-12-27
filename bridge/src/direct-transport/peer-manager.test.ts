@@ -19,6 +19,7 @@ import { seal, open } from '../security/crypto.js';
 import assert from 'node:assert/strict';
 
 import { DirectPeerManager } from './peer-manager.js';
+import { JoinedOutput } from './joined-output.js';
 import { InputWriters } from './input-writers.js';
 import type { DirectDataChannel, DirectPeerConnection, PeerConnectionFactory } from './peer-manager.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
@@ -613,6 +614,33 @@ describe('DirectPeerManager chunking', async () => {
     manager.sendOutput('sess-1', 'after-recovery');
     await manager.drain(); await Promise.all(peers.map(peer => peer.dataChannel.flush()));
     assert.ok(bad.dc.sent.some((f) => f.kind === 'output' && f.data === 'after-recovery'));
+  });
+});
+
+describe('DirectPeerManager joins small pieces of output', async () => {
+  it('in order and complete before the answer to a ping of the page, and not behind a new screen', async () => {
+    const { manager, peers } = makeManager(() => 'SCREEN'), { dc } = await attachPeer(manager, peers, 'sess-1');
+    const pieces = Array.from({ length: 200 }, (_, i) => `${i};`), print = () => { for (const piece of pieces) manager.sendOutput('sess-1', piece); };
+    dc.sent.length = 0; print(); await dc.receive({ kind: 'ping' });
+    assert.strictEqual(dc.sent.at(-1)!.kind, 'pong'); const output = dc.sent.slice(0, -1);
+    assert.strictEqual(output.map(f => f.data).join(''), pieces.join('')); assert.ok(output.length < 100, String(output.length));
+    assert.deepStrictEqual(output.map(f => f.seq), output.map((_, i) => i + 1));
+    print(); manager.sendScreen('sess-1', 'new'); await dc.receive({ kind: 'ping' });
+    assert.deepStrictEqual(dc.sent.slice(-2).map(f => f.kind), ['screen', 'pong']);
+    manager.closeAll();
+  });
+
+  it('a letter goes before what waits in other terminals, and nothing goes after the page has left or the connection has ended', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] }); // nothing goes by itself
+    const { manager, peers } = makeManager(() => 'SCREEN'), { dc } = await attachPeer(manager, peers, 'other');
+    await dc.receive({ kind: 'attach', sessionId: 'sess-1' }); await dc.receive({ kind: 'input', sessionId: 'sess-1', data: 'x' });
+    const print = () => { for (let i = 0; i < 200; i++) manager.sendOutput('other', `${i};`); };
+    dc.sent.length = 0; print(); manager.sendOutput('sess-1', 'x'); await dc.receive({ kind: 'ping' });
+    assert.ok(dc.sent.findIndex(f => f.data === 'x') < dc.sent.findLastIndex(f => f.sessionId === 'other'));
+    print(); await dc.receive({ kind: 'detach', sessionId: 'other' }); const before = dc.sent.length; await dc.receive({ kind: 'ping' });
+    assert.deepStrictEqual(dc.sent.slice(before).map(f => f.kind), ['pong']);
+    const stop = t.mock.method(JoinedOutput.prototype, 'stop'); manager.closeAll();
+    assert.strictEqual(stop.mock.callCount(), 1);
   });
 });
 
