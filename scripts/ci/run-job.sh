@@ -15,7 +15,7 @@ case "$job" in
   gitleaks)
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    curl --fail --location --retry 3 --connect-timeout 15 --max-time 180 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tmp/gitleaks.tar.gz"
+    curl --fail --location --retry 5 --retry-all-errors --connect-timeout 15 --max-time 180 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$tmp/gitleaks.tar.gz"
     tar -xzf "$tmp/gitleaks.tar.gz" -C "$tmp" gitleaks
     "$tmp/gitleaks" git --redact -v
     ;;
@@ -65,7 +65,15 @@ case "$job" in
     # real Centrifugo. Extract the binary from the same digest-pinned image the
     # centrifugo job validates, so they run on every PR.
     centrifugo_dir=$(mktemp -d)
-    centrifugo_container=$(docker create centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d)
+    centrifugo_image=centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d
+    # A registry can refuse for a moment. The digest above says what may come.
+    for pause in 5 10 20 0; do
+      docker pull --quiet "$centrifugo_image" && break
+      [[ $pause != 0 ]] || { echo "The relay image could not be fetched after 4 tries" >&2; exit 1; }
+      echo "The relay image was not fetched, trying again in $pause s" >&2
+      sleep "$pause"
+    done
+    centrifugo_container=$(docker create "$centrifugo_image")
     docker cp "$centrifugo_container:/usr/local/bin/centrifugo" "$centrifugo_dir/centrifugo"
     docker rm "$centrifugo_container" >/dev/null
     "$centrifugo_dir/centrifugo" version

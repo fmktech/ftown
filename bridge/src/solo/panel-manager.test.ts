@@ -366,6 +366,7 @@ describe('ensurePanelBundle', () => {
       ensurePanelBundle({
         dataDir,
         version: '5.0.0',
+        pause: async () => {},
         fetchImpl: (async (): Promise<Response> =>
           ({ ok: false, status: 503 }) as unknown as Response) as unknown as typeof fetch,
       }),
