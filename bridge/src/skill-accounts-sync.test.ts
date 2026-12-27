@@ -783,6 +783,25 @@ test('a computer that is hidden from the page and paired between the plan and th
   assert.deepEqual((await A.ask(change) as { sync?: { unshown?: unknown } }).sync?.unshown, [{ names: ['C'], more: 0, what: 'gets' }]);
 });
 
+test('one more line about a computer that the page does not show, between the plan and the yes: the yes is not for that', async t => {
+  const changes: Array<[Omit<SkillChangeRequest, 'name'>, string]> = [[{ action: 'remove', everywhere: true }, 'deleted'], [{ action: 'unshare', everywhere: true }, 'stops'], [{ action: 'share', computers: ['A', 'B'] }, 'stops'], [{ action: 'share', harnesses: ['claude'], accounts: 'all' }, 'later']];
+  for (const [change, what] of changes) {
+    const { A, C, gone, rounds } = await net(t, 'A', 'B', 'C');
+    await A.share('all');
+    await rounds();
+    const had = await C.where();
+    for (const id of ['A', 'B']) gone.add(`${id} C`).add(`C ${id}`);
+    const request = { name: 'pdf', ...change, saw: { mark: (await A.sync())!.mark!, shows: [['A'], ['B']] } } as SkillChangeRequest;
+    const plan = await A.ask(request) as { digest: string; sync?: { unshown?: unknown } };
+    assert.deepEqual(plan.sync?.unshown, [{ names: [], more: 1, what }], 'only heard of');
+    gone.clear();
+    assert.notEqual(await A.ask({ ...request, expect: plan.digest }).then(done => (done as { done?: boolean }).done, () => false), true, `${change.action}: ${what}`);
+    await rounds();
+    assert.equal(await C.where(), had);
+    assert.deepEqual((await A.ask(request) as { sync?: { unshown?: unknown } }).sync?.unshown, [{ names: ['C'], more: 0, what }]);
+  }
+});
+
 test('everybody, from a page that does not show one: its own choice stays, without one it is named and gets it', async t => {
   const { A, B, C, rounds } = await net(t, 'A', 'B', 'C');
   const all = { action: 'share', harnesses: 'all', accounts: 'all' } as const, shows = ['A', 'B'];
