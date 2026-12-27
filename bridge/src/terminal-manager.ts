@@ -2,7 +2,8 @@ import xtermHeadless, { type Terminal as TerminalType } from '@xterm/headless';
 import serializeAddon from '@xterm/addon-serialize';
 
 import { isTerminalSize } from './terminal-size.js';
-import { cutLongLines, storedScreen } from './stored-screen.js';
+import { betweenSequences, catchUpScreen, cutLongLines, storedScreen } from './stored-screen.js';
+import { SCREEN_RESET } from './protocol/terminal-screen.js';
 import { FTOWN_XTERM_THEME } from './xterm-theme.js';
 
 const { Terminal } = xtermHeadless;
@@ -80,6 +81,8 @@ export class TerminalManager {
   private readonly pendingSizes = new Map<string, { cols: number; rows: number }>();
   private readonly scrollback: number;
   private readonly cols: number;
+  /** Asked before a screen is let go of. Returns who still needs its catch-up text. */
+  onEnding?: (sessionId: string) => ((screen: string) => void) | undefined;
 
   constructor(scrollback = 50000, cols = 120) {
     this.scrollback = scrollback;
@@ -137,6 +140,16 @@ export class TerminalManager {
     const managed = this.terminals.get(sessionId);
     if (!managed) return '';
     return storedScreen(managed.terminal, managed.serializer, scrollback);
+  }
+
+  /**
+   * Output that brings a page which missed a part to the screen of now, see `catchUpScreen`. Null while the program is in the middle
+   * of a control sequence; empty without an emulator.
+   */
+  catchUp(sessionId: string): string | null {
+    const managed = this.terminals.get(sessionId);
+    if (!managed) return '';
+    return betweenSequences(managed.terminal) ? catchUpScreen(managed.terminal, managed.serializer) : null;
   }
 
   getScreen(sessionId: string, offset = 0, limit = 1000): ScreenData {
@@ -212,8 +225,16 @@ export class TerminalManager {
     this.pendingSizes.delete(sessionId);
     const managed = this.terminals.get(sessionId);
     if (managed) {
-      managed.terminal.dispose();
+      const deliver = this.onEnding?.(sessionId);
       this.terminals.delete(sessionId);
+      // The last output may not be in the emulator yet.
+      if (deliver) managed.terminal.write('', () => {
+        try {
+          deliver(betweenSequences(managed.terminal) ? catchUpScreen(managed.terminal, managed.serializer)
+            : SCREEN_RESET + storedScreen(managed.terminal, managed.serializer, 0));
+        } finally { managed.terminal.dispose(); }
+      });
+      else managed.terminal.dispose();
       for (const settle of [...managed.parseWaiters]) settle();
     }
   }

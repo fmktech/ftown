@@ -90,7 +90,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
    * a clean-up asks while it holds the lock, and a round may be waiting for that.
    */
   async function asked(): Promise<Set<string> | null> {
-    const own = await sharing.sync.current('look');
+    const own = await sharing.sync.current('held');
     const heardOf = [...(await known()).entries()];
     // Also what another bridge of this home heard.
     const files = await readdir(folder).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[]; throw error; });
