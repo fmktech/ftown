@@ -1,3 +1,5 @@
+import { forgetLocalWays } from "./local-dial";
+import { forgetSeen } from "./seen-computers";
 import { generateEndpoint } from "@security/crypto";
 import type { EndpointIdentity } from "@security/protocol";
 import { validatePublicEndpoint } from "@/lib/browser-identity";
@@ -293,6 +295,8 @@ export async function deleteDevice(workspaceId: string): Promise<void> {
     transaction.objectStore(ROSTERS).delete(key);
     await done;
   });
+  forgetLocalWays();
+  forgetSeen();
 }
 
 export type ListedDevice = { workspaceId: string; ok: true; device: StoredDevice } | { workspaceId: string; ok: false; error: string };

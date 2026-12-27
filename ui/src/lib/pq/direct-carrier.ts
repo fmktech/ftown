@@ -1,6 +1,6 @@
 import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
 import type { BrowserSession } from '../../../../bridge/src/workspace/pq/session-client';
-import { STUN_SERVERS } from '@ftown/protocol/direct-transport';
+import { ADDRESSED_CHANNEL_ID, STUN_SERVERS } from '@ftown/protocol/direct-transport';
 
 export interface DirectCarrier extends ByteCarrier {
   /** The browser hears nothing from the other end; the connection may still come back. Without a listener it is closed. */
@@ -9,11 +9,30 @@ export interface DirectCarrier extends ByteCarrier {
   readonly heardAt: number;
 }
 
+type Wait = (target: EventTarget, event: string, ready: () => boolean) => Promise<void>;
+
 /** Non-trickle ICE. An unsupported or unreachable direct path leaves the relay session usable. */
-export async function openDirectCarrier(session: BrowserSession, signal: AbortSignal, hostOnly: boolean): Promise<DirectCarrier> {
+export function openDirectCarrier(session: BrowserSession, signal: AbortSignal, hostOnly: boolean): Promise<DirectCarrier> {
+  return carry(signal, { iceServers: hostOnly ? [] : [{ urls: STUN_SERVERS }] }, 'ftown-browser-session', { ordered: true }, hostOnly ? 5000 : 12_000, async (pc, wait) => {
+    await wait(pc, 'icegatheringstatechange', () => pc.iceGatheringState === 'complete');
+    const answer = await Promise.race([session.offerDirect(pc.localDescription!.sdp, hostOnly),
+      wait(pc, 'connectionstatechange', () => false).then(() => '')]);
+    if (answer.length > 20_000 || /(?:^|\n)\s*a=candidate:[^\r\n]*\btyp\s+relay\b/i.test(answer)) throw new Error('Invalid direct path');
+    return answer;
+  });
+}
+
+/** With no signaling: the computer's half of the exchange is written here, from what is known about it (see `localAnswer`). */
+export function openLocalCarrier(signal: AbortSignal, answer: (offer: string) => Promise<string>): Promise<DirectCarrier> {
+  // Negotiated in advance on both sides: the computer creates the same channel.
+  return carry(signal, {}, '', { negotiated: true, id: ADDRESSED_CHANNEL_ID, ordered: true }, 5000, pc => answer(pc.localDescription!.sdp));
+}
+
+async function carry(signal: AbortSignal, config: RTCConfiguration, label: string, init: RTCDataChannelInit, openMs: number,
+  answerTo: (pc: RTCPeerConnection, wait: Wait) => Promise<string>): Promise<DirectCarrier> {
   signal.throwIfAborted();
-  const pc = new RTCPeerConnection({ iceServers: hostOnly ? [] : [{ urls: STUN_SERVERS }] });
-  const channel = pc.createDataChannel('ftown-browser-session', { ordered: true });
+  const pc = new RTCPeerConnection(config);
+  const channel = pc.createDataChannel(label, init);
   channel.binaryType = 'arraybuffer';
   channel.bufferedAmountLowThreshold = 64 * 1024;
   const closed = new AbortController();
@@ -37,7 +56,7 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
     if (!data || !(ev.data instanceof ArrayBuffer) || ev.data.byteLength > 65536) close();
     else { heardAt = Date.now(); data(new Uint8Array(ev.data)); }
   };
-  const timeout = setTimeout(close, hostOnly ? 5000 : 12_000);
+  const timeout = setTimeout(close, openMs);
   function wait(target: EventTarget, event: string, ready: () => boolean) {
     return new Promise<void>((resolve, reject) => {
       const done = () => { target.removeEventListener(event, change); closed.signal.removeEventListener('abort', failed); };
@@ -49,11 +68,7 @@ export async function openDirectCarrier(session: BrowserSession, signal: AbortSi
   }
   try {
     await pc.setLocalDescription(await pc.createOffer());
-    await wait(pc, 'icegatheringstatechange', () => pc.iceGatheringState === 'complete');
-    const answer = await Promise.race([session.offerDirect(pc.localDescription!.sdp, hostOnly),
-      wait(pc, 'connectionstatechange', () => false).then(() => '')]);
-    if (answer.length > 20_000 || /(?:^|\n)\s*a=candidate:[^\r\n]*\btyp\s+relay\b/i.test(answer)) throw new Error('Invalid direct path');
-    await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+    await pc.setRemoteDescription({ type: 'answer', sdp: await answerTo(pc, wait) });
     await wait(channel, 'open', () => channel.readyState === 'open');
     return { kind: 'direct', close, get heardAt() { return heardAt; }, onInterrupted(fn) { interrupted = fn; if (pc.connectionState === 'disconnected') fn(); }, onData(fn) { data = fn; }, onClose(fn) { if (closed.signal.aborted) fn(); else listeners.push(fn); },
       async write(bytes) {

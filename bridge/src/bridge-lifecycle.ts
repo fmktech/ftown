@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { homedir } from './home.js';
 import { dirname, join } from 'node:path';
@@ -56,6 +56,25 @@ async function running(target: NonNullable<ReturnType<typeof pointer>>, given?: 
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
+
+/** When this process was started, as the system writes it. `null`: it has ended, even if its parent has not asked for it yet. */
+function startOf(pid: number): string | null | undefined {
+  if (!alive(pid)) return null;
+  try {
+    if (process.platform === 'linux') {
+      const [state, ...fields] = readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').split(' ');
+      return state === 'Z' || state === 'X' ? null : fields[18];
+    }
+    const [state, ...start] = execFileSync('ps', ['-o', 'stat=,lstart=', '-p', String(pid)],
+      { env: { PATH: process.env.PATH, LC_ALL: 'C', TZ: 'UTC' }, encoding: 'utf8', timeout: 2_000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\s+/);
+    return state!.startsWith('Z') ? null : start.join(' ');
+  } catch { return alive(pid) ? undefined : null; }
+}
+
+/** The process with this start is gone: ended, or its number belongs to another program now. */
+export function hasEnded(start: string | null | undefined, now: string | null | undefined): boolean {
+  return now === null || (!!now && !!start && now !== start);
 }
 
 function assertNoRestart(paths: Locations): void {
@@ -124,7 +143,7 @@ export async function runBridgeStart(argv: string[], launch: (args: string[]) =>
   throw new Error(`Bridge did not become ready. See ${paths.logPath}`);
 }
 
-export async function stopBridge(args: string[]): Promise<number> {
+export async function stopBridge(args: string[], waitMs = 30_000): Promise<number> {
   if (args.some(arg => arg === '--help' || arg === '-h')) {
     console.log('Usage: ftown stop [--data-dir <path>]');
     return 0;
@@ -141,6 +160,7 @@ export async function stopBridge(args: string[]): Promise<number> {
     console.log('Bridge is not running.');
     return 0;
   }
+  const start = startOf(target.pid);
   const response = await lifecycle(target, 'POST', undefined, ANSWER_MS);
   if (!response) {
     if (!alive(target.pid)) {
@@ -153,14 +173,17 @@ export async function stopBridge(args: string[]): Promise<number> {
     if (response?.status === 409) throw new Error('A bridge upgrade or restart is in progress. Stop again after it finishes.');
     throw new Error('This bridge does not support ftown stop. Stop it from its original terminal or service manager.');
   }
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + waitMs;
+  // The bridge removes its entry before it has quite ended. An entry with another token is of a bridge that runs already.
   while (Date.now() < deadline) {
-    if (pointer(paths)?.token !== target.token) {
+    const now = pointer(paths);
+    if (now ? now.token !== target.token : hasEnded(start, startOf(target.pid))) {
       console.log('Bridge stopped.');
       return 0;
     }
     await delay(100);
   }
+  if (!pointer(paths)) throw new Error(`The bridge has stopped its work, but its process (PID ${target.pid}) has not ended yet. See ${paths.logPath}`);
   throw new Error('Bridge has not finished stopping.');
 }
 
