@@ -128,7 +128,8 @@ class MessageQueue {
     let pending = Promise.resolve();
     socket.on('message', raw => {
       pending = pending.then(async () => {
-        const location = new URL(socket.url); const state = secureHarnesses.get(Number(location.port))!;
+        const location = new URL(socket.url); const state = secureHarnesses.get(Number(location.port));
+        if (!state) return; // the test is over
         const packet = JSON.parse(String(raw));
         const decoded = JSON.parse(new TextDecoder().decode(await open(state.remote, state.security.endpoint, packet, {
           ownerId: state.remote.endpoint.ownerId, bridgeId: BRIDGE_ID, channel: `direct:loopback-ws:${BRIDGE_ID}:${location.searchParams.get('pairId')}`,
@@ -926,19 +927,24 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     assert.deepEqual(got.map(m => m.seq), got.map((_, i) => i + 1));
   });
 
-  it('a page that never answers gets everything after 20 s, or the screen of now if it was too much', async () => {
-    for (const portions of [5, 70]) {
-      socket.terminate(); await stopHarness(h);
-      now = 0; timers = []; catchUps = [];
-      h = await startHarness({ ...clock, onAttach: () => 'screen', onCatchUp: (sessionId, deliver) => { catchUps.push([sessionId, deliver]); } });
-      socket = await handshake(h.port); await attach('s');
-      for (let i = 0; i < portions; i++) h.loopback.sendOutput('s', PORTION);
-      assert.equal((await soFar()).length, 2);
-      pass(19_900); assert.equal((await soFar()).length, 0);
-      pass(200);
-      if (portions === 5) assert.equal((await soFar()).length, 3);
-      else { assert.equal(catchUps.length, 1); catchUps[0]![1]('now'); assert.deepEqual(await soFar(), ['now']); }
+  it('all pages together are asked no more often than one', async () => {
+    const pages = [socket];
+    for (let i = 0; i < 5; i++) {
+      const page = await handshake(h.port); pages.push(page);
+      page.send(JSON.stringify({ kind: 'attach', sessionId: 's' })); await waitForMessage(page);
     }
+    const count = () => pages.reduce((sum, page) => sum + queueFor(page).pings, 0);
+    const answers = async () => { for (const page of pages) { page.send(JSON.stringify({ kind: 'ping' })); while ((await waitForMessage(page)).kind !== 'pong'); } };
+    const answeredBy = pages.map(() => 0);
+    const before = count();
+    for (let ms = 0; ms < 4000; ms += 20) {
+      h.loopback.sendOutput('s', PORTION); pass(20); await answers();
+      const done = h.onInputCalls.length;
+      pages.forEach((page, i) => { for (const all = queueFor(page).pings; answeredBy[i]! < all; answeredBy[i]!++) page.send(JSON.stringify({ kind: 'pong' })); page.send(JSON.stringify({ kind: 'input', sessionId: 'another', data: '.' })); });
+      await waitUntil(() => h.onInputCalls.length === done + pages.length);
+    }
+    assert.ok(count() - before > 20 && count() - before <= 4 * 25 + 2 * pages.length, String(count() - before));
+    for (const page of pages.slice(1)) page.terminate();
   });
 
   it('what waits here is dropped for the screen of now when the page is late, also when the program prints nothing more', async () => {

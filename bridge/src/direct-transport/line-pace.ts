@@ -37,8 +37,6 @@ export class LinePace {
   /** When the first and the last byte since the last question were written. The question itself can come later. */
   private from?: number;
   private to = 0;
-  /** Nothing is limited for a page that has not answered for so long. */
-  private silent = false;
   private measured = { bytes: 0, ms: 0 };
 
   constructor(private readonly now: () => number = () => performance.now()) {}
@@ -67,9 +65,6 @@ export class LinePace {
     this.unasked = 0; this.from = undefined;
   }
 
-  /** The page has never answered, and is not waited for any longer. Every page should answer: this is only so that none gets nothing. */
-  giveUp(): void { this.silent = this.lastAnswer === undefined; }
-
   /** Something has been written behind the last ping. */
   get unanswerable(): boolean { return this.unasked > 0; }
 
@@ -89,14 +84,14 @@ export class LinePace {
       const keep = Math.min(1, REMEMBERED_BYTES / measured.bytes);
       measured.bytes *= keep; measured.ms *= keep;
     }
-    this.read = first.sent; this.lastAnswer = now; this.silent = false;
+    this.read = first.sent; this.lastAnswer = now;
   }
 
   /** No more should be put on the way now. */
-  get full(): boolean { return !this.silent && this.sent - this.read >= this.limit; }
+  get full(): boolean { return this.sent - this.read >= this.limit; }
 
   /** Everything written so far has been read. */
-  get caughtUp(): boolean { return this.silent || this.read === this.sent; }
+  get caughtUp(): boolean { return this.read === this.sent; }
 
   /** What is printed now would be seen too late. `waiting`: bytes that have not been sent. */
   tooFar(waiting: number): boolean {

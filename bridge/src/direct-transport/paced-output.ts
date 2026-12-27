@@ -1,10 +1,9 @@
 import { ENVELOPE_BYTES, LinePace, sealedBytes, WAITING_BYTES } from './line-pace.js';
 
 const LOOK_AGAIN_MS = 100;
-/** Not more than one question in this time. Each answer is a message that the computer remembers for a minute, and it remembers a limited number. */
+/** Not more than one question in this time, of all pages together. Each answer is a message that the computer remembers for a minute, and it remembers a limited number. */
 const ASK_EVERY_MS = 40;
-/** A page that has not answered at all for so long gets everything. */
-const SILENT_MS = 20_000;
+const ASKED_LATELY_MS = 1_000;
 /** Output that follows an input this soon is not held back: it may be the letter somebody has typed. */
 const TYPED_MS = 300;
 const JOINED_LEAST_BYTES = 4_000;
@@ -15,8 +14,8 @@ interface Page {
   write(sessionId: string, data: string): void;
   /** Sends a ping, and reports it with `asked`. */
   ping(): void;
-  /** Without an answer for a long time nothing is held back any more: the same is to be done as after an answer. */
-  moved(): void;
+  /** How many pages are being asked now. They share the questions. */
+  asking?(): number;
   /** The page is too far behind: what waited for these sessions is gone. */
   skip(sessionIds: string[]): void;
   now?(): number;
@@ -38,8 +37,6 @@ export class PacedOutput {
   private stopLooking?: () => void;
   private askedAt = -Infinity;
   private stopAsking?: () => void;
-  /** Until the first answer: the timer, afterwards null. */
-  private stopWaiting?: (() => void) | null;
 
   constructor(private readonly page: Page) {
     this.now = page.now ?? (() => performance.now());
@@ -61,10 +58,10 @@ export class PacedOutput {
   asked(): void {
     this.stopAsking?.(); this.stopAsking = undefined;
     this.askedAt = this.now(); this.pace.ask();
-    if (this.stopWaiting === undefined) this.stopWaiting = this.later(SILENT_MS, () => { this.pace.giveUp(); this.page.moved(); });
   }
+  get askedLately(): boolean { return this.now() - this.askedAt < ASKED_LATELY_MS; }
   private question(): void {
-    const wait = this.askedAt + ASK_EVERY_MS - this.now();
+    const wait = this.askedAt + ASK_EVERY_MS * Math.max(1, this.page.asking?.() ?? 1) - this.now();
     if (wait <= 0) this.page.ping(); else this.stopAsking ??= this.later(wait, () => this.page.ping());
   }
   private later(ms: number, run: () => void): () => void {
@@ -72,7 +69,7 @@ export class PacedOutput {
     const timer = setTimeout(run, ms); timer.unref?.();
     return () => clearTimeout(timer);
   }
-  answered(): void { this.stopWaiting?.(); this.stopWaiting = null; this.pace.answered(); }
+  answered(): void { this.pace.answered(); }
   get caughtUp(): boolean { return this.pace.caughtUp; }
 
   typed(sessionId: string): void { this.typedUntil.set(sessionId, this.now() + TYPED_MS); }
@@ -106,6 +103,7 @@ export class PacedOutput {
 
   /** One message: the next piece of this terminal, with those that wait behind it as long as it stays below `most` bytes. */
   private send(sessionId: string, most: number): void {
+    if (!most && this.waiting.length > 1) most = JOINED_MOST_BYTES; // more is here than a good line takes
     if (!most) { // a good line: each piece as it came
       const { data, bytes } = this.waiting.shift()!;
       this.waitingBytes -= bytes;
@@ -142,7 +140,6 @@ export class PacedOutput {
   }
 
   stop(): void {
-    this.stopWaiting?.(); this.stopWaiting = null;
     this.stopAsking?.(); this.stopAsking = undefined;
     this.stopLooking?.(); this.stopLooking = undefined;
     this.waiting = []; this.waitingBytes = 0; this.typedUntil.clear();

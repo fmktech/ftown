@@ -37,7 +37,6 @@ function world({ speed, rtt, then, silent }: Line) {
     },
     ping() { seen.pings++; output.asked(); const left = give(ENVELOPE_BYTES); seen.pingWaited = Math.max(seen.pingWaited, left - t); if (!silent) at(left + rtt, answer); },
     skip() { skipping = true; seen.skips++; page.ping(); },
-    moved,
   };
   const output = new PacedOutput(page);
   const print = (data: string, sessionId = 's') => {
@@ -142,19 +141,20 @@ it('each of two terminals that print by turns is joined, in its own order', () =
   }
 });
 
-it('before the first answer no more than 64 KB is on its way, and a page that never answers gets everything after 20 s', () => {
+it('before the first answer no more than 64 KB is on its way', () => {
   const w = world({ speed: 5 * MB, rtt: 50, silent: true });
-  w.at(1000, () => { for (let i = 0; i < 100; i++) w.print(`${i};${'x'.repeat(10_000)}`); });
-  w.run(19_900); assert.ok(w.seen.underway <= START_BYTES + 16 * KB, String(w.seen.underway)); assert.ok(w.seen.messages.length < 8);
-  w.at(30_000, () => w.print('later')); w.run();
-  assert.equal(w.seen.messages.length, 101); assert.equal(w.seen.skips, 0); assert.ok(w.output.empty);
-  assert.ok(w.seen.messages.at(-1)!.at < 30_100);
+  w.at(1000, () => { for (let i = 0; i < 100; i++) w.print('x'.repeat(10_000)); }); w.run();
+  assert.ok(w.seen.messages.length > 0 && w.seen.underway <= START_BYTES + 16 * KB, String(w.seen.underway));
 });
 
-it('a page that never answers and has too much waiting gets the screen of now after 20 s', () => {
-  const w = world({ speed: 5 * MB, rtt: 50, silent: true });
-  w.at(1000, () => { for (let i = 0; i < 300; i++) w.print('x'.repeat(10_000)); }); w.at(25_000, () => w.print('after')); w.run();
-  assert.equal(w.seen.skips, 1); assert.ok(w.text().endsWith(`${'#'.repeat(2000)}after`));
+it('many small pieces that a good line cannot take one by one go together and are not old', () => {
+  for (const [speed, terminals] of [[120 * KB, 3], [150 * KB, 4]] as const) {
+    const w = world({ speed, rtt: 100 }); burst(w, 1000, 200 * KB);
+    for (let i = 0; i < 60 * 40 * terminals; i++) w.at(5000 + i * 1000 / 60 / terminals, () => w.print('y'.repeat(60), `t${i % terminals}`));
+    w.run();
+    assert.equal(w.seen.skips, 0); assert.ok(w.seen.age < 3000, `${speed}: ${w.seen.age}`);
+    assert.equal(w.text('t0').length, 60 * 40 * 60);
+  }
 });
 
 it('answers that arrive in bunches do not make a steady line look faster than it is', () => {
@@ -219,7 +219,7 @@ it('what is held back never waits for a question that nobody has asked', () => {
 
 it('a page that answers and then falls silent is noticed, also when nothing more is printed', () => {
   let now = 0, timers: { at: number; run: () => void }[] = [], asked = 0, skips = 0;
-  const output: PacedOutput = new PacedOutput({ now: () => now, write: (_id, data) => output.wrote(data), ping: () => { asked++; output.asked(); }, skip: () => { skips++; }, moved: () => {},
+  const output: PacedOutput = new PacedOutput({ now: () => now, write: (_id, data) => output.wrote(data), ping: () => { asked++; output.asked(); }, skip: () => { skips++; },
     later: (ms, run) => { const timer = { at: now + ms, run }; timers.push(timer); return () => { timers = timers.filter(other => other !== timer); }; } });
   const until = (ms: number) => {
     for (;;) { const next = timers.sort((a, b) => a.at - b.at)[0]; if (!next || next.at > ms || skips) break; timers.shift(); now = next.at; next.run(); }
