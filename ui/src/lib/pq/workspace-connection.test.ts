@@ -11,6 +11,7 @@ const accept = vi.hoisted(() => vi.fn());
 const acceptStored = vi.hoisted(() => vi.fn());
 const receive = vi.hoisted(() => vi.fn());
 const receiveEcho = vi.hoisted(() => vi.fn());
+const relayClosed = vi.hoisted(() => vi.fn());
 const publications: ((data: unknown) => void)[] = [];
 const relayPeers: string[] = [];
 const relayFailure = vi.fn<(peer: string) => Error | undefined>();
@@ -33,7 +34,7 @@ vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal
   },
 }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-stream', () => ({
-  RelayStreamMux: class { receive = receive; receiveEcho = receiveEcho; openWhenReady() { return {}; } close() {} },
+  RelayStreamMux: class { receive = receive; receiveEcho = receiveEcho; openWhenReady() { return {}; } close() { relayClosed(); } },
   relayCarrier: () => ({}),
 }));
 vi.mock('./ledger-store', () => ({
@@ -60,8 +61,6 @@ it('uses a reachable replica and publishes its verified roster without presentin
   expect(await refreshDeviceRoster(device, new AbortController().signal, publish)).toBe(true);
   expect(relayPeers).toEqual(['writer', 'replica']);
   expect(accept).toHaveBeenCalledWith('workspace', 'signed bundle', expect.anything());
-  // A refresh is there to renew the lease as well, so it never settles for the stored roster.
-  expect(acceptStored).not.toHaveBeenCalled();
   expect(publish).toHaveBeenCalledWith(next, 'replica');
   expect(session.unlock).not.toHaveBeenCalled();
   expect(session.resumeUnlock).not.toHaveBeenCalled();
@@ -138,6 +137,122 @@ it('checks device, computer and lease of a stored roster as it does for a downlo
     await expect(open()).rejects.toThrow(message);
     expect(session.fetchRoster).not.toHaveBeenCalled();
   }
+});
+
+const HOUR = 3_600_000;
+/** What each computer names in its greeting. `null`: it does not greet. */
+function computers(greetings: Record<string, { head?: string; lease?: number } | null>, stored = { head: 'head', lease: 20 * HOUR }) {
+  relayPeers.length = 0; relayFailure.mockReset(); connectSession.mockReset();
+  const now = Date.now(), log: string[] = [];
+  const snapshot = (head: string, lease: number) => ({ ...cached, head, leaseUntil: now + lease });
+  const unlockReceipt = { body: { member: 'browser', account: 'account' } };
+  const sessions = new Map<string, { close: ReturnType<typeof vi.fn> }>();
+  acceptStored.mockReset().mockImplementation(async (_id, view) => view.head === stored.head
+    ? { snapshot: snapshot(stored.head, stored.lease), unlockReceipt } : null);
+  accept.mockReset().mockImplementation(async (_id, bundle) => { log.push('stored ' + bundle.head); return { snapshot: snapshot(bundle.head, bundle.lease), unlockReceipt }; });
+  connectSession.mockImplementation(async ({ bridge }: { bridge: { memberId: string } }) => {
+    const id = bridge.memberId, greeting = greetings[id];
+    // The session ends with the relay it runs over.
+    if (!greeting) return new Promise((_, reject) => { relayClosed.mockImplementationOnce(() => reject(new Error('Carrier closed'))); });
+    const { head = 'head', lease = 20 * HOUR } = greeting;
+    log.push('greeted by ' + id);
+    const session = { view: { generation: 1, revision: 2, head, leaseUntil: now + lease }, unlockState: { unlocked: false }, unlock: vi.fn(), close: vi.fn(),
+      fetchRoster: vi.fn(async () => { log.push('roster from ' + id); return { head, lease }; }),
+      resumeUnlock: vi.fn(async () => { log.push('unlock to ' + id); }) };
+    sessions.set(id, session);
+    return session;
+  });
+  return { log, sessions };
+}
+it('fetches no roster when the writer names the stored one with the same lease', async () => {
+  const { log } = computers({ writer: {} }), publish = vi.fn();
+  expect(await refreshDeviceRoster(enrolled, new AbortController().signal, publish)).toBe(true);
+  expect(log).toEqual(['greeted by writer']);
+  expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ head: 'head' }), 'writer');
+});
+
+it('fetches it for a newer lease, or another head', async () => {
+  for (const greeting of [{ lease: 21 * HOUR }, { head: 'next' }]) {
+    const { log } = computers({ writer: greeting });
+    await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn());
+    expect(log).toEqual(['greeted by writer', 'roster from writer', 'stored ' + (greeting.head ?? 'head')]);
+  }
+});
+
+it('goes on asking when a computer that is not the writer knows nothing new', async () => {
+  // The writer is silent. Two others are left: one that lags behind, and one that knows more.
+  cached.members.push(bridge('third'));
+  try {
+    const { log } = computers({ replica: {}, third: { head: 'next' } });
+    relayFailure.mockImplementation(peer => peer === 'writer' ? new Error('Offline') : undefined);
+    expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn())).toBe(true);
+    expect(log).toEqual(['greeted by replica', 'greeted by third', 'roster from third', 'stored next']);
+  } finally { cached.members.pop(); }
+});
+
+it('enters over the connection that asked for the roster, and leaves a later renewal of the lease for afterwards', async () => {
+  const { log, sessions } = computers({ writer: { lease: 21 * HOUR } }), enter = vi.fn(() => true);
+  await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), enter);
+  expect(log).toEqual(['greeted by writer', 'unlock to writer']);
+  expect(relayPeers).toEqual(['writer']);
+  expect(enter).toHaveBeenCalledExactlyOnceWith('writer', expect.objectContaining({ connection: expect.objectContaining({ session: sessions.get('writer') }) }));
+  expect(sessions.get('writer')!.close).not.toHaveBeenCalled();
+});
+
+it('fetches the roster first when the stored lease is about to end', async () => {
+  const { log } = computers({ writer: { lease: 21 * HOUR } }, { head: 'head', lease: 5 * 60_000 });
+  await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), () => true);
+  expect(log).toEqual(['greeted by writer', 'roster from writer', 'stored head', 'unlock to writer']);
+});
+
+it('asks the next computer when the writer has not greeted for twelve seconds, and not before', async () => {
+  vi.useFakeTimers();
+  try {
+    const { log } = computers({ replica: {} }), entered: string[] = [];
+    const refresh = refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), id => { entered.push(id); return true; });
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(log).toEqual([]);
+    expect(relayPeers).toEqual(['writer']);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await refresh).toBe(true);
+    expect(entered).toEqual(['replica']);
+  } finally { vi.useRealTimers(); }
+});
+
+it('lets a roster take longer than the greeting may', async () => {
+  vi.useFakeTimers();
+  try {
+    const { log } = computers({ writer: { head: 'next' }, replica: {} }), greet = connectSession.getMockImplementation()!;
+    connectSession.mockImplementation(async (options: unknown) => {
+      const session = await greet(options), fetchRoster = session.fetchRoster;
+      session.fetchRoster = async () => { await new Promise(resolve => setTimeout(resolve, 30_000)); return fetchRoster(); };
+      return session;
+    });
+    const refresh = refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), () => true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await refresh).toBe(true);
+    expect(log).toEqual(['greeted by writer', 'roster from writer', 'stored next', 'unlock to writer']);
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps an entered session when the refresh that opened it ends, and closes one that nobody takes', async () => {
+  for (const wanted of [true, false]) {
+    const { sessions } = computers({ writer: {} }), refresh = new AbortController();
+    let opened: { controller: AbortController } | undefined;
+    await refreshDeviceRoster(enrolled, refresh.signal, vi.fn(), (_id, session) => { opened = session; return wanted; });
+    refresh.abort();
+    expect(opened!.controller.signal.aborted).toBe(false);
+    expect(sessions.get('writer')!.close).toHaveBeenCalledTimes(wanted ? 0 : 1);
+  }
+});
+
+it('still enters, by a new connection, when the computer does not accept the stored unlock', async () => {
+  const { sessions } = computers({ writer: {} }), greet = connectSession.getMockImplementation()!;
+  connectSession.mockImplementation(async (options: unknown) => Object.assign(await greet(options), { resumeUnlock: async () => { throw new Error('refused'); } }));
+  const enter = vi.fn(() => true);
+  expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), enter)).toBe(true);
+  expect(enter).toHaveBeenCalledExactlyOnceWith('writer', undefined);
+  expect(sessions.get('writer')!.close).toHaveBeenCalled();
 });
 
 const invitation = (minutes: number) => ({ workspaceId: 'workspace', namespace: 'namespace', inviteId: 'invite', secret: 'secret', writerId: 'writer',

@@ -14,7 +14,7 @@ function roster(labels: string[], revision: number) {
   return { workspaceId: device.workspaceId, generation: 1, revision, head: String(revision),
     members: labels.map(label => ({ role: 'bridge', bridgeId: label, id: label, label, rendezvousGrantDigest: label === 'Mac Studio' ? undefined : label })) } as WorkspaceSnapshot;
 }
-vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel }: { onCancel(): void }) => <dialog open><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
+vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, member, opened }: { onCancel(): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
@@ -23,7 +23,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; }
 
 it('opens a reachable bridge when connectivity returns and respects cancellation on later roster refreshes', async () => {
   const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
-  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2), 'Laptop'); return true; });
+  vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop', 'Desktop', 'Server', 'Mac Studio'], 2), 'Laptop'); enter?.('Laptop'); return true; });
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
   await screen.findByRole('button', { name: 'Laptop' });
   expect(refreshDeviceRoster).not.toHaveBeenCalled();
@@ -41,7 +41,7 @@ it('keeps the roster on a transient refresh failure and re-enters after a later 
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     vi.mocked(refreshDeviceRoster).mockReset().mockRejectedValueOnce(new Error('relay unreachable'))
-      .mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); return true; });
+      .mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); enter?.('Laptop'); return true; });
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
     expect(await screen.findByText('Connecting to your computers…')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Laptop' })).toBeTruthy();
@@ -65,7 +65,7 @@ it('spaces roster refreshes so app switches and the periodic check stay rare', a
   vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); return true; });
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); enter?.('Laptop'); return true; });
     render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
     await screen.findByRole('button', { name: 'Laptop' });
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
@@ -118,7 +118,7 @@ it('ends its tries with a sentence and a button when no computer answers, and go
     await act(async () => { fireEvent(document, new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(20 * 60_000); });
     expect(refreshDeviceRoster).toHaveBeenCalledTimes(4);
     online.mockReturnValue(true);
-    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop'], 2), 'Laptop'); return true; });
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
     await act(async () => { fireEvent(window, new Event('online')); });
     expect(await screen.findByRole('dialog')).toBeTruthy();
     expect(screen.queryByText(/No computer answered/)).toBeNull();
@@ -136,7 +136,7 @@ it('does not reload by itself once an invitation can be pasted next to the list'
 
 it('says that the device is offline only while it is', async () => {
   const online = vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
-  vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish) => { publish(roster(['Laptop'], 2), 'Laptop'); return true; });
+  vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
   render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
   online.mockReturnValue(false);
@@ -147,4 +147,36 @@ it('says that the device is offline only while it is', async () => {
   expect(screen.queryByRole('status')).toBeNull();
   // The answer from before is still fresh.
   expect(refreshDeviceRoster).toHaveBeenCalledTimes(1);
+});
+
+it('goes on with the session of the computer that answered first, and with one only', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  const session = (id: string) => ({ connection: { id }, controller: new AbortController() }) as never as { controller: AbortController };
+  const first = session('Laptop'), second = session('Desktop'), taken: boolean[] = [];
+  vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => {
+    publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop');
+    taken.push(enter!('Laptop', first as never), enter!('Desktop', second as never));
+    return true;
+  });
+  const page = render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  expect(await screen.findByRole('dialog', { name: 'Laptop open already' })).toBeTruthy();
+  expect(taken).toEqual([true, false]);
+  expect(first.controller.signal.aborted).toBe(false);
+  page.unmount();
+  expect(first.controller.signal.aborted).toBe(true); // the dialog here is a stand-in and took nothing
+});
+
+it('leaves a computer that somebody has picked meanwhile alone', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  let go!: () => void; const taken: boolean[] = [];
+  vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, publish, enter) => {
+    await new Promise<void>(resolve => { go = resolve; });
+    publish(roster(['Laptop', 'Desktop', 'Server'], 2), 'Laptop'); taken.push(enter!('Laptop', { controller: new AbortController() } as never));
+    return true;
+  });
+  render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Desktop' }));
+  await act(async () => { go(); });
+  expect(taken).toEqual([false]);
+  expect(screen.getByRole('dialog', { name: 'Desktop to connect' })).toBeTruthy();
 });

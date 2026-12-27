@@ -1,13 +1,13 @@
 'use client';
 
 import { connectionProblem, ConnectionProblem } from '@/lib/pq/connection-problem';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { toBase64Url } from '../../../../../bridge/src/workspace/pq/bytes';
 import { Dashboard } from '@/components/Dashboard';
 import { confirmWorkspacePasskey } from '@/lib/passkey';
 import type { StoredDevice } from '@/lib/pq/device-store';
-import { openDeviceSession, type DeviceConnection } from '@/lib/pq/workspace-connection';
+import { openDeviceSession, type DeviceConnection, type OpenedSession } from '@/lib/pq/workspace-connection';
 import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
 import { ReloadButton, useVisibleSeconds } from '@/components/StartGuard';
@@ -51,10 +51,12 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: {
 
 type Attempt = { controller: AbortController; link?: DeviceConnection; attaching?: boolean };
 
-export function BridgeConnectionDialog({ device, member, workspace, onRoster, onConnected, onCancel }: {
+export function BridgeConnectionDialog({ device, member, workspace, opened, onRoster, onConnected, onCancel }: {
   device: StoredDevice;
   member: WorkspaceMember;
   workspace?: WorkspaceDashboard;
+  /** A session with this computer that is open already. It is used once; another try connects anew. */
+  opened?: RefObject<OpenedSession | undefined>;
   onRoster?(roster: WorkspaceSnapshot): void;
   onConnected(workspace: WorkspaceDashboard): void;
   onCancel(): void;
@@ -92,7 +94,9 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
   }, []);
 
   useEffect(() => {
-    const attempt: Attempt = { controller: new AbortController() };
+    const ready = opened?.current;
+    if (opened) opened.current = undefined;
+    const attempt: Attempt = { controller: ready?.controller ?? new AbortController() };
     pending.current = attempt;
     setBusy(true); setError(''); setLink(undefined);
     const fail = (cause: unknown) => {
@@ -107,7 +111,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       onCancel();
       return;
     }
-    void openDeviceSession(device, member, attempt.controller.signal).then(async connection => {
+    void (ready ? Promise.resolve(ready.connection) : openDeviceSession(device, member, attempt.controller.signal)).then(async connection => {
       if (pending.current !== attempt) { connection.close(); return; }
       attempt.link = connection;
       workspace?.updateRoster(connection.snapshot);
@@ -128,7 +132,7 @@ export function BridgeConnectionDialog({ device, member, workspace, onRoster, on
       attempt.controller.abort();
       attempt.link?.close();
     };
-  }, [device, member, workspace, onRoster, attach, attemptNumber, onCancel]);
+  }, [device, member, workspace, opened, onRoster, attach, attemptNumber, onCancel]);
 
   const unlock = async () => {
     const attempt = pending.current;

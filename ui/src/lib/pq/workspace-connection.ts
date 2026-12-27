@@ -102,8 +102,16 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
 
 class InactiveWorkspaceDevice extends Error { name = 'InactiveWorkspaceDevice'; }
 
-/** `renew`: download the roster even when it is the stored one, because the lease in it may be newer. */
-async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal, renew = false) {
+/** A stored roster whose lease ends sooner than this is fetched again before anything is opened with it. */
+const LEASE_LEFT_MS = 10 * 60_000;
+
+/**
+ * `renew`: the caller wants the newest lease as well. The greeting names the end of the lease the computer holds, so the
+ * roster is downloaded only when that is later than the stored one. It decides about the download alone: what counts is the
+ * signed lease in the roster. `soon`: a stored lease that lasts a while will do; the renewal can come later.
+ */
+async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal,
+  renew: false | 'now' | 'soon' = false, greeted?: () => void) {
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
@@ -128,8 +136,11 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     signal, roster.leaseUntil);
   try {
     const session = await authenticate(link.carrier);
+    greeted?.();
     // The whole roster is large. On a weak line its download can take longer than the connection lasts.
-    let accepted = renew ? null : await acceptStoredRoster(workspaceId, session.view, wasm);
+    let accepted = await acceptStoredRoster(workspaceId, session.view, wasm);
+    if (accepted && renew && session.view.leaseUntil > accepted.snapshot.leaseUntil &&
+        (renew === 'now' || accepted.snapshot.leaseUntil < Date.now() + LEASE_LEFT_MS)) accepted = null;
     if (!accepted) {
       const bundle = await session.fetchRoster();
       signal.throwIfAborted();
@@ -151,8 +162,8 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   } catch (error) { link.close(); throw error; }
 }
 
-export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
-  const link = await verifiedDeviceLink(device, target, signal);
+/** Presents the unlock this installation already has. Nothing is asked of the person here. */
+async function resumed(device: StoredDevice, link: Awaited<ReturnType<typeof verifiedDeviceLink>>) {
   try {
     const { unlockReceipt, legacyUnlockReceipt, ...connection } = link;
     const receipt = unlockReceipt ?? legacyUnlockReceipt;
@@ -162,14 +173,27 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
   } catch (error) { await link.close(); throw error; }
 }
 
+export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
+  return resumed(device, await verifiedDeviceLink(device, target, signal));
+}
+
+/** A session that is open already, for whoever goes on with it. Its controller ends it. */
+export type OpenedSession = { connection: DeviceConnection; controller: AbortController };
+
 /** Errors that mean this device can no longer use the workspace, as opposed to a transient outage. */
 export const AUTHORITATIVE_ROSTER_ERRORS = new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']);
+
+/** A computer that has not greeted by then does not answer. A roster on its way after the greeting may take longer. */
+const GREETING_MS = 12_000;
 
 /**
  * Ask the writer first. If unavailable, replicas may know different revisions.
  * Resolves to false when there was a computer to ask and none answered.
+ * `enter`: the first computer that answers is offered as an open session, so that nobody has to connect to it a second time.
+ * Whoever takes it returns true. Without a session the computer answered, but would not go on. The writer is asked first, as before.
  */
-export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void): Promise<boolean> {
+export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void,
+  enter?: (bridgeId: string, opened?: OpenedSession) => boolean): Promise<boolean> {
   const cached = await loadRoster(device.workspaceId, await loadPageWasm());
   if (!cached || signal.aborted) return true;
   const bridges = cached.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest);
@@ -177,19 +201,31 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
   let answered = !bridges.length;
   for (const bridge of bridges) {
     signal.throwIfAborted();
-    const attempt = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+    const controller = new AbortController(), attempt = controller.signal;
+    const end = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', end, { once: true });
+    const silent = setTimeout(() => controller.abort(new DOMException('No greeting', 'TimeoutError')), GREETING_MS);
     try {
-      const link = await verifiedDeviceLink(device, bridge, attempt, true);
+      const link = await verifiedDeviceLink(device, bridge, attempt, enter ? 'soon' : 'now', () => clearTimeout(silent));
+      let taken = false;
       try {
         attempt.throwIfAborted();
         answered = true;
         publish(link.snapshot, bridge.id);
+        if (enter) {
+          const connection = await resumed(device, link).catch(() => undefined);
+          attempt.throwIfAborted();
+          // From here on the session lives as long as its new owner wants, not as long as this refresh.
+          const entered = enter(bridge.id, connection && { connection, controller });
+          taken = entered && !!connection;
+          if (entered) enter = undefined;
+        }
         if (bridge.id === link.snapshot.writerId) return true;
-      } finally { await link.close(); }
+      } finally { if (!taken) await link.close(); }
     } catch (error) {
       if (error instanceof RosterQuarantinedError || error instanceof InactiveWorkspaceDevice || signal.aborted) throw error;
       // An offline or lagging replica does not invalidate the cached roster.
-    }
+    } finally { clearTimeout(silent); signal.removeEventListener('abort', end); }
   }
   return answered;
 }

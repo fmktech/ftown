@@ -13,7 +13,7 @@ import { appContext } from '@/lib/pq/capabilities';
 import { deleteDevice, listDevices, loadDevice, updateDevice, type StoredDevice } from '@/lib/pq/device-store';
 import { beginPair, prepareDevice, provePair, selectAccount, waitForApproval, type PendingPair } from '@/lib/pq/pair-device';
 import { loadPageWasm } from '@/lib/pq/wasm';
-import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster } from '@/lib/pq/workspace-connection';
+import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster, type OpenedSession } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
@@ -64,14 +64,17 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const current = useRef<AbortController | null>(null);
   const entryAttempt = useRef<string | null>(null);
   const active = useRef<WorkspaceDashboard | null>(null);
+  /** The session the refresh has opened, until the dialog of the same computer takes it. */
+  const handedOver = useRef<OpenedSession | undefined>(undefined);
   const reset = useCallback(() => {
     current.current?.abort(); current.current = null;
     active.current?.dispose(); active.current = null;
     entryAttempt.current = null;
+    handedOver.current?.controller.abort(); handedOver.current = undefined;
     setSelection(null); setDashboard(null); setBusy(false);
   }, []);
   const leave = useCallback(() => { reset(); setError(''); setReach(''); }, [reset]);
-  useEffect(() => () => { current.current?.abort(); active.current?.dispose(); }, []);
+  useEffect(() => () => { current.current?.abort(); active.current?.dispose(); handedOver.current?.controller.abort(); }, []);
   useEffect(() => {
     let live = true;
     setOpened(false);
@@ -138,18 +141,21 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         }
         lastRefresh = Date.now();
         if (!active.current) setReach('trying');
-        const answered = await refreshDeviceRoster(device, signal, (next, respondingBridgeId) => {
+        let latest: WorkspaceSnapshot | undefined;
+        const enters = () => !signal.aborted && !active.current && entryAttempt.current !== device.key;
+        const answered = await refreshDeviceRoster(device, signal, next => {
           if (signal.aborted) return;
           setReach('');
+          latest = next;
           acceptRoster(next);
-          if (!active.current && entryAttempt.current !== device.key) {
-            const member = workspaceBridges(next).find(m => m.id === respondingBridgeId && m.rendezvousGrantDigest);
-            if (member) {
-              entryAttempt.current = device.key;
-              setSelection(member);
-            }
-          }
-        });
+        }, enters() ? (respondingBridgeId, session) => {
+          const member = enters() && latest && workspaceBridges(latest).find(m => m.id === respondingBridgeId && m.rendezvousGrantDigest);
+          if (!member) return false;
+          entryAttempt.current = device.key;
+          handedOver.current = session;
+          setSelection(member);
+          return true;
+        } : undefined);
         if (answered === false && !active.current) throw new Error('No computer answered');
         failures = 0;
         setWarning(''); setReach('');
@@ -326,7 +332,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           }}>Remove local enrollment</button>
           <CopyStartDetails />
         </details>}
-        {selection && device && <BridgeConnectionDialog device={device} member={selection} onRoster={acceptRoster}
+        {selection && device && <BridgeConnectionDialog device={device} member={selection} opened={handedOver} onRoster={acceptRoster}
           onConnected={openDashboard} onCancel={cancelSelection} />}
       </>}
       {busy && !waiting && <p role="status">{!unknown ? 'Connecting…' : <>
