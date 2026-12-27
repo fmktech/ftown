@@ -63,6 +63,8 @@ export class InputWriter {
   private kept: Kept[] = [];
   private size = 0;
   private disposed = false;
+  /** Letters that go together and have not gone: the last input, with its number. */
+  private open?: { input: Kept; go: () => void };
   private timer?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
 
@@ -97,6 +99,7 @@ export class InputWriter {
   attach(line: object): { writer?: string; a?: number; sent?: number } {
     clearTimeout(this.retry);
     const same = line === this.line;
+    if (!same) this.open?.go();
     this.line = line;
     if (this.mode === 'plain') { this.state = 'open'; return {}; }
     if (!same) this.mode = 'unknown';
@@ -115,6 +118,36 @@ export class InputWriter {
     this.n++;
     if (typed) this.keep(data, { n: this.n, a: this.a, mark });
     return { writer: this.id, n: this.n };
+  }
+
+  /** Letters that may wait for more of them, as one input. `go` is called when they must not wait any longer. False: they go as any other input. */
+  collect(line: object, data: string, go: () => void): boolean {
+    if (this.mode !== 'numbered' || line !== this.line || !this.free || this.size + data.length > MAX_KEPT_CHARS) return false;
+    this.n++;
+    this.keep(data, { n: this.n, a: this.a, mark: Infinity });
+    this.open = { input: this.kept.at(-1)!, go };
+    return true;
+  }
+
+  /** Puts these letters behind those that wait. Time, screen and place stay those of the first. */
+  addTo(line: object, data: string, most: number): boolean {
+    const input = this.collected(line);
+    if (!input || input.data!.length + data.length > most || this.size + data.length > MAX_KEPT_CHARS) return false;
+    input.data += data; input.characters += [...data].length; this.size += data.length;
+    return true;
+  }
+
+  /** The letters that waited, now that they go. `mark`: their number on the connection. Null: they were given back or dropped. */
+  take(line: object, mark: number): { data: string; writer: string; n: number } | null {
+    const input = this.collected(line);
+    this.open = undefined;
+    if (!input) return null;
+    input.mark = mark;
+    return { data: input.data!, writer: this.id, n: input.n };
+  }
+
+  private collected(line: object): Kept | undefined {
+    return line === this.line && this.free && this.open && this.kept.includes(this.open.input) ? this.open.input : undefined;
   }
 
   private keep(data: string, where: Pick<Kept, 'n' | 'a' | 'mark'>): void {
@@ -137,7 +170,7 @@ export class InputWriter {
    */
   wrote(line: object, n: number): number {
     if (line !== this.line || !this.answered || this.mode !== 'numbered') return 0;
-    return this.kept.reduce((last, input) => input.n <= n ? Math.max(last, input.mark) : last, 0);
+    return this.kept.reduce((last, input) => input.n <= n && input.mark !== Infinity ? Math.max(last, input.mark) : last, 0);
   }
 
   /** `again` sends another attach on this connection. */
@@ -200,7 +233,7 @@ export class InputWriter {
     return typed;
   }
 
-  dispose(): void { this.disposed = true; clearTimeout(this.retry); this.clear(); }
+  dispose(): void { this.open?.go(); this.disposed = true; clearTimeout(this.retry); this.clear(); }
 
   private clear(): void { clearTimeout(this.timer); this.kept = []; this.size = 0; }
 
