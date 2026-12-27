@@ -114,13 +114,27 @@ const NO_NEWS_MS = 90_000;
 /** Until then an answer can still arrive on a slow line. The encryption drops it after 120 s. */
 const NEWS_MS = 110_000;
 const WATCH_MS = 1_000;
+/** For so long the news wait for somebody to ask for the sessions, and then for the answer. After that they begin with the oldest. */
+const LIST_ASKED_MS = 5_000;
+const LIST_ANSWER_MS = 20_000;
+/** Reads whose changes come as news. They follow the start of the news, so that no change can fall between the two. */
+const FOLLOWED_BY_NEWS = new Set<Command['type']>(['get_session_board', 'get_attention_summary']);
+
+/** Where the news behind this list of sessions begin. 0, the oldest, for a refusal or a computer that does not say it. */
+function newsPosition(response: CommandResponse): number {
+  const position = response.success && (response.data as { eventPosition?: { cursor?: unknown } } | undefined)?.eventPosition;
+  return position && Number.isSafeInteger(position.cursor) && Number(position.cursor) >= 0 ? Number(position.cursor) : 0;
+}
 
 /** Encrypted local commands/events adapted to the shared dashboard hooks. */
 export class LocalBrowserClient implements MessageClient {
   readonly commandTimeoutMs = 40_000;
   private subscriptions = new Map<string, LocalSubscription>();
   private abort = new AbortController();
-  private cursor = 0;
+  /** The last news received. `null`: not known where to begin. The first list of sessions says it: what is older is in the list. */
+  private cursor: number | null = null;
+  private newsEpoch: string | undefined;
+  private begin: { done: Promise<void>; at(cursor: number): void; asked(): void } | null = null;
   private online = false;
   private running = false;
   private handshake: Promise<void> | null = null;
@@ -171,6 +185,9 @@ export class LocalBrowserClient implements MessageClient {
     try {
       this.admit(options);
       await this.ensureReady();
+      const begin = this.running && this.cursor === null ? this.beginning() : null;
+      if (command.type === 'list_sessions') begin?.asked();
+      else if (begin && FOLLOWED_BY_NEWS.has(command.type)) await begin.done;
       this.admit(options);
       sent = true;
       const channel = `local-http:${this.boot.bridgeId}`;
@@ -178,7 +195,11 @@ export class LocalBrowserClient implements MessageClient {
         { kind: 'command', requestId: command.requestId, command: command.type, sessionId: 'sessionId' in command.payload ? String(command.payload.sessionId) : null },
         { ...command, payload: { ...command.payload, bridgeId: this.boot.bridgeId } }, this.transmit(channel, '/api/security/envelope', options),
         Math.max(1, (options.deadline ?? Date.now() + this.commandTimeoutMs) - Date.now()));
-      if (reply && typeof reply === 'object' && !Array.isArray(reply) && reply.type === 'command_response' && reply.response) return reply.response as unknown as CommandResponse;
+      if (reply && typeof reply === 'object' && !Array.isArray(reply) && reply.type === 'command_response' && reply.response) {
+        const response = reply.response as unknown as CommandResponse;
+        if (command.type === 'list_sessions') begin?.at(newsPosition(response));
+        return response;
+      }
       if (legacySummary && reply && typeof reply === 'object' && !Array.isArray(reply) && reply.status === 400
         && reply.body && typeof reply.body === 'object' && !Array.isArray(reply.body) && reply.body.code === 'invalid_command') return unsupportedSummary();
       if (isEpochChangedReply(reply)) throw new SecurityError('epoch_changed', 'ftown restarted; refresh encrypted state before trying a new action');
@@ -187,6 +208,7 @@ export class LocalBrowserClient implements MessageClient {
       throw new SecurityError('permission_denied', 'Encrypted local command was rejected');
     } catch (error) {
       if (!sent) markNeverSent(error);
+      if (command.type === 'list_sessions') this.begin?.at(0);
       if (legacySummary && error instanceof LocalAccessError && error.status === 400 && error.code === 'invalid_command') return unsupportedSummary();
       // The event poll owns connection health. A single rejected, cancelled or
       // timed-out command must not disconnect the bridge and replay dashboard reads.
@@ -223,17 +245,40 @@ export class LocalBrowserClient implements MessageClient {
     }, WATCH_MS);
     return () => clearInterval(timer);
   }
+  /** Resolves when it is known where the news begin. A later list does not move it: it would skip news of other kinds. */
+  private beginning() {
+    if (this.begin) return this.begin;
+    let resolve!: () => void;
+    const done = new Promise<void>(r => { resolve = r; });
+    const at = (cursor: number) => {
+      if (this.begin !== begin) return;
+      clearTimeout(timer); this.abort.signal.removeEventListener('abort', oldest);
+      this.begin = null; this.cursor = cursor; resolve();
+    };
+    const oldest = () => at(0);
+    let timer = setTimeout(oldest, LIST_ASKED_MS), asked = false;
+    const begin = { done, at, asked: () => { if (asked) return; asked = true; clearTimeout(timer); timer = setTimeout(oldest, LIST_ANSWER_MS); } };
+    this.abort.signal.addEventListener('abort', oldest, { once: true });
+    return this.begin = begin;
+  }
   private async poll(): Promise<void> {
     let askedAnew = false;
     while (!this.abort.signal.aborted) {
       let endWatch = () => {};
       try {
         await this.ensureReady();
-        const recovered = !this.online; this.online = true;
+        const epoch = this.securityRuntime!.epoch?.(this.boot.bridgeId);
+        const restarted = this.newsEpoch !== undefined && epoch !== this.newsEpoch;
+        this.newsEpoch = epoch;
+        if (restarted) this.cursor = null; // the numbers count from the start of ftown there
+        if (this.cursor === null) this.beginning();
+        const recovered = !this.online || restarted; this.online = true;
         if (recovered) for (const sub of this.subscriptions.values()) if (sub.state === 'subscribed') sub.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT);
         this.status(true);
         const channel = `local-events:${this.boot.bridgeId}`;
         endWatch = this.watchNews();
+        if (this.cursor === null) await this.beginning().done;
+        if (this.abort.signal.aborted) return;
         const result = await this.securityRuntime!.request(this.boot.bridgeId, channel,
           { kind: 'http', requestId: crypto.randomUUID(), method: 'GET', path: `/api/browser/events?after=${this.cursor}` }, {},
           this.transmit(channel, '/api/security/events', this.link && { deadline: Date.now() + NEWS_MS }), this.link && NEWS_MS) as unknown as LocalEventPage;

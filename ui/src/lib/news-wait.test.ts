@@ -3,13 +3,17 @@ import type { SecureEndpointRuntime } from "./secure-endpoint-runtime";
 import { LocalBrowserClient, type BrowserBootstrap } from "./local-browser-client";
 
 /** The dashboard's question for news over a workspace connection. `heard`: something proven came from this very computer. */
-function computer() {
+function computer(position: number | null = 0) {
   const boot = { version: 1, protocolVersion: 1, ownerId: "o", bridgeId: "b1", endpoint: {}, relayUserId: "o", userId: "o", hostname: "air", localPort: 1 } as unknown as BrowserBootstrap;
-  const asked: { path: string; answer: (cursor: number, events?: unknown[]) => void; fail: (error: Error) => void }[] = []; let ready = true;
+  const asked: { path: string; answer: (cursor: number, events?: unknown[]) => void; fail: (error: Error) => void }[] = []; let ready = true, epoch = "boot-1";
+  const commands: { command: string; answer: (data: unknown) => void; fail: (error: Error) => void }[] = [];
   const link = { open: true, heardAt: Date.now() }, said: boolean[] = [];
   const runtime = {
     state: () => ({ status: ready ? "ready" : "offline" }), disconnected: () => { ready = false; }, handshake: vi.fn(async () => { ready = true; }),
-    request: (_b: string, _c: string, route: { path: string }, _d: unknown, _t: unknown, timeoutMs = 40_000) => new Promise((resolve, reject) => {
+    epoch: () => epoch,
+    request: (_b: string, _c: string, route: { path: string; kind?: string; command?: string }, _d: unknown, _t: unknown, timeoutMs = 40_000) => route.kind === "command" ? new Promise((resolve, reject) => {
+      commands.push({ command: route.command!, fail: reject, answer: data => resolve({ type: "command_response", response: { requestId: "r", success: true, data } }) });
+    }) : new Promise((resolve, reject) => {
       const limit = setTimeout(() => reject(new Error("timed out")), timeoutMs);
       asked.push({ path: route.path, answer: (cursor, events = []) => { clearTimeout(limit); link.heardAt = Date.now(); resolve({ cursor, events }); }, fail: error => { clearTimeout(limit); reject(error); } });
     }),
@@ -17,7 +21,10 @@ function computer() {
   const client = new LocalBrowserClient({ port: 1, bridgeId: "b1" }, boot, online => { if (said.at(-1) !== online) said.push(online); }, vi.fn(), undefined, runtime as unknown as SecureEndpointRuntime, async () => ({}), link);
   const sub = client.newSubscription("sessions#o"), news = vi.fn(); sub.on("publication", news); sub.subscribe(); client.start();
   const hear = async (ms: number, every = 5000) => { for (let at = 0; at < ms; at += every) { await vi.advanceTimersByTimeAsync(every); link.heardAt = Date.now(); } };
-  return { client, asked, link, said, news, runtime, hear };
+  const ask = (type: "list_sessions" | "get_session_board" | "get_attention_summary") => { const answer = client.command({ type, requestId: "r", payload: {} } as never); answer.catch(() => {}); return answer; };
+  // Somebody asks for the sessions as soon as the computer is there, and the answer says where its news begin.
+  if (position !== null) { void ask("list_sessions"); void Promise.resolve().then(async () => { while (!commands[0]) await Promise.resolve(); commands[0].answer({ eventPosition: { cursor: position, epoch } }); }); }
+  return { client, asked, link, said, news, runtime, hear, sub, commands, ask, restart: () => { epoch = "boot-2"; } };
 }
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
@@ -67,4 +74,49 @@ it("does not take the time a page slept for silence of the computer", async () =
   const c = computer(); await vi.advanceTimersByTimeAsync(10_000);
   vi.setSystemTime(Date.now() + 600_000); await vi.advanceTimersByTimeAsync(25_000); expect(c.said).toEqual([true]);
   await vi.advanceTimersByTimeAsync(30_000); expect(c.said).toEqual([true, false]); c.client.close();
+});
+
+const places = (c: ReturnType<typeof computer>) => c.asked.map(q => q.path.split("=")[1]);
+const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+const at = (cursor: number, epoch = "boot-1") => ({ sessions: [], eventPosition: { cursor, epoch } });
+
+it("begins the news where the first list of sessions says, and says online without waiting for it", async () => {
+  const c = computer(null); await pass(); expect(c.said).toEqual([true]);
+  void c.ask("list_sessions"); await pass(3000); expect(c.asked).toEqual([]);
+  c.commands[0].answer(at(812)); await pass(); expect(places(c)).toEqual(["812"]); c.client.close();
+});
+it("never moves the news forward for a later list", async () => {
+  const c = computer(812); await pass(); void c.ask("list_sessions"); await pass(); c.commands[1].answer(at(900));
+  // The question is lost with its connection: the next one has to begin at the same place.
+  c.asked[0].fail(new Error("Session closed")); await pass(); expect(places(c)).toEqual(["812", "812"]); c.client.close();
+});
+it("begins with the oldest when nobody asks for the sessions, the list fails, does not come, or says no place", async () => {
+  const none = computer(null); await pass(4900); expect(none.asked).toEqual([]); await pass(200); expect(places(none)).toEqual(["0"]); none.client.close();
+  const failed = computer(null); await pass(); void failed.ask("list_sessions"); await pass(); failed.commands[0].fail(new Error("refused")); await pass(); expect(places(failed)).toEqual(["0"]); failed.client.close();
+  const late = computer(null); await pass(); void late.ask("list_sessions"); await pass(19_900); expect(late.asked).toEqual([]); await pass(200); expect(places(late)).toEqual(["0"]);
+  late.commands[0].answer(at(812)); late.asked[0].answer(5); await pass(); expect(places(late)).toEqual(["0", "5"]); late.client.close();
+  for (const data of [{ sessions: [] }, { eventPosition: { cursor: -1 } }, { eventPosition: { cursor: "7" } }]) {
+    const old = computer(null); await pass(); void old.ask("list_sessions"); await pass(); old.commands[0].answer(data); await pass(); expect(places(old)).toEqual(["0"]); old.client.close();
+  }
+});
+it("reads the plan and the open questions only once the place of the news is known", async () => {
+  const c = computer(null); await pass();
+  for (const read of ["get_session_board", "get_attention_summary"] as const) void c.ask(read);
+  void c.ask("list_sessions"); await pass(); expect(c.commands.map(q => q.command)).toEqual(["list_sessions"]);
+  c.commands[0].answer(at(812)); await pass(); expect(c.commands.map(q => q.command)).toEqual(["list_sessions", "get_session_board", "get_attention_summary"]);
+  void c.ask("get_session_board"); await pass(); expect(c.commands).toHaveLength(4); c.client.close();
+});
+it("drops the place when ftown has restarted there, asks for the lists again and begins where the new one says", async () => {
+  const c = computer(812); await pass(); const again = vi.fn(); c.sub.on("subscribed", again);
+  c.restart(); c.asked[0].fail(new Error("Session closed")); await pass();
+  expect(again).toHaveBeenCalledOnce(); expect(places(c)).toEqual(["812"]);
+  void c.ask("list_sessions"); await pass(); c.commands[1].answer(at(3, "boot-2")); await pass(); expect(places(c)).toEqual(["812", "3"]); c.client.close();
+});
+it("keeps the place over a gap", async () => {
+  const c = computer(812); await pass(); c.link.open = false; c.asked[0].fail(new Error("Session closed")); await pass(2100);
+  c.link.open = true; expect(places(c)).toEqual(["812", "812"]); c.client.close();
+});
+it("ends a wait for the place with the connection", async () => {
+  const c = computer(null); await pass(); const board = c.ask("get_session_board"); c.client.close(); await pass();
+  await expect(board).rejects.toThrow(); expect(c.asked).toEqual([]);
 });
