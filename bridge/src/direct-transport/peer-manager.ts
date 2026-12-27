@@ -1,3 +1,4 @@
+import { JoinedOutput } from './joined-output.js';
 import type { InputWriters } from './input-writers.js';
 import { PeerConnection } from 'node-datachannel';
 import type { BridgeSecurityService } from '../security/bridge/security.js';
@@ -131,6 +132,7 @@ class DirectPeer {
   /** Addressed peers only: closes the peer unless its encrypted hello is accepted in time. */
   private authTimer?: ReturnType<typeof setTimeout>;
   private secure?: EncryptedPeerChannel;
+  private readonly output = new JoinedOutput((sessionId, data) => this.sendChunks(sessionId, data));
 
   /**
    * `addressed`: the peer connected to the bridge's fixed address with no signaling. Nothing is signaled back for it, and it must
@@ -210,6 +212,7 @@ class DirectPeer {
     if (!this.attached.has(sessionId)) return;
     // Large screens are chunked: `screen` resets the stream (seq 0), `output`
     // continuation frames carry the remainder; receivers apply them in order.
+    this.output.forget(sessionId); // this screen has everything
     const chunks = chunkData(data);
     this.seq.set(sessionId, chunks.length - 1);
     this.send({ kind: 'screen', sessionId, data: chunks[0], seq: 0 });
@@ -219,7 +222,10 @@ class DirectPeer {
   }
 
   sendOutput(sessionId: string, data: string): void {
-    if (!this.attached.has(sessionId)) return;
+    if (this.attached.has(sessionId)) this.output.push(sessionId, data);
+  }
+
+  private sendChunks(sessionId: string, data: string): void {
     for (const chunk of chunkData(data)) {
       const next = (this.seq.get(sessionId) ?? 0) + 1;
       this.seq.set(sessionId, next);
@@ -235,6 +241,7 @@ class DirectPeer {
     if (this.iceDisconnectTimer) clearTimeout(this.iceDisconnectTimer);
     if (this.pairingTimer) clearTimeout(this.pairingTimer);
     if (this.authTimer) clearTimeout(this.authTimer);
+    this.output.stop();
     this.attached.clear();
     this.seq.clear();
     this.secure?.close();
@@ -318,12 +325,14 @@ class DirectPeer {
       case 'detach': {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
+        this.output.detach(msg.sessionId);
         this.seq.delete(msg.sessionId);
         this.manager.writers?.detach(this, msg.sessionId);
         return;
       }
       case 'input': {
         if (!this.helloOk) return;
+        if (this.attached.has(msg.sessionId)) this.output.typed(msg.sessionId);
         const refused = this.manager.deliverInput(this, device, msg);
         if (refused) this.send(refused);
         return;
@@ -334,6 +343,7 @@ class DirectPeer {
         return;
       }
       case 'ping': {
+        this.output.flush(); // the page takes the answer for a sign that it has everything
         this.send({ kind: 'pong' });
         return;
       }
@@ -362,6 +372,7 @@ class DirectPeer {
     if (this.closed || !this.dc || !this.dc.isOpen()) return;
     try {
       this.secure?.send(msg);
+      this.output.sent();
     } catch {
       // Drop the frame rather than kill the connection; a genuinely dead
       // channel is detected by onClosed/onError or missed pings.

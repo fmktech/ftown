@@ -450,7 +450,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       const asked = performance.now();
       const arrived = from.inputSettled?.(bridgeId) ?? Promise.resolve(true);
       // While somebody types there may never be a moment without input on its way, so one question is asked as well.
-      const answered = from.outputSettled?.(bridgeId);
+      const answered = (from.answers ?? from.outputSettled)?.call(from, bridgeId);
       const answer = await within(answered ? Promise.race([arrived, answered]) : arrived, SETTLE_MS);
       if (!usable()) return;
       // Ended, or as good as ended: the new one stands ready.

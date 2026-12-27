@@ -214,7 +214,8 @@ describe('a planned change of connection', () => {
       const inputs = new InputConfirmation(reply => { setTimeout(() => { if (open) reply(); }, trip); }, event => { notify(event as never); });
       return { ...connectedBridge('a'), subscribeTerminal: vi.fn((_id: string, _bridge: string, h: { onInputEvent?(event: never): void }) => { notify = e => h.onInputEvent?.(e); return () => {}; }),
         sendInput: vi.fn((id: string, data: string) => { setTimeout(() => { if (open) arrived.push(data); }, trip / 2); inputs.sent(id); }), getMode: () => 'local' as const,
-        inputSettled: () => inputs.settled(), outputSettled: () => new Promise<boolean>(resolve => { setTimeout(() => resolve(open), trip); }), dispose: vi.fn(() => { open = false; inputs.end(); }) };
+        inputSettled: () => inputs.settled(), outputSettled: () => new Promise<boolean>(() => {}), // much output still waits there
+        answers: () => new Promise<boolean>(resolve => { setTimeout(() => resolve(open), trip); }), dispose: vi.fn(() => { open = false; inputs.end(); }) };
     };
     const old = line(), next = line(); router.add('a', old);
     router.subscribeTerminal('s', 'a', { onScreen() {}, onOutput() {}, onInputEvent: event => { if (event === 'lost' || event === 'unsent') events.push(event); } });

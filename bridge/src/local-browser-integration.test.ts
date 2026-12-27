@@ -147,9 +147,12 @@ test('encrypted direct handshake authenticates frames and revocation closes the 
     assert.equal((await h.decoded(JSON.parse(String((await welcome)[0])), channel)).challenge, challenge);
     const attach = await h.packet({ type: 'application', route: { kind: 'terminal', frameType: 'attach', sessionId: 'session', pairId },
       data: { kind: 'attach', sessionId: 'session' }, mcp: null }, channel);
-    const screen = once(ws, 'message'); ws.send(JSON.stringify(attach));
-    const encrypted = String((await screen)[0]); assert.ok(!encrypted.includes('PRIVATE'));
-    assert.equal((await h.decoded(JSON.parse(encrypted), channel)).data.data, 'PRIVATE local screen');
+    const messages: string[] = []; ws.on('message', data => messages.push(String(data)));
+    ws.send(JSON.stringify(attach)); await waitUntil(() => messages.length > 1);
+    assert.ok(messages.every(message => !message.includes('PRIVATE')));
+    // A question goes before the screen: its answer tells how far away the page is.
+    assert.deepEqual((await h.decoded(JSON.parse(messages[0]!), channel)).data, { kind: 'ping' });
+    assert.equal((await h.decoded(JSON.parse(messages[1]!), channel)).data.data, 'PRIVATE local screen');
     const input = await h.packet({ type: 'application', route: { kind: 'terminal', frameType: 'input', sessionId: 'session', pairId },
       data: { kind: 'input', sessionId: 'session', data: 'typed' }, mcp: null }, channel);
     ws.send(JSON.stringify(input));
