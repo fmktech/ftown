@@ -20,6 +20,7 @@ import {
   parseClientSession, parseHello, parseServerSession, rosterChunks, type ClientApp, type ClientPair, type ClientSession, type HelloPair, type HelloSession, type RpcPath,
 } from './pq/session-protocol.js';
 import { MAX_HELD_BYTES, ownStops, PROOF_MS, StopGate } from '../own-stop.js';
+import { isPlaceAnswer, SessionPlaces, SignOfLife, type PlaceHolder, type PlaceSeeker } from './session-places.js';
 
 export interface BrowserSessionAuthority {
   readonly workspaceId: string;
@@ -62,6 +63,8 @@ const DEFAULT_LIMITS: Limits = {
 };
 const ROSTER_LOW_WATER = 1024 * 1024;
 const REFUSAL_LINGER_MS = 1_000;
+/** A new session waits for a place this long since it began: the page gives up after 20 s. */
+const PLACE_WAIT_MS = 18_000;
 const MAX_TIMER_MS = 0x7fffffff;
 
 const hooks = { sha256: (bytes: Uint8Array) => new Uint8Array(createHash('sha256').update(bytes).digest()) };
@@ -106,6 +109,7 @@ export class BrowserSessionServer {
   readonly #now: () => number;
   readonly #monotonic: () => number;
   readonly #limits: Limits;
+  readonly places: SessionPlaces;
   readonly #unlockLifetimeMs: number;
   readonly #stops: () => number;
   readonly #context: SecureContext;
@@ -116,6 +120,7 @@ export class BrowserSessionServer {
 
   constructor(authority: BrowserSessionAuthority, application: BrowserSessionApplication, options: {
     now?(): number; monotonic?(): number; limits?: Partial<Limits>; unlockLifetimeMs?: number; stops?(): number;
+    schedule?(run: () => void, ms: number): () => void;
   } = {}) {
     this.#authority = authority;
     this.#application = application;
@@ -131,6 +136,11 @@ export class BrowserSessionServer {
       return Math.floor(lastWall);
     };
     this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
+    this.places = new SessionPlaces({
+      limit: this.#limits.sessionsPerMember, now: this.#monotonic, stops: () => this.#stops(),
+      of: memberId => [...this.#sessions].filter(session => !session.closed && session.memberId === memberId),
+      schedule: options.schedule ?? ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return () => clearTimeout(timer); }),
+    });
     this.#unlockLifetimeMs = options.unlockLifetimeMs ?? WORKSPACE_BROWSER_UNLOCK_MS;
     if (!(this.#unlockLifetimeMs > 0)) throw new Error('Invalid unlock lifetime');
     if (!isPeerPqCertificate(new X509Certificate(authority.identity.cert))) throw new Error('Browser sessions require an ML-DSA-87 bridge identity');
@@ -164,6 +174,7 @@ export class BrowserSessionServer {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.places.close();
     this.#unsubscribe();
     for (const session of [...this.#sessions]) session.close(true);
     for (const window of this.#windows.values()) clearTimeout(window.timer);
@@ -178,14 +189,15 @@ export class BrowserSessionServer {
   get context() { return this.#context; }
   get stops() { return this.#stops; }
   now() { return this.#now(); }
+  monotonic() { return this.#monotonic(); }
 
-  removed(session: ServerSession) { this.#sessions.delete(session); }
-
-  countMember(memberId: string, except: ServerSession): number {
-    let count = 0;
-    for (const session of this.#sessions) if (session !== except && !session.closed && session.memberId === memberId) count++;
-    return count;
+  removed(session: ServerSession) {
+    this.#sessions.delete(session);
+    if (session.memberId) this.places.changed(session.memberId);
   }
+
+  /** A direct connection of this device that no page answers on any more makes room; without one they are asked. */
+  freeDirect(memberId: string): boolean { return !this.#closed && this.places.freeDirect(memberId); }
 
   countInvite(inviteId: string, except: ServerSession): number {
     let count = 0;
@@ -210,11 +222,11 @@ export class BrowserSessionServer {
     const device = snapshot && snapshot.leaseUntil > this.#now() ? activeDevice(snapshot, memberId) : null;
     if (!snapshot || !device) {
       this.#endWindow(memberId, false);
-      for (const session of [...this.#sessions]) if (session.memberId === memberId) session.close();
+      for (const session of [...this.#sessions]) if (session.memberId === memberId || session.seeks === memberId) session.close();
       return false;
     }
     for (const session of this.#sessions) {
-      if (session.memberId === memberId && !session.deviceCurrent(snapshot.generation, device)) session.close();
+      if ((session.memberId === memberId || session.seeks === memberId) && !session.deviceCurrent(snapshot.generation, device)) session.close();
     }
     const window = this.#windows.get(memberId);
     if (window && !scopeCurrent(snapshot, memberId, window)) {
@@ -273,16 +285,17 @@ export class BrowserSessionServer {
     const members = new Set<string>();
     for (const session of [...this.#sessions]) {
       if (session.mode === 'pair' && (!snapshot || !writer)) session.close();
-      if (session.memberId) members.add(session.memberId);
+      const member = session.memberId ?? session.seeks;
+      if (member) members.add(member);
     }
     for (const memberId of this.#windows.keys()) members.add(memberId);
     for (const memberId of members) this.enforce(memberId);
   }
 }
 
-type Phase = 'handshake' | 'hello' | 'open' | 'closing' | 'closed';
+type Phase = 'handshake' | 'hello' | 'waiting' | 'open' | 'closing' | 'closed';
 
-class ServerSession {
+class ServerSession implements PlaceHolder {
   readonly #server: BrowserSessionServer;
   readonly #carrier: ByteCarrier;
   readonly #expect: { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string };
@@ -309,6 +322,11 @@ class ServerSession {
   #finished = false;
   mode: 'session' | 'pair' | undefined;
   memberId: string | undefined;
+  /** The proven device while its session waits for a place. */
+  seeks: string | undefined;
+  #leave: (() => void) | undefined;
+  readonly #startedAt: number;
+  readonly life: SignOfLife;
   inviteId: string | undefined;
   #accountId = '';
   #deviceKey = '';
@@ -322,6 +340,8 @@ class ServerSession {
     this.#server = server;
     this.#carrier = carrier;
     this.#expect = expect;
+    this.#startedAt = server.monotonic();
+    this.life = new SignOfLife(() => server.monotonic());
     this.#gate = new StopGate({
       ask: () => { this.#question = 'stop-' + randomBytes(9).toString('base64url'); this.#send({ t: 'ping', id: this.#question }); },
       giveUp: () => this.close(), stops: server.stops, maxBytes: server.limits.heldBytes, proofMs: server.limits.proofMs,
@@ -341,6 +361,13 @@ class ServerSession {
   }
 
   get closed() { return this.#phase === 'closed' || this.#phase === 'closing'; }
+  get direct() { return this.#carrier.kind === 'direct'; }
+  get queued() { return this.#queued(); }
+  ask(id: string) { this.#send({ t: 'ping', id }); }
+  letGo() {
+    console.log(`[Bridge] Browser session: one of ${this.memberId?.slice(0, 8)} (${this.#carrier.kind}, silent for ${Math.round((this.#server.monotonic() - this.life.lastHeard) / 1000)} s) made room for a new one`);
+    this.close();
+  }
 
   start() {
     const limits = this.#server.limits;
@@ -391,6 +418,7 @@ class ServerSession {
     let messages: Record<string, unknown>[];
     try { messages = this.#decoder.push(data); } catch { return this.close(); }
     this.#unread += data.length;
+    this.#heard(messages);
     for (const message of messages) {
       if (this.closed) return;
       if (this.#phase === 'open') this.#arm(this.#server.limits.idleMs);
@@ -398,9 +426,18 @@ class ServerSession {
       this.#unread = 0;
       // Before the welcome the page takes a ping for an error; a pairing page answers none.
       if (this.#phase !== 'open' || this.mode !== 'session') this.#enqueue(message);
+      else if (message.t === 'pong' && isPlaceAnswer(message.id)) continue;
       else if (message.t === 'pong' && message.id === this.#question) for (const held of this.#gate.answered()) this.#enqueue(held);
       else if (this.#gate.passes(message, bytes)) this.#enqueue(message);
     }
+  }
+
+  /** Any part of a message counts: a large one takes long on a slow line. */
+  #heard(messages: Record<string, unknown>[]) {
+    if (this.#phase !== 'open' || !this.memberId) return;
+    const asked = this.life.question;
+    this.life.heard(messages.find(message => message.t === 'pong' && message.id === asked?.id)?.id);
+    if (asked) this.#server.places.changed(this.memberId);
   }
 
   /** Messages are handled strictly in order; only unlock verification and pairing awaits inside the queue. */
@@ -412,7 +449,9 @@ class ServerSession {
     const socket = this.#socket;
     if (this.closed || !socket) return false;
     try {
-      socket.write(encodeMessage(message));
+      const bytes = encodeMessage(message);
+      this.life.sent(bytes.length);
+      socket.write(bytes);
     } catch { this.close(); return false; }
     if (this.#queued() > this.#server.limits.outboundQueueBytes) { this.close(); return false; }
     return true;
@@ -447,6 +486,8 @@ class ServerSession {
       if (hello.mode === 'session') return this.#helloSession(hello);
       return this.#helloPair(hello);
     }
+    // Sent together with the hello, before anybody could know whether there is a place.
+    if (this.#phase === 'waiting') return this.close();
     if (this.#phase !== 'open') return;
     if (this.mode === 'pair') {
       let message: ClientPair;
@@ -480,16 +521,42 @@ class ServerSession {
     if (!verifyPq(device.member.publicKey, Buffer.from(challenge), hello.proof)) return refuse('unknown');
     // Only an authenticated device learns that the lease has lapsed.
     if (!(snapshot.leaseUntil > server.now())) return refuse('expired');
-    if (server.countMember(hello.member, this) >= server.limits.sessionsPerMember) return refuse('unknown');
-    this.mode = 'session';
-    this.memberId = hello.member;
     this.#accountId = device.accountId;
     this.#deviceKey = device.member.publicKey;
     this.#generation = snapshot.generation;
+    // The page sends nothing before its welcome, so in this phase anything received ends the session.
+    this.#phase = 'waiting';
+    this.seeks = hello.member;
+    clearTimeout(this.#timer);
+    const seeker: PlaceSeeker = {
+      until: this.#startedAt + PLACE_WAIT_MS,
+      usable: () => this.#phase === 'waiting' && this.#current(hello.member) !== null,
+      take: () => this.#welcome(hello.member),
+      refuse: () => { if (this.#phase === 'waiting') refuse('unknown'); },
+    };
+    this.#leave = server.places.seek(hello.member, seeker);
+    if (this.#phase !== 'waiting') this.#leave = undefined;
+  }
+
+  /** The roster as it is now, if the device that has proved itself is still the same in it. */
+  #current(memberId: string): WorkspaceSnapshot | null {
+    const snapshot = this.#server.servingSnapshot();
+    const device = snapshot && snapshot.browserDevices && snapshot.leaseUntil > this.#server.now() ? activeDevice(snapshot, memberId) : null;
+    return snapshot && device && this.deviceCurrent(snapshot.generation, device) ? snapshot : null;
+  }
+
+  #welcome(memberId: string) {
+    const server = this.#server, snapshot = this.#current(memberId);
+    if (!snapshot) return this.close();
+    this.mode = 'session';
+    this.memberId = memberId;
+    this.seeks = undefined;
+    this.#leave = undefined;
     this.#phase = 'open';
+    this.life.heard();
     this.#arm(server.limits.idleMs);
-    const window = server.windowOpen(hello.member);
-    if (window && scopeCurrent(snapshot, hello.member, window)) {
+    const window = server.windowOpen(memberId);
+    if (window && scopeCurrent(snapshot, memberId, window)) {
       this.#send({ t: 'welcome', v: SESSION_VERSION, mode: 'session', view: this.#view(snapshot), unlock: { until: window.until } });
     } else {
       this.#nonce = this.#newNonce();
@@ -736,6 +803,9 @@ class ServerSession {
 
   #teardown() {
     clearTimeout(this.#timer);
+    const leave = this.#leave;
+    this.#leave = this.seeks = undefined;
+    leave?.();
     this.#gate.clear();
     this.#deviceBinding?.fill(0);
     this.#deviceBinding = null;
