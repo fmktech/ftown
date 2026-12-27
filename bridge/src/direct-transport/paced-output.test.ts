@@ -11,7 +11,7 @@ function world({ speed, rtt, then, silent }: Line) {
   let t = 0, free = 0, underway = 0, order = 0, skipping = false;
   const events: { at: number; order: number; run: () => void }[] = [];
   const at = (ms: number, run: () => void) => { events.push({ at: Math.max(ms, t), order: order++, run }); };
-  const seen = { messages: [] as { at: number; sessionId: string; data: string }[], age: 0, underway: 0, pingWaited: 0, skips: 0, pings: 0 };
+  const seen = { open: 0, mostOpen: 0, unasked: 0, askedTooSoon: 0, messages: [] as { at: number; sessionId: string; data: string }[], age: 0, underway: 0, pingWaited: 0, skips: 0, pings: 0 };
   /** When the last byte has left the line. */
   const give = (bytes: number) => {
     free = Math.max(free, t);
@@ -20,7 +20,7 @@ function world({ speed, rtt, then, silent }: Line) {
   };
   const made: { sessionId: string; at: number; end: number }[] = [], printed = new Map<string, number>(), shown = new Map<string, number>();
   const moved = () => { if (!skipping) output.goOn(); else if (output.caughtUp) { skipping = false; made.length = 0; for (const [id, n] of printed) shown.set(id, n); page.write('s', '#'.repeat(2000)); } };
-  const answer = () => { output.answered(); moved(); };
+  const answer = () => { seen.open--; output.answered(); moved(); };
   const page = {
     now: () => t,
     later: (ms: number, run: () => void) => { let on = true; at(t + ms, () => { if (on) run(); }); return () => { on = false; }; },
@@ -33,9 +33,9 @@ function world({ speed, rtt, then, silent }: Line) {
         const end = (shown.get(sessionId) ?? 0) + data.length; shown.set(sessionId, end);
         while (true) { const i = made.findIndex(piece => piece.sessionId === sessionId && piece.end <= end); if (i < 0) break; seen.age = Math.max(seen.age, t - made.splice(i, 1)[0]!.at); }
       });
-      output.wrote(data);
+      seen.unasked += bytes; output.wrote(data);
     },
-    ping() { seen.pings++; output.asked(); const left = give(ENVELOPE_BYTES); seen.pingWaited = Math.max(seen.pingWaited, left - t); if (!silent) at(left + rtt, answer); },
+    ping() { if (seen.open && seen.unasked < 8 * 1024) seen.askedTooSoon++; seen.unasked = 0; seen.mostOpen = Math.max(seen.mostOpen, ++seen.open); seen.pings++; output.asked(); const left = give(ENVELOPE_BYTES); seen.pingWaited = Math.max(seen.pingWaited, left - t); if (!silent) at(left + rtt, answer); },
     skip() { skipping = true; seen.skips++; page.ping(); },
   };
   const output = new PacedOutput(page);
@@ -271,4 +271,27 @@ it('no more than a limit is on its way, and no more than a limit waits', () => {
   const w = world({ speed: 1000 * MB, rtt: 1000 });
   w.at(5000, () => { for (let bytes = 0; bytes < WAITING_BYTES; bytes += 8000) w.print('x'.repeat(8000)); }); w.run(5500);
   assert.equal(w.seen.skips, 1);
+});
+
+it('on a slow line one small question at a time: the next goes with the answer, or when 8 KB have been written since', () => {
+  // Somebody types while a program prints little pieces, so each piece goes at once.
+  const w = world({ speed: 20 * KB, rtt: 100 }); steady(w, 25 * KB, 10);
+  let before = { askedTooSoon: 0, pings: 0, skips: 0 }, expected = '';
+  w.at(20_000, () => { before = { ...w.seen }; expected = w.text(); });
+  for (let i = 0; i < 400; i++) w.at(20_000 + i * 70, () => { const piece = `${i};`.padEnd(110, 'x'); expected += piece; w.output.typed('s'); w.print(piece); });
+  const seen = w.run();
+  assert.equal(seen.askedTooSoon - before.askedTooSoon, 0); assert.ok(seen.pings - before.pings > 20);
+  assert.equal(w.text(), expected); assert.equal(seen.skips, before.skips);
+  // Much output does not wait for the answer.
+  const much = world({ speed: 20 * KB, rtt: 800 }); steady(much, 25 * KB, 30);
+  assert.ok(much.run().mostOpen > 1);
+});
+
+it('on a slow line everything has been asked about in the end, also what was written behind the last question', () => {
+  for (const speed of [8, 12, 20]) for (const pieces of [1, 2, 3, 7, 20]) for (const typed of [false, true]) {
+    const w = world({ speed: speed * KB, rtt: 300 }); steady(w, 25 * KB, 10);
+    for (let i = 0; i < pieces; i++) w.at(60_000 + i * 20, () => { if (typed) w.output.typed('s'); w.print('z'.repeat(100)); });
+    const seen = w.run(), name = `${speed} KB/s, ${pieces} pieces${typed ? ', typed' : ''}`;
+    assert.equal(seen.open, 0, name); assert.equal(seen.unasked, 0, name); assert.ok(w.output.caughtUp && w.output.empty, name);
+  }
 });
