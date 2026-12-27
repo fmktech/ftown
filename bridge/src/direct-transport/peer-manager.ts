@@ -214,7 +214,7 @@ class DirectPeer {
     this.seq.set(sessionId, chunks.length - 1);
     this.send({ kind: 'screen', sessionId, data: chunks[0], seq: 0 });
     for (let i = 1; i < chunks.length; i++) {
-      this.send({ kind: 'output', sessionId, data: chunks[i], seq: i });
+      this.send({ kind: 'output', sessionId, data: chunks[i], seq: i, ...this.manager.writers?.writtenOn(this, sessionId) });
     }
   }
 
@@ -223,7 +223,7 @@ class DirectPeer {
     for (const chunk of chunkData(data)) {
       const next = (this.seq.get(sessionId) ?? 0) + 1;
       this.seq.set(sessionId, next);
-      this.send({ kind: 'output', sessionId, data: chunk, seq: next });
+      this.send({ kind: 'output', sessionId, data: chunk, seq: next, ...this.manager.writers?.writtenOn(this, sessionId) });
     }
   }
 

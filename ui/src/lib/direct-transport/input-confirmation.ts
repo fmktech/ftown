@@ -16,19 +16,30 @@ const AUTOMATIC_REPORT = /^(?:\x1b\[[IO]|\x1b\[<[\d;]+[Mm]|\x1b\[M[^]{3}|\x1b\[[
 /** Whether losing this input means losing something the person did on the keyboard. */
 export function isTypedInput(data: string): boolean { return data !== '' && !AUTOMATIC_REPORT.test(data); }
 
+/** How long input waits for output that says it was written, before a ping asks: twice as long as the last confirmation took, within these. */
+const OUTPUT_LEAST_MS = 200;
+/** Not longer: the answer to the ping has to arrive before the connection is shown as not responding. */
+export const OUTPUT_MOST_MS = 500;
+/** On a connection this slow the ping goes at once, for the same reason. */
+export const OUTPUT_SLOW_MS = 2_000;
+
 /**
- * Finds out whether typed input arrived. The connection keeps order and the computer answers every ping, so the answer to a ping
- * sent after some input proves that this input arrived. At most one such ping is on its way; input typed meanwhile waits for the next.
- * Knows only which session has unconfirmed input, never the input itself.
+ * Finds out whether typed input arrived. The connection keeps order. So the answer to a ping sent after some input proves that this
+ * input arrived, and output that says it was written proves the same for all input before it. When such output can be expected, the
+ * ping waits a little and is mostly not needed. At most one ping is on its way; input typed meanwhile waits for the next.
+ * Knows only which session has unconfirmed input and since when, never the input itself.
  */
 export class InputConfirmation {
-  /** Per session the number of its last input that is not confirmed yet. */
-  private readonly unconfirmed = new Map<string, number>();
+  /** Typed input that is not confirmed, in order, and when a ping has to ask for it. */
+  private unconfirmed: Array<{ sessionId: string; mark: number; at: number; due: number }> = [];
   private latest = 0;
   private confirmed = 0;
+  /** A ping is on its way. */
   private asking = false;
   private askedAt = -Infinity;
   private askTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How long the last confirmation took. */
+  private took = Infinity;
   private stalled = false;
   private waiting: Array<(confirmed: boolean) => void> = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -43,50 +54,75 @@ export class InputConfirmation {
   get next(): number { return this.latest + 1; }
 
   /** The number of the session's last typed input that is not confirmed; 0: all of it is. */
-  last(sessionId: string): number { return this.unconfirmed.get(sessionId) ?? 0; }
+  last(sessionId: string): number { return this.unconfirmed.findLast(input => input.sessionId === sessionId)?.mark ?? 0; }
 
   /** Whether everything up to this number has arrived. */
   has(upTo: number): boolean { return this.confirmed >= upTo; }
 
-  /** Call right after the input was handed to the connection. Input nobody typed, such as scrolling, is only waited for in `settled`. */
-  sent(sessionId: string, typed = true): void {
+  /**
+   * Call right after the input was handed to the connection. Input nobody typed, such as scrolling, is only waited for in `settled`.
+   * `output`: the computer's output will say when it is written.
+   */
+  sent(sessionId: string, typed = true, output = false): void {
     this.latest++;
     if (!typed) return;
-    this.unconfirmed.set(sessionId, this.latest);
-    if (!this.asking) this.ask();
+    const at = performance.now();
+    const pause = output && this.took <= OUTPUT_SLOW_MS ? Math.min(OUTPUT_MOST_MS, Math.max(OUTPUT_LEAST_MS, 2 * this.took)) : 0;
+    this.unconfirmed.push({ sessionId, mark: this.latest, at, due: at + pause });
+    this.ask();
     if (!this.timer && !this.stalled) this.watch();
   }
 
-  /** The first ping after a pause goes at once. */
+  /** No output will tell about this session's input any more. */
+  hurry(sessionId: string): void {
+    for (const input of this.unconfirmed) if (input.sessionId === sessionId) input.due = -Infinity;
+    this.ask();
+  }
+
+  /** Sends the ping when the first input is due: at once, unless output can be expected and nobody waits for all input. */
   private ask(): void {
-    this.asking = true;
-    const wait = this.askedAt + INPUT_PING_GAP_MS - performance.now();
+    if (this.asking) return;
+    this.dontAsk();
+    if (!this.unconfirmed.length && !this.waiting.length) return;
+    const due = this.waiting.length ? -Infinity : this.unconfirmed.reduce((first, input) => Math.min(first, input.due), Infinity);
+    const wait = Math.max(due, this.askedAt + INPUT_PING_GAP_MS) - performance.now();
     if (wait <= 0) this.askNow();
     else this.askTimer = setTimeout(() => { this.askTimer = null; this.askNow(); }, wait);
   }
 
+  private dontAsk(): void {
+    if (this.askTimer) clearTimeout(this.askTimer);
+    this.askTimer = null;
+  }
+
   private askNow(): void {
+    this.dontAsk();
+    this.asking = true;
     this.askedAt = performance.now();
     const upTo = this.latest;
-    this.ping(() => {
-      this.asking = false;
+    this.ping(() => { this.asking = false; this.confirm(upTo); });
+  }
+
+  /** Everything up to this number has arrived. */
+  confirm(upTo: number): void {
+    if (upTo > this.confirmed) {
       this.confirmed = upTo;
       this.arrived(upTo);
-      for (const [sessionId, input] of [...this.unconfirmed]) {
-        if (input > upTo) continue;
-        this.unconfirmed.delete(sessionId);
-        this.notify('confirmed', sessionId);
-      }
-      if (!this.unconfirmed.size) this.unwatch();
-      if (this.unconfirmed.size || (this.waiting.length && this.confirmed < this.latest)) this.ask();
-      else this.settle(true);
-    });
+      const done = this.unconfirmed.filter(input => input.mark <= upTo);
+      this.unconfirmed = this.unconfirmed.slice(done.length);
+      if (done.length) this.took = performance.now() - done[0].at;
+      const open = new Set(this.unconfirmed.map(input => input.sessionId));
+      for (const sessionId of new Set(done.map(input => input.sessionId))) if (!open.has(sessionId)) this.notify('confirmed', sessionId);
+      if (!this.unconfirmed.length) this.unwatch();
+    }
+    if (this.confirmed >= this.latest) this.settle(true);
+    this.ask();
   }
 
   /** Anything that arrives proves that the connection is only slow, not dead. */
   received(): void {
     if (this.stalled) { this.stalled = false; this.notify('responding'); }
-    if (this.unconfirmed.size) this.watch();
+    if (this.unconfirmed.length) this.watch();
   }
 
   private watch(): void {
@@ -105,10 +141,7 @@ export class InputConfirmation {
   settled(): Promise<boolean> {
     if (this.confirmed >= this.latest) return Promise.resolve(true);
     const settled = new Promise<boolean>(resolve => { this.waiting.push(resolve); });
-    if (this.askTimer) { clearTimeout(this.askTimer); this.askTimer = null; }
-    else if (this.asking) return settled;
-    this.asking = true;
-    this.askNow();
+    if (!this.asking) this.askNow();
     return settled;
   }
 
@@ -117,11 +150,10 @@ export class InputConfirmation {
   /** The connection ended: nobody can say any more whether this input arrived. */
   end(): void {
     this.unwatch();
-    if (this.askTimer) clearTimeout(this.askTimer);
-    this.askTimer = null;
+    this.dontAsk();
     if (this.stalled) { this.stalled = false; this.notify('responding'); }
-    const lost = [...this.unconfirmed.keys()];
-    this.unconfirmed.clear();
+    const lost = new Set(this.unconfirmed.map(input => input.sessionId));
+    this.unconfirmed = [];
     for (const sessionId of lost) this.notify('lost', sessionId);
     this.settle(false);
   }
