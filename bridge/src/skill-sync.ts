@@ -596,7 +596,17 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     });
   }
 
+  /** Ends when nothing is being done any more, for others or for the user. Gives back whether there was anything. */
+  async function idle(): Promise<boolean> {
+    let any = false;
+    // One of them can still begin another one.
+    for (let all; (all = [...running, ...visits.values()]).length; any = true) await Promise.allSettled(all);
+    await Promise.allSettled(queues.values());
+    return any;
+  }
+
   return {
+    idle,
     serve: (from: string, value: unknown) => during(() => serve(from, value)), tick,
     start(): void {
       if (timer || closed) return;
@@ -611,9 +621,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       packs.clear();
       // A change that is cut off here is finished or undone at the next start.
       let end: NodeJS.Timeout | undefined;
-      // One of them can still begin another one.
-      const rest = async () => { for (let all; (all = [...running, ...visits.values()]).length;) await Promise.allSettled(all); await Promise.allSettled(queues.values()); };
-      await Promise.race([rest(), new Promise(resolve => { end = setTimeout(resolve, 3_000); })]);
+      await Promise.race([idle(), new Promise(resolve => { end = setTimeout(resolve, 3_000); })]);
       clearTimeout(end);
     },
     /** Every change by the user goes through here: names become ids, and the other computers hear of it at once. */

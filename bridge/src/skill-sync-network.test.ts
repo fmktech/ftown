@@ -78,7 +78,12 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
   };
   const all: Record<string, Awaited<ReturnType<typeof make>>> = Object.fromEntries(await Promise.all(ids.filter(id => !homeOf.has(id)).map(async id => [id, await make(id)] as const)));
   for (const id of homeOf.keys()) all[id] = await make(id);
-  const rounds = async (times = 3) => { for (let round = 0; round < times; round++) for (const id of ids) if (!away.has(id)) await all[id].now(); };
+  /**
+   * Ends when no computer does anything any more. One that is told of a new version answers at once and fetches it afterwards: until then its folder can be the old
+   * one, or for a moment none at all, between the two renames of a change.
+   */
+  const idle = async (): Promise<void> => { while ((await Promise.all([...syncs.values()].map(one => one.idle()))).some(Boolean)); };
+  const rounds = async (times = 3) => { for (let round = 0; round < times; round++) for (const id of ids) if (!away.has(id)) await all[id].now(); await idle(); };
   await all.A.write('.claude/skills/pdf/SKILL.md', skill('one'));
-  return { ...all, away, gone, old, plainChoice, hooks, limits, rounds } as unknown as { A: Awaited<ReturnType<typeof make>>; B: Awaited<ReturnType<typeof make>>; C: Awaited<ReturnType<typeof make>>; /** Only when there is one of that name. */ D: Awaited<ReturnType<typeof make>>; away: Set<string>; gone: Set<string>; old: Set<string>; plainChoice: Set<string>; limits: typeof limits; hooks: typeof hooks; rounds: typeof rounds };
+  return { ...all, away, gone, old, plainChoice, hooks, limits, idle, rounds } as unknown as { A: Awaited<ReturnType<typeof make>>; B: Awaited<ReturnType<typeof make>>; C: Awaited<ReturnType<typeof make>>; /** Only when there is one of that name. */ D: Awaited<ReturnType<typeof make>>; away: Set<string>; gone: Set<string>; old: Set<string>; plainChoice: Set<string>; limits: typeof limits; hooks: typeof hooks; idle: typeof idle; rounds: typeof rounds };
 }
