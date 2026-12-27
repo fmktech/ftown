@@ -106,6 +106,7 @@ export function SkillCleanDialog({ targets, alsoOn, size, send, changed, close }
   return <dialog ref={ref} className="computers-dialog skill-change" aria-labelledby={title} onCancel={event => { event.preventDefault(); event.stopPropagation(); leave(); }}
     onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") { event.preventDefault(); leave(); } }}
     onClose={event => { event.stopPropagation(); if (ref.current?.open) return; if (busy) ref.current?.showModal(); else close(); }}>
+    <div className="skill-scroll">
     <h2 id={title} ref={heading} tabIndex={-1}>{complete ? "Cleaned up" : "Clean up earlier versions"}</h2>
     {!complete && <p className="skill-also"><strong>This cannot be undone.</strong> ftown keeps no other copy of what goes here.</p>}
     {!finished && <fieldset className="skill-pick"><legend>What to delete</legend>{CHOICES.map(([choice, label]) => <label key={choice}>
@@ -129,6 +130,7 @@ export function SkillCleanDialog({ targets, alsoOn, size, send, changed, close }
       </section>;
     })}</div>
     {chosen.length === 0 && <p>Tick a computer to see what would go there.</p>}
+    </div>
     <div className="skill-buttons">{complete ? <button type="button" className="btn-ghost" onClick={leave}>Close</button> : <>
       <button type="button" className="btn-ghost" disabled={busy} onClick={leave}>{finished ? "Close" : "Cancel"}</button>
       <button type="button" className="btn-danger" disabled={!ready && !busy} aria-disabled={busy} onClick={() => { if (!busy) void apply(); }}>{planned.length ? `Delete ${freed.count ? `${versions(freed.count)}, ` : ""}${size(freed.bytes)}` : "Delete"}</button></>}

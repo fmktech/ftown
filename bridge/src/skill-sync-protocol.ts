@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { plainText, SKILL_NAME_CHARS } from './skills-protocol.js';
+import { plainText, SKILL_NAME_CHARS, skillAllowedSchema } from './skills-protocol.js';
 
 /** Between two paired bridges over their own link, and from the command line of this computer (`now`, `compare`). */
 export const SKILLS_SYNC_PATH = '/api/skills/sync';
@@ -25,6 +25,19 @@ const choice = z.union([z.literal('all'), z.array(z.string().regex(/^[a-z0-9-]{1
 const counterKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/);
 export const countersSchema = z.record(counterKey, z.number().int().positive().max(1e12)).refine(value => Object.keys(value).length <= 1_000);
 export type Counters = z.infer<typeof countersSchema>;
+const computer = z.string().min(1).max(200);
+/**
+ * Who gets a skill on each computer, as it is passed on: one choice, made by one person, that is never mixed with another one. `set`: the number with
+ * which it was chosen; several when people chose exactly the same apart. `list`: the computers it was chosen with, since an older ftown can change those alone.
+ */
+export const reachSchema = z.object({
+  set: z.array(z.object({ key: counterKey, n: z.number().int().positive().max(1e12) })).min(1).max(100),
+  list: z.union([z.literal('all'), z.array(computer).max(1_000)]),
+  /** For every computer without a choice of its own, also one added later. */ rest: skillAllowedSchema,
+  /** `rest` was only said for computers added later. The plan named all in `on`: one that has the skill and is not there was not thought of. */ later: z.literal(true).optional(),
+  /** `for`: more than one id when several bridges use one home. */ on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema })).max(1_000),
+}).refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+export type Reach = z.infer<typeof reachSchema>;
 /** Of one version: the newest numbers of each key, and all of them together. */
 export const MARKS_PER_KEY = 16, MARKS_PER_VERSION = 128;
 /**
@@ -48,10 +61,18 @@ export const versionFields = {
   computers: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   /** Computers it was for before: they are told that they are not on the list any more. */ former: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   harnesses: choice, accounts: choice,
+  /** The numbers with which the list, harnesses and accounts were last chosen: who has them knew that choice. Missing after an ftown before 0.30.142. */ chosen: countersSchema.optional().catch(undefined),
+  /**
+   * The numbers with which a person said who gets it, with an ftown whose plan names every link that goes, and the choice that was meant (its
+   * digest: an older ftown can change that and leave this). Missing after an ftown before 0.30.142. That one kept links of accounts that were not
+   * chosen, and its plan said so: they go only when it is said again. A choice for each computer has its numbers in `reach`.
+   */ named: z.object({ set: countersSchema, of: z.string().regex(/^[a-f0-9]{16}$/) }).optional().catch(undefined),
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
+  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.142 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
 };
-export const versionSchema = z.object({ name, ...versionFields });
+export const versionSchema = z.object({ name, ...versionFields, /** Only in what is kept here of another computer: it does not know this choice itself, and may go by another one. */ filled: z.literal(true).optional().catch(undefined), /** The choice for each computer that belongs to it is left out: whoever reads this said that it has it. */ reachKnown: z.literal(true).optional().catch(undefined),
+  /** Choices that belong to versions of other computers which could not send them themselves. */ passed: z.array(reachSchema).max(20).optional().catch(undefined) });
 export type SkillVersion = z.infer<typeof versionSchema>;
 
 /** Why a computer does not have the newest version. `different`: another skill of that name is there and stays until someone picks. */
@@ -62,7 +83,7 @@ export const placeSchema = z.object({ id: z.string().max(100), seen: z.array(bri
 /** Orders what one computer says: an answer can arrive after later news. `run` changes when its bridge restarts. */
 const order = { run: z.string().min(1).max(100), turn: z.number().int().nonnegative().safe() };
 const page = { ...order, place: placeSchema.nullable(), skills: z.array(versionSchema).max(5_000), problems: z.array(problemSchema).max(200) };
-export const listingSchema = z.object({ ...page, /** Still fetching after what it was told. */ busy: z.boolean(), next: name.nullable() });
+export const listingSchema = z.object({ ...page, /** Still fetching after what it was told. */ busy: z.boolean(), next: name.nullable(), /** It knows a choice of accounts for each computer. */ perComputer: z.boolean().optional().catch(undefined) });
 export type SkillListing = z.infer<typeof listingSchema>;
 export const pieceSchema = z.object({ total: z.number().int().positive().safe(), data: z.string().max(Math.ceil(SYNC_PIECE_BYTES / 3) * 4) });
 

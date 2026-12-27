@@ -95,7 +95,7 @@ it("lets the user pick between different copies and compare them; nothing is cho
   expect(dialog.getByText("only in A")).toBeTruthy();
   fireEvent.click(choices[1]);
   await waitFor(() => expect((dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement).disabled).toBe(false));
-  expect(dialog.getByText("+one").compareDocumentPosition(dialog.getByText("What changes"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(dialog.getByText("+one").compareDocumentPosition(dialog.getByText(/^What changes on /))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   fireEvent.click(dialog.getByRole("button", { name: "Share" }));
   await waitFor(() => expect(requests.at(-1)).toEqual({ action: "share", name: "pdf", from: "~/.claude/skills/pdf", expect: digest }));
 });
