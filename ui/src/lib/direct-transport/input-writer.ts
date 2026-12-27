@@ -131,6 +131,15 @@ export class InputWriter {
     if (line === this.line) this.settle(input => input.a === this.a && input.mark <= mark);
   }
 
+  /**
+   * The computer has written everything up to `n`. Returns the number of the last of it on the connection, 0 when this says nothing:
+   * until the present attach is answered, `n` can be of the writer that was here before.
+   */
+  wrote(line: object, n: number): number {
+    if (line !== this.line || !this.answered || this.mode !== 'numbered') return 0;
+    return this.kept.reduce((last, input) => input.n <= n ? Math.max(last, input.mark) : last, 0);
+  }
+
   /** `again` sends another attach on this connection. */
   written(line: object, { writer, a, n, unknown }: Written, again: () => void): void {
     // One refusal is enough: the page may have noticed it before the computer's report comes.

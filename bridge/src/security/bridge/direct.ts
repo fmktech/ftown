@@ -56,7 +56,7 @@ export class EncryptedPeerChannel {
         this.endpointId = packet.senderId;
         this.wireSend(JSON.stringify(response)); this.authorized();
         // Tell the client it may send dashboard commands here; a client that never hears this keeps them on the relay.
-        if (this.commands || this.numberedInput) this.send({ kind: 'capabilities', commands: !!this.commands, ...(this.numberedInput && { numberedInput: true }) });
+        if (this.commands || this.numberedInput) this.send({ kind: 'capabilities', commands: !!this.commands, ...(this.numberedInput && { numberedInput: true, outputConfirms: true }) });
         return;
       }
       if (!this.endpointId || packet.senderId !== this.endpointId) throw new Error('Unpaired peer');

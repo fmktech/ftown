@@ -285,14 +285,18 @@ describe('DirectPeerManager numbered input', async () => {
     const writers = new InputWriters({ write: (_id, data) => { if (accepts) typed.push(data); return accepts; }, startOf: () => 1 });
     const { manager, peers } = makeManager(undefined, undefined, writers), writer = 'writer-0123456789', sessionId = 'sess-1';
     const { dc: one } = await attachPeer(manager, peers, 'other-1', { pairId: 'pair-1' });
-    assert.deepStrictEqual(one.sent.find(f => f.kind === 'capabilities'), { kind: 'capabilities', commands: false, numberedInput: true });
+    assert.deepStrictEqual(one.sent.find(f => f.kind === 'capabilities'), { kind: 'capabilities', commands: false, numberedInput: true, outputConfirms: true });
     await one.receive({ kind: 'attach', sessionId, writer, a: 1, sent: 0 });
     assert.deepStrictEqual(one.sent.filter(f => f.sessionId === sessionId).map(f => f.kind), ['written', 'screen']);
     await one.receive({ kind: 'input', sessionId, writer, n: 1, data: 'a' });
-    const { dc: two } = await attachPeer(manager, peers, 'other-2', { pairId: 'pair-2' });
+    const { dc: two } = await attachPeer(manager, peers, 'other-2', { pairId: 'pair-2', clientId: 'client-2' });
     await two.receive({ kind: 'attach', sessionId, writer, a: 2, sent: 2 });
     await one.receive({ kind: 'input', sessionId, writer, n: 2, data: 'late' });
     await two.receive({ kind: 'input', sessionId, writer, n: 2, data: 'b' });
+    // Its output says what is written, to the connection that writes.
+    const tail = (dc: typeof one) => { const { seq: _seq, ...frame } = dc.sent.at(-1)!; return frame; };
+    manager.sendOutput(sessionId, 'ab'); await manager.drain(); await Promise.all(peers.map(peer => peer.dataChannel.flush()));
+    assert.deepStrictEqual([tail(one), tail(two)], [{ kind: 'output', sessionId, data: 'ab' }, { kind: 'output', sessionId, data: 'ab', n: 2 }]);
     accepts = false; await two.receive({ kind: 'input', sessionId, writer, n: 3, data: 'c' });
     assert.deepStrictEqual(typed, ['a', 'b']);
     assert.deepStrictEqual(two.sent.filter(f => f.kind === 'written').map(f => [f.a, f.n]), [[2, 1], [2, 2]]);

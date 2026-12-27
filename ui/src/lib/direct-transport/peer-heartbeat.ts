@@ -51,8 +51,11 @@ export class PeerHeartbeat {
     return result;
   }
 
+  /** Something else than a pong has proved that the computer answers. */
+  alive(): void { this.missedPongs = 0; }
+
   onPong(): void {
-    this.missedPongs = 0;
+    this.alive();
     this.replies.shift()?.();
   }
 

@@ -129,7 +129,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
 
   private pairTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly heartbeat = new PeerHeartbeat(() => this.send({ kind: 'ping' }), () => this.close());
-  private readonly inputs = new PeerInputs(onReply => this.heartbeat.ping(onReply), message => this.send(message));
+  private readonly inputs = new PeerInputs(onReply => this.heartbeat.ping(onReply), message => this.send(message), () => this.heartbeat.alive());
 
   private remoteSet = false;
   private readonly pendingIce: RTCIceCandidateInit[] = [];
@@ -343,7 +343,7 @@ export class WebRtcPeer implements WebRtcPeerApi {
 
   detach(sessionId: string): void {
     this.handlers.delete(sessionId);
-    this.send({ kind: 'detach', sessionId });
+    this.inputs.detach(sessionId);
   }
 
   sendInput(sessionId: string, data: string, typed?: boolean): void {
