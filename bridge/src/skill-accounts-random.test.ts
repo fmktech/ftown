@@ -188,7 +188,9 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   for (let step = 0; step < (isNew ? 2 : 12); step++) {
     const id = ids[random(3)], op = random(12), one = mate && id === 'B' && random(2) ? (used.mate++, 'D') : id;
     const now = await entry(id);
-    if (op < 6) { if (now) { if (net.away.has(id)) used.apart++; await attempt(() => choose(id, one, random(10))); } }
+    // An older ftown knows no choice for each computer: nobody can make one there.
+    if (op < 6 && net.old.has(id)) log.push(`${id} cannot choose with its older ftown`);
+    else if (op < 6) { if (now) { if (net.away.has(id)) used.apart++; await attempt(() => choose(id, one, random(10))); } }
     else if (op === 6) { if (now) { await net[one].edit(`t${++n}`); await net[one].serve(ids.find(other => met(id, other) && other !== id), { action: 'list' }); await net[one].serve(ids.find(other => met(id, other) && other !== id), { action: 'list' }); log.push(`${one} edits`); } }
     else if (op < 10) { for (const bridge of shown(id)) net.away.has(bridge) ? net.away.delete(bridge) : net.away.add(bridge); log.push(`${id} away or back`); }
     else if (now?.reach && !mate) {

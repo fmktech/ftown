@@ -77,7 +77,7 @@ test('a version that only turns a file into a program arrives, and does not come
   assert.equal(await b.take(a), 'fetched');
   assert.equal((await lstat(join(b.home, own, 'run.sh'))).mode & 0o100, 0o100);
   assert.deepEqual(await b.version('now'), sent);
-  assert.deepEqual([...await b.sharing.sync.details()], [['pdf', ['run.sh']]]);
+  assert.deepEqual([...await b.sharing.sync.details()], [['pdf', { brought: ['run.sh'], links: ['~/.claude/skills/pdf'] }]]);
 });
 
 test('a newer version never replaces an edit that was not looked at, also not one made while it is put in place', async t => {

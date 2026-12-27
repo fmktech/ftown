@@ -56,7 +56,7 @@ export interface SharedSync {
   /** For the computer `to`, if the skill is for it. */ pack(name: string, hash: string, to: string): Promise<Buffer>;
   pick(request: SkillChangeRequest, picked: Picked): Promise<SkillChangeAnswer>;
   compare(name: string, theirs: SkillTree, where: string): Promise<SkillDiffAnswer>;
-  /** The scripts the last version of each synced skill added or changed here. */ details(): Promise<Map<string, { brought: string[]; links: string[] }>>;
+  /** Of each synced skill: the scripts that its last version added or changed here, and the links ftown made. */ details(): Promise<Map<string, { brought: string[]; links: string[] }>>;
 }
 
 /** A path to change: `path` as the harness knows it, `work` with the links of its parent folders resolved. */
