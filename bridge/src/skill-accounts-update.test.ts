@@ -233,6 +233,68 @@ test('through a computer with 0.30.140 the mark is lost, and the third one keeps
   assert.deepEqual([await C.where(), (await C.sync())?.kept], ['claude:work', undefined]);
 });
 
+for (const [what, on] of [['on the third one', 'C'], ['on the one in the middle', 'B']] as const) test(`the same with an edit ${what} before the two meet: nobody can tell surely that it is the same choice, so the links stay, the details say so, and saying it again takes them`, async t => {
+  const net = await networkWith(t, WORK, 'A', 'B', 'C'), { A, C, gone, plainChoice, rounds } = net;
+  plainChoice.add('B');
+  await A.share('all');
+  await rounds();
+  gone.add('A C'); gone.add('C A');
+  await A.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await rounds();
+  await at(net, on).edit('two');
+  await rounds();
+  gone.clear();
+  await rounds();
+  assert.deepEqual([await A.where(), await C.where(), await C.shared(), (await C.sync())?.kept], ['claude:work', ALL, 'two', ['Claude Default', 'Codex']]);
+  const plan = await C.plan({ action: 'share', harnesses: 'all', accounts: ['work'] });
+  assert.match(skillSyncPlanText(plan, id => id).join('\n'), /does that after its update, unless the skill is changed there before; its details then name who still has it/);
+  await C.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await rounds();
+  assert.deepEqual([await C.where(), (await C.sync())?.kept], ['claude:work', undefined]);
+});
+
+test('a later choice of the same accounts, made on 0.30.140 with its promise, is not taken for the earlier one', async t => {
+  const net = await networkWith(t, WORK, 'A', 'B', 'C'), { A, B, C, away, gone, plainChoice, rounds } = net;
+  plainChoice.add('B');
+  await A.share('all');
+  await rounds();
+  gone.add('A C'); gone.add('C A');
+  await A.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await rounds();
+  away.add('A'); away.add('C');
+  await B.share(undefined, { harnesses: 'all', accounts: 'all' });
+  await B.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  away.delete('C');
+  await rounds();
+  await C.edit('two');
+  await rounds();
+  away.clear(); gone.clear();
+  await rounds();
+  assert.deepEqual([await B.where(), await C.where(), await C.shared(), await A.shared()], [ALL, ALL, 'two', 'two']);
+});
+
+test('a version of 0.30.140 that is picked takes what that one takes, and the plan names it', async t => {
+  const net = await networkWith(t, THREE, 'A', 'B', 'C'), { A, B, away, plainChoice, rounds } = net;
+  plainChoice.add('B');
+  await A.share('all');
+  await rounds();
+  away.add('A');
+  await A.edit('of A');
+  await A.now();
+  await B.share(undefined, { harnesses: 'all', accounts: ['work'] });
+  await B.edit('of B');
+  await B.now();
+  away.clear();
+  await rounds();
+  assert.equal((await A.states()).B, 'conflict');
+  const plan = await A.plan({ action: 'share', pick: 'B' });
+  assert.ok(plan.steps.some(step => step.path === '~/.claude-private/skills/pdf' && step.to === 'nothing'), JSON.stringify(plan.steps));
+  assert.ok(!plan.steps.some(step => step.path === '~/.claude/skills/pdf' && step.to === 'nothing'), 'the default ones keep it, as that one says');
+  await A.pick('B');
+  await rounds();
+  assert.deepEqual([await A.shared(), await A.where(), await net.C.where()], ['of B', ALL, ALL]);
+});
+
 test('one that was away during the first edit after the update keeps its links, too', async t => {
   const net = await networkWith(t, WORK, 'A', 'B', 'C'), { A, B, C, away, plainChoice, rounds } = net;
   for (const id of ['A', 'B', 'C']) plainChoice.add(id);

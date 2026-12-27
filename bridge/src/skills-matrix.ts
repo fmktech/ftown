@@ -272,7 +272,7 @@ function leavesOutElsewhere({ bridgeId, goesTo, sync }: Pick<SkillChangeAnswer, 
   const others = computers === 'all' ? goesTo.on.filter(entry => !entry.for.some(id => own.includes(id))).map(entry => skillAllowedOn(goesTo, entry.for[0])) : computers.filter(id => !own.includes(id)).map(id => skillAllowedOn(goesTo, id));
   return others.some(some) || (computers === 'all' && some(goesTo.rest));
 }
-const SKILL_KEPT_GO = `Whoever is not chosen loses it on every computer, also where an earlier ftown left the link. A computer with an ftown before ${SKILLS_PER_COMPUTER_SINCE} does that after its update.`;
+const SKILL_KEPT_GO = `Whoever is not chosen loses it on every computer, also where an earlier ftown left the link. A computer with an ftown before ${SKILLS_PER_COMPUTER_SINCE} does that after its update, unless the skill is changed there before; its details then name who still has it.`;
 /** What a change means for other computers, before the user says yes. */
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
 export function skillSyncPlanText(answer: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
