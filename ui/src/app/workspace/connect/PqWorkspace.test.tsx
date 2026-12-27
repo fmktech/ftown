@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
 import { PqWorkspace } from './PqWorkspace';
-import { refreshDeviceRoster } from '@/lib/pq/workspace-connection';
+import { refreshDeviceRoster, rosterAwaited } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { listDevices, loadDevice } from '@/lib/pq/device-store';
 import { StorageSilentError } from '@/lib/storage-wait';
@@ -18,7 +18,7 @@ vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, me
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: vi.fn(async () => roster(['Laptop', 'Desktop', 'Server'], 1)) }));
-vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
+vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), rosterAwaited: vi.fn(() => false), AUTHORITATIVE_ROSTER_ERRORS: new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']) }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); delete window.__ftownStart; });
 
 it('opens a reachable bridge when connectivity returns and respects cancellation on later roster refreshes', async () => {
@@ -123,6 +123,28 @@ it('ends its tries with a sentence and a button when no computer answers, and go
     expect(await screen.findByRole('dialog')).toBeTruthy();
     expect(screen.queryByText(/No computer answered/)).toBeNull();
   } finally { vi.useRealTimers(); }
+});
+
+it('says that a newer list of computers is loading, asks until it is there, and opens nothing before', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async (_device, _signal, _publish, _enter, loading) => { vi.mocked(rosterAwaited).mockReturnValue(true); loading!(); return false; });
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    expect(await screen.findByText('Loading the list of your computers…')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Laptop' }) as HTMLButtonElement).disabled).toBe(true);
+    for (const delay of [2_000, 5_000, 15_000, 30_000, 30_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(6);
+    expect(screen.getByRole('status').textContent).toBe('Loading the list of your computers…');
+    // Back on the page it is asked for at once.
+    await act(async () => { fireEvent(window, new Event('pageshow')); });
+    expect(refreshDeviceRoster).toHaveBeenCalledTimes(7);
+    vi.mocked(rosterAwaited).mockReturnValue(false);
+    vi.mocked(refreshDeviceRoster).mockImplementation(async (_device, _signal, publish, enter) => { publish(roster(['Laptop'], 2), 'Laptop'); enter?.('Laptop'); return true; });
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.queryByText('Loading the list of your computers…')).toBeNull();
+  } finally { vi.mocked(rosterAwaited).mockReturnValue(false); vi.useRealTimers(); }
 });
 
 it('does not reload by itself once an invitation can be pasted next to the list', async () => {

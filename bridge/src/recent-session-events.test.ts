@@ -22,6 +22,14 @@ test('keeps the last activity of each session with its time, and nothing a tool 
   ]);
 });
 
+test('keeps little of a session however many kinds of events follow a notice', () => {
+  const e = events();
+  e.hook('a', 'Notification', question);
+  for (let i = 0; i < 1000; i++) e.hook('a', 'Notification', { notification_type: `kind ${i}`, questionsSettled: `x${i}` });
+  e.hook('a', 'Notification', { notification_type: 'elicitation_complete' });
+  assert.deepEqual(e.recent.list(100_000).map(item => item.cursor), [1, 1001, 1002]);
+});
+
 test('keeps the last notice whole, and what came after it', () => {
   const e = events();
   e.hook('a', 'Notification', question);

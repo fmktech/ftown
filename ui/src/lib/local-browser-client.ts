@@ -117,6 +117,8 @@ const WATCH_MS = 1_000;
 /** For so long the news wait for somebody to ask for the sessions, and then for the answer. After that they begin with the oldest. */
 const LIST_ASKED_MS = 5_000;
 const LIST_ANSWER_MS = 20_000;
+/** On a slow line the answer may take longer, as long as anything comes from the computer. */
+const LIST_ANSWER_MAX_MS = 40_000;
 /** So many news from before the list are read, once, for what each session was doing. A computer that knows `recent` gives just that. */
 const PAST_NEWS = 20;
 const PAST_TRIES = 3;
@@ -124,10 +126,10 @@ const PAST_AGAIN_MS = 5_000;
 /** Reads whose changes come as news. They follow the start of the news, so that no change can fall between the two. */
 const FOLLOWED_BY_NEWS = new Set<Command['type']>(['get_session_board', 'get_attention_summary']);
 
-/** Where the news behind this list of sessions begin. 0, the oldest, for a refusal or a computer that does not say it. */
-function newsPosition(response: CommandResponse): number {
-  const position = response.success && (response.data as { eventPosition?: { cursor?: unknown } } | undefined)?.eventPosition;
-  return position && Number.isSafeInteger(position.cursor) && Number(position.cursor) >= 0 ? Number(position.cursor) : 0;
+/** Where the news behind this list of sessions begin. 0, the oldest, for a refusal, a computer that does not say it, or a place from before a restart there. */
+function newsPosition(response: CommandResponse, epoch: string | undefined): number {
+  const position = response.success && (response.data as { eventPosition?: { cursor?: unknown; epoch?: unknown } } | undefined)?.eventPosition;
+  return position && position.epoch === epoch && Number.isSafeInteger(position.cursor) && Number(position.cursor) >= 0 ? Number(position.cursor) : 0;
 }
 
 /** Encrypted local commands/events adapted to the shared dashboard hooks. */
@@ -201,7 +203,7 @@ export class LocalBrowserClient implements MessageClient {
         Math.max(1, (options.deadline ?? Date.now() + this.commandTimeoutMs) - Date.now()));
       if (reply && typeof reply === 'object' && !Array.isArray(reply) && reply.type === 'command_response' && reply.response) {
         const response = reply.response as unknown as CommandResponse;
-        if (command.type === 'list_sessions') begin?.at(newsPosition(response));
+        if (command.type === 'list_sessions') begin?.at(newsPosition(response, this.securityRuntime!.epoch?.(this.boot.bridgeId)));
         return response;
       }
       if (legacySummary && reply && typeof reply === 'object' && !Array.isArray(reply) && reply.status === 400
@@ -262,7 +264,16 @@ export class LocalBrowserClient implements MessageClient {
     };
     const oldest = () => at(0);
     let timer = setTimeout(oldest, LIST_ASKED_MS), asked = false;
-    const begin = { done, at, asked: () => { if (asked) return; asked = true; clearTimeout(timer); timer = setTimeout(oldest, LIST_ANSWER_MS); } };
+    const begin = { done, at, asked: () => {
+      if (asked) return;
+      asked = true; clearTimeout(timer);
+      const since = Date.now();
+      const wait = () => {
+        const now = Date.now(), until = Math.min(since + LIST_ANSWER_MAX_MS, Math.max(since, this.link?.heardAt ?? 0) + LIST_ANSWER_MS);
+        if (now >= until) oldest(); else timer = setTimeout(wait, until - now);
+      };
+      wait();
+    } };
     this.abort.signal.addEventListener('abort', oldest, { once: true });
     return this.begin = begin;
   }

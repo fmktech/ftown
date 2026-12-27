@@ -94,8 +94,9 @@ export function BridgeConnectionDialog({ device, member, workspace, opened, onRo
   }, []);
 
   useEffect(() => {
-    const ready = opened?.current;
+    const held = opened?.current, ready = held?.bridgeId === member.id ? held : undefined;
     if (opened) opened.current = undefined;
+    if (held && !ready) held.controller.abort(); // somebody has picked another computer meanwhile
     const attempt: Attempt = { controller: ready?.controller ?? new AbortController() };
     pending.current = attempt;
     setBusy(true); setError(''); setLink(undefined);

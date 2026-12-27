@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { generateEndpoint } from '@security/crypto';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import type { StoredDevice } from './device-store';
-import { openDeviceSession, type DeviceConnection } from './workspace-connection';
+import { openDeviceSession, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { CHECKING_AFTER_MS, WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
@@ -11,7 +11,7 @@ import { openDirectCarrier } from './direct-carrier';
 
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
 
-vi.mock('./workspace-connection', async actual => ({ ...await actual<typeof import('./workspace-connection')>(), openDeviceSession: vi.fn() }));
+vi.mock('./workspace-connection', async actual => ({ ...await actual<typeof import('./workspace-connection')>(), openDeviceSession: vi.fn(), rosterAwaited: vi.fn(() => false) }));
 
 it('retires an enrollment when a signed roster replaces a computer while its unlock prompt is open', async () => {
   const workspaceId = '00000000-0000-4000-8000-000000000001';
@@ -164,4 +164,30 @@ it('backs off automatic dials to a bridge that failed or stayed locked instead o
     dashboard.connectAvailable();
     expect(dial).toHaveBeenCalledTimes(3);
   } finally { dashboard.dispose(); vi.useRealTimers(); dial.mockReset(); }
+});
+
+it('tries the computers again soon while a newer list is loading, and at once when it is there', async () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000006';
+  const device = { workspaceId, endpoint: await generateEndpoint(workspaceId, 'browser') } as StoredDevice;
+  const { endpoint } = await generateEndpoint(workspaceId, 'bridge');
+  const member: WorkspaceMember = { role: 'bridge', id: endpoint.id, endpoint, bridgeId: 'air', label: 'Air',
+    publicKey: endpoint.publicKey, rendezvousGrantDigest: endpoint.id };
+  const roster: WorkspaceSnapshot = { workspaceId, head: 'h', generation: 1, revision: 1, policy: 'strict',
+    writerId: member.id, leaseUntil: Date.now() + 3_600_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
+  vi.useFakeTimers();
+  vi.mocked(rosterAwaited).mockReturnValue(true);
+  const dial = vi.mocked(openDeviceSession).mockRejectedValue(new Error('still loading'));
+  const dashboard = new WorkspaceDashboard(device, roster);
+  try {
+    dashboard.connectAvailable();
+    let times = 1;
+    for (const pause of [3_000, 6_000, 12_000, 24_000, 30_000, 30_000]) {
+      await vi.advanceTimersByTimeAsync(pause - 1); expect(dial).toHaveBeenCalledTimes(times);
+      await vi.advanceTimersByTimeAsync(1); expect(dial).toHaveBeenCalledTimes(++times);
+    }
+    vi.mocked(rosterAwaited).mockReturnValue(false);
+    dashboard.updateRoster({ ...roster, head: 'next', revision: 2 });
+    await vi.advanceTimersByTimeAsync(0); expect(dial).toHaveBeenCalledTimes(++times);
+    await vi.advanceTimersByTimeAsync(59_000); expect(dial).toHaveBeenCalledTimes(times);
+  } finally { dashboard.dispose(); vi.useRealTimers(); dial.mockReset(); vi.mocked(rosterAwaited).mockReturnValue(false); }
 });

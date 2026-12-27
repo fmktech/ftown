@@ -13,7 +13,7 @@ import { appContext } from '@/lib/pq/capabilities';
 import { deleteDevice, listDevices, loadDevice, updateDevice, type StoredDevice } from '@/lib/pq/device-store';
 import { beginPair, prepareDevice, provePair, selectAccount, waitForApproval, type PendingPair } from '@/lib/pq/pair-device';
 import { loadPageWasm } from '@/lib/pq/wasm';
-import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster, type OpenedSession } from '@/lib/pq/workspace-connection';
+import { AUTHORITATIVE_ROSTER_ERRORS, refreshDeviceRoster, rosterAwaited, type OpenedSession } from '@/lib/pq/workspace-connection';
 import { loadRoster } from '@/lib/pq/ledger-store';
 import { WorkspaceDashboard, workspaceBridges } from '@/lib/pq/workspace-dashboard';
 import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from '@/lib/workspace-offline';
@@ -21,6 +21,8 @@ import { enableWorkspaceShell, offlineShellEnabled, removeWorkspaceShell } from 
 const button = 'btn-accent min-h-11 px-4';
 const REFRESH_TIMEOUT_MS = 45_000;
 const REFRESH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+/** After those, while a newer roster is known and still missing. */
+const AWAITED_ROSTER_RETRY_MS = 30_000;
 // While a bridge session is open the roster is fetched over it, with no hosted request.
 export const ROSTER_SESSION_REFRESH_MS = 5 * 60_000;
 // Without one, each refresh dials the relay broker (one hosted request per bridge tried), so it is spaced widely; a
@@ -60,7 +62,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const [opened, setOpened] = useState(false);
   const [warning, setWarning] = useState('');
   /** Whether a computer answers, while no dashboard is open. */
-  const [reach, setReach] = useState<'' | 'trying' | 'silent' | 'offline'>('');
+  const [reach, setReach] = useState<'' | 'trying' | 'listing' | 'silent' | 'offline'>('');
   const current = useRef<AbortController | null>(null);
   const entryAttempt = useRef<string | null>(null);
   const active = useRef<WorkspaceDashboard | null>(null);
@@ -121,7 +123,9 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
     const controller = new AbortController();
     let refreshing = false, lastRefresh = -Infinity, lastSessionRefresh = -Infinity, failures = 0;
     let retryTimer: number | undefined;
-    const refresh = async (retry = false) => {
+    /** Without a dashboard: a newer roster was named, and nothing is opened before it is here. */
+    const listing = () => !active.current && rosterAwaited(device.workspaceId);
+    const refresh = async (retry = listing()) => {
       // Phones fire visibilitychange and pageshow on every app switch; a broker refresh is a hosted request per bridge.
       if (navigator.onLine === false && !document.hidden && !active.current && !refreshing) setReach('offline');
       if (refreshing || document.hidden || navigator.onLine === false) return;
@@ -140,7 +144,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           if (!retry && Date.now() - lastRefresh < ROSTER_BROKER_REFRESH_MS) return;
         }
         lastRefresh = Date.now();
-        if (!active.current) setReach('trying');
+        if (!active.current) setReach(listing() ? 'listing' : 'trying');
         let latest: WorkspaceSnapshot | undefined;
         const enters = () => !signal.aborted && !active.current && entryAttempt.current !== device.key;
         const answered = await refreshDeviceRoster(device, signal, next => {
@@ -155,7 +159,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           handedOver.current = session;
           setSelection(member);
           return true;
-        } : undefined);
+        } : undefined, () => { if (!signal.aborted && !active.current) setReach('listing'); });
         if (answered === false && !active.current) throw new Error('No computer answered');
         failures = 0;
         setWarning(''); setReach('');
@@ -172,8 +176,8 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         }
         // Transient (typically right after resume): keep the roster and any open dashboard.
         setWarning('Could not refresh the workspace roster; retrying.');
-        if (failures < REFRESH_RETRY_DELAYS_MS.length) {
-          retryTimer = window.setTimeout(() => void refresh(true), REFRESH_RETRY_DELAYS_MS[failures++]);
+        if (failures < REFRESH_RETRY_DELAYS_MS.length || listing()) {
+          retryTimer = window.setTimeout(() => void refresh(true), REFRESH_RETRY_DELAYS_MS[failures++] ?? AWAITED_ROSTER_RETRY_MS);
         } else setReach(active.current ? '' : 'silent');
       } finally { refreshing = false; }
     };
@@ -310,6 +314,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
           const state = await loadRoster(d.workspaceId, await loadPageWasm()); if (!signal.aborted) { setDevice(d); setRoster(state); }
         })}>{d.label} · {d.workspaceId.slice(0, 8)}</button>)}
         {reach === 'trying' && !selection && !error && <Opening>Connecting to your computers…</Opening>}
+        {reach === 'listing' && !selection && !error && <Opening>Loading the list of your computers…</Opening>}
         {reach === 'silent' && !selection && !error && <>
           <p role="status">No computer answered. Check the connection and that ftown is running there.</p>
           <ReloadButton />
@@ -317,7 +322,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         {reach === 'offline' && !selection && !error && <p role="status">This device is offline. ftown connects when the network is back.</p>}
         {roster && <><h2 className="font-semibold">Computers</h2>{workspaceBridges(roster).map(m =>
           !m.rendezvousGrantDigest ? <p key={m.id} className="px-4 py-2">{m.label} · Private network only</p> :
-          <button key={m.id} disabled={busy} className="btn-ghost block min-h-11" onClick={() => { entryAttempt.current = device?.key ?? null; setError(''); setSelection(m); }}>{m.label}</button>)}</>}
+          <button key={m.id} disabled={busy || reach === 'listing'} className="btn-ghost block min-h-11" onClick={() => { entryAttempt.current = device?.key ?? null; setError(''); setSelection(m); }}>{m.label}</button>)}</>}
         {device?.state === 'enrolled' && <details><summary>Manage this installation</summary>
           <button disabled={busy} className="btn-ghost min-h-11" onClick={() => void run(async () => {
             if (shellSaved) await removeWorkspaceShell(); else await enableWorkspaceShell();

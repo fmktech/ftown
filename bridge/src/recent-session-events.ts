@@ -10,6 +10,8 @@ const ACTIVITY = new Set(['UserPromptSubmit', 'beforeSubmitPrompt', 'sessionStar
   'beforeMCPExecution', 'PostToolUse', 'postToolUse', 'afterShellExecution', 'afterFileEdit', 'afterMCPExecution', 'Stop', 'stop',
   'SessionEnd', 'sessionEnd', 'postToolUseFailure']);
 const CAN_END_A_NOTICE = new Set(['UserPromptSubmit', 'beforeSubmitPrompt', 'PostToolUse', 'postToolUse', 'postToolUseFailure', 'Notification']);
+/** The kinds a dashboard tells apart after a notice. Any other is only another one: what is kept for a session stays small. */
+const ANSWERED = new Set(['elicitation_complete', 'elicitation_response']);
 const MAX_SESSIONS = 1000, MAX_NOTICE_BYTES = 8_000;
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -67,8 +69,8 @@ export class RecentSessionEvents {
       for (const key of [...kept.keys()]) if (key !== 'activity') kept.delete(key);
       put('notice', shortNotice(event.data));
     } else if (kept.has('notice') && (CAN_END_A_NOTICE.has(name) || event.data.questionsSettled === true || noQuestionLeft(name, event.data))) {
-      const { injected, questionsSettled, notification_type } = brief(event.data);
-      put(JSON.stringify(['after', CAN_END_A_NOTICE.has(name) && name, injected === true, questionsSettled, notification_type, noQuestionLeft(name, event.data)]), brief(event.data));
+      const { injected, questionsSettled, notification_type } = brief(event.data), kind = ANSWERED.has(String(notification_type)) && notification_type;
+      put(JSON.stringify(['after', CAN_END_A_NOTICE.has(name) && name, injected === true, typeof questionsSettled === 'boolean' && [questionsSettled], kind, noQuestionLeft(name, event.data)]), brief(event.data));
     }
     if (showsActivity(name, event.data)) put('activity', brief(event.data));
     if (!kept.size) return;

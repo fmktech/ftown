@@ -96,9 +96,15 @@ it("begins with the oldest when nobody asks for the sessions, the list fails, do
   const failed = computer(null); await pass(); void failed.ask("list_sessions"); await pass(); failed.commands[0].fail(new Error("refused")); await pass(); expect(places(failed)).toEqual(["0"]); failed.client.close();
   const late = computer(null); await pass(); void late.ask("list_sessions"); await pass(19_900); expect(late.asked).toEqual([]); await pass(200); expect(places(late)).toEqual(["0"]);
   late.commands[0].answer(at(812)); late.asked[0].answer(5); await pass(); expect(places(late)).toEqual(["0", "5"]); late.client.close();
-  for (const data of [{ sessions: [] }, { eventPosition: { cursor: -1 } }, { eventPosition: { cursor: "7" } }]) {
+  for (const data of [{ sessions: [] }, { eventPosition: { cursor: -1, epoch: "boot-1" } }, { eventPosition: { cursor: "7", epoch: "boot-1" } }, at(812, "boot-0"), { eventPosition: { cursor: 812 } }]) {
     const old = computer(null); await pass(); void old.ask("list_sessions"); await pass(); old.commands[0].answer(data); await pass(); expect(places(old)).toEqual(["0"]); old.client.close();
   }
+});
+it("waits longer for the list while anything comes from the computer, but not longer than the question lasts", async () => {
+  const slow = computer(null); await pass(); void slow.ask("list_sessions"); await slow.hear(35_000, 1000); expect(slow.asked).toEqual([]);
+  slow.commands[0].answer(at(812)); await pass(); expect(places(slow)).toEqual(["812"]); slow.client.close();
+  const never = computer(null); await pass(); void never.ask("list_sessions"); await never.hear(39_000, 1000); expect(never.asked).toEqual([]); await never.hear(2000, 1000); expect(places(never)).toEqual(["0"]); never.client.close();
+  const ends = computer(null); await pass(); void ends.ask("list_sessions"); await ends.hear(10_000, 1000); await pass(19_000); expect(ends.asked).toEqual([]); await pass(1100); expect(places(ends)).toEqual(["0"]); ends.client.close();
 });
 it("reads the plan and the open questions only once the place of the news is known", async () => {
   const c = computer(null); await pass();

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { INVITATION_WAIT_MS, openDeviceSession, openPair, refreshDeviceRoster } from './workspace-connection';
+import { INVITATION_WAIT_MS, openDeviceSession, openPair, refreshDeviceRoster, rosterAwaited } from './workspace-connection';
 import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
 import { RelayAuthorizationError, RelayUnavailableError } from '../../../../bridge/src/workspace/pq/relay-client';
 import type { StoredDevice } from './device-store';
@@ -44,17 +44,17 @@ vi.mock('./ledger-store', () => ({
 const publicKey = Buffer.concat([ML_DSA_87_SPKI_PREFIX, new Uint8Array(ML_DSA_87_PUBLIC_BYTES)]).toString('base64url');
 const bridge = (id: string) => ({ id, role: 'bridge', publicKey, certFingerprint: 'AB'.repeat(32),
   rendezvousGrantDigest: id, endpoint: { publicKey } });
-const cached = { workspaceId: 'workspace', writerId: 'writer', rendezvousNamespace: 'namespace',
+const cached = { workspaceId: 'workspace', generation: 1, revision: 2, head: 'head', writerId: 'writer', rendezvousNamespace: 'namespace',
   members: [bridge('replica'), bridge('writer'), { role: 'pq-browser', id: 'browser', publicKey, account: 'account' }],
   browserDevices: { origin: location.origin }, leaseUntil: Date.now() + 60_000 };
 
 it('uses a reachable replica and publishes its verified roster without presenting the saved unlock receipt', async () => {
   relayPeers.length = 0;
   relayFailure.mockImplementation(peer => peer === 'writer' ? new Error('Offline') : undefined);
-  const session = { view: { head: 'next' }, fetchRoster: vi.fn(async () => 'signed bundle'), unlock: vi.fn(),
+  const session = { view: { generation: 1, revision: 3, head: 'next' }, fetchRoster: vi.fn(async () => 'signed bundle'), unlock: vi.fn(),
     unlockState: { unlocked: false }, resumeUnlock: vi.fn(), close: vi.fn() };
   connectSession.mockResolvedValue(session);
-  const next = { ...cached, members: [...cached.members, bridge('mac-studio')], head: 'next', leaseUntil: Date.now() + 60_000 };
+  const next = { ...cached, members: [...cached.members, bridge('mac-studio')], revision: 3, head: 'next', leaseUntil: Date.now() + 60_000 };
   accept.mockResolvedValue({ snapshot: next, unlockReceipt: { body: { member: 'browser', account: 'account' } } });
   const publish = vi.fn();
   const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
@@ -88,8 +88,8 @@ it('automatically opens the writer after its new browser grant becomes available
     relayFailure.mockReset()
       .mockImplementation(peer => peer === 'replica' ? new RelayAuthorizationError(401) : undefined)
       .mockReturnValueOnce(new RelayAuthorizationError(401));
-    connectSession.mockResolvedValue({ view: { head: 'next' }, fetchRoster: async () => 'signed bundle', close() {} });
-    const next = { ...cached, head: 'next', leaseUntil: Date.now() + 60_000 };
+    connectSession.mockResolvedValue({ view: { generation: 1, revision: 3, head: 'next' }, fetchRoster: async () => 'signed bundle', close() {} });
+    const next = { ...cached, revision: 3, head: 'next', leaseUntil: Date.now() + 60_000 };
     accept.mockResolvedValue({ snapshot: next });
     const publish = vi.fn();
     const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
@@ -140,11 +140,12 @@ it('checks device, computer and lease of a stored roster as it does for a downlo
 });
 
 const HOUR = 3_600_000;
+const REVISIONS: Record<string, number> = { head: 2, next: 3, later: 4 };
 /** What each computer names in its greeting. `null`: it does not greet. */
 function computers(greetings: Record<string, { head?: string; lease?: number } | null>, stored = { head: 'head', lease: 20 * HOUR }) {
   relayPeers.length = 0; relayFailure.mockReset(); connectSession.mockReset();
   const now = Date.now(), log: string[] = [];
-  const snapshot = (head: string, lease: number) => ({ ...cached, head, leaseUntil: now + lease });
+  const snapshot = (head: string, lease: number) => ({ ...cached, revision: REVISIONS[head], head, leaseUntil: now + lease });
   const unlockReceipt = { body: { member: 'browser', account: 'account' } };
   const sessions = new Map<string, { close: ReturnType<typeof vi.fn> }>();
   acceptStored.mockReset().mockImplementation(async (_id, view) => view.head === stored.head
@@ -156,7 +157,7 @@ function computers(greetings: Record<string, { head?: string; lease?: number } |
     if (!greeting) return new Promise((_, reject) => { relayClosed.mockImplementationOnce(() => reject(new Error('Carrier closed'))); });
     const { head = 'head', lease = 20 * HOUR } = greeting;
     log.push('greeted by ' + id);
-    const session = { view: { generation: 1, revision: 2, head, leaseUntil: now + lease }, unlockState: { unlocked: false }, unlock: vi.fn(), close: vi.fn(),
+    const session = { view: { generation: 1, revision: REVISIONS[head], head, leaseUntil: now + lease }, unlockState: { unlocked: false }, unlock: vi.fn(), close: vi.fn(),
       fetchRoster: vi.fn(async () => { log.push('roster from ' + id); return { head, lease }; }),
       resumeUnlock: vi.fn(async () => { log.push('unlock to ' + id); }) };
     sessions.set(id, session);
@@ -217,6 +218,71 @@ it('asks the next computer when the writer has not greeted for twelve seconds, a
     expect(await refresh).toBe(true);
     expect(entered).toEqual(['replica']);
   } finally { vi.useRealTimers(); }
+});
+
+/** The writer names a newer roster, and the connection ends before it is here. */
+async function interrupted(others: Record<string, { head?: string }>) {
+  const lab = computers({ writer: { head: 'next' }, ...others }), greet = connectSession.getMockImplementation()!, line = { broken: true };
+  connectSession.mockImplementation(async (options: { bridge: { memberId: string } }) => {
+    const session = await greet(options), fetchRoster = session.fetchRoster;
+    if (options.bridge.memberId === 'writer') session.fetchRoster = async () => { if (line.broken) throw new Error('line broke'); return fetchRoster(); };
+    return session;
+  });
+  const entered: string[] = [], loading = vi.fn();
+  const refresh = () => refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), id => { entered.push(id); return true; }, loading);
+  return { ...lab, line, entered, loading, refresh };
+}
+
+it('loads a newer list of computers before any computer is opened', async () => {
+  const { log, line, entered, loading, refresh } = await interrupted({ replica: {} });
+  expect(await refresh()).toBe(false);
+  expect(log).toEqual(['greeted by writer', 'greeted by replica']);
+  expect(entered).toEqual([]);
+  expect(loading).toHaveBeenCalled();
+  // It holds for the next try too, when the writer is silent, and for a computer picked by hand.
+  relayFailure.mockImplementation(peer => peer === 'writer' ? new Error('Offline') : undefined);
+  expect(await refresh()).toBe(false);
+  await expect(openDeviceSession(enrolled, cached.members[0] as never, new AbortController().signal)).rejects.toThrow('A newer list of your computers is still being loaded.');
+  expect(log.filter(entry => entry.startsWith('unlock'))).toEqual([]);
+  expect(rosterAwaited('workspace')).toBe(true);
+  relayFailure.mockReset(); line.broken = false;
+  expect(await refresh()).toBe(true);
+  expect(entered).toEqual(['writer']);
+  expect(rosterAwaited('workspace')).toBe(false);
+});
+
+it.each(['next', 'later'])('takes the newer list from any computer that has it (%s)', async head => {
+  const { log, entered, refresh } = await interrupted({ replica: { head } });
+  expect(await refresh()).toBe(true);
+  expect(log).toEqual(['greeted by writer', 'greeted by replica', 'roster from replica', 'stored ' + head, 'unlock to replica']);
+  expect(entered).toEqual(['replica']);
+  expect(rosterAwaited('workspace')).toBe(false);
+});
+
+it('waits for no list when the writer is silent or knows less than this device', async () => {
+  const { log } = computers({ replica: {} }), entered: string[] = [], loading = vi.fn();
+  relayFailure.mockImplementation(peer => peer === 'writer' ? new Error('Offline') : undefined);
+  const enter = (id: string) => { entered.push(id); return true; };
+  expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), enter, loading)).toBe(true);
+  expect(entered).toEqual(['replica']);
+  REVISIONS.older = 1;
+  computers({ writer: { head: 'older' }, replica: {} });
+  accept.mockRejectedValue(new Error('older than the stored one'));
+  expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn(), enter, loading)).toBe(true);
+  expect(entered).toEqual(['replica', 'replica']);
+  expect(loading).not.toHaveBeenCalled(); expect(log).toEqual(['greeted by replica', 'unlock to replica']);
+});
+
+it('goes on as before when only another computer has named a newer list and the writer is silent', async () => {
+  cached.members.push(bridge('third'));
+  try {
+    const { log, entered, refresh } = await interrupted({ replica: { head: 'next' }, third: {} });
+    accept.mockRejectedValue(new Error('line broke'));
+    relayFailure.mockImplementation(peer => peer === 'writer' ? new Error('Offline') : undefined);
+    expect(await refresh()).toBe(true);
+    expect(log).toEqual(['greeted by replica', 'roster from replica', 'greeted by third', 'unlock to third']);
+    expect(entered).toEqual(['third']);
+  } finally { cached.members.pop(); }
 });
 
 it('lets a roster take longer than the greeting may', async () => {

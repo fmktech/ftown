@@ -102,6 +102,13 @@ export async function openPair(invite: WorkspacePairingLink, signal: AbortSignal
 
 class InactiveWorkspaceDevice extends Error { name = 'InactiveWorkspaceDevice'; }
 
+type RosterPlace = Pick<WorkspaceSnapshot, 'generation' | 'revision' | 'head'>;
+const reaches = (roster: RosterPlace, place: RosterPlace) => roster.generation > place.generation || (roster.generation === place.generation &&
+  (roster.revision > place.revision || (roster.revision === place.revision && roster.head === place.head)));
+/** Newer rosters the writer has named and this page has not loaded yet. They are loaded before any computer is opened. */
+const awaited = new Map<string, RosterPlace>();
+export const rosterAwaited = (workspaceId: string) => awaited.has(workspaceId);
+
 /** A stored roster whose lease ends sooner than this is fetched again before anything is opened with it. */
 const LEASE_LEFT_MS = 10 * 60_000;
 
@@ -136,6 +143,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     signal, roster.leaseUntil);
   try {
     const session = await authenticate(link.carrier);
+    if (bridge.id === roster.writerId && !reaches(roster, session.view)) awaited.set(workspaceId, session.view);
     greeted?.();
     // The whole roster is large. On a weak line its download can take longer than the connection lasts.
     let accepted = await acceptStoredRoster(workspaceId, session.view, wasm);
@@ -149,6 +157,9 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     const { snapshot, unlockReceipt, legacyUnlockReceipt } = accepted;
     checked(snapshot);
     if (snapshot.leaseUntil <= Date.now() || session.view.head !== snapshot.head) throw new ConnectionProblem('The selected computer needs a current workspace roster');
+    const wanted = awaited.get(workspaceId);
+    if (wanted && !reaches(snapshot, wanted)) throw new ConnectionProblem('A newer list of your computers is still being loaded. Try again in a moment.');
+    awaited.delete(workspaceId);
     signal.throwIfAborted();
     const unlock: typeof session.unlock = async assert => {
       const result = await session.unlock(assert);
@@ -178,7 +189,7 @@ export async function openDeviceSession(device: StoredDevice, target: WorkspaceM
 }
 
 /** A session that is open already, for whoever goes on with it. Its controller ends it. */
-export type OpenedSession = { connection: DeviceConnection; controller: AbortController };
+export type OpenedSession = { bridgeId: string; connection: DeviceConnection; controller: AbortController };
 
 /** Errors that mean this device can no longer use the workspace, as opposed to a transient outage. */
 export const AUTHORITATIVE_ROSTER_ERRORS = new Set(['InactiveWorkspaceDevice', 'RosterQuarantinedError']);
@@ -190,10 +201,11 @@ const GREETING_MS = 12_000;
  * Ask the writer first. If unavailable, replicas may know different revisions.
  * Resolves to false when there was a computer to ask and none answered.
  * `enter`: the first computer that answers is offered as an open session, so that nobody has to connect to it a second time.
+ * `loading`: a newer roster has been named and is loaded first.
  * Whoever takes it returns true. Without a session the computer answered, but would not go on. The writer is asked first, as before.
  */
 export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void,
-  enter?: (bridgeId: string, opened?: OpenedSession) => boolean): Promise<boolean> {
+  enter?: (bridgeId: string, opened?: OpenedSession) => boolean, loading?: () => void): Promise<boolean> {
   const cached = await loadRoster(device.workspaceId, await loadPageWasm());
   if (!cached || signal.aborted) return true;
   const bridges = cached.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest);
@@ -206,7 +218,10 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
     signal.addEventListener('abort', end, { once: true });
     const silent = setTimeout(() => controller.abort(new DOMException('No greeting', 'TimeoutError')), GREETING_MS);
     try {
-      const link = await verifiedDeviceLink(device, bridge, attempt, enter ? 'soon' : 'now', () => clearTimeout(silent));
+      const link = await verifiedDeviceLink(device, bridge, attempt, enter ? 'soon' : 'now', () => {
+        clearTimeout(silent);
+        if (rosterAwaited(device.workspaceId)) loading?.();
+      });
       let taken = false;
       try {
         attempt.throwIfAborted();
@@ -216,7 +231,7 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
           const connection = await resumed(device, link).catch(() => undefined);
           attempt.throwIfAborted();
           // From here on the session lives as long as its new owner wants, not as long as this refresh.
-          const entered = enter(bridge.id, connection && { connection, controller });
+          const entered = enter(bridge.id, connection && { bridgeId: bridge.id, connection, controller });
           taken = entered && !!connection;
           if (entered) enter = undefined;
         }

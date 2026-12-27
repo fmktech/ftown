@@ -8,7 +8,7 @@ import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
-import { openDeviceSession, refreshDeviceRoster, type DeviceConnection } from './workspace-connection';
+import { openDeviceSession, refreshDeviceRoster, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
 import { loadPageWasm } from './wasm';
@@ -29,6 +29,8 @@ type Owner = {
 export const CHECKING_AFTER_MS = 500;
 const AUTO_RETRY_MIN_MS = 60_000;
 const AUTO_RETRY_MAX_MS = 30 * 60_000;
+const ROSTER_WAIT_MIN_MS = 3_000;
+const ROSTER_WAIT_MAX_MS = 30_000;
 
 export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number };
 
@@ -58,6 +60,8 @@ export class WorkspaceDashboard {
   private roster: WorkspaceSnapshot;
   private closed = false;
   private terminalGeneration = 0;
+  /** Computers were not opened because a newer roster was still missing: all are tried again soon, and as soon as it is there. */
+  private rosterWait: { timer?: ReturnType<typeof setTimeout>; delayMs: number } | null = null;
 
   constructor(readonly device: StoredDevice, roster: WorkspaceSnapshot) {
     this.roster = roster;
@@ -131,6 +135,10 @@ export class WorkspaceDashboard {
     if (next.generation === this.roster.generation && next.revision === this.roster.revision && next.head !== this.roster.head)
       throw new ConnectionProblem('Workspace roster changed unexpectedly');
     const generationChanged = this.roster.generation !== next.generation;
+    if (this.rosterWait && next.head !== this.roster.head) {
+      clearTimeout(this.rosterWait.timer); this.rosterWait = null;
+      queueMicrotask(() => { if (!this.closed) this.connectAvailable(); });
+    }
     if (generationChanged) this.autoRetry.clear();
     this.roster = next;
     const members = workspaceBridges(next);
@@ -194,11 +202,18 @@ export class WorkspaceDashboard {
           }
         }
       }).catch(() => {
+        if (rosterAwaited(this.device.workspaceId)) this.waitForRoster(); else deferred();
         // Keep the current dashboard usable. A later roster refresh or a manual connection can retry.
-        deferred();
         controller.abort();
       });
     }
+  }
+
+  private waitForRoster() {
+    const wait = this.rosterWait ??= { delayMs: ROSTER_WAIT_MIN_MS / 2 };
+    if (this.closed || wait.timer) return;
+    wait.delayMs = Math.min(ROSTER_WAIT_MAX_MS, 2 * wait.delayMs);
+    wait.timer = setTimeout(() => { wait.timer = undefined; this.connectAvailable(); }, wait.delayMs);
   }
 
   private acceptConnectionRoster(link: DeviceConnection) {
@@ -340,6 +355,7 @@ export class WorkspaceDashboard {
 
   dispose() {
     this.closed = true;
+    clearTimeout(this.rosterWait?.timer);
     for (const attempt of this.pending.values()) attempt.controller.abort();
     for (const id of this.owners.keys()) this.detach(id);
     this.client.dispose(); this.terminals.dispose(); this.security.dispose();

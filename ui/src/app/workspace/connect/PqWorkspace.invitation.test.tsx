@@ -11,7 +11,7 @@ vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: () => null, Con
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: async () => [], loadDevice: async () => null, updateDevice: async (_id: string, change: object) => ({ ...device, ...change }) }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('@/lib/pq/ledger-store', () => ({ loadRoster: async () => null }));
-vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), AUTHORITATIVE_ROSTER_ERRORS: new Set() }));
+vi.mock('@/lib/pq/workspace-connection', () => ({ refreshDeviceRoster: vi.fn(), rosterAwaited: () => false, AUTHORITATIVE_ROSTER_ERRORS: new Set() }));
 vi.mock('@/lib/pq/pair-device', () => ({ prepareDevice: async () => device, selectAccount: async () => ({ inviteId: 'invite' }), beginPair: vi.fn(), provePair: vi.fn(), waitForApproval: vi.fn() }));
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
