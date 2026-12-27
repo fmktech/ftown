@@ -54,6 +54,15 @@ it("says it when the connection ends and there is no other, and when the next on
   const c = computer(); await vi.advanceTimersByTimeAsync(3000); c.link.open = false; c.asked[0].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); expect(c.said).toEqual([true, false]); c.client.close();
   const d = computer(); await vi.advanceTimersByTimeAsync(3000); d.asked[0].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); d.asked[1].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); expect(d.said).toEqual([true, false]); expect(d.asked).toHaveLength(2); d.client.close();
 });
+it("asks anew only once until news arrive, also when each failure takes some seconds", async () => {
+  const c = computer(); await vi.advanceTimersByTimeAsync(0);
+  for (let i = 0; i < 2; i++) { await vi.advanceTimersByTimeAsync(2500); c.asked.at(-1)!.fail(new Error("refused")); await vi.advanceTimersByTimeAsync(0); }
+  expect(c.said).toEqual([true, false]); expect(c.asked).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(2000); expect(c.runtime.handshake).toHaveBeenCalledOnce(); expect(c.asked).toHaveLength(3);
+  // News: the next end of a connection is again no reason to say anything.
+  c.asked[2].answer(1); await vi.advanceTimersByTimeAsync(0); const before = c.said.length;
+  c.asked[3].fail(new Error("Session closed")); await vi.advanceTimersByTimeAsync(0); expect(c.asked).toHaveLength(5); expect(c.said).toHaveLength(before); c.client.close();
+});
 it("does not take the time a page slept for silence of the computer", async () => {
   const c = computer(); await vi.advanceTimersByTimeAsync(10_000);
   vi.setSystemTime(Date.now() + 600_000); await vi.advanceTimersByTimeAsync(25_000); expect(c.said).toEqual([true]);

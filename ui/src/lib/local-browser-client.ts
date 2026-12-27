@@ -224,7 +224,7 @@ export class LocalBrowserClient implements MessageClient {
     return () => clearInterval(timer);
   }
   private async poll(): Promise<void> {
-    let askedAnewAt = -Infinity;
+    let askedAnew = false;
     while (!this.abort.signal.aborted) {
       let endWatch = () => {};
       try {
@@ -241,12 +241,14 @@ export class LocalBrowserClient implements MessageClient {
         // A concurrent command may already have recovered the bridge while this old poll was in flight.
         if (isEpochChangedReply(result) && this.securityRuntime!.state(this.boot.bridgeId).status === 'ready') continue;
         if (!Array.isArray(result.events) || !Number.isSafeInteger(result.cursor)) throw new Error('Invalid local event page');
+        askedAnew = false;
         this.cursor = result.cursor;
         for (const event of result.events) this.deliver(event.channel, event.data);
         if (result.reset) for (const sub of this.subscriptions.values()) if (sub.state === 'subscribed') sub.emit('subscribed', UNRECOVERED_SUBSCRIBED_CONTEXT);
       } catch (error) {
-        // The connection it was asked on ended, or the page slept through the answer, and another connection stands: ask there. Once, not in a loop.
-        if (this.link?.open && this.online && !this.lostAuthority(error) && Date.now() - askedAnewAt > 2000) { askedAnewAt = Date.now(); continue; }
+        // The connection it was asked on ended, or the page slept through the answer, and another connection stands: ask there. Once, until news arrive.
+        if (this.link?.open && this.online && !this.lostAuthority(error) && !askedAnew) { askedAnew = true; continue; }
+        askedAnew = false;
         this.handleError(error);
         if (this.abort.signal.aborted) return;
         await new Promise<void>(resolve => {

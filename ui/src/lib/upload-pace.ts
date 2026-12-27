@@ -30,7 +30,10 @@ export class UploadPace {
   begin(bytes: number): (answered: boolean) => void {
     this.underWay += bytes;
     const at = Date.now(), before = this.underWay;
+    let over = false;
     return answered => {
+      if (over) return;
+      over = true;
       this.underWay -= bytes;
       if (answered) this.learn(before, bytes, Math.max(LEAST_MS, Date.now() - at));
       else { this.allowed = Math.min(this.allowed / 2, FIRST_BYTES); this.smallest = undefined; this.way = 0; }

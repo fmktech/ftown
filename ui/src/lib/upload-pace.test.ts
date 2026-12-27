@@ -62,6 +62,11 @@ it("an older computer gets whole pieces of 96 KB, one after another while the li
   const quick = new Line(10_000_000, 5); await run(upload(new UploadPace(MOST), quick, 2_000_000, LARGEST)); expect(new Set(quick.sent.slice(0, -1).map(piece => piece.bytes))).toEqual(new Set([LARGEST]));
 });
 
+it("counts a piece out once, also when it is told twice how it ended", () => {
+  const pace = new UploadPace(MOST), first = pace.begin(LARGEST); first(true); first(false); first(true);
+  let under = 0, size: number; while ((size = pace.next(UNIT, LARGEST))) { pace.begin(size); under += size; } const fresh = new UploadPace(MOST); fresh.begin(LARGEST)(true); let same = 0; while ((size = fresh.next(UNIT, LARGEST))) { fresh.begin(size); same += size; } expect(under).toBe(same);
+});
+
 it("begins small again after a piece was not answered", () => {
   const pace = new UploadPace(MOST); for (let i = 0; i < 20; i++) { const size = pace.next(UNIT, LARGEST); pace.begin(size)(true); } expect(pace.next(UNIT, LARGEST)).toBe(LARGEST);
   pace.begin(LARGEST)(false); expect(pace.next(UNIT, LARGEST)).toBe(UNIT);

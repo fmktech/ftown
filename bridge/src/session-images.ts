@@ -100,7 +100,8 @@ export class SessionImages {
       upload.idle.refresh();
       for (let from = 0; from < bytes.length; from += SESSION_IMAGE_UNIT_BYTES) {
         if (upload.units.has(input.offset + from)) continue;
-        const unit = bytes.subarray(from, from + SESSION_IMAGE_UNIT_BYTES);
+        // A copy: a view would keep the whole piece in memory, also when most of it was there already.
+        const unit = Buffer.from(bytes.subarray(from, from + SESSION_IMAGE_UNIT_BYTES));
         upload.units.set(input.offset + from, unit); upload.received += unit.length;
       }
       if (upload.received < upload.totalBytes) return { state: 'partial', received: upload.received };
