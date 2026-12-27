@@ -896,7 +896,11 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     await waitUntil(() => written.length === 2); now += 1_000;
     for (const text of ['first', 'second', 'third']) h.loopback.sendOutput('s', text);
     assert.deepEqual((await all()).map(m => [m.data, m.n]), [['first', 2]]);
-    assert.deepEqual((await pong()).map(m => [m.data, m.n]), [['secondthird', 2]]);
+    // The next letter: what the program prints now is not held back, and confirms it.
+    socket.send(JSON.stringify({ ...input, data: 'l', n: 3 })); await waitUntil(() => written.length === 3);
+    h.loopback.sendOutput('s', 'echo');
+    assert.deepEqual((await all()).map(m => [m.data, m.n]), [['secondthirdecho', 3]]);
+    await pong();
     // Opened again with a new writer while output waits: the old number means nothing to it.
     h.loopback.sendOutput('s', 'waits'); await attachWith('writer-of-the-page-2'); await pong();
     const texts = Array.from({ length: 5 }, (_, i) => `${i}${'y'.repeat(9_000)}`), got: Got[] = [];
@@ -970,6 +974,18 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     await soFar(); await answer();
     catchUps[0]![1]('now');
     assert.deepEqual(await soFar(), ['now']);
+  });
+
+  it('the last screen of a program is forgotten when the page has got everything', async () => {
+    await slowLine();
+    for (let i = 0; i < 3; i++) h.loopback.sendOutput('s', PORTION);
+    h.loopback.sessionEnding('s')!('old last screen');
+    await soFar(); await rest();
+    now += 60_000; h.loopback.sendOutput('s', 'started again' + PORTION); now += 1_100;
+    for (let i = 0; i < 15; i++) h.loopback.sendOutput('s', 'waits' + PORTION);
+    await waitUntil(() => h.loopback.skippingPeers() === 1);
+    await soFar(); await answer(); catchUps[0]![1]('');
+    assert.deepEqual((await soFar()).filter(Boolean), []);
   });
 
   it('nobody needs the last screen of a program when every page has everything', async () => {

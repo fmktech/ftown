@@ -163,6 +163,51 @@ it('little output on a far line does not make it slow, and a burst on it is soon
   assert.equal(w.seen.messages.filter(m => m.data.length === 200).length, 190); // none was joined
 });
 
+it('pieces of all sizes stay in order on a slow line, also when one does not fit into the message', () => {
+  const w = world({ speed: 20 * KB, rtt: 300 }); burst(w, 1000, 60 * KB); let expected = '';
+  // Three times 45 pieces at once, 60 KB: more than may be on the way.
+  for (let i = 0; i < 135; i++) w.at(15_000 + Math.floor(i / 45) * 10_000, () => { const piece = `${i};` + 'y'.repeat(i % 5 === 3 ? 6000 : i * 37 % 60); expected += piece; w.print(piece); });
+  w.run();
+  assert.equal(w.seen.skips, 0); assert.equal(w.text().replace(/^x+/, ''), expected);
+});
+
+it('a piece now and then goes at once on a slow line, because the page has answered the one before', () => {
+  const w = world({ speed: 20 * KB, rtt: 600 }); burst(w, 1000, 60 * KB);
+  for (let i = 0; i < 20; i++) w.at(20_000 + i * 1000, () => w.print(`${i};`));
+  w.run();
+  for (const m of w.seen.messages.filter(m => m.data.endsWith(';'))) assert.ok(m.at - (20_000 + Number(m.data.slice(0, -1)) * 1000) < 400, `${m.data} ${m.at}`);
+  assert.equal(w.seen.messages.filter(m => m.data.endsWith(';')).length, 20);
+});
+
+it('what is held back never waits for a question that nobody has asked', () => {
+  const w = world({ speed: 20 * KB, rtt: 200 }); burst(w, 1000, 52 * KB); // its end goes out without a question, before the line is known
+  w.at(20_000, () => w.print('held')); w.run();
+  assert.ok(w.text().endsWith('held')); assert.ok(w.seen.messages.at(-1)!.at < 21_000);
+});
+
+it('a page that answers and then falls silent is noticed, also when nothing more is printed', () => {
+  let now = 0; const timers: { at: number; run: () => void }[] = []; let asked = 0, skips = 0;
+  const output: PacedOutput = new PacedOutput({ now: () => now, write: (_id, data) => output.wrote(data), ping: () => { asked++; output.asked(); }, skip: () => { skips++; },
+    later: (ms, run) => { timers.push({ at: now + ms, run }); return () => {}; } });
+  const answer = (count: number) => { for (asked -= count; count > 0; count--) { output.answered(); output.goOn(); } };
+  output.asked(); asked++; now = 40; answer(1);
+  for (let i = 0; i < 6; i++) output.push('s', 'x'.repeat(8000));
+  for (now = 600; now <= 1200; now += 600) answer(1);
+  for (let i = 0; i < 100; i++) output.push('s', 'x'.repeat(8000));
+  now = 1800; answer(1); // the line is known now
+  now = 2300; const open = asked; answer(open);
+  while (timers.length && !skips) { const next = timers.shift()!; now = Math.max(now, next.at); assert.ok(now < 5000); next.run(); }
+  assert.equal(skips, 1);
+});
+
+it('what was measured long ago does not count: a line that has turned slow is known as slow soon', () => {
+  let now = 0; const pace = new LinePace(() => now);
+  const carry = (bytes: number, speed: number) => { for (let left = bytes; left > 0; left -= 16_000) { pace.wrote(16_000); pace.ask(); now += 16_000 / speed * 1000; pace.answered(); } };
+  pace.ask(); pace.answered(); carry(20 * MB, 5 * MB); assert.equal(pace.slow, false);
+  pace.wrote(16_000); pace.ask(); // something is always on its way
+  carry(400 * KB, 20 * KB); assert.equal(pace.slow, true);
+});
+
 it('no more than a limit waits, and before the first answer of the page nothing does', () => {
   const pace = new LinePace(() => 0);
   pace.ask(); pace.wrote(10 * MOST_BYTES); assert.equal(pace.full, false);
