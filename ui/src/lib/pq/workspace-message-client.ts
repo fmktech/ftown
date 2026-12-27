@@ -12,6 +12,7 @@ class WorkspaceSubscription extends LocalSubscriptionEvents implements MessageSu
   private listening = false;
   get state() { return !this.listening ? 'unsubscribed' : this.attached.size ? 'subscribed' : 'subscribing'; }
   private attached = new Map<LocalBrowserClient, MessageSubscription>();
+  readyBridgeIds() { return [...this.attached.keys()].map(child => child.boot.bridgeId); }
   constructor(readonly channel: string, private owner: WorkspaceMessageClient) { super(); }
 
   subscribe() {
