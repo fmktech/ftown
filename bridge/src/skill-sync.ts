@@ -61,6 +61,14 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   const parts = new Map<string, Said>();
   const packs = new Map<string, { data: Promise<Buffer>; timer: NodeJS.Timeout }>();
   let closed = false;
+  /** What is being done for others or for the user. Closing waits for it: the next ftown may use this folder right afterwards. */
+  const running = new Set<Promise<unknown>>();
+  const during = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (closed) throw new Error('ftown is stopping on this computer');
+    const one = work();
+    running.add(one);
+    try { return await one; } finally { running.delete(one); }
+  };
   const said = new Map<string, string>();
   /** Once, not with every round. */
   const complain = (peer: SyncPeer, error: unknown) => {
@@ -404,7 +412,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       places.set(from, part.place);
       oldUntil.delete(from);
       await believe(peer, part);
-      void answerTell(peer);
+      void during(() => answerTell(peer)).catch(() => undefined);
       return { ok: true };
     }
     const key = `${from}\n${request.name}\n${request.hash}`;
@@ -580,7 +588,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
 
   return {
-    serve, tick,
+    serve: (from: string, value: unknown) => during(() => serve(from, value)), tick,
     start(): void {
       if (timer || closed) return;
       void rm(incoming, { recursive: true, force: true }).catch(() => undefined).then(() => tick());
@@ -594,11 +602,13 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       packs.clear();
       // A change that is cut off here is finished or undone at the next start.
       let end: NodeJS.Timeout | undefined;
-      await Promise.race([Promise.all([...visits.values(), ...queues.values()]), new Promise(resolve => { end = setTimeout(resolve, 3_000); })]);
+      // One of them can still begin another one.
+      const rest = async () => { for (let all; (all = [...running, ...visits.values()]).length;) await Promise.allSettled(all); await Promise.allSettled(queues.values()); };
+      await Promise.race([rest(), new Promise(resolve => { end = setTimeout(resolve, 3_000); })]);
       clearTimeout(end);
     },
     /** Every change by the user goes through here: names become ids, and the other computers hear of it at once. */
-    async request(request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer | SkillBackupsAnswer | SkillCleanAnswer> {
+    request: (request: SkillChangeRequest): Promise<SkillChangeAnswer | SkillDiffAnswer | SkillBackupsAnswer | SkillCleanAnswer> => during(async () => {
       if (request.action === 'clean') return sharing.clean(request, asked);
       if (request.action === 'backups') return sharing.request(request);
       if (request.action === 'diff') return request.against === undefined ? sharing.request(request) : compare(request.name, request.against);
@@ -673,7 +683,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
       if (answer.done && answer.sync?.computers) { await tellHome(); await remember(); }
       if (answer.done) { for (const [key, { problem }] of refused) if (problem.name === request.name) refused.delete(key); void tick(); }
       return answer;
-    },
+    }),
     /** A round now with every computer, that also waits until the others took what is new here. */
     async now(waitMs = 60_000): Promise<SyncResult> {
       const until = performance.now() + waitMs;

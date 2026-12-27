@@ -8,6 +8,7 @@ import { journalPath } from './shared-skills-record.js';
 import type { SkillAllowed } from './skills-protocol.js';
 
 /**
+ * The contract: nobody gains or loses a skill that no person said and no plan named before the yes.
  * Three computers with accounts of their own; people choose at random who gets the skill on which one, and edit it, some of the time without a
  * network or through a computer with an older ftown that drops the choice. After every step:
  * - no account has a link that the last choice its computer knows does not contain; while that choice is not known, no link is added or taken away.
@@ -16,8 +17,8 @@ import type { SkillAllowed } from './skills-protocol.js';
  * - without a question every last choice counts on every computer, also the one of a person who was away.
  * In every third run a second bridge uses the home of B. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
-const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 6)];
-const used = { choices: 0, apart: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0, hidden: 0, unseen: 0, refused: 0, kept: 0 };
+const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 8)];
+const used = { choices: 0, apart: 0, met: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0, hidden: 0, unseen: 0, refused: 0, kept: 0 };
 const ACCOUNTS: Record<string, string[]> = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home', 'codex:cx'] };
 type Entry = { state: string; version: Record<string, number>; harnesses: 'all' | string[]; accounts: 'all' | string[]; reach?: Reach };
 interface Event { target: string; value: SkillAllowed | null; key: string; n: number; version: Record<string, number>; /** Nobody said it: that page did not show this computer. A choice by anybody counts before it. */ unsaid?: true;
@@ -30,7 +31,8 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C', ...mate ? ['D=B'] : []) as any;
   const ids = ['A', 'B', 'C'], log: string[] = [];
   // A and C hear of each other only through B; the page sees all three.
-  if (seed % 5 === 1) { net.gone.add('A C').add('C A'); used.unpaired++; log.push('A and C are not paired'); }
+  const unpaired = seed % 2 === 1;
+  if (unpaired) { net.gone.add('A C').add('C A'); used.unpaired++; log.push('A and C are not paired'); }
   const fail = (text: string) => assert.fail(`${text}\n${log.join('\n')}`);
   const file = (id: string) => join(net[id].home, '.ftown/shared-skills.json');
   const entry = async (id: string): Promise<Entry | undefined> => { const record = JSON.parse(await readFile(file(id), 'utf8').catch(() => '{}')); return record.sync?.pdf?.state === 'shared' ? record.sync.pdf : undefined; };
@@ -107,17 +109,22 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     note('A', before, { rest, A: reach!.on[0]?.choice ?? null }); }
   await net.rounds(2);
   // C has changed the skill, and A heard of it through B: so A knows that there is a C.
-  if (seed % 5 === 1) { await net.C.edit('c'); await net.C.serve('B', { action: 'list' }); await net.rounds(2); log.push('C edits'); }
+  if (unpaired) { await net.C.edit('c'); await net.C.serve('B', { action: 'list' }); await net.rounds(2); log.push('C edits'); }
   await check('start');
   let n = 0, next = false;
-  for (let step = 0; step < 14; step++) {
+  // What is rare by chance has a place of its own, with values by chance. In every second run two people choose while A is apart: one for all others,
+  // one only for later. The run then ends early, before other choices cover it. In the others A loses its choice at first,
+  // and the page does not show C.
+  const meet = seed % 4 > 1, steps = meet ? 3 + random(4) : 14;
+  for (let step = 0; step < steps; step++) {
+    const fixed = meet && step < 3 ? (['leaves', 'others', 'later'] as const)[step] : undefined;
     // Right after A lost the choice, somebody chooses there.
-    const id = next ? 'A' : ids[random(3)], op = next ? 0 : seed % 10 === 1 && step === 4 ? 9 : random(10), one = mate && id === 'B' && random(2) ? (used.mate++, net.D) : net[id];
+    const id = next || fixed === 'leaves' || fixed === 'later' ? 'A' : fixed ? 'B' : ids[random(3)], op = next ? 0 : fixed ? fixed === 'leaves' ? 6 : 0 : !meet && step === 0 ? 9 : random(10), one = mate && id === 'B' && random(2) ? (used.mate++, net.D) : net[id];
     let what = '', silent = false;
     next = false;
     try {
       if (op < 5) {
-        const target = random(6) ? ids[random(3)] : 'rest', value = target !== 'rest' && !random(6) ? null : choiceFor(target), before = counted[one.id], now = await entry(id);
+        const target = !fixed && random(3) ? ids[random(3)] : 'rest', value = target !== 'rest' && !random(6) ? null : choiceFor(target), before = counted[one.id], now = await entry(id);
         what = `${one.id} chooses ${JSON.stringify(value)} for ${target}`;
         if (net.away.has(id)) used.apart++;
         if (now && choiceOfVersion(now).kind === 'lost') {
@@ -126,7 +133,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
           const values: Record<string, SkillAllowed> = Object.fromEntries(['rest', ...ids].map(target => [target, choiceFor(target)]));
           what = `${one.id} does not know it and chooses ${JSON.stringify(values)}`;
           // The page may not show C. When A is not paired with it the plan tells of it, if A has a trace of it; else nothing can be chosen from there.
-          const unpaired = seed % 5 === 1, hidden = id === 'A' && (!unpaired || Object.keys(now.version).some(key => key.startsWith('C.'))) && !!random(3), shown = hidden ? ['A', 'B'] : ids;
+          const hidden = id === 'A' && (!unpaired || Object.keys(now.version).some(key => key.startsWith('C.'))) && (step === 1 || !!random(3)), shown = hidden ? ['A', 'B'] : ids;
           const chosen = { rest: values.rest, on: shown.map(id => ({ for: here(id), choice: values[id] })) }, shows = shown.map(here);
           if (hidden && !unpaired) { used.refused++; what += ', and its page does not show C'; await assert.rejects(one.plan({ action: 'share', chosen, shows }), /This page does not show C/); throw new Error('nothing is chosen'); }
           if (hidden) { used.unseen++; what += ', and its page does not show C'; silent = (await one.plan({ action: 'share', chosen, shows })).sync?.unshown?.[0]?.more !== 1; }
@@ -134,12 +141,13 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
           note(one.id, before, hidden ? { ...values, C: null } : values);
           if (hidden && events.at(-1)?.target === 'C' && counted[one.id] !== before) events.at(-1)!.unsaid = true;
           used.choices++;
-        } else if (target === 'rest' && now?.reach && value && random(2)) {
+        } else if (target === 'rest' && now?.reach && value && (fixed ? fixed === 'later' : random(2))) {
           const mine = now.reach;
           // Only for computers that are added later: who followed the rest until now gets that as a choice of its own.
           const pins = Object.fromEntries(ids.filter(id => !mine.on.some(entry => entry.choice && entry.for.includes(id))).map(id => [id, mine.rest.choice])), changes = !sameValue(mine.rest.choice, value);
           what += ' (later)';
-          const hidden = id !== 'C' && (seed % 5 !== 1 || id === 'B' || mine.on.some(entry => entry.for.includes('C')) || Object.keys(now.version).some(key => key.startsWith('C.'))) && !!random(2);
+          const hidden = id !== 'C' && (!unpaired || id === 'B' || mine.on.some(entry => entry.for.includes('C')) || Object.keys(now.version).some(key => key.startsWith('C.'))) && !!random(3);
+          if (fixed) used.met++;
           if (hidden) { used.hidden++; what += ', and the page does not show C'; }
           await one.share(undefined, { chosen: { later: value, on: [] }, shows: (hidden ? ['A', 'B'] : ids).map(here) });
           used.choices++;
@@ -150,7 +158,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         note(one.id, before, { [target]: value, ...(target === 'rest' && Object.fromEntries(now?.reach?.on.filter(entry => entry.kept).flatMap(entry => ids.filter(id => entry.for.includes(id)).map(id => [id, null])) ?? [])) }); }
       } else if (op === 5) { const near = id === 'B' ? 'A' : 'B'; what = `${one.id} edits`; await one.edit(`t${++n}`); await one.serve(near, { action: 'list' }); await one.serve(near, { action: 'list' }); }
       else if (op < 8) { what = `${id} away or back`; for (const bridge of here(id)) net.away.has(bridge) ? net.away.delete(bridge) : net.away.add(bridge); }
-      else if (op === 8 && !mate && seed % 5 !== 1) {
+      else if (op === 8 && !mate && !unpaired) {
         if (net.old.has('B')) { what = 'B is updated'; net.old.delete('B'); }
         else {
           // What only this computer knows would be gone for good: then there is nobody to ask, and a question is right.
@@ -160,7 +168,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
           what = 'B gets an older ftown'; net.old.add('B'); used.old++;
           await net.B.restart(async () => { const record = JSON.parse(await readFile(file('B'), 'utf8')); if (record.sync?.pdf) { delete record.sync.pdf.reach; delete record.sync.pdf.before; } await writeFile(file('B'), JSON.stringify(record)); places.B = await net.B.where(); });
         }
-      } else if (op >= 8 && seed % 5 === 1 && !net.old.size) {
+      } else if (op >= 8 && !net.old.size) {
         // The same guard: somebody else has to know what A knew.
         const mine = (await entry('A'))?.reach, others = await Promise.all(['B', 'C'].map(async id => (await entry(id))?.reach));
         if (!mine || !others.some(reach => reach && marker(reach) === marker(mine))) continue;
@@ -181,11 +189,13 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     const states = await Promise.all(ids.map(async id => (await net[id].sync())?.states ?? []));
     const open = states.flat().filter((state: any) => state.state === 'conflict'), about = open.filter((state: any) => state.reach);
     const apart = contested();
-    for (const [index, list] of states.entries()) for (const state of list as any[]) if (state.state === 'conflict' && state.reach) {
-      const between = contestedBy(all[index]!.version, (await entry(state.id))!.version);
-      if (!between.length) fail(`${ids[index]} asks about the choice of ${state.id}, and nobody chose apart: ${JSON.stringify(state)}`);
+    for (const [index, list] of states.entries()) for (const state of list as any[]) {
+      const other = await entry(state.id), between = other ? contestedBy(all[index]!.version, other.version) : [];
+      if (between.length && !state.reach && state.state !== 'same-folder') fail(`${ids[index]} and ${state.id} were given different choices for ${between}, and there is no question about it`);
+      if (state.state === 'conflict' && state.reach && !between.length) fail(`${ids[index]} asks about the choice of ${state.id}, and nobody chose apart: ${JSON.stringify(state)}`);
     }
-    if (!about.length && apart.length) fail(`two people chose differently for ${apart} without a question`);
+    // Of two that meet only through a third one, the choices can come together only after a question about the files is answered.
+    if (!open.length && apart.length) fail(`two people chose differently for ${apart} without a question`);
     if (!open.length) {
       for (const [index, one] of all.entries()) {
         if (!one?.reach || choiceOfVersion(one).kind !== 'known') { fail(`${ids[index]} does not know the choice in the end`); continue; }
@@ -206,10 +216,12 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     if (about.length) for (const target of named) if (target !== 'D' && !apart.includes(target as string) && !states[who].some((state: any) => state.reach && contestedBy(all[who]!.version, all[ids.indexOf(state.id)]?.version ?? {}).includes(target as string))) fail(`asked about ${target}, and only ${apart} were chosen apart`);
     const pick = random(2) ? 'here' : other;
     await net[ids[who]].pick(pick); log.push(`${ids[who]} picks ${pick}`);
-    // The answer is the last word on what it was about; everything else must still count.
+    // The answer is the last word on what it was about; everything else must still count. That is all it named,
+    // also a place where a third computer has chosen again meanwhile: it had not heard of this answer.
     const now = (await entry(ids[who]))!, key = Object.keys(now.version).find(key => all.every(one => (one!.version[key] ?? 0) < now.version[key]))!;
-    for (const target of apart) events.push({ target, value: target === 'rest' ? now.reach!.rest.choice : now.reach!.on.find(entry => entry.for.includes(target))?.choice ?? null, key, n: now.version[key], version: now.version });
+    for (const target of new Set([...apart, ...(about.length ? named : []) as Set<string>])) if (target !== 'D') events.push({ target, value: target === 'rest' ? now.reach!.rest.choice : now.reach!.on.find(entry => entry.for.includes(target))?.choice ?? null, key, n: now.version[key], version: now.version });
   }
   fail('questions without end');
 });
-test('the runs did ask, lose a choice on the way and find it again', { skip: count < 25 && 'too few runs to expect all' }, t => { t.diagnostic(JSON.stringify(used)); assert.ok(Object.values(used).every(Boolean), JSON.stringify(used)); });
+// Every kind of run is among eight in a row; a computer with an older ftown comes only by chance.
+test('the runs met everything they are for', { skip: count < 8 && 'too few runs to expect all' }, t => { t.diagnostic(JSON.stringify(used)); for (const [what, times] of Object.entries(used)) assert.ok(times || (what === 'old' && count < 25), `never happened: ${what}`); });

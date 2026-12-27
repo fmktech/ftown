@@ -834,3 +834,35 @@ test('a version chosen after the end is not replaced by an older one that others
   await B.share('all'); await rounds();
   assert.equal(await B.has(), 'newer text');
 });
+
+test('closing waits for a change that is being made, takes nothing new, and nothing is written afterwards', async t => {
+  const { A, B, hooks, rounds } = await network(t, 'A', 'B');
+  let told: SyncRequest | undefined;
+  hooks.asked = async (from, body) => { if (from === 'A' && body.action === 'tell') told = body; };
+  await A.share('all');
+  await rounds();
+  await A.edit('two');
+  await rounds();
+  assert.ok(told, 'A has told B something');
+  const folder = join(B.home, '.ftown/skill-sync'), order: string[] = [];
+  // A change by the user on B is held in the middle, where it may still write.
+  let held!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { held = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
+  hooks.step = async id => { if (id === 'B') { held(); await gate; } };
+  const change = B.share(undefined, { harnesses: ['claude'], accounts: 'all' }).then(() => order.push('changed'), () => order.push('refused'));
+  await reached;
+  const closing = B.restart(async () => {
+    order.push('closed');
+    await rm(folder, { recursive: true, force: true });
+    await assert.rejects(B.serve('A', told!), /stopping/);
+    await assert.rejects(readdir(folder), { code: 'ENOENT' });
+  });
+  await assert.rejects(B.serve('A', told!), /stopping/, 'closing has begun');
+  assert.deepEqual(order, []);
+  release();
+  await Promise.all([change, closing]);
+  assert.deepEqual(order, ['changed', 'closed']);
+  hooks.step = undefined;
+  await rounds();
+  assert.equal(await B.shared(), 'two');
+});
