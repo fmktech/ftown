@@ -238,6 +238,16 @@ async function interrupted(others: Record<string, { head?: string }>) {
   return { ...lab, line, entered, loading, refresh };
 }
 
+it.each([
+  ['Session refused: unknown', undefined, 'refused'], ['Session refused: unknown', {}, true], ['Session refused: expired', undefined, false], ['Carrier closed', undefined, false],
+] as const)('tells a refusal from silence: "%s" from the writer, the other computer %o', async (message, replica, result) => {
+  computers(replica ? { replica } : {});
+  const greet = connectSession.getMockImplementation()!;
+  connectSession.mockImplementation(async (options: { bridge: { memberId: string } }) => { if (options.bridge.memberId === 'writer') throw new Error(message); return greet(options); });
+  relayFailure.mockImplementation(peer => peer === 'replica' && !replica ? new Error('Offline') : undefined);
+  expect(await refreshDeviceRoster(enrolled, new AbortController().signal, vi.fn())).toBe(result);
+});
+
 it('loads a newer list of computers before any computer is opened', async () => {
   const { log, line, entered, loading, refresh } = await interrupted({ replica: {} });
   expect(await refresh()).toBe(false);
