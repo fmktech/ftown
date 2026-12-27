@@ -3,6 +3,7 @@ import { spawn as realSpawn, type spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import type { Writable } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -170,10 +171,12 @@ test('stop says it plainly when the process does not end, and is not misled by a
 });
 
 test('stop does not wait for a process that has ended but that nobody has collected, as in some containers', { skip: process.platform !== 'linux' }, async t => {
-  // The shell becomes a program that never asks what became of its child.
-  const parent = realSpawn('/bin/sh', ['-c', 'true & echo $!; exec sleep 300'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  // The shell becomes a program that never asks what became of its child. The child ends only after that: the shell itself would ask.
+  const parent = realSpawn('/bin/sh', ['-c', '(read -r end <&3) & echo $!; exec sleep 300'], { stdio: ['ignore', 'pipe', 'ignore', 'pipe'] });
   t.after(() => { parent.kill('SIGKILL'); });
   const pid = Number(String((await once(parent.stdout, 'data'))[0]));
+  while (!readFileSync(`/proc/${parent.pid}/cmdline`, 'utf8').startsWith('sleep')) await new Promise(tick => { setTimeout(tick, 5); });
+  (parent.stdio[3] as Writable).end('\n');
   while (!/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))) await new Promise(tick => { setTimeout(tick, 5); });
   const bridge = await runningBridge(t, { status: 202, body: {} }, {}, () => rmSync(join(resolveFtownHome(bridge.dir), 'bridge.json')));
   bridge.pointer(TOKEN, pid);
