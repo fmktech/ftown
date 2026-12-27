@@ -14,7 +14,7 @@ export interface SkillAction { kind: SkillChange | "diff" | "pick"; name: string
   /** Of what the list of that computer said of this skill, and for a pick of the other version: the change goes only to exactly that. */ mark?: string | null; otherMark?: string;
   /** Computers that sync it now; null or absent: this one alone. */ synced?: "all" | readonly string[] | null;
   /** Computers that have their own one of this name, which this does not touch. */ keeps?: readonly string[];
-  /** For a choice between two computers: the other one, and whose version stays. */ other?: { id: string; name: string }; keep?: "here" | "there"; /** Neither of the two choices, but a new one over both. */ anew?: boolean; /** The other one, or this one, removed it. */ removed?: "here" | "there";
+  /** For a choice between two computers: the other one, and whose version stays. */ other?: { id: string; name: string }; keep?: "here" | "there"; /** Neither of the two choices, but a new one over both. */ anew?: boolean; /** The same choice once more: then links that an earlier ftown left to others go. */ again?: boolean; /** The other one, or this one, removed it. */ removed?: "here" | "there";
   /** An earlier version, to compare with or to use again. */ backup?: { id: string; date: string; /** The skill is on no computer now. */ removed?: boolean; /** Put it back where it was deleted, not shared. */ back?: boolean };
   /** Whom a shared skill is for now. */ shared?: { harnesses: SkillChoice; accounts: SkillChoice; /** The exact choice, when the two lists cannot say it. */ allowed?: SkillAllowed; /** On each computer. */ perComputer?: SkillPerComputer; /** That choice got lost on the way. */ unknown?: boolean } }
 interface Props {
@@ -49,6 +49,14 @@ const day = (time: number | null) => time === null ? "" : `changed ${new Date(ti
 const moment = (time: number | null, all: ReadonlyArray<number | null>) => time !== null && all.filter(other => day(other) === day(time)).length > 1
   ? `changed ${new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : day(time);
 const sentence = (text: string) => /[.!?…]$/.test(text) ? text : `${text}.`;
+/** For whom, in a request: one choice for all, or for single computers. */
+type Said = { harnesses: SkillChoice; accounts: SkillChoice } | { chosen: { on: Array<{ for: string[]; choice: SkillAllowed }> } };
+/** The choice as it is recorded, to say it once more. */
+const sameAgain = ({ again, shared, computer }: SkillAction): Said | undefined => {
+  if (!again || !shared || shared.unknown) return undefined;
+  const { perComputer: each, harnesses, accounts } = shared;
+  return each ? { chosen: { on: [{ for: each.on.find(entry => entry.for.includes(computer.id))?.for ?? [computer.id], choice: skillAllowedOn(each, computer.id) }] } } : { harnesses, accounts };
+};
 /** Asking again in this window gives the same answer. */
 class Final extends Error {}
 /** What the user chose, or null for all, also those that come later. */
@@ -157,7 +165,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     harnesses: action.shared.harnesses === "all" ? known.map(harness => harness.id) : action.shared.harnesses,
     accounts: action.shared.accounts === "all" ? allAccounts : action.shared.accounts });
   /** Undefined until the user changes it: what is recorded stays. */
-  const [chosen, setChosen] = useState<{ harnesses: SkillChoice; accounts: SkillChoice }>();
+  const [chosen, setChosen] = useState<Said | undefined>(() => sameAgain(action));
   const [reach, setReach] = useState<Reach>(() => !action.synced ? "here" : action.synced === "all" ? "all" : action.synced.some(id => id !== computer.id) ? action.synced.filter(id => id !== computer.id) : "here");
   const [reached, setReached] = useState(false);
   const [each, setEach] = useState(() => perComputer && !!action.shared && (!!action.shared.perComputer || !!action.shared.unknown || action.shared.harnesses !== "all" || action.shared.accounts !== "all"));
@@ -219,7 +227,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     if (picking && answer.data.action !== kind) throw new Error(`${computer.name} would ${kind === "remove" ? "keep" : "delete"} it instead. Nothing was changed. Refresh the list and look again`);
     return answer.data;
   }, [ask, computer.id, computer.name, kind, picking, keep, other, backup, perComputer, action.anew, action.mark, action.otherMark, shows]);
-  const look = useCallback((source?: string, audience?: { harnesses: SkillChoice; accounts: SkillChoice }, more?: { computers?: Reach; everywhere?: true }) => run("looking", async current => {
+  const look = useCallback((source?: string, audience?: Said, more?: { computers?: Reach; everywhere?: true }) => run("looking", async current => {
     // An earlier plan is not what was just chosen.
     setGap(planBox.current?.offsetHeight ?? 0);
     setPlan(null);
@@ -244,7 +252,9 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    void (kind === "diff" ? compare() : look());
+    void (kind === "diff" ? compare() : look(undefined, chosen));
+    // Only once, with what was chosen at the start.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, compare, look]);
 
   /** What the user said about other computers; nothing when it stays as it is. */
@@ -343,7 +353,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     setReach(nextReach); setEach(nextEach);
     if (kind !== "share" || picking || backup) void look(from, undefined, scope);
     else if (chose.current || reached) plansWith({ reach: reached ? reach : undefined, each: nextEach });
-    else void look(from);
+    else { const same = sameAgain(action); setChosen(same); void look(from, same); }
     // Only a new record asks again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [renewed]);
@@ -368,7 +378,7 @@ export function SkillChangeDialog({ action, harnesses: info = [], others = [], c
     else if (!undecided && !nobody) void look(from, chosen, { computers: next });
   };
   const chooseEnd = (next: boolean) => { setEverywhere(next); void look(undefined, undefined, next ? { everywhere: true } : {}); };
-  const heads = action.anew ? `Who gets “${name}”?` : picking ? ends ? `Delete “${name}” on every computer that syncs it?` : removed ? `Keep “${name}”?` : `Keep the “${name}” of ${keep === "here" ? computer.name : other!.name}?`
+  const heads = action.anew || action.again ? `Who gets “${name}”?` : picking ? ends ? `Delete “${name}” on every computer that syncs it?` : removed ? `Keep “${name}”?` : `Keep the “${name}” of ${keep === "here" ? computer.name : other!.name}?`
     : backup ? kind === "diff" ? `“${name}”: now and on ${backup.date}` : `${backup.removed || backup.back ? "Bring back" : "Use"} the “${name}” of ${backup.date}?`
     : action.kind === "diff" && other ? `“${name}” on ${computer.name} and ${other.name}` : TITLE[action.kind as SkillChange | "diff"](name, computer.name);
   const intro = picking ? ends ? "It was changed on one computer after it was deleted on another. The change is kept in a backup." : "It becomes the version of every computer that syncs this skill." : kind === "diff" ? "" : backup?.back ? "It goes back to exactly these places, and is not shared." : backup ? action.shared ? "It takes the place of the present version, which is kept as an earlier one." : "ftown puts it back and links it for your harnesses. What it replaces is kept." : INTRO[kind];

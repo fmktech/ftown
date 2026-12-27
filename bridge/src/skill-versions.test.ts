@@ -97,7 +97,7 @@ test('two versions that join become the same one on both computers, and never re
   const b = v({ A: 1, B: 1 }, { hash: h('b'), by: 'B', at: 5 });
   assert.equal(decide(a, b, 'A', 'B'), 'join');
   assert.deepEqual(joinVersions(a, b), joinVersions(b, a));
-  assert.deepEqual(joinVersions(a, b), { ...b, version: { A: 2, B: 1 }, chosen: { A: 2, B: 1 }, reach: undefined });
+  assert.deepEqual(joinVersions(a, b), { ...b, version: { A: 2, B: 1 }, chosen: { A: 2, B: 1 }, reach: undefined, named: undefined });
   for (const more of [{ computers: ['A', 'B'] }, { harnesses: ['claude'] }, { accounts: ['work'] }]) assert.equal(decide({ ...a, ...more }, b, 'A', 'B'), 'conflict', JSON.stringify(more));
 });
 

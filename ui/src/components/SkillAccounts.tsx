@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef } from "react";
 import type { ShellType } from "@/types";
 import type { Skill, SkillAllowed, SkillHarnessInfo } from "../../../bridge/src/skills-protocol";
-import { SKILL_LATER_NOBODY, skillAccountName, skillAllowedText, usableHarnesses } from "../../../bridge/src/skills-matrix";
+import { accountChanges, chosenIn, hasAccounts, type WithAccounts, SKILL_LATER_NOBODY, skillAccountName, skillAllowedText, usableHarnesses } from "../../../bridge/src/skills-matrix";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 
 /** One place that can get the skill: a computer, or two bridges on one home folder. */
@@ -15,17 +15,6 @@ export const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
 export const isEverybody = ({ harnesses, accounts }: SkillAllowed): boolean => harnesses === "all" && [accounts.claude, accounts.codex].every(list => list === undefined || list === "all");
 export const isNobody = (allowed: SkillAllowed): boolean => skillAllowedText(allowed) === "nobody";
 const harnessOf = (id: string) => harnessLabel(id as ShellType) ?? id;
-type WithAccounts = "claude" | "codex";
-const hasAccounts = (harness: SkillHarnessInfo): harness is SkillHarnessInfo & { id: WithAccounts } => (harness.id === "claude" || harness.id === "codex") && !!harness.accounts?.length;
-
-/** Accounts chosen in one harness of this computer; `null`: the harness has none, and gets it or not. */
-function chosenIn(allowed: SkillAllowed, harness: SkillHarnessInfo): string[] | null | undefined {
-  if (allowed.harnesses !== "all" && !allowed.harnesses.includes(harness.id)) return undefined;
-  if (!hasAccounts(harness)) return null;
-  const list = allowed.accounts[harness.id], ids = harness.accounts!.map(account => account.id);
-  const found = list === undefined || list === "all" ? ids : ids.filter(id => list.includes(id));
-  return found.length ? found : undefined;
-}
 /** Everything that gets it now, by name: nothing that is added later. */
 export function spelledOut(allowed: SkillAllowed, info: readonly SkillHarnessInfo[]): SkillAllowed {
   const harnesses: string[] = [], accounts: SkillAllowed["accounts"] = {};
@@ -38,26 +27,8 @@ function withAccounts(allowed: SkillAllowed, harness: SkillHarnessInfo, ids: str
   return ids?.length === 0 ? rest : { harnesses: [...rest.harnesses as string[], harness.id], accounts: ids ? { ...rest.accounts, [harness.id]: ids } : rest.accounts };
 }
 
-/** Who gets the skill at one place with this choice and did not have it, and who has it and does not get it any more. */
-export function accountChanges({ info, copies }: AccountPlace, allowed: SkillAllowed | undefined): { gets: string[]; loses: string[]; /** Has a copy of its own there, which another computer cannot take away. */ keeps: string[] } {
-  const gets: string[] = [], loses: string[] = [], keeps: string[] = [];
-  if (!allowed) return { gets, loses, keeps };
-  const chosenReader = ({ harness, accounts }: { harness: string; accounts?: string[] }) => { const known = (info ?? []).find(one => one.id === harness), chosen = known && chosenIn(allowed, known); return chosen === null || (!!chosen && (!accounts || accounts.some(id => chosen.includes(id)))); };
-  /** A folder that somebody chosen reads stays, and everybody else who reads it keeps the skill. The one for all harnesses stays only when all of them were chosen. */
-  const stays = ({ path, readers }: Skill["places"][number]) => path.includes("/.agents/") ? readers.every(chosenReader) : readers.some(chosenReader);
-  for (const harness of usableHarnesses(info ?? [])) {
-    const chosen = chosenIn(allowed, harness);
-    const all = hasAccounts(harness) ? harness.accounts! : [undefined];
-    for (const account of all) {
-      const read = copies.flatMap(copy => copy.places.filter(place => !place.path.includes("/.ftown/") && place.readers.some(reader => reader.harness === harness.id && (!account || !reader.accounts || reader.accounts.includes(account.id)))).map(place => ({ copy, place })));
-      const name = account && all.length > 1 ? `${harnessOf(harness.id)} ${skillAccountName(account)}` : harnessOf(harness.id);
-      const wanted = chosen === null || (!!chosen && !!account && chosen.includes(account.id));
-      if (wanted && !read.length) gets.push(name);
-      else if (!wanted && read.length && !read.some(({ place }) => stays(place))) (read.some(({ copy }) => copy.shared) ? loses : keeps).push(name);
-    }
-  }
-  return { gets, loses, keeps };
-}
+/** `accountChanges` of the engine, with the names of this page. */
+const changesAt = ({ info, copies }: AccountPlace, allowed: SkillAllowed | undefined) => accountChanges({ info, copies }, allowed, harnessOf);
 
 function Mixed({ checked, mixed, change, children }: { checked: boolean; mixed: boolean; change: () => void; children: React.ReactNode }) {
   const box = useRef<HTMLInputElement>(null);
@@ -102,7 +73,7 @@ const sameChoice = (a: SkillAllowed, b: SkillAllowed) => skillAllowedText(a) ===
 /** Who gets the skill on each computer, and who loses it, before the yes. */
 export function AccountPlan({ places, each, value, chosenAt, later, was }: { /** What counted until now; given when a choice of somebody is replaced by one for everybody. */ was?: (place: AccountPlace) => SkillAllowed | undefined; /** Undefined: it is not for computers that are added later. */ later: SkillAllowed | undefined; places: readonly AccountPlace[]; each: boolean; /** What the computer answered, not what this page believes. */ value: (place: AccountPlace) => SkillAllowed | undefined; /** The computer that makes the change: there a copy of its own goes too. */ chosenAt: string }) {
   return <><h3>Who gets it</h3><ul className="skill-gets">{places.map(place => {
-    const before = was?.(place), allowed = value(place), { gets, loses, keeps } = accountChanges(place, allowed), here = place.ids.includes(chosenAt), gone = here ? [...loses, ...keeps] : loses;
+    const before = was?.(place), allowed = value(place), { gets, loses, keeps } = changesAt(place, allowed), here = place.ids.includes(chosenAt), gone = here ? [...loses, ...keeps] : loses;
     return <li key={place.ids[0]}><strong>{place.name}</strong><span>{!allowed ? "Not known" : place.info ? (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, place.info, harnessOf)) : isEverybody(allowed) ? "All its harnesses and accounts. Which ones it has is not known now" : (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, undefined, harnessOf))}</span>
       {before && allowed && !sameChoice(before, allowed) && <span>Until now: {textOf(before, place)}</span>}
       {each && gets.length > 0 && <span data-change="gets"><span aria-hidden="true">+</span><span>{list(gets)} {gets.length === 1 ? "gets" : "get"} it</span></span>}
@@ -112,5 +83,5 @@ export function AccountPlan({ places, each, value, chosenAt, later, was }: { /**
 }
 /** Of all places: how many accounts get it, and how many lose it. `all`: places that get it in all accounts, but nobody knows how many these are. */
 export function countChanges(places: readonly AccountPlace[], value: (place: AccountPlace) => SkillAllowed | undefined, chosenAt: string): { gets: number; loses: number; all: string[] } {
-  return places.reduce((sum, place) => { const allowed = value(place), { gets, loses, keeps } = accountChanges(place, allowed); return { all: !place.info && allowed && isEverybody(allowed) ? [...sum.all, place.name] : sum.all, gets: sum.gets + gets.length, loses: sum.loses + loses.length + (place.ids.includes(chosenAt) ? keeps.length : 0) }; }, { gets: 0, loses: 0, all: [] as string[] });
+  return places.reduce((sum, place) => { const allowed = value(place), { gets, loses, keeps } = changesAt(place, allowed); return { all: !place.info && allowed && isEverybody(allowed) ? [...sum.all, place.name] : sum.all, gets: sum.gets + gets.length, loses: sum.loses + loses.length + (place.ids.includes(chosenAt) ? keeps.length : 0) }; }, { gets: 0, loses: 0, all: [] as string[] });
 }

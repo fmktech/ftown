@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
-import { isUnknownReach, skillSides, skillGoesToLines, compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { skillKeptText, isUnknownReach, skillSides, skillGoesToLines, compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
 import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, type Skill } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
@@ -171,6 +171,7 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
     else lines.push(sync.off ? `${at}${skill} is no longer synced here since ${stamp(sync.off.at)}: ${all ? 'it' : 'this computer'} was taken off the list.` : `${at}${skill} is not synced here.`);
     if (sync.perComputer) for (const { name, text } of skillGoesToLines({ bridgeId: inventory!.bridgeId, goesTo: sync.perComputer, sync: { computers: sync.computers, before: null, everywhere: false } }, { nameOf, infoOf: id => id === inventory!.bridgeId ? inventory!.harnesses : undefined })) lines.push(`${at}  ${name}: ${text}`);
     if (sync.noneHere && !sync.problem) lines.push(`${at}  Here: none of the chosen harnesses and accounts is on this computer`);
+    if (sync.kept) lines.push(`${at}  Here: ${skillKeptText(sync.kept)}. To take it away, say again who gets it: ftown skills share ${skill} --account <account>`);
     if (sync.problem) lines.push(`${at}  Here: ${sync.problem}`);
     say(skill, sync.states);
   }

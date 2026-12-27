@@ -181,6 +181,45 @@ export function skillGoesToLines({ bridgeId, goesTo, sync }: Pick<SkillChangeAns
   });
   return computers === 'all' ? [...lines, { name: 'Computers added later', text: laterGetNothing(goesTo) ? SKILL_LATER_NOBODY : skillAllowedText(goesTo.rest, undefined, harnessOf) }] : lines;
 }
+export type WithAccounts = 'claude' | 'codex';
+export const hasAccounts = (harness: SkillHarnessInfo): harness is SkillHarnessInfo & { id: WithAccounts } => (harness.id === 'claude' || harness.id === 'codex') && !!harness.accounts?.length;
+
+/** Accounts chosen in one harness of this computer; `null`: the harness has none, and gets it or not. */
+export function chosenIn(allowed: SkillAllowed, harness: SkillHarnessInfo): string[] | null | undefined {
+  if (allowed.harnesses !== 'all' && !allowed.harnesses.includes(harness.id)) return undefined;
+  if (!hasAccounts(harness)) return null;
+  const list = allowed.accounts[harness.id], ids = harness.accounts!.map(account => account.id);
+  const found = list === undefined || list === 'all' ? ids : ids.filter(id => list.includes(id));
+  return found.length ? found : undefined;
+}
+/** Who gets the skill at one place with this choice and did not have it, and who has it and does not get it any more. */
+export function accountChanges({ info, copies }: { info?: readonly SkillHarnessInfo[]; copies: readonly Skill[] }, allowed: SkillAllowed | undefined, harnessOf: NameOf = id => HARNESS_NAMES[id] ?? id): { gets: string[]; loses: string[]; /** Has a copy of its own there, which another computer cannot take away. */ keeps: string[] } {
+  const gets: string[] = [], loses: string[] = [], keeps: string[] = [];
+  if (!allowed) return { gets, loses, keeps };
+  /** A harness that is not on that computer keeps no link for the others. */ const usable = usableHarnesses(info ?? []);
+  const chosenReader = (which: 'some' | 'every') => ({ harness, accounts }: { harness: string; accounts?: string[] }) => { const known = usable.find(one => one.id === harness), chosen = known && chosenIn(allowed, known); return chosen === null || (!!chosen && (!accounts || accounts[which](id => chosen.includes(id)))); };
+  /**
+   * Whether this place still has it afterwards; then everybody who reads it keeps the skill. A copy of its own stays for anybody chosen. A link stays only
+   * where a chosen harness gets its link: in the folder for all harnesses when all of them were chosen, in the folder of an account for that account.
+   * One that can read the folder of an account, too, gets a link in its own folder.
+   */
+  const stays = (shared: boolean, { path, readers }: Skill['places'][number]) => {
+    const here = readers.filter(({ harness }) => usable.some(one => one.id === harness)), owners = here.filter(({ accounts }) => accounts);
+    return !shared ? here.some(chosenReader('some')) : path.includes('/.agents/') ? here.every(chosenReader('every')) : (owners.length ? owners : here).some(chosenReader('some'));
+  };
+  for (const harness of usable) {
+    const chosen = chosenIn(allowed, harness);
+    const all = hasAccounts(harness) ? harness.accounts! : [undefined];
+    for (const account of all) {
+      const read = copies.flatMap(copy => copy.places.filter(place => !place.path.includes('/.ftown/') && place.readers.some(reader => reader.harness === harness.id && (!account || !reader.accounts || reader.accounts.includes(account.id)))).map(place => ({ copy, place })));
+      const name = account && all.length > 1 ? `${harnessOf(harness.id)} ${skillAccountName(account)}` : harnessOf(harness.id);
+      const wanted = chosen === null || (!!chosen && !!account && chosen.includes(account.id));
+      if (wanted && !read.length) gets.push(name);
+      else if (!wanted && read.length && !read.some(({ copy, place }) => stays(!!copy.shared, place))) (read.some(({ copy }) => copy.shared) ? loses : keeps).push(name);
+    }
+  }
+  return { gets, loses, keeps };
+}
 /** What one of two choices gives a place. `gets` and `loses`: against the other choice, when the accounts there are known. */
 export interface SkillSide { text: string; gets: string[]; loses: string[] }
 /** What is recorded, in one form: a harness without an account is one that does not get it. */
@@ -222,6 +261,9 @@ export const skillUnshownText = ({ unshown = [] }: Pick<NonNullable<SkillChangeA
   const who = [...names, ...more ? [more === 1 ? 'one more computer that may have it' : `${more} more computers that may have it`] : []], text = who.length > 1 ? `${who.slice(0, -1).join(', ')} and ${who.at(-1)}` : who[0];
   return `Not on this page: ${text}. ${names.length + more === 1 ? 'It' : 'They'} ${UNSHOWN_TEXT[what][names.length + more === 1 ? 0 : 1]}.`;
 });
+/** Who has a skill without being chosen: an ftown before 0.30.142 left such links, and later ones do when the program of a chosen harness is not found. */
+export const skillKeptText = (names: readonly string[]): string => `${names.join(', ')} still ${names.length === 1 ? 'has' : 'have'} it: the link was kept when others were chosen. An edit does not change that`;
+const SKILL_KEPT_GO = `Whoever is not chosen loses it on every computer, also where an earlier ftown left the link. A computer with an ftown before ${SKILLS_PER_COMPUTER_SINCE} does that after its update.`;
 /** What a change means for other computers, before the user says yes. */
 /** `ends` names both computers where nothing is "here", as on the dashboard. */
 export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAnswer, nameOf: NameOf, ends?: { here: string; there?: string }): string[] {
@@ -234,6 +276,7 @@ export function skillSyncPlanText({ action, sync, name, goesTo }: SkillChangeAns
     `Computers: ${skillComputersText(computers, nameOf, homes, goesTo)}.`,
     ...skillHomeText(sync, nameOf),
     ...sync.unsure?.length ? [`Not known whether ${skillPlaceNames(sync.unsure, nameOf, homes).join(', ')} can take this choice. An ftown before ${SKILLS_PER_COMPUTER_SINCE} gives the skill to fewer accounts, never to more.`] : [],
+    ...sync.kept ? [SKILL_KEPT_GO] : [],
     ...skillUnshownText(sync),
     ...before && before !== 'all' && computers !== 'all' && before.some(id => !computers.includes(id)) ? [`No longer synced, and keeps its copy: ${skillPlaceNames(before.filter(id => !computers.includes(id)), nameOf, homes).join(', ')}.`]
       : before === 'all' && computers !== 'all' ? ['Every other computer stops syncing it and keeps its copy.'] : [],

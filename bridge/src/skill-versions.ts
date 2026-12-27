@@ -65,7 +65,7 @@ const answers = (theirs: SkillVersion, mine: SkillVersion): boolean => Object.ke
   return !!here && !!there && there.length > here.length && here.every(mark => there.includes(mark));
 });
 
-const contains = (a: Counters, b: Counters) => ['equal', 'newer'].includes(compareCounters(a, b));
+export const contains = (a: Counters, b: Counters) => ['equal', 'newer'].includes(compareCounters(a, b));
 /** A version of this computer. `retired`: keys it counted under before; what others count under them says nothing about its record any more. */
 export type OwnVersion = SkillVersion & { /** Choices for each computer that it had before. */ before?: SkillVersion['reach'][]; retired?: readonly string[]; /** Such keys while nothing was counted since they were given up: this record is an old one, whichever bridge of this home found out. */ stale?: readonly string[]; /** Taken off the list: since when, and who made the last change of the version that says so. */ off?: { by: string; at: number } };
 /** Whether they know of changes of this computer that its own record does not: it was put back from a backup. */
@@ -84,13 +84,26 @@ export function seenBy(version: SkillVersion, id: string, asks = false): SkillVe
   const listed = isFor(version, id), former = isFor({ computers: version.former }, id);
   const away = version.state === 'left' || version.state === 'out';
   if (listed && !away) return version;
-  return listed || former || (away && asks) ? { ...version, state: away ? version.state : 'shared', hash: HIDDEN, content: HIDDEN, computers: [], former: [], harnesses: 'all', accounts: 'all', marks: undefined, reach: undefined } : null;
+  return listed || former || (away && asks) ? { ...version, state: away ? version.state : 'shared', hash: HIDDEN, content: HIDDEN, computers: [], former: [], harnesses: 'all', accounts: 'all', marks: undefined, reach: undefined, named: undefined } : null;
 }
 /** Whether it is for the same computers, harnesses and accounts. */
 export const sameSettings = (a: SkillVersion, b: SkillVersion) => sameChoice(a.computers, b.computers) && sameChoice(a.harnesses, b.harnesses) && sameChoice(a.accounts, b.accounts);
 
+/** The harnesses and accounts that a person named; see `named` in a version. */
+export const namedAs = (set: Counters, { harnesses, accounts }: Pick<SkillVersion, 'harnesses' | 'accounts'>): NonNullable<SkillVersion['named']> => {
+  const list = (choice: 'all' | readonly string[]) => choice === 'all' ? choice : [...choice].sort();
+  return { set, of: createHash('sha256').update(JSON.stringify([list(harnesses), list(accounts)])).digest('hex').slice(0, 16) };
+};
+/** When a person said who gets it with a plan that names every link that goes; undefined when nobody did, or when that is not known. */
+export function namedIn(version: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>): Counters | undefined {
+  const reach = knownReach(version);
+  if (reach) return joinCounters(...reach.set.map(({ key, n }) => ({ [key]: n })));
+  // One for each computer that got lost: once it is known again the links still have to follow it.
+  if (choiceOfVersion(version).kind !== 'plain') return undefined;
+  return version.named && version.named.of === namedAs({}, version).of ? version.named.set : undefined;
+}
 /** For whom it is: the computers, who gets it there, and since when. */
-export type Settings = Pick<SkillVersion, 'computers' | 'harnesses' | 'accounts' | 'reach' | 'chosen'>;
+export type Settings = Pick<SkillVersion, 'computers' | 'harnesses' | 'accounts' | 'reach' | 'chosen' | 'named'>;
 /** When it was chosen for whom it is. When an older ftown has dropped that, the whole version: then a person is asked too often, and never too seldom. */
 export function chosenOf(version: SkillVersion): Counters {
   if (version.chosen) return version.chosen;
@@ -98,7 +111,7 @@ export function chosenOf(version: SkillVersion): Counters {
   const reach = knownReach(version);
   return reach && sameChoice(version.computers, reach.list) ? joinCounters(...reach.set.map(({ key, n }) => ({ [key]: n }))) : version.version;
 }
-const settingsOf = (version: SkillVersion): Settings => { const { computers, harnesses, accounts } = version; return { computers, harnesses, accounts, reach: knownReach(version), chosen: chosenOf(version) }; };
+const settingsOf = (version: SkillVersion): Settings => { const { computers, harnesses, accounts, named } = version; return { computers, harnesses, accounts, reach: knownReach(version), chosen: chosenOf(version), named }; };
 /** What this version gives a computer; undefined when that is not known. */
 const givenTo = (version: SkillVersion, id: string) => { const choice = choiceOfVersion(version); return choice.kind === 'plain' ? allowedOf(version) : choice.kind === 'known' ? allowedHere(choice.reach, [id]) : undefined; };
 /** Whether computer `id`, which has the skill with `now`, would get something else by a choice that was only for later computers and did not name it. */
@@ -114,13 +127,17 @@ export function unnamedIn(next: SkillVersion, now: SkillVersion, id: string): bo
 export function joinSettings(a: SkillVersion, b: SkillVersion, ids?: readonly [string, string]): Settings | null {
   const mine = contains(a.version, chosenOf(b)), theirs = contains(b.version, chosenOf(a)), known = [knownReach(a), knownReach(b)];
   const holds = mine === theirs ? undefined : mine ? a : b, other = holds === a ? b : a;
-  if (sameSettings(a, b)) return { ...settingsOf(a), reach: known[0] ?? known[1], chosen: holds ? chosenOf(holds) : joinCounters(chosenOf(a), chosenOf(b)) };
+  if (sameSettings(a, b)) {
+    // Said by one side alone it counts only when that one knew the other: between the two an older ftown may have promised that a link stays.
+    const [one, two] = [namedIn(a), namedIn(b)], set = one && two ? joinCounters(one, two) : holds && namedIn(holds);
+    return { ...settingsOf(a), reach: known[0] ?? known[1], chosen: holds ? chosenOf(holds) : joinCounters(chosenOf(a), chosenOf(b)), named: set && namedAs(set, a) };
+  }
   if (forked(a, b)) return null;
   if (holds) return ids && unnamedIn(holds, other, ids[holds === a ? 1 : 0]) ? null : settingsOf(holds);
   // Said for everybody, or for each computer: what counts is what every computer gets by it.
   const [one, two] = [a, b].map((version, index): Reach | undefined => known[index] ?? (choiceOfVersion(version).kind === 'plain' ? { set: [], list: version.computers, rest: allowedOf(version), on: [] } : undefined));
   const reach = (known[0] || known[1]) && one && two && sameChoice(a.computers, b.computers) ? sameReach(one, two) : undefined;
-  return reach && readReach(reach) ? { computers: a.computers, ...oldChoice(reach), reach, chosen: joinCounters(chosenOf(a), chosenOf(b)) } : null;
+  return reach && readReach(reach) ? { computers: a.computers, ...oldChoice(reach), reach, chosen: joinCounters(chosenOf(a), chosenOf(b)), named: undefined } : null;
 }
 /** A version, and the computer that has it. */
 export interface HeldVersion { version: SkillVersion; id: string }

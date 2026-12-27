@@ -9,6 +9,7 @@ import type { Picked, SkillSharing, Taken } from './skill-sharing.js';
 import { allowedHere, allowedOf, choiceOfVersion, contentMark, knownReach, marker, markerIn, NotOnList, perComputer, reachesAccount, sameAllowed, withReach, type Reach } from './skill-reach.js';
 import { SkillRefused, type SkillTree } from './skill-tree.js';
 import { compareCounters, decide, endedApart, isFor, isHidden, joinSettings, keptSettings, recordIsOld, sameSettings, seenBy, type OwnVersion } from './skill-versions.js';
+import { accountChanges } from './skills-matrix.js';
 import { listingSchema, pieceSchema, placeSchema, problemSchema, SKILLS_SYNC_SINCE, SYNC_PAGE_BYTES, SYNC_PIECE_BYTES, syncRequestSchema, versionSchema,
   type SkillListing, type SkillVersion, type SyncProblem, type SyncRequest, type SyncResult } from './skill-sync-protocol.js';
 import { SKILL_CHANGED, SKILL_CHOOSE_SINGLE, SKILL_UNSHOWN, SKILLS_PER_COMPUTER_SINCE, type Skill, type SkillChangeAnswer, type SkillChangeRequest, type SkillBackupsAnswer, type SkillCleanAnswer, type SkillDiffAnswer, type SkillInventory, type SkillSyncState } from './skills-protocol.js';
@@ -756,7 +757,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         const problem = own.problems.find(item => item.name === skill.name);
         const states = statesOf(skill.name, version, problem, all, true);
         if (!active && !states.length && !version?.off) return skill;
-        const brought = details.get(skill.name) ?? [];
+        const { brought = [], links = [] } = details.get(skill.name) ?? {};
         const reach = active ? knownReach(version) : undefined, choice = reach ? allowedHere(reach, here) : undefined;
         const unknown = active && (reach ? !choice : choiceOfVersion(version).kind === 'lost');
         const gone = (id: string, of?: string) => !inventory.harnesses.some(harness => (of === undefined || harness.id === of) && harness.accounts?.some(account => account.id === id));
@@ -764,9 +765,12 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
           : active && !unknown && version.accounts !== 'all' ? version.accounts.filter(id => gone(id)) : [];
         const allowed = choice ?? (active && !unknown ? allowedOf(version) : undefined);
         const noneHere = allowed && !inventory.harnesses.some(harness => harness.known && (harness.installed || (harness.accounts?.length ?? 0) > 1) && (harness.accounts ? harness.accounts.some(account => reachesAccount(allowed, harness.id, account.id)) : reachesAccount(allowed, harness.id)));
+        const copies = inventory.skills.filter(one => one.name === skill.name && one.source === 'user'), losing = (of: typeof copies) => accountChanges({ info: inventory.harnesses, copies: of }, allowed).loses;
+        // Only by a link of ftown: one that the user made is not taken away by a choice.
+        const byLink = copies.map(copy => ({ ...copy, places: copy.places.filter(({ path }) => links.includes(path)) })).filter(({ places }) => places.length), kept = allowed && skill.shared && losing(byLink).length ? losing(copies).filter(name => losing(byLink).includes(name)) : [];
         const text = active && problem ? problem.text : unknown ? 'It is not known who gets it here. The links stay as they are until it is chosen again, or another computer tells it' : accounts.length ? `These accounts do not exist on this computer: ${[...new Set(accounts)].join(', ')}` : undefined;
         return { ...skill, sync: { ...(active && { mark: contentMark(version) }), computers: active ? version.computers : null, ...(version && { by: version.by, at: version.at }), ...(version?.off && { off: version.off }), brought: active ? brought.slice(0, 20) : [], more: active ? Math.max(0, brought.length - 20) : 0,
-          states, ...(reach && { perComputer: perComputer(reach) }), ...(unknown && { unknown }), ...(here.length > 1 && { home: here }), ...(noneHere && { noneHere }), ...(text && { problem: text }) } };
+          states, ...(reach && { perComputer: perComputer(reach) }), ...(unknown && { unknown }), ...(here.length > 1 && { home: here }), ...(noneHere && { noneHere }), ...(kept.length && { kept }), ...(text && { problem: text }) } };
       });
       const questions = [...names].filter(name => !done.has(name)).map(name => ({ name, states: statesOf(name, own.skills.find(skill => skill.name === name), own.problems.find(item => item.name === name), all, false)
         .filter(({ state }) => state === 'conflict' || state === 'refused') })).filter(({ states }) => states.length).slice(0, 50);

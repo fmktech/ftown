@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { reachesAccount } from './skill-reach.js';
 import { networkWith, skill } from './skill-sync-network.test.js';
 import type { SkillAllowed, SkillChangeRequest } from './skills-protocol.js';
-import { skillHomeText, skillSyncPlanText } from './skills-matrix.js';
+import { accountChanges, skillHomeText, skillSyncPlanText, usableHarnesses } from './skills-matrix.js';
 import { SKILL_CHANGED, SKILLS_PER_COMPUTER_SINCE } from './skills-protocol.js';
 
 const ACCOUNTS = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home'] };
@@ -1201,7 +1202,7 @@ test('an update to this ftown takes the skill from nobody who was not named, and
 
 test('content that comes later counts at once: for a first arrival, for a choice said for everybody, and when no link changes', async t => {
   const later = claude('default'), same: SkillAllowed = { harnesses: 'all', accounts: { claude: ['default', 'home'] } };
-  for (const [what, chosen, first, where] of [['first arrival', { later, on: [] }, true, 'claude'], ['everybody', { rest: later, on: [] }, false, 'claude'], ['no link changes', { later: same, on: [] }, false, 'agents claude claude:home']] as const) {
+  for (const [what, chosen, first, where] of [['first arrival', { later, on: [] }, true, ''], ['everybody', { rest: later, on: [] }, false, 'claude'], ['no link changes', { later: same, on: [] }, false, 'agents claude claude:home']] as const) {
     const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C'), { A, B, C, away, plainChoice, rounds } = net;
     inRow(net, 'A', 'B', 'C'); plainChoice.add('C');
     if (first) away.add('C');
@@ -1213,9 +1214,24 @@ test('content that comes later counts at once: for a first arrival, for a choice
     assert.equal((await C.sync())?.unknown, true, what);
     plainChoice.clear();
     await rounds();
-    assert.deepEqual([await C.where(), (await C.sync())?.unknown], [where, undefined], what);
+    // An older ftown does not note that the skill was new there: a person says it then.
+    assert.deepEqual([await C.where(), (await C.sync())?.unknown], [where, first || undefined], what);
     await quiet(A, B, C);
   }
+});
+test('a first arrival through an older ftown: what was chosen for later computers counts as soon as its content is there', async t => {
+  const net = await networkWith(t, { ...ACCOUNTS, D: [] }, 'A', 'B', 'C', 'D'), { A, B, C, D, away, plainChoice, rounds } = net;
+  inRow(net, 'A', 'B', 'D', 'C'); plainChoice.add('D'); away.add('C');
+  await A.share('all');
+  await rounds();
+  await A.share(undefined, { chosen: { later: claude('default'), on: [] }, shows: ['A', 'B'] });
+  away.clear();
+  await rounds();
+  assert.deepEqual([await C.where(), (await C.sync())?.unknown], ['', true]);
+  net.gone.delete('B C'); net.gone.delete('C B');
+  await rounds();
+  assert.deepEqual([await C.where(), (await C.sync())?.unknown], ['claude', undefined]);
+  await quiet(A, B, C);
 });
 
 test('the same for everybody, said plainly here and for each computer there, is no question', async t => {
@@ -1372,4 +1388,25 @@ for (const [what, chosen, gets] of [['by name', { on: [{ for: ['A'], choice: non
   await rounds();
   await quiet(A, B, C);
   assert.deepEqual([await A.where(), await A.shared()], [gets, 'one']);
+});
+
+test('who gets and who loses it, as the window says before the yes, is what happens: with any harnesses on the computer and any choice', async t => {
+  const PROGRAMS = ['claude', 'codex', 'opencode', 'cursor-agent', 'grok'], sets = [['claude', 'codex', 'opencode'], ['claude', 'opencode'], ['claude', 'codex', 'cursor-agent', 'grok'], ['claude'], ['codex', 'opencode']];
+  const choices: SkillAllowed[] = [{ harnesses: 'all', accounts: { claude: ['work'] } }, { harnesses: 'all', accounts: { claude: ['default'], codex: ['cx'] } }, { harnesses: 'all', accounts: { claude: ['work'], codex: ['default'] } },
+    { harnesses: ['claude', 'opencode'], accounts: { claude: ['work'] } }, { harnesses: ['claude', 'opencode'], accounts: { claude: ['default'] } }, claude('work'), { harnesses: ['opencode'], accounts: {} }, { harnesses: ['codex'], accounts: { codex: ['default'] } }];
+  for (const programs of sets) {
+    const { A } = await networkWith(t, ACCOUNTS, 'A');
+    for (const name of PROGRAMS) if (programs.includes(name)) await A.write(`bin/${name}`, '#!/bin/sh\n', 0o755); else await rm(join(A.home, 'bin', name), { force: true });
+    await A.share('here', { harnesses: 'all', accounts: 'all' });
+    for (const choice of [...choices, everybody, ...choices.toReversed()]) {
+      const holders = async () => { const list = await A.listed(), copies = list.skills.filter(skill => skill.name === 'pdf'); return { info: list.harnesses, copies, names: usableHarnesses(list.harnesses).flatMap(({ id, accounts }) => (accounts?.length ? accounts : [undefined]).filter(account => copies.some(copy => copy.places.some(place => !place.path.includes('/.ftown/') && place.readers.some(reader => reader.harness === id && (!account || !reader.accounts || reader.accounts.includes(account.id)))))).map(account => `${id} ${account?.id ?? ''}`)) }; };
+      const before = await holders(), said = accountChanges(before, choice, id => id), plan = await A.plan({ action: 'share', chosen: { on: [{ for: ['A'], choice }] } });
+      if (!plan.nothing) await A.share(undefined, { chosen: { on: [{ for: ['A'], choice }] } });
+      const after = await holders(), short = (names: string[]) => names.map(name => name.toLowerCase().trim()).sort(), many = (id: string) => (before.info.find(harness => harness.id === id)?.accounts?.length ?? 0) > 1;
+      // One that was not chosen and reads a folder that gets a link: the plan says that apart, where the change is made.
+      const also = (name: string) => { const [harness, account] = name.split(' '), reads = plan.alsoRead.includes(harness) && !reachesAccount(choice, harness, account || undefined); return reads; };
+      const named = (list: string[]) => short(list.map(name => many(name.split(' ')[0]) ? name : name.split(' ')[0]));
+      assert.deepEqual({ gets: short(said.gets), loses: short(said.loses) }, { gets: named(after.names.filter(name => !before.names.includes(name) && !also(name))), loses: named(before.names.filter(name => !after.names.includes(name))) }, `${programs.join()} ${JSON.stringify(choice)}`);
+    }
+  }
 });

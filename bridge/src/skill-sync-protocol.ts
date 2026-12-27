@@ -62,6 +62,11 @@ export const versionFields = {
   /** Computers it was for before: they are told that they are not on the list any more. */ former: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   harnesses: choice, accounts: choice,
   /** The numbers with which the list, harnesses and accounts were last chosen: who has them knew that choice. Missing after an ftown before 0.30.141. */ chosen: countersSchema.optional().catch(undefined),
+  /**
+   * The numbers with which a person said who gets it, with an ftown whose plan names every link that goes, and the choice that was meant (its
+   * digest: an older ftown can change that and leave this). Missing after an ftown before 0.30.141. That one kept links of accounts that were not
+   * chosen, and its plan said so: they go only when it is said again. A choice for each computer has its numbers in `reach`.
+   */ named: z.object({ set: countersSchema, of: z.string().regex(/^[a-f0-9]{16}$/) }).optional().catch(undefined),
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
   /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.141 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),

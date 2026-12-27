@@ -21,7 +21,7 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
   const ids = names.map(name => name.split('=')[0]), homeOf = new Map(names.flatMap(name => name.includes('=') ? [name.split('=') as [string, string]] : [])), homes = new Map<string, string>();
   /** Computers whose ftown is from before the marks: nobody gets any from them, and they read none. */ const old = new Set<string>();
   /** Computers before 0.30.141: they know the marks, but no choice for each computer. */ const plainChoice = new Set<string>();
-  const plain = <T>(from: string, to: string, value: T): T => [from, to].some(id => old.has(id) || plainChoice.has(id)) ? JSON.parse(JSON.stringify(value, (key, item) => (key === 'marks' && (old.has(from) || old.has(to))) || key === 'reach' || key === 'chosen' || key === 'passed' || key === 'perComputer' ? undefined : item)) : value;
+  const plain = <T>(from: string, to: string, value: T): T => [from, to].some(id => old.has(id) || plainChoice.has(id)) ? JSON.parse(JSON.stringify(value, (key, item) => (key === 'marks' && (old.has(from) || old.has(to))) || key === 'reach' || key === 'named' || key === 'chosen' || key === 'passed' || key === 'perComputer' ? undefined : item)) : value;
   /** The other side works in this process, so a look costs next to nothing; the 200 ms are for a real line. */ const limits: { exchangeMs?: number; transferMs?: number; busyMs?: number } = { busyMs: 5 };
   const syncs = new Map<string, SkillSync>();
   const away = new Set<string>();
@@ -38,7 +38,7 @@ export async function networkWith(t: TestContext, accounts: Record<string, strin
     const scan = { bridgeId: id, home, env: { PATH: join(home, 'bin') }, accounts: (accounts[homeOf.get(id) ?? id] ?? []).map(name => ({ id: name.split(':')[1], harness: name.split(':')[0] as 'claude', configDir: join(home, `.${name.replace(':', '-')}`) })), systemFolders: false };
     for (const { configDir } of scan.accounts) await mkdir(configDir, { recursive: true });
     const boot = () => {
-      const sharing = createSkillSharing({ ...scan, settleMs: 0, checkpoint: step => hooks.step?.(id, step) }), { pack } = sharing.sync;
+      const sharing = createSkillSharing({ ...scan, settleMs: 0, /* Its rule for links is the one of 0.30.140, and its record knows nothing of a choice for each computer. */ older: () => old.has(id) || plainChoice.has(id), checkpoint: step => hooks.step?.(id, step) }), { pack } = sharing.sync;
       sharing.sync.pack = (name, hash, to) => { hooks.packed?.(id, to); return pack(name, hash, to); };
       const { clean } = sharing, { current } = sharing.sync;
       sharing.clean = (request, asked) => clean(request, async () => { await hooks.questions?.(id, 'before'); const names = await asked!(); await hooks.questions?.(id, 'after'); return names; });

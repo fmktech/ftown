@@ -38,6 +38,7 @@ const syncedSchema = z.looseObject({ ...versionFields,
   /** With `out`: since when that is known here. `by` made the last change of that version; who shortened the list is not known. */ off: z.object({ by: z.string(), at: time }).optional(),
   /** Choices for each computer that it had before, newest first: another computer may have lost one of them on the way. */ before: z.array(reachSchema).optional().catch(undefined),
   /** The lost choice (its marker) with which the skill first came here: nobody here had it before, so what is chosen for later computers is meant for this one. */ first: z.string().optional().catch(undefined),
+  /** The choice (its numbers in `named` or `reach`) for which the links here were last put right: no later edit takes a link for it again. */ righted: countersSchema.optional().catch(undefined),
   /** Keys it counted under before. */ retired: z.array(z.string()).optional(),
   /** Scripts that are new or changed since the version this computer had before. */ brought: z.array(z.string()),
 });

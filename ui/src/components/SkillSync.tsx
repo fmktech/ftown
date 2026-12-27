@@ -1,7 +1,7 @@
 "use client";
 
 import type { Skill, SkillReach } from "../../../bridge/src/skills-protocol";
-import { isUnknownReach, skillGoesToLines, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillSides, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
+import { skillKeptText, isUnknownReach, skillGoesToLines, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillSides, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import type { SkillsComputer } from "@/hooks/useSkills";
 import type { SkillAction } from "./SkillChangeDialog";
 import { harnessLabel } from "./HarnessIcon";
@@ -139,6 +139,8 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
     {off.map(({ id, sync }) => <p key={`off ${id}`} className="skills-facts">{nameOf(id)}: no longer synced since <time dateTime={new Date(sync.off!.at).toISOString()}>{new Date(sync.off!.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>. It was taken off the list; its copy stays.</p>)}
     {problems.map(({ id, sync }) => <div key={id}><p className="skills-facts">{nameOf(id)}: {sync.problem}</p>
       {sync.unknown && !isAsked(id) && !blocked(id) && <button type="button" className="btn-ghost skill-choose" onClick={() => act({ kind: "share", name: row.name, computer: { id, name: nameOf(id) }, synced: sync.computers, shared: { harnesses: "all", accounts: "all", unknown: true } })}>Choose who gets it on {nameOf(id)}</button>}</div>)}
+    {all.filter(({ sync }) => sync.kept?.length).map(({ id, sync }) => <div key={`kept ${id}`}><p className="skills-facts">{nameOf(id)}: {skillKeptText(sync.kept!)}.</p>
+      {!disputed && !blocked(id) && <button type="button" className="btn-ghost skill-choose" onClick={() => act({ kind: "share", name: row.name, computer: { id, name: nameOf(id) }, synced: sync.computers, again: true })}>Take it away from {sync.kept!.length === 1 ? sync.kept![0] : "them"}</button>}</div>)}
     {all.filter(({ sync }) => sync.noneHere && !sync.problem).map(({ id }) => <p key={`none ${id}`} className="skills-facts">{nameOf(id)}: nobody gets it there. It has the files, and follows every change.</p>)}
   </section>;
 }

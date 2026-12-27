@@ -240,7 +240,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
     const states = [...copies.flatMap(copy => copy.sync?.states ?? []), ...heard(computer.id)?.syncQuestions?.find(question => question.name === name)?.states ?? []];
     return { mark: sync?.mark ?? null, ...(other && { otherMark: states.find(state => state.id === other.id && state.mark)?.mark }), ...(kind !== "pick" && kind !== "diff" && { shared: sharedOn(copies), synced: sync?.computers ?? null }) };
   };
-  const act = (next: SkillAction) => { const record = recordOf(next), { mark, otherMark } = record; setAction({ ...next, ...(next.anew ? record : { mark, otherMark }) }); };
+  const act = (next: SkillAction) => { const record = recordOf(next), { mark, otherMark } = record; setAction({ ...next, ...(next.anew || next.again ? record : { mark, otherMark }) }); };
   /** Asked for by the window, when the computer said that this page is behind. */
   const [renewed, setRenewed] = useState(0);
   const renewing = useRef(async () => {});

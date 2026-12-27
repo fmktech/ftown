@@ -166,3 +166,46 @@ for (const files of [false, true]) for (const side of files ? ["A", "B"] as cons
   expect([await net.B.where(), await net.C.where()]).toEqual([expect.stringContaining("claude:client"), expect.stringContaining("claude:home")]);
   if (files) expect([await net.A.shared(), await net.B.shared(), await net.C.shared()]).toEqual(Array(3).fill(`of ${side}`));
 }, 60_000);
+
+for (const at of ["A", "B"] as const) it(`takes the skill from those who kept it without being chosen, asked for at ${at}`, async () => {
+  const net = await network();
+  for (const id of ["A", "B", "C"]) net.plainChoice.add(id);
+  await net.A.share("all");
+  await net.rounds();
+  await net.A.share(undefined, { harnesses: "all", accounts: ["work"] });
+  await net.rounds();
+  net.plainChoice.clear();
+  await net.B.edit("after the update");
+  await net.rounds();
+  const kept = ["agents claude claude:work", "agents claude", "agents claude"];
+  expect(await Promise.all([net.A.where(), net.B.where(), net.C.where()])).toEqual(kept);
+  await page(net, "A", "B", "C");
+  await waitFor(() => { for (const id of ["A", "B", "C"]) expect(document.body.textContent).toContain(`Computer ${id}: Claude Default, Codex still have it`); }, { timeout: 10_000 });
+  fireEvent.click(screen.getAllByRole("button", { name: "Take it away from them" })[["A", "B", "C"].indexOf(at)]);
+  const dialog = await window();
+  await waitFor(() => expect(dialog.getByText(/Whoever is not chosen loses it on every computer/)).toBeTruthy(), { timeout: 10_000 });
+  // The window names who loses it on each computer, before the yes.
+  expect(document.querySelectorAll('.skill-change [data-change="loses"]').length).toBe(3);
+  await yes(dialog, /^(Share|Save|Move)$/);
+  await settled(net);
+  expect(await Promise.all([net.A.where(), net.B.where(), net.C.where()])).toEqual(["claude:work", "", ""]);
+  expect((await net.C.listed()).skills.some(skill => skill.sync?.kept)).toBe(false);
+}, 60_000);
+
+it("takes a link that was kept from one computer with a choice for each", async () => {
+  const net = await network();
+  await net.A.share("all");
+  await net.rounds();
+  for (const name of ["claude", "codex"]) await rm(join(net.C.home, "bin", name));
+  await net.A.share(undefined, { chosen: { rest: { harnesses: "all", accounts: { claude: ["home"], codex: [] } }, on: [] } });
+  await net.rounds();
+  for (const name of ["claude", "codex"]) await writeFile(join(net.C.home, "bin", name), "#!/bin/sh\n", { mode: 0o755 });
+  await net.A.edit("two");
+  await net.rounds();
+  expect(await net.C.where()).toBe("agents claude:home");
+  await page(net, "A", "B", "C");
+  await press(/^Take it away from/);
+  await yes(await window(), /^(Share|Save|Move)$/);
+  await settled(net);
+  expect(await net.C.where()).toBe("claude:home");
+}, 60_000);
