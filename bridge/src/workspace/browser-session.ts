@@ -71,6 +71,7 @@ const DEFAULT_LIMITS: Limits = {
   outboundQueueBytes: 8 * 1024 * 1024, inboundBufferBytes: 1024 * 1024, rpcInFlight: MAX_RPC_IN_FLIGHT, sockets: MAX_SOCKETS,
   heldBytes: MAX_HELD_BYTES, proofMs: PROOF_MS,
 };
+const DEVICES_KEPT_MS = 1_000;
 interface Expected { memberId?: string; mode?: 'session' | 'pair'; inviteId?: string; /** The address of a connection over the fixed port. */ local?: string }
 const ROSTER_LOW_WATER = 1024 * 1024;
 const REFUSAL_LINGER_MS = 1_000;
@@ -127,6 +128,7 @@ export class BrowserSessionServer {
   readonly #sessions = new Set<ServerSession>();
   readonly #windows = new Map<string, UnlockWindow>();
   readonly #unsubscribe: () => void;
+  #devices: { at: number; ids: readonly string[] } | undefined;
   #closed = false;
 
   constructor(authority: BrowserSessionAuthority, application: BrowserSessionApplication, options: {
@@ -173,6 +175,17 @@ export class BrowserSessionServer {
     if (this.#closed || !from.memberId || unproven.length >= this.#limits.localUnproven
       || unproven.filter(session => session.local === from.address).length >= this.#limits.localUnprovenPerAddress) return this.#turnAway(carrier);
     this.#start(carrier, { mode: 'session', memberId: from.memberId, local: from.address });
+  }
+
+  /** The devices that may have a session here now. Kept for a moment, since every knock at the fixed port asks for them. */
+  devices(): readonly string[] {
+    const at = this.#monotonic();
+    if (this.#devices && at - this.#devices.at < DEVICES_KEPT_MS) return this.#devices.ids;
+    const snapshot = this.#closed ? null : this.servingSnapshot();
+    const ids = snapshot?.browserDevices && snapshot.leaseUntil > this.now()
+      ? snapshot.members.filter(member => activeDevice(snapshot, member.id)).map(member => member.id) : [];
+    this.#devices = { at, ids };
+    return ids;
   }
 
   #start(carrier: ByteCarrier, expect: Expected) {
@@ -313,6 +326,7 @@ export class BrowserSessionServer {
   }
 
   #membershipChanged() {
+    this.#devices = undefined;
     if (this.#closed) return;
     const snapshot = this.servingSnapshot();
     const writer = (() => { try { return this.#authority.isWriter(); } catch { return false; } })();

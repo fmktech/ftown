@@ -15,6 +15,13 @@ import {
 } from './pq/session-client.js';
 import { encodeMessage, type PasskeyAssertion, type RpcPath } from './pq/session-protocol.js';
 import { waitUntil } from '../wait-until.test.js';
+import { PeerConnection, cleanup, type DataChannel } from 'node-datachannel';
+import { AddressedListener } from '../direct-transport/addressed-listener.js';
+import { loadOrCreateDtlsIdentity } from '../direct-transport/dtls-identity.js';
+import { freePort } from '../free-port.test.js';
+import { carryLocal } from './browser-rtc.js';
+import { openLocalDoor } from './local-door.js';
+import { localName } from './local-way.js';
 
 const wasmDir = new URL('../../../ui/wasm/ftown-tls/', import.meta.url);
 const { loadFtownTls } = await import(new URL('ftown-tls.node.mjs', wasmDir).href);
@@ -26,7 +33,7 @@ const newId = () => randomBytes(32).toString('base64url');
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 const dirs: string[] = [];
-after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
+after(() => { cleanup(); for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 async function identity() {
   const dir = mkdtempSync(join(tmpdir(), 'ftown-browser-session-'));
   dirs.push(dir);
@@ -1014,4 +1021,59 @@ test('local: a removal ends the standing session, and so does the end of the lea
   await other.session.ping();
   f.snap = { ...f.snap, leaseUntil: 1 } as WorkspaceSnapshot;
   await assert.rejects(connect(f, knock(f, f.b)).session, /refused/);
+});
+
+/** The whole way with real packets: a computer with its fixed port, and a page that knows address, port, fingerprint and ticket. */
+async function realDoor(t: test.TestContext, f: Fixture) {
+  const dir = mkdtempSync(join(tmpdir(), 'ftown-local-door-'));
+  dirs.push(dir);
+  const dtls = loadOrCreateDtlsIdentity(dir), port = await freePort();
+  const listener = new AddressedListener({ port, identity: dtls, log: () => {}, adopt: () => false });
+  t.after(() => listener.stop());
+  const door = openLocalDoor(dir, listener, () => f.server);
+  async function dial(ticket: string): Promise<ByteCarrier> {
+    const pc = new PeerConnection('page', { iceServers: [], bindAddress: '127.0.0.1', disableAutoNegotiation: true });
+    t.after(() => pc.close());
+    const channel: DataChannel = pc.createDataChannel('', { negotiated: true, id: 0 });
+    const offer = await new Promise<string>(resolve => { pc.onLocalDescription(sdp => resolve(sdp)); pc.setLocalDescription('offer'); });
+    const name = localName(ticket, /a=ice-ufrag:(\S+)/.exec(offer)![1], /a=ice-pwd:(\S+)/.exec(offer)![1]);
+    return new Promise((resolve, reject) => {
+      carryLocal(pc, channel, { openMs: 3_000, onCarrier: resolve, onEnd: () => reject(new Error('not let in')) });
+      pc.setRemoteDescription(['v=0', 'o=- 0 0 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=ice-lite', `m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`,
+        'c=IN IP4 127.0.0.1', 'a=mid:0', 'a=setup:passive', `a=ice-ufrag:${name}`, `a=ice-pwd:${name}`, `a=fingerprint:sha-256 ${dtls.fingerprint}`,
+        'a=sctp-port:5000', 'a=max-message-size:262144', `a=candidate:1 1 UDP 1 127.0.0.1 ${port} typ host`, 'a=end-of-candidates', ''].join('\r\n'), 'answer');
+    });
+  }
+  const session = async (who = f.a, ticket = door.ticket(who.id)!) => connectBrowserSession({ tls: lib, carrier: await dial(ticket), hooks, workspaceId: f.workspaceId,
+    bridge: { memberId: f.bridgeId, spki: bridgeIdentity.spki, certSha256: bridgeIdentity.certSha256 },
+    device: { memberId: who.id, accountId: f.account, sign: async message => new Uint8Array(sign(null, message, who.privateKey)) },
+    view: { generation: 1, revision: 3, head: f.snap.head }, timeoutMs: 8_000 });
+  return { door, dial, session, dir, listener };
+}
+
+test('local, real packets: a page gets its session with no signaling, unlocks it and works', { timeout: 30_000 }, async t => {
+  const f = fixture(), { session } = await realDoor(t, f);
+  const s = await session();
+  await s.unlock(unlockWith(f.pk));
+  assert.deepEqual(await s.rpc('envelope', { big: 'x'.repeat(100_000) }), { status: 200, body: { echo: { big: 'x'.repeat(100_000) } } });
+  s.close();
+  await waitUntil(() => f.server.sessions() === 0);
+});
+
+test('local, real packets: no connection without a ticket of this computer, with the ticket of a removed device or of another device', { timeout: 30_000 }, async t => {
+  const f = fixture(), { door, dial, session } = await realDoor(t, f);
+  assert.equal(door.ticket(device().id), null);
+  await assert.rejects(dial(randomBytes(32).toString('base64').replace(/=/g, '')), /not let in/);
+  // Two devices exchange their tickets: the door opens, the session does not.
+  await assert.rejects(session(f.a, door.ticket(f.b.id)!), /refused/);
+  const ticket = door.ticket(f.a.id)!;
+  f.snap = { ...f.snap, revoked: [f.a.id] } as WorkspaceSnapshot; f.fire();
+  assert.equal(door.ticket(f.a.id), null);
+  await assert.rejects(dial(ticket), /not let in/);
+  assert.equal(f.server.sessions(), 0);
+});
+
+test('local, real packets: the ticket still works after a restart of the computer', { timeout: 30_000 }, async t => {
+  const f = fixture(), { door, dir, listener } = await realDoor(t, f);
+  assert.equal(openLocalDoor(dir, listener, () => f.server).ticket(f.a.id), door.ticket(f.a.id));
 });

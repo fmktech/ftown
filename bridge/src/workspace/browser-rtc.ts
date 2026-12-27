@@ -5,7 +5,7 @@
  */
 import { PeerConnection, type DataChannel } from 'node-datachannel';
 import { STUN_SERVERS } from '../direct-transport/contract.js';
-import { closeChannel, retainReceivedChannel } from '../webrtc-channels.js';
+import { closeChannel, retainChannel, retainReceivedChannel } from '../webrtc-channels.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
 
@@ -123,6 +123,35 @@ class DirectCarrier implements ByteCarrier {
       this.#low.push(wake);
     });
   }
+}
+
+/** The channel of a connection over the fixed port as a carrier. `end` closes the connection; it ends by itself when nothing opens it in time. */
+export function carryLocal(pc: Pick<PeerConnection, 'onStateChange' | 'close'>, dc: DataChannel, options: { openMs: number; onCarrier(carrier: ByteCarrier): void; onEnd(): void }): { end(): void } {
+  let ended = false, taken = false;
+  const end = (error?: Error) => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(timer);
+    carrier.ended(error);
+    closeChannel(dc);
+    try { pc.close(); } catch { /* Already closed. */ }
+    options.onEnd();
+  };
+  const timer = setTimeout(() => end(new Error('Browser session channel did not open')), options.openMs);
+  timer.unref?.();
+  const carrier = new DirectCarrier(dc, () => end());
+  retainChannel(dc, () => end());
+  dc.onError(() => end(new Error('Browser session channel failed')));
+  pc.onStateChange(state => { if (state === 'failed' || state === 'closed') end(); });
+  const open = () => {
+    if (ended || taken) return;
+    taken = true;
+    clearTimeout(timer);
+    try { options.onCarrier(carrier); } catch { end(); }
+  };
+  dc.onOpen(open);
+  if (dc.isOpen()) open();
+  return { end: () => end() };
 }
 
 export function createBrowserRtcAnswerer(options: BrowserRtcOptions): BrowserRtcAnswerer {
