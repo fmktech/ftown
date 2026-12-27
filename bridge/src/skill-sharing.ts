@@ -1017,9 +1017,9 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     }
     return lines.sort().join('\n');
   }
-  async function lookAt(name: string): Promise<{ tree?: SkillTree; refused?: string }> {
+  async function lookAt(name: string): Promise<{ tree?: SkillTree; refused?: string; gone?: true }> {
     const own = sharedFolder(home, name);
-    if (!await exists(own)) return { refused: 'Its shared copy is gone. Share it again with --from and a folder that has it; backups are in ' + shown(backupFolder(home)) };
+    if (!await exists(own)) return { gone: true, refused: 'Its shared copy is gone. Share it again with --from and a folder that has it; backups are in ' + shown(backupFolder(home)) };
     const stamp = await stampOf(own);
     const known = looks.get(name);
     if (known?.stamp === stamp) return known;
@@ -1030,7 +1030,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     return found;
   }
 
-  async function current(edited: 'settled' | 'now' | 'look' = 'settled'): Promise<Pick<SkillListing, 'place' | 'skills' | 'problems'>> {
+  /** `tries`: a change by ftown itself moves the folder aside and puts the new one there. Then it is not gone: this looks again when that change has ended. */
+  async function current(edited: 'settled' | 'now' | 'look' = 'settled', tries = 3): Promise<Pick<SkillListing, 'place' | 'skills' | 'problems'>> {
     // Most computers sync nothing: leave no trace there.
     if (!await exists(recordPath(home))) return { place: null, skills: [], problems: [] };
     let record = await readRecord(home);
@@ -1040,7 +1041,13 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     for (const name of Object.keys(record.sync ?? {})) {
       const synced = syncedAs(record, name)!;
       if (synced.state !== 'shared') continue;
-      const { tree, refused } = await lookAt(name);
+      // It can also go while it is read. `look` takes no lock: a clean-up asks with it while it holds the lock.
+      const mayWait = edited !== 'look' && tries > 0;
+      const { tree, refused, gone } = await lookAt(name).catch((error): Awaited<ReturnType<typeof lookAt>> => { if (mayWait && code(error) === 'ENOENT') return { gone: true }; throw error; });
+      if (gone && mayWait && (refused === undefined || await exists(journalPath(home)) || (await readRecord(home)).operation !== record.operation)) {
+        await exclusively(async () => {});
+        return current(edited, tries - 1);
+      }
       if (refused !== undefined) { problems.push({ name, kind: 'refused', text: refused }); continue; }
       const hash = syncHash(tree!);
       if (hash === synced.hash) { resting.delete(name); continue; }

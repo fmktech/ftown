@@ -922,3 +922,48 @@ test('what two computers say at the same time is kept in the order it was heard:
   assert.deepEqual(done, writes, 'one after the other');
   await rounds();
 });
+
+/** A is held where its old folder is aside and the new one not yet there, and `ask` is what somebody asks it meanwhile. Gives back what A had then. */
+async function whileItSwitches(t: TestContext, reading: boolean, ask: (net: Awaited<ReturnType<typeof network>>, round: Promise<unknown>) => Promise<unknown>): Promise<{ net: Awaited<ReturnType<typeof network>>; done: Promise<unknown>; go: () => void }> {
+  const net = await network(t, 'A', 'B', 'C'), { A, C, hooks, rounds } = net, own = join(A.home, '.ftown/shared-skills/pdf');
+  await A.write('.claude/skills/pdf/SKILL.md', skill('one'));
+  await A.share('all');
+  await rounds();
+  const point = () => { let reached!: () => void; const at = new Promise<void>(resolve => { reached = resolve; }); return { at, reached }; };
+  const switching = point(), looking = point(), aside = point(), gate = point(), real = files.readdir;
+  let armed = false;
+  // A look at the skill has begun when the folder goes.
+  const mock = t.mock.method(files, 'readdir', async (...args: Parameters<typeof real>) => { if (armed && String(args[0]) === own) { armed = false; looking.reached(); await aside.at; } return real(...args); });
+  syncBuiltinESMExports();
+  t.after(() => { gate.reached(); aside.reached(); mock.mock.restore(); syncBuiltinESMExports(); });
+  hooks.step = async (id, step) => {
+    if (id !== 'A') return;
+    if (step === 'switching') { switching.reached(); if (reading) { armed = true; await looking.at; } }
+    if (step === 'aside') { aside.reached(); await gate.at; }
+  };
+  await C.edit('two');
+  const round = C.now();
+  await (reading ? switching : aside).at;
+  const done = ask(net, round);
+  await aside.at;
+  assert.equal(await A.has(), null);
+  return { net, done: Promise.all([done, round]).then(([answer]) => answer), go: gate.reached };
+}
+/** `waits` when it has not ended while a lot of other work got its turn. */
+const early = (done: Promise<unknown>) => Promise.race([done.then(answer => JSON.stringify(answer), error => `failed: ${error.message}`), new Promise(resolve => { let turns = 0; const next = () => { if (++turns < 20_000) setImmediate(next); else resolve('waits'); }; next(); })]);
+for (const reading of [true, false]) test(`asked for its list while ftown itself puts a new version there, a computer waits for that instead of missing the folder (${reading ? 'while it reads it' : 'before it reads it'})`, async t => {
+  const { net, done, go } = await whileItSwitches(t, reading, ({ A }) => A.serve('C', { action: 'list' }));
+  const then = await early(done);
+  go();
+  assert.equal(then, 'waits');
+  assert.deepEqual((await done as { problems: unknown[] }).problems, []);
+  assert.equal(await net.A.has(), 'two');
+});
+test('a round does not end while another computer still puts there what it was told of', async t => {
+  const { net, done, go } = await whileItSwitches(t, true, (_net, round) => round);
+  const then = await early(done);
+  go();
+  assert.equal(then, 'waits');
+  await done;
+  assert.equal(await net.A.has(), 'two');
+});
