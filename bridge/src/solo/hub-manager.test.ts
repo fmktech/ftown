@@ -350,6 +350,19 @@ describe('ensureHubBinary', () => {
     );
   });
 
+  it('a refused download is tried again, a wrong checksum is not', async () => {
+    const dir = tmpDir('ensure-again'), archive = buildFixtureArchive(dir);
+    const digests = { [resolvePlatformTriple()]: createHash('sha256').update(archive).digest('hex') };
+    for (const [good, tries] of [[true, 2], [false, 2]] as const) {
+      let asked = 0;
+      const dataDir = tmpDir('ensure-again-data');
+      const fetchImpl = async (): Promise<Response> => ++asked === 1 ? new Response(null, { status: 403 }) : new Response(new Uint8Array(good ? archive : archive.subarray(1)));
+      const done = ensureHubBinary({ dataDir, version: 'v9.9.9', fetchImpl, digests, pause: async () => {} });
+      if (good) assert.ok(existsSync(await done)); else await assert.rejects(done, /checksum mismatch/);
+      assert.equal(asked, tries);
+    }
+  });
+
   it('rejects non-200 downloads', async () => {
     const dir = tmpDir('ensure-httpfail');
     const fetchImpl = async (): Promise<Response> => new Response(null, { status: 404 });

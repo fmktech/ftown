@@ -35,6 +35,7 @@ import { promisify } from 'node:util';
 import type { ChildProcess } from 'node:child_process';
 import type { Dirent } from 'node:fs';
 import { PANEL_BUNDLE_URL_TEMPLATE } from './contract.js';
+import { download } from './download.js';
 
 const execFileP = promisify(execFile);
 
@@ -114,6 +115,8 @@ export interface EnsurePanelBundleOptions {
   version: string;
   /** Injectable fetch (tests run offline). Defaults to global fetch. */
   fetchImpl?: typeof fetch;
+  /** Between the tries of a download; tests do not wait. */
+  pause?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -127,7 +130,6 @@ export interface EnsurePanelBundleOptions {
  */
 export async function ensurePanelBundle(opts: EnsurePanelBundleOptions): Promise<string> {
   assertSafeVersion(opts.version);
-  const doFetch = opts.fetchImpl ?? fetch;
   const versionDir = path.join(opts.dataDir, 'solo', 'panel', opts.version);
   const marker = path.join(versionDir, '.ok');
 
@@ -140,17 +142,10 @@ export async function ensurePanelBundle(opts: EnsurePanelBundleOptions): Promise
     await assertContained(opts.dataDir, versionDir, opts.version);
 
     const url = panelBundleUrl(opts.version);
-    const bundleRes = await doFetch(url);
-    if (!bundleRes.ok) {
-      throw new PanelBundleError(`panel bundle download failed: HTTP ${bundleRes.status} for ${url}`);
-    }
-    const bytes = Buffer.from(await bundleRes.arrayBuffer());
-
-    const sidecarRes = await doFetch(`${url}.sha256`);
-    if (!sidecarRes.ok) {
-      throw new ChecksumError(`panel bundle checksum sidecar download failed: HTTP ${sidecarRes.status}`);
-    }
-    const expected = (await sidecarRes.text()).trim().toLowerCase();
+    const { fetchImpl, pause } = opts;
+    const bytes = await download(url, { what: 'panel bundle', failed: message => new PanelBundleError(message), fetchImpl, pause });
+    const sidecar = await download(`${url}.sha256`, { what: 'panel bundle checksum', failed: message => new ChecksumError(message), fetchImpl, pause });
+    const expected = sidecar.toString('utf8').trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(expected)) {
       throw new ChecksumError('panel bundle checksum sidecar is malformed (expected 64 hex chars)');
     }

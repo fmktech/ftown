@@ -29,6 +29,7 @@ import {
   HUB_JWT_AUDIENCE,
   HUB_NAMESPACES,
 } from './contract.js';
+import { download } from './download.js';
 
 const execFile = promisify(execFileCb);
 
@@ -120,6 +121,9 @@ export interface EnsureHubBinaryOptions {
   dataDir: string;
   version?: string;
   fetchImpl?: FetchLike;
+  signal?: AbortSignal;
+  /** Between the tries of a download; tests do not wait. */
+  pause?: (ms: number) => Promise<void>;
   /**
    * Test seam overriding the embedded digest map. Production callers MUST
    * leave it unset so verification stays pinned to contract CENTRIFUGO_SHA256.
@@ -216,13 +220,9 @@ export async function ensureHubBinary(opts: EnsureHubBinaryOptions): Promise<str
     return target;
   }
 
-  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
-  const url = assetUrl(version, triple);
-  const res = await fetchImpl(url);
-  if (!res.ok) {
-    throw new ChecksumError(`hub binary download failed: HTTP ${res.status} from ${url}`);
-  }
-  const archive = Buffer.from(await res.arrayBuffer());
+  const archive = await download(assetUrl(version, triple), {
+    what: 'hub binary', failed: message => new ChecksumError(message), fetchImpl: opts.fetchImpl, pause: opts.pause, signal: opts.signal,
+  });
   const actualSha = sha256Hex(archive);
   if (actualSha !== expectedSha) {
     // S6: mismatch aborts BEFORE any extraction — nothing is ever unpacked or run.

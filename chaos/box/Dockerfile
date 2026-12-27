@@ -27,7 +27,7 @@ RUN set -eu; \
     ver=$(sed -n "s/^export const CENTRIFUGO_VERSION = '\(v[^']*\)';/\1/p" /tmp/contract.ts); \
     sha=$(sed -n "s/^ *'linux-amd64': '\([0-9a-f]\{64\}\)',/\1/p" /tmp/contract.ts); \
     test -n "$ver" && test -n "$sha"; \
-    curl -fsSL -o /tmp/hub.tgz "https://github.com/centrifugal/centrifugo/releases/download/${ver}/centrifugo_${ver#v}_linux_amd64.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors -o /tmp/hub.tgz "https://github.com/centrifugal/centrifugo/releases/download/${ver}/centrifugo_${ver#v}_linux_amd64.tar.gz"; \
     echo "${sha}  /tmp/hub.tgz" | sha256sum -c -; \
     mkdir -p /opt/chaos-seed/hub /tmp/x; tar -xzf /tmp/hub.tgz -C /tmp/x; \
     install -m 0755 /tmp/x/centrifugo "/opt/chaos-seed/hub/centrifugo-${ver}"; \
