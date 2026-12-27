@@ -35,12 +35,13 @@ class Line {
   replies: Array<() => void> = [];
   readonly inputs = new PeerInputs(reply => { this.replies.push(reply); this.put({ kind: 'ping' }); }, message => this.put(message));
   readonly api: TerminalTransportApi;
+  setMode!: (mode: 'connecting' | 'local') => void;
   /** The connection under it can be replaced by a faster one, while the old one goes on for some time. */
   next: Line = this;
   constructor(readonly computer: Computer) {
     this.api = { subscribeTerminal: (_s: string, _b: string, handlers: TerminalDataHandlers) => { this.next.wake(handlers); return () => this.next.put({ kind: 'detach', sessionId: S }); },
       sendInput: (id: string, data: string, typed?: boolean) => { if (!this.next.closed) this.next.inputs.input(id, data, typed); }, sendResize() {}, dispose: () => { this.close(); this.next.close(); }, getMode: () => 'local', getFallbackReason: () => null,
-      inputSettled: () => this.next.inputs.settled(), outputSettled: () => new Promise<boolean>(done => { this.next.replies.push(() => done(true)); this.next.put({ kind: 'ping' }); }), onModeChange: () => () => {}, onBridgeReachabilityChange: () => () => {}, getDirectlyReachableBridgeIds: () => [B], onDirectCommandBridgesChange: () => () => {} } as unknown as TerminalTransportApi;
+      inputSettled: () => this.next.inputs.settled(), outputSettled: () => new Promise<boolean>(done => { this.next.replies.push(() => done(true)); this.next.put({ kind: 'ping' }); }), onModeChange: (cb: (id: string, mode: 'connecting' | 'local') => void) => { this.setMode = mode => cb(S, mode); return () => {}; }, onBridgeReachabilityChange: () => () => {}, getDirectlyReachableBridgeIds: () => [B], onDirectCommandBridgesChange: () => () => {} } as unknown as TerminalTransportApi;
   }
   /** Attaches again, as after the page was in the background. */
   wake(handlers = this.handlers!) { this.handlers = handlers; this.inputs.attach(S, handlers); }
@@ -514,9 +515,106 @@ it('the same over a line that opened after the return and has not answered yet',
   router.remove(B); type('s'); expect(two.toComputer.some(message => message.kind === 'input')).toBe(false); connect().both(); expect(computer.typed.join('')).toBe('als'); expect(told()).toEqual([]);
 });
 
-it('a computer that does not number input gets nothing after a return until it has answered', async () => {
-  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('l', 's'); one.both(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'holding', characters: 2 });
-  router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both(); expect(computer.typed).toEqual(['l', 's']); expect([view, told()]).toEqual([null, []]);
+it('a computer that does not number input gets text after a return as soon as it has answered, whatever its screen shows', async () => {
+  computer.numbers = false; computer.screen = null; const one = connect(); one.both();
+  for (let i = 1; i <= 5; i++) {
+    computer.typed = []; router.setSilent(B, true, true); type('l', 's'); one.up(); expect(computer.typed).toEqual([]); expect(view).toBeNull();
+    one.handlers!.onOutput(`an agent works ${i}\r\n`); type('\r');
+    router.setSilent(B, false); one.up(); expect(computer.typed.join('')).toBe('ls\r'); one.both(); type('x'); one.up(); expect(computer.typed.join('')).toBe('ls\rx');
+    await vi.advanceTimersByTimeAsync(0); one.both(); await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(router.heldText(S)).toBe(''); expect(told()).toEqual([]);
+});
+
+it.each([['Esc', '\x1b'], ['Ctrl-C', '\x03'], ['Ctrl-D', '\x04'], ['Ctrl-Z', '\x1a'], ['Ctrl-\\', '\x1c']])('a computer that does not number input gets a stop key at once after a return, each time: %s', async (_name, key) => {
+  computer.numbers = false; const one = connect(); one.both();
+  for (let i = 1; i <= 5; i++) {
+    router.setSilent(B, true, true); type(key); one.up(); expect(computer.typed).toHaveLength(i); expect(view).toBeNull();
+    if (i % 2) { router.setSilent(B, true, true); type(key); one.up(); expect(computer.typed.splice(i)).toEqual([key]); } // back once more before the answer
+    one.both(); router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both();
+  }
+  expect(computer.typed).toEqual(Array(5).fill(key)); expect([view, told()]).toEqual([null, []]);
+});
+
+it('a stop key does not pass text that is held, it goes with it', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('\x1b'); type('l', 's'); type('\x03'); one.up();
+  expect(computer.typed).toEqual(['\x1b']); router.setSilent(B, false); one.up(); expect(computer.typed.join('')).toBe('\x1bls\x03'); expect([view, told()]).toEqual([null, []]);
+});
+
+it('a stop key and text wait behind text that waited before the return', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.remove(B); type('l'); computer.screen = 'another'; const two = connect(); two.both(); expect(view).toMatchObject({ state: 'waiting', characters: 1 });
+  router.setSilent(B, true, true); type('\x03'); type('s'); two.up(); expect(computer.typed).toEqual([]);
+  router.setSilent(B, false); two.both(); await vi.advanceTimersByTimeAsync(0); two.both(); expect(computer.typed).toEqual([]);
+  while (view) router.sendHeld(S); two.up(); expect(computer.typed.join('')).toBe('l\x03s');
+});
+
+/** What ends the trust in a line on which text was typed after a return. */
+const against: Array<[string, () => void]> = [
+  ['it is known to be silent', () => { router.setSilent(B, true); }],
+  ['it ended', () => { router.remove(B); }],
+];
+it.each(against)('text typed after a return is told once %s, and goes by itself only to the same screen', async (_name, end) => {
+  for (const other of [false, true]) {
+    computer = new Computer(); computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('l', 's'); expect(view).toBeNull();
+    end(); expect(view).toMatchObject({ state: 'holding', characters: 2 });
+    if (other) computer.screen = 'another'; const two = connect(); two.both(); await vi.advanceTimersByTimeAsync(0); two.both();
+    expect(computer.typed.join('')).toBe(other ? '' : 'ls'); expect(view?.state).toBe(other ? 'waiting' : undefined); router.discardHeld(S); router.remove(B);
+  }
+});
+it.each(against)('text with a stop key in it, or typed before the screen changed, waits once %s', async (_name, end) => {
+  for (const kind of ['stop key', 'screen']) {
+    computer = new Computer(); computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('l');
+    if (kind === 'stop key') type('\x03'); else { one.handlers!.onOutput('more'); one.handlers!.onScreen('$ '); }
+    end(); expect(view).toMatchObject({ state: 'waiting' }); const two = connect(); two.both(); expect(computer.typed).toEqual([]); router.discardHeld(S); router.remove(B);
+  }
+});
+
+it('an answer after the longest time of holding does not send text by itself any more', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('l'); await vi.advanceTimersByTimeAsync(HOLD_MS - 1); expect(view).toBeNull();
+  vi.setSystemTime(Date.now() + 1); router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 1 });
+});
+
+it('a line that was known to be silent before the return is compared as before', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true); type('l'); router.setSilent(B, true, true); type('s'); expect(view).toMatchObject({ state: 'holding', characters: 2 });
+  one.handlers!.onOutput('more'); router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting' });
+});
+
+it('another terminal on the page, or one whose own connection ended, does not send what was typed after a return', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('l'); one.setMode('connecting');
+  expect(view).toMatchObject({ state: 'holding' }); router.setSilent(B, false); one.up(); expect(computer.typed).toEqual([]);
+});
+
+it('text typed after a return while the connection changes as planned goes by itself, once and in order', async () => {
+  computer.numbers = false; computer.screen = null; const one = connect(); one.both(); let two: Line | undefined;
+  const change = router.handover(B, () => { two = connect(); }); one.both(); await vi.advanceTimersByTimeAsync(0); type('l'); router.setSilent(B, true, true); type('s'); router.setSilent(B, false); type('\r');
+  for (let i = 0; i < 4; i++) { one.both(); two?.both(); await vi.advanceTimersByTimeAsync(0); }
+  await change; two!.both(); expect(computer.typed.join('')).toBe('ls\r'); expect([view, told()]).toEqual([null, []]);
+});
+
+it.each([['an arrow key', '\x1b[A'], ['Alt and a letter', '\x1bb'], ['a paste with Esc in it', 'a\x1b']])('only a stop key alone goes at once after a return: %s', (_name, keys) => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type(keys); one.up(); expect(computer.typed).toEqual([]); expect(router.heldText(S)).toBe(keys);
+});
+
+it('a stop key that went into a dead line after a return is told, and the text after it waits for the person', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('\x1b'); type('l', 's'); expect(told()).toEqual([]);
+  router.remove(B); expect(told()).toEqual(['lost']); const two = connect(); two.both(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 2 });
+});
+
+it('a stop key is held when the line is known to be silent, or was so before the return, or was not ready yet', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); router.setSilent(B, true); type('\x1b'); one.up(); expect(computer.typed).toEqual([]);
+  router.discardHeld(S); router.setSilent(B, true, true); type('\x1b'); one.up(); expect(computer.typed).toEqual([]);
+  router.discardHeld(S); router.remove(B); const two = connect(); two.up(); router.setSilent(B, true, true); type('\x1b'); two.up(); expect(computer.typed).toEqual([]);
+});
+
+it('a stop key is held on a line that fell silent while the person looked at it', () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true); type('\x1b'); one.up(); expect(computer.typed).toEqual([]); expect(view).toMatchObject({ key: 'Esc' });
+});
+
+it('a stop key pressed after a return while the connection changes as planned goes by itself, once', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); let two: Line | undefined;
+  const change = router.handover(B, () => { two = connect(); }); type('\x1b');
+  for (let i = 0; i < 4; i++) { one.both(); two?.both(); await vi.advanceTimersByTimeAsync(0); }
+  await change; two!.both(); expect(computer.typed).toEqual(['\x1b']); expect([view, told()]).toEqual([null, []]);
 });
 
 it('holds after a return as soon as the browser itself reports the line as silent', () => {
@@ -533,4 +631,11 @@ it('knows after each attach whether the computer numbers input: an older one, or
 
 it('a terminal of another computer does not decide it', () => {
   router.showTerminal('other', 'b2', { ...terminal, heldInput() {} }); const one = connect(); one.both(); router.setSilent(B, true, true); type('\x03'); one.both(); expect(computer.typed).toEqual(['\x03']);
+});
+
+it('the trust of an earlier return does not last: input a lost line gives back waits before another question', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('a'); router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both();
+  router.remove(B); computer = new Computer(); const two = connect(); two.both(); // updated meanwhile: now it numbers
+  type('y', '\r'); router.remove(B); computer.screen = 'Delete all? '; const three = connect(); three.both(); await vi.advanceTimersByTimeAsync(0); three.both();
+  expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 2 });
 });

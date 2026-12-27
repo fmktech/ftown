@@ -278,3 +278,56 @@ it("leaves the rest to the person when such a silence lasts longer than the chan
   next.handlers.onScreen("question 1"); router.setSilent("b", false); next.settled[0](true); await vi.advanceTimersByTimeAsync(0); term.draw();
   expect(next.sent).toEqual([]); expect(term.events).toContain("unsent"); expect(term.view).toMatchObject({ state: "waiting", characters: 1 });
 });
+
+/** The line falls silent during a planned change: keys typed before that wait for the new connection, keys typed after it are held. */
+async function silenceInAChange(screen: string, before: () => void, after: () => void) {
+  const next = connection(); let settle!: (value: boolean) => void, calls = 0;
+  Object.assign(first.api, { inputSettled: () => calls++ ? new Promise<boolean>(done => { settle = done; }) : Promise.resolve(true) });
+  const change = router.handover("b", () => { router.add("b", next.api); }); await vi.advanceTimersByTimeAsync(0);
+  before(); router.setSilent("b", true); after();
+  settle(true); await vi.advanceTimersByTimeAsync(0); await change;
+  next.handlers.onScreen(screen); term.draw(); await vi.advanceTimersByTimeAsync(0); term.draw();
+  return next;
+}
+
+it("keys typed before and after a silence in a planned change keep their order on the same screen", async () => {
+  const next = await silenceInAChange("question 1", () => type("l"), () => type("s", "\r"));
+  expect([first.sent, next.sent]).toEqual([[], ["l", "s", "\r"]]); expect(term.view).toBeNull(); expect(term.events).not.toContain("unsent");
+});
+
+it("on another screen they wait together, in that order", async () => {
+  const next = await silenceInAChange("question 2", () => type("l"), () => type("s"));
+  expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("ls"); router.sendHeld("s"); expect(next.sent.join("")).toBe("ls");
+});
+
+it("a stop key pressed after a return, in a planned change, stays before the text typed after it", async () => {
+  const next = await silenceInAChange("question 1", () => { router.setSilent("b", true, true); type("\x03"); }, () => type("l"));
+  expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("\x03l"); expect(term.view).toMatchObject({ state: "waiting", key: "Ctrl-C" });
+});
+
+it.each(["late", "no longer usable"])("keeps the order when a planned change is given up during a silence: %s", async kind => {
+  let settle!: (value: boolean) => void, calls = 0, usable = true;
+  Object.assign(first.api, { inputSettled: () => calls++ ? new Promise<boolean>(done => { settle = done; }) : Promise.resolve(true) });
+  void router.handover("b", () => { throw new Error("must not change"); }, () => usable); await vi.advanceTimersByTimeAsync(0);
+  type("l"); router.setSilent("b", true); type("s", "\r");
+  if (kind === "late") await vi.advanceTimersByTimeAsync(HANDOVER_MS); else { usable = false; settle(true); await vi.advanceTimersByTimeAsync(0); }
+  router.setSilent("b", false); first.settled.at(-1)!(true); await vi.advanceTimersByTimeAsync(0); term.draw(); usable = false;
+  expect(first.sent).toEqual(["l", "s", "\r"]); expect(term.view).toBeNull();
+});
+
+it("keys typed on two different screens do not go by themselves when the first one comes back", async () => {
+  const next = await silenceInAChange("question 1", () => { type("l"); first.handlers.onOutput(", another one"); term.draw(); }, () => type("y"));
+  expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("ly"); expect(term.view?.state).toBe("waiting");
+});
+
+it.each([true, false])("what was typed after a return does not go by itself when the page shows the terminal anew before the answer, the old one gone first: %s", async old => {
+  router.setSilent("b", true, true); type("l"); expect(term.view).toBeNull();
+  if (old) term.close(); const again = page(router); if (!old) term.close(); router.setSilent("b", false); await vi.advanceTimersByTimeAsync(0);
+  expect(first.sent).toEqual([]); first.handlers.onScreen("question 2"); again.draw(); first.settled.at(-1)!(true); await vi.advanceTimersByTimeAsync(0); again.draw();
+  expect(first.sent).toEqual([]); expect(again.view?.state).toBe("waiting");
+});
+
+it("goes on at the answer even if the screen moved, and keeps going while the page reads it", async () => {
+  router.setSilent("b", true, true); type("l"); first.handlers.onOutput("."); term.draw(); router.setSilent("b", false); type("s");
+  expect(first.sent).toEqual(["l", "s"]); first.settled.at(-1)!(true); await vi.advanceTimersByTimeAsync(0); term.draw(); type("\r"); expect(first.sent).toEqual(["l", "s", "\r"]); expect(term.view).toBeNull();
+});

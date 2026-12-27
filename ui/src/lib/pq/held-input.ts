@@ -15,6 +15,7 @@ const LOOK_MS = 5_000;
  * nobody can say what they would hit, and a command before one must not run without the key that was to stop it.
  */
 const STOP_KEYS: ReadonlyMap<string, string> = new Map([['\x03', 'Ctrl-C'], ['\x04', 'Ctrl-D'], ['\x1a', 'Ctrl-Z'], ['\x1c', 'Ctrl-\\'], ['\x1b', 'Esc']]);
+export const isStopKey = (data: string) => !!data && [...data].every(key => STOP_KEYS.has(key));
 
 /** What was typed without a gap: nothing typed in between went to the terminal, was lost or did not fit. */
 class Block {
@@ -39,7 +40,7 @@ class Block {
     if (!data) return;
     this.parts.push(data);
     this.size += data.length;
-    if ([...data].every(key => STOP_KEYS.has(key))) this.stopKey ??= STOP_KEYS.get(data[0]);
+    if (isStopKey(data)) this.stopKey ??= STOP_KEYS.get(data[0]);
     for (const key of data) {
       this.characters++;
       if (key === '\r' || (key === '\n' && this.last !== '\r')) this.breaks++;
@@ -60,6 +61,10 @@ export class HeldInput {
   private blocks: Block[] = [];
   private phase: 'idle' | 'holding' | 'waiting' = 'idle';
   private seen: string | null = null;
+  /** Held only until a line answers that probably never was away. Then neither the screen nor a stop key matters: the keys would have arrived anyway. */
+  private trusting = false;
+  /** The screen changed during that time. */
+  private moved = false;
   /** Earlier input was lost: what follows waits for the person. */
   private lost = false;
   private closed = false;
@@ -88,6 +93,9 @@ export class HeldInput {
     const [first, ...others] = this.blocks, later = others.reduce((sum, block) => sum + block.characters, 0);
     return { state: this.phase, characters: first.characters, ...(first.lines > 1 && { lines: first.lines }), ...(first.stopKey && { key: first.stopKey }), ...(later && { later }), ...(this.full && { full: true }) };
   }
+
+  /** Nothing to tell the person yet. */
+  get quiet(): boolean { return this.phase === 'holding' && this.trusting; }
 
   /** What the person asked to see or copy. */
   text(): string { this.look(); return this.blocks[0]?.parts.join('') ?? ''; }
@@ -131,14 +139,16 @@ export class HeldInput {
     this.blocks.splice(at, joins ? 1 : 0, block);
     if (!next) this.apart = cut;
     if (this.phase === 'waiting') { this.limit(Date.now() + FORGET_MS); this.report(); return true; }
+    const trusting = this.quiet;
     this.phase = 'holding'; this.seen = screen; this.until = since + HOLD_MS;
+    if (trusting && !cut && this.blocks.length === 1) { this.moved ||= person || screen === null; this.limit(this.until); this.report(); return true; }
     if (person || cut || this.blocks.length > 1 || this.lost || screen === null || block.stopKey) { this.wait(); return true; }
     this.limit(this.until); this.report();
     return true;
   }
 
-  /** False: the input is not held and has to be reported as not sent. */
-  add(data: string): boolean {
+  /** `trusting`: see there. False: the input is not held and has to be reported as not sent. */
+  add(data: string, trusting = false): boolean {
     this.look();
     if (this.closed || this.full) return false;
     if (this.phase === 'idle' && this.deps.screen() === null) return false;
@@ -155,6 +165,7 @@ export class HeldInput {
       this.seen = this.deps.screen();
       this.blocks = [this.create()]; this.apart = false;
       this.phase = this.lost ? 'waiting' : 'holding';
+      this.trusting = trusting; this.moved = false;
       if (this.phase === 'holding') this.limit(Date.now() + HOLD_MS);
     }
     this.append([data]);
@@ -174,7 +185,7 @@ export class HeldInput {
       if (at < this.blocks.length) { this.blocks.splice(at, 0, this.create(place).after(parts, place)); this.limit(Date.now() + FORGET_MS); this.report(); return true; }
       this.apart = true;
     } else {
-      this.seen = screen; this.phase = this.lost ? 'waiting' : 'holding';
+      this.seen = screen; this.phase = this.lost ? 'waiting' : 'holding'; this.trusting = false;
       this.blocks = [this.create()]; this.apart = false;
       if (this.phase === 'holding') this.limit(since + HOLD_MS);
     }
@@ -185,7 +196,24 @@ export class HeldInput {
   /** The terminal has drawn something. Any difference counts, also one that would be gone again later. */
   screenChanged(): void {
     this.look();
-    if (this.phase === 'holding' && this.deps.screen() !== this.seen) this.wait();
+    if (this.phase !== 'holding' || this.deps.screen() === this.seen) return;
+    if (this.trusting) this.moved = true; else this.wait();
+  }
+
+  /** Something speaks against the line: from here on it counts as one that was away. */
+  distrust(): void {
+    this.look();
+    if (!this.quiet) return;
+    this.screenChanged();
+    this.trusting = false;
+    if (this.moved || this.blocks[0].stopKey) this.wait(); else this.report();
+  }
+
+  /** The line has answered and was never away. */
+  answered(): void {
+    this.look();
+    this.lost = this.closed = false;
+    if (this.quiet) this.release();
   }
 
   /** The terminal takes input again and has drawn the whole new screen. */
@@ -204,7 +232,7 @@ export class HeldInput {
   /** The terminal, its session, the unlock or the computer's enrollment ended. */
   clear(): void {
     clearTimeout(this.timer);
-    this.blocks = []; this.seen = null; this.full = false;
+    this.blocks = []; this.seen = null; this.full = false; this.trusting = this.moved = false;
     if (this.phase === 'idle') return;
     this.phase = 'idle';
     this.report();
@@ -222,7 +250,7 @@ export class HeldInput {
   private append(parts: string[]): void {
     if (this.apart) { this.blocks.push(this.create()); this.apart = false; }
     for (const part of parts) this.blocks.at(-1)!.add(part);
-    if (this.phase === 'holding' && this.blocks[0].stopKey) { this.wait(); return; }
+    if (this.phase === 'holding' && !this.trusting && this.blocks[0].stopKey) { this.wait(); return; }
     if (this.phase === 'waiting') this.limit(Date.now() + FORGET_MS);
     this.report();
   }
@@ -243,7 +271,7 @@ export class HeldInput {
   }
 
   private wait(since = Date.now()): void {
-    this.phase = 'waiting'; this.seen = null;
+    this.phase = 'waiting'; this.seen = null; this.trusting = this.moved = false;
     this.limit(since + FORGET_MS);
     this.report();
   }
