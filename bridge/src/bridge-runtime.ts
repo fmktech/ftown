@@ -771,7 +771,8 @@ program
     partialStartup.push(() => loopbackServer.closeAll(), () => addressed?.listener.stop());
     if (process.env.FTOWN_DIRECT_ADDRESS !== '0') {
       try {
-        addressed = await startAddressedListener(dataDir, (pc, channel, pairId) => directPeers.adoptAddressed(pc, channel, pairId));
+        addressed = await startAddressedListener(dataDir, (pc, channel, pairId) => directPeers.adoptAddressed(pc, channel, pairId),
+          { drop: pairId => directPeers.teardown(pairId) });
         console.log(`[Bridge] Direct address listener on UDP port ${addressed.listener.port}`);
       } catch (err) {
         console.warn('[Bridge] Direct address listener unavailable:', err instanceof Error ? err.message : String(err));

@@ -47,7 +47,7 @@ export interface AddressedSetup {
  * restarts; if another program has taken it, a new one is chosen and remembered (browsers learn it the next time they ask).
  */
 export async function startAddressedListener(dataDir: string, adopt: AddressedListenerOptions['adopt'],
-  options: Pick<AddressedListenerOptions, 'muxFactory' | 'connectionFactory' | 'log'> & { interfaces?: () => ReturnType<typeof networkInterfaces> } = {}): Promise<AddressedSetup> {
+  options: Pick<AddressedListenerOptions, 'drop' | 'muxFactory' | 'connectionFactory' | 'log'> & { interfaces?: () => ReturnType<typeof networkInterfaces> } = {}): Promise<AddressedSetup> {
   const identity = loadOrCreateDtlsIdentity(dataDir);
   const portPath = join(dataDir, 'direct-udp-port');
   let port = 0;
