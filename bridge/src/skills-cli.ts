@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
-import { skillSides, skillGoesToLines, compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { isUnknownReach, skillSides, skillGoesToLines, compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
 import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, type Skill } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
@@ -14,7 +14,7 @@ export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-br
        ftown skills unshare <name> [--all]
        ftown skills remove <name> [--all | --copy <path>]
        ftown skills restore <name> --backup <id>
-       ftown skills pick <name> here|<peer> [--from <folder>]
+       ftown skills pick <name> here|<peer> [--from <folder>] [--harness a,b] [--account x,y]
        ftown skills sync
 
 list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state
@@ -30,7 +30,8 @@ unshare  Put a real copy back in every place that has the link. This computer st
 remove   Delete a skill: a shared one with its links, here or with --all on every computer that syncs it; any other one of
          yours from every folder of this computer, or only from the places --copy names. Of a link only the link goes
 restore  Put a skill that was not shared back where it was deleted; ftown skills backups shows the ids
-pick     After changes on two computers: keep the version here or that of the named computer, on all of them
+pick     After changes on two computers: keep the version here or that of the named computer, on all of them;
+         with "here" and --account or --harness it is chosen anew who gets it
 sync     Exchange changes with the other computers now; the bridge does it by itself every 30 seconds
 
 Without a terminal to ask on, a change needs --yes; otherwise the plan is shown and nothing is changed.
@@ -157,6 +158,7 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
     if (!open) return;
     // The other computer's own skill does not leave it: the choice is made where both can be seen.
     if (open.state === 'different') lines.push(`${at}  Pick on ${nameOf(open.id)}: ftown skills pick ${skill} here|${nameOf(inventory!.bridgeId)}`);
+    else if (open.reach && isUnknownReach(open.reach.here) && isUnknownReach(open.reach.there)) lines.push(`${at}  Choose anew who gets it, with the files here: ftown skills pick ${skill} here --account <computer>:<account>,...,others:<account>`);
     else if (open.reach?.only) lines.push(`${at}  Pick the choice that is right for all: ftown skills pick ${skill} here|${nameOf(open.id)}`);
     else lines.push(`${at}  Compare: ftown skills diff ${skill} --bridge ${nameOf(open.id)}. Pick: ftown skills pick ${skill} here|${nameOf(open.id)}`);
   };

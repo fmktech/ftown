@@ -711,6 +711,7 @@ ftown skills share release-notes --bridge studio --account here:private --accoun
 ftown skills share release-notes --account here:private --move    # give it to that account and take it from the others
 ftown skills diff release-notes --bridge studio    # compare the one here with the one there
 ftown skills pick release-notes studio             # after changes on both: keep that one ("here" for this one)
+ftown skills pick release-notes here --account here:private --account studio:design   # neither choice, but a new one
 ftown skills unshare release-notes                 # this computer stops syncing it; --all: every computer does
 ftown skills remove release-notes --all            # delete it on every computer that syncs it
 ftown skills sync                                  # exchange changes now, not at the next round

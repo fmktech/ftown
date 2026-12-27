@@ -34,7 +34,7 @@ function parse(raw: string[], cwd: string): Options {
     else if (rest[index] === '--only-here' && action === 'share') computers.add('here');
     else if (rest[index] === '--all' && (action === 'unshare' || action === 'remove')) request.everywhere = true;
     else if (name === '--copy' && action === 'remove') (request.copies ??= []).push(value());
-    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (name === '--from' && action === 'pick') || (name === '--backup' && (action === 'share' || action === 'diff' || action === 'restore'))) {
+    else if ((action === 'share' && ['--from', '--harness', '--account'].includes(name)) || (['--from', '--harness', '--account'].includes(name) && action === 'pick') || (name === '--backup' && (action === 'share' || action === 'diff' || action === 'restore'))) {
       const given = value();
       if (name === '--backup') request.backup = given;
       else if (name === '--from') request.from = given;
@@ -51,6 +51,7 @@ function parse(raw: string[], cwd: string): Options {
     if (names.length !== 2) throw new Error('Expected: ftown skills pick <name> here|<computer>');
     request.pick = names.pop()!;
     if (request.from !== undefined && request.pick !== 'here') throw new Error('Use --from only with "here": it says which copy of this computer to keep');
+    if ((request.harnesses !== undefined || accounts.length) && request.pick !== 'here') throw new Error('Use --harness and --account only with "here": the new choice goes with the files of this computer');
   }
   if (action === 'backups' && !names.length) names.push('');
   if (names.length !== 1) throw new Error(`Expected: ftown skills ${action} <name>`);

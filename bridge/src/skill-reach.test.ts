@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedFor, choiceOfVersion, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, chosenReach, withLater } from './skill-reach.js';
+import { allowedFor, choiceOfVersion, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, chosenReach, sameReach, withLater } from './skill-reach.js';
 import type { SkillAllowed as Allowed } from './skills-protocol.js';
 import { versionSchema, type Counters, type SkillVersion } from './skill-sync-protocol.js';
 import { chosenOf, joinSettings, joinVersions, keptSettings } from './skill-versions.js';
@@ -176,4 +176,14 @@ test('a choice only for later computers, over one that has the skill and that it
   const said = versionFrom({ reach: chosenReach(start(), { rest: none, on: [] }, 'all', at('A.1', 2)), version: { 'A.1': 2 } });
   assert.ok(joinSettings(said, old, ['A', 'C']), 'said for everybody');
   assert.deepEqual([keptSettings({ version: old, id: 'C' }, [{ version: next, id: 'A' }]).answers, keptSettings({ version: next, id: 'A' }, [{ version: old, id: 'B' }]).answers], [true, false]);
+});
+
+test('two choices with a list are the same only when both name every computer on it: two of them can be one home', () => {
+  const claude = (...accounts: string[]) => ({ harnesses: ['claude'], accounts: { claude: accounts } }), set = (key: string) => [{ key, n: 1 }], list = ['A', 'B', 'D'];
+  const a = { for: ['A'], choice: claude('a') }, b = { for: ['B'], choice: claude('work') }, d = { for: ['D'], choice: claude('client') };
+  // B and D have one home. It gets `work` by the first choice and `client` by the second, although each id gets the same by both.
+  const [one, two]: Reach[] = [{ set: set('X'), list, rest: claude('client'), on: [a, b] }, { set: set('Y'), list, rest: claude('work'), on: [a, d] }];
+  assert.equal(sameReach(one, two), undefined);
+  assert.equal(sameReach(two, one), undefined);
+  assert.ok(sameReach({ ...one, on: [a, b, d] }, { ...two, on: [a, b, d] }), 'the rest says nothing when all are named');
 });

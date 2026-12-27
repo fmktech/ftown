@@ -17,7 +17,7 @@ import { SkillsPage } from "./SkillsPage";
 const SEED = Number(process.env.SKILL_WINDOW_SEED ?? 1), RUNS = Number(process.env.SKILL_WINDOW_RUNS ?? 8);
 const ACCOUNTS = { A: ["claude:work", "claude:private"], B: ["claude:work", "claude:client"], C: ["claude:home"] }, ids = ["A", "B", "C"] as const;
 type Id = typeof ids[number];
-interface Computer { plan(request: unknown): Promise<SkillChangeAnswer>; edit(text: string): Promise<unknown>; home: string; share(computers: "all" | string[] | undefined, more: Partial<SkillChangeRequest> & { shows?: Id[] }): Promise<unknown>; restart(change: () => Promise<void>): Promise<void>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer> }
+interface Computer { plan(request: unknown): Promise<SkillChangeAnswer>; edit(text: string): Promise<unknown>; home: string; share(computers: "all" | string[] | undefined, more: Partial<SkillChangeRequest> & { shows?: Id[] }): Promise<unknown>; restart(change: () => Promise<void>): Promise<void>; where(): Promise<string>; states(): Promise<Record<string, string>>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer> }
 type Entry = Record<string, unknown>;
 /** The engine is no part of the page and uses Node, so it is loaded only here, and the types of the page do not include it. */
 const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
@@ -26,7 +26,7 @@ const { allowedOf, choiceOfVersion, contentMark, sameAllowed } = await bridge("s
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
 const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
 const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
-const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, reset: 0, keeps: 0, relisted: 0, back: 0, anew: 0, untouched: 0, later: 0, confirmed: 0 };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, reset: 0, keeps: 0, relisted: 0, back: 0, anew: 0, sides: 0, untouched: 0, later: 0, confirmed: 0 };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -101,7 +101,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
       await net[id].share(undefined, change); log.push(`${id} chooses ${JSON.stringify(choice)} for itself, apart`); break;
     }
     net.away.clear(); await net.rounds(2);
-    anew = true; used.anew++;
+    anew = true;
   }
   for (const id of ["B", "C"] as const) if (!anew && !random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
   const lost = !keeps && !anew && (!!random(hidden && list === "all" ? 4 : 2) || forgot) && !!(await state())?.reach;
@@ -134,6 +134,24 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }, { timeout: 10_000 }));
     await waitFor(() => expect(document.querySelector(".skeleton, [aria-busy=true]")).toBeNull());
     if (random(2) && await elsewhere()) used.stale++;
+    // The three buttons of the question by turns. One of the two choices: it ends the question, and the window has named who gains or loses.
+    const side = anew ? [undefined, "A", "B"][Math.floor((SEED + run) / 8) % 3] : undefined;
+    if (anew) used[side ? "sides" : "anew"]++;
+    if (side) {
+      const links = () => Promise.all(ids.map(async id => (await net[id].where()).replaceAll("=", ""))), then = await links();
+      await waitFor(() => { expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false); fireEvent.click(screen.getByRole("button", { name: `Use the choice of Computer ${side}` })); }, { timeout: 10_000 });
+      log.push(`use the choice of ${side}`);
+      const element = await screen.findByRole("dialog", { name: /“pdf”/ }), yes = () => within(element).getByRole("button", { name: "Keep this version" }) as HTMLButtonElement;
+      await waitFor(() => { expect(yes().disabled || yes().getAttribute("aria-disabled") === "true", element.textContent!).toBe(false); }, { timeout: 10_000 });
+      const told = element.textContent!;
+      fireEvent.click(yes());
+      await waitFor(() => expect(element.querySelector(".skill-done"), element.textContent!).toBeTruthy(), { timeout: 10_000 });
+      await net.rounds(3);
+      expect([(await net.A.states()).B, (await net.B.states()).A], context()).toEqual(["same", "same"]);
+      const now = await links();
+      ids.forEach((id, index) => { if (now[index] !== then[index]) expect(told, `${id} went from "${then[index]}" to "${now[index]}"\n${context()}`).toMatch(new RegExp(`Computer ${id}|Not on this page: .*\\b${id}\\b`)); });
+      return;
+    }
     if (anew) await waitFor(() => { expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false); fireEvent.click(screen.getByRole("button", { name: "Choose anew" })); }, { timeout: 10_000 });
     else fireEvent.click(await screen.findByRole("button", { name: /^(Share|Change sharing) pdf on Computer A$/ }));
     const element = await screen.findByRole("dialog", { name: anew ? "Who gets “pdf”?" : /^Share “pdf”/ }), dialog = within(element);

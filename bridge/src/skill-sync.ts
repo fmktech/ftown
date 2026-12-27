@@ -642,6 +642,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         return new SkillRefused([`This page does not show ${names}, so ftown cannot tell what would change there`, ...first ? [first] : [], `Open ftown in a browser that shows ${names}`, 'On the command line: ftown skills share', `${names} ${one ? 'is' : 'are'} gone for good: ${isListed ? 'take it off the list, or ' : ''}end ${one ? 'its' : 'their'} pairing`].join('\n'));
       };
       const lost = shared && choiceOfVersion(own).kind === 'lost', plain = request.action === 'share' && (request.harnesses !== undefined || request.accounts !== undefined);
+      // Said here alone, it would be a third choice beside the two: the question would stay.
+      if (lost && request.action === 'share' && !picking && !anew && !request.back && (await against(request.name)).some(({ version }) => version.state === 'shared' && !isHidden(version) && (version.filled || choiceOfVersion(version).kind === 'lost') && !sameSettings(own, version))) throw new SkillRefused(`Your computers do not agree on who gets ${request.name}, and it is not known what was chosen. Choose anew who gets it, where they ask about it`);
       if (chosen && lost) {
         // Others may still know it: whoever chooses without knowing it says it for all of them.
         const missing = concern[saw ? 'named' : 'heard'].filter(id => (id === bridgeId || isOn(now, [id])) && !chosen!.on.some(entry => entry.for.includes(id))), names = missing.map(id => id === bridgeId ? 'this one' : nameOf(id)).join(', ');

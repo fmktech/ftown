@@ -182,8 +182,8 @@ export function decide(mine: OwnVersion | undefined, theirs: SkillVersion | unde
   }
   // Two choices of whom it is for: neither is widened or narrowed without an answer.
   const settings = joinSettings(mine, theirs, [me, them]);
-  // The choice of this computer got lost on the way, so only the other one can join the two, or ask. What was not said of this one is asked here, too.
-  if (!settings) return choiceOfVersion(mine).kind === 'lost' && knownReach(theirs) && !unnamedIn(theirs, mine, me) ? 'behind' : 'conflict';
+  // Also when this computer lost its choice: should the other one know it, it says so and joins the two. If nobody does, both have to show the question.
+  if (!settings) return 'conflict';
   if (same && order === 'equal') return sameSettings(mine, theirs) ? 'same' : settings.reach && marker(settings.reach) === markerIn(mine.accounts) ? 'behind' : 'join';
   if (same) return 'join';
   return !twice && laterFiles(mine, theirs) ? 'join' : 'conflict';

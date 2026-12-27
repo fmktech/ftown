@@ -100,6 +100,8 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
       const [gone, changed] = removed === "here" ? [mine, theirs] : [theirs, mine];
       const sides = reach && skillSides(reach, names, holders.flat());
       // Only what differs stands in both choices. Without a visible difference all of it does.
+      const unknown = reach ? [isUnknownReach(reach.here), isUnknownReach(reach.there)] : [], neither = !removed && unknown[0] && unknown[1];
+      const anew = (id: string, over: string, text: string) => <button type="button" className="btn-ghost" disabled={!!blocked(id)} title={blocked(id) || undefined} onClick={() => act({ kind: "share", name: row.name, computer: { id, name: nameOf(id) }, other: { id: over, name: nameOf(over) }, anew: true })}>{text}</button>;
       const equal = sides?.some(place => place.differs) ? sides.filter(place => !place.differs) : [];
       const use = (keep: "here" | "there") => <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(keep)}>{keepText(keep === "here" ? at : other, reach)}</button>;
       return <div key={`${at} ${other}`} className="skill-question" role="group" aria-label={`Your choice for ${row.name}`}>
@@ -118,8 +120,10 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
         <div>{removed ? <><button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed === "here" ? "there" : "here")}>Keep it</button>
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Delete it</button></> : <>
           {!reach?.only && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "diff", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) } })}>Compare</button>}
-          {!sides && <>{!(reach?.only && isUnknownReach(reach.here)) && use("here")}{!(reach?.only && isUnknownReach(reach.there)) && use("there")}</>}
-          {reach?.only && (sides || isUnknownReach(reach.here) || isUnknownReach(reach.there)) && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "share", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) }, anew: true })}>Choose anew</button>}</>}</div>
+          {!sides && !neither && <>{!(reach?.only && unknown[0]) && use("here")}{!(reach?.only && unknown[1]) && use("there")}</>}
+          {reach?.only && (sides || unknown[0] || unknown[1]) && anew(at, other, "Choose anew")}
+          {/* The new choice goes with the files of one of them: a person says which. */}
+          {neither && !reach?.only && <>{anew(at, other, `Keep the files of ${nameOf(at)} and choose anew`)}{anew(other, at, `Keep the files of ${nameOf(other)} and choose anew`)}</>}</>}</div>
         {reach && <p className="skills-facts">Until you choose, everybody keeps what they have, and changes of its files wait between these computers, too.</p>}
         {reason && <p className="skills-facts">{reason}</p>}
       </div>;

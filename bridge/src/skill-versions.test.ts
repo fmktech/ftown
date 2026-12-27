@@ -168,6 +168,6 @@ test('a choice for each computer in a version: its mark, who may know it, and wh
   assert.doesNotMatch(JSON.stringify(hidden), /work|chosen-per-computer/);
   // Only the side that knows its choice can tell whether there is something to ask.
   const mine = version({ 'A.1': 3 }, chosen('A.1', 3)), theirs = version({ 'A.1': 1, 'B.1': 1 }, chosen('B.1', 1, 'home')), lost = { ...mine, reach: undefined };
-  assert.deepEqual([decide(lost, theirs, 'A', 'B'), decide(theirs, lost, 'B', 'A')], ['behind', 'conflict']);
+  assert.deepEqual([decide(lost, theirs, 'A', 'B'), decide(theirs, lost, 'B', 'A')], ['conflict', 'conflict'], 'nobody may know it any more: both show the question');
   assert.equal(decide(lost, { ...theirs, reach: undefined }, 'A', 'B'), 'conflict');
 });

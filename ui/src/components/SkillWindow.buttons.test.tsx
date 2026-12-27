@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Command, CommandResponse } from "@/types";
@@ -9,7 +11,7 @@ import { SkillsPage } from "./SkillsPage";
 const ACCOUNTS = { A: ["claude:work", "claude:private"], B: ["claude:client"], C: ["claude:home"] };
 type Id = keyof typeof ACCOUNTS;
 type More = Partial<SkillChangeRequest> & { shows?: Id[] };
-interface Computer { share(computers: "all" | string[] | undefined, more?: More): Promise<unknown>; edit(text: string): Promise<unknown>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer>; where(): Promise<string>; shared(): Promise<string | null>; states(): Promise<Record<string, string>> }
+interface Computer { home: string; restart(change: () => Promise<void>): Promise<void>; share(computers: "all" | string[] | undefined, more?: More): Promise<unknown>; edit(text: string): Promise<unknown>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer>; where(): Promise<string>; shared(): Promise<string | null>; states(): Promise<Record<string, string>> }
 const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
 const { createSkillService } = await bridge("skill-inventory") as { createSkillService: (options: { scan: () => Promise<SkillInventory> }) => { page(request: unknown): Promise<unknown> } };
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
@@ -130,4 +132,35 @@ it("the button of a refusal leads to a choice that is accepted", async () => {
   await yes(dialog, /^(Share|Save|Move)$/);
   await net.rounds();
   expect([await net.B.where(), await net.C.where(), await net.C.shared()]).toEqual(["claude:client", "", null]);
+}, 60_000);
+
+for (const files of [false, true]) for (const side of files ? ["A", "B"] as const : ["A"] as const) it(`neither side knows its choice (${files ? `other files, those of ${side} stay` : "the same files"}): only a new choice is offered, and it ends the question`, async () => {
+  const net = await apart(files);
+  net.away.add("C");
+  for (const id of ["A", "B"] as const) await net[id].restart(async () => {
+    const path = join(net[id].home, ".ftown/shared-skills.json"), record = JSON.parse(await readFile(path, "utf8"));
+    delete record.sync.pdf.reach; delete record.sync.pdf.before;
+    await writeFile(path, JSON.stringify(record));
+    await rm(join(net[id].home, ".ftown/skill-sync"), { recursive: true, force: true });
+  });
+  await net.rounds();
+  await page(net, "A", "B", "C");
+  const name = files ? `Keep the files of Computer ${side} and choose anew` : "Choose anew";
+  await screen.findByRole("button", { name }, { timeout: 10_000 });
+  expect(screen.queryByRole("button", { name: /^(Use the choice|Keep the one) of/ })).toBeNull();
+  await press(name);
+  const dialog = await window(), looked = () => waitFor(() => expect(dialog.queryByText("Looking at the folders…")).toBeNull(), { timeout: 10_000 });
+  await looked();
+  fireEvent.click(dialog.getByRole("radio", { name: /^All harnesses and accounts/ }));
+  if (files && side === "A") {
+    const copies = () => [...document.querySelectorAll<HTMLInputElement>('.skill-pick input')].filter(one => /shared-skills/.test(one.closest("label")?.textContent ?? ""));
+    await waitFor(() => expect(copies()).toHaveLength(1), { timeout: 10_000 });
+    fireEvent.click(copies()[0]);
+    await looked();
+  }
+  await yes(dialog, /^(Share|Save|Move)$/);
+  net.away.clear();
+  await settled(net);
+  expect([await net.B.where(), await net.C.where()]).toEqual([expect.stringContaining("claude:client"), expect.stringContaining("claude:home")]);
+  if (files) expect([await net.A.shared(), await net.B.shared(), await net.C.shared()]).toEqual(Array(3).fill(`of ${side}`));
 }, 60_000);

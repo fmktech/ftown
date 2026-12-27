@@ -14,7 +14,13 @@ const none: SkillAllowed = { harnesses: [], accounts: {} };
 const everybody: SkillAllowed = { harnesses: 'all', accounts: {} };
 const on = (choices: Record<string, SkillAllowed | null>, rest?: SkillAllowed): Partial<SkillChangeRequest> => ({ chosen: { on: Object.entries(choices).map(([id, choice]) => ({ for: [id], choice })), ...(rest && { rest }) } });
 const reachIn = async (computer: { home: string }) => JSON.parse(await readFile(join(computer.home, '.ftown/shared-skills.json'), 'utf8')).sync.pdf;
-const quiet = async (...computers: Array<{ states: () => Promise<Record<string, string>> }>) => { for (const computer of computers) for (const state of Object.values(await computer.states())) assert.equal(state, 'same'); };
+const quiet = async (...computers: Array<{ home: string; states: () => Promise<Record<string, string>> }>) => {
+  for (const computer of computers) {
+    for (const state of Object.values(await computer.states())) assert.equal(state, 'same');
+    // What is only noted about the versions of others would say here that this computer does not know its own choice.
+    assert.doesNotMatch(await readFile(join(computer.home, '.ftown/shared-skills.json'), 'utf8'), /"filled"/);
+  }
+};
 
 test('each computer gets the skill in the accounts that were chosen for it, also one that only that computer has', async t => {
   const { A, B, rounds } = await net(t, 'A', 'B');
@@ -1311,4 +1317,59 @@ for (const [who, pick] of [['B', 'here'], ['C', 'B']] as const) for (const edit 
   await rounds();
   await quiet(A, B, C);
   assert.deepEqual([await B.where(), await C.where(), (await C.sync())?.unknown, await C.shared()], ['claude:client', '', undefined, edit ? 'of B' : 'one']);
+});
+
+/** A and B chose without knowing of each other, and both lost what they chose. C heard only of A, D only of B. */
+const bothLost = async (t: TestContext, files: boolean) => {
+  const net = await networkWith(t, { A: ['claude:work'], B: ['claude:client', 'claude:work'], C: ['claude:home'], D: ['claude:home'] }, 'A', 'B', 'C', 'D'), { A, B, away, rounds } = net;
+  await A.share('all');
+  await rounds();
+  for (const id of ['B', 'D']) away.add(id);
+  await A.share(undefined, on({ A: claude('work'), B: claude('work'), C: claude('home'), D: claude('home') }, none));
+  if (files) await A.edit('of A');
+  await rounds();
+  away.clear(); for (const id of ['A', 'C']) away.add(id);
+  await B.share(undefined, on({ A: claude('work'), B: claude('client'), C: claude('home'), D: claude('work') }, none));
+  if (files) await B.edit('of B');
+  await rounds();
+  away.clear(); for (const id of ['C', 'D']) away.add(id);
+  for (const one of [A, B]) await one.restart(async () => {
+    const path = join(one.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(path, 'utf8'));
+    delete record.sync.pdf.reach; delete record.sync.pdf.before;
+    await writeFile(path, JSON.stringify(record));
+    await rm(join(one.home, '.ftown/skill-sync'), { recursive: true, force: true });
+  });
+  await rounds();
+  return net;
+};
+for (const files of [false, true]) test(`neither side of a question knows its choice (${files ? 'other' : 'the same'} files): none of the two can be picked, and one that is made anew ends it`, async t => {
+  const net = await bothLost(t, files), { A, B, C, D, away, rounds } = net, all = [A, B, C, D];
+  assert.deepEqual([(await A.states()).B, (await B.states()).A], ['conflict', 'conflict']);
+  const then = await Promise.all(all.map(one => one.where()));
+  for (const [one, pick] of [[A, 'here'], [A, 'B'], [B, 'here'], [B, 'A']] as const) await assert.rejects(one.plan({ action: 'share', pick }), /It is not known who gets pdf by either choice/);
+  // A change that is not said over both would leave the question.
+  await assert.rejects(A.share(undefined, on({ A: none, B: none, C: none, D: none }, none)), /choose anew/i);
+  await assert.rejects(A.share(undefined, { harnesses: 'all', accounts: 'all' }), /choose anew/i);
+  assert.deepEqual(await Promise.all(all.map(one => one.where())), then);
+  await A.share(undefined, { pick: 'here', ...on({ A: claude('work'), B: claude('client'), C: claude('home'), D: claude('home') }, none) });
+  await rounds();
+  away.clear();
+  await rounds();
+  await quiet(...all);
+  assert.deepEqual(await Promise.all(all.map(one => one.where())), ['claude:work', 'claude:client', 'claude:home', 'claude:home']);
+  assert.deepEqual(await Promise.all(all.map(one => one.shared())), Array(4).fill(files ? 'of A' : 'one'));
+});
+
+for (const [what, chosen, gets] of [['by name', { on: [{ for: ['A'], choice: none }] }, ''], ['for everybody', { rest: none, on: [] }, '']] as const) test(`a computer that was off the list and shares the skill by itself comes back with a choice said ${what}: its links follow it`, async t => {
+  const { A, B, C, rounds } = await networkWith(t, ACCOUNTS, 'A', 'B', 'C');
+  await A.share('all', on({ A: claude('work') }));
+  await rounds();
+  await C.share(['B']);
+  await rounds();
+  await A.share(undefined, { harnesses: 'all', accounts: 'all' });
+  assert.match(await A.where(), /claude:work/);
+  await C.share('all', { chosen: { ...chosen, on: [...chosen.on] } as never });
+  await rounds();
+  await quiet(A, B, C);
+  assert.deepEqual([await A.where(), await A.shared()], [gets, 'one']);
 });

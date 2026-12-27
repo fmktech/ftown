@@ -90,7 +90,7 @@ test('a computer\'s name and message are printed as plain text, and an answer fo
 
 test('wrong options are explained', async () => {
   const never: SkillsAsk = async () => assert.fail('no request expected');
-  for (const [args, expected] of [[['copy'], /Unknown skills command/], [['share'], /Expected: ftown skills share <name>/], [['share', 'pdf', '--all', '--bridge', 'a'], /Use one of --all, --bridge and --only-here/], [['pick', 'pdf'], /pick <name> here\|<computer>/], [['pick', 'pdf', 'laptop', '--from', 'x'], /--from only with "here"/], [['sync', 'pdf'], /Expected: ftown skills sync/],
+  for (const [args, expected] of [[['copy'], /Unknown skills command/], [['share'], /Expected: ftown skills share <name>/], [['pick', 'pdf', 'laptop', '--account', 'work'], /only with "here"/], [['share', 'pdf', '--all', '--bridge', 'a'], /Use one of --all, --bridge and --only-here/], [['pick', 'pdf'], /pick <name> here\|<computer>/], [['pick', 'pdf', 'laptop', '--from', 'x'], /--from only with "here"/], [['sync', 'pdf'], /Expected: ftown skills sync/],
     [['diff', 'pdf', '--bridge', 'a', '--on', 'b'], /not both/], [['share', 'pdf', '--bridge', ','], /needs a value/],
     [['remove', 'pdf', '--bridge', 'a', '--bridge', 'b'], /Use --bridge once/], [['share', 'pdf', '--from', 'x', '--on', 'a'], /full path/], [['unshare', 'pdf', '--harness', 'claude'], /Unknown option/], [['diff', 'pdf', '--yes'], /Unknown option/],
     [['share', 'pdf', '--harness', ','], /needs a value/], [['list', '--bridge', 'a', '--all-bridges'], /not both/], [['list', '--harness', 'x'], /Unknown harness/],
@@ -354,4 +354,21 @@ test('accounts for each computer from the command line: named before the yes, sh
   assert.match(await readFile(join(homes.get('B')!, '.claude-client/skills/pdf/SKILL.md'), 'utf8'), /one/);
   for (const [wrong, expected] of [[['--account', 'studio:2:all,studio:2:client'], /go with no other account/], [['--account', 'x:pi/home'], /is not <account>/], [['--account', 'work,others:none'], /not both/], [['--account', ':work'], /is not <computer>:<account>/]] as const)
     assert.match((await cli('A', 'share', 'pdf', ...wrong)).err, expected);
+
+  // Both lose what was chosen, and have not chosen the same: the list says what to do, and that ends it.
+  const lose = async (id: string, mark: string) => {
+    const path = join(homes.get(id)!, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(path, 'utf8')), one = record.sync.pdf, key = Object.keys(one.version).find(key => key.startsWith(`${id}.`)) ?? `${id}.11111111`;
+    delete one.reach; delete one.before;
+    one.version[key] = (one.version[key] ?? 0) + 1; one.chosen = { [key]: one.version[key] }; one.accounts = [mark];
+    await writeFile(path, JSON.stringify(record));
+    await rm(join(homes.get(id)!, '.ftown/skill-sync'), { recursive: true, force: true });
+  };
+  await lose('A', 'chosen-per-computer-aaaaaaaaaaaa'); await lose('B', 'chosen-per-computer-bbbbbbbbbbbb');
+  await cli('A', 'sync');
+  assert.match((await cli('A', 'list')).out, /Choose anew who gets it, with the files here: ftown skills pick pdf here --account <computer>:<account>/);
+  assert.match((await cli('A', 'pick', 'pdf', 'here', '--yes')).err, /It is not known who gets pdf by either choice/);
+  const anew = await cli('A', 'pick', 'pdf', 'here', '--account', 'here:work,studio:2:claude/client,others:none', '--yes');
+  assert.equal(anew.status, 0, anew.err);
+  await cli('A', 'sync');
+  assert.match((await cli('B', 'list')).out, /laptop: in sync/);
 });

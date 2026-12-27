@@ -632,7 +632,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   function setSync(record: SharedRecord, name: string, next: SyncedEntry): void {
     const old = record.sync && Object.hasOwn(record.sync, name) ? record.sync[name] : undefined, reach = knownReach(next), earlier = old && knownReach(old);
     const before = [...earlier && !(reach && marker(reach) === marker(earlier)) ? [earlier] : [], ...old?.before ?? []].slice(0, 10);
-    const { reach: _reach, before: _before, first, ...plain } = next, sync: SyncedEntry = { ...plain, ...(first && isFirst(next) && { first }), ...(reach && { reach }), ...(before.length > 0 && { before }) };
+    // `filled` is noted only of the version of another computer. Taken over with it, this one would not know its own choice.
+    const { reach: _reach, before: _before, filled: _filled, first, ...plain } = next as SyncedEntry & Pick<SkillVersion, 'filled'>, sync: SyncedEntry = { ...plain, ...(first && isFirst(next) && { first }), ...(reach && { reach }), ...(before.length > 0 && { before }) };
     (record.sync ??= {})[name] = sync;
     record.place ??= { id: randomUUID(), seen: [bridgeId] };
   }
@@ -709,6 +710,11 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       return (await planShare(view, { action: 'share', name }, { mode: 'synced', relink: true, tree: await readTree(own, false), sync: { ...synced, reach } })).steps.length > 0;
     } catch (error) { if (error instanceof SkillRefused) return true; throw error; }
   }
+  /** Whether a person said who gets it here: by name, or for everybody. */
+  const isSaidFor = (record: SharedRecord, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach'>): boolean => {
+    const reach = knownReach(next), here = [...record.here ?? [], bridgeId];
+    return !!reach && (!reach.later || reach.on.some(entry => entry.for.some(id => here.includes(id))));
+  };
   /** The same choice with other files: where nobody said who gets the skill here, it stays unknown, and no link changes. */
   async function stillUnsaid(record: SharedRecord, name: string, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach'>): Promise<boolean> {
     const synced = syncedAs(record, name), reach = knownReach(next);
@@ -924,7 +930,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       if (known.length) {
         if (known.some(({ version }) => version.hash === one.version.hash) || !known.every(({ version }) => sameSettings(version, known[0].version))) throw new SkillRefused(`It is not known who gets ${name} by the choice of ${there ? 'that computer' : 'this computer'}, so it cannot be used. Use the other one, or choose anew who gets it`);
         kept.settings = keptSettings(known[0], []).settings;
-      }
+      } else if ([...own ? [own] : [], ...held].some(other => other !== one && isShared(other) && !sameSettings(other.version, one.version))) throw new SkillRefused(`It is not known who gets ${name} by either choice, so none of them can be used. Choose anew who gets it`);
     }
     if (kept && !kept.answers && await stillUnsaid(view.record, name, kept.settings)) kept.settings = { ...kept.settings, reach: undefined };
     const settled = kept && { ...kept, names: [bridgeId, ...on].filter(id => isFor(kept.settings, id)).map(id => [id]) };
@@ -1088,7 +1094,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const scripts = scriptsOf(tree);
       const brought = synced?.hash === target.hash ? synced.brought : tree === files || active ? newScripts(synced?.scripts ?? {}, scripts) : [];
       plan = await planShare(view, { action: 'share', name },
-        { mode: 'synced', tree, keepLinks: !active, sync: { ...synced, ...target, scripts, brought, first: !active || isFirst(synced!) ? markerIn(target.accounts) : undefined } });
+        { mode: 'synced', tree, keepLinks: !active && !isSaidFor(view.record, target), sync: { ...synced, ...target, scripts, brought, first: !active || isFirst(synced!) ? markerIn(target.accounts) : undefined } });
     }
     // After the plan took its fingerprints: from here on an edit makes the change fail and be put back.
     for (const { path, old, aside } of plan.steps) {
