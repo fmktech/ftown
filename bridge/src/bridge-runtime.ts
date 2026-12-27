@@ -1522,7 +1522,7 @@ program
           browserRtc = createBrowserRtcAnswerer({ onCarrier(carrier, { memberId }) {
             if (browserRelay) browserRelay.sessions.accept(carrier, { mode: 'session', memberId });
             else carrier.close();
-          } });
+          }, makeRoom: memberId => browserRelay?.sessions.freeDirect(memberId) ?? false });
           browserRelay = startBrowserRelay({ dataDir, memberId: security.endpoint.id, brokerOrigin: browserOrigin,
             refreshMemberGrants: () => workspaceRendezvous!.refreshGrants(),
             application: createBrowserSessionApplication({ localApi: localApiServer, loopback: loopbackServer, rtc: browserRtc,

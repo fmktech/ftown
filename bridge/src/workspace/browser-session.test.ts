@@ -72,6 +72,8 @@ interface Fixture {
   /** How often this computer has stood still. */
   stops: number;
   authority: BrowserSessionAuthority; server: BrowserSessionServer; fire(): void;
+  /** Lets this much time pass for those who wait for a place. */
+  pass(ms: number): void;
 }
 
 // Every fixture and carrier is released after each test, including when an assertion failed.
@@ -111,6 +113,7 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
       request: async (op, body) => { f.pairCalls.push({ op, body }); return f.pairResult(op, body); },
     },
   };
+  const timers = new Set<{ at: number; run(): void }>();
   const application: BrowserSessionApplication = {
     async rpc(ctx, path, packet) { f.taken.push(packet); f.calls.rpc.push({ ctx, path, packet }); return { status: 200, body: { echo: packet } }; },
     openSocket(_ctx, _id, peer) {
@@ -128,7 +131,12 @@ function fixture(options: { limits?: Partial<Limits>; identity?: { cert: string;
   };
   f.server = new BrowserSessionServer(f.authority, application, {
     now: () => f.clock.wall, monotonic: () => f.clock.mono, limits: options.limits, stops: () => f.stops,
+    schedule(run, ms) { const timer = { at: f.clock.mono + ms, run }; timers.add(timer); return () => timers.delete(timer); },
   });
+  f.pass = ms => {
+    f.clock.mono += ms;
+    for (const timer of [...timers]) if (timer.at <= f.clock.mono && timers.delete(timer)) timer.run();
+  };
   live.servers.push(f.server);
   f.fire = () => { for (const listener of f.membership) listener(); };
   return f;
@@ -528,6 +536,157 @@ test('limits: fifth session per member, oversized message, slow hello, stalled h
   await assert.rejects(stalled.session);
   await waitUntil(() => f.server.sessions() === 0);
   f.server.close();
+});
+
+/** A page that can be ended the way a phone does it: from then on it neither hears nor says anything, and nobody is told. */
+async function page(f: Fixture, options: Parameters<typeof connect>[1] = {}) {
+  const state = { gone: false, asked: 0 };
+  const [near, far] = carrierPair({ kind: options.kind });
+  live.carriers.push(near, far);
+  const carrier: ByteCarrier = {
+    kind: near.kind, onClose: listener => near.onClose(listener), close: () => near.close(),
+    write: bytes => state.gone ? Promise.resolve() : near.write(bytes),
+    onData: listener => near.onData(bytes => { if (state.gone) state.asked++; else listener(bytes); }),
+  };
+  const session = await connect(f, { ...options, carrier, peer: far }).session;
+  let ended = false; session.onClose(() => { ended = true; });
+  return { session, state, end() { state.gone = true; }, get ended() { return ended; } };
+}
+const settled = async (session: Promise<BrowserSession>) => {
+  let result = 'waits'; session.then(() => { result = 'taken'; }, error => { result = String(error.message); });
+  return { get result() { return result; } };
+};
+
+test('a place for a page that is opened again: four sessions of ended pages, the fifth is taken after one question', async () => {
+  const f = fixture(), pages = [];
+  for (let i = 0; i < 4; i++) pages.push(await page(f));
+  const other = await page(f, { who: f.b });
+  for (const p of pages) p.end();
+  const fifth = connect(f).session, state = await settled(fifth);
+  await waitUntil(() => pages.every(p => p.state.asked > 0));
+  f.pass(9_000); await sleep(20); assert.equal(state.result, 'waits'); assert.equal(f.server.sessions(f.a.id), 4);
+  f.pass(1_000);
+  const session = await fifth;
+  assert.equal(f.server.sessions(f.a.id), 4); assert.equal(pages.filter(p => p.ended).length, 1); assert.equal(other.ended, false);
+  await session.unlock(unlockWith(f.pk)); assert.equal(session.unlockState.unlocked, true);
+  await connect(f).session;
+  assert.equal(pages.filter(p => p.ended).length, 2);
+});
+
+test('a place: four pages that live answer by themselves, the fifth is refused and nothing of theirs ends', async () => {
+  const f = fixture(), pages = [];
+  for (let i = 0; i < 4; i++) pages.push(await page(f));
+  await assert.rejects(connect(f).session, /refused: unknown/);
+  f.pass(60_000); await sleep(20);
+  assert.equal(pages.some(p => p.ended), false);
+  assert.equal(f.server.sessions(f.a.id), 4);
+  await pages[0].session.unlock(unlockWith(f.pk)); await pages[0].session.ping();
+});
+
+test('a place: the question also reaches pages that are still locked, and an unlocked one goes on working', async () => {
+  const f = fixture(), first = await page(f);
+  await first.session.unlock(unlockWith(f.pk));
+  const socket = await first.session.openSocket('one'), got: string[] = []; socket.onMessage(data => got.push(data));
+  for (let i = 0; i < 3; i++) await page(f);
+  await assert.rejects(connect(f).session, /refused: unknown/);
+  await socket.send('a'); await waitUntil(() => got.length === 1); assert.deepEqual(got, ['echo:a']);
+});
+
+test('a place: a device that is removed, changed or out of its lease meanwhile gets none, and nobody is let go for it', async () => {
+  const changes: [string, (f: Fixture) => void, RegExp][] = [
+    ['removed, and told', f => { f.snap = { ...f.snap, revoked: [f.a.id] } as WorkspaceSnapshot; f.fire(); }, /closed|refused/i],
+    ['generation, not told yet', f => { f.snap = { ...f.snap, generation: 2 } as WorkspaceSnapshot; }, /refused: unknown/],
+    ['lease', f => { f.snap = { ...f.snap, leaseUntil: 1 } as WorkspaceSnapshot; }, /refused: unknown/],
+  ];
+  for (const [name, change, expected] of changes) {
+    const f = fixture(), pages = [];
+    for (let i = 0; i < 4; i++) { const p = await page(f); p.end(); pages.push(p); }
+    const fifth = connect(f).session; const rejected = assert.rejects(fifth, expected, name);
+    await waitUntil(() => pages.every(p => p.state.asked > 0));
+    change(f);
+    if (name === 'removed, and told') assert.equal(f.server.sessions(), 0, 'the waiting one ends at once');
+    f.pass(10_000); await rejected;
+    if (name !== 'removed, and told') assert.equal(pages.some(p => p.ended), false, name);
+    assert.equal(f.calls.rpc.length, 0);
+  }
+});
+
+test('a place: the welcome shows the roster of now, not the one from before the wait', async () => {
+  const f = fixture(), pages = [];
+  for (let i = 0; i < 4; i++) { const p = await page(f); p.end(); pages.push(p); }
+  const fifth = connect(f).session; await waitUntil(() => pages.every(p => p.state.asked > 0));
+  const head = newId(); f.snap = { ...f.snap, revision: 4, head } as WorkspaceSnapshot;
+  f.pass(10_000);
+  const view = (await fifth).view; assert.equal(view.revision, 4); assert.equal(view.head, head);
+});
+
+test('a place: one that says anything before its welcome is ended, and its place goes to nobody', async () => {
+  const f = fixture(), pages = [];
+  for (let i = 0; i < 4; i++) { const p = await page(f); p.end(); pages.push(p); }
+  const twice = tamperingEngine(bytes => decode(bytes).t === 'hello' ? Buffer.concat([bytes, encodeMessage({ t: 'ping', id: 'early' })]) : bytes);
+  await assert.rejects(connect(f, { tls: twice }).session, error => !/timed out/.test(String(error)));
+  f.pass(10_000); await sleep(20);
+  assert.equal(pages.some(p => p.ended), false); assert.equal(f.server.sessions(f.a.id), 4);
+});
+
+test('a place: the wait ends before the page gives up, and closing the computer ends it too', async () => {
+  const f = fixture(), pages = [];
+  for (let i = 0; i < 4; i++) { const p = await page(f); await p.session.unlock(unlockWith(f.pk)); pages.push(p); }
+  // Each has much output on its way, so its silence proves nothing yet.
+  for (const p of pages) { const socket = await p.session.openSocket('one'); p.end(); void socket; }
+  for (const holder of f.server.places['options'].of(f.a.id)) holder.life.sent(500_000);
+  const fifth = connect(f).session; const refused = assert.rejects(fifth, /refused: unknown/);
+  await waitUntil(() => pages.every(p => p.state.asked > 0)); f.pass(18_000); await refused;
+  assert.equal(pages.some(p => p.ended), false);
+  const sixth = connect(f).session; const ended = assert.rejects(sixth); await waitUntil(() => f.server.sessions() === 5);
+  f.server.close(); await ended;
+});
+
+test('a place: a question at the same time as a stop of the computer does not touch what is held', async () => {
+  const f = fixture(), first = await page(f);
+  await first.session.unlock(unlockWith(f.pk));
+  const socket = await first.session.openSocket('one');
+  for (let i = 0; i < 3; i++) await page(f);
+  f.stops++;
+  const sent = socket.send('letter');
+  await assert.rejects(connect(f).session, /refused: unknown/);
+  await sent; await waitUntil(() => f.taken.includes('letter'));
+  assert.deepEqual(f.taken, ['letter']); assert.equal(first.ended, false);
+});
+
+test('a place: one that becomes free is taken at once', async () => {
+  const f = fixture(), pages = [];
+  for (let i = 0; i < 4; i++) { const p = await page(f); p.end(); pages.push(p); }
+  const fifth = connect(f).session; await waitUntil(() => pages.every(p => p.state.asked > 0));
+  pages[0].session.close(); await fifth; assert.equal(pages.slice(1).some(p => p.ended), false);
+});
+
+test('a place: what was sent to a page counts, so its silence behind much output proves nothing yet', async () => {
+  const f = fixture(), pages = [];
+  for (let i = 0; i < 4; i++) pages.push(await page(f));
+  await pages[0].session.unlock(unlockWith(f.pk));
+  const socket = await pages[0].session.openSocket('one'); let got = 0; socket.onMessage(() => { got++; });
+  await socket.send('x'.repeat(100_000)); await waitUntil(() => got === 1 && f.server.places['options'].of(f.a.id)[0].queued === 0); pages[0].end();
+  const fifth = connect(f).session, refused = assert.rejects(fifth, /refused: unknown/);
+  await waitUntil(() => pages[0].state.asked > 0);
+  f.pass(12_000); await sleep(20); assert.equal(pages[0].ended, false); f.pass(6_000); await refused;
+});
+
+test('a place: the wait has a time of its own, longer than the one for the hello', async () => {
+  const f = fixture({ limits: { helloMs: 1_500 } }), pages = [];
+  for (let i = 0; i < 4; i++) { const p = await page(f); p.end(); pages.push(p); }
+  const fifth = connect(f).session; await waitUntil(() => pages.every(p => p.state.asked > 0));
+  await sleep(1_600); f.pass(10_000); await fifth;
+});
+
+test('a place for a direct connection: the silent one is let go for a later offer', async () => {
+  const f = fixture(), relay = await page(f), direct = await page(f, { kind: 'direct' });
+  await relay.session.unlock(unlockWith(f.pk));
+  direct.end();
+  assert.equal(f.server.freeDirect(f.a.id), false);
+  await waitUntil(() => direct.state.asked > 0); await relay.session.ping();
+  f.pass(10_000);
+  assert.equal(f.server.freeDirect(f.a.id), true); assert.equal(f.server.sessions(f.a.id), 1); assert.equal(relay.ended, false);
 });
 
 test('limits: output flood against a stalled carrier hits the queue cap', async () => {

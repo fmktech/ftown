@@ -26,6 +26,8 @@ export interface BrowserRtcOptions {
   bindAddress?: string;
   onCarrier(carrier: ByteCarrier, info: { memberId: string }): void;
   limits?: Partial<BrowserRtcLimits>;
+  /** At the limit of a device: ends one of its connections that no page answers on any more, or finds out for a later offer. */
+  makeRoom?(memberId: string): boolean;
 }
 
 export interface BrowserRtcAnswerer {
@@ -194,7 +196,9 @@ export function createBrowserRtcAnswerer(options: BrowserRtcOptions): BrowserRtc
       let entry: Entry | undefined;
       try {
         if (closed || !session || typeof session.memberId !== 'string' || !session.memberId || !validBrowserSdp(sdp)) return null;
-        if (count() >= limits.total || count(session.memberId) >= limits.perMember) return null;
+        if (count() >= limits.total) return null;
+        // The page gives an attempt only a few seconds and tries again by itself, so an offer never waits.
+        if (count(session.memberId) >= limits.perMember && (!options.makeRoom?.(session.memberId) || count(session.memberId) >= limits.perMember)) return null;
         entry = { memberId: session.memberId, pc: new PeerConnection(BROWSER_SESSION_CHANNEL, { iceServers: hostOnly ? [] : iceServers, bindAddress: options.bindAddress }), closed: false };
         entries.add(entry);
         const current = entry;
