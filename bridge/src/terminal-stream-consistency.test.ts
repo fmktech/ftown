@@ -29,6 +29,7 @@ import { LoopbackPeerServer } from './direct-transport/loopback-server.js';
 import { DirectPeerManager, type DirectDataChannel, type DirectPeerConnection } from './direct-transport/peer-manager.js';
 import { PublishRouter } from './direct-transport/publish-router.js';
 import { WatchRegistry } from './direct-transport/watch-registry.js';
+import { SCREEN_RESET } from './protocol/terminal-screen.js';
 import { TerminalManager } from './terminal-manager.js';
 import { createTerminalOutput, type TerminalOutputDeps } from './terminal-output.js';
 
@@ -73,6 +74,8 @@ class Viewer {
   readonly log: string[] = [];
   /** Output since the last screen, and the widths it was drawn at. */
   since: Drawn = { data: '', widths: [] };
+  /** That screen, and the width it was drawn at. */
+  screen = { data: '', cols: 0 };
 
   constructor(readonly name: string, cols: number, rows: number) {
     this.term = new Terminal({ cols, rows, scrollback: 50000, allowProposedApi: true });
@@ -87,10 +90,14 @@ class Viewer {
       this.synced = true;
     }
     const data = frame.data ?? '';
-    if (frame.kind === 'screen') this.since = { data: '', widths: [] };
-    const since = this.since;
+    if (frame.kind === 'screen') {
+      this.since = { data: '', widths: [] };
+      this.screen = { data, cols: 0 };
+    }
+    const { since, screen } = this;
     this.applied = new Promise<void>((resolve) => this.term.write(data, () => {
       if (frame.kind === 'output') draw(since, data, this.term.cols);
+      else screen.cols = this.term.cols;
       resolve();
     }));
   }
@@ -107,13 +114,14 @@ function draw(drawn: Drawn, data: string, cols: number): void {
 }
 
 /**
- * The width changed while output was on its way: the computer drew it at one width and the page at another. A long line then has
- * another number of rows, and a step like "one row up" ends elsewhere. No bridge can prevent that; it lasts until the program draws
- * again or the next screen. So the pictures cannot be compared then, only the output itself.
+ * The width changed while the screen or output was on its way: the computer had one width and the page another. A long line then has
+ * another number of rows, and a step like "one row up" ends elsewhere. It lasts until the program draws again or the next screen.
+ * So the pictures cannot be compared then, only the output itself. `stored` has the widths at which each screen was stored.
  */
-function drawnAtAnotherWidth(computer: Drawn, page: Drawn): boolean {
-  const before = computer.widths.length - page.widths.length;
-  return page.widths.some((cols, i) => cols !== computer.widths[before + i]);
+function drawnAtAnotherWidth(computer: Drawn, stored: Map<string, Set<number>>, { screen, since }: Viewer): boolean {
+  const before = computer.widths.length - since.widths.length, widths = stored.get(screen.data);
+  assert.ok(widths, 'the page got a screen that the computer did not store');
+  return !widths.has(screen.cols) || since.widths.some((cols, i) => cols !== computer.widths[before + i]);
 }
 
 function textOf(term: TerminalType): string[] {
@@ -371,6 +379,12 @@ async function runInterleavings(options: RunOptions): Promise<void> {
     write(id, data);
     terminalManager.whenParsed(id, () => draw(computer, data, terminalManager.getSize(id)!.cols));
   };
+  const stored = new Map<string, Set<number>>(), serialize = terminalManager.serialize.bind(terminalManager);
+  terminalManager.serialize = (id, scrollback) => {
+    const screen = serialize(id, scrollback), frame = SCREEN_RESET + screen;
+    stored.set(frame, (stored.get(frame) ?? new Set()).add(terminalManager.getSize(id)!.cols));
+    return screen;
+  };
   let compared = 0, otherWidth = 0;
   const history: string[] = [];
   const remoteWatchers = new Set<string>();
@@ -449,7 +463,7 @@ async function runInterleavings(options: RunOptions): Promise<void> {
         if (!receiving || !viewer.synced) continue;
         const { since } = viewer;
         assert.ok(computer.data.endsWith(since.data), `seed ${options.seed} round ${round}: the ${viewer.name} viewer did not get exactly the output after its screen`);
-        if (drawnAtAnotherWidth(computer, since)) { otherWidth++; continue; }
+        if (drawnAtAnotherWidth(computer, stored, viewer)) { otherWidth++; continue; }
         compared++;
         const actual = textOf(viewer.term);
         if (actual.join('\n') !== expected.join('\n')) {
@@ -472,7 +486,8 @@ async function runInterleavings(options: RunOptions): Promise<void> {
   }
 }
 
-// 14 and 27 once found faults of the stored screen; stored-screen.test.ts runs hundreds of seeds against that part.
+// 14 and 27 once found faults of the stored screen. That of 27 (text lost on a page that got lower) came with another width, which is
+// not compared any more: stored-screen.test.ts looks for it, with hundreds of random programs.
 const SEEDS = (process.env.STREAM_CONSISTENCY_SEEDS ?? '1,2,3,4,14,27').split(',').map(Number);
 const ROUNDS = Number(process.env.STREAM_CONSISTENCY_ROUNDS ?? 60);
 
