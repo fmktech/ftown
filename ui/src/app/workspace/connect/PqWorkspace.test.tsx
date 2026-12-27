@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { noteLocalTry } from '@/lib/pq/local-dial';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { WorkspaceSnapshot } from '../../../../../bridge/src/workspace/pq/ledger-core';
@@ -14,6 +15,8 @@ function roster(labels: string[], revision: number) {
   return { workspaceId: device.workspaceId, generation: 1, revision, head: String(revision),
     members: labels.map(label => ({ role: 'bridge', bridgeId: label, id: label, label, rendezvousGrantDigest: label === 'Mac Studio' ? undefined : label })) } as WorkspaceSnapshot;
 }
+const web = vi.hoisted(() => ({ silent: false }));
+vi.mock('@/lib/pq/web-reach', () => ({ askWeb: async () => {}, webSilent: () => web.silent, onWebReach: () => () => {} }));
 vi.mock('./ConnectedWorkspace', () => ({ BridgeConnectionDialog: ({ onCancel, member, opened }: { onCancel(): void; member: { id: string }; opened: { current?: unknown } }) => <dialog open aria-label={`${member.id} ${opened.current ? 'open already' : 'to connect'}`}><button onClick={onCancel}>Cancel</button></dialog>, ConnectedWorkspace: () => null }));
 vi.mock('@/lib/pq/device-store', () => ({ listDevices: vi.fn(async () => [{ ok: true, device }]), loadDevice: vi.fn() }));
 vi.mock('@/lib/pq/wasm', () => ({ loadPageWasm: async () => ({}) }));
@@ -123,6 +126,20 @@ it('ends its tries with a sentence and a button when no computer answers, and go
     expect(await screen.findByRole('dialog')).toBeTruthy();
     expect(screen.queryByText(/No computer answered/)).toBeNull();
   } finally { vi.useRealTimers(); }
+});
+
+it('without internet it says so, and how far the way over the own network came for each computer', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true }); web.silent = true;
+  try {
+    vi.mocked(refreshDeviceRoster).mockReset().mockImplementation(async () => { noteLocalTry('Laptop', 'no-answer'); return false; });
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    await screen.findByText('Connecting to your computers…');
+    for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
+    expect(screen.getByRole('status').textContent).toBe('No internet, and no computer on this network answered.');
+    expect(screen.getByText('Connection details')).toBeTruthy();
+    expect(screen.getByText(/^Laptop\. Over this network: the computer did not answer at its address \(/)).toBeTruthy();
+  } finally { web.silent = false; vi.useRealTimers(); }
 });
 
 it('says that a newer list of computers is loading, asks until it is there, and opens nothing before', async () => {

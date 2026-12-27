@@ -40,7 +40,7 @@ function NoComputerAnswered({ computers }: { computers: { id: string; label: str
   useEffect(() => { void askWeb(); return onLocalTry(() => again(n => n + 1)); }, []);
   const tries = computers.flatMap(({ id, label }) => { const last = lastLocalTry(id); return last ? [{ id, label, last }] : []; });
   return <>
-    <p role="status">{silent ? 'No internet, and no computer on this network answers. ftown keeps trying.' : 'No computer answered. Check the connection and that ftown is running there.'}</p>
+    <p role="status">{silent ? 'No internet, and no computer on this network answered.' : 'No computer answered. Check the connection and that ftown is running there.'}</p>
     {tries.length > 0 && <details><summary>Connection details</summary>{tries.map(({ id, label, last }) => <p key={id} className="text-sm">{label}. {localTryText(last)}</p>)}</details>}
   </>;
 }
