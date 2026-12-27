@@ -319,3 +319,15 @@ it("keys typed on two different screens do not go by themselves when the first o
   const next = await silenceInAChange("question 1", () => { type("l"); first.handlers.onOutput(", another one"); term.draw(); }, () => type("y"));
   expect([first.sent, next.sent]).toEqual([[], []]); expect(router.heldText("s")).toBe("ly"); expect(term.view?.state).toBe("waiting");
 });
+
+it.each([true, false])("what was typed after a return does not go by itself when the page shows the terminal anew before the answer, the old one gone first: %s", async old => {
+  router.setSilent("b", true, true); type("l"); expect(term.view).toBeNull();
+  if (old) term.close(); const again = page(router); if (!old) term.close(); router.setSilent("b", false); await vi.advanceTimersByTimeAsync(0);
+  expect(first.sent).toEqual([]); first.handlers.onScreen("question 2"); again.draw(); first.settled.at(-1)!(true); await vi.advanceTimersByTimeAsync(0); again.draw();
+  expect(first.sent).toEqual([]); expect(again.view?.state).toBe("waiting");
+});
+
+it("goes on at the answer even if the screen moved, and keeps going while the page reads it", async () => {
+  router.setSilent("b", true, true); type("l"); first.handlers.onOutput("."); term.draw(); router.setSilent("b", false); type("s");
+  expect(first.sent).toEqual(["l", "s"]); first.settled.at(-1)!(true); await vi.advanceTimersByTimeAsync(0); term.draw(); type("\r"); expect(first.sent).toEqual(["l", "s", "\r"]); expect(term.view).toBeNull();
+});

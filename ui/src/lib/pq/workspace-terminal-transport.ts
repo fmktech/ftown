@@ -142,6 +142,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     this.bridges.delete(bridgeId);
     this.silent.delete(bridgeId);
     this.unready(bridgeId);
+    this.distrust(bridgeId);
     for (const cleanup of bridge.cleanup) cleanup();
     for (const selection of this.selections.values()) {
       if (selection.bridgeId !== bridgeId) continue;
@@ -193,7 +194,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const before = this.shown.get(sessionId);
     if (before && before.bridgeId !== bridgeId) this.forget(sessionId);
     let shown = this.shown.get(sessionId);
-    if (shown) { clearTimeout(shown.leaving); shown.terminal = terminal; shown.drawnSince = true; shown.drawing = false; }
+    if (shown) { this.notAlive(sessionId); clearTimeout(shown.leaving); shown.terminal = terminal; shown.drawnSince = true; shown.drawing = false; }
     else {
       const created: Shown = { bridgeId, terminal, before: null, seen: null, drawnSince: true, drawing: false, held: new HeldInput({
         screen: () => created.terminal.screen() ?? created.before,
@@ -231,15 +232,26 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       if (!view || shown.held.isBeforeFirst(span)) shown.terminal.heldInput({ ...view, state: 'unconfirmed', characters: unconfirmed + (view?.characters ?? 0) });
       else shown.terminal.heldInput({ state: 'unconfirmed', characters: unconfirmed, later: view.characters + (view.later ?? 0), ...(view.full && { full: true }) });
     }
-    else shown.terminal.heldInput(view && { ...view, ...(unconfirmed && { later: unconfirmed + (view.later ?? 0) }), canSend: this.isReady(id, shown) });
+    else shown.terminal.heldInput(shown.held.quiet ? null : view && { ...view, ...(unconfirmed && { later: unconfirmed + (view.later ?? 0) }), canSend: this.isReady(id, shown) });
   }
 
   private isFree(id: string): boolean { return this.writers.get(id)?.free ?? true; }
 
   private isReady(id: string, shown: Shown): boolean { return this.isAttached(id) && shown.ready !== undefined && shown.ready === this.owner(id); }
 
+  /** After a planned change it takes input before its screen is drawn. */
+  private isPlanned(id: string, shown: Shown): boolean { return this.isAttached(id) && shown.planned !== undefined && shown.planned === this.owner(id); }
+
   private unready(bridgeId: string): void {
     for (const [id, shown] of this.shown) if (shown.bridgeId === bridgeId) { shown.ready = shown.planned = undefined; if (shown.held.view) this.tell(id, shown); }
+  }
+
+  private distrust(bridgeId: string): void { for (const shown of this.shown.values()) if (shown.bridgeId === bridgeId) shown.held.distrust(); }
+
+  /** This terminal did not stay as it was: its connection ended, or the page shows another one. */
+  private notAlive(id: string): void {
+    const shown = this.shown.get(id);
+    if (shown && this.silent.get(shown.bridgeId)?.alive?.delete(id)) shown.held.distrust();
   }
 
   heldText(id: string) { return this.shown.get(id)?.held.text() ?? ''; }
@@ -273,8 +285,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   /**
    * True: the connection is silent, so input is held from now on. False: the same connection answered again. `returned`: it is probably
    * alive, but nothing has proved that since the page was away. Then a key that stops something must not wait, and where input is numbered it
-   * goes out: on a dead connection it is not lost. Only for a computer that does not number it, text is held; a key that stops something
-   * goes at once if nothing waits before it.
+   * goes out: on a dead connection it is not lost. Only for a computer that does not number it, text is held until this connection answers,
+   * then it goes whatever the screen shows: it would have arrived anyway. A key that stops something goes at once if nothing waits before it.
    */
   setSilent(bridgeId: string, silent: boolean, returned = false): void {
     const transport = this.bridges.get(bridgeId)?.transport;
@@ -282,16 +294,28 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (silent && returned && [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || this.writers.get(id)?.numbers)) return;
     if (silent) {
       // Away once more before the answer: `ready` is gone, but it is still the same connection.
-      const alive = returned ? new Set([...this.shown].filter(([id, shown]) => shown.bridgeId === bridgeId && this.isReady(id, shown)).map(([id]) => id)) : undefined;
+      const alive = returned ? new Set([...this.shown].filter(([id, shown]) => shown.bridgeId === bridgeId && (this.isReady(id, shown) || this.isPlanned(id, shown))).map(([id]) => id)) : undefined;
       for (const id of (returned && this.silent.get(bridgeId)?.alive) || []) alive!.add(id);
-      this.silent.set(bridgeId, { alive }); this.unready(bridgeId); return;
+      this.silent.set(bridgeId, { alive }); this.unready(bridgeId);
+      if (!alive) this.distrust(bridgeId);
+      return;
     }
     const silence = this.silent.get(bridgeId);
     if (!silence) return;
+    const trusted = silence.alive?.size ? silence.alive : undefined;
+    if (trusted) {
+      this.silent.delete(bridgeId);
+      for (const id of trusted) {
+        const shown = this.shown.get(id);
+        if (!shown || shown.bridgeId !== bridgeId || this.owner(id) !== transport || !this.isFree(id)) { shown?.held.distrust(); continue; }
+        shown.planned = transport; // until `compare`
+        shown.held.answered();
+      }
+    }
     // Output that waited may have changed the screen. It arrives before this answer.
     void (transport.outputSettled?.(bridgeId) ?? Promise.resolve(true)).then(settled => {
       // Silent again, or replaced, meanwhile: that decides now.
-      if (this.silent.get(bridgeId) !== silence) return;
+      if (this.silent.get(bridgeId) !== (trusted ? undefined : silence) || this.bridges.get(bridgeId)?.transport !== transport) return;
       this.silent.delete(bridgeId);
       for (const [id, shown] of this.shown) {
         if (shown.bridgeId !== bridgeId) continue;
@@ -490,7 +514,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const shown = this.shown.get(id), first = handover.first.get(id), typed = mine.filter(input => input.typed ?? isTypedInput(input.data));
     if (!shown?.held.view || !first || !typed.length) return false;
     // Where input goes straight on, it goes past what waits.
-    if (shown.held.view.state === 'waiting' && (this.isReady(id, shown) || (this.isAttached(id) && shown.planned === this.owner(id)))) return false;
+    if (shown.held.view.state === 'waiting' && (this.isReady(id, shown) || this.isPlanned(id, shown))) return false;
     const from = typed.reduce((least, { place }) => Math.min(least, place ?? least), Infinity);
     // Keys typed for two screens: the first one coming back is not enough.
     const changed = first.screen !== (shown.terminal.screen() ?? shown.before);
@@ -533,10 +557,10 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     const opening = shown && this.isAttached(id) && !shown.ready && shown.before === null && shown.terminal.screen() === null;
     // Input of a planned change keeps its order there. What is held already goes first.
     const change = this.handoverOf(id);
-    const planned = shown && shown.held.view?.state !== 'holding' && this.isAttached(id) && (shown.planned === this.owner(id) || (change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
-    const stops = shown && isStopKey(data) && !shown.held.view && !!this.silent.get(shown.bridgeId)?.alive?.has(id);
+    const planned = shown && shown.held.view?.state !== 'holding' && (this.isPlanned(id, shown) || (this.isAttached(id) && change && !change.open.has(id) && (!shown.held.view || change.ready.has(id))));
+    const alive = !!shown && !!this.silent.get(shown.bridgeId)?.alive?.has(id), stops = alive && isStopKey(data) && !shown.held.view;
     if (shown && !this.disposed && !opening && !planned && !stops && !this.isReady(id, shown)) {
-      if ((typed ?? isTypedInput(data)) && !shown.held.add(data)) this.inputEvent(id, 'unsent');
+      if ((typed ?? isTypedInput(data)) && !shown.held.add(data, alive)) this.inputEvent(id, 'unsent');
       return;
     }
     if (typed ?? isTypedInput(data)) shown?.held.gap();
@@ -556,6 +580,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   getFallbackReason(id: string) { return this.owner(id)?.getFallbackReason(id) ?? null; }
 
   private notifyMode(id: string, mode: TerminalTransportMode) {
+    if (mode === 'connecting' || mode === 'unavailable') this.notAlive(id);
     this.releaseHeld(id);
     for (const cb of this.modes) cb(id, mode);
   }
