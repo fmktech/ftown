@@ -33,6 +33,13 @@ it("shows loading and availability honestly, including initial and failed checks
   expect(screen.getByText("Update information unavailable.")).toBeTruthy();
 });
 
+it.each([false, true])("keeps the words about a silent computer while it is asked again (read open: %s)", loading => {
+  render(<BridgeUpdatesDialog {...props} view={{ ...view, loading, silent: true, status: null, operation: { id: "op", target: "1.1.0" }, message: "No answer from the selected computer for 3 minutes." }} />);
+  expect(screen.getByText("Couldn’t check for updates")).toBeTruthy(); expect(screen.getByTestId("update-warning")).toBeTruthy();
+  expect(screen.getByText("No answer from Workstation for 3 minutes.")).toBeTruthy();
+  expect(screen.queryByText("Checking for updates")).toBeNull(); expect(screen.queryByText("Update in progress")).toBeNull();
+});
+
 it.each([
   ["busy", /Waiting for sessions/], ["permission_denied", /does not have control permission/],
   ["not_enabled", /Updates are disabled/], ["unsupported_launch", /Automatic updates aren’t available/],

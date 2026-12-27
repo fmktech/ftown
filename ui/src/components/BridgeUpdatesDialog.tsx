@@ -51,13 +51,15 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
   }, [open]);
   if (!open) return null;
   const status = view.status;
+  // The words about a silent computer stand while it is asked again every few seconds.
+  const loading = view.loading && !view.silent;
   const command = manual(status?.manualCommand);
   const eligible = Boolean(status?.canUpdate && status.blockedReason === null && status.availability === "available" && status.latestVersion && !view.operation && !view.loading);
   const last = status?.operation;
   const recorded = last?.phase === "failed" && installedSince(status!.currentVersion, last.targetVersion) ? null : last;
   const phase = !view.operation || (recorded?.id === view.operation.id && recorded.targetVersion === view.operation.target) ? recorded?.phase : undefined;
-  const operationLabel = phase === "succeeded" ? (view.complete ? "Update completed" : view.operation ? "Update in progress" : null) : phase ? `Update ${phaseLabel[phase].toLowerCase()}` : view.operation ? "Update in progress" : null;
-  const headline = view.loading ? "Checking for updates" : operationLabel ?? (!status ? (view.message ? "Couldn’t check for updates" : "Not checked yet") : status.availability === "current" ? "Up to date" : status.availability === "available" ? "Update available" : "Update status unavailable");
+  const operationLabel = phase === "succeeded" ? (view.complete ? "Update completed" : view.operation ? "Update in progress" : null) : phase ? `Update ${phaseLabel[phase].toLowerCase()}` : view.operation && !view.silent ? "Update in progress" : null;
+  const headline = loading ? "Checking for updates" : operationLabel ?? (!status ? (view.message ? "Couldn’t check for updates" : "Not checked yet") : status.availability === "current" ? "Up to date" : status.availability === "available" ? "Update available" : "Update status unavailable");
   const managed = status?.blockedReason === "unsupported_launch" && status.serviceManager === true;
   /** The one command for it, whatever the computer says. */
   const openFolder = status?.blockedReason === "setup_record" && status.openFolder === true;
@@ -66,8 +68,8 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
   // The same version again is worth a try after a network error, but nothing to recommend.
   const again = phase === "failed" && recorded?.targetVersion === status?.latestVersion;
   const failure = phase === "failed" ? recorded?.error : null;
-  const warning = !view.loading && ((status?.blockedReason && (!managed || steps)) || phase === "failed" || (!status && view.message));
-  const neutral = view.loading || (!status && !view.message) || status?.availability === "unknown";
+  const warning = !loading && ((status?.blockedReason && (!managed || steps)) || phase === "failed" || (!status && view.message));
+  const neutral = loading || (!status && !view.message) || status?.availability === "unknown";
   const byHand = Boolean(failure && oldNotStarted.has(failure) && status?.availability === "available" && status.blockedReason === null);
   const nodeBlocked = status?.blockedReason === "node_incompatible";
   const runtime = <>
@@ -83,7 +85,7 @@ export function BridgeUpdatesDialog({ open, name, view, onClose, onCheck, onUpda
       </header>
       <div className="mt-4" role="status" aria-live="polite">
         <p className="flex items-center gap-2 font-semibold"><span aria-hidden="true" {...warning && { "data-testid": "update-warning" }} className={`h-2 w-2 shrink-0 rounded-full ${warning ? "bg-[var(--status-pending)]" : neutral ? "bg-[var(--text-muted)]" : "bg-[var(--accent)]"}`} />{headline}</p>
-        {view.loading && operationLabel && <p className="mt-1 text-[var(--text-secondary)]">{operationLabel}</p>}
+        {loading && operationLabel && <p className="mt-1 text-[var(--text-secondary)]">{operationLabel}</p>}
         {failure && <p className="mt-1 break-words text-[var(--text-secondary)]">{nameComputer(failure, name)}</p>}
         {view.message && <p className="mt-1 text-[var(--text-secondary)]">{nameComputer(view.message, name)}</p>}
       </div>
