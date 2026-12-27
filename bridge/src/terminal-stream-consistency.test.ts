@@ -85,7 +85,7 @@ class Viewer {
       this.synced = true;
     }
     const data = frame.data ?? '';
-    this.applied = this.applied.then(() => new Promise<void>((resolve) => this.term.write(data, resolve)));
+    this.applied = new Promise<void>((resolve) => this.term.write(data, resolve));
   }
 
   settled(): Promise<void> { return this.applied; }
