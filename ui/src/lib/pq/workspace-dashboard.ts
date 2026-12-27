@@ -38,7 +38,9 @@ export const FRONT_AGAIN_MS = 60_000;
 const ROSTER_WAIT_MIN_MS = 3_000;
 const ROSTER_WAIT_MAX_MS = 30_000;
 
-export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number; localTry?: LocalTry };
+export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number; localTry?: LocalTry;
+  /** The page can reach it without internet: it is connected directly, or its address on the own network is known. */
+  nearby?: boolean };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
   return !!left && left.id === right.id && left.publicKey === right.publicKey &&
@@ -140,7 +142,8 @@ export class WorkspaceDashboard {
     this.computers = workspaceBridges(this.roster).map(({ id, bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
       return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId) && !this.pending.get(bridgeId)!.quietly,
-        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id) };
+        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id),
+        nearby: owner?.path === 'Direct connection' || !!localWay(id) };
     });
     for (const listener of this.listeners) listener();
   }
@@ -439,6 +442,7 @@ export class WorkspaceDashboard {
       if (!success || !data || typeof data !== 'object' || this.owners.get(id) !== owner) return;
       const { address, localTicket } = data as { address?: unknown; localTicket?: unknown };
       rememberLocalWay(member.id, parseLocalWay(address, localTicket));
+      this.changed();
     } catch { /* What is known stays; the next connection asks again. */ }
   }
 

@@ -407,3 +407,16 @@ test('child updates left pending by an earlier version are delivered once and in
   assert.equal(reopened.prepare('SELECT COUNT(*) AS n FROM pending').get()!.n, 0, 'the old table remains usable after a rollback');
   reopened.close();
 });
+
+test('after a restart everything waiting is tried at once, also when nobody told that the link had opened', async t => {
+  const w = await world(t);
+  w.online = false;
+  await w.outbox.sendMail('B', 'parent', mailInput('waits'));
+  for (let i = 0; i < 5; i++) { w.now += 6 * 60_000; await w.outbox.flush(); }
+  w.online = true;
+  await w.outbox.flush();
+  assert.deepEqual(await w.bodies('parent'), [], 'the pause of that computer still runs');
+  await w.restart();
+  await w.outbox.flush();
+  assert.deepEqual(await w.bodies('parent'), ['waits']);
+});
