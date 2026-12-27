@@ -170,28 +170,31 @@ test('neither of two choices but a new one: it is over both, and a computer whos
   assert.equal(await C.where(), 'agents claude claude:home');
 });
 
-test('a question answered at two places at once: the same answer is one, two different ones are one more question', async t => {
-  for (const [atA, atB] of [['here', 'A'], ['B', 'A']]) {
-    const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+test('a question answered at two places before either hears of the other: the same answer is one, two different ones are one more question', async t => {
+  for (const second of ['C', 'B'] as const) {
+    const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C'), { A, B, C, away, rounds } = net;
     await A.share('all', on({}, none));
     await rounds();
     away.add('B');
     await A.share(undefined, on({ C: claude('home') }));
+    await rounds();
     await B.share(undefined, on({ B: claude('client') }));
     away.clear();
     await rounds();
-    away.add('B').add('C');
-    // The yes of both comes before either of them can hear of the other one.
-    const known = [A, B].map(one => one.states());
-    assert.deepEqual((await Promise.all(known)).map(states => states[atA === 'B' ? 'C' : 'C'] !== undefined), [true, true]);
+    assert.deepEqual([(await A.states()).B, (await C.states()).B, (await A.states()).C], ['conflict', 'conflict', 'same']);
+    // A and C have the same choice: `here` is one answer on these two, and the other one on B.
+    for (const id of ['A', 'B', 'C']) away.add(id);
+    await A.pick('here');
+    await net[second].pick('here');
     away.clear();
-    await Promise.all([A.pick(atA), B.pick(atB)]);
     await rounds();
-    if (atA === 'B' && [...Object.values(await A.states()), ...Object.values(await C.states())].includes('conflict')) { const who = Object.values(await A.states()).includes('conflict') ? A : C; await who.pick('here'); await rounds(); }
+    if (second === 'B') {
+      assert.deepEqual([(await A.states()).B, await B.where(), await C.where()], ['conflict', 'claude:client', 'claude:home']);
+      await A.pick('B');
+      await rounds();
+    }
     await quiet(A, B, C);
-    const [b, c] = [await B.where(), await C.where()];
-    assert.ok((b === 'claude:client' && c === '') || (b === '' && c === 'claude:home'), `one of the two choices, whole: ${b} / ${c}`);
-    if (atA === 'here') assert.equal(c, 'claude:home');
+    assert.deepEqual([await B.where(), await C.where()], second === 'B' ? ['claude:client', ''] : ['', 'claude:home']);
   }
 });
 
