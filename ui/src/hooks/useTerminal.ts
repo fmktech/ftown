@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useCallback, useState } from "react";
-import { FallbackReason, TerminalInputEvent, TerminalInputNotice, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
+import { FallbackReason, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode } from "@/lib/direct-transport/contract";
 
 interface UseTerminalResult {
-  subscribe: () => void;
+  /** `size` of the terminal on the page, if it has one yet. */
+  subscribe: (size?: TerminalSize) => void;
   /** `typed` false: made by the terminal out of scrolling, not missed when it is lost. */
   sendInput: (data: string, typed?: boolean) => void;
   sendResize: (cols: number, rows: number) => void;
@@ -67,7 +68,7 @@ export function useTerminal(
     if (sessionId && notices?.getInputNotice) setInputState(sessionId, { notice: notices.getInputNotice(sessionId) });
   }, [notices, sessionId, setInputState]);
 
-  const subscribe = useCallback(() => {
+  const subscribe = useCallback((size?: TerminalSize) => {
     cleanup();
     if (!transport || !sessionId || !bridgeId) {
       setMode(null);
@@ -81,7 +82,7 @@ export function useTerminal(
       onOutput: (data) => onOutputRef.current(data),
       onScreen: (data) => onScreenRef.current(data),
       onInputEvent: (event) => onInputEvent(sessionId, event),
-    });
+    }, size);
     setMode(transport.getMode(sessionId));
     setFallbackReason(transport.getFallbackReason(sessionId));
   }, [transport, sessionId, bridgeId, cleanup, onInputEvent, setInputState]);

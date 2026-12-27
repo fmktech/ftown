@@ -403,3 +403,66 @@ it("older keys that a planned change sends on do not cut the next key from the t
   const next = await silenceInAChange("question 1", () => type("l"), () => type("s", "\x03"));
   expect(next.sent).toEqual(["l"]); expect(router.heldText("s")).toBe("s\x03"); type("x"); expect(next.sent).toEqual(["l"]); expect(router.heldText("s")).toBe("s\x03x");
 });
+
+/** A connection that writes down what goes to the computer, in its order, as the hybrid transport sends it. */
+function recorded() {
+  const next = connection(), wire: string[] = [];
+  const api = { ...next.api,
+    subscribeTerminal: (id: string, bridge: string, h: TerminalDataHandlers, size?: { cols: number; rows: number }) => {
+      const waits = !!h.inputPending?.(), said = size && `${size.cols}x${size.rows}`;
+      if (said && !waits) wire.push(said);
+      wire.push("attach");
+      if (said && waits) wire.push(said);
+      return next.api.subscribeTerminal(id, bridge, h);
+    },
+    sendResize: (_id: string, cols: number, rows: number) => { wire.push(`${cols}x${rows}`); },
+  } satisfies TerminalTransportApi;
+  return { api, wire, next };
+}
+const open = () => router.subscribeTerminal("s", "b", { onScreen() {}, onOutput() {} }, { cols: 100, rows: 40 });
+
+it("a terminal that is opened says its size first", () => {
+  const other = recorded(); router.add("b", other.api); other.wire.length = 0;
+  open(); expect(other.wire).toEqual(["100x40", "attach"]);
+});
+
+it("the router says no size by itself when a connection is replaced: that is up to the terminal, which the page builds anew", () => {
+  const one = recorded(), two = recorded();
+  router.add("b", one.api); one.wire.length = 0; open(); router.sendResize("s", 90, 30);
+  router.remove("b"); router.add("b", two.api);
+  expect(two.wire).toEqual(["attach"]);
+});
+
+it("while typed text waits, the screen comes as the computer has it now, and the size after it", () => {
+  router.remove("b"); type("y"); const other = recorded(); router.add("b", other.api); other.wire.length = 0;
+  expect(router.heldText("s")).toBe("y");
+  open(); expect(other.wire).toEqual(["attach", "100x40"]);
+});
+
+it("input that waits in a planned change counts as well", async () => {
+  const other = recorded(); let arrived!: (value: boolean) => void;
+  router.add("b", { ...other.api, inputSettled: () => new Promise<boolean>(resolve => { arrived = resolve; }), outputSettled: async () => true });
+  other.next.handlers.onScreen("question 1"); term.draw();
+  void router.handover("b", () => {}); await vi.advanceTimersByTimeAsync(0);
+  type("y"); expect(other.next.sent).toEqual([]);
+  other.wire.length = 0; open(); expect(other.wire).toEqual(["attach", "100x40"]);
+  arrived(true); await vi.advanceTimersByTimeAsync(0);
+});
+
+/** Known and accepted: the size is out already. The key goes only if the screen is again the one the person saw. */
+it("a key typed between the attach and the screen waits for that screen, and goes only if it is the same", () => {
+  for (const [screen, sent] of [["question 1", ["y"]], ["question 2", []]] as const) {
+    router.remove("b"); const other = recorded(); router.add("b", other.api);
+    type("y"); expect(other.next.sent).toEqual([]);
+    other.next.handlers.onScreen(screen); term.draw();
+    expect(other.next.sent).toEqual(sent);
+    router.discardHeld("s");
+  }
+});
+
+it("whether text waits is answered when it is asked, not when the terminal was opened", () => {
+  const other = recorded(); router.add("b", other.api); open();
+  const waits = () => other.next.handlers.inputPending!();
+  expect(waits()).toBe(false); type("y"); expect(waits()).toBe(true);
+  other.next.handlers.onScreen("question 1"); term.draw(); expect(waits()).toBe(false);
+});

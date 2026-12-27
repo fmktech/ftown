@@ -654,3 +654,10 @@ it('text sent with Send that comes back at once is still joined by the next key'
   const one = connect(); one.both(); router.remove(B); type('l'); computer.screen = 'other '; const two = connect(); two.both(); router.sendHeld(S); router.remove(B); computer.screen = 'third '; const three = connect(); three.both();
   expect(view).toMatchObject({ state: 'waiting', characters: 1 }); type('s'); three.both(); expect(computer.typed).toEqual([]); expect(router.heldText(S)).toBe('ls');
 });
+
+it('says that input waits while it is being found out whether it arrived, and no longer after the answer', () => {
+  const one = connect(); one.both(); type('l'); router.remove(B);
+  const two = connect(), waits = () => two.handlers!.inputPending!();
+  expect(view).toMatchObject({ state: 'unconfirmed', characters: 1 }); expect(waits()).toBe(true);
+  two.both(); expect(computer.typed).toEqual(['l']); expect(waits()).toBe(false);
+});
