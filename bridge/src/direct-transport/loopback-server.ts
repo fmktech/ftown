@@ -98,6 +98,8 @@ interface PeerSocket {
 const PAIR_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** A workspace browser must complete the encrypted hello within this time or is dropped. */
 const WORKSPACE_HELLO_MS = 8_000;
+/** Shorter than an older page waits for the answer to its ping. */
+const PONG_WAITS_MS = 10_000;
 
 function webSocketPeer(ws: WebSocket): PeerSocket {
   return {
@@ -142,6 +144,13 @@ class LoopbackPeer {
   private skipping = false;
   /** Sessions with skipped output, until their catch-up is on its way. */
   private readonly missed = new Map<string, object>();
+  /** Characters printed for this page, and those it has been sent or that a newer screen has replaced, by session. */
+  private readonly printed = new Map<string, number>();
+  private readonly gone = new Map<string, number>();
+  /** Questions of the page whether it has everything: how much must be gone before the answer. */
+  private unanswered: { ends: Map<string, number>; answer: DirectMessage; stop?: () => void }[] = [];
+  /** The page asks this with `settle`. An older one has only its ping for it. */
+  private asksToSettle = false;
   /** Last screens of programs that ended before this page had everything; undefined until the screen is there. */
   private readonly ended = new Map<string, string | undefined>();
 
@@ -153,14 +162,14 @@ class LoopbackPeer {
     this.pairId = pairId;
     this.joined = new JoinedOutput((sessionId, data) => this.pass(sessionId, data), { now: server.now, later: server.later });
     this.output = new PacedOutput({ now: server.now, later: server.later, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds), asking: () => server.askingPeers(),
-      write: (sessionId, data) => this.sendChunks(sessionId, data) });
+      write: (sessionId, data) => { this.sendChunks(sessionId, data); this.gone.set(sessionId, (this.gone.get(sessionId) ?? 0) + data.length); this.answer(); } });
     if (server.security) {
       const route: InboundTransportContext = { transport: 'loopback-ws', channel: `direct:loopback-ws:${server.bridgeId}:${pairId}`,
         bridgeId: server.bridgeId, pairId };
       if (authenticatedEndpointId !== undefined) route.authenticatedEndpointId = authenticatedEndpointId;
       this.secure = new EncryptedPeerChannel(server.security, route,
         json => socket.send(json), (frame, device) => this.handleFrame(JSON.stringify(frame), device),
-        () => { this.helloOk = true; }, () => server.remove(this), server.onCommand, undefined, !!server.writers);
+        () => { this.helloOk = true; }, () => server.remove(this), server.onCommand, undefined, !!server.writers, !!server.onCatchUp);
     }
     this.startKeepalive();
   }
@@ -189,6 +198,7 @@ class LoopbackPeer {
       this.sendCounted({ kind: 'output', sessionId, data: chunks[i], seq: i, ...this.server.writers?.writtenOn(this, sessionId) });
     }
     if (this.skipping) this.ping(); // the page has caught up only when it has read this too
+    this.answer();
   }
 
   sendOutput(sessionId: string, data: string): void {
@@ -196,9 +206,36 @@ class LoopbackPeer {
   }
 
   private pass(sessionId: string, data: string): void {
+    if (!this.server.onCatchUp) { this.sendChunks(sessionId, data); return; }
+    this.printed.set(sessionId, (this.printed.get(sessionId) ?? 0) + data.length);
     if (this.missed.has(sessionId)) return;
     if (this.skipping) { this.missed.set(sessionId, {}); return; }
-    if (this.server.onCatchUp) this.output.push(sessionId, data); else this.sendChunks(sessionId, data);
+    this.output.push(sessionId, data);
+  }
+
+  /**
+   * The answer tells the page that it has all that was printed before the question. So it waits until that is on its way, or a newer
+   * screen. A pong does not wait forever: without it an older page would take the connection for dead. What somebody types on such a page
+   * during that wait can then still meet a screen that is not the newest.
+   */
+  private answerBehindOutput(answer: DirectMessage): void {
+    const question: (typeof this.unanswered)[number] = { answer, ends: new Map([...this.printed].filter(([sessionId, end]) => (this.gone.get(sessionId) ?? 0) < end)) };
+    this.unanswered.push(question); this.answer();
+    if (answer.kind === 'pong' && this.unanswered.includes(question)) question.stop = this.later(PONG_WAITS_MS, () => { question.ends.clear(); this.answer(); });
+  }
+  private answer(): void {
+    let before = true; // pongs have no number, so they keep their order
+    this.unanswered = this.unanswered.filter(({ ends, answer, stop }) => {
+      const ready = [...ends].every(([sessionId, end]) => !this.printed.has(sessionId) || (this.gone.get(sessionId) ?? 0) >= end);
+      if (!ready || (answer.kind === 'pong' && !before)) { if (answer.kind === 'pong') before = false; return true; }
+      stop?.(); this.send(answer);
+      return false;
+    });
+  }
+  private later(ms: number, run: () => void): () => void {
+    if (this.server.later) return this.server.later(ms, run);
+    const timer = setTimeout(run, ms); timer.unref?.();
+    return () => clearTimeout(timer);
   }
 
   private skip(sessionIds: string[]): void {
@@ -211,6 +248,7 @@ class LoopbackPeer {
   /** Nothing is owed to the page for this session any more. */
   private forget(sessionId: string): void {
     this.missed.delete(sessionId); this.ended.delete(sessionId);
+    if (this.printed.has(sessionId)) this.gone.set(sessionId, this.printed.get(sessionId)!);
     this.joined.forget(sessionId); this.output.forget(sessionId);
   }
 
@@ -261,6 +299,7 @@ class LoopbackPeer {
     this.forget(sessionId);
     this.sendChunks(sessionId, screen);
     if (this.skipping) this.ping(); // the page has caught up only when it has read this too
+    this.answer();
   }
 
   close(): void {
@@ -268,7 +307,8 @@ class LoopbackPeer {
     this.closed = true;
     this.server.writers?.end(this);
     if (this.pingTimer) clearInterval(this.pingTimer);
-    this.missed.clear(); this.ended.clear();
+    this.missed.clear(); this.ended.clear(); this.printed.clear(); this.gone.clear(); for (const { stop } of this.unanswered) stop?.();
+    this.unanswered = [];
     this.joined.stop();
     this.output.stop();
     this.attached.clear();
@@ -333,6 +373,7 @@ class LoopbackPeer {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
         this.forget(msg.sessionId); this.joined.detach(msg.sessionId); this.output.detach(msg.sessionId);
+        this.printed.delete(msg.sessionId); this.gone.delete(msg.sessionId); this.answer();
         this.seq.delete(msg.sessionId);
         this.server.writers?.detach(this, msg.sessionId);
         return;
@@ -350,8 +391,17 @@ class LoopbackPeer {
         return;
       }
       case 'ping': {
-        this.joined.flush(); // the page takes the answer for a sign that it has everything
-        this.send({ kind: 'pong' });
+        // An older page has no other question than this one.
+        this.joined.flush();
+        if (this.asksToSettle && !this.unanswered.some(({ answer }) => answer.kind === 'pong')) this.send({ kind: 'pong' });
+        else this.answerBehindOutput({ kind: 'pong' });
+        return;
+      }
+      case 'settle': {
+        if (!this.helloOk || !Number.isSafeInteger(msg.id)) return;
+        this.asksToSettle = true;
+        this.joined.flush();
+        this.answerBehindOutput({ kind: 'settled', id: msg.id });
         return;
       }
       case 'pong': {

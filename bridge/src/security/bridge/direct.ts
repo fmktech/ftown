@@ -38,7 +38,7 @@ export class EncryptedPeerChannel {
   constructor(private readonly security: BridgeSecurityService, private readonly route: InboundTransportContext,
     private readonly wireSend: (json: string) => void, private readonly deliver: (frame: DirectMessage, device: string) => void,
     private readonly authorized: () => void, private readonly teardown: () => void,
-    private readonly commands?: DirectCommands, stops?: () => number, private readonly numberedInput = false) {
+    private readonly commands?: DirectCommands, stops?: () => number, private readonly numberedInput = false, private readonly settles = false) {
     this.gate = new StopGate({ ask: () => {
       const question = ++this.asked;
       this.send({ kind: 'ping' }, ping => { this.questions.set(ping, question); });
@@ -56,7 +56,7 @@ export class EncryptedPeerChannel {
         this.endpointId = packet.senderId;
         this.wireSend(JSON.stringify(response)); this.authorized();
         // Tell the client it may send dashboard commands here; a client that never hears this keeps them on the relay.
-        if (this.commands || this.numberedInput) this.send({ kind: 'capabilities', commands: !!this.commands, ...(this.numberedInput && { numberedInput: true, outputConfirms: true }) });
+        if (this.commands || this.numberedInput || this.settles) this.send({ kind: 'capabilities', commands: !!this.commands, ...(this.numberedInput && { numberedInput: true, outputConfirms: true }), ...(this.settles && { settles: true }) });
         return;
       }
       if (!this.endpointId || packet.senderId !== this.endpointId) throw new Error('Unpaired peer');

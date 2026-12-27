@@ -206,7 +206,7 @@ export function classifyCommand(command: string, payload?: ApplicationJson): Ope
 }
 
 export function classifyTerminal(frameType: string): OperationPermission {
-  if (['attach', 'detach', 'init', 'ping', 'pong', 'hello'].includes(frameType)) return result('read', `terminal_${frameType}`);
+  if (['attach', 'detach', 'init', 'ping', 'pong', 'settle', 'hello'].includes(frameType)) return result('read', `terminal_${frameType}`);
   if (frameType === 'input' || frameType === 'resize') return result('control', `terminal_${frameType}`);
   return deny();
 }
