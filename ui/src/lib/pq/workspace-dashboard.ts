@@ -8,7 +8,7 @@ import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
-import { parseLocalWay, rememberLocalWay } from './local-dial';
+import { dialRemembered, parseLocalWay, rememberLocalWay } from './local-dial';
 import { openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
@@ -271,8 +271,8 @@ export class WorkspaceDashboard {
     };
     signal.addEventListener('abort', () => clearTimeout(checking), { once: true });
     const tunnel = workspaceDashboardTransport(link, signal, {
-      reconnect: async () => {
-        const fresh = await openDeviceSession(this.device, owner.member, signal);
+      reconnect: async relayOnly => {
+        const fresh = await openDeviceSession(this.device, owner.member, signal, relayOnly);
         try {
           signal.throwIfAborted();
           this.acceptConnectionRoster(fresh);
@@ -290,7 +290,9 @@ export class WorkspaceDashboard {
         next.dispose();
         throw new Error('The terminal connection did not open');
       },
-      handover: (change, usable) => this.terminals.handover(id, change, usable),
+      handover: (change, usable, silent) => this.terminals.handover(id, change, usable, silent),
+      nearby: attempt => dialRemembered(owner.member.id, attempt),
+      doubted: doubted => { if (!signal.aborted) check(doubted); },
       interrupted: (silent, returned) => {
         if (signal.aborted) return;
         this.terminals.setSilent(id, silent, returned);

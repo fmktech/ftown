@@ -75,6 +75,13 @@ export async function localAnswer(way: LocalWay, offer: string): Promise<string>
 
 export const dialLocal = (way: LocalWay, signal: AbortSignal): Promise<DirectCarrier> => openLocalCarrier(signal, offer => localAnswer(way, offer));
 
+/** Beside a relay that is silent. Null: this computer has no known address. */
+export function dialRemembered(memberId: string, signal: AbortSignal): Promise<DirectCarrier> | null {
+  const way = localWay(memberId);
+  if (!way || typeof RTCPeerConnection === 'undefined') { noteLocalTry(memberId, 'no-address'); return null; }
+  return dialLocal(way, signal).then(carrier => { noteLocalTry(memberId, 'connected'); return carrier; }, error => { noteLocalTry(memberId, 'no-answer'); throw error; });
+}
+
 /** How far the last try got, for the connection details. */
 export type LocalStep = 'no-address' | 'no-answer' | 'no-session' | 'refused' | 'slower' | 'connected';
 export interface LocalTry { at: number; step: LocalStep }

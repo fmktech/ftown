@@ -138,7 +138,7 @@ function headStart(failed: Promise<void>, signal: AbortSignal): Promise<void> {
  * signed lease in the roster. `soon`: a stored lease that lasts a while will do; the renewal can come later.
  */
 async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal,
-  renew: false | 'now' | 'soon' = false, greeted?: () => void) {
+  renew: false | 'now' | 'soon' = false, greeted?: () => void, relayOnly = false) {
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
@@ -163,8 +163,8 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
   const relay: Way = { ended: () => relayFailed(), open: attempt => dialWhileGrantPublishes(
     () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt), attempt, roster.leaseUntil) };
-  const near = localWay(bridge.id);
-  if (!near) noteLocalTry(bridge.id, 'no-address');
+  const near = relayOnly ? null : localWay(bridge.id);
+  if (!near && !relayOnly) noteLocalTry(bridge.id, 'no-address');
   let direct = false;
   const local: Way[] = near && typeof RTCPeerConnection !== 'undefined' ? [{
     async open(attempt) { await headStart(noRelay, attempt); const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
@@ -215,8 +215,8 @@ async function resumed(device: StoredDevice, link: Awaited<ReturnType<typeof ver
   } catch (error) { await link.close(); throw error; }
 }
 
-export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
-  return resumed(device, await verifiedDeviceLink(device, target, signal));
+export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal, relayOnly = false) {
+  return resumed(device, await verifiedDeviceLink(device, target, signal, false, undefined, relayOnly));
 }
 
 /** A session that is open already, for whoever goes on with it. Its controller ends it. */

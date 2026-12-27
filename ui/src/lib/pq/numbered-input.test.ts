@@ -8,7 +8,7 @@ import type { DirectMessage, HeldInputView, TerminalDataHandlers, TerminalInputE
 import { KEEP_MS, MAX_KEPT_CHARS, REFUSED_MS } from '../direct-transport/input-writer';
 import { PeerInputs } from '../direct-transport/peer-inputs';
 import { FORGET_MS, HOLD_MS } from './held-input';
-import { RUN_MS, WorkspaceTerminalTransport } from './workspace-terminal-transport';
+import { QUICK_MS, RUN_MS, SETTLE_MS, WorkspaceTerminalTransport } from './workspace-terminal-transport';
 
 const S = 's1', B = 'b1';
 
@@ -663,4 +663,24 @@ it('says that input waits while it is being found out whether it arrived, and no
   const two = connect(), waits = () => two.handlers!.inputPending!();
   expect(view).toMatchObject({ state: 'unconfirmed', characters: 1 }); expect(waits()).toBe(true);
   two.both(); expect(computer.typed).toEqual(['l']); expect(waits()).toBe(false);
+});
+
+it.each(['never', 'before the change', 'after the change'])('a line that is silent for seconds: another one takes over soon, and what was typed counts once when it arrives %s', async when => {
+  const old = connect(); old.both(); type('a'); old.both(); type('b', 'c');
+  if (when === 'before the change') old.up(); // only the answers are missing
+  let next: Line | undefined;
+  const done = router.handover(B, () => { next = connect(); }, () => true, true);
+  await vi.advanceTimersByTimeAsync(QUICK_MS); await done;
+  const late = old.toComputer.splice(0);
+  next!.both(); rest(); next!.both();
+  if (when === 'after the change') { old.closed = false; old.toComputer.push(...late); old.up(); }
+  type('d'); next!.both();
+  expect(computer.typed.join('')).toBe('abcd'); expect(told()).toEqual([]);
+});
+
+it('a silent line without numbers keeps its full time: what is on its way could not go out again', async () => {
+  computer.numbers = false; const old = connect(); old.both(); type('a');
+  const change = vi.fn(), done = router.handover(B, change, () => true, true);
+  await vi.advanceTimersByTimeAsync(SETTLE_MS - 1); expect(change).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1); await done; expect(change).toHaveBeenCalledOnce();
 });
