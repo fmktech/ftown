@@ -95,7 +95,7 @@ async function setup(t: TestContext) {
   return { built, silent, client, lossyLine, builtCount };
 }
 
-test('connections that do not answer leave room for one that does', async t => {
+test('connections that do not answer leave room for one that does', { timeout: 30_000 }, async t => {
   const f = await setup(t);
   await f.silent(16);
   assert.equal(await f.client(), 'echo:hello');
@@ -103,7 +103,7 @@ test('connections that do not answer leave room for one that does', async t => {
   assert.deepEqual(f.built.map(stands), [...Array<boolean>(16).fill(false), true]);
 });
 
-test('a client whose answers were lost for longer than the time-out gets in with its next check', async t => {
+test('a client whose answers were lost for longer than the time-out gets in with its next check', { timeout: 30_000 }, async t => {
   const f = await setup(t);
   const line = await f.lossyLine();
   const reply = f.client(line.port);
