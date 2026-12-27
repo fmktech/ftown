@@ -8,8 +8,10 @@ import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
-import { dialRemembered, lastLocalTry, noteLocalTry, onLocalTry, parseLocalWay, rememberLocalWay, type LocalTry } from './local-dial';
-import { askWeb } from './web-reach';
+import { dialRemembered, lastLocalTry, localWay, noteLocalTry, onLocalTry, parseLocalWay, rememberLocalWay, type LocalTry } from './local-dial';
+import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from './web-reach';
+import { RetryTimes } from './retry-times';
+import { noteSeen, seenLately } from './seen-computers';
 import { openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
@@ -29,8 +31,10 @@ type Owner = {
 };
 /** A connection that answers sooner is not shown as being checked: at every return to the page the line would flicker. */
 export const CHECKING_AFTER_MS = 500;
-const AUTO_RETRY_MIN_MS = 60_000;
-const AUTO_RETRY_MAX_MS = 30 * 60_000;
+/** Without internet, missing computers are looked for in the own network at this pace. After ten tries they are more likely gone. */
+export const LOCAL_LOOK_MS = 30_000, LOCAL_LOOKS = 10, LOCAL_LOOK_LATER_MS = 120_000;
+/** A phone comes back to the page often, and a computer that is switched off costs requests each time. */
+export const FRONT_AGAIN_MS = 60_000;
 const ROSTER_WAIT_MIN_MS = 3_000;
 const ROSTER_WAIT_MAX_MS = 30_000;
 
@@ -52,16 +56,20 @@ export class WorkspaceDashboard {
   private readonly security: SecureEndpointRuntime;
   readonly client: WorkspaceMessageClient;
   readonly terminals = new WorkspaceTerminalTransport();
-  private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController }>();
+  private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController; quietly?: boolean }>();
   private readonly lockedMembers = new Map<string, WorkspaceMember>();
-  /** Automatic dials that ended locked or failed wait before the next roster refresh retries them. */
-  private readonly autoRetry = new Map<string, { at: number; delayMs: number }>();
+  /** Automatic dials that ended locked or failed wait before they are tried again. */
+  private readonly autoRetry = new RetryTimes(id => webTrouble() || seenLately(id));
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private localAt = 0;
+  private localLooks = 0;
+  private frontAt = Date.now();
   private readonly owners = new Map<string, Owner>();
   private readonly listeners = new Set<() => void>();
   private computers: WorkspaceComputer[] = [];
   private roster: WorkspaceSnapshot;
   private closed = false;
-  private readonly stopTries: () => void;
+  private readonly stops: (() => void)[];
   private terminalGeneration = 0;
   /** Computers were not opened because a newer roster was still missing: all are tried again soon, and as soon as it is there. */
   private rosterWait: { timer?: ReturnType<typeof setTimeout>; delayMs: number } | null = null;
@@ -71,7 +79,10 @@ export class WorkspaceDashboard {
     this.security = new SecureEndpointRuntime(device.endpoint, []);
     this.client = new WorkspaceMessageClient(this.security);
     this.updateRoster(roster);
-    this.stopTries = onLocalTry(() => { if (!this.closed) this.changed(); });
+    const front = () => this.front();
+    document.addEventListener('visibilitychange', front); window.addEventListener('pageshow', front);
+    this.stops = [onLocalTry(() => { if (!this.closed) this.changed(); }), onWebBack(() => this.tryMissing(true)), onWebReach(() => this.arm()),
+      () => { document.removeEventListener('visibilitychange', front); window.removeEventListener('pageshow', front); }];
   }
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -128,7 +139,7 @@ export class WorkspaceDashboard {
   private changed() {
     this.computers = workspaceBridges(this.roster).map(({ id, bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
-      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId),
+      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId) && !this.pending.get(bridgeId)!.quietly,
         needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id) };
     });
     for (const listener of this.listeners) listener();
@@ -166,11 +177,14 @@ export class WorkspaceDashboard {
     this.changed();
   }
 
-  reserveConnection(member: WorkspaceMember, controller: AbortController) {
+  /** `quietly`: only a look in the own network, which nobody sees and which makes room for anything else. */
+  reserveConnection(member: WorkspaceMember, controller: AbortController, quietly = false) {
     const id = member.bridgeId;
+    const look = this.pending.get(id ?? '');
+    if (look?.quietly && !quietly && !controller.signal.aborted) look.controller.abort();
     if (!id || this.closed || controller.signal.aborted || !member.rendezvousGrantDigest ||
         !sameEnrollment(this.member(id), member) || this.owners.has(id) || this.pending.has(id)) return false;
-    this.pending.set(id, { member, controller });
+    this.pending.set(id, { member, controller, quietly });
     controller.signal.addEventListener('abort', () => {
       if (this.pending.get(id)?.controller !== controller) return;
       this.pending.delete(id);
@@ -183,37 +197,90 @@ export class WorkspaceDashboard {
   /** Try the installation's existing unlock on each eligible computer, without opening a prompt. */
   connectAvailable() {
     const now = Date.now();
+    this.noteSeen();
     for (const member of workspaceBridges(this.roster)) {
       const id = member.bridgeId;
-      if (id && now < (this.autoRetry.get(id)?.at ?? 0)) continue;
-      const controller = new AbortController();
-      if (!this.reserveConnection(member, controller)) continue;
-      const deferred = () => {
-        if (!id || this.closed) return;
-        const delayMs = Math.min(AUTO_RETRY_MAX_MS, 2 * (this.autoRetry.get(id)?.delayMs ?? AUTO_RETRY_MIN_MS / 2));
-        this.autoRetry.set(id, { at: Date.now() + delayMs, delayMs });
-      };
-      void openDeviceSession(this.device, member, controller.signal).then(async link => {
-        if (controller.signal.aborted) { link.close(); return; }
-        if (link.session.unlockState.unlocked) {
-          await this.attach(member, link, controller);
-        } else {
-          deferred();
-          try {
-            this.acceptConnectionRoster(link);
-            if (!controller.signal.aborted && member.bridgeId) this.lockedMembers.set(member.bridgeId, member);
-          } finally {
-            controller.abort();
-            link.close();
-          }
-        }
-      }).catch(() => {
-        if (rosterAwaited(this.device.workspaceId)) this.waitForRoster(); else deferred();
-        // Keep the current dashboard usable. A later roster refresh or a manual connection can retry.
-        controller.abort();
-      });
+      if (id && now >= this.autoRetry.at(id)) this.tryComputer(member);
     }
   }
+
+  private tryComputer(member: WorkspaceMember, reach: 'any' | 'local' = 'any') {
+    const id = member.bridgeId, controller = new AbortController();
+    if (!id || !this.reserveConnection(member, controller, reach === 'local')) return;
+    const deferred = (how: 'locked' | 'failed', error?: unknown) => {
+      // A look in the own network alone says nothing about the way over the internet.
+      if (this.closed || (reach === 'local' && how === 'failed')) return;
+      if (how === 'locked') this.autoRetry.locked(id); else this.autoRetry.failed(id, error);
+    };
+    void openDeviceSession(this.device, member, controller.signal, reach).then(async link => {
+      if (controller.signal.aborted) { link.close(); return; }
+      if (link.session.unlockState.unlocked) {
+        await this.attach(member, link, controller);
+      } else {
+        deferred('locked');
+        try {
+          this.acceptConnectionRoster(link);
+          if (!controller.signal.aborted && member.bridgeId) this.lockedMembers.set(member.bridgeId, member);
+        } finally {
+          controller.abort();
+          link.close();
+        }
+      }
+    }).catch(error => {
+      if (rosterAwaited(this.device.workspaceId)) this.waitForRoster(); else deferred('failed', error);
+      // Keep the current dashboard usable. A later roster refresh or a manual connection can retry.
+      controller.abort();
+      this.arm();
+    });
+  }
+
+  /** Neither connected nor just being tried. A locked one waits for a person. */
+  private missing() {
+    return workspaceBridges(this.roster).filter(member => member.rendezvousGrantDigest && !this.owners.has(member.bridgeId) && !this.pending.has(member.bridgeId) && !this.lockedMembers.has(member.bridgeId));
+  }
+
+  /** The timer for the next missing computer. While a newer roster is awaited, that has its own. */
+  private arm() {
+    clearTimeout(this.retryTimer);
+    if (this.closed || this.rosterWait?.timer) return;
+    const missing = this.missing();
+    if (!missing.length) return;
+    let at = Math.min(...missing.map(({ bridgeId }) => this.autoRetry.at(bridgeId)));
+    if (!webSilent()) this.localAt = this.localLooks = 0;
+    else if (missing.some(({ id }) => localWay(id))) at = Math.min(at, this.localAt ||= Date.now() + LOCAL_LOOK_MS);
+    this.retryTimer = setTimeout(() => this.lookForMissing(), Math.max(0, at - Date.now()));
+  }
+
+  private lookForMissing() {
+    // `front` goes on once somebody looks.
+    if (this.closed || document.hidden) return;
+    const now = Date.now(), nearby = webSilent() && !!this.localAt && now >= this.localAt;
+    if (nearby) this.localAt = now + (++this.localLooks < LOCAL_LOOKS ? LOCAL_LOOK_MS : LOCAL_LOOK_LATER_MS);
+    for (const member of this.missing()) {
+      if (now >= this.autoRetry.at(member.bridgeId)) this.tryComputer(member);
+      else if (nearby && localWay(member.id)) this.tryComputer(member, 'local');
+    }
+    this.arm();
+  }
+
+  /** Every missing computer at once, and then a few times in short order. */
+  private tryMissing(full: boolean) {
+    if (this.closed) return;
+    // One that is just being tried may still wait for an answer from before.
+    for (const id of [...this.missing().map(member => member.bridgeId), ...this.pending.keys()]) this.autoRetry.begin(id, full);
+    this.lookForMissing();
+  }
+
+  private front() {
+    if (this.closed || document.hidden) return;
+    this.localAt = this.localLooks = 0;
+    if (Date.now() - this.frontAt < FRONT_AGAIN_MS) { this.arm(); return; }
+    this.frontAt = Date.now();
+    for (const { bridgeId } of this.missing()) if (webTrouble() || seenLately(bridgeId)) this.autoRetry.begin(bridgeId, true);
+    this.lookForMissing();
+  }
+
+  private noteSeen() { noteSeen([...this.owners].flatMap(([id, owner]) => owner.online ? [id] : [])); }
 
   private waitForRoster() {
     const wait = this.rosterWait ??= { delayMs: ROSTER_WAIT_MIN_MS / 2 };
@@ -258,7 +325,6 @@ export class WorkspaceDashboard {
     const owner: Owner = { controller, member: verified, path: link.local ? 'Direct connection' : 'Encrypted relay', online: false, terminalGeneration: 0 };
     this.pending.delete(id);
     this.lockedMembers.delete(id);
-    this.autoRetry.delete(id);
     this.owners.set(id, owner);
     const detach = () => { if (this.owners.get(id) === owner) this.detach(id); };
     const locked = () => {
@@ -275,8 +341,8 @@ export class WorkspaceDashboard {
     };
     signal.addEventListener('abort', () => clearTimeout(checking), { once: true });
     const tunnel = workspaceDashboardTransport(link, signal, {
-      reconnect: async relayOnly => {
-        const fresh = await openDeviceSession(this.device, owner.member, signal, relayOnly);
+      reconnect: async reach => {
+        const fresh = await openDeviceSession(this.device, owner.member, signal, reach);
         try {
           signal.throwIfAborted();
           this.acceptConnectionRoster(fresh);
@@ -320,8 +386,11 @@ export class WorkspaceDashboard {
     owner.tunnel = tunnel;
     const setOnline = (online: boolean) => {
       if (signal.aborted || !owner.client || online === owner.online || (online && owner.path === 'Reconnecting')) return;
+      this.noteSeen(); // also the end of a connection counts
       owner.online = online;
-      if (online) { this.client.add(owner.client); void this.learnLocalWay(id, owner); }
+      this.noteSeen();
+      // Not before: one that connects and then fails each time must not begin anew each time.
+      if (online) { this.autoRetry.delete(id); this.client.add(owner.client); void this.learnLocalWay(id, owner); }
       else this.client.remove(id);
       this.changed();
     };
@@ -375,7 +444,8 @@ export class WorkspaceDashboard {
 
   dispose() {
     this.closed = true;
-    this.stopTries();
+    for (const stop of this.stops) stop();
+    clearTimeout(this.retryTimer);
     clearTimeout(this.rosterWait?.timer);
     for (const attempt of this.pending.values()) attempt.controller.abort();
     for (const id of this.owners.keys()) this.detach(id);
