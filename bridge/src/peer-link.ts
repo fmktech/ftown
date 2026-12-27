@@ -714,6 +714,7 @@ export class PeerLinks {
   private readonly backoff = new Map<string, { until: number; delay: number; fingerprint: string }>();
   readonly now: () => number;
   private readonly interfaces: typeof networkInterfaces;
+  private lastFingerprint = '';
   private readonly userAttempts = new Map<string, number>();
   /** When an automated caller last used a network-change bypass, so flaps cannot reset backoff. */
   private readonly networkBypassAt = new Map<string, number>();
@@ -783,7 +784,11 @@ export class PeerLinks {
   }
 
   /** Changes when this computer joins another network; automated dials then start over. */
-  networkFingerprint(): string { return networkFingerprint(this.interfaces); }
+  networkFingerprint(): string {
+    // The system refuses when this process has no file descriptor left: then the network counts as the one known last.
+    try { this.lastFingerprint = networkFingerprint(this.interfaces); } catch { /* As before. */ }
+    return this.lastFingerprint;
+  }
 
   noteNoSignal(peerBridgeId: string): void { this.noteUnlessRefused(peerBridgeId, 'no-signal'); }
 
@@ -1026,7 +1031,7 @@ export class PeerLinks {
     if (this.open(peer.bridgeId, true)) return Promise.resolve(true);
     const running = this.connecting.get(peer.bridgeId);
     if (running) return running;
-    const fingerprint = networkFingerprint(this.interfaces);
+    const fingerprint = this.networkFingerprint();
     const now = this.now();
     const user = options.discovery === 'user';
     const lastUser = this.userAttempts.get(peer.bridgeId);

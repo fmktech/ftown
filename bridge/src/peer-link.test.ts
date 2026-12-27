@@ -288,6 +288,24 @@ test('network changes reset automated backoff while IPv6 privacy suffixes and in
   now = 120_000; await dial(); assert.equal(calls, 3);
 });
 
+test('the system does not tell the interfaces (no file descriptor left): the network counts as the same, and a dial does not throw', async t => {
+  let calls = 0, blind = true, address = '192.168.1.2';
+  const interfaces: NonNullable<PeerLinksOptions['interfaces']> = () => {
+    if (blind) throw new Error('uv_interface_addresses returned Unknown system error 24');
+    return { eth: [{ address, family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '', cidr: null }] };
+  };
+  const links = new PeerLinks({ bridgeId: 'self', endpointId: 'me', peers: () => [peer], now: () => 0, interfaces,
+    execute: async () => { throw new Error('unexpected'); }, factory: () => { calls++; throw new Error('factory'); }, log() {} });
+  t.after(() => links.closeAll());
+  const dial = () => links.ensure(peer, async () => ({ sdp: description }));
+  assert.equal(links.networkFingerprint(), '');
+  blind = false; await dial(); assert.equal(calls, 1);
+  const known = links.networkFingerprint();
+  blind = true; assert.equal(await dial(), false); assert.equal(calls, 1);
+  assert.equal(links.networkFingerprint(), known);
+  blind = false; address = '10.0.0.2'; await dial(); assert.equal(calls, 2);
+});
+
 test('flapping interfaces allow one immediate automated dial per minute and keep the accumulated delay', async t => {
   let now = 0, calls = 0, address = '192.0.2.1';
   const interfaces: NonNullable<PeerLinksOptions['interfaces']> = () => ({ eth: [{ address, family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '', cidr: null }] });
