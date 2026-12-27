@@ -135,7 +135,7 @@ describe('CentrifugoClient.publishSessionUpdate — token never crosses the wire
       },
     };
 
-    const session = makeSession({ plan: maximumPlan() });
+    const session = makeSession({ plan: maximumPlan(), prompt: 'p'.repeat(5_000), lastError: 'e'.repeat(600_000) });
     assert.ok(Buffer.byteLength(JSON.stringify(toWireSession(session))) > 300_000, 'fixture must exceed inline encrypted publication capacity');
     await client.publishSessionUpdate('user-1', session);
     await delivery;
