@@ -1070,7 +1070,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     await attach('t'); await waitUntil(() => pings() - answered === 1); await answer();
     await fallBehind(); await answer(); // the catch-up of `s` is being made
     await print(1, 't'); pass(1_100);
-    for (let i = 0; i < 3; i++) h.loopback.sendOutput('t', 'waits' + PORTION);
+    for (let i = 0; i < 4; i++) h.loopback.sendOutput('t', 'waits' + PORTION); // the page has just answered faster than before
     pass(150); assert.equal(h.loopback.skippingPeers(), 1); await soFar();
     const before = pings();
     catchUps[0]![1]('now');

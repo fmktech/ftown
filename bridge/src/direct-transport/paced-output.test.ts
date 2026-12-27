@@ -229,8 +229,8 @@ it('a page that answers and then falls silent is noticed, also when nothing more
   output.asked(); asked++; until(40); answer(1);
   for (let i = 0; i < 6; i++) { until(50 + i * 50); output.push('s', 'x'.repeat(8000)); }
   for (const ms of [800, 1400]) { until(ms); answer(1); }
+  until(2000); answer(1); // the line is known, and the page is late
   for (let i = 0; i < 100; i++) output.push('s', 'x'.repeat(8000));
-  until(2000); answer(1); // the line is known now, and the page is late
   until(2050); answer(asked); // here is what it had not answered: it is not late
   until(2101); assert.equal(skips, 0);
   until(5000); assert.equal(skips, 1);
