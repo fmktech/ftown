@@ -54,6 +54,11 @@ export function rememberLocalWay(bridgeId: string, way: LocalWay | null): void {
   try { localStorage.setItem(LOCAL_WAYS_STORAGE_KEY, JSON.stringify(Object.fromEntries(ways))); } catch { /* storage is full or blocked */ }
 }
 
+/** Unpairing removes them all: another workspace learns its own anew with its next connection. */
+export function forgetLocalWays(): void {
+  try { localStorage.removeItem(LOCAL_WAYS_STORAGE_KEY); } catch { /* storage is blocked, so nothing is in it */ }
+}
+
 /** The name the page chooses for the computer. Must give the same as `localName` in the computer's local-way. */
 export async function localName(ticket: string, ufrag: string, password: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', Uint8Array.from(atob(ticket), c => c.charCodeAt(0)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

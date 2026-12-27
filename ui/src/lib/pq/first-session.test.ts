@@ -1,11 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
-import { firstSession, type Way } from './first-session';
+import { firstSession, PATIENCE_MS, type Way } from './first-session';
 
 const later = <T,>() => { let resolve!: (value: T) => void, reject!: (error: Error) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 function way() {
   const opening = later<void>(), secure = later<void>(), answer = later<void>(), how: string[] = [];
-  const carrier = { close: vi.fn(() => secure.reject(new Error('closed'))) } as unknown as ByteCarrier;
+  const carrier = { close: vi.fn(() => { secure.reject(new Error('closed')); answer.reject(new Error('closed')); }) } as unknown as ByteCarrier;
   const line = { carrier, close: vi.fn(() => carrier.close()) };
   secure.promise.catch(() => {}); answer.promise.catch(() => {}); opening.promise.catch(() => {});
   const self: Way = { ended: end => { how.push(end); }, open: signal => new Promise((resolve, reject) => {
@@ -18,7 +18,7 @@ function race(count = 2) {
   const ways = Array.from({ length: count }, way), controller = new AbortController(), session = { close: vi.fn() };
   const result = firstSession(ways.map(w => w.self) as [Way, ...Way[]], async (carrier, claim) => {
     const own = ways.find(w => w.carrier === carrier)!;
-    await own.secure.promise; claim(); own.proofs++; await own.answer.promise;
+    await own.secure.promise; await claim(); own.proofs++; await own.answer.promise;
     return session;
   }, controller.signal);
   result.catch(() => {});
@@ -63,14 +63,51 @@ it('somebody else at the remembered address only loses', async () => {
   expect((await result).line).toBe(relay.line);
 });
 
-it('the error of the usual way is told when none stands, and that of the winner when it is refused', async () => {
+it('the error of the usual way is told when none stands', async () => {
   const none = race();
-  none.ways[1].opening.reject(new Error('local')); await turn(); none.ways[0].opening.reject(new Error('relay'));
+  none.ways[1].opening.resolve(); none.ways[1].secure.resolve(); await turn(); none.ways[1].answer.reject(new Error('local')); await turn();
+  none.ways[0].opening.reject(new Error('relay'));
   await expect(none.result).rejects.toThrow('relay');
-  const refused = race();
-  refused.ways[1].opening.resolve(); refused.ways[1].secure.resolve(); await turn(); refused.ways[1].answer.reject(new Error('refused: unknown'));
-  await expect(refused.result).rejects.toThrow('refused: unknown');
-  expect(refused.ways[1].how).toEqual(['refused']);
+});
+
+// Whatever the local way does, nobody with internet may be worse off than without it.
+const localEnds: [string, (local: ReturnType<typeof way>) => void, string][] = [
+  ['does not answer', local => local.opening.reject(new Error('no answer')), 'not-opened'],
+  ['is turned away because all places are taken', local => { local.opening.resolve(); local.secure.reject(new Error('Carrier closed')); }, 'no-session'],
+  ['is refused after its proof', local => { local.opening.resolve(); local.secure.resolve(); setTimeout(() => local.answer.reject(new Error('refused: unknown')), 5); }, 'refused'],
+  ['breaks during its proof', local => { local.opening.resolve(); local.secure.resolve(); setTimeout(() => local.answer.reject(new Error('Carrier closed')), 5); }, 'refused'],
+];
+it.each(localEnds)('the relay gets its turn when the local way %s, whether the relay is ready before or after that', async (_name, end, how) => {
+  for (const when of ['before', 'after']) {
+    const { ways: [relay, local], result } = race();
+    relay.answer.resolve();
+    end(local);
+    if (when === 'after') await new Promise(resolve => setTimeout(resolve, 20)); else await turn();
+    relay.opening.resolve(); relay.secure.resolve();
+    expect((await result).line).toBe(relay.line);
+    expect(local.how).toEqual([how]); expect(relay.how).toEqual(['connected']);
+  }
+});
+
+it('a local way that hangs in its proof holds up a ready relay for a second at most, and is ended then', async () => {
+  vi.useFakeTimers();
+  try {
+    const { ways: [relay, local], result } = race();
+    local.opening.resolve(); local.secure.resolve(); await vi.advanceTimersByTimeAsync(1); expect(local.proofs).toBe(1);
+    relay.answer.resolve(); relay.opening.resolve(); relay.secure.resolve();
+    await vi.advanceTimersByTimeAsync(PATIENCE_MS - 2); expect(relay.proofs).toBe(0);
+    await vi.advanceTimersByTimeAsync(5); expect(relay.proofs).toBe(1);
+    expect((await result).line).toBe(relay.line);
+    expect(local.line.close).toHaveBeenCalled(); expect(local.how).toEqual(['slower']);
+  } finally { vi.useRealTimers(); }
+});
+
+it('a relay that is ready while the local way proves the device proves nothing when that succeeds', async () => {
+  const { ways: [relay, local], result } = race();
+  local.opening.resolve(); local.secure.resolve(); relay.opening.resolve(); relay.secure.resolve(); await turn();
+  local.answer.resolve();
+  expect((await result).line).toBe(local.line); await turn();
+  expect([relay.proofs, local.proofs]).toEqual([0, 1]); expect(relay.line.close).toHaveBeenCalled();
 });
 
 it('ends every way when the caller gives up', async () => {

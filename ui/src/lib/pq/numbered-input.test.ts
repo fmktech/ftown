@@ -669,7 +669,7 @@ it.each(['never', 'before the change', 'after the change'])('a line that is sile
   const old = connect(); old.both(); type('a'); old.both(); type('b', 'c');
   if (when === 'before the change') old.up(); // only the answers are missing
   let next: Line | undefined;
-  const done = router.handover(B, () => { next = connect(); }, () => true, true);
+  const done = router.handover(B, () => { next = connect(); }, () => true, () => true);
   await vi.advanceTimersByTimeAsync(QUICK_MS); await done;
   const late = old.toComputer.splice(0);
   next!.both(); rest(); next!.both();
@@ -680,7 +680,14 @@ it.each(['never', 'before the change', 'after the change'])('a line that is sile
 
 it('a silent line without numbers keeps its full time: what is on its way could not go out again', async () => {
   computer.numbers = false; const old = connect(); old.both(); type('a');
-  const change = vi.fn(), done = router.handover(B, change, () => true, true);
+  const change = vi.fn(), done = router.handover(B, change, () => true, () => true);
   await vi.advanceTimersByTimeAsync(SETTLE_MS - 1); expect(change).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1); await done; expect(change).toHaveBeenCalledOnce();
+});
+
+it('a line that falls silent while the change already waits for it: the change follows soon, not after the full time', async () => {
+  const old = connect(); old.both(); type('a'); let silent = false;
+  const change = vi.fn(), done = router.handover(B, change, () => true, () => silent);
+  await vi.advanceTimersByTimeAsync(4_000); expect(change).not.toHaveBeenCalled();
+  silent = true; await vi.advanceTimersByTimeAsync(QUICK_MS + 250); await done; expect(change).toHaveBeenCalledOnce();
 });

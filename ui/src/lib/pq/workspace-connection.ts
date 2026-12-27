@@ -125,9 +125,14 @@ const LEASE_LEFT_MS = 10 * 60_000;
  * of a direct connection included, and the computer is not even asked.
  */
 export const RELAY_HEAD_START_MS = 1_500;
-function headStart(failed: Promise<void>, signal: AbortSignal): Promise<void> {
+/** After a local connection that was refused, broke or did not last, the relay is tried to its end first, for this long. */
+export const RELAY_FIRST_MS = 60_000;
+const LASTING_MS = 30_000;
+const localFailedAt = new Map<string, number>();
+function headStart(bridgeId: string, failed: Promise<void>, signal: AbortSignal): Promise<void> {
+  const relayFirst = Date.now() - (localFailedAt.get(bridgeId) ?? -Infinity) < RELAY_FIRST_MS;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, RELAY_HEAD_START_MS);
+    const timer = relayFirst ? undefined : setTimeout(resolve, RELAY_HEAD_START_MS);
     void failed.then(resolve);
     signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
   });
@@ -156,9 +161,9 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   }
   const bridge = checked(roster);
   const signer = deviceSigner(device, wasm);
-  const authenticate = (carrier: ByteCarrier, claim?: () => void) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
+  const authenticate = (carrier: ByteCarrier, claim?: () => Promise<void>) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
     bridge: { memberId: bridge.id, spki: mlDsa87Spki(bridge.publicKey), certSha256: fromHex(bridge.certFingerprint!.replaceAll(':', '').toLowerCase()) },
-    device: { ...signer, accountId: device.account!.id, ...(claim && { sign: (message: Uint8Array) => { claim(); return signer.sign(message); } }) }, view: roster });
+    device: { ...signer, accountId: device.account!.id, ...(claim && { sign: async (message: Uint8Array) => { await claim(); return signer.sign(message); } }) }, view: roster });
   const namespace = roster.rendezvousNamespace;
   let relayFailed = () => {};
   const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
@@ -168,9 +173,13 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   if (!near && !relayOnly) noteLocalTry(bridge.id, 'no-address');
   let direct = false;
   const local: Way[] = near && typeof RTCPeerConnection !== 'undefined' ? [{
-    async open(attempt) { await headStart(noRelay, attempt); const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
-    ended(how) { direct = how === 'connected'; if (direct) void askWeb(); noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how); } }] : [];
+    async open(attempt) { await headStart(bridge.id, noRelay, attempt); const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
+    ended(how) { direct = how === 'connected'; if (direct) void askWeb(); if (how === 'refused') localFailedAt.set(bridge.id, Date.now()); noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how); } }] : [];
   const { session, line: link } = await firstSession([relay, ...local], authenticate, signal);
+  if (direct) {
+    const since = Date.now();
+    session.onClose(error => { if (error && !signal.aborted && Date.now() - since < LASTING_MS) localFailedAt.set(bridge.id, Date.now()); });
+  }
   try {
     // The last word of the writer counts.
     if (bridge.id === roster.writerId) {

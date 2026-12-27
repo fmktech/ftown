@@ -3,57 +3,77 @@ import type { ByteCarrier } from '../../../../bridge/src/workspace/pq/carrier';
 export interface Line { carrier: ByteCarrier; close(): void | Promise<void> }
 export interface Way {
   open(signal: AbortSignal): Promise<Line>;
-  /** How it ended: nothing opened, no encrypted session with the right computer, another way was first, refused, or it stands. */
+  /** How it ended: nothing opened, no encrypted session with the right computer, another way was used, refused or broken, or it stands. */
   ended?(how: 'not-opened' | 'no-session' | 'slower' | 'refused' | 'connected'): void;
 }
 
+/** The usual way is ready and another one is just proving the device: it gets this long, then the usual way goes ahead. */
+export const PATIENCE_MS = 1_000;
+
 /**
- * Several ways to one computer at once; the first to stand wins. The encrypted session with the pinned key of the computer decides,
- * and only the winner sends the proof of the device: `connect` calls `claim` before it signs. So the computer never sees
- * two sessions of this page, and an address that somebody else has taken over only loses. The first way is the usual one, whose error is told.
+ * The usual way to a computer, and others beside it. The encrypted session with the pinned key of the computer decides, and one at a time
+ * proves the device: `connect` waits for `claim` before it signs. So an address that somebody else has taken over only loses.
+ *
+ * Whatever another way does, the usual one gets its turn: it is ended only when another session stands. Its error is the one that is told.
  */
-export async function firstSession<S extends { close(): void }>(ways: readonly [Way, ...Way[]], connect: (carrier: ByteCarrier, claim: () => void) => Promise<S>,
+export async function firstSession<S extends { close(): void }>(ways: readonly [Way, ...Way[]], connect: (carrier: ByteCarrier, claim: () => Promise<void>) => Promise<S>,
   signal: AbortSignal): Promise<{ session: S; line: Line }> {
   signal.throwIfAborted();
-  const attempts = ways.map(() => new AbortController());
+  const attempts = ways.map(() => new AbortController()), claimed = ways.map(() => false);
   const stop = () => { for (const attempt of attempts) attempt.abort(signal.reason); };
   signal.addEventListener('abort', stop, { once: true });
-  let winner = -1, won = false;
-  const claim = (n: number) => {
-    if (winner === n) return;
-    attempts[n].signal.throwIfAborted();
-    if (winner !== -1) throw new Error('Another way was faster');
-    winner = n;
-    attempts.forEach((attempt, other) => { if (other !== n) attempt.abort(new Error('Another way was faster')); });
+  const endOthers = (n: number) => attempts.forEach((attempt, other) => { if (other !== n) attempt.abort(new Error('Another way was faster')); });
+  /** The way that is proving the device, and when that is over. */
+  let holder: { n: number; over: Promise<void>; free(): void } | undefined;
+  const claim = async (n: number) => {
+    const mine = attempts[n].signal;
+    mine.throwIfAborted();
+    if (holder?.n === n) return;
+    if (holder && n !== 0) throw new Error('Another way was faster');
+    if (holder) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([holder.over, new Promise<void>(resolve => { timer = setTimeout(resolve, PATIENCE_MS); })]);
+      clearTimeout(timer);
+      mine.throwIfAborted();
+    }
+    let free = () => {};
+    const over = new Promise<void>(resolve => { free = resolve; });
+    holder = { n, over, free }; claimed[n] = true;
+    if (n === 0) endOthers(0);
   };
   const errors: unknown[] = [];
+  let won = false;
   const run = async (way: Way, n: number) => {
+    const mine = attempts[n].signal;
     let line: Line | undefined;
     try {
-      line = await way.open(attempts[n].signal);
-      attempts[n].signal.throwIfAborted();
+      line = await way.open(mine);
+      mine.throwIfAborted();
       const opened = line;
       const lose = () => { void opened.close(); };
-      attempts[n].signal.addEventListener('abort', lose, { once: true });
+      mine.addEventListener('abort', lose, { once: true });
       try {
         const session = await connect(line.carrier, () => claim(n));
-        try { claim(n); } catch (error) { session.close(); throw error; }
+        try { await claim(n); } catch (error) { session.close(); throw error; }
         won = true;
+        endOthers(n);
         way.ended?.('connected');
         return { session, line };
-      } finally { attempts[n].signal.removeEventListener('abort', lose); }
+      } finally { mine.removeEventListener('abort', lose); }
     } catch (error) {
       errors[n] = error;
       void line?.close();
-      if (!signal.aborted) way.ended?.(winner === n ? 'refused' : winner !== -1 ? 'slower' : line ? 'no-session' : 'not-opened');
+      if (!signal.aborted) way.ended?.(mine.aborted ? 'slower' : claimed[n] ? 'refused' : line ? 'no-session' : 'not-opened');
       throw error;
+    } finally {
+      if (holder?.n === n) { const { free } = holder; if (!won) holder = undefined; free(); }
     }
   };
   try {
     return await Promise.any(ways.map(run));
   } catch {
     signal.throwIfAborted();
-    throw errors[winner === -1 ? 0 : winner];
+    throw errors[0];
   } finally {
     // The winner's line goes on under the signal of the caller.
     if (!won) signal.removeEventListener('abort', stop);

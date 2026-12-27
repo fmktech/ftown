@@ -440,7 +440,7 @@ async function onRelay(near: 'answers' | 'silent' | 'unknown' = 'answers') {
   vi.mocked(openDirectCarrier).mockImplementation((_session, signal) => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(new Error('ended')), { once: true }); }));
   const silents: boolean[] = [];
   const transport = workspaceDashboardTransport(link as unknown as DeviceConnection, controller.signal, { reconnect, changed: path => { events.push(path); }, locked() {}, unavailable() {},
-    doubted: is => { events.push(is ? 'doubted' : 'trusted'); }, handover: async (change, _usable, silent) => { silents.push(silent); change(); },
+    doubted: is => { events.push(is ? 'doubted' : 'trusted'); }, handover: async (change, _usable, silent) => { silents.push(silent()); change(); },
     nearby: () => { dials.push(Date.now()); return near === 'unknown' ? null : near === 'answers' ? Promise.resolve({ onInterrupted() {} } as never) : new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('no answer')), 5_000); }); } });
   await vi.advanceTimersByTimeAsync(1);
   const ask = () => { void transport.request('/api/security/envelope', {}).catch(() => {}); };
@@ -497,4 +497,22 @@ it('without a known address everything stays as it is', async () => {
     s.ask(); await vi.advanceTimersByTimeAsync(20_000);
     expect(s.events).toEqual(['doubted']); expect(s.link.authenticate).not.toHaveBeenCalled(); expect(s.link.close).not.toHaveBeenCalled();
   } finally { s.controller.abort(); }
+});
+
+it('a direct connection that is ready stays when the relay falls silent while the change still waits', async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController(), unlockState = { unlocked: true, until: Date.now() + 900_000 }, changed = vi.fn(), waiting = Promise.withResolvers<void>();
+  let line: AbortSignal | undefined, silent: (() => boolean) | undefined;
+  vi.mocked(openDirectCarrier).mockImplementationOnce(async (_session, signal) => { line = signal; return { onInterrupted() {} } as never; }).mockReturnValue(new Promise(() => {}));
+  const session = () => ({ heardAt: Date.now(), unlockState, rpc: vi.fn(() => new Promise(() => {})), onLocked() {}, onClose() {}, close: vi.fn() });
+  const direct = session();
+  const transport = workspaceDashboardTransport({ close() {}, session: session(), authenticate: async () => direct } as unknown as DeviceConnection, controller.signal,
+    { reconnect: vi.fn(), changed, locked() {}, unavailable() {}, nearby: () => null, handover: async (change, _usable, is) => { silent = is; await waiting.promise; change(); } });
+  try {
+    await vi.advanceTimersByTimeAsync(1); expect(silent!()).toBe(false);
+    void transport.request('/api/security/envelope', {}).catch(() => {});
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(line!.aborted).toBe(false); expect(direct.close).not.toHaveBeenCalled(); expect(silent!()).toBe(true);
+    waiting.resolve(); await vi.advanceTimersByTimeAsync(1); expect(changed).toHaveBeenCalledWith('Direct connection');
+  } finally { controller.abort(); }
 });

@@ -36,7 +36,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
    */
   prepare?(socket: (pairId: string) => WebSocketLike): Promise<void>;
   /** Runs `change` once typed input has arrived over the old connection, and keeps newer input back for the new one. Without a call the old one stays. */
-  handover?(change: () => void, usable: () => boolean, silent: boolean): Promise<void>;
+  handover?(change: () => void, usable: () => boolean, silent: () => boolean): Promise<void>;
   /** A connection over the network that both are in, which needs neither the relay nor the internet. Null: no way is known. */
   nearby?(signal: AbortSignal): Promise<DirectCarrier> | null;
   /** The computer and this device have proved themselves on it. */
@@ -208,7 +208,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       }
       if (!direct && relay && !relay.local) {
         const source = relay;
-        const silent = lookNearby, near = silent ? options.nearby?.(signal) : undefined;
+        const near = lookNearby ? options.nearby?.(signal) : undefined;
         lookNearby = false;
         let carrier: DirectCarrier;
         if (near) carrier = await near;
@@ -217,7 +217,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           hostOnly = !local;
           upgrade = new AbortController();
           try { carrier = await openDirectCarrier(source.session, AbortSignal.any([signal, upgrade.signal]), local); }
-          catch (error) { upgrade = undefined; throw error; }
+          finally { upgrade = undefined; } // it stands on its own now
         }
         const next = await source.authenticate(carrier);
         if (near) options.nearbyStands?.();
@@ -249,7 +249,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           options.changed('Direct connection');
           carrier.onInterrupted(() => interrupt(next));
         };
-        if (options.handover) await options.handover(change, () => !ended && !signal.aborted && next.unlockState.unlocked, silent); else change();
+        if (options.handover) await options.handover(change, () => !ended && !signal.aborted && next.unlockState.unlocked, () => doubting); else change();
         if (direct !== next) { next.close(); if (signal.aborted) return; throw new Error('Direct connection ended before use'); }
       }
       retryMs = 1000;

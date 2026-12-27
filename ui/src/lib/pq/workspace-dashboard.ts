@@ -146,6 +146,7 @@ export class WorkspaceDashboard {
     }
     if (generationChanged) this.autoRetry.clear();
     this.roster = next;
+    for (const id of next.revoked) rememberLocalWay(id, null);
     const members = workspaceBridges(next);
     const byId = new Map(members.map(member => [member.bridgeId, member]));
     for (const [id, member] of this.lockedMembers) {

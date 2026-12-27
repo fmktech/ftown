@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it } from 'vitest';
 import { LocalKnocks, localName as computerName } from '../../../../bridge/src/workspace/local-way';
-import { LOCAL_WAYS_STORAGE_KEY, localAnswer, localName, localWay, parseLocalWay, rememberLocalWay } from './local-dial';
+import { forgetLocalWays, LOCAL_WAYS_STORAGE_KEY, localAnswer, localName, localWay, parseLocalWay, rememberLocalWay } from './local-dial';
 
 const secret = new Uint8Array(32).fill(7), knocks = new LocalKnocks({ secret, members: () => ['phone'] });
 const ticket = knocks.ticket('phone'), fingerprint = Array(32).fill('AB').join(':');
@@ -35,4 +35,9 @@ it('remembers what the computer said last, also that there is none, and survives
   rememberLocalWay('one', null);
   expect([localWay('one'), localWay('two')]).toEqual([null, way]);
   for (const junk of ['{', '[]', 'null', '{"one":null}', '{"one":{"ticket":1}}']) { localStorage.setItem(LOCAL_WAYS_STORAGE_KEY, junk); expect(localWay('one')).toBeNull(); }
+});
+
+it('leaves nothing behind when the browser is unpaired', () => {
+  rememberLocalWay('one', parseLocalWay(address, ticket)); expect(localStorage.length).toBe(1);
+  forgetLocalWays(); expect(localStorage.length).toBe(0); expect(localWay('one')).toBeNull();
 });
