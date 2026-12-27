@@ -9,6 +9,7 @@ import { CHECKING_AFTER_MS, WorkspaceDashboard } from './workspace-dashboard';
 import { LocalBrowserClient } from '../local-browser-client';
 import { SecureEndpointRuntime } from '../secure-endpoint-runtime';
 import { openDirectCarrier } from './direct-carrier';
+import { forgetLocalWays, rememberLocalWay } from './local-dial';
 
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
 
@@ -56,10 +57,12 @@ it('lists a fourth private-only bridge, then enables its browser route after a s
     dashboard.updateRoster({ ...roster, members, head: 'added', revision: 2 });
     expect(dashboard.snapshot()).toHaveLength(4);
     expect(dashboard.snapshot()[3]).toMatchObject({ label: 'Mac Studio', online: false, privateOnly: true });
+    rememberLocalWay(members[1].id, { port: 47001, fingerprint: Array(32).fill('AB').join(':'), addresses: ['192.168.1.20'], ticket: 'A'.repeat(43) });
     dashboard.updateRoster({ ...roster, members: [...members.slice(0, 3), { ...members[3], rendezvousGrantDigest: members[3].id }],
       head: 'granted', revision: 3 });
     expect(dashboard.snapshot()[3]).toMatchObject({ label: 'Mac Studio', online: false, privateOnly: false });
-  } finally { dashboard.dispose(); }
+    expect(dashboard.snapshot().map(computer => computer.nearby)).toEqual([false, true, false, false]);
+  } finally { dashboard.dispose(); forgetLocalWays(); }
 });
 
 it('keeps an expired bridge marked for passkey confirmation until a fresh unlock attaches', async () => {
@@ -119,9 +122,9 @@ it('uses the terminal connection that was opened over the direct one, and change
     await dashboard.attach(member, { snapshot: roster, close() {}, session: relay, authenticate: async () => direct } as unknown as DeviceConnection, new AbortController());
     await vi.advanceTimersByTimeAsync(1);
     carrier.resolve({ onInterrupted() {} } as never); await vi.advanceTimersByTimeAsync(1_000);
-    expect(direct.openSocket).toHaveBeenCalledOnce(); expect(dashboard.snapshot()[0].path).toBe('Encrypted relay');
+    expect(direct.openSocket).toHaveBeenCalledOnce(); expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Encrypted relay', nearby: false });
     opened.resolve(); await vi.advanceTimersByTimeAsync(1);
-    expect(dashboard.snapshot()[0].path).toBe('Direct connection');
+    expect(dashboard.snapshot()[0]).toMatchObject({ path: 'Direct connection', nearby: true });
     dashboard.terminals.subscribeTerminal('s', 'air', { onScreen() {}, onOutput() {} }); await vi.advanceTimersByTimeAsync(1);
     expect(dashboard.terminals.getMode('s')).toBe('local'); expect(direct.openSocket).toHaveBeenCalledOnce();
     // Back on the page: typed input waits at once, and the line above the terminal says so if there is no quick answer.
@@ -146,27 +149,20 @@ it('backs off automatic dials to a bridge that failed or stayed locked instead o
   const roster: WorkspaceSnapshot = { workspaceId, head: 'h', generation: 1, revision: 1, policy: 'strict',
     writerId: member.id, leaseUntil: Date.now() + 3_600_000, accounts: [], members: [member], revoked: [], delegationVersion: 4 };
   vi.useFakeTimers();
-  const dial = vi.mocked(openDeviceSession).mockRejectedValue(new Error('relay down'));
+  const dial = vi.mocked(openDeviceSession).mockRejectedValue(new Error('relay down')), random = vi.spyOn(Math, 'random').mockReturnValue(0);
   const dashboard = new WorkspaceDashboard(device, roster);
   try {
     dashboard.connectAvailable();
     await vi.advanceTimersByTimeAsync(0);
     expect(dial).toHaveBeenCalledTimes(1);
     dashboard.connectAvailable();
-    await vi.advanceTimersByTimeAsync(59_999);
-    dashboard.connectAvailable();
-    expect(dial).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    dashboard.connectAvailable();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(dial).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(119_999);
-    dashboard.connectAvailable();
-    expect(dial).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    dashboard.connectAvailable();
-    expect(dial).toHaveBeenCalledTimes(3);
-  } finally { dashboard.dispose(); vi.useRealTimers(); dial.mockReset(); }
+    // Nothing speaks for an outage: one more try, then the long pauses. The page keeps the time itself.
+    let times = 1;
+    for (const pause of [15_000, 60_000, 120_000, 240_000]) {
+      await vi.advanceTimersByTimeAsync(pause - 1); dashboard.connectAvailable(); expect(dial).toHaveBeenCalledTimes(times);
+      await vi.advanceTimersByTimeAsync(1); expect(dial).toHaveBeenCalledTimes(++times);
+    }
+  } finally { dashboard.dispose(); random.mockRestore(); vi.useRealTimers(); dial.mockReset(); }
 });
 
 it('tries the computers again soon while a newer list is loading, and at once when it is there', async () => {
@@ -191,7 +187,7 @@ it('tries the computers again soon while a newer list is loading, and at once wh
     vi.mocked(rosterAwaited).mockReturnValue(false);
     dashboard.updateRoster({ ...roster, head: 'next', revision: 2 });
     await vi.advanceTimersByTimeAsync(0); expect(dial).toHaveBeenCalledTimes(++times);
-    await vi.advanceTimersByTimeAsync(59_000); expect(dial).toHaveBeenCalledTimes(times);
+    await vi.advanceTimersByTimeAsync(14_000); expect(dial).toHaveBeenCalledTimes(times);
     // A list over a session that is open already counts as well.
     const snapshot = { ...roster, head: 'last', revision: 3 };
     vi.mocked(acceptRosterUpdate).mockResolvedValue({ snapshot } as never);
