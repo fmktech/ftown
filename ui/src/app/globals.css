@@ -1047,10 +1047,22 @@ body {
 .skill-question strong { color:var(--text-primary); font-weight:600; }
 .skill-question > div { display:flex; flex-wrap:wrap; gap:8px; }
 .skill-sides { display:grid; gap:4px; margin:0; padding:0; list-style:none; overflow-wrap:anywhere; }
+.skill-question > .skill-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:12px 20px; margin:4px 0; }
+.skill-choices h5 { margin:0 0 6px; font-size:12px; font-weight:600; color:var(--text-primary); }
+.skill-choices ul { display:grid; gap:8px; margin:0; padding:0; list-style:none; }
+.skill-choices li { display:grid; gap:1px; padding-left:10px; border-left:2px solid var(--border-default); font-size:12px; color:var(--text-secondary); overflow-wrap:anywhere; }
+.skill-choices li[data-differs] { border-left-color:var(--status-pending); }
+.skill-choices [data-change] { display:grid; grid-template-columns:14px 1fr; }
+.skill-choices [data-change=gets] { color:var(--accent); }
+.skill-choices [data-change=loses] { color:var(--status-pending); }
+.skill-refused ul { display:grid; gap:6px; margin:6px 0 14px; padding-left:18px; list-style:disc; color:var(--text-secondary); }
+.skill-refused button { min-height:44px; padding-inline:14px; }
 .skill-question button { min-height:44px; padding-inline:14px; }
 .skill-question button:disabled { opacity:.45; cursor:not-allowed; }
 .skill-sync { display:grid; gap:4px; margin-top:8px; }
-.skill-sync li { display:grid; grid-template-columns:1em auto minmax(0,1fr); align-items:baseline; gap:8px; color:var(--text-secondary); overflow-wrap:anywhere; }
+.skill-sync li { display:grid; grid-template-columns:1em minmax(0,1fr); align-items:baseline; gap:0 8px; color:var(--text-secondary); overflow-wrap:break-word; }
+.skill-sync li > :nth-child(n+3) { grid-column:2; }
+@media (min-width:640px) { .skill-sync li { grid-template-columns:1em fit-content(60%) minmax(0,1fr); } .skill-sync li > :nth-child(n+3) { grid-column:auto; } }
 .skill-sync li > span:first-child { text-align:center; font-weight:700; }
 .skill-sync strong { font-weight:600; color:var(--text-primary); }
 .skill-sync li[data-state=same] > span:first-child { color:var(--status-running); }

@@ -244,7 +244,7 @@ test('two computers from the command line: share with all, who changed it, a que
   assert.match((await a.cli('list')).out, /studio: stopped syncing it/);
   await b.cli('share', 'pdf', '--bridge', 'laptop', '--yes');
   await b.cli('sync');
-  assert.match((await b.cli('list')).out, /laptop: changed on both sides, and another choice of who gets the skill\n {4}studio: for laptop, studio\n {4}laptop: for all your computers, also ones you add later\n {2}Compare: ftown skills diff pdf --bridge laptop\. Pick: ftown skills pick pdf here\|laptop/);
+  assert.match((await b.cli('list')).out, /laptop: changed on both sides\n {2}Compare: ftown skills diff pdf --bridge laptop\. Pick: ftown skills pick pdf here\|laptop/, 'only one of them changed for whom it is, and knew the choice of the other one');
   assert.match((await b.cli('diff', 'pdf', '--bridge', 'laptop')).out, /-three\n.*\+four/);
   const pick = await b.cli('pick', 'pdf', 'laptop');
   assert.match(pick.out, /The one here goes to the backup/);
@@ -259,7 +259,7 @@ test('two computers from the command line: share with all, who changed it, a que
   await b.cli('share', 'pdf', '--bridge', 'laptop', '--yes');
   await b.cli('sync');
   const whom = (await b.cli('list')).out;
-  assert.match(whom, /laptop: same files, but another choice of who gets them\n {4}studio: for laptop, studio; in all harnesses\n {4}laptop: for all your computers, also ones you add later; only in claude\n {2}Pick the choice that is right for all: ftown skills pick pdf here\|laptop/);
+  assert.match(whom, /laptop: same files, but another choice of who gets them\n {4}The choice of studio:\n {6}≠ studio: all harnesses and accounts\n {6}≠ laptop: all harnesses and accounts\n {4}The choice of laptop:\n {6}≠ studio: Claude: all accounts\n {6}≠ laptop: Claude: all accounts\n {2}Pick the choice that is right for all: ftown skills pick pdf here\|laptop/);
   assert.doesNotMatch(whom, /Compare/);
   assert.equal((await b.cli('pick', 'pdf', 'here', '--yes')).status, 0);
   await b.cli('sync');

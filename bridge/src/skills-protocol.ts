@@ -56,6 +56,8 @@ export type SkillAllowed = z.infer<typeof skillAllowedSchema>;
 /** A choice for each computer. `rest`: for every other one, also added later. `for`: several ids when these bridges use one home folder. Without a choice: as the rest. */
 export const skillPerComputerSchema = z.object({ rest: skillAllowedSchema, on: z.array(z.object({ for: z.array(computerId).min(1).max(100), choice: skillAllowedSchema.nullable() })).max(1_000) });
 /** Among the account ids of a skill with a choice for each computer: an older ftown takes it for an account it does not have. */
+/** A way out of a refusal that a page can offer as a button. */
+export const SKILL_CHOOSE_SINGLE = 'Choose single computers instead of all';
 export const PER_COMPUTER_MARK = 'chosen-per-computer-';
 export type SkillPerComputer = z.infer<typeof skillPerComputerSchema>;
 const reachSchema = z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]), harnesses: choice, accounts: choice, /** Who gets it on each computer, when one of the two sides was chosen for each one. */ perComputer: skillPerComputerSchema.optional() });

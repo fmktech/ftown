@@ -11,7 +11,7 @@ import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 import { SkillDeleteDialog, type DeleteTarget } from "./SkillDeleteDialog";
 import { SkillCleanDialog, type CleanTarget } from "./SkillCleanDialog";
 import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
-import { isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
+import { UNSHOWN_COMPUTER, isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
 import { EarlierVersions, formatBytes, RemovedSkills, useBackups, useTurns } from "./SkillVersions";
 import { SKILLS_SYNC_SINCE } from "../../../bridge/src/skill-sync-protocol";
 
@@ -92,7 +92,7 @@ function blockedReason(computer: SkillsComputer | undefined): string | undefined
 
 /** Computers whose earlier versions this browser may see now. */
 const withBackups = (known: readonly SkillsComputer[]) => known.filter(computer => computer.version && !isOlder(computer.version, SKILLS_BACKUPS_SINCE) && !blockedReason(computer));
-const nameIn = (known: readonly SkillsComputer[]) => (id: string) => known.find(computer => computer.id === id)?.name ?? "a computer that is not in this list";
+const nameIn = (known: readonly SkillsComputer[]) => (id: string) => known.find(computer => computer.id === id)?.name ?? UNSHOWN_COMPUTER;
 
 /** Why a skill that ftown does not share cannot be deleted on a computer now. */
 function deleteBlocked(computer: SkillsComputer | undefined): string | undefined {
@@ -240,7 +240,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
     const states = [...copies.flatMap(copy => copy.sync?.states ?? []), ...heard(computer.id)?.syncQuestions?.find(question => question.name === name)?.states ?? []];
     return { mark: sync?.mark ?? null, ...(other && { otherMark: states.find(state => state.id === other.id && state.mark)?.mark }), ...(kind !== "pick" && kind !== "diff" && { shared: sharedOn(copies), synced: sync?.computers ?? null }) };
   };
-  const act = (next: SkillAction) => { const { mark, otherMark } = recordOf(next); setAction({ ...next, mark, otherMark }); };
+  const act = (next: SkillAction) => { const record = recordOf(next), { mark, otherMark } = record; setAction({ ...next, ...(next.anew ? record : { mark, otherMark }) }); };
   /** Asked for by the window, when the computer said that this page is behind. */
   const [renewed, setRenewed] = useState(0);
   const renewing = useRef(async () => {});

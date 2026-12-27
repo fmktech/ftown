@@ -39,7 +39,7 @@ function open(computers: SkillsComputer[], skills: Record<string, Skill[]>, more
   const send = async (command: Command): Promise<CommandResponse> => {
     const { bridgeId, ...request } = command.payload as unknown as Record<string, unknown>;
     if ((command.type as string) === "list_skills") return ok({ bridgeId, takenAt: 1, incomplete: false, issues: [], total: 1, nextCursor: null, skills: skills[bridgeId as string] ?? [], harnesses: HARNESSES[bridgeId as string], ...more });
-    if (refusal && Array.isArray(request.computers)) return { requestId: "r", success: false, error: refusal } as CommandResponse;
+    if (refusal && (refusal.includes("\n") ? request.computers === "all" : Array.isArray(request.computers))) return { requestId: "r", success: false, error: refusal } as CommandResponse;
     if (request.action !== "share") return ok({ bridgeId, name: request.name, skills: [], bytes: 0, versions: [], more: 0 });
     // What the page showed goes with every change, and is looked at in one place.
     if (request.saw) { saw.push(request.saw as Saw); delete request.saw; }
@@ -393,4 +393,47 @@ it("a choice between two versions tells what the page had read of both, and load
     await waitFor(() => expect(saw.at(-1)).toEqual({ mark: "a2", other: "b2", shows: [["a"], ["b"]] }));
     cleanup();
   }
+});
+
+it("shows two choices made apart whole, with who gains and who loses, and offers a new one over both", async () => {
+  const mine: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: claude("client") }] }, theirs: SkillPerComputer = { rest: all, on: [{ for: ["a"], choice: claude("work") }, { for: ["b"], choice: claude("default") }] };
+  const side = (perComputer: SkillPerComputer) => ({ computers: "all" as const, harnesses: "all" as const, accounts: ["chosen-per-computer-x"], perComputer });
+  const { requests, saw } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor(mine, { mark: "a1", states: [{ id: "b", state: "conflict", mark: "b1", reach: { here: side(mine), there: side(theirs), only: true } }] })] });
+  fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+  const question = within(await screen.findByRole("group", { name: "Your choice for pdf" }));
+  const lines = (name: string) => within(question.getByRole("region", { name })).getAllByRole("listitem").map(item => [...item.children].map(child => child.textContent).join(" | "));
+  // Each computer has its own choice now: only the other one changes something there.
+  expect(lines("The choice of Laptop")).toEqual(["Laptop | Claude: Work", "Studio | Claude: Client North | +Claude: Client North gets it | −Claude: Default loses it", "Computers added later | nobody, until you choose there"]);
+  expect(lines("The choice of Studio")).toEqual(["Laptop | Claude: Work", "Studio | Claude: Default", "Computers added later | all harnesses and accounts"]);
+  question.getByText(/changes of its files wait between these computers, too/);
+  fireEvent.click(question.getByRole("button", { name: "Choose anew" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Who gets “pdf”?" }));
+  await dialog.findByRole("heading", { name: "Who gets it" });
+  fireEvent.click(dialog.getByRole("radio", { name: /^All harnesses and accounts/ }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ action: "share", pick: "here", harnesses: "all", accounts: "all" }));
+  expect(saw.at(-1)).toMatchObject({ mark: "a1", other: "b1" });
+});
+
+it("a refusal says first what is wrong, then the ways out; the first one is a button", async () => {
+  const told: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }] };
+  const refusal = ["This page does not show Office, so ftown cannot tell what would change there", "Choose single computers instead of all", "Open ftown in a browser that shows Office"].join("\n");
+  const { requests } = open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor(told, { computers: ["a", "b"] })] }, {}, undefined, { refusal });
+  const dialog = await dialogFor("Change sharing pdf on Laptop");
+  fireEvent.click(dialog.getByRole("radio", { name: /^All computers/ }));
+  const alert = within(await dialog.findByRole("alert"));
+  alert.getByText("This page does not show Office, so ftown cannot tell what would change there.");
+  expect(alert.getAllByRole("listitem").map(item => item.textContent)).toEqual(["Choose single computers instead of all", "Open ftown in a browser that shows Office"]);
+  fireEvent.click(alert.getByRole("button", { name: "Choose single computers instead of all" }));
+  await waitFor(() => expect(last(requests)).toMatchObject({ computers: ["b"] }));
+  expect((dialog.getByRole("radio", { name: "Chosen computers" }) as HTMLInputElement).checked).toBe(true);
+});
+
+it("asks once when a computer that the page does not show has one of the two choices", async () => {
+  const mine: SkillPerComputer = { rest: nobody, on: [{ for: ["a"], choice: claude("work") }] }, theirs: SkillPerComputer = { rest: nobody, on: [{ for: ["b"], choice: claude("client") }] };
+  const side = (perComputer: SkillPerComputer, mark: string) => ({ computers: "all" as const, harnesses: "all" as const, accounts: [`chosen-per-computer-${mark}`], perComputer }), [one, two] = [side(mine, "1"), side(theirs, "2")];
+  const asks = (id: string, here: typeof one, there: typeof one) => ({ id, state: "conflict" as const, mark: `${id}1`, reach: { here, there, only: true } });
+  open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor(mine, { states: [asks("b", one, two), { id: "hidden", state: "same" }] })], b: [sharedFor(theirs, { states: [asks("a", two, one), asks("hidden", two, one)] })] });
+  fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+  expect((await screen.findAllByRole("group", { name: "Your choice for pdf" })).length).toBe(1);
+  expect(screen.getAllByRole("region", { name: /^The choice of/ }).map(item => item.getAttribute("aria-label"))).toEqual(["The choice of Laptop and a computer that this page does not show", "The choice of Studio"]);
 });

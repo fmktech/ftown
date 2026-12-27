@@ -45,8 +45,8 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     const one = await state(), choice = one && choiceOfVersion(one);
     if (!choice || choice.kind === "lost") return undefined;
     if (choice.kind !== "known") return Object.fromEntries(["rest", ...ids].map(id => [id, allowedOf(one!)]));
-    const { rest, on } = choice.reach, plain = { rest: rest.choice, on };
-    return Object.fromEntries(["rest", ...ids].map(id => [id, id === "rest" ? rest.choice : skillAllowedOn(plain, id)]));
+    const { rest, on } = choice.reach, plain = { rest, on };
+    return Object.fromEntries(["rest", ...ids].map(id => [id, id === "rest" ? rest : skillAllowedOn(plain, id)]));
   };
   const some = (id: Id | "rest"): SkillAllowed => { if (!random(4)) return NOBODY; const all = ["default", ...ACCOUNTS[id === "rest" ? "B" : id].map(name => name.slice(7))].filter(() => random(2)); return { harnesses: ["claude"], accounts: { claude: all } }; };
   let list: "all" | "listed" | "off" = "all";
@@ -68,13 +68,15 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   const unpaired = !random(3);
   if (unpaired) { net.gone.add("A C").add("C A"); used.unpaired++; log.push("A and C are not paired"); }
   // This browser may be allowed to use only two of them.
-  const hidden = !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
+  // In every eighth run C has a choice of its own, is not on the page, and everybody is chosen there: nobody may touch that choice.
+  const keeps = (SEED + run) % 8 === 5;
+  const hidden = keeps || !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
   if (hidden) { used.hidden++; log.push("the page does not show C"); }
-  const start = unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
+  const start = keeps ? 2 : unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
   if (start) {
-    const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
+    const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(id => random(3) || (keeps && id === "C")).map(id => ({ for: [id], choice: some(id) })) } };
     // The list can name one that the page does not show, and one can have been taken off it.
-    list = unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
+    list = keeps ? "all" : unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
     if (list !== "all") net.gone.clear();
     await net.A.share(list === "all" ? "all" : ["B", "C"], { ...settings, shows: [...ids] }); log.push(`start ${list} ${JSON.stringify(settings)}`);
     await net.rounds(2);
@@ -86,7 +88,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     if (list === "off") { await net.B.share(["A"], {}); await net.rounds(2); used.off++; } else if (list === "listed") used.listed++;
   }
   for (const id of ["B", "C"] as const) if (!random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
-  const lost = !!random(hidden && list === "all" ? 4 : 2) && !!(await state())?.reach;
+  const lost = !keeps && !!random(hidden && list === "all" ? 4 : 2) && !!(await state())?.reach;
   if (lost) net.away.add("B").add("C");
   if (lost) {
     used.lost++; log.push("A lost the choice");
@@ -135,7 +137,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     const yes = () => dialog.getByRole("button", { name: /^(Share|Move|Save)$/ }) as HTMLButtonElement;
     if (lost) for (const id of shown) if (!touched.has(id)) { expect(dialog.getByText(/^Choose who gets it on/), context()).toBeTruthy(); expect(yes().disabled, context()).toBe(true); await touch(id); }
     // All of them the same again: every computer on the page is said by this, the others are not.
-    const everybody = !random(4);
+    const everybody = keeps || !random(4);
     if (everybody) { log.push("everybody"); fireEvent.click(dialog.getByRole("radio", { name: /^All harnesses and accounts/ })); await settled(); for (const id of shown) touched.add(id); later = true; }
     // Somebody takes C off the list, or puts it back, while this window is open.
     if (start && !lost && !net.away.has("B") && !random(4)) {
@@ -151,7 +153,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
       if (/This page does not show/.test(why)) { used.refused++; expect(hidden, context()).toBe(true); return; }
       if (yes().disabled) return;
       before = await counts(); had = await contract(); traced = await trace();
-      own = (await state())?.reach?.on.find((entry: { for: string[]; kept?: true }) => entry.for.includes("C") && !entry.kept)?.choice ?? undefined;
+      own = (await state())?.reach?.on.find((entry: { for: string[] }) => entry.for.includes("C"))?.choice ?? undefined;
       unshown = [...element.querySelectorAll(".skill-unshown li")].map(line => line.textContent).join(" ");
       if (hidden && list === "all" && lost && traced && !before) { used.unseen++; expect(element.textContent, context()).toContain("It gets what you choose for computers added later."); }
       said = [...element.querySelectorAll(".skill-gets:not(.skill-unshown) li")].filter(line => !hidden || !/^C\b/.test(line.querySelector("strong")?.textContent ?? line.textContent!)).map(line => line.querySelector("span")!.textContent!);

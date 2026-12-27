@@ -47,7 +47,7 @@ it("shows with whom a skill is synced, who changed it last, and new scripts", as
   const section = within(screen.getByRole("region", { name: "Sync of pdf" }));
   expect(section.getByText(/^Last changed on Desk/)).toBeTruthy();
   expect(section.getByText(/^New or changed scripts/).closest("p")!.textContent).toContain("fill.py and 2 more");
-  expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["✓Deskin sync", "!a computer that is not in this listrefused: too large"]);
+  expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["✓Deskin sync", "!a computer that this page does not showrefused: too large"]);
   expect(section.queryByText("Choose a version")).toBeNull();
 });
 
@@ -327,18 +327,18 @@ it("names whom each version is for when the files differ as well, and asks once 
   expect(question.getByRole("button", { name: "Compare" })).toBeTruthy();
 });
 
-it("lets a computer that is no longer paired be taken off the list, and names it so", async () => {
+it("lets a computer that this page does not show be taken off the list, and names it so", async () => {
   const requests = open({ a: [skill("1", sync([{ id: "b", state: "same" }], { computers: ["a", "b", "gone"] }))], b: [skill("1", sync([{ id: "a", state: "same" }], { computers: ["a", "b", "gone"] }))] });
   await openSkill();
   press("Change sharing pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
-  const gone = dialog.getByRole("checkbox", { name: "a computer that is no longer paired" }) as HTMLInputElement;
+  const gone = dialog.getByRole("checkbox", { name: "a computer that this page does not show" }) as HTMLInputElement;
   expect(gone.checked).toBe(true);
   fireEvent.click(gone);
   await dialog.findByText("Computers: Laptop, Desk.");
   expect(last(requests).computers).toEqual(["b"]);
   fireEvent.click(gone);
-  await dialog.findByText("Computers: Laptop, Desk, a computer that is no longer paired.");
+  await dialog.findByText("Computers: Laptop, Desk, a computer that this page does not show.");
 });
 
 it("ends 'refreshing' also when the list is asked for quietly meanwhile", async () => {

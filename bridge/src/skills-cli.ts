@@ -146,7 +146,7 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
       const sides = skillSides(reach, { nameOf }, [inventory!.bridgeId, id]);
       if (sides) {
         lines.push(`${at}  ${nameOf(id)}: ${reach.only ? 'same files, but another choice of who gets them' : `${SKILL_SYNC_TEXT[state]}, and another choice of who gets the skill`}`);
-        for (const [side, who] of [['here', inventory!.bridgeId], ['there', id]] as const) lines.push(`${at}    The choice of ${nameOf(who)}:`, ...sides.map(place => `${at}      ${place.differs ? '≠' : ' '} ${place.name}: ${place[side]}`));
+        for (const [side, who] of [['here', inventory!.bridgeId], ['there', id]] as const) lines.push(`${at}    The choice of ${nameOf(who)}:`, ...sides.map(place => `${at}      ${place.differs ? '≠' : ' '} ${place.name}: ${place[side].text}`));
         continue;
       }
       const others = states.filter(item => item.reach && JSON.stringify([item.reach.there, item.reach.only]) === key).map(item => nameOf(item.id)).join(', ');

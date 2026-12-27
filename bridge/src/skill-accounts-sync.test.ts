@@ -150,7 +150,7 @@ test('neither of two choices but a new one: it is over both, and a computer whos
   away.clear();
   await rounds();
   const anew = { action: 'share' as const, pick: 'here', ...on({ B: claude('work') }) };
-  await assert.rejects(A.plan({ ...anew, shows: ['A', 'B'] }), /The two choices for pdf differ there\. This page does not show C/);
+  await assert.rejects(A.plan({ ...anew, shows: ['A', 'B'] }), /This page does not show C, so ftown cannot tell what would change there\nUse one of the two choices\nOpen ftown in a browser that shows C\n/);
   await assert.rejects(A.plan({ ...anew, pick: 'B', shows: ['A', 'B', 'C'] }), /pick here/);
   const plan = await A.plan({ ...anew, shows: ['A', 'B', 'C'] });
   assert.deepEqual(plan.goesTo, { rest: none, on: [{ for: ['A'], choice: claude('private') }, { for: ['B'], choice: claude('work') }, { for: ['C'], choice: claude('home') }] });
@@ -702,7 +702,7 @@ test('from a list to all computers, with a paired one that the page does not sho
   await rounds();
   // It may have the skill from elsewhere, and nothing is stored for a computer that nobody spoke of.
   const each = { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }] } };
-  await assert.rejects(A.plan({ action: 'share', computers: 'all', ...each, shows: ['A', 'B'] }), /This page does not show C\. Open a page that does/);
+  await assert.rejects(A.plan({ action: 'share', computers: 'all', ...each, shows: ['A', 'B'] }), /This page does not show C, so ftown cannot tell what would change there\n/);
   assert.equal(await C.where(), '');
   const plan = await A.plan({ action: 'share', computers: 'all', harnesses: 'all', accounts: 'all', shows: ['A', 'B'] });
   assert.ok(skillSyncPlanText(plan, id => id).includes('Not on this page: C. It gets it too, in all its harnesses and accounts.'));
@@ -720,7 +720,7 @@ test('a lost choice, said for every computer by name: nobody is reported as not 
   await C.edit('two'); await rounds();
   away.add('B').add('C');
   await A.restart(async () => { const file = join(A.home, '.ftown/shared-skills.json'), record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
-  await assert.rejects(A.plan({ action: 'share', chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }] }, shows: ['A', 'B'] }), /also for C\. This page does not show C\. Open a page that does/);
+  await assert.rejects(A.plan({ action: 'share', chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }] }, shows: ['A', 'B'] }), /This page does not show C, .*\nC is gone for good: take it off the list, or end its pairing$/s);
   const plan = await A.plan({ action: 'share', ...on({ A: claude('work'), B: claude('client'), C: claude('home') }, none) });
   assert.equal(plan.sync?.unshown, undefined);
 });
@@ -997,7 +997,7 @@ test('only the list goes to all computers: refused, too, when there is a choice 
   const { A, B, C, rounds } = await net(t, 'A', 'B', 'C');
   await A.share(['B'], on({ A: claude('work'), B: claude('client') }, none));
   await rounds();
-  await assert.rejects(A.plan({ action: 'share', computers: 'all', shows: ['A', 'B'] }), /This page does not show C\. Open a page that does.* Or choose single computers instead of all\. A computer that is gone for good: end its pairing$/);
+  await assert.rejects(A.plan({ action: 'share', computers: 'all', shows: ['A', 'B'] }), /This page does not show C, .*\nChoose single computers instead of all\n.*\nC is gone for good: end its pairing$/s);
   // Said for everybody, or by a page that shows it, or with the same list: nothing is unknown.
   assert.deepEqual(await unshown(A, { action: 'share', computers: 'all', harnesses: 'all', accounts: 'all', shows: ['A', 'B'] }), [{ names: ['C'], more: 0, what: 'gets' }]);
   assert.equal(await unshown(A, { action: 'share', computers: ['A', 'B'], shows: ['A', 'B'] }), undefined);
@@ -1014,6 +1014,7 @@ test('a pick: what a computer gets that the page does not show follows the list 
   away.add('B');
   await A.edit('a');
   await B.edit('b');
+  await A.share(undefined, { harnesses: ['claude'], accounts: 'all' });
   await B.share(['A', 'B']);
   away.clear();
   await rounds();
