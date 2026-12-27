@@ -24,7 +24,7 @@ function parseReport(value: unknown, gateway: string): Peer[] {
 }
 
 /** A report is a short-lived hint from a directly attached gateway. Only this browser's approved pins can become destinations. */
-export function usePeerRoutes(client: MessageClient | null, direct: ReadonlySet<string>, securityGeneration: number, refreshSessions: (bridgeId: string) => void) {
+export function usePeerRoutes(client: MessageClient | null, direct: ReadonlySet<string>, securityGeneration: number, refreshSessions: (bridgeId: string, connected?: boolean) => void) {
   const gateways = JSON.stringify([...direct].filter(id => isReadable(client, id)).sort().slice(0, PEER_ROUTE_LIMIT));
   const [state, setState] = useState<{ client: MessageClient; reports: Map<string, Report>; lastSeen: Map<string, number> }>();
   const pollers = useRef(new Map<string, () => void>());
@@ -99,7 +99,7 @@ export function usePeerRoutes(client: MessageClient | null, direct: ReadonlySet<
     const previous = directOwners.current;
     const next = new Set([...direct].filter(id => isReadable(client, id)));
     directOwners.current = next;
-    for (const id of next) if (!previous.has(id)) refreshSessions(id);
+    for (const id of next) if (!previous.has(id)) refreshSessions(id, true);
   }, [client, direct, securityGeneration, refreshSessions]);
   const installed = useRef<ReadonlyMap<string, string>>(new Map());
   useEffect(() => () => { client?.setPeerRoutes?.(new Map()); installed.current = new Map(); }, [client]);

@@ -33,6 +33,8 @@ export type { BridgeExecResponse } from "@/hooks/useBridgeRpc";
 const REMOVED_TOMBSTONE_MS = 12_000;
 const LIST_REPLY_WINDOW_MS = 30_000;
 const MAX_LIST_REQUESTS = 64;
+/** How often one computer is asked again for a list it has not given. The pauses double. */
+const OWNER_LIST_RETRIES = 3;
 // The sessions channel retains 24 hours of history. The extra hour also covers
 // a list request already in flight when that history expires.
 const REMOVAL_MARKER_MS = 25 * 60 * 60_000;
@@ -187,7 +189,8 @@ interface UseSessionsResult {
   renameSession: (sessionId: string, name: string) => void;
   setSessionParent: (sessionId: string, parentSessionId: string | null) => Promise<void>;
   removeSession: (sessionId: string, onlyIfFinished?: boolean, ownerOnline?: boolean) => void;
-  refreshSessions: (bridgeId?: string) => void;
+  /** `connected`: the computer has just connected; a question asked for that same reason, still open, is enough. */
+  refreshSessions: (bridgeId?: string, connected?: boolean) => void;
   /** "waiting" until a computer has answered with its sessions or refused to: before that an empty list means nothing. "silent" after two requests without any answer. */
   listing: "waiting" | "done" | "silent";
 }
@@ -227,6 +230,9 @@ export function useSessions(
   const identityRef = useRef({ client, userId });
   if (identityRef.current.client !== client || identityRef.current.userId !== userId) identityRef.current = { client, userId };
   const requestListRef = useRef<(coalesce?: boolean, bridgeId?: string) => void>(() => {});
+  const connectedListRef = useRef<(bridgeId: string) => void>(() => {});
+  /** Computers that refused their list. Asked again when the encryption to them is ready. */
+  const refusedOwnersRef = useRef(new Set<string>());
   const removeRef = useRef<(id: string, optimistic: boolean, onlyIfFinished?: boolean) => void>(() => {});
   const { publishCommand, sendCommand, onResponse, onSubscribed } = rpc;
 
@@ -248,14 +254,16 @@ export function useSessions(
     const unsubscribe = runtime.onChange(() => {
       if (!active || identityRef.current !== identity) return;
       const next = new Set(runtime.snapshot().filter(state => state.status === "ready").map(state => state.bridgeId));
-      const newlyReady = [...next].some(bridgeId => !ready.has(bridgeId));
+      const newlyReady = [...next].filter(bridgeId => !ready.has(bridgeId));
       ready = next;
       updateSessions(previous => previous.filter(session => !["revoked", "key_changed"].includes(runtime.state(session.bridgeId).status)));
-      if (!newlyReady) return;
+      if (!newlyReady.length) return;
       readinessRevisionRef.current += 1;
       if (sessionNeedsSnapshotRef.current && document.visibilityState !== "hidden") {
         sessionNeedsSnapshotRef.current = false;
         requestListRef.current(true);
+      } else if (document.visibilityState !== "hidden") {
+        for (const bridgeId of newlyReady) if (refusedOwnersRef.current.has(bridgeId)) requestListRef.current(true, bridgeId);
       }
     });
     return () => { active = false; unsubscribe(); };
@@ -350,10 +358,13 @@ export function useSessions(
     const listReplyWindowMs = typeof commandTimeoutMs === "number" && Number.isFinite(commandTimeoutMs) && commandTimeoutMs > 0
       ? commandTimeoutMs : LIST_REPLY_WINDOW_MS;
     const contextGeneration = usageGenerationRef.current;
-    let coalescingTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Questions of this very turn, by computer; "" for one to all. */
+    const thisTurn = new Map<string, ReturnType<typeof setTimeout>>();
+    /** The newest question to each computer; "" for one to all. */
+    const newest = new Map<string, number>();
     let rpcReadyObserved = false;
     let sessionsSubscribedOnce = false;
-    const requests = new Map<string, { bridgeId?: string; generation: number; contextGeneration: number; cutoff: number; expiry: number; applied: Set<string>; position: StreamPosition | null; failed: boolean; readinessRevision: number }>();
+    const requests = new Map<string, { bridgeId?: string; generation: number; contextGeneration: number; cutoff: number; expiry: number; applied: Set<string>; position: StreamPosition | null; failed: boolean; connected: boolean; readinessRevision: number }>();
     const appliedByBridge = new Map<string, number>();
     const snapshotPositions = new Map<string, StreamPosition>();
     const removals = new Map<string, { id: string; timer: ReturnType<typeof setTimeout> }>();
@@ -363,43 +374,56 @@ export function useSessions(
       }
     };
     const retryTimers = new Set<ReturnType<typeof setTimeout>>();
-    const requestList = (coalesce = false, bridgeId?: string, retry = false) => {
+    // Each computer is asked, and asked again, for itself: an answer of one says nothing about the others.
+    const unanswered = (request: { bridgeId?: string; generation: number; applied: Set<string> }) =>
+      request.generation === newest.get(request.bridgeId ?? "") && request.applied.size === 0
+      && !(request.bridgeId && (appliedByBridge.get(request.bridgeId) ?? 0) > request.generation);
+    const requestList = (coalesce = false, bridgeId?: string, retry = 0, connected = false) => {
       if (!active) return;
       pruneRequests();
+      const asked = bridgeId ?? "";
       // Recovery callbacks delivered in the same turn share an unanswered
-      // broadcast. Manual refresh and rollback always issue a new cutoff.
-      if (coalesce && coalescingTimer !== undefined
-        && [...requests.values()].some(r => !r.bridgeId && r.generation === generation && r.applied.size === 0 && !r.failed)) return;
+      // question. Manual refresh and rollback always issue a new cutoff.
+      if (coalesce && thisTurn.has(asked)
+        && [...requests.values()].some(r => r.bridgeId === bridgeId && !r.failed && unanswered(r))) return;
       const requestId = uuidv4();
       const request = { bridgeId, generation: ++generation, contextGeneration, cutoff: mutationRef.current,
-        expiry: Date.now() + listReplyWindowMs, applied: new Set<string>(), failed: false, readinessRevision: readinessRevisionRef.current,
+        expiry: Date.now() + listReplyWindowMs, applied: new Set<string>(), failed: false, connected, readinessRevision: readinessRevisionRef.current,
         position: sessionsSubRef.current?.streamPosition?.() ?? streamPosition(sessionPositionRef.current) };
       requests.set(requestId, request);
+      newest.set(asked, request.generation);
+      if (bridgeId) refusedOwnersRef.current.delete(bridgeId);
       if (!appliedByBridge.size) setListing("waiting");
-      if (retry) {
-        const timer = setTimeout(() => {
-          retryTimers.delete(timer);
-          if (active && request.generation === generation) setListing(current => current === "waiting" ? "silent" : current);
-        }, listReplyWindowMs);
-        retryTimers.add(timer);
-      } else {
-        // A reply lost across a mobile suspension leaves the list empty until a
-        // reload. Re-request once when the reply window lapses unanswered.
-        const timer = setTimeout(() => {
-          retryTimers.delete(timer);
-          if (!active || request.generation !== generation || request.applied.size > 0 || request.failed) return;
-          if (document.visibilityState === "hidden") { sessionNeedsSnapshotRef.current = true; return; }
-          requestList(false, bridgeId, true);
-        }, listReplyWindowMs);
-        retryTimers.add(timer);
-      }
+      // A reply lost across a mobile suspension or on a weak line leaves the list empty or old until something else asks.
+      // Ask all once more when the reply window lapses unanswered, and one computer a few times, each time after a longer pause.
+      const last = retry >= (bridgeId ? OWNER_LIST_RETRIES : 1);
+      const timer = setTimeout(() => {
+        retryTimers.delete(timer);
+        if (!active || !unanswered(request)) return;
+        if (retry) setListing(current => current === "waiting" ? "silent" : current);
+        // One computer that refused is asked again too: no later question to another one does it.
+        if (last || (request.failed && !bridgeId)) return;
+        if (document.visibilityState === "hidden") { sessionNeedsSnapshotRef.current = true; return; }
+        requestList(false, bridgeId, retry + 1);
+      }, listReplyWindowMs * (bridgeId ? 2 ** retry : 1));
+      retryTimers.add(timer);
       while (requests.size > MAX_LIST_REQUESTS) requests.delete(requests.keys().next().value!);
-      clearTimeout(coalescingTimer);
-      coalescingTimer = setTimeout(() => { coalescingTimer = undefined; }, 0);
+      clearTimeout(thisTurn.get(asked));
+      thisTurn.set(asked, setTimeout(() => { thisTurn.delete(asked); }, 0));
       // Registration precedes publish, including synchronous subscribe/replies.
       publishCommand({ type: "list_sessions", payload: bridgeId ? { bridgeId } : {}, requestId });
     };
     requestListRef.current = requestList;
+    connectedListRef.current = bridgeId => {
+      pruneRequests();
+      if (![...requests.values()].some(r => r.connected && r.bridgeId === bridgeId && !r.failed && unanswered(r))) requestList(false, bridgeId);
+    };
+    /** `ready`: the computers that have connected, when the transport names them. Without names all are asked. */
+    const requestReady = (ready: Iterable<string> | undefined, coalesce: boolean) => {
+      const ids = ready && [...ready];
+      if (!ids?.length) return requestList(coalesce);
+      for (const id of ids) requestList(true, id, 0, true);
+    };
     const blocked = (id: string, bridgeId: string) => isRemoved(id, bridgeId)
       || (optimisticRef.current.get(id)?.expiry ?? 0) > Date.now();
     const confirm = (id: string, bridgeId: string) => {
@@ -468,14 +492,14 @@ export function useSessions(
       pruneRequests();
       if (!response.success) {
         const request = requests.get(response.requestId);
-        if (request && request.generation === generation && !request.failed) {
+        if (request && request.generation === newest.get(request.bridgeId ?? "") && !request.failed) {
           request.failed = true;
-          sessionNeedsSnapshotRef.current = true;
+          if (request.bridgeId) refusedOwnersRef.current.add(request.bridgeId); else sessionNeedsSnapshotRef.current = true;
           // A ready event can precede this asynchronous publish rejection.
           // Consume it once; a new request captures the current revision, so a
           // persistent denial cannot create a retry loop.
           if (request.readinessRevision < readinessRevisionRef.current && document.visibilityState !== "hidden") {
-            sessionNeedsSnapshotRef.current = false;
+            if (!request.bridgeId) sessionNeedsSnapshotRef.current = false;
             requestList(true, request.bridgeId);
           } else setListing("done");
         }
@@ -538,12 +562,12 @@ export function useSessions(
     });
     // The first command-ready signal may follow security enrollment. Later
     // command resubscriptions defer to positioned sessions recovery.
-    const unregisterSubscribed = onSubscribed(() => {
+    const unregisterSubscribed = onSubscribed(readyBridgeIds => {
       const firstReady = !rpcReadyObserved;
       rpcReadyObserved = true;
       if (active && document.visibilityState !== "hidden" && (firstReady || sessionNeedsSnapshotRef.current)) {
         sessionNeedsSnapshotRef.current = false;
-        requestList(true);
+        requestReady(readyBridgeIds, true);
       }
     });
     let sessionsSub: MessageSubscription | null = null;
@@ -602,7 +626,7 @@ export function useSessions(
           sessionNeedsSnapshotRef.current = true;
         } else if (sessionNeedsSnapshotRef.current || !recovered) {
           sessionNeedsSnapshotRef.current = false;
-          requestList(initialSubscribe);
+          requestReady(context?.readyBridgeIds, initialSubscribe);
         }
       });
       sessionsSubRef.current = sessionsSub;
@@ -629,11 +653,13 @@ export function useSessions(
       active = false;
       usageGenerationRef.current += 1;
       unregisterResponse(); unregisterSubscribed();
-      clearTimeout(coalescingTimer);
+      for (const timer of thisTurn.values()) clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
       for (const removal of removals.values()) clearTimeout(removal.timer);
       removals.clear(); requests.clear();
       requestListRef.current = () => {};
+      connectedListRef.current = () => {};
+      refusedOwnersRef.current.clear();
       removeRef.current = () => {};
       if (sessionsSub) { sessionsSub.removeAllListeners(); sessionsSub.unsubscribe(); client!.removeSubscription(sessionsSub); }
       sessionsSubRef.current = null;
@@ -917,8 +943,9 @@ export function useSessions(
     }, [userId]
   );
 
-  const refreshSessions = useCallback((bridgeId?: string) => {
-    if (userId) requestListRef.current(false, bridgeId);
+  const refreshSessions = useCallback((bridgeId?: string, connected = false) => {
+    if (!userId) return;
+    if (bridgeId && connected) connectedListRef.current(bridgeId); else requestListRef.current(false, bridgeId);
   }, [userId]);
 
   return {

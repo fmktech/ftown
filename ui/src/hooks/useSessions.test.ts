@@ -910,3 +910,80 @@ it("does not report silence over a list that has arrived, or while a newer reque
   act(() => vi.advanceTimersByTime(3_000));
   expect(h.result.current.listing).toBe("waiting");
 });
+
+describe("one question for the sessions of each computer", () => {
+  const computers = ["a", "b", "c", "d", "e", "f"];
+  /** A computer that connects says so on both channels in the same turn, and the page then lists it among its direct ones. */
+  const connects = (h: ReturnType<typeof setup>, id: string) => {
+    act(() => {
+      h.subscribed.forEach(cb => (cb as (ready?: string[]) => void)([id]));
+      h.subscriptions.at(-1)!.emit("subscribed", { recovered: false, readyBridgeIds: [id] });
+    });
+    act(() => h.result.current.refreshSessions(id, true));
+  };
+  const lists = (h: ReturnType<typeof setup>, from = 0) => h.commands.slice(from).filter(c => c.type === "list_sessions");
+  const owners = (commands: Command[]) => commands.map(c => (c.payload as { bridgeId?: string }).bridgeId ?? "all");
+  const later = () => act(() => { vi.advanceTimersByTime(120_000); });
+
+  it("asks only the computer that has connected, once", () => {
+    const h = setup(); const start = h.commands.length;
+    for (const id of computers) connects(h, id);
+    expect(owners(lists(h, start))).toEqual(computers);
+  });
+
+  it("asks a computer anew when it connects again, though the first question has no answer", () => {
+    const h = setup(); const start = h.commands.length;
+    connects(h, "a"); act(() => { vi.advanceTimersByTime(1000); }); connects(h, "a");
+    expect(owners(lists(h, start))).toEqual(["a", "a"]);
+  });
+
+  it("asks at once when somebody refreshes, or the way to a computer has changed", () => {
+    const h = setup(); connects(h, "a"); const start = h.commands.length;
+    act(() => h.result.current.refreshSessions("a"));
+    act(() => h.result.current.refreshSessions());
+    expect(owners(lists(h, start))).toEqual(["a", "all"]);
+  });
+
+  it("asks each computer whose answer was lost again, after growing pauses, and none that has answered", () => {
+    const h = setup(false, 40_000); h.reply(h.request(), [], "z"); // the question of the start
+    const start = h.commands.length;
+    for (const id of computers) connects(h, id);
+    h.reply(lists(h, start)[3].requestId, [row("s", "d")], "d");
+    const lost = ["a", "b", "c", "e", "f"];
+    const after = (seconds: number) => { const from = h.commands.length; act(() => { vi.advanceTimersByTime(seconds * 1000); }); return lists(h, from); };
+    expect(after(39)).toEqual([]);
+    expect(owners(after(1))).toEqual(lost);
+    expect(after(79)).toEqual([]);
+    const second = after(1);
+    expect(owners(second)).toEqual(lost);
+    h.reply(second[0].requestId, [], "a"); // one answer arrives now
+    expect(after(159)).toEqual([]);
+    expect(owners(after(1))).toEqual(["b", "c", "e", "f"]);
+    expect(after(3600)).toEqual([]);
+  });
+
+  it("asks a computer that refused again, whatever others have answered", () => {
+    const h = setup(); h.reply(h.request(), [], "z"); // the question of the start
+    const start = h.commands.length;
+    connects(h, "a"); connects(h, "b");
+    const [a, b] = lists(h, start);
+    h.reply(a.requestId, [], undefined, false); h.reply(b.requestId, [], "b");
+    const before = h.commands.length; later();
+    expect(owners(lists(h, before))).toEqual(["a", "a"]); // after 30 and after 60 more seconds
+  });
+
+  it("does not repeat a question when a later question to all was answered by that computer", () => {
+    const h = setup(); connects(h, "a"); h.refresh();
+    h.reply(h.request(), [], "a");
+    const before = h.commands.length; later();
+    expect(lists(h, before)).toEqual([]);
+  });
+
+  it("still asks all when a computer connects while the page is hidden", () => {
+    const h = setup(); visibility = "hidden"; const start = h.commands.length;
+    connects(h, "a");
+    expect(owners(lists(h, start))).toEqual(["a"]); // the explicit question for a new direct computer, as before
+    visibility = "visible"; act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(owners(lists(h, start))).toEqual(["a", "all"]);
+  });
+});
