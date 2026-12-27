@@ -45,7 +45,7 @@ function computer(t: TestContext, options: { address?: string; sessions?: number
     sleep(ms: number) { state.wall += ms; } };
 }
 
-test('silence: a prompt line is given up after 5 s and 5 s more, once a second connection stands', async t => {
+test('silence: given up after 15 s and at most 5 s more, once a second connection stands', async t => {
   const c = computer(t), first = c.connect();
   await c.pass(40);
   assert.deepEqual([c.over, c.seconds], [[], []]);
@@ -53,31 +53,39 @@ test('silence: a prompt line is given up after 5 s and 5 s more, once a second c
   const from = c.state.now;
   await c.pass(30);
   assert.equal(c.over.length, 1);
-  assert.ok(c.over[0] - from <= 11_000 && c.over[0] - from >= 5_000, `after ${c.over[0] - from} ms`);
+  assert.ok(c.over[0] - from <= 21_000 && c.over[0] - from >= 15_000, `after ${c.over[0] - from} ms`);
   assert.equal(first.ended, true);
   assert.match(c.log[0], /silent for \d+ s, 0 bytes on the way/);
 });
 
-test('silence: a line that answers slowly gets 10 s, and is kept when it speaks before', async t => {
+test('silence: a good line that is away for 10 s, or has lost several packets in a row, is kept', async t => {
   const c = computer(t); c.connect();
-  c.state.answer = 1_600;
   await c.pass(60);
-  c.state.answer = 9_500;
-  await c.pass(60);
+  for (const answer of [10_000, 14_500]) {
+    c.state.answer = answer; await c.pass(30);
+    c.state.answer = 50; await c.pass(30);
+  }
   assert.deepEqual([c.over, c.seconds], [[], []]);
-  c.state.answer = null;
-  await c.pass(35);
-  assert.equal(c.over.length, 1);
 });
 
-test('silence: without a page the ask goes out every 15 s, and waits 5 s', async t => {
+test('silence: a minute after the last page the ask goes out every 15 s, and waits 5 s', async t => {
   const c = computer(t, { sessions: 0 }); c.connect();
+  await c.pass(65);
+  const before = c.asked;
   await c.pass(60);
-  assert.ok(c.asked >= 3 && c.asked <= 5, `${c.asked} asks`);
+  assert.ok(c.asked - before >= 3 && c.asked - before <= 5, `${c.asked - before} asks`);
   c.state.answer = null;
   const from = c.state.now;
   await c.pass(30);
   assert.ok(c.over[0] - from <= 21_000);
+});
+
+test('silence: right after a weak line lost its pages it is not judged faster', async t => {
+  const c = computer(t); c.connect();
+  await c.pass(40);
+  c.state.sessions = 0; c.state.answer = 12_000;
+  await c.pass(45);
+  assert.deepEqual([c.over, c.seconds], [[], []]);
 });
 
 test('silence: a relay that never answers an ask is never judged by it', async t => {
@@ -93,7 +101,7 @@ test('silence: any byte is life, and one that arrives while the second connectio
   await c.pass(60, second => { if (second % 4 === 0) first.receive(); });
   assert.deepEqual(c.seconds, []);
   c.state.second = 'hangs';
-  await c.pass(12);
+  await c.pass(22);
   assert.equal(c.seconds.length, 1);
   first.receive();
   c.release('10.0.0.7'); await c.settle();
@@ -111,26 +119,27 @@ test('silence: with no way to the relay the line stays, and the next try comes l
 });
 
 test('silence: at most one start over in 30 s', async t => {
-  const c = computer(t); c.connect();
-  await c.pass(40);
-  c.state.answer = null; await c.pass(12);
+  const c = computer(t, { sessions: 0 }); c.connect();
+  // Without pages, because only then a line is judged fast enough to come near the limit.
+  await c.pass(70);
+  c.state.answer = null;
+  for (let i = 0; i < 30 && !c.over.length; i++) await c.pass(1);
   assert.equal(c.over.length, 1);
-  c.state.answer = 50; c.connect(); await c.pass(2);
-  c.state.answer = null; await c.pass(20);
-  assert.equal(c.over.length, 1);
-  await c.pass(15);
+  c.state.answer = 50; c.connect(); await c.pass(1);
+  c.state.answer = null;
+  for (let i = 0; i < 60 && c.over.length < 2; i++) await c.pass(1);
   assert.equal(c.over.length, 2);
-  assert.ok(c.over[1] - c.over[0] >= 30_000);
+  assert.ok(c.over[1] - c.over[0] >= 30_000, `${c.over[1] - c.over[0]} ms`);
 });
 
 test('waiting data: what the system took but the line did not carry yet gives more time', async t => {
   const c = computer(t), first = c.connect();
   await c.pass(40);
-  // 192 KB at 20 KB/s: the answer comes behind them, after about 10 s. Then a fast moment, and one full frame at 5 KB/s.
-  for (const [bytes, ms] of [[192 * 1024, 10_000], [192 * 1024, 50], [65_000, 13_500]]) {
+  // 192 KB at 10 KB/s: the answer comes behind them. Then a fast moment, and one full frame at less than 4 KB/s.
+  for (const [bytes, ms] of [[192 * 1024, 20_000], [192 * 1024, 50], [65_000, 18_000]]) {
     c.state.answer = ms;
     c.watch.wrote(first.line, bytes);
-    await c.pass(16);
+    await c.pass(22);
     c.state.answer = 50;
     await c.pass(40);
     assert.deepEqual([c.over, c.seconds], [[], []], `${bytes} bytes`);
@@ -143,7 +152,7 @@ test('waiting data: what is written after the ask gives no more time', async t =
   c.state.answer = null;
   const from = c.state.now;
   await c.pass(30, () => { if (!c.over.length) c.watch.wrote(first.line, 4_000); });
-  assert.ok(c.over[0] - from <= 15_000, `after ${c.over[0] - from} ms`);
+  assert.ok(c.over[0] - from <= 21_000, `after ${c.over[0] - from} ms`);
 });
 
 test('own address gone and another way there: starts over after two looks', async t => {

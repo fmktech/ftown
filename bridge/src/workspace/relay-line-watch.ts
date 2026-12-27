@@ -13,11 +13,14 @@ const LOOK_MS = 1_000;
 const ASK_MS = 5_000;
 /** Nobody waits for an answer, but a page opened next should find this computer. */
 const ASK_UNUSED_MS = 15_000;
-const WAIT_MS = 5_000;
-/** Two or three lost packets in a row are 10 s of silence on a line that lives. */
-const WAIT_DOUBTFUL_MS = 10_000;
-const PROMPT_MS = 1_000;
-const PROMPT_ASKS = 6;
+/** While no page has a session here, starting over disturbs nobody. Not right after the last one: a weak line loses them and gets them back. */
+const WAIT_UNUSED_MS = 5_000;
+const UNUSED_AFTER_MS = 60_000;
+/**
+ * Lost packets are sent again after 1, 2, 4, 8 s. So a few in a row, or 10 s without radio, are silence on a line that lives, also when it
+ * was quick until then. Shorter waits cut such lines (measured: 10 s).
+ */
+const WAIT_MS = 15_000;
 const ASK_BYTES = 48 * 1024;
 const MAX_ASKS = 32;
 /** Bytes per second, as long as none are measured. A measured speed may be from a better moment, so it counts only up to a limit. */
@@ -86,7 +89,7 @@ const linkLocal = (address: string) => address.startsWith('169.254.') || /^fe[89
 interface Watched {
   line: RelayLine; read: number; quietSince: number;
   written: number; answered: number; asks: Map<string, { at: number; written: number }>; askedAt: number; askedBytes: number; answeredAt: number;
-  everAnswered: boolean; times: number[]; speed: number; forgotten: boolean;
+  everAnswered: boolean; speed: number; forgotten: boolean;
   address: string | null; missing: number;
 }
 
@@ -99,6 +102,7 @@ export class RelayLineWatch {
   private silentPause = { until: 0, delay: SECOND_TIMEOUT_MS };
   private addressPause = { until: 0, delay: 2_000 };
   private silentAt = -Infinity;
+  private usedAt: number;
   private untried = false;
   private tryNowPause = { until: 0, delay: NEW_ADDRESS_AGAIN_MS };
   private stopped = false;
@@ -111,6 +115,7 @@ export class RelayLineWatch {
     this.wall = options.wallClock ?? Date.now;
     this.addresses = this.readAddresses();
     this.lookedAt = this.wall();
+    this.usedAt = this.now();
     this.timer = setInterval(() => this.look(), LOOK_MS);
     this.timer.unref?.();
   }
@@ -122,7 +127,7 @@ export class RelayLineWatch {
     const now = this.now(), address = canonicalAddress(line.localAddress);
     this.addresses = this.readAddresses();
     this.current = { line, read: line.bytesRead(), quietSince: now, written: 0, answered: 0, asks: new Map(), askedAt: now, askedBytes: 0, answeredAt: now,
-      everAnswered: false, times: [], speed: SLOW_LINE, forgotten: false,
+      everAnswered: false, speed: SLOW_LINE, forgotten: false,
       // An address that is on no card of this computer (a container, a proxy) tells nothing when it is missing.
       address: address !== null && this.addresses.has(address) ? address : null, missing: 0 };
     this.addressPause = { until: 0, delay: 2_000 };
@@ -144,12 +149,11 @@ export class RelayLineWatch {
     const watched = this.current;
     const ask = watched?.line === line ? watched.asks.get(id) : undefined;
     if (!watched || !ask) return;
-    const now = this.now(), took = now - ask.at, bytes = ask.written - watched.answered;
+    const now = this.now(), bytes = ask.written - watched.answered;
     if (bytes >= SPEED_BYTES) watched.speed = Math.min(FAST_LINE, bytes / Math.max(0.001, (now - Math.max(ask.at, watched.answeredAt)) / 1_000));
     for (const key of watched.asks.keys()) { watched.asks.delete(key); if (key === id) break; }
     watched.answered = ask.written; watched.answeredAt = now; watched.quietSince = now;
     watched.everAnswered = true; watched.forgotten = false;
-    watched.times = [...watched.times, took].slice(-PROMPT_ASKS);
     this.silentPause = { until: 0, delay: SECOND_TIMEOUT_MS };
   }
 
@@ -161,6 +165,8 @@ export class RelayLineWatch {
     }
     return found;
   }
+
+  private unused(): boolean { return this.now() - this.usedAt > UNUSED_AFTER_MS; }
 
   private ask(watched: Watched): void {
     if (watched.asks.size >= MAX_ASKS) return;
@@ -174,14 +180,14 @@ export class RelayLineWatch {
   private patience(watched: Watched, oldest: { written: number }): number {
     const bytes = oldest.written - watched.answered, waiting = 2_000 * bytes / watched.speed;
     if (watched.forgotten) return WAIT_FORGOTTEN_MS + waiting;
-    const prompt = watched.times.length === PROMPT_ASKS && watched.times.every(ms => ms <= PROMPT_MS);
-    return (bytes <= ASK_BYTES && (this.options.sessions() === 0 || prompt) ? WAIT_MS : WAIT_DOUBTFUL_MS) + waiting;
+    return (this.unused() ? WAIT_UNUSED_MS : WAIT_MS) + waiting;
   }
 
   look(): void {
     if (this.stopped) return;
     const now = this.now(), wall = this.wall(), late = wall - this.lookedAt - LOOK_MS;
     this.lookedAt = wall;
+    if (this.options.sessions()) this.usedAt = now;
     const before = this.addresses, addresses = this.addresses = this.readAddresses();
     const added = [...addresses].some(address => !before.has(address) && !linkLocal(address));
     if (added || before.size !== addresses.size) this.addressPause = { until: 0, delay: 2_000 };
@@ -210,7 +216,7 @@ export class RelayLineWatch {
     }
     const quiet = now - watched.quietSince;
     if (!watched.asks.size) {
-      if (quiet >= (this.options.sessions() ? ASK_MS : ASK_UNUSED_MS) || (watched.written > watched.answered && now - watched.askedAt >= ASK_MS)) this.ask(watched);
+      if (quiet >= (this.unused() ? ASK_UNUSED_MS : ASK_MS) || (watched.written > watched.answered && now - watched.askedAt >= ASK_MS)) this.ask(watched);
       return;
     }
     const oldest = watched.asks.values().next().value!;
