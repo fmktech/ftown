@@ -28,6 +28,9 @@ export function parsePeerSessions(body: unknown, owner: string) {
 /** `tree=1`: only these fields. A computer that does not know the question gives whole sessions, without a mark. Other fields need another number. */
 const TREE_SESSIONS = '/api/sessions?boardAttention=1&tree=1';
 
+/** The sessions that do not fit the short form. */
+export const misfitSessions = (sessions: { id: string }[]): string => sessions.filter(session => !row.safeParse(session).success).map(session => session.id).join(', ');
+
 /** The answer to `tree=1`: the rows with a mark, or only `same` when the asker's mark is still right. */
 export function peerSessionTree(sessions: unknown[], known: string | null): { sessions: z.infer<typeof row>[]; mark: string } | { same: string } {
   const rows = z.array(row).parse(sessions);
