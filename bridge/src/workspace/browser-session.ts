@@ -45,7 +45,8 @@ export interface Limits {
   handshakeMs: number;
   helloMs: number;
   idleMs: number;
-  sessionsPerMember: number;
+  /** Of each way: a page holds a direct session and one over the relay as its reserve. Counted together they would fill the places of two pages. */
+  sessionsPerMemberEachWay: number;
   pairingSessionsPerInvite: number;
   sessionsTotal: number;
   /**
@@ -55,7 +56,7 @@ export interface Limits {
   localUnproven: number;
   localUnprovenPerAddress: number;
   localProofMs: number;
-  /** Proven sessions over the fixed port. They count among `sessionsPerMember` and `sessionsTotal` as well. */
+  /** Proven sessions over the fixed port. They count among the direct ones of `sessionsPerMemberEachWay` and in `sessionsTotal` as well. */
   localTotal: number;
   outboundQueueBytes: number;
   inboundBufferBytes: number;
@@ -66,7 +67,7 @@ export interface Limits {
   proofMs: number;
 }
 const DEFAULT_LIMITS: Limits = {
-  handshakeMs: 10_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMember: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
+  handshakeMs: 10_000, helloMs: 5_000, idleMs: 90_000, sessionsPerMemberEachWay: 4, pairingSessionsPerInvite: 2, sessionsTotal: 64,
   localUnproven: 8, localUnprovenPerAddress: 3, localProofMs: 5_000, localTotal: 16,
   outboundQueueBytes: 8 * 1024 * 1024, inboundBufferBytes: 1024 * 1024, rpcInFlight: MAX_RPC_IN_FLIGHT, sockets: MAX_SOCKETS,
   heldBytes: MAX_HELD_BYTES, proofMs: PROOF_MS,
@@ -121,7 +122,8 @@ export class BrowserSessionServer {
   readonly #now: () => number;
   readonly #monotonic: () => number;
   readonly #limits: Limits;
-  readonly places: SessionPlaces;
+  /** Two, so that neither way takes a place of the other, asks its sessions or lets one of them go. */
+  readonly #places: { relay: SessionPlaces; direct: SessionPlaces };
   readonly #unlockLifetimeMs: number;
   readonly #stops: () => number;
   readonly #context: SecureContext;
@@ -149,11 +151,12 @@ export class BrowserSessionServer {
       return Math.floor(lastWall);
     };
     this.#limits = { ...DEFAULT_LIMITS, ...options.limits };
-    this.places = new SessionPlaces({
-      limit: this.#limits.sessionsPerMember, now: this.#monotonic, stops: () => this.#stops(),
-      of: memberId => [...this.#sessions].filter(session => !session.closed && session.memberId === memberId),
+    const placesOf = (way: SessionContext['carrier']) => new SessionPlaces({
+      limit: this.#limits.sessionsPerMemberEachWay, now: this.#monotonic, stops: () => this.#stops(),
+      of: memberId => [...this.#sessions].filter(session => !session.closed && session.way === way && session.memberId === memberId),
       schedule: options.schedule ?? ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return () => clearTimeout(timer); }),
     });
+    this.#places = { relay: placesOf('relay'), direct: placesOf('direct') };
     this.#unlockLifetimeMs = options.unlockLifetimeMs ?? WORKSPACE_BROWSER_UNLOCK_MS;
     if (!(this.#unlockLifetimeMs > 0)) throw new Error('Invalid unlock lifetime');
     if (!isPeerPqCertificate(new X509Certificate(authority.identity.cert))) throw new Error('Browser sessions require an ML-DSA-87 bridge identity');
@@ -221,7 +224,8 @@ export class BrowserSessionServer {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.places.close();
+    this.#places.relay.close();
+    this.#places.direct.close();
     this.#unsubscribe();
     for (const session of [...this.#sessions]) session.close(true);
     for (const window of this.#windows.values()) clearTimeout(window.timer);
@@ -238,13 +242,15 @@ export class BrowserSessionServer {
   now() { return this.#now(); }
   monotonic() { return this.#monotonic(); }
 
+  places(way: SessionContext['carrier']): SessionPlaces { return this.#places[way]; }
+
   removed(session: ServerSession) {
     this.#sessions.delete(session);
-    if (session.memberId) this.places.changed(session.memberId);
+    if (session.memberId) this.places(session.way).changed(session.memberId);
   }
 
   /** A direct connection of this device that no page answers on any more makes room; without one they are asked. */
-  freeDirect(memberId: string): boolean { return !this.#closed && this.places.freeDirect(memberId); }
+  freeDirect(memberId: string): boolean { return !this.#closed && this.places('direct').freeDirect(memberId); }
 
   countInvite(inviteId: string, except: ServerSession): number {
     let count = 0;
@@ -410,6 +416,8 @@ class ServerSession implements PlaceHolder {
   }
 
   get closed() { return this.#phase === 'closed' || this.#phase === 'closing'; }
+  /** What its place is counted by. One over the fixed port is a direct one here. */
+  get way() { return this.#carrier.kind; }
   get local() { return this.#expect.local; }
   /** Over the fixed port, and the device has not proved itself. */
   get localUnproven() { return this.#expect.local !== undefined && !this.#proven; }
@@ -490,7 +498,7 @@ class ServerSession implements PlaceHolder {
     if (this.#phase !== 'open' || !this.memberId) return;
     const asked = this.life.question;
     this.life.heard(messages.find(message => message.t === 'pong' && message.id === asked?.id)?.id);
-    if (asked) this.#server.places.changed(this.memberId);
+    if (asked) this.#server.places(this.way).changed(this.memberId);
   }
 
   /** Messages are handled strictly in order; only unlock verification and pairing awaits inside the queue. */
@@ -590,7 +598,7 @@ class ServerSession implements PlaceHolder {
       take: () => this.#welcome(hello.member),
       refuse: () => { if (this.#phase === 'waiting') refuse('unknown'); },
     };
-    this.#leave = server.places.seek(hello.member, seeker);
+    this.#leave = server.places(this.way).seek(hello.member, seeker);
     if (this.#phase !== 'waiting') this.#leave = undefined;
   }
 
