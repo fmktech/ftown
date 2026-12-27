@@ -16,8 +16,8 @@ const publications: ((data: unknown) => void)[] = [];
 const relayPeers: string[] = [];
 const relayFailure = vi.fn<(peer: string) => Error | undefined>();
 const relayReady = vi.fn<() => Promise<void> | undefined>();
-const local = vi.hoisted(() => ({ way: null as unknown, dials: [] as number[] }));
-vi.mock('./web-reach', () => ({ askWeb: async () => {} }));
+const local = vi.hoisted(() => ({ way: null as unknown, dials: [] as number[], webSilent: false }));
+vi.mock('./web-reach', () => ({ askWeb: async () => {}, webSilent: () => local.webSilent }));
 vi.mock('./local-dial', () => ({ localWay: () => local.way, noteLocalTry() {}, dialLocal: async () => { local.dials.push(Date.now()); return { kind: 'direct', close() {} }; } }));
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
 vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser', sign: async () => new Uint8Array() }) }));
@@ -428,4 +428,36 @@ it('the local way waits for the relay a moment; once refused, it waits until the
     one = await attempt(new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('no internet')), 2_000); }));
     await vi.advanceTimersByTimeAsync(3_000); expect((await one.link).local).toBe(true); expect(local.dials.map(at => at - one.started)).toEqual([2_000]);
   } finally { local.way = null; vi.useRealTimers(); vi.unstubAllGlobals(); connectSession.mockReset(); acceptStored.mockReset(); relayReady.mockReset(); }
+});
+
+it('a local connection that broke within 30 s leaves the first turn to the relay; one that lasted, or that the page ended, does not', async () => {
+  vi.useFakeTimers(); vi.stubGlobal('RTCPeerConnection', class {});
+  const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+  const leaseUntil = Date.now() + 3_600_000; // the clock runs for minutes here
+  acceptStored.mockResolvedValue({ snapshot: { ...cached, leaseUntil } }); relayFailure.mockReset(); local.way = {};
+  let closed: (error?: Error) => void = () => {};
+  connectSession.mockImplementation(async () => ({ view: { generation: 1, revision: 2, head: 'head', leaseUntil }, unlockState: { unlocked: true },
+    onClose(listener: typeof closed) { closed = listener; }, close: vi.fn(), fetchRoster: vi.fn() }));
+  // The relay gives up after 8 s, so the local way always connects; the question is when it is dialled.
+  const dialledAfter = async () => {
+    relayReady.mockReturnValueOnce(new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('no answer')), 8_000); }));
+    local.dials = []; const started = Date.now(), link = openDeviceSession(device, cached.members[0] as never, new AbortController().signal);
+    link.catch(() => {});
+    await vi.advanceTimersByTimeAsync(9_000); expect((await link).local).toBe(true);
+    return local.dials.map(at => at - started);
+  };
+  try {
+    await vi.advanceTimersByTimeAsync(120_000); // nothing left of the tests before
+    expect(await dialledAfter()).toEqual([1_500]);
+    await vi.advanceTimersByTimeAsync(10_000); closed(); // the page ended it
+    expect(await dialledAfter()).toEqual([1_500]);
+    await vi.advanceTimersByTimeAsync(31_000); closed(new Error('broken')); // it had lasted
+    expect(await dialledAfter()).toEqual([1_500]);
+    await vi.advanceTimersByTimeAsync(10_000); closed(new Error('broken'));
+    expect(await dialledAfter()).toEqual([8_000]);
+    local.webSilent = true; // no internet: there is no relay to wait for
+    expect(await dialledAfter()).toEqual([1_500]);
+    local.webSilent = false; await vi.advanceTimersByTimeAsync(60_000);
+    expect(await dialledAfter()).toEqual([1_500]);
+  } finally { local.way = null; local.webSilent = false; vi.useRealTimers(); vi.unstubAllGlobals(); connectSession.mockReset(); acceptStored.mockReset(); relayReady.mockReset(); }
 });

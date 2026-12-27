@@ -13,7 +13,7 @@ import { deviceSigner } from './device-signer';
 import { firstSession, type Way } from './first-session';
 import { dialLocal, localWay, noteLocalTry } from './local-dial';
 import type { StoredDevice } from './device-store';
-import { askWeb } from './web-reach';
+import { askWeb, webSilent } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
 async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal) {
@@ -125,12 +125,13 @@ const LEASE_LEFT_MS = 10 * 60_000;
  * of a direct connection included, and the computer is not even asked.
  */
 export const RELAY_HEAD_START_MS = 1_500;
-/** After a local connection that was refused, broke or did not last, the relay is tried to its end first, for this long. */
+/** After a local connection that was refused, broke or did not last, the relay is tried to its end first, for this long.
+ *  Not while there is no internet: then there is no relay to wait for. */
 export const RELAY_FIRST_MS = 60_000;
 const LASTING_MS = 30_000;
 const localFailedAt = new Map<string, number>();
 function headStart(bridgeId: string, failed: Promise<void>, signal: AbortSignal): Promise<void> {
-  const relayFirst = Date.now() - (localFailedAt.get(bridgeId) ?? -Infinity) < RELAY_FIRST_MS;
+  const relayFirst = !webSilent() && Date.now() - (localFailedAt.get(bridgeId) ?? -Infinity) < RELAY_FIRST_MS;
   return new Promise((resolve, reject) => {
     const timer = relayFirst ? undefined : setTimeout(resolve, RELAY_HEAD_START_MS);
     void failed.then(resolve);
