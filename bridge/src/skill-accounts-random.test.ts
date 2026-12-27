@@ -113,11 +113,11 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   await check('start');
   let n = 0, next = false;
   // What is rare by chance has a place of its own, with values by chance. In every second run two people choose while A is apart: one for all others,
-  // one only for later. The run then ends early, before other choices cover it. In the others A loses its choice at first,
+  // one only for later; or only the second one does, and nobody may lose or get it by that. The run then ends early, before other choices cover it. In the others A loses its choice at first,
   // and the page does not show C.
   const meet = seed % 4 > 1, steps = meet ? 3 + random(4) : 14;
   for (let step = 0; step < steps; step++) {
-    const fixed = meet && step < 3 ? (['leaves', 'others', 'later'] as const)[step] : undefined;
+    const fixed = !meet ? undefined : (seed % 8 > 5 ? ['later'] as const : ['leaves', 'others', 'later'] as const)[step];
     // Right after A lost the choice, somebody chooses there.
     const id = next || fixed === 'leaves' || fixed === 'later' ? 'A' : fixed ? 'B' : ids[random(3)], op = next ? 0 : fixed ? fixed === 'leaves' ? 6 : 0 : !meet && step === 0 ? 9 : random(10), one = mate && id === 'B' && random(2) ? (used.mate++, net.D) : net[id];
     let what = '', silent = false;

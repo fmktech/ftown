@@ -22,11 +22,11 @@ type Entry = Record<string, unknown>;
 /** The engine is no part of the page and uses Node, so it is loaded only here, and the types of the page do not include it. */
 const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
 const { createSkillService } = await bridge("skill-inventory") as { createSkillService: (options: { scan: () => Promise<SkillInventory> }) => { page(request: unknown): Promise<unknown> } };
-const { allowedOf, choiceOfVersion, sameAllowed } = await bridge("skill-reach") as { allowedOf: (one: Entry) => SkillAllowed; choiceOfVersion: (one: Entry) => { kind: "plain" | "lost" } | { kind: "known"; reach: { rest: { choice: SkillAllowed }; on: SkillPerComputer["on"] } }; sameAllowed: (a: SkillAllowed, b: SkillAllowed) => boolean };
+const { allowedOf, choiceOfVersion, contentMark, sameAllowed } = await bridge("skill-reach") as { contentMark: (one: Entry) => string; allowedOf: (one: Entry) => SkillAllowed; choiceOfVersion: (one: Entry) => { kind: "plain" | "lost" } | { kind: "known"; reach: { rest: { choice: SkillAllowed }; on: SkillPerComputer["on"] } }; sameAllowed: (a: SkillAllowed, b: SkillAllowed) => boolean };
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
 const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
 const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
-const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, untouched: 0, later: 0, confirmed: 0 };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, reset: 0, keeps: 0, relisted: 0, back: 0, untouched: 0, later: 0, confirmed: 0 };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -55,8 +55,8 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     if (!one || !await state()) return false;
     const value = some(target); log.push(`${one} chooses ${JSON.stringify(value)} for ${target}`);
     const change: Partial<SkillChangeRequest> & { shows: Id[] } = { chosen: { on: [{ for: [target], choice: value }] }, shows: [...ids] };
-    // It can have been taken off the list, or this one was: then nobody can choose for it there.
-    const plan = await net[one].plan({ action: "share", ...change }).catch((error: Error) => { if (list !== "off" || !/ does not go to |^No skill named pdf was found/.test(error.message)) throw error; });
+    // It can have been taken off the list, or this one was: then nobody can choose for it there, nor nobody at all for a skill of its own.
+    const plan = await net[one].plan({ action: "share", ...change }).catch((error: Error) => { if (list !== "off" || !/ does not go to |^No skill named pdf was found|^No harness was found that could read it/.test(error.message)) throw error; });
     // It can be like that already.
     if (!plan || plan.nothing) return false;
     await net[one].share(undefined, change);
@@ -74,7 +74,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   if (start) {
     const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
     // The list can name one that the page does not show, and one can have been taken off it.
-    list = unpaired && hidden && random(2) ? "all" : hidden ? (["all", "listed", "off"] as const)[random(3)] : "all";
+    list = unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
     if (list !== "all") net.gone.clear();
     await net.A.share(list === "all" ? "all" : ["B", "C"], { ...settings, shows: [...ids] }); log.push(`start ${list} ${JSON.stringify(settings)}`);
     await net.rounds(2);
@@ -97,10 +97,16 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   const contract = async () => { const one = await state(), all = await counts(); return one && all ? Object.fromEntries(ids.map(id => [id, one.computers === "all" || one.computers.includes(id) ? all[id] : null])) : undefined; };
   const trace = async () => { const one = await state(); return !!one && (Object.keys(one.version).some(key => key.startsWith("C.")) || !!one.reach?.on.some((entry: { for: string[] }) => entry.for.includes("C"))); };
   const services = Object.fromEntries(ids.map(id => [id, createSkillService({ scan: () => net[id].listed() })]));
+  const wrong: string[] = [];
   const send = async (command: Command): Promise<CommandResponse> => {
     const { bridgeId, ...payload } = command.payload as unknown as { bridgeId: Id };
     try {
-      const data = (command.type as string) === "list_skills" ? await services[bridgeId].page(payload) : await net[bridgeId].ask(skillChangeRequest(payload));
+      const data = (command.type as string) === "list_skills" ? await services[bridgeId].page(payload) : await (async () => {
+        const request = skillChangeRequest(payload), now = await state(), answer = await net[bridgeId].ask(request);
+        // Whatever is planned or done is for exactly what the page had read.
+        if (request.action === "share" && request.saw?.mark !== (now ? contentMark(now) : null)) wrong.push(`${answer.done ? "done" : "planned"} for a page that had not read what counts`);
+        return answer;
+      })();
       return { requestId: "r", success: true, data: JSON.parse(JSON.stringify(data)) } as CommandResponse;
     } catch (error) { return { requestId: "r", success: false, error: (error as Error).message } as CommandResponse; }
   };
@@ -128,7 +134,15 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     if (random(3) === 0 && await elsewhere()) used.meanwhile++;
     const yes = () => dialog.getByRole("button", { name: /^(Share|Move|Save)$/ }) as HTMLButtonElement;
     if (lost) for (const id of shown) if (!touched.has(id)) { expect(dialog.getByText(/^Choose who gets it on/), context()).toBeTruthy(); expect(yes().disabled, context()).toBe(true); await touch(id); }
-    let before: Awaited<ReturnType<typeof counts>>, had: Awaited<ReturnType<typeof contract>>, unshown = "", said: string[] = [], traced = false, fields: string[] = [], done = false;
+    // All of them the same again: every computer on the page is said by this, the others are not.
+    const everybody = !random(4);
+    if (everybody) { log.push("everybody"); fireEvent.click(dialog.getByRole("radio", { name: /^All harnesses and accounts/ })); await settled(); for (const id of shown) touched.add(id); later = true; }
+    // Somebody takes C off the list, or puts it back, while this window is open.
+    if (start && !lost && !net.away.has("B") && !random(4)) {
+      const now = (await state())?.computers, to: "all" | string[] = now === "all" ? ["A", "B"] : "all";
+      if (now) { log.push(`B changes the list to ${to}`); used.relisted++; await net.B.share(to, {}); await net.rounds(1); }
+    }
+    let own: SkillAllowed | undefined, before: Awaited<ReturnType<typeof counts>>, had: Awaited<ReturnType<typeof contract>>, unshown = "", said: string[] = [], traced = false, fields: string[] = [], done = false;
     for (let tries = 0; tries < 3 && !done; tries++) {
       const again = dialog.queryByRole("button", { name: "Try again" });
       if (again) { fireEvent.click(again); await settled(); }
@@ -137,6 +151,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
       if (/This page does not show/.test(why)) { used.refused++; expect(hidden, context()).toBe(true); return; }
       if (yes().disabled) return;
       before = await counts(); had = await contract(); traced = await trace();
+      own = (await state())?.reach?.on.find((entry: { for: string[]; kept?: true }) => entry.for.includes("C") && !entry.kept)?.choice ?? undefined;
       unshown = [...element.querySelectorAll(".skill-unshown li")].map(line => line.textContent).join(" ");
       if (hidden && list === "all" && lost && traced && !before) { used.unseen++; expect(element.textContent, context()).toContain("It gets what you choose for computers added later."); }
       said = [...element.querySelectorAll(".skill-gets:not(.skill-unshown) li")].filter(line => !hidden || !/^C\b/.test(line.querySelector("strong")?.textContent ?? line.textContent!)).map(line => line.querySelector("span")!.textContent!);
@@ -149,7 +164,17 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     }
     expect(done, context()).toBe(true);
     used.confirmed++;
-    if (had) { const has = (await contract())!; for (const id of ids) {
+    expect(wrong, context()).toEqual([]);
+    const now = (await contract())!, rest = (await counts())!.rest;
+    if (hidden && had && had.C === null && now.C !== null) {
+      used.back++;
+      if (!everybody) expect(unpaired, `C is paired, is not on the page and was not on the list: this has to be refused\n${context()}`).toBe(true);
+    }
+    if (/gets what you choose for computers added later/.test(unshown)) expect(now.C && sameAllowed(now.C, rest), `${unshown} But C gets ${JSON.stringify(now.C)}, and later ones ${JSON.stringify(rest)}\n${context()}`).toBe(true);
+    if (/gets it too, in all its harnesses and accounts/.test(unshown)) expect(now.C, `${unshown}\n${context()}`).toEqual({ harnesses: "all", accounts: {} });
+    if (everybody) used.reset++;
+    if (everybody && hidden && own && had?.C) { used.keeps++; expect(now.C && sameAllowed(now.C, own), `a person chose ${JSON.stringify(own)} for C, and it is ${JSON.stringify(now.C)}: "${unshown}"\n${context()}`).toBe(true); }
+    if (had) { const has = now; for (const id of ids) {
       const same = had[id] === null || has[id] === null ? had[id] === has[id] : sameAllowed(had[id]!, has[id]!);
       const named = shown.includes(id) || (id === "C" && (/\bC\b|one more computer/.test(unshown)) && !/keeps what it has/.test(unshown));
       if (!same && !touched.has(id) && !named) expect.fail(`${id} went from ${JSON.stringify(had[id])} to ${JSON.stringify(has[id])}, and nobody said or named it: "${unshown}"\n${context()}`);
@@ -157,7 +182,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     } }
     const after = (await counts())!;
     expect(after, context()).toBeTruthy();
-    if (list === "listed") expect((await state()).computers, context()).toEqual(["A", "B", "C"]);
+    
     if (before) for (const id of ids) if ((id !== "C" || !hidden) && !touched.has(id) && (shown.includes(id) || traced || !later)) { used.untouched++; expect(sameAllowed(after[id], before[id]), `${id} was not touched and went from ${JSON.stringify(before[id])} to ${JSON.stringify(after[id])}\n${context()}`).toBe(true); }
     if (before && !later) expect(sameAllowed(after.rest, before.rest), `later computers changed\n${context()}`).toBe(true);
     // The plan and the boxes say the same, and that is what counts now. The names are looked up in the harnesses of that computer when the page knows them.
@@ -166,9 +191,9 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
       const gets = own.filter(account => claude === "all" || claude.includes(account)), text = `${id}: ${said[index]} | ${fields[index]} | ${JSON.stringify(after[id])}\n${context()}`;
       if (net.away.has(id)) { if (claude !== "all") for (const account of claude) expect(said[index], text).toContain(account); else expect(said[index], text).toMatch(/^All/); return; }
       expect(own.filter(account => new RegExp(`\\b${account}\\b`, "i").test(said[index].match(/Claude: ([^·]*)/)?.[1] ?? "")), text).toEqual(gets);
-      if (!/^All,/.test(fields[index])) expect(fields[index], text).toBe(said[index]);
+      if (!everybody && !/^All,/.test(fields[index])) expect(fields[index], text).toBe(said[index]);
     });
-    if (list !== "listed") expect(/^Nobody/.test(said[shown.length]), `later: ${said[shown.length]} ${JSON.stringify(after.rest)}\n${context()}`).toBe(!after.rest.harnesses.length || (after.rest.harnesses !== "all" && !!after.rest.accounts.claude && !after.rest.accounts.claude.length));
+    if (said.length > shown.length) expect(/^Nobody/.test(said[shown.length]), `later: ${said[shown.length]} ${JSON.stringify(after.rest)}\n${context()}`).toBe(!after.rest.harnesses.length || (after.rest.harnesses !== "all" && !!after.rest.accounts.claude && !after.rest.accounts.claude.length));
   } catch (error) { if (error instanceof Error && !error.message.includes("start") && !error.message.includes("each")) error.message += `\n${context()}`; throw error; }
 }, 60_000);
 
