@@ -169,12 +169,14 @@ test('one that fails when a link opens stops neither the others nor the link', t
   t.after(() => links.closeAll());
   links.onOpen(() => { throw new Error('the disk is full'); });
   links.onOpen(id => { heard.push(id); });
-  let opened: (() => void) | undefined;
-  const dc: LinkDataChannel = { isOpen: () => false, onOpen(cb) { opened = cb; }, onMessage() {}, onClosed() {}, onError() {}, sendMessage: () => true, close() {} };
-  assert.equal(links.adoptLan(peer, 'one', dc, fingerprint), true);
+  let opened: (() => void) | undefined, isOpen = false;
+  const dc: LinkDataChannel = { isOpen: () => isOpen, onOpen(cb) { opened = cb; }, onMessage() {}, onClosed() {}, onError() {}, sendMessage: () => true, close() {} };
+  links.adoptLan(peer, 'one', dc, fingerprint);
+  assert.deepEqual(heard, []);
+  isOpen = true;
   opened!(); // from the event of a connection: an error here would end the whole program
   assert.deepEqual(heard, [peer.bridgeId]);
-  assert.equal(links.status().length, 1);
+  assert.deepEqual(links.status(), [{ bridgeId: peer.bridgeId, pairId: 'one' }]);
   assert.ok(logged.some(line => line.includes('the disk is full')), logged.join('\n'));
 });
 
