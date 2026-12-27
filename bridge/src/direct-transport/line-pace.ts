@@ -18,6 +18,8 @@ const SLOW_BYTES_PER_SECOND = 100_000;
 /** With less ahead of a question its answer tells more about the way than about the speed. */
 const TELLING_BYTES = 20 * 1024;
 const LITTLE_BYTES = 8 * 1024;
+/** A longer way is not believed: the question has waited behind something that is not counted here, like the lists of an opening page. */
+const LONGEST_WAY_MS = 1_000;
 /** One answer makes a line faster by so much at most: a slow line taken for a fast one is the worse mistake. */
 const FASTER = 1.5;
 /** Answers this close came together. */
@@ -54,6 +56,7 @@ export class LinePace {
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
+  private get believedWay(): number { return Math.min(this.way, LONGEST_WAY_MS); }
   get speed(): number | undefined { return this.known; }
   get slow(): boolean { return this.known !== undefined && this.known < SLOW_BYTES_PER_SECOND; }
   get limit(): number {
@@ -95,7 +98,7 @@ export class LinePace {
 
   private measured({ ahead, since }: { ahead: number; since: { written: number; answered: number } }, took: number, now: number): void {
     const perSecond = (ms: number) => ahead / Math.max(1, ms) * 1000;
-    const least = perSecond(now - Math.max(since.answered, since.written + this.way)), most = Math.max(least, perSecond(took - this.way));
+    const least = perSecond(now - Math.max(since.answered, since.written + this.believedWay)), most = Math.max(least, perSecond(took - this.believedWay));
     // Far more came just as fast lately: the way has become longer, not the line slower.
     const { largest, known } = this, lately = largest.at > now - LATELY_MS;
     const longer = lately && largest.ahead >= 2 * ahead && took <= largest.took * 1.1;
@@ -120,7 +123,7 @@ export class LinePace {
   /** Milliseconds until the oldest question is late: 0 when it is, Infinity when none is open. */
   get lateIn(): number {
     const first = this.asked[0];
-    return first ? Math.max(0, first.at + this.way + LATE_MS - this.now()) : Infinity;
+    return first ? Math.max(0, first.at + this.believedWay + LATE_MS - this.now()) : Infinity;
   }
   /** A low speed from before counts only while the page is late now, too. */
   behind(waiting: number): boolean { return this.tooFar(waiting) && this.lateIn === 0; }

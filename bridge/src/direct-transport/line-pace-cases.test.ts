@@ -154,6 +154,8 @@ add(1, 'slow, logs without a pause, in packets', { ...slow, packets: true }, [st
 for (const every of [5, 10, 14]) add(1, `slow, 2 MB of logs every ${every} s, in packets`, { ...slow, packets: true }, [bursts(1, every, 2.2 * MB, 180), typing(12, 180)], [connected, letter(1)], [speed(15, 30)], 180);
 add(3, 'slow, a build', slow, [burst(1, 60 * KB), lines(20, 120), typing()], [connected, letter(1)], [skips(0, 9)]);
 for (const big of [400, 1200]) add(4, `slow, 440 KB of lists first, then ${big} KB`, { ...slow, ahead: 440 * KB }, [burst(3, big * KB)], [seen => ({ 'KB on the way': [seen.underway / KB, 90] })]);
+for (const [name, output] of [['logs', [steady(60 * KB), typing(40)]], ['a program that redraws', [lines(10, 900), typing(40)]], ['3 KB/s and 100 KB every 10 s', [steady(3 * KB), bursts(10, 10, 100 * KB), typing(40)]]] as const)
+  add(4, `slow, 440 KB of lists first, in packets, ${name}`, { ...slow, ahead: 440 * KB, packets: true }, [...output], [seen => ({ 'KB on the way': [seen.underway / KB, 90] })], [seen => ({ 'slowest letter s': [Math.max(...seen.letters) / 1000, 12] })]);
 add(5, 'very slow', { speed: 4 * KB, way: 300 }, [steady(10 * KB)], [seen => ({ 'KB on the way': [seen.underway / KB, 90] })]);
 add(6, 'good, then slow', { speed: 5 * MB, way: 50, then: { at: 20_000, speed: 20 * KB } }, [steady(1 * MB, 1, 60, 20)], [seen => ({ 'KB on the way': [seen.underway / KB, 192 * 1.024 + 23] })],
   [seen => ({ 'limit KB after 15 s': [Math.max(...seen.pace.filter(p => p.at > 35_000).map(p => p.limit)) / KB, 80] })], 60);
@@ -167,6 +169,14 @@ for (const [kbs, n] of [[120, 3], [150, 4]] as const) add(13, `${kbs} KB/s, ${n}
 add(14, 'a page that never answers', { ...slow, silent: true }, [burst(1, 400 * KB)], [seen => ({ 'KB on the way': [seen.underway / KB, 90] })], [], 45);
 for (const packets of [false, true]) add(15, `slow, a program that redraws${packets ? ', in packets' : ''}`, { ...slow, packets }, [lines(10, 900), typing()], [connected], [oldest(8)]);
 for (const kbs of [15, 17, 20]) for (const more of [{}, { jitter: 300 }, { packets: true }]) add(17, `slow, ${kbs} KB/s of text for 6 minutes, a little more than it carries, ${JSON.stringify(more)}`, { ...slow, ...more }, [steady(kbs * KB, 1, 360), typing(12, 360)], [connected], [oldest(8), speed(15, 30)], 360);
+// Mixes that nobody has thought of. The same for every run: the numbers come from the seed.
+for (let seed = 1; seed <= 120; seed++) {
+  let state = seed * 7919; const one = <T>(of: readonly T[]): T => of[((state = (state * 1_103_515_245 + 12_345) & 0x7fffffff) >> 8) % of.length]!;
+  const line: Line = { speed: one([8, 12, 16, 20]) * KB, way: one([50, 100, 300, 800]), jitter: one([0, 0, 100, 300]), bunch: one([0, 0, 100, 400]), packets: one([false, true]), ahead: one([0, 0, 100, 440]) * KB, seed };
+  const kbs = one([0, 2, 5, 9, 20]), big = one([0, 30, 100, 300, 1000]), every = one([4, 7, 10, 15, 20]), small = one([0, 0, 10, 20]);
+  add(18, `mix ${seed}: ${JSON.stringify(line)}, ${kbs} KB/s, ${big} KB every ${every} s, ${small} lines a second`, line,
+    [...(kbs ? [steady(kbs * KB)] : []), ...(big ? [bursts(5, every, big * KB)] : []), ...(small ? [lines(small, 200)] : []), typing()], [seen => ({ 'KB on the way': [seen.underway / KB, 95] })]);
+}
 add(16, 'good and far, one burst of more than may wait', { speed: 5 * MB, way: 200 }, [burst(5, 3 * MB)], [], [skips(1)], 30);
 
 /** Known and accepted: a SHOULD that was given up for a MUST. */
