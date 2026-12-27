@@ -82,8 +82,9 @@ export interface LoopbackPeerServerOptions {
   onCatchUp?: (sessionId: string, deliver: (screen: string) => void) => void;
   /** Serves dashboard commands arriving on a peer's channel. */
   onCommand?: DirectCommands;
-  /** Test seam. */
+  /** Test seams. */
   now?: () => number;
+  later?: (ms: number, run: () => void) => () => void;
 }
 
 /** What a LoopbackPeer needs from its socket: a `ws` WebSocket, or a stream of an authenticated browser-device session. */
@@ -147,7 +148,7 @@ class LoopbackPeer {
     this.server = server;
     this.socket = socket;
     this.pairId = pairId;
-    this.output = new PacedOutput({ now: server.now, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds),
+    this.output = new PacedOutput({ now: server.now, later: server.later, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds),
       write: (sessionId, data) => this.sendChunks(sessionId, data) });
     if (server.security) {
       const route: InboundTransportContext = { transport: 'loopback-ws', channel: `direct:loopback-ws:${server.bridgeId}:${pairId}`,
@@ -382,6 +383,7 @@ export class LoopbackPeerServer {
   readonly onCommand?: DirectCommands;
   readonly onCatchUp?: LoopbackPeerServerOptions['onCatchUp'];
   readonly now?: () => number;
+  readonly later?: LoopbackPeerServerOptions['later'];
   private readonly nonce: string;
   private readonly authorize?: (token: string, origin: string) => boolean;
   private readonly allowedOrigins: string[];
@@ -400,6 +402,7 @@ export class LoopbackPeerServer {
     this.onCommand = options.onCommand;
     this.onCatchUp = options.onCatchUp;
     this.now = options.now;
+    this.later = options.later;
     this.nonce = options.nonce;
     this.authorize = options.authorize;
     this.allowedOrigins = options.allowedOrigins;

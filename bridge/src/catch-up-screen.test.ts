@@ -65,6 +65,24 @@ it('a program finds the place and the colours it saved before the skipped part e
   assert.match(page.terminal.buffer.active.getLine(2)!.translateToString(), /^ {8}here/);
 });
 
+it('a scroll region of the shell is still there after a full-screen program', async () => {
+  const page = open(), computer = open(), skipped = '\x1b[2;4r\x1b[3;2Hshell\x1b[?1049h\x1b[Hprogram', rest = `\x1b[?1049l>${'\r\nline'.repeat(5)}`;
+  await computer.write(skipped);
+  await page.write(catchUpScreen(computer.terminal, computer.serializer));
+  assert.deepEqual(state(page.terminal), state(computer.terminal));
+  await page.write(rest); await computer.write(rest);
+  assert.deepEqual(state(page.terminal), state(computer.terminal));
+});
+
+it('the shell writes on in the right column after a full-screen program, wherever its cursor was', async () => {
+  for (const shell of ['\x1b[3;1Htext\x1b[2;8H', `${'f'.repeat(COLS)}\r\n`, `${'f'.repeat(COLS)}\x1b[2;5H`, `\x1b[4;1H${'f'.repeat(COLS - 1)}\x1b[2;9H`, `a\r\n${'f'.repeat(COLS)}\x1b[1;20H`, `${'f'.repeat(COLS + 3)}\x1b[5;4H`, '\u4e2d\u6587\x1b[1;3H']) {
+    const page = open(), computer = open(), rest = '\x1b[?1049l>';
+    await computer.write(`${shell}\x1b[?1049h\x1b[Hprogram`);
+    await page.write(catchUpScreen(computer.terminal, computer.serializer)); await page.write(rest); await computer.write(rest);
+    assert.deepEqual(state(page.terminal), state(computer.terminal), JSON.stringify(shell));
+  }
+});
+
 it('no catch-up in the middle of a sequence or while letters are drawn as lines', async () => {
   const { terminal, write } = open();
   for (const [data, possible] of [['text', true], ['\x1b[3', false], ['1m', true], ['\x1b]0;ti', false], ['tle\x07', true], ['\x1b(0', false], ['qq\x1b(B', true]] as const) {

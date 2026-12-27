@@ -1,6 +1,8 @@
 import { ENVELOPE_BYTES, LinePace, sealedBytes, WAITING_BYTES } from './line-pace.js';
 
 const LOOK_AGAIN_MS = 100;
+/** Not more than one question in this time. Each answer is a message that the computer remembers for a minute, and it remembers a limited number. */
+const ASK_EVERY_MS = 40;
 /** Output that follows an input this soon is not held back: it may be the letter somebody has typed. */
 const TYPED_MS = 300;
 const JOINED_LEAST_BYTES = 4_000;
@@ -30,6 +32,8 @@ export class PacedOutput {
   private waitingBytes = 0;
   private readonly typedUntil = new Map<string, number>();
   private stopLooking?: () => void;
+  private askedAt = -Infinity;
+  private stopAsking?: () => void;
 
   constructor(private readonly page: Page) {
     this.now = page.now ?? (() => performance.now());
@@ -46,9 +50,21 @@ export class PacedOutput {
 
   /** Something with output has been given to the line. */
   wrote(data: string): void {
-    if (this.pace.wrote(sealedBytes(data) + ENVELOPE_BYTES) || this.pace.slow) this.page.ping();
+    if (this.pace.wrote(sealedBytes(data) + ENVELOPE_BYTES) || this.pace.slow) this.question();
   }
-  asked(): void { this.pace.ask(); }
+  asked(): void {
+    this.stopAsking?.(); this.stopAsking = undefined;
+    this.askedAt = this.now(); this.pace.ask();
+  }
+  private question(): void {
+    const wait = this.askedAt + ASK_EVERY_MS - this.now();
+    if (wait <= 0) this.page.ping(); else this.stopAsking ??= this.later(wait, () => this.page.ping());
+  }
+  private later(ms: number, run: () => void): () => void {
+    if (this.page.later) return this.page.later(ms, run);
+    const timer = setTimeout(run, ms); timer.unref?.();
+    return () => clearTimeout(timer);
+  }
   answered(): void { this.pace.answered(); }
   get caughtUp(): boolean { return this.pace.caughtUp; }
 
@@ -73,7 +89,7 @@ export class PacedOutput {
       const next = !slow || answered || this.waitingBytes >= most ? this.waiting[0]
         : this.waiting.find(({ sessionId }) => now <= (this.typedUntil.get(sessionId) ?? -Infinity));
       if (!next) {
-        if (this.pace.unanswerable) this.page.ping(); // the answer brings us back here
+        if (this.pace.unanswerable) this.question(); // the answer brings us back here
         break;
       }
       this.send(next.sessionId, most);
@@ -105,8 +121,7 @@ export class PacedOutput {
     const { lateIn } = this.pace;
     if (this.stopLooking || lateIn === Infinity || !this.pace.tooFar(this.waitingBytes)) return;
     // Also when the page is late already: the answers may be here and only wait for this process, which was busy.
-    const later = this.page.later ?? ((ms, run) => { const timer = setTimeout(run, ms); timer.unref?.(); return () => clearTimeout(timer); });
-    this.stopLooking = later(lateIn + LOOK_AGAIN_MS, () => {
+    this.stopLooking = this.later(lateIn + LOOK_AGAIN_MS, () => {
       this.stopLooking = undefined;
       if (this.pace.behind(this.waitingBytes)) this.skip(); else this.look();
     });
@@ -120,6 +135,7 @@ export class PacedOutput {
   }
 
   stop(): void {
+    this.stopAsking?.(); this.stopAsking = undefined;
     this.stopLooking?.(); this.stopLooking = undefined;
     this.waiting = []; this.waitingBytes = 0; this.typedUntil.clear();
   }

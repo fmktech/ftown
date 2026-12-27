@@ -66,9 +66,14 @@ function letterBeforeCursor(terminal: Terminal): { x: number; text: string } | u
 /**
  * The switch to the second screen fills it with the current colour, and the serializer leaves one set there. It would also become
  * the colour that the shell gets back at the end of the program. Cells are plain text, so the switch can only be the serializer's own.
+ * Each screen has its own scroll region; the shell's one is still there when the program ends.
  */
 function secondScreen(terminal: Terminal, screen: string): string {
-  return screen.replace(SECOND_SCREEN, () => `${style(inside(terminal).buffers.normal.savedCurAttrData)}\x1b7\x1b[m\x1b[?1047h\x1b[H`);
+  const { normal } = inside(terminal).buffers, whole = normal.scrollTop === 0 && normal.scrollBottom === terminal.rows - 1;
+  // The serializer can end one column too far left, here too.
+  const column = `\x1b[${Math.min(normal.savedX, terminal.cols - 1) + 1}G`;
+  const region = whole ? '' : `\x1b[${normal.scrollTop + 1};${normal.scrollBottom + 1}r\x1b8`;
+  return screen.replace(SECOND_SCREEN, () => `${column}${style(normal.savedCurAttrData)}\x1b7${region}\x1b[m\x1b[?1047h\x1b[H`);
 }
 
 /**
@@ -109,7 +114,7 @@ export function storedScreen(terminal: Terminal, serializer: SerializeAddon, scr
 /** What the public interface does not show. Every field is checked by the tests of the catch-up. */
 interface Inside {
   _core: {
-    buffers: { normal: { savedCurAttrData: IBufferCell } };
+    buffers: { normal: { savedX: number; savedCurAttrData: IBufferCell; scrollTop: number; scrollBottom: number } };
     _charsetService: { charset: unknown };
     buffer: { scrollTop: number; scrollBottom: number; savedX: number; savedY: number; savedCurAttrData: IBufferCell };
     coreService: { isCursorHidden: boolean };

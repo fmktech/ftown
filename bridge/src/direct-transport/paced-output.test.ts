@@ -11,7 +11,7 @@ function world({ speed, rtt, then, silent }: Line) {
   let t = 0, free = 0, underway = 0, order = 0, skipping = false;
   const events: { at: number; order: number; run: () => void }[] = [];
   const at = (ms: number, run: () => void) => { events.push({ at: Math.max(ms, t), order: order++, run }); };
-  const seen = { messages: [] as { at: number; sessionId: string; data: string }[], age: 0, underway: 0, pingWaited: 0, skips: 0 };
+  const seen = { messages: [] as { at: number; sessionId: string; data: string }[], age: 0, underway: 0, pingWaited: 0, skips: 0, pings: 0 };
   /** When the last byte has left the line. */
   const give = (bytes: number) => {
     free = Math.max(free, t);
@@ -34,7 +34,7 @@ function world({ speed, rtt, then, silent }: Line) {
       });
       output.wrote(data);
     },
-    ping() { output.asked(); const left = give(ENVELOPE_BYTES); seen.pingWaited = Math.max(seen.pingWaited, left - t); if (!silent) at(left + rtt, answer); },
+    ping() { seen.pings++; output.asked(); const left = give(ENVELOPE_BYTES); seen.pingWaited = Math.max(seen.pingWaited, left - t); if (!silent) at(left + rtt, answer); },
     skip() { skipping = true; seen.skips++; page.ping(); },
   };
   const output = new PacedOutput(page);
@@ -186,18 +186,22 @@ it('what is held back never waits for a question that nobody has asked', () => {
 });
 
 it('a page that answers and then falls silent is noticed, also when nothing more is printed', () => {
-  let now = 0; const timers: { at: number; run: () => void }[] = []; let asked = 0, skips = 0;
+  let now = 0, timers: { at: number; run: () => void }[] = [], asked = 0, skips = 0;
   const output: PacedOutput = new PacedOutput({ now: () => now, write: (_id, data) => output.wrote(data), ping: () => { asked++; output.asked(); }, skip: () => { skips++; },
-    later: (ms, run) => { timers.push({ at: now + ms, run }); return () => {}; } });
+    later: (ms, run) => { const timer = { at: now + ms, run }; timers.push(timer); return () => { timers = timers.filter(other => other !== timer); }; } });
+  const until = (ms: number) => {
+    for (;;) { const next = timers.sort((a, b) => a.at - b.at)[0]; if (!next || next.at > ms || skips) break; timers.shift(); now = next.at; next.run(); }
+    now = ms;
+  };
   const answer = (count: number) => { for (asked -= count; count > 0; count--) { output.answered(); output.goOn(); } };
-  output.asked(); asked++; now = 40; answer(1);
-  for (let i = 0; i < 6; i++) output.push('s', 'x'.repeat(8000));
-  for (now = 600; now <= 1200; now += 600) answer(1);
+  output.asked(); asked++; until(40); answer(1);
+  for (let i = 0; i < 6; i++) { until(50 + i * 50); output.push('s', 'x'.repeat(8000)); }
+  for (const ms of [800, 1400]) { until(ms); answer(1); }
   for (let i = 0; i < 100; i++) output.push('s', 'x'.repeat(8000));
-  now = 1800; answer(1); // the line is known now
-  now = 2300; const open = asked; answer(open);
-  while (timers.length && !skips) { const next = timers.shift()!; now = Math.max(now, next.at); assert.ok(now < 5000); next.run(); }
-  assert.equal(skips, 1);
+  until(2000); answer(1); // the line is known now, and the page is late
+  until(2050); answer(asked); // here is what it had not answered: it is not late
+  until(2101); assert.equal(skips, 0);
+  until(5000); assert.equal(skips, 1);
 });
 
 it('what was measured long ago does not count: a line that has turned slow is known as slow soon', () => {
@@ -206,6 +210,17 @@ it('what was measured long ago does not count: a line that has turned slow is kn
   pace.ask(); pace.answered(); carry(20 * MB, 5 * MB); assert.equal(pace.slow, false);
   pace.wrote(16_000); pace.ask(); // something is always on its way
   carry(400 * KB, 20 * KB); assert.equal(pace.slow, true);
+});
+
+it('however fast a line is, the page is asked 25 times a second at most, and nothing stands still between two questions', () => {
+  for (const rtt of [1, 30]) {
+    const w = world({ speed: 100 * MB, rtt }); let expected = 0;
+    for (let ms = 1000; ms < 11_000; ms += 5) w.at(ms, () => { expected += 10_000; w.print('x'.repeat(10_000)); }); // 2 MB a second
+    w.run();
+    assert.equal(w.seen.skips, 0); assert.equal(w.text().length, expected);
+    assert.ok(w.seen.pings <= 10 * 25 + 5, String(w.seen.pings));
+    assert.ok(w.seen.age <= 200, String(w.seen.age));
+  }
 });
 
 it('no more than a limit waits, and before the first answer of the page nothing does', () => {
