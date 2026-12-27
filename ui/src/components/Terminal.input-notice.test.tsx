@@ -51,6 +51,13 @@ it("says that input may be lost until later input is confirmed or the line is cl
   expect(screen.queryByText(UNSENT)).toBeNull(); expect(transport.dismissInputNotice).toHaveBeenCalledWith("s1");
 });
 
+it("says how much was dropped because it waited too long", () => {
+  const { emit, change } = show();
+  emit({ dropped: 1377 }); expect(screen.getByText("Not sent in time: 1,377 characters were dropped.")).toBeTruthy(); expect(screen.queryByText(UNSENT)).toBeNull();
+  emit({ dropped: 1 }); expect(screen.getByText("Not sent in time: 1 character was dropped.")).toBeTruthy();
+  change("s2"); expect(screen.queryByText(/Not sent in time/)).toBeNull();
+});
+
 it("hands input without a connection to the transport, which reports it, and does not count it as an interrupt", () => {
   const { transport, ref, onInterrupt } = show(false, "unavailable");
   act(() => ref.current!.sendInput("\x1b"));

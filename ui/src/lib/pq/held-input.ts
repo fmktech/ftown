@@ -85,8 +85,8 @@ export class HeldInput {
     screen(): string | null;
     send(data: string): void;
     changed(view: HeldInputView | null): void;
-    /** Waiting input was forgotten because of its age. */
-    forgotten(): void;
+    /** Waiting input, so many characters, was forgotten because of its age. */
+    forgotten(characters: number): void;
   }) {}
 
   /** The oldest block, which Send and Discard act on, and how much was typed after it. */
@@ -272,9 +272,10 @@ export class HeldInput {
   private look(): void {
     if (this.phase === 'holding' && Date.now() >= this.until) this.wait(this.until);
     if (this.phase !== 'waiting' || Date.now() < this.until) return;
+    const characters = this.blocks.reduce((sum, block) => sum + block.characters, 0);
     this.clear();
     this.refuse();
-    this.deps.forgotten();
+    this.deps.forgotten(characters);
   }
 
   private wait(since = Date.now()): void {

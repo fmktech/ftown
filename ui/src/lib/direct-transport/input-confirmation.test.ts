@@ -10,7 +10,7 @@ afterEach(() => { vi.useRealTimers(); });
 function connection() {
   const events: string[] = [], pings = vi.fn(), dead = vi.fn();
   const heartbeat = new PeerHeartbeat(pings, dead);
-  const inputs = new InputConfirmation(onReply => heartbeat.ping(onReply), (event, sessionId) => { events.push(sessionId ? `${sessionId} ${event}` : event); });
+  const inputs = new InputConfirmation(onReply => heartbeat.ping(onReply), (event, sessionId) => { events.push(sessionId ? `${sessionId} ${event}` : String(event)); });
   heartbeat.start();
   return { events, pings, dead, heartbeat, inputs, pong: () => { inputs.received(); heartbeat.onPong(); } };
 }
@@ -133,7 +133,7 @@ describe('InputConfirmation', () => {
 function line(way: { ms: number; dead?: boolean }, options: { echo: boolean; outputConfirms: boolean }) {
   const events: Array<[number, string]> = []; let pings = 0, sent = 0; const started = performance.now();
   const later = (run: () => void) => { setTimeout(() => { if (!way.dead) { inputs.received(); run(); } }, way.ms); };
-  const inputs: InputConfirmation = new InputConfirmation(onReply => { pings++; later(onReply); }, event => { events.push([performance.now() - started, event]); });
+  const inputs: InputConfirmation = new InputConfirmation(onReply => { pings++; later(onReply); }, event => { events.push([performance.now() - started, String(event)]); });
   return { inputs, events, pings: () => pings, said: (event: string) => events.filter(([, name]) => name === event).map(([at]) => at),
     type() { const mark = ++sent; inputs.sent('a', true, options.outputConfirms); if (options.echo) later(() => { if (options.outputConfirms) inputs.confirm(mark); }); } };
 }
@@ -166,7 +166,7 @@ describe('output that says what is written', () => {
   });
 
   it('a ping that was on its way does not take a confirmation back', () => {
-    const replies: Array<() => void> = [], events: string[] = [], c = new InputConfirmation(reply => { replies.push(reply); }, event => { events.push(event); });
+    const replies: Array<() => void> = [], events: string[] = [], c = new InputConfirmation(reply => { replies.push(reply); }, event => { events.push(String(event)); });
     c.sent('a'); c.sent('a'); c.confirm(2); expect(events).toEqual(['confirmed']); replies[0](); expect(c.has(2)).toBe(true); expect(c.has(3)).toBe(false); expect(events).toEqual(['confirmed']);
   });
 

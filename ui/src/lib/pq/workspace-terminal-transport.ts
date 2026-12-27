@@ -1,5 +1,5 @@
 import type {
-  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalSize, TerminalTransportApi, TerminalTransportMode,
+  HeldInputTerminal, TerminalDataHandlers, TerminalInputEvent, TerminalInputNotice, TerminalSize, TerminalTransportApi, TerminalTransportMode,
 } from '../direct-transport/contract';
 import { isTypedInput } from '../direct-transport/input-confirmation';
 import { InputWriter, type NotWritten } from '../direct-transport/input-writer';
@@ -201,13 +201,15 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
 
   /** Belongs to the session, whatever the person looks at meanwhile. */
   private inputEvent(sessionId: string, event: TerminalInputEvent): void {
-    // The rest of a line must not be held and sent without its beginning.
-    if (event === 'lost' || event === 'unsent') this.shown.get(sessionId)?.held.refuse();
-    if (event === 'lost' || event === 'unsent') this.inputNotices.set(sessionId, event);
-    else if (event === 'confirmed') { this.inputNotices.confirm(sessionId); return; }
+    if (event === 'confirmed') { this.inputNotices.confirm(sessionId); return; }
+    if (event !== 'stalled' && event !== 'responding') {
+      // The rest of a line must not be held and sent without its beginning.
+      this.shown.get(sessionId)?.held.refuse();
+      this.inputNotices.set(sessionId, event);
+    }
     const selection = this.selections.get(sessionId);
     if (selection) selection.handlers.onInputEvent?.(event);
-    else if (event === 'unsent') this.shown.get(sessionId)?.terminal.unsent();
+    else if (event === 'unsent' || typeof event === 'object') this.shown.get(sessionId)?.terminal.unsent(event);
   }
 
   getInputNotice(id: string) { return this.inputNotices.get(id); }
@@ -222,7 +224,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
         screen: () => created.terminal.screen() ?? created.before,
         send: data => this.sendInput(sessionId, data, true),
         changed: () => this.tell(sessionId, created),
-        forgotten: () => this.inputEvent(sessionId, 'unsent'),
+        forgotten: characters => this.inputEvent(sessionId, { dropped: characters }),
       }) };
       this.shown.set(sessionId, shown = created);
     }
@@ -560,7 +562,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     if (held && place !== undefined) held.sendFrom(place, send); else send();
   }
 
-  noteUnsentInput(id: string) { this.inputNotices.set(id, 'unsent'); }
+  noteUnsentInput(id: string, notice: TerminalInputNotice = 'unsent') { this.inputNotices.set(id, notice); }
   dismissInputNotice(id: string) { this.inputNotices.dismiss(id); }
 
   private inputPending(id: string): boolean {

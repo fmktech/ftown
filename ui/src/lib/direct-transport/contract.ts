@@ -6,11 +6,12 @@ export * from '@ftown/protocol/direct-transport';
 /**
  * What became of typed input. `stalled`: input waits and nothing arrives from the computer; `responding`: something does again.
  * `confirmed`: all input so far arrived. `lost`: the connection ended before the computer confirmed the last input, which may or may
- * not have arrived. `unsent`: there was no connection, so the input went nowhere. Never carries the input: it can be a password.
+ * not have arrived. `unsent`: there was no connection, so the input went nowhere. `dropped`: so many characters
+ * waited too long and were dropped. Never carries the input: it can be a password.
  */
-export type TerminalInputEvent = 'stalled' | 'responding' | 'confirmed' | 'lost' | 'unsent';
+export type TerminalInputNotice = 'lost' | 'unsent' | { dropped: number };
 
-export type TerminalInputNotice = 'lost' | 'unsent';
+export type TerminalInputEvent = 'stalled' | 'responding' | 'confirmed' | TerminalInputNotice;
 
 export interface TerminalDataHandlers extends TerminalDataEvents {
   onInputEvent?: (event: TerminalInputEvent) => void;
@@ -49,7 +50,7 @@ export interface HeldInputTerminal {
   drawn(done: () => void): void;
   heldInput(view: HeldInputView | null): void;
   /** Typed input was dropped while the terminal was not attached, so no other handler hears of it. */
-  unsent(): void;
+  unsent(notice?: TerminalInputNotice): void;
 }
 
 /** How long a connection to a remembered address may take. The address either answers at once or is not reachable from here. */
@@ -110,7 +111,7 @@ export interface TerminalTransportApi {
   sendHeld?(sessionId: string): void;
   discardHeld?(sessionId: string): void;
   /** Input was typed while the computer was offline and not attached: `getInputNotice` returns it from now on. */
-  noteUnsentInput?(sessionId: string): void;
+  noteUnsentInput?(sessionId: string, notice?: TerminalInputNotice): void;
   /** The person closed the line about lost input. */
   dismissInputNotice?(sessionId: string): void;
   getMode(sessionId: string): TerminalTransportMode;
