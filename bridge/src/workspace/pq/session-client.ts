@@ -48,8 +48,8 @@ export interface BrowserSession {
   resumeUnlock(receipt: WorkspaceUnlockReceipt, legacyReceipt?: WorkspaceUnlockReceipt): Promise<boolean>;
   fetchRoster(): Promise<unknown>;
   rpc(path: RpcPath, packet: unknown, signal?: AbortSignal): Promise<{ status: number; body?: unknown }>;
-  /** Resolves once the bridge opened the socket; rejects when it refused. */
   /**
+   * Resolves once the bridge opened the socket; rejects when it refused.
    * `asked` gets the socket at once, only to send: what follows the question arrives in its order, and a computer that refuses the socket
    * drops it. That spares a trip. Everything else is for the socket that is answered.
    */
