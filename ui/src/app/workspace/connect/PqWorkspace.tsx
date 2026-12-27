@@ -109,10 +109,12 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
   const workspaceId = device?.workspaceId, waitsForTab = (reach === 'trying' || reach === 'silent') && tooManyTabs > 0;
   useEffect(() => {
     if (!waitsForTab || !workspaceId) return;
+    let before = tooManyTabs;
     const timer = setInterval(async () => {
-      if (document.hidden || await connectedTabs(workspaceId) >= tooManyTabs) return;
-      clearInterval(timer);
-      tryAgain.current();
+      if (document.hidden) return;
+      const now = await connectedTabs(workspaceId), closed = now < before;
+      before = now;
+      if (closed) tryAgain.current();
     }, TABS_LOOK_MS);
     return () => clearInterval(timer);
   }, [waitsForTab, tooManyTabs, workspaceId]);

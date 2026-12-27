@@ -334,3 +334,24 @@ it('says after the first refusal that there are too many tabs, and goes on tryin
     expect(await screen.findByRole('dialog')).toBeTruthy();
   } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
 });
+
+it('two tabs wait: the one that was slower for the first place tries again for the next', async () => {
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    tabs.connected.mockResolvedValue(4);
+    vi.mocked(refreshDeviceRoster).mockReset().mockResolvedValue('refused');
+    render(<PqWorkspace savedGateway={false} invitation={null} onInvitation={vi.fn()} />);
+    expect(await screen.findByText(TOO_MANY)).toBeTruthy();
+    // One is closed. This tab tries, but the other waiting tab was faster: four are connected again.
+    tabs.connected.mockResolvedValueOnce(3).mockResolvedValue(4);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    for (const delay of [2_000, 5_000, 15_000]) await act(() => vi.advanceTimersByTimeAsync(delay));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(screen.getByRole('status').textContent).toMatch(TOO_MANY);
+    const before = vi.mocked(refreshDeviceRoster).mock.calls.length;
+    tabs.connected.mockResolvedValue(3); // now one more is closed: there is a place
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(vi.mocked(refreshDeviceRoster).mock.calls.length).toBeGreaterThan(before);
+  } finally { vi.useRealTimers(); tabs.connected.mockResolvedValue(0); }
+});
