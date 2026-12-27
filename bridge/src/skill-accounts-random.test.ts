@@ -107,7 +107,12 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     const plan: SkillChangeAnswer = await net[id].plan(request);
     if (plan.nothing) return;
     const told = [...plan.goesTo?.on.flatMap(entry => entry.for) ?? [], ...plan.sync?.unshown?.flatMap(({ names }) => names.flatMap(name => name.split(' and '))) ?? [], ...plan.sync?.unshown?.some(({ more }) => more) ? ids : []].map(place);
-    if (request.pick !== undefined && !request.chosen && !request.harnesses) await net[id].pick(request.pick); else await net[id].share(undefined, request);
+    if (request.pick !== undefined && !request.chosen && !request.harnesses) await net[id].pick(request.pick);
+    else try { await net[id].share(undefined, request); } catch (error) {
+      // Between the plan and the yes it can hear that somebody else chose the same: then nothing is left to do.
+      if (error instanceof assert.AssertionError && error.actual === false && (await net[id].plan(request)).nothing) return;
+      throw error;
+    }
     used.choices++;
     if (counted[id] === before) return;
     // What it knew at that moment: it can have heard of another choice since somebody looked.
