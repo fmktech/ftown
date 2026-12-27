@@ -90,30 +90,109 @@ test('a skill on one computer alone tells the page its exact choice when Claude 
   assert.equal((await A.listed()).skills.find(item => item.shared)!.shared!.allowed, undefined);
 });
 
-test('choices for two computers, made apart, both count without a question; two for the same one are asked, only for that one', async t => {
+test('choices for two computers, made apart, are not put together: a question with both of them whole, and nobody gains or loses it until the answer', async t => {
+  for (const pick of ['here', 'B']) {
+    const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+    await A.share('all', on({ C: claude('home') }, none));
+    await rounds();
+    away.add('B');
+    await A.share(undefined, on({ A: claude('private') }));
+    await B.share(undefined, on({ B: claude('client') }));
+    const had = await Promise.all([A, B, C].map(one => one.where()));
+    away.clear();
+    await rounds();
+    assert.deepEqual(await Promise.all([A, B, C].map(one => one.where())), had);
+    const state = (await A.sync())!.states.find(state => state.id === 'B')!;
+    assert.deepEqual([state.state, state.reach!.only, state.reach!.here.perComputer, state.reach!.there.perComputer], ['conflict', true,
+      { rest: none, on: [{ for: ['A'], choice: claude('private') }, { for: ['C'], choice: claude('home') }] }, { rest: none, on: [{ for: ['B'], choice: claude('client') }, { for: ['C'], choice: claude('home') }] }]);
+    await A.pick(pick);
+    await rounds();
+    await quiet(A, B, C);
+    assert.deepEqual([await B.where(), await C.where()], [pick === 'here' ? '' : 'claude:client', 'claude:home']);
+    assert.deepEqual([(await A.where()).includes('claude:private')], [pick === 'here']);
+  }
+});
+
+test('everybody here, nobody for later there, made apart: a question, whoever says what first', async t => {
+  // Joined computer by computer, B would have it by neither of the two and lose it.
+  for (const [first, then] of [[{ harnesses: 'all', accounts: 'all', shows: ['A', 'B'] }, [{ chosen: { later: none, on: [] } }]],
+    [{ chosen: { rest: everybody, on: [{ for: ['B'], choice: null }] } }, [{ chosen: { later: none, on: [] } }]],
+    [{ chosen: { rest: everybody, on: [{ for: ['B'], choice: null }] }, twice: { chosen: { later: none, on: [] } } }, [{ chosen: { rest: none, on: [{ for: ['B'], choice: null }, { for: ['C'], choice: null }] } }]]] as const) {
+    const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+    await A.share('all', on({ B: claude('client'), C: claude('home') }, everybody));
+    await rounds();
+    away.add('C');
+    const { twice, ...one } = first as typeof first & { twice?: object };
+    await A.share(undefined, one as Partial<SkillChangeRequest>);
+    if (twice) await A.share(undefined, twice);
+    for (const next of then) await C.share(undefined, next as Partial<SkillChangeRequest>);
+    await rounds();
+    const had = await Promise.all([A, B, C].map(one => one.where()));
+    assert.ok(had[1]);
+    away.clear();
+    await rounds();
+    assert.deepEqual(await Promise.all([A, B, C].map(one => one.where())), had, 'nobody gains or loses it before the answer');
+    assert.equal((await C.states()).A, 'conflict');
+    await C.pick('A');
+    await rounds();
+    await quiet(A, B, C);
+    assert.deepEqual([await A.where(), await B.where()], had.slice(0, 2), 'the choice that was picked, as it was');
+  }
+});
+
+test('neither of two choices but a new one: it is over both, and a computer whose two choices differ has to be on the page', async t => {
   const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
   await A.share('all', on({}, none));
   await rounds();
   away.add('B');
-  await A.share(undefined, on({ A: claude('private') }));
+  await A.share(undefined, on({ A: claude('private'), C: claude('home') }));
   await B.share(undefined, on({ B: claude('client') }));
   away.clear();
   await rounds();
+  const anew = { action: 'share' as const, pick: 'here', ...on({ B: claude('work') }) };
+  await assert.rejects(A.plan({ ...anew, shows: ['A', 'B'] }), /The two choices for pdf differ there\. This page does not show C/);
+  await assert.rejects(A.plan({ ...anew, pick: 'B', shows: ['A', 'B', 'C'] }), /pick here/);
+  const plan = await A.plan({ ...anew, shows: ['A', 'B', 'C'] });
+  assert.deepEqual(plan.goesTo, { rest: none, on: [{ for: ['A'], choice: claude('private') }, { for: ['B'], choice: claude('work') }, { for: ['C'], choice: claude('home') }] });
+  await A.share(undefined, { ...anew, shows: ['A', 'B', 'C'] });
+  await rounds();
   await quiet(A, B, C);
-  assert.deepEqual([await A.where(), await B.where(), await C.where()], ['claude= claude:private', 'claude:client', '']);
-
+  assert.deepEqual([await B.where(), await C.where()], ['claude:work', 'claude:home']);
+  // The same for one choice for everybody.
   away.add('B');
-  await A.share(undefined, on({ B: claude('work'), C: claude('home') }));
-  await B.share(undefined, on({ B: claude('work', 'client') }));
+  await A.share(undefined, on({ C: none }));
+  await B.share(undefined, on({ C: claude('default') }));
   away.clear();
   await rounds();
-  assert.equal((await A.states()).B, 'conflict');
-  const state = (await A.sync())!.states.find(state => state.id === 'B')!;
-  assert.deepEqual(state.choices, [{ for: ['B'], here: claude('work'), there: claude('client', 'work') }]);
-  await A.pick('B');
+  await A.share(undefined, { pick: 'here', harnesses: 'all', accounts: 'all', shows: ['A', 'B', 'C'] });
   await rounds();
   await quiet(A, B, C);
-  assert.deepEqual([await B.where(), await C.where()], ['claude:work claude:client', 'claude:home'], 'the choice for the other computer stays');
+  assert.equal(await C.where(), 'agents claude claude:home');
+});
+
+test('a question answered at two places at once: the same answer is one, two different ones are one more question', async t => {
+  for (const [atA, atB] of [['here', 'A'], ['B', 'A']]) {
+    const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
+    await A.share('all', on({}, none));
+    await rounds();
+    away.add('B');
+    await A.share(undefined, on({ C: claude('home') }));
+    await B.share(undefined, on({ B: claude('client') }));
+    away.clear();
+    await rounds();
+    away.add('B').add('C');
+    // The yes of both comes before either of them can hear of the other one.
+    const known = [A, B].map(one => one.states());
+    assert.deepEqual((await Promise.all(known)).map(states => states[atA === 'B' ? 'C' : 'C'] !== undefined), [true, true]);
+    away.clear();
+    await Promise.all([A.pick(atA), B.pick(atB)]);
+    await rounds();
+    if (atA === 'B' && [...Object.values(await A.states()), ...Object.values(await C.states())].includes('conflict')) { const who = Object.values(await A.states()).includes('conflict') ? A : C; await who.pick('here'); await rounds(); }
+    await quiet(A, B, C);
+    const [b, c] = [await B.where(), await C.where()];
+    assert.ok((b === 'claude:client' && c === '') || (b === '' && c === 'claude:home'), `one of the two choices, whole: ${b} / ${c}`);
+    if (atA === 'here') assert.equal(c, 'claude:home');
+  }
 });
 
 test('an older ftown in the middle loses the choice: no link changes until another computer tells it, in every order', async t => {
@@ -388,7 +467,7 @@ test('a computer that was taken off the list and comes back does not get its old
   assert.equal(await B.shared(), 'one');
 });
 
-test('the same choice made twice apart is no question, and counts until both are replaced', async t => {
+test('the same choice made twice apart is no question, and the next one is over both', async t => {
   const { A, B, away, rounds } = await net(t, 'A', 'B', 'C');
   await A.share('all', on({}, none));
   await rounds();
@@ -398,10 +477,11 @@ test('the same choice made twice apart is no question, and counts until both are
   away.clear();
   await rounds();
   await quiet(A, B);
-  assert.equal((await reachIn(A)).reach.on[0].set.length, 2);
+  assert.equal((await reachIn(A)).reach.set.length, 2);
   await A.share(undefined, on({ C: null }));
   await rounds();
-  assert.deepEqual((await reachIn(B)).reach.on.map((entry: { choice: unknown }) => entry.choice), [null]);
+  await quiet(A, B);
+  assert.deepEqual([(await reachIn(B)).reach.set.length, (await reachIn(B)).reach.on], [1, []]);
 });
 
 test('an edit and a choice made apart are joined', async t => {
@@ -686,7 +766,7 @@ test('two lists grow apart: a choice for later computers does not take the skill
   await quiet(A, B, C);
 });
 
-test('what only stayed as it was does not win against a person who said it for all others', async t => {
+test('for later here, for all others there, made apart: a question, and the answer is what was picked', async t => {
   for (const pick of ['here', 'A']) {
     const { A, B, C, away, rounds } = await net(t, 'A', 'B', 'C');
     await A.share('all', on({ A: claude('work') }, everybody));
@@ -873,7 +953,7 @@ test('a computer that the page shows was given another choice there, and nobody 
   await quiet(A, B, C);
 });
 
-test('what only stayed as it was, passed on by a computer with 0.30.138: nobody loses it, and the sign is not lost', async t => {
+test('a choice only for later, passed on by a computer with 0.30.138: nobody loses it', async t => {
   const { A, B, C, away, gone, plainChoice, rounds } = await net(t, 'A', 'B', 'C');
   await A.share('all');
   await rounds();
@@ -894,7 +974,7 @@ test('what only stayed as it was, passed on by a computer with 0.30.138: nobody 
   assert.equal(await C.where(), had);
   plainChoice.clear();
   await rounds();
-  for (const one of [A, B, C]) assert.deepEqual((await reachIn(one)).reach.on.map((entry: { for: string[]; kept?: true }) => [entry.for, entry.kept]), [[['A'], true], [['B'], true], [['C'], true]]);
+  for (const one of [A, B, C]) assert.deepEqual((await reachIn(one)).reach.on.map((entry: { for: string[] }) => entry.for), [['A'], ['B'], ['C']]);
   await quiet(A, B, C);
 });
 
@@ -955,4 +1035,88 @@ test('everybody, with a hidden computer that keeps its own choice, is a choice f
   // With C on the page it is one choice for all, which D knows.
   assert.ok((await A.plan({ ...all, computers: [...all.computers], shows: ['A', 'B', 'C', 'D'] })).sync);
   assert.equal(await D.where(), '');
+});
+
+test('later: nobody, said on a computer that has never heard of a third one with the skill: that one keeps it and is asked', async t => {
+  for (const [who, pick] of [['C', 'here'], ['C', 'B'], ['B', 'here'], ['B', 'C']] as const) {
+    const { A, B, C, gone, away, rounds } = await net(t, 'A', 'B', 'C');
+    gone.add('A C').add('C A'); away.add('C');
+    await A.share('all');
+    await rounds();
+    away.clear(); away.add('A');
+    await rounds();
+    const had = await C.where();
+    assert.equal(had, 'agents claude claude:home');
+    const plan = await A.plan({ action: 'share', chosen: { later: none, on: [] }, shows: ['A', 'B'] });
+    assert.deepEqual([plan.goesTo!.on.flatMap(entry => entry.for), plan.sync?.unshown], [['A', 'B'], undefined]);
+    await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B'] });
+    away.clear();
+    await rounds();
+    assert.equal(await C.where(), had, 'nobody said it, and no plan named it');
+    assert.equal((await C.states()).B, 'conflict');
+    const one = who === 'C' ? C : B;
+    await one.pick(pick);
+    await rounds();
+    await quiet(A, B, C);
+    const keeps = (who === 'C') === (pick === 'here');
+    assert.equal(await C.where(), keeps ? had : '');
+    assert.equal(await B.where(), 'agents claude claude:work claude:client', 'the others have the same with both');
+  }
+});
+
+test('two of three have an open question, and the third one knows only one of the choices', async t => {
+  const { A, B, C, gone, away, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share('all', on({}, none));
+  await rounds();
+  gone.add('B C').add('C B'); away.add('B');
+  await A.share(undefined, on({ C: claude('home') }));
+  await rounds();
+  await B.share(undefined, on({ B: claude('client') }));
+  away.clear();
+  await rounds();
+  assert.deepEqual([(await A.states()).B, (await C.states()).A, await B.where(), await C.where()], ['conflict', 'same', 'claude:client', 'claude:home']);
+  await C.share(undefined, on({ A: claude('work') }));
+  await rounds();
+  assert.deepEqual([(await A.states()).B, await A.where()], ['conflict', 'claude= claude:work'], 'what came of the one is still against the other');
+  await A.pick('B');
+  await rounds();
+  await quiet(A, B, C);
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], ['claude=', 'claude:client', '']);
+});
+
+test('off the list here, another choice there, made apart: a question', async t => {
+  const { A, B, away, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share('all', on({}, none));
+  await rounds();
+  away.add('B');
+  await A.share(['C']);
+  await B.share(undefined, on({ B: claude('client') }));
+  away.clear();
+  await rounds();
+  assert.equal(await B.where(), 'claude:client');
+  assert.equal((await A.states()).B, 'conflict');
+  await A.pick('B');
+  await rounds();
+  await quiet(A, B);
+  assert.equal((await A.sync())!.computers, 'all');
+});
+
+test('a lost choice and only another list: refused for a hidden computer; an earlier version replaces its files, and the plan says so', async t => {
+  const { A, B, C, rounds } = await net(t, 'A', 'B', 'C');
+  await A.share(['B'], on({ B: claude('client') }, everybody));
+  await rounds();
+  await B.now();
+  const file = join(A.home, '.ftown/shared-skills.json');
+  await A.restart(async () => { const record = JSON.parse(await readFile(file, 'utf8')); delete record.sync.pdf.reach; delete record.sync.pdf.before; await writeFile(file, JSON.stringify(record)); await rm(join(A.home, '.ftown/skill-sync'), { recursive: true, force: true }); });
+  await assert.rejects(A.plan({ action: 'share', computers: 'all', shows: ['A', 'B'] }), /This page does not show C/);
+  await rounds();
+  await A.share('all');
+  await rounds();
+  // A copy of the version before goes to the backup when that of another computer takes its place.
+  await B.edit('two');
+  await B.now();
+  await rounds();
+  const backup = (await A.plan({ action: 'backups' }) as unknown as { versions: Array<{ id: string }> }).versions[0].id;
+  assert.deepEqual(await unshown(A, { action: 'share', backup, shows: ['A', 'B'] }), [{ names: ['C'], more: 0, what: 'version' }]);
+  assert.ok(await C.has());
 });

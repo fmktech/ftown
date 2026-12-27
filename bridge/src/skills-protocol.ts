@@ -58,13 +58,12 @@ export const skillPerComputerSchema = z.object({ rest: skillAllowedSchema, on: z
 /** Among the account ids of a skill with a choice for each computer: an older ftown takes it for an account it does not have. */
 export const PER_COMPUTER_MARK = 'chosen-per-computer-';
 export type SkillPerComputer = z.infer<typeof skillPerComputerSchema>;
-const reachSchema = z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]), harnesses: choice, accounts: choice });
+const reachSchema = z.object({ computers: z.union([z.literal('all'), z.array(computerId).max(1_000)]), harnesses: choice, accounts: choice, /** Who gets it on each computer, when one of the two sides was chosen for each one. */ perComputer: skillPerComputerSchema.optional() });
 /** For whom a shared skill is. */
 export type SkillReach = z.infer<typeof reachSchema>;
 const syncStates = z.array(z.object({ id: computerId, state: z.enum(SKILL_SYNC_STATES).catch('waiting'), text: text(500).optional(), /** Digest of its list and choice, when a person can pick it. */ mark: z.string().max(64).optional(),
   /** With `conflict`: one of the two removed the skill while the other changed it. */ removed: z.enum(['here', 'there']).optional(),
-  /** With `conflict`: it is not for the same computers, harnesses or accounts on the two. */ reach: z.object({ here: reachSchema, there: reachSchema, /** Nothing else differs. */ only: z.boolean() }).optional(),
-  /** With `reach`: two choices for these computers only; `for` is empty for every other computer. */ choices: z.array(z.object({ for: z.array(computerId).max(100), here: skillAllowedSchema, there: skillAllowedSchema })).max(1_001).optional() })).max(1_000);
+  /** With `conflict`: it is not for the same computers, harnesses or accounts on the two. */ reach: z.object({ here: reachSchema, there: reachSchema, /** Nothing else differs. */ only: z.boolean() }).optional() })).max(1_000);
 const readerSchema = z.object({ harness: id, accounts: z.array(id).max(200).optional() });
 /** One path a skill was found at. `link` is the folder a link leads to; absent for a real folder. */
 const placeSchema = z.object({ path: text(SKILL_PATH_CHARS), link: text(SKILL_PATH_CHARS).optional(), readers: z.array(readerSchema).max(50) });

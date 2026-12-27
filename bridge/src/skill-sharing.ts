@@ -15,13 +15,13 @@ import { fitting, writeRecord, backupFolder, isOwnLink, journalPath, readJournal
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
 import { z } from 'zod';
 import { plainText, skillAllowedSchema, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillAllowed, type SkillReader, skillPerComputerSchema } from './skills-protocol.js';
-import { allowedHere, allowedOf, choiceOfVersion, chosenReach, dropComputers, joinReach, knownReach, marker, NotOnList, oldChoice, oldLists, perComputer, reachesAccount, sameAllowed, settledReach, withLater, withReach, readReach, type Reach } from './skill-reach.js';
+import { allowedHere, allowedOf, choiceOfVersion, chosenReach, knownReach, marker, NotOnList, oldChoice, oldLists, perComputer, reachesAccount, sameAllowed, withLater, withReach, readReach, type Numbered, type Reach } from './skill-reach.js';
 import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backups.js';
 import { cleaningFolder, deleteMoved, foldName, insideAnyCase, moveOut, planCleanup } from './skill-cleanup.js';
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
-import { compareCounters, countedMarks, decide, forked, isFor, isHidden, joinCounters, joinMarks, joinVersions, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
+import { chosenOf, compareCounters, countedMarks, decide, forked, isFor, isHidden, joinCounters, joinMarks, joinVersions, keptSettings, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
 
 export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'> {
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
@@ -105,10 +105,9 @@ const MAX_SYNCED = 1_000;
 export const versionOf = (name: string, entry: SyncedEntry): SkillVersion => versionSchema.parse({ ...entry, name });
 /** For whom a skill is. `reach`: with a choice for each computer; `allowed`: for a skill on this computer alone, when the lists cannot say it. */
 interface Settings { harnesses: SkillChoice; accounts: SkillChoice; reach?: Reach; allowed?: SkillAllowed }
-type Numbered = Parameters<typeof chosenReach>[2];
 /** In a plan, before anything is counted. */
 const UNCOUNTED: Numbered = { key: 'plan', n: 1 };
-interface How { /** The present files and settings: only the links are put right. */ relink?: true; /** For whom it is after the user answered a question. */ settled?: (set: Numbered) => Settings; mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
+interface How { /** The present files and settings: only the links are put right. */ relink?: true; /** For whom it is after the user answered a question. */ settled?: ReturnType<typeof keptSettings> & { /** An answer names the computers it was asked for. */ names: string[][] }; mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
 const SOURCE_REASON = { ftown: 'is part of ftown, which updates it', plugin: 'comes from a plugin, which manages it', 'claude.ai': 'comes from claude.ai, which manages it',
   project: 'belongs to a project and is shared with that project', system: 'was installed by an administrator' } as const;
 const DELETE_WHERE = { ftown: 'Every setup puts it back', plugin: 'Remove or turn off the plugin in its harness', 'claude.ai': 'Turn it off in the settings of claude.ai',
@@ -564,7 +563,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const reached = new Set([...copies.filter(copy => wanted.includes(copy.work)).flatMap(copy => copy.readers.map(reader => reader.harness)),
       ...folders.flatMap(folder => readersOfFolder(folder.root))]);
     answer.alsoRead = [...reached].filter(id => installed.has(id) && allowed && !reachesAccount(allowed, id)).sort();
-    const sync = how.sync ?? (mode === 'later' ? synced : sharedSync(view, request, tree!, settings, how.over ?? [], restored));
+    const sync = how.sync ?? (mode === 'later' ? synced : sharedSync(view, request, tree!, settings, how, restored));
     const computersOf = (value: SyncedEntry | undefined) => value?.state === 'shared' ? value.computers : null;
     if (computersOf(sync) || computersOf(synced)) answer.sync = { computers: computersOf(sync), before: computersOf(synced), everywhere: false };
     // Counted now: with the number, the lists name the choice for each computer.
@@ -600,30 +599,30 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     if (how.mode !== 'user') return () => present;
     const wanted = computersFor(synced, request, how.over ?? []), alone = wanted === 'here' && synced?.state !== 'shared';
     const listed = wanted === 'all' ? null : [...wanted === 'here' ? [] : wanted, bridgeId];
-    const onList = (reach: Reach, set: Numbered): Settings => {
-      const gone = listed ? reach.on.flatMap(entry => entry.for).filter(id => !listed.includes(id)) : [];
-      const left = gone.length ? dropComputers(reach, gone, set) : reach;
-      if (!readReach(left)) throw new SkillRefused('This is a choice for more computers and accounts than ftown can keep');
-      return { ...oldChoice(left), reach: left };
+    const list = listed ?? 'all' as const, again = !!how.over?.length;
+    const chosenFor = (from: Reach | SkillAllowed, wish: Parameters<typeof chosenReach>[1]) => (set: Numbered): Settings => {
+      const reach = chosenReach(from, wish, list, set, again);
+      if (!readReach(reach)) throw new SkillRefused('This is a choice for more computers and accounts than ftown can keep');
+      return { ...oldChoice(reach), reach };
     };
-    if (how.settled) { const settled = how.settled; return set => { const answer = settled(set), reach = knownReach(answer); return reach ? onList(reach, set) : answer; }; }
+    if (how.settled) { const { settings, answers } = how.settled; return settings.reach && answers ? chosenFor(settings.reach, { on: how.settled.names.map(ids => ({ for: ids, choice: allowedHere(settings.reach!, ids) ?? settings.reach!.rest })) }) : () => settings; }
     if (harnesses !== undefined || accounts !== undefined) {
       if ((choice.kind !== 'plain' || present.allowed) && (harnesses === undefined || accounts === undefined)) throw new SkillRefused(`${name} has a choice of its own for each computer. To replace it, choose both the harnesses and the accounts`);
       return () => ({ harnesses: harnesses ?? present.harnesses, accounts: accounts ?? present.accounts });
     }
     if (!chosen) {
-      if (choice.kind === 'known') return set => onList(choice.reach, set);
+      if (choice.kind === 'known') return chosenFor(choice.reach, { on: [] });
       const own = present.allowed;
-      return own && !alone ? set => onList(chosenReach(own, { on: [] }, set), set) : () => present;
+      return own && !alone ? chosenFor(own, { on: [] }) : () => present;
     }
     const strange = listed ? chosen.on.filter(entry => entry.choice && !entry.for.some(id => listed.includes(id) || record.here?.includes(id))) : [];
     if (strange.length) throw new NotOnList(name, strange.map(entry => entry.for));
     const others = chosen.rest ?? chosen.later;
     if (choice.kind === 'lost' && !others) throw new SkillRefused(`It is not known who gets ${name}. Choose for every computer`);
     const from = choice.kind === 'known' ? choice.reach : choice.kind === 'lost' ? others! : present.allowed ?? allowedOf(present);
-    const wish = withLater(from, chosen, (request.places ?? [[bridgeId]]).filter(ids => !listed || ids.some(id => listed.includes(id))), synced?.state === 'shared' ? synced.computers : [bridgeId]);
-    if (!alone) return set => onList(chosenReach(from, wish, set), set);
-    const allowed = allowedHere(chosenReach(from, wish, UNCOUNTED), [...record.here ?? [], bridgeId]);
+    const wish = withLater(from, chosen, (request.places ?? [[bridgeId]]).filter(ids => !listed || ids.some(id => listed.includes(id))));
+    if (!alone) return chosenFor(from, wish);
+    const allowed = allowedHere(chosenReach(from, wish, list, UNCOUNTED), [...record.here ?? [], bridgeId]);
     if (!allowed) throw new SkillRefused('Two different choices were made for this computer');
     const lists = oldLists([allowed]);
     return () => ({ ...lists, ...(!sameAllowed(allowed, allowedOf(lists)) && { allowed }) });
@@ -718,7 +717,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
    * The version a share by the user makes; the present one when nothing about it changes. `restored`: the user chose an
    * earlier version. That is an edit, also when its files are those of the synced version and only an edit in between is undone.
    */
-  function sharedSync(view: View, request: SkillChangeRequest, tree: SkillTree, settings: (set: Numbered) => Settings, over: SkillVersion[], restored: boolean): SyncedEntry | undefined {
+  function sharedSync(view: View, request: SkillChangeRequest, tree: SkillTree, settings: (set: Numbered) => Settings, { over = [], settled }: How, restored: boolean): SyncedEntry | undefined {
     const synced = syncedAs(view.record, request.name);
     const active = synced?.state === 'shared';
     const wanted = computersFor(synced, request, over);
@@ -737,7 +736,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     // Also after leaving or an end: one that was away then may still sync the earlier version.
     const former = formerOf(synced, over);
     return fitting(marked({ ...synced, ...next, former, state: 'shared' as const, edited: files && !over.length && !restored && files.hash === hash ? files.version : next.version, base: undefined, start: active ? synced.start : next.version,
-      hash, content: tree.hash, computers, harnesses, accounts, reach,
+      hash, content: tree.hash, computers, harnesses, accounts, reach, chosen: settled && !settled.answers ? settled.settings.chosen
+        : active && !over.length && sameChoice(synced.computers, computers) && sameChoice(synced.harnesses, harnesses) && sameChoice(synced.accounts, accounts) ? chosenOf(versionOf(request.name, synced)) : { [key]: next.version[key] },
       by: bridgeId, at: 0, scripts, brought: synced ? newScripts(synced.scripts, scripts) : [] }, over));
   }
   const readersOfFolder = (root: string): string[] => Object.entries(SKILL_FOLDERS).flatMap(([id, folders]) => folders?.user(dirs).some(path => resolve(path) === resolve(root)) ? [id] : []);
@@ -889,25 +889,17 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   async function planPick(view: View, request: SkillChangeRequest, { over, on, theirs, tree }: Picked): Promise<Plan> {
     const { name } = request;
     const synced = syncedAs(view.record, name), mine = synced && versionOf(name, synced);
-    /** For whom `one` says it is. Choices of the others for computers of which it says nothing else count as well. */
-    const settledFor = (one: SkillVersion, others: SkillVersion[]) => (set: Numbered): Settings => {
-      const { harnesses, accounts } = one;
-      let reach = knownReach(one), version = one.version;
-      for (const other of others) {
-        const theirs = other.state === 'shared' && !isHidden(other) ? knownReach(other) : undefined;
-        if (!reach || !theirs) continue;
-        const joined = forked(one, other) ? { reach: settledReach(reach, theirs, set) } : joinReach({ reach, version, computers: one.computers }, { reach: theirs, version: other.version, computers: other.computers }, [], set);
-        if ('reach' in joined) reach = joined.reach;
-        version = joinCounters(version, other.version);
-      }
-      return reach ? { ...oldChoice(reach), reach } : { harnesses, accounts };
-    };
+    // Said anew, not one of the two: it is chosen like any other, and is newer than all of them.
+    const anew = request.chosen !== undefined || request.computers !== undefined || request.harnesses !== undefined || request.accounts !== undefined;
+    const held = over.map((version, index) => ({ version, id: on[index] })), own = mine && { version: mine, id: bridgeId }, there = held.find(({ version }) => version === theirs);
+    const kept = there ? keptSettings(there, [...own ? [own] : [], ...held.filter(other => other !== there)]) : own?.version.state === 'shared' && !anew ? keptSettings(own, held) : undefined;
+    const settled = kept && { ...kept, names: [bridgeId, ...on].filter(id => isFor(kept.settings, id)).map(id => [id]) };
     const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over, on })
-      : theirs ? await planShare(view, { ...request, computers: theirs.computers },
-        { mode: 'user', over, settled: settledFor(theirs, [...mine ? [mine] : [], ...over.filter(other => other !== theirs)]), tree: await withIgnored(view, name, tree!) })
+      : theirs ? await planShare(view, { ...request, computers: settled!.settings.computers },
+        { mode: 'user', over, settled, tree: await withIgnored(view, name, tree!) })
         : request.from === undefined && syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over, on)
-          : await planShare(view, request, { mode: 'user', over, ...(mine?.state === 'shared' && { settled: settledFor(mine, over) }) });
-    if (plan.answer.sync) plan.answer.sync.picked = theirs ? 'there' : 'here';
+          : await planShare(view, settled ? { ...request, computers: settled.settings.computers } : request, { mode: 'user', over, settled });
+    if (plan.answer.sync && !anew) plan.answer.sync.picked = theirs ? 'there' : 'here';
     return plan;
   }
   /** The fetched files with what never travels, such as .git, from the copy here. */
@@ -1003,7 +995,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         if (edited !== 'now' && hash !== before) { resting.set(name, { hash, since: clock() }); problems.push(editing(name)); continue; }
         const scripts = scriptsOf(tree!), at = clock();
         const next = counted(synced);
-        setSync(record, name, marked({ ...synced, ...next, edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) }));
+        setSync(record, name, marked({ ...synced, ...next, chosen: chosenOf(versionOf(name, synced)), edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) }));
         record.skills[name] = { ...record.skills[name], hash: tree!.hash, by: bridgeId, changedAt: at };
       }
       if (record.place && !record.place.seen.includes(bridgeId)) record.place = { ...record.place, seen: [...record.place.seen, bridgeId].slice(-100) };
@@ -1025,7 +1017,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const decision = decide(mine, theirs, bridgeId, from);
     if (decision !== 'take' && decision !== 'join') return 'nothing';
     // With its marks as they are, also when it has none: the own ones were made for another version, and would claim to be all there is to know.
-    const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : { ...theirs, marks: theirs.marks, reach: theirs.reach };
+    const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : { ...theirs, marks: theirs.marks, reach: theirs.reach, chosen: theirs.chosen ?? (mine?.state === 'shared' && sameSettings(mine, theirs) ? chosenOf(mine) : undefined) };
     fitting({ ...synced, ...target, scripts: {}, brought: [] });
     if (!synced && Object.keys(view.record.sync ?? {}).length >= MAX_SYNCED) return problem('refused', `More than ${MAX_SYNCED.toLocaleString('en')} skills are synced; ftown cannot follow more`);
     const active = mine?.state === 'shared';

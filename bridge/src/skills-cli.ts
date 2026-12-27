@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
-import { skillChoiceLines, skillGoesToLines, compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { skillSides, skillGoesToLines, compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
 import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, type Skill } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
@@ -138,14 +138,15 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
   const lines: string[] = [];
   const say = (skill: string, states: NonNullable<Skill['sync']>['states']) => {
     const shown = new Set<string>();
-    for (const { id, state, text, reach, choices } of states) if (reach) {
+    for (const { id, state, text, reach } of states) if (reach) {
       // Computers that hold the same choice are one side of the question.
       const key = JSON.stringify([reach.there, reach.only]);
       if (shown.has(key)) continue;
       shown.add(key);
-      if (choices?.length) {
+      const sides = skillSides(reach, { nameOf }, [inventory!.bridgeId, id]);
+      if (sides) {
         lines.push(`${at}  ${nameOf(id)}: ${reach.only ? 'same files, but another choice of who gets them' : `${SKILL_SYNC_TEXT[state]}, and another choice of who gets the skill`}`);
-        for (const { place, here, there } of skillChoiceLines(choices, { nameOf })) lines.push(`${at}    On ${place}: ${nameOf(inventory!.bridgeId)} says ${here}; ${nameOf(id)} says ${there}`);
+        for (const [side, who] of [['here', inventory!.bridgeId], ['there', id]] as const) lines.push(`${at}    The choice of ${nameOf(who)}:`, ...sides.map(place => `${at}      ${place.differs ? '≠' : ' '} ${place.name}: ${place[side]}`));
         continue;
       }
       const others = states.filter(item => item.reach && JSON.stringify([item.reach.there, item.reach.only]) === key).map(item => nameOf(item.id)).join(', ');

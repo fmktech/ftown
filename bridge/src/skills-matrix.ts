@@ -178,9 +178,18 @@ export function skillGoesToLines({ bridgeId, goesTo, sync }: Pick<SkillChangeAns
   });
   return computers === 'all' ? [...lines, { name: 'Computers added later', text: laterGetNothing(goesTo) ? SKILL_LATER_NOBODY : skillAllowedText(goesTo.rest, undefined, harnessOf) }] : lines;
 }
-/** The choices of two computers that differ, one line for each place they are about. */
-export const skillChoiceLines = (choices: NonNullable<NonNullable<Skill['sync']>['states'][number]['choices']>, { nameOf, harnessOf, infoOf }: SkillNames): Array<{ place: string; here: string; there: string }> =>
-  choices.map(({ for: ids, here, there }) => { const text = (allowed: SkillAllowed) => skillAllowedText(allowed, ids.length ? infoOf?.(ids[0]) : undefined, harnessOf); return { place: ids.length ? ids.map(nameOf).join(' and ') : 'computers added later', here: text(here), there: text(there) }; });
+/** Two choices whole, one line for each place: what each of them gives it. `differs`: not the same with both. Undefined without a choice for each computer. */
+export function skillSides({ here, there }: { here: SkillReach; there: SkillReach }, { nameOf, harnessOf, infoOf }: SkillNames, ends: readonly string[] = [], known: readonly string[] = []): Array<{ name: string; here: string; there: string; differs: boolean }> | undefined {
+  const [a, b] = [here.perComputer, there.perComputer];
+  if (!a || !b) return undefined;
+  const lists = [here.computers, there.computers], all = lists.includes('all'), entries = [...a.on, ...b.on].map(entry => entry.for);
+  const ids = [...new Set([...ends, ...lists.flatMap(list => list === 'all' ? [] : list), ...all ? [...entries.flat(), ...known] : []])], homes: string[][] = [];
+  for (const id of ids) if (!homes.some(home => home.includes(id))) homes.push([...new Set([id, ...entries.filter(entry => entry.includes(id)).flat().filter(one => ids.includes(one))])]);
+  const line = (name: string, text: (side: SkillReach, choice: SkillPerComputer) => string) => { const [one, two] = [text(here, a), text(there, b)]; return { name, here: one, there: two, differs: one !== two }; };
+  return [...homes.map(home => line(home.map(nameOf).join(' and '), ({ computers }, choice) => computers !== 'all' && !home.some(id => computers.includes(id)) ? 'does not get this skill'
+    : skillAllowedText(skillAllowedOn(choice, home.find(id => choice.on.some(entry => entry.for.includes(id))) ?? home[0]), infoOf?.(home[0]), harnessOf))),
+  ...all ? [line('Computers added later', ({ computers }, choice) => computers !== 'all' ? 'do not get this skill' : laterGetNothing(choice) ? SKILL_LATER_NOBODY : skillAllowedText(choice.rest, undefined, harnessOf))] : []];
+}
 const UNSHOWN_TEXT: Record<typeof SKILL_UNSHOWN[number], [one: string, more: string]> = {
   keeps: ['keeps what it has', 'keep what they have'], later: ['gets what you choose for computers added later', 'get what you choose for computers added later'],
   gets: ['gets it too, in all its harnesses and accounts', 'get it too, in all their harnesses and accounts'], stops: ['stops syncing it and keeps its copy', 'stop syncing it and keep their copies'],

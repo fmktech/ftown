@@ -97,7 +97,7 @@ test('two versions that join become the same one on both computers, and never re
   const b = v({ A: 1, B: 1 }, { hash: h('b'), by: 'B', at: 5 });
   assert.equal(decide(a, b, 'A', 'B'), 'join');
   assert.deepEqual(joinVersions(a, b), joinVersions(b, a));
-  assert.deepEqual(joinVersions(a, b), { ...b, version: { A: 2, B: 1 } });
+  assert.deepEqual(joinVersions(a, b), { ...b, version: { A: 2, B: 1 }, chosen: { A: 2, B: 1 }, reach: undefined });
   for (const more of [{ computers: ['A', 'B'] }, { harnesses: ['claude'] }, { accounts: ['work'] }]) assert.equal(decide({ ...a, ...more }, b, 'A', 'B'), 'conflict', JSON.stringify(more));
 });
 
@@ -155,7 +155,7 @@ test('marks come from what was counted, travel only to who may know the version,
 
 test('a choice for each computer in a version: its mark, who may know it, and who joins when it got lost', () => {
   const claude = (account: string) => ({ harnesses: ['claude'], accounts: { claude: [account] } });
-  const chosen = (key: string, n: number, account = 'work'): Reach => ({ rest: { choice: { harnesses: 'all', accounts: {} }, set: [{ key, n }] }, on: [{ for: ['B'], choice: claude(account), set: [{ key, n }] }] });
+  const chosen = (key: string, n: number, account = 'work'): Reach => ({ set: [{ key, n }], list: 'all', rest: { harnesses: 'all', accounts: {} }, on: [{ for: ['B'], choice: claude(account) }] });
   const version = (counted: Record<string, number>, reach: Reach) => v(counted, { reach, ...oldChoice(reach) });
   // Made again after a record was put back, the same choice is the same thing, whatever number it got.
   const mark = (reach: Reach) => countedMarks('A.1', version({ 'A.1': 3 }, reach));
@@ -167,7 +167,7 @@ test('a choice for each computer in a version: its mark, who may know it, and wh
   assert.equal(hidden.reach, undefined);
   assert.doesNotMatch(JSON.stringify(hidden), /work|chosen-per-computer/);
   // Only the side that knows its choice can tell whether there is something to ask.
-  const mine = version({ 'A.1': 3 }, chosen('A.1', 3)), theirs = version({ 'A.1': 1, 'B.1': 1 }, chosen('A.1', 1, 'home')), lost = { ...mine, reach: undefined };
+  const mine = version({ 'A.1': 3 }, chosen('A.1', 3)), theirs = version({ 'A.1': 1, 'B.1': 1 }, chosen('B.1', 1, 'home')), lost = { ...mine, reach: undefined };
   assert.deepEqual([decide(lost, theirs, 'A', 'B'), decide(theirs, lost, 'B', 'A')], ['behind', 'conflict']);
   assert.equal(decide(lost, { ...theirs, reach: undefined }, 'A', 'B'), 'conflict');
 });

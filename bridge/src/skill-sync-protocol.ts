@@ -25,16 +25,17 @@ const choice = z.union([z.literal('all'), z.array(z.string().regex(/^[a-z0-9-]{1
 const counterKey = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,219}$/);
 export const countersSchema = z.record(counterKey, z.number().int().positive().max(1e12)).refine(value => Object.keys(value).length <= 1_000);
 export type Counters = z.infer<typeof countersSchema>;
-/** Who gets a skill on each computer, as it is passed on. */
 const computer = z.string().min(1).max(200);
-/** The number with which it was chosen; several when people made the same choice apart, so that it goes only when all of them are taken back. */
-const setSchema = z.array(z.object({ key: counterKey, n: z.number().int().positive().max(1e12) })).min(1).max(100);
+/**
+ * Who gets a skill on each computer, as it is passed on: one choice, made by one person, that is never mixed with another one. `set`: the number with
+ * which it was chosen; several when people chose exactly the same apart. `list`: the computers it was chosen with, since an older ftown can change those alone.
+ */
 export const reachSchema = z.object({
-  /** For every computer without a choice of its own, also one added later. */ rest: z.object({ choice: skillAllowedSchema, set: setSchema,
-    /** It was only said for computers added later: the list of that moment. Whoever is on another list without a choice of its own was not thought of. */ later: z.union([z.literal('all'), z.array(computer).max(1_000)]).optional() }),
-  /** `for`: more than one id when several bridges use one home. Without a choice: as the rest. */
-  on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema.nullable(), set: setSchema,
-    /** Nobody chose it: it is what this computer had when others were chosen for later. */ kept: z.literal(true).optional() })).max(1_000),
+  set: z.array(z.object({ key: counterKey, n: z.number().int().positive().max(1e12) })).min(1).max(100),
+  list: z.union([z.literal('all'), z.array(computer).max(1_000)]),
+  /** For every computer without a choice of its own, also one added later. */ rest: skillAllowedSchema,
+  /** `rest` was only said for computers added later. The plan named all in `on`: one that has the skill and is not there was not thought of. */ later: z.literal(true).optional(),
+  /** `for`: more than one id when several bridges use one home. */ on: z.array(z.object({ for: z.array(computer).min(1).max(100), choice: skillAllowedSchema })).max(1_000),
 }).refine(({ on }) => { const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
 export type Reach = z.infer<typeof reachSchema>;
 /** Of one version: the newest numbers of each key, and all of them together. */
@@ -60,6 +61,7 @@ export const versionFields = {
   computers: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   /** Computers it was for before: they are told that they are not on the list any more. */ former: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   harnesses: choice, accounts: choice,
+  /** The numbers with which the list, harnesses and accounts were last chosen: who has them knew that choice. Missing after an ftown before 0.30.140. */ chosen: countersSchema.optional().catch(undefined),
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
   /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.140 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
