@@ -45,12 +45,14 @@ function paintedRows(terminal: Terminal): string {
 }
 
 /**
+ * The serializer moves the cursor in steps, and is one column off below a full row. So the column is said once more
+ * (not the row: a viewer that got no empty rows can have scrolled less).
  * After a full row the cursor waits behind the last column, and the next letter goes to the next row. The serializer can only put
  * it ON the last column, where the next letter would replace the last one. Writing that letter again brings the waiting back.
  */
-function behindLastColumn(terminal: Terminal): string {
+function cursorColumn(terminal: Terminal): string {
   const buffer = terminal.buffer.active;
-  if (buffer.cursorX < terminal.cols) return '';
+  if (buffer.cursorX < terminal.cols) return `\x1b[${buffer.cursorX + 1}G`;
   const line = buffer.getLine(buffer.baseY + buffer.cursorY);
   let x = terminal.cols - 1, cell = line?.getCell(x);
   if (cell?.getWidth() === 0) cell = line?.getCell(--x);
@@ -60,9 +62,33 @@ function behindLastColumn(terminal: Terminal): string {
   return `\x1b[${x + 1}G${style(cell)}${cell.getChars() || ' '}${style(next)}`;
 }
 
-/** Everything that draws the terminal's screen again, on a terminal that was reset and has the same size. */
+/**
+ * When the terminal gets narrower, xterm keeps the longer lines of a full-screen program. The serializer takes their old length for
+ * the screen's width, and leaves its filling ("-----") in the picture. xterm offers no other way to shorten them.
+ */
+export function cutLongLines(terminal: Terminal): void {
+  type Line = { length: number; getWidth(x: number): number; resize(cols: number, fill: unknown): void; setCell(x: number, cell: unknown): void };
+  type Core = { buffers?: { alt?: { lines?: { length: number; get(y: number): Line | undefined }; getNullCell(): unknown } } };
+  const alt = (terminal as unknown as { _core?: Core })._core?.buffers?.alt;
+  if (!alt?.lines) return; // another xterm: a picture with dashes is better than a failed resize
+  for (let y = 0; y < alt.lines.length; y++) {
+    const line = alt.lines.get(y), last = terminal.cols - 1;
+    if (!line || line.length <= terminal.cols) continue;
+    if (line.getWidth(last) > 1) line.setCell(last, alt.getNullCell()); // half of a wide letter
+    line.resize(terminal.cols, alt.getNullCell());
+  }
+}
+
+/** Everything that draws the terminal's screen again, on a terminal that was reset and has the same width. */
 export function storedScreen(terminal: Terminal, serializer: SerializeAddon, scrollback?: number): string {
-  // The switch to the second screen fills it with the current colour, and the serializer leaves a colour set there.
-  // Cells are plain text, so the switch can only be the serializer's own.
-  return serializer.serialize({ scrollback }).replace(SECOND_SCREEN, `\x1b[m${SECOND_SCREEN}`) + paintedRows(terminal) + behindLastColumn(terminal);
+  // Cells are plain text, so every control sequence here is the serializer's own.
+  const stored = serializer.serialize({ scrollback })
+    // For an empty row within a long line it moves "0 to the right". Terminals take 0 for 1, and its filling "-" stays in the first column.
+    .replaceAll('\x1b[A\x1b[0C', '\x1b[A');
+  const second = stored.indexOf(SECOND_SCREEN), normal = second < 0 ? stored : stored.slice(0, second);
+  // It leaves out the empty rows at the end and moves the cursor down instead. On a page that has fewer rows by now, the cursor would
+  // stop at the edge, on the last text, and the next output would replace that. Line feeds scroll there.
+  return normal.replace(/\x1b\[(\d+)B/g, (_, rows) => '\n'.repeat(Number(rows)))
+    // The switch to the second screen fills it with the current colour, and the serializer leaves a colour set there.
+    + (second < 0 ? '' : `\x1b[m${stored.slice(second)}`) + paintedRows(terminal) + cursorColumn(terminal);
 }

@@ -44,8 +44,10 @@
 FROM node:24.22.1-bookworm-slim AS bridge-build
 
 WORKDIR /build/bridge
+# CI asks for 'http', so that an installation that stands still shows what it waited for.
+ARG NPM_LOGLEVEL=notice
 COPY bridge/package.json bridge/package-lock.json ./
-RUN npm ci
+RUN npm ci --loglevel "$NPM_LOGLEVEL"
 COPY bridge/ ./
 RUN npm run build \
     && mkdir -p /out \
@@ -93,7 +95,8 @@ ENV HOME=/home/ftown
 # extension into the container and extension/protocol compatibility depends
 # on the pi version matching — see README "Agent auth".
 COPY --from=bridge-build /out/ftown-bridge.tgz /tmp/ftown-bridge.tgz
-RUN npm install -g /tmp/ftown-bridge.tgz @anthropic-ai/claude-code @earendil-works/pi-coding-agent@0.83.0 \
+ARG NPM_LOGLEVEL=notice
+RUN npm install -g --loglevel "$NPM_LOGLEVEL" /tmp/ftown-bridge.tgz @anthropic-ai/claude-code @earendil-works/pi-coding-agent@0.83.0 \
     && rm /tmp/ftown-bridge.tgz \
     && npm cache clean --force
 

@@ -602,6 +602,16 @@ test('a wait goes on over a restart of the bridge, but not over a refusal nor wi
   assert.deepEqual([gone.code, asked], [1, 60]); assert.match(gone.err, /fetch failed/);
 });
 
+for (const before of [true, false]) test(`status set and clear use the session of --session-id ${before ? 'before' : 'after'} the command, never the caller's own`, async () => {
+  const other = (command: string, ...rest: string[]) => before ? ['--session-id', 'other-1', '--json', command, ...rest] : [command, ...rest, '--session-id', 'other-1', '--json'];
+  const { deps, calls, out } = harness((call) => call.method === 'DELETE' ? { ok: true } : makeCard());
+  assert.equal(await runStatus(other('set', '--headline', 'Ready'), deps), 0);
+  assert.equal(await runStatus(other('clear'), deps), 0);
+  assert.equal(await runStatus(other('set', '--state', 'blocked'), deps), 2, 'it also looks at the card of that session');
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ['PUT /api/sessions/other-1/card', 'DELETE /api/sessions/other-1/card', 'GET /api/sessions/other-1/card']);
+  assert.deepEqual(JSON.parse(out[1]), { ok: true }, '--json has the same fault');
+});
+
 test('board --wait carries on over a restart that begins after the event or at the end, but not after a refusal nor without end', async () => {
   const run = async (events: boolean, answer: (board: number) => unknown) => {
     let mono = 0, boards = 0;

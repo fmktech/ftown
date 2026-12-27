@@ -28,6 +28,7 @@ import { CentrifugoClient } from './centrifugo-client.js';
 import { WatchRegistry } from './direct-transport/watch-registry.js';
 import { DirectPeerManager } from './direct-transport/peer-manager.js';
 import { PublishRouter } from './direct-transport/publish-router.js';
+import { InputWriters } from './direct-transport/input-writers.js';
 import { LoopbackPeerServer } from './direct-transport/loopback-server.js';
 import { toWireSession } from './session-wire.js';
 import { ProcessRunner } from './claude-runner.js';
@@ -727,6 +728,7 @@ program
     partialStartup.push(() => centrifugo.disconnect());
     const watchRegistry = new WatchRegistry();
     partialStartup.push(() => watchRegistry.dispose());
+    const inputWriters = new InputWriters({ write: (sid, data) => runner.write(sid, data), startOf: sid => runner.startOf(sid) });
     const directPeers = new DirectPeerManager({
       localOnly: networkLocalOnly || !!workspaceRuntime,
       security,
@@ -737,6 +739,7 @@ program
         });
       },
       onInput: (sid, data) => { runner.write(sid, data); },
+      writers: inputWriters,
       onResize: (sid, cols, rows) => { handleClientResize(sid, cols, rows); },
       onAttach: attachDirectScreen,
       onCommand: { dispatch: message => serveDirectCommand(message), get observer() { return updateEffects; } },
@@ -756,6 +759,7 @@ program
       authorize: (token, origin) => browserAccess?.authorize(token, origin) ?? false,
       allowedOrigins: apiOrigin ? [apiOrigin] : [],
       onInput: (sid, data) => { runner.write(sid, data); },
+      writers: inputWriters,
       onResize: (sid, cols, rows) => { handleClientResize(sid, cols, rows); },
       onAttach: attachDirectScreen,
       onCommand: { dispatch: message => serveDirectCommand(message), get observer() { return updateEffects; } },
@@ -881,7 +885,7 @@ program
       remoteResultSender: (id, manager) => localApiServer.remoteResultSender(id, manager),
       attention: attentionStore,
       prStatus: async (url) => (await pullRequestStatuses.get([url])).statuses[0] ?? null,
-      prStatusFresh: (url) => pullRequestStatuses.getFresh(url),
+      prStatusFresh: (url, signal) => pullRequestStatuses.getFresh(url, signal),
       mail: mailStore,
       publishSession: (session) => { void centrifugo.publishSessionUpdate(userId, session); },
       now: Date.now,
@@ -1170,7 +1174,8 @@ program
     sessionController.setPreviewWaitGate(() => !updateAdmission.isFrozen);
     // The same for an agent that waits for mail.
     localApiServer.setMailWaitGate(() => !updateAdmission.isFrozen);
-    updateAdmission.onFreeze = () => localApiServer.endMailWaits();
+    localApiServer.setCardWaitGate(() => !updateAdmission.isFrozen);
+    updateAdmission.onFreeze = () => { localApiServer.endMailWaits(); localApiServer.endCardWaits(); };
 
     localApiServer.setSessionController(sessionController);
     const pullRequestReview = createPrReviewService({ bridgeId, loadSession: id => sessionController.get(id), revalidate: principal => security.policy.revalidate(principal, 'read') });

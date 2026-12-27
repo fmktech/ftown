@@ -1,3 +1,4 @@
+import type { InputWriters } from './input-writers.js';
 import { timingSafeEqual } from 'node:crypto';
 import { MAX_ENVELOPE_BYTES } from '../security/crypto.js';
 import type { BridgeSecurityService } from '../security/bridge/security.js';
@@ -62,6 +63,8 @@ export interface LoopbackPeerServerOptions {
   allowedOrigins: string[];
   /** `input` frames feed here (same sink as terminal-input / DataChannel). */
   onInput: (sessionId: string, data: string) => void;
+  /** Input that pages have numbered. One for all kinds of connections. Without it, input is taken as it comes. */
+  writers?: InputWriters;
   /** `resize` frames feed here (same sink as terminal-input / DataChannel). */
   onResize: (sessionId: string, cols: number, rows: number) => void;
   /**
@@ -133,8 +136,8 @@ class LoopbackPeer {
         bridgeId: server.bridgeId, pairId };
       if (authenticatedEndpointId !== undefined) route.authenticatedEndpointId = authenticatedEndpointId;
       this.secure = new EncryptedPeerChannel(server.security, route,
-        json => socket.send(json), frame => this.handleFrame(JSON.stringify(frame)),
-        () => { this.helloOk = true; }, () => server.remove(this), server.onCommand);
+        json => socket.send(json), (frame, device) => this.handleFrame(JSON.stringify(frame), device),
+        () => { this.helloOk = true; }, () => server.remove(this), server.onCommand, undefined, !!server.writers);
     }
     this.startKeepalive();
   }
@@ -173,6 +176,7 @@ class LoopbackPeer {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.server.writers?.end(this);
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.attached.clear();
     this.seq.clear();
@@ -194,7 +198,7 @@ class LoopbackPeer {
     this.pingTimer.unref?.();
   }
 
-  private handleFrame(raw: string): void {
+  private handleFrame(raw: string, device: string): void {
     let msg: DirectMessage;
     try {
       msg = JSON.parse(raw) as DirectMessage;
@@ -214,6 +218,9 @@ class LoopbackPeer {
       case 'attach': {
         if (!this.helloOk) return;
         const sessionId = msg.sessionId;
+        // Before the screen, which can take a while or never come.
+        const written = this.server.writers?.attach(this, device, msg);
+        if (written) this.send(written);
         const request = {};
         this.attaching.set(sessionId, request);
         const deliver = (screen: string): void => {
@@ -232,11 +239,13 @@ class LoopbackPeer {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
         this.seq.delete(msg.sessionId);
+        this.server.writers?.detach(this, msg.sessionId);
         return;
       }
       case 'input': {
         if (!this.helloOk) return;
-        this.server.deliverInput(msg.sessionId, msg.data);
+        const refused = this.server.deliverInput(this, device, msg);
+        if (refused) this.send(refused);
         return;
       }
       case 'resize': {
@@ -284,6 +293,7 @@ export class LoopbackPeerServer {
   private readonly nonce: string;
   private readonly authorize?: (token: string, origin: string) => boolean;
   private readonly allowedOrigins: string[];
+  readonly writers?: InputWriters;
   private readonly onInputCb: (sessionId: string, data: string) => void;
   private readonly onResizeCb: (sessionId: string, cols: number, rows: number) => void;
   private readonly onAttachCb: (sessionId: string, deliver: (screen: string) => void) => string | void;
@@ -299,6 +309,7 @@ export class LoopbackPeerServer {
     this.nonce = options.nonce;
     this.authorize = options.authorize;
     this.allowedOrigins = options.allowedOrigins;
+    this.writers = options.writers;
     this.onInputCb = options.onInput;
     this.onResizeCb = options.onResize;
     this.onAttachCb = options.onAttach;
@@ -352,8 +363,10 @@ export class LoopbackPeerServer {
     return this.onAttachCb(sessionId, deliver);
   }
 
-  deliverInput(sessionId: string, data: string): void {
-    this.onInputCb(sessionId, data);
+  deliverInput(peer: object, device: string, input: Extract<DirectMessage, { kind: 'input' }>): DirectMessage | undefined {
+    if (this.writers) return this.writers.input(peer, device, input);
+    this.onInputCb(input.sessionId, input.data);
+    return undefined;
   }
 
   deliverResize(sessionId: string, cols: number, rows: number): void {

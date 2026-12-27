@@ -3,6 +3,7 @@
 import { createRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { HeldInputNotice } from "@/components/HeldInputNotice";
 import { Terminal, type TerminalHandle } from "@/components/Terminal";
 import type { TerminalDataHandlers, TerminalTransportApi } from "@/lib/direct-transport/contract";
 import { WorkspaceTerminalTransport } from "@/lib/pq/workspace-terminal-transport";
@@ -50,6 +51,38 @@ it("leaves it to the person when the screen is another one, and shows the text o
   fireEvent.click(button("Show")!); expect(screen.getByTestId("held-input").textContent).toContain("secret⏎");
   fireEvent.click(button("Hide")!); expect(document.body.textContent).not.toContain("secret");
   fireEvent.click(button("Send")!); expect(next.sent).toEqual(["secret\r"]); expect(screen.queryByTestId("held-input")).toBeNull();
+});
+
+it("goes on collecting while text waits, says that it has several lines, and offers what came after a gap on its own", async () => {
+  const s = await away(); s.type("make\r"); const next = await s.back("Password: ");
+  s.type("x"); act(() => s.router.remove("b1")); s.show(OFFLINE); s.type("ls\r"); s.type("pwd\r");
+  await waitFor(() => expect(screen.getByText("5 characters not sent, and 7 typed later")).toBeTruthy());
+  const last = await s.back("Password: "); await waitFor(() => expect(button("Send")!.disabled).toBe(false));
+  fireEvent.click(button("Show")!); fireEvent.click(button("Send")!, { detail: 1 }); fireEvent.click(button("Send")!, { detail: 2 }); // a double click
+  expect([next.sent, last.sent]).toEqual([["x"], ["make\r"]]);
+  expect(screen.getByText("7 characters in 2 lines not sent")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("pwd"); expect(button("Show")).toBeTruthy();
+  fireEvent.click(button("Send")!); expect(last.sent).toEqual(["make\r", "ls\r", "pwd\r"]); expect(screen.queryByTestId("held-input")).toBeNull();
+});
+
+it("names a key that stops something, and leaves everything to the person", async () => {
+  const s = await away(); s.type("\x03"); expect(screen.getByText("Ctrl-C not sent")).toBeTruthy();
+  s.type("make test\r"); const next = await s.back("$ ");
+  await waitFor(() => expect(button("Send")!.disabled).toBe(false));
+  expect(screen.getByText("Ctrl-C and 10 characters not sent")).toBeTruthy(); expect(next.sent).toEqual([]);
+  fireEvent.click(button("Send")!); expect(next.sent).toEqual(["\x03", "make test\r"]);
+});
+
+it("says that input is not confirmed yet while it is being found out, and only lets the person discard it", () => {
+  const discard = vi.fn(), view = { state: "unconfirmed" as const, characters: 3 };
+  render(<HeldInputNotice view={view} text={() => ""} onSend={vi.fn()} onDiscard={discard} onCopy={vi.fn()} />);
+  expect(screen.getByRole("status").textContent).toBe("3 characters not confirmed yet"); expect(screen.getAllByRole("button").map(item => item.textContent)).toEqual(["Discard"]);
+  fireEvent.click(button("Discard")!); expect(discard).toHaveBeenCalledOnce();
+});
+
+it("says when no more fits", async () => {
+  const s = await away(); s.type("a"); s.type("x".repeat(1_000_000));
+  expect(screen.getByText("1 character not sent. No more fits.")).toBeTruthy(); expect(screen.getByText("Not connected: your input was not sent")).toBeTruthy();
 });
 
 it("discards it", async () => {

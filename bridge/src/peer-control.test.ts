@@ -1541,6 +1541,7 @@ limited('a copy learns what everybody handed to the link it began on', async t =
 });
 
 limited('a copy request and an ordinary one do not share a handshake, whose waits differ', async t => {
+  t.mock.method(performance, 'now', () => 0); // The time that is left is compared to the millisecond.
   const { s, control } = scripted(t);
   s.physical = 'own';
   s.welcomed = new Promise(() => {});
