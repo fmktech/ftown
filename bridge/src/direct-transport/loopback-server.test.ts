@@ -37,7 +37,7 @@ import WebSocket from 'ws';
 
 import { LoopbackPeerServer } from './loopback-server.js';
 import { InputWriters } from './input-writers.js';
-import { ON_THE_WAY_BYTES, WAITING_BYTES } from './reading-pace.js';
+import { WAITING_BYTES } from './line-pace.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
 import type { DirectMessage } from './contract.js';
 import { waitUntil } from '../wait-until.test.js';
@@ -807,7 +807,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     answered += count;
     for (let i = 0; i < count; i++) socket.send(JSON.stringify({ kind: 'pong' }));
     const before = h.onInputCalls.length;
-    socket.send(JSON.stringify({ kind: 'input', sessionId: 's', data: '.' }));
+    socket.send(JSON.stringify({ kind: 'input', sessionId: 'another', data: '.' }));
     await waitUntil(() => h.onInputCalls.length > before);
   }
   /** Prints `count` portions and takes them out of the queue. */
@@ -823,15 +823,27 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     socket.send(JSON.stringify({ kind: 'ping' }));
     for (;;) { const msg = await waitForMessage(socket); if (msg.kind === 'pong') return got; got.push((msg as { data: string }).data); }
   }
-  /** Lets the page fall behind until the computer stops sending to it. */
-  async function fallBehind() {
-    await print(3); now += 1_100;
-    h.loopback.sendOutput('s', 'late'); await waitForMessage(socket);
+  /** Everything that still comes when the page goes on answering. */
+  async function rest() {
+    const got: string[] = [];
+    for (;;) { got.push(...await soFar()); if (pings() === answered) return got; await answer(); }
+  }
+  /** The page answers so slowly that its line turns out to have about 20 KB/s. */
+  async function slowLine(sessionId = 's') {
+    await print(2, sessionId); await waitUntil(() => pings() - answered === 2);
+    now += 2_200; await answer(1); now += 2_200; await answer(1);
+  }
+  /** Lets the page fall behind until the computer stops sending to it. Two questions are open then. */
+  async function fallBehind(sessionId = 's') {
+    await slowLine(sessionId);
+    await print(1, sessionId); now += 1_100; // this portion alone fills such a line for two seconds
+    for (let i = 0; i < 3; i++) h.loopback.sendOutput(sessionId, 'waits' + PORTION);
     await waitUntil(() => h.loopback.skippingPeers() === 1);
+    await waitUntil(() => pings() - answered === 2);
   }
 
   it('never skips anything for a page that reads in time, however much is printed', async () => {
-    for (let round = 0; round < 20; round++) { await print(5); now += 900; await answer(); }
+    for (let round = 0; round < 20; round++) { await print(1); now += 900; await answer(); }
     assert.equal(h.loopback.skippingPeers(), 0);
     assert.equal(catchUps.length, 0);
   });
@@ -840,33 +852,67 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     await fallBehind();
     h.loopback.sendOutput('s', 'never seen'); h.loopback.sendOutput('s', 'nor this');
     await attach('u'); // arrives behind all pings so far
-    assert.equal(pings() - answered, 3); // behind the second portion, when the skipping began, and before this screen
+    assert.ok(pings() - answered >= 3); // behind the portion, when the skipping began, and before this screen
     await answer(1);
     assert.equal(catchUps.length, 0); // more is still on its way
-    await waitUntil(() => pings() - answered === 3); // the last one behind the screen of `u`
-    await answer();
+    await waitUntil(() => pings() - answered >= 3); // the last one behind the screen of `u`
+    await soFar(); await answer();
     assert.deepEqual(catchUps.map(([id]) => id), ['s']);
     h.loopback.sendOutput('s', 'part of the screen of now');
     catchUps[0]![1]('now');
     h.loopback.sendOutput('s', 'after it');
-    const [screen, next] = [await waitForMessage(socket), await waitForMessage(socket)] as Array<{ kind: string; data: string; seq: number }>;
+    const screen = await waitForMessage(socket) as { kind: string; data: string; seq: number };
+    await waitUntil(() => pings() > answered); await answer();
+    const next = await waitForMessage(socket) as { data: string; seq: number };
     assert.deepEqual([screen.kind, screen.data, next.data], ['output', 'now', 'after it']);
     assert.equal(next.seq, screen.seq + 1);
     assert.equal(h.loopback.skippingPeers(), 0);
   });
 
   it('a burst does not fill the line: what is too much waits here, and follows in order when the page has read', async () => {
-    for (let i = 0; i < 40; i++) h.loopback.sendOutput('s', `${i};${PORTION}`.slice(0, PORTION.length));
+    for (let i = 0; i < 20; i++) h.loopback.sendOutput('s', `${i};${PORTION}`.slice(0, PORTION.length));
     const got = (await soFar()).map(data => data.split(';')[0]!);
-    assert.equal(got.length, Math.ceil(ON_THE_WAY_BYTES / PORTION.length));
-    while (got.length < 40) { await answer(); const more = await soFar(); assert.ok(more.length > 0); got.push(...more.map(data => data.split(';')[0]!)); }
-    assert.deepEqual(got, Array.from({ length: 40 }, (_, i) => String(i)));
+    assert.equal(got.length, 2); // 64 KB on the line, while nothing is known about it
+    while (got.length < 20) { await answer(); const more = await soFar(); assert.ok(more.length > 0); got.push(...more.map(data => data.split(';')[0]!)); }
+    assert.deepEqual(got, Array.from({ length: 20 }, (_, i) => String(i)));
     assert.equal(h.loopback.skippingPeers(), 0); assert.equal(catchUps.length, 0);
   });
 
+  it('joined output is cut into messages again, counts one for each, and carries the number that is right when it is sent', async () => {
+    socket.terminate(); await stopHarness(h);
+    const written: string[] = [], writers = new InputWriters({ write: (_id, data) => { written.push(data); return true; }, startOf: () => 1, now: () => now });
+    now = 0; h = await startHarness({ now: () => now, writers, onAttach: () => 'screen', onCatchUp: () => {} });
+    socket = await handshake(h.port); answered = 0;
+    type Got = { kind: string; n?: number; seq: number; data: string };
+    const all = async () => { const got: Got[] = []; socket.send(JSON.stringify({ kind: 'ping' })); for (;;) { const m = await waitForMessage(socket) as never as Got; if (m.kind === 'pong') return got; if (m.kind !== 'capabilities') got.push(m); } };
+    const pong = async (count = pings() - answered) => { answered += count; for (let i = 0; i < count; i++) socket.send(JSON.stringify({ kind: 'pong' })); return all(); };
+    const attachWith = async (writer: string) => { socket.send(JSON.stringify({ kind: 'attach', sessionId: 's', writer, a: 1, sent: 0 })); return all(); };
+    const input = { kind: 'input', sessionId: 's', writer: 'writer-of-the-page-1' };
+    assert.deepEqual((await attachWith(input.writer)).map(m => m.kind), ['written', 'screen']); now = 40; await pong();
+    // The line turns out to be slow.
+    for (let i = 0; i < 2; i++) h.loopback.sendOutput('s', PORTION);
+    await all(); now += 2_200; await pong(1); now += 2_200; await pong(1);
+    for (const n of [1, 2]) socket.send(JSON.stringify({ ...input, data: 'l', n }));
+    await waitUntil(() => written.length === 2); now += 1_000;
+    for (const text of ['first', 'second', 'third']) h.loopback.sendOutput('s', text);
+    assert.deepEqual((await all()).map(m => [m.data, m.n]), [['first', 2]]);
+    assert.deepEqual((await pong()).map(m => [m.data, m.n]), [['secondthird', 2]]);
+    // Opened again with a new writer while output waits: the old number means nothing to it.
+    h.loopback.sendOutput('s', 'waits'); await attachWith('writer-of-the-page-2'); await pong();
+    const texts = Array.from({ length: 5 }, (_, i) => `${i}${'y'.repeat(9_000)}`), got: Got[] = [];
+    for (const text of texts) h.loopback.sendOutput('s', text);
+    h.loopback.sendOutput('s', 'z'.repeat(33_000));
+    for (let round = 0; round < 12; round++) { got.push(...await all()); now += 500; got.push(...await pong()); }
+    assert.equal(got.map(m => m.data).join(''), texts.join('') + 'z'.repeat(33_000));
+    assert.ok(got.every(m => !m.n)); assert.ok(got.every(m => m.data.length <= 32_000)); assert.ok(got.length > 2);
+    assert.deepEqual(got.map(m => m.seq), got.map((_, i) => i + 1));
+  });
+
   it('what waits here is dropped for the screen of now when the page is late, also when the program prints nothing more', async () => {
+    await slowLine();
     for (let i = 0; i < 20; i++) h.loopback.sendOutput('s', PORTION);
-    await soFar(); now += 1_100; await answer(1);
+    await soFar(); assert.equal(h.loopback.skippingPeers(), 0);
+    now += 2_200; // nothing happens but that the time goes by
     await waitUntil(() => h.loopback.skippingPeers() === 1);
     await soFar(); await answer();
     assert.deepEqual(catchUps.map(([id]) => id), ['s']);
@@ -875,7 +921,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
   });
 
   it('no more than a limit waits here', () => {
-    for (let bytes = 0; bytes <= WAITING_BYTES + ON_THE_WAY_BYTES + PORTION.length; bytes += PORTION.length) h.loopback.sendOutput('s', PORTION);
+    for (let bytes = 0; bytes <= WAITING_BYTES; bytes += PORTION.length) h.loopback.sendOutput('s', PORTION);
     assert.equal(h.loopback.skippingPeers(), 1);
   });
 
@@ -890,7 +936,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     deliver!('last screen');
     assert.deepEqual(await soFar(), ['last screen']);
     h.loopback.sendOutput('s', 'started again');
-    assert.equal((await waitForMessage(socket) as { data: string }).data, 'started again');
+    assert.deepEqual(await rest(), ['started again']);
   });
 
   it('the last screen waits until the page has read what is on its way', async () => {
@@ -911,14 +957,15 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     h.loopback.sendOutput('s', 'held back while the catch-up was made');
     deliver('last screen');
     h.loopback.sendOutput('s', 'started again');
-    assert.deepEqual(await soFar(), ['last screen', 'started again']);
+    assert.deepEqual(await rest(), ['last screen', 'started again']);
   });
 
   it('a program that was started again is shown as it is now, not as it ended', async () => {
-    for (let i = 0; i < 20; i++) h.loopback.sendOutput('s', PORTION);
+    await slowLine();
+    for (let i = 0; i < 3; i++) h.loopback.sendOutput('s', PORTION);
     h.loopback.sessionEnding('s')!('old last screen');
-    h.loopback.sendOutput('s', 'started again');
-    await soFar(); now += 1_100; await answer(1);
+    await soFar(); now += 1_100;
+    h.loopback.sendOutput('s', 'started again' + PORTION);
     await waitUntil(() => h.loopback.skippingPeers() === 1);
     await soFar(); await answer();
     catchUps[0]![1]('now');
@@ -932,30 +979,28 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
 
   it('a catch-up on a page that skips again is followed by a question', async () => {
     await attach('t'); await waitUntil(() => pings() - answered === 1); await answer();
-    await fallBehind();
-    h.loopback.sendOutput('s', 'lost');
-    await waitUntil(() => pings() - answered === 2); await answer();
-    await print(3, 't'); now += 1_100; h.loopback.sendOutput('t', 'late'); await waitForMessage(socket);
-    await waitUntil(() => h.loopback.skippingPeers() === 1);
-    await waitUntil(() => pings() - answered === 2);
+    await fallBehind(); await answer(); // the catch-up of `s` is being made
+    await print(1, 't'); now += 1_100;
+    for (let i = 0; i < 3; i++) h.loopback.sendOutput('t', 'waits' + PORTION);
+    await waitUntil(() => h.loopback.skippingPeers() === 1); await soFar();
+    const before = pings();
     catchUps[0]![1]('now');
     assert.deepEqual(await soFar(), ['now']);
-    assert.equal(pings() - answered, 3); // not only with the regular ping, up to 15 s later
+    assert.ok(pings() > before); // not only with the regular ping, up to 15 s later
   });
 
   it('a page that missed nothing gets no catch-up', async () => {
-    await fallBehind();
-    await waitUntil(() => pings() - answered === 2);
-    await answer();
-    assert.equal(catchUps.length, 0);
+    await attach('t'); await waitUntil(() => pings() - answered === 1); await answer();
+    await fallBehind('t'); await answer();
+    assert.deepEqual(catchUps.map(([id]) => id), ['t']);
     h.loopback.sendOutput('s', 'goes on');
     assert.equal((await waitForMessage(socket) as { data: string }).data, 'goes on');
   });
 
   it('a busy computer that has not looked at the answers yet does not take the page for slow', async () => {
-    await print(3); await waitUntil(() => pings() - answered === 1);
+    await slowLine(); await print(1); await waitUntil(() => pings() - answered === 1);
     now += 5_000; // the computer did something else for that long
-    h.loopback.sendOutput('s', 'late'); await waitForMessage(socket);
+    for (let i = 0; i < 3; i++) h.loopback.sendOutput('s', 'waits' + PORTION);
     await answer();
     await new Promise(resolve => setTimeout(resolve, 150));
     assert.equal(h.loopback.skippingPeers(), 0);
@@ -966,12 +1011,11 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     await fallBehind();
     h.loopback.sendOutput('s', 'lost'); h.loopback.sendOutput('t', 'lost');
     socket.send(JSON.stringify({ kind: 'detach', sessionId: 't' }));
-    await waitUntil(() => pings() - answered === 2);
-    await answer();
+    await soFar(); await answer();
     assert.deepEqual(catchUps.map(([id]) => id), ['s']);
     await attach('s');
     catchUps[0]![1]('too late');
     h.loopback.sendOutput('s', 'fresh');
-    assert.equal((await waitForMessage(socket) as { data: string }).data, 'fresh');
+    assert.deepEqual(await rest(), ['fresh']);
   });
 });

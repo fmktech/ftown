@@ -1,0 +1,173 @@
+import { it } from 'node:test';
+import assert from 'node:assert/strict';
+import { ENVELOPE_BYTES, LinePace, MOST_BYTES, sealedBytes, START_BYTES, WAITING_BYTES } from './line-pace.js';
+import { PacedOutput } from './paced-output.js';
+
+const KB = 1000, MB = 1_000_000;
+type Line = { speed: number; rtt: number; then?: { at: number; speed: number }; silent?: boolean };
+
+/** One page behind a line, in virtual time. A skip is followed by the screen of now, as the server does it. */
+function world({ speed, rtt, then, silent }: Line) {
+  let t = 0, free = 0, underway = 0, order = 0, skipping = false;
+  const events: { at: number; order: number; run: () => void }[] = [];
+  const at = (ms: number, run: () => void) => { events.push({ at: Math.max(ms, t), order: order++, run }); };
+  const seen = { messages: [] as { at: number; sessionId: string; data: string }[], age: 0, underway: 0, pingWaited: 0, skips: 0 };
+  /** When the last byte has left the line. */
+  const give = (bytes: number) => {
+    free = Math.max(free, t);
+    if (then && free < then.at) { const can = (then.at - free) / 1000 * speed; if (can < bytes) { free = then.at + (bytes - can) / then.speed * 1000; return free; } }
+    return free += bytes / (then && free >= then.at ? then.speed : speed) * 1000;
+  };
+  const made: { sessionId: string; at: number; end: number }[] = [], printed = new Map<string, number>(), shown = new Map<string, number>();
+  const answer = () => { output.answered(); if (!skipping) output.goOn(); else if (output.caughtUp) { skipping = false; made.length = 0; for (const [id, n] of printed) shown.set(id, n); page.write('s', '#'.repeat(2000)); } };
+  const page = {
+    now: () => t,
+    later: (ms: number, run: () => void) => { let on = true; at(t + ms, () => { if (on) run(); }); return () => { on = false; }; },
+    write(sessionId: string, data: string) {
+      const bytes = sealedBytes(data) + ENVELOPE_BYTES, arrives = give(bytes) + rtt / 2;
+      underway += bytes; seen.underway = Math.max(seen.underway, underway);
+      at(arrives, () => {
+        underway -= bytes; seen.messages.push({ at: t, sessionId, data });
+        if (data.startsWith('#')) return;
+        const end = (shown.get(sessionId) ?? 0) + data.length; shown.set(sessionId, end);
+        while (true) { const i = made.findIndex(piece => piece.sessionId === sessionId && piece.end <= end); if (i < 0) break; seen.age = Math.max(seen.age, t - made.splice(i, 1)[0]!.at); }
+      });
+      output.wrote(data);
+    },
+    ping() { output.asked(); const left = give(ENVELOPE_BYTES); seen.pingWaited = Math.max(seen.pingWaited, left - t); if (!silent) at(left + rtt, answer); },
+    skip() { skipping = true; seen.skips++; page.ping(); },
+  };
+  const output = new PacedOutput(page);
+  const print = (data: string, sessionId = 's') => {
+    const end = (printed.get(sessionId) ?? 0) + data.length; printed.set(sessionId, end);
+    if (!skipping) { made.push({ sessionId, at: t, end }); output.push(sessionId, data); }
+  };
+  const run = (until = Infinity) => {
+    for (;;) {
+      let next = -1;
+      for (let i = 0; i < events.length; i++) if (next < 0 || events[i]!.at < events[next]!.at || (events[i]!.at === events[next]!.at && events[i]!.order < events[next]!.order)) next = i;
+      if (next < 0 || events[next]!.at > until) break;
+      const [event] = events.splice(next, 1); t = event!.at; event!.run();
+    }
+    return seen;
+  };
+  page.ping(); // as before the screen of a terminal
+  const text = (sessionId = 's') => seen.messages.filter(m => m.sessionId === sessionId).map(m => m.data).join('');
+  return { at, print, run, seen, text, output };
+}
+const steady = (w: ReturnType<typeof world>, bytesPerSecond: number, seconds: number, every = 250) => {
+  for (let ms = 1000; ms < seconds * 1000; ms += every) w.at(ms, () => w.print('x'.repeat(bytesPerSecond * every / 1000)));
+};
+const burst = (w: ReturnType<typeof world>, ms: number, bytes: number) =>
+  w.at(ms, () => { for (let left = bytes; left > 0; left -= 8000) w.print('x'.repeat(Math.min(left, 8000))); });
+
+it('a line that is fast enough never skips and gets everything in order, however far it is', () => {
+  for (const line of [{ speed: 5 * MB, rtt: 5 }, { speed: 5 * MB, rtt: 200 }, { speed: 5 * MB, rtt: 800 }, { speed: 1 * MB, rtt: 800 }]) {
+    const w = world(line); let expected = '';
+    for (let i = 0; i < 400; i++) w.at(1000 + i * 50, () => { const piece = `${i};` + 'x'.repeat(4000); expected += piece; w.print(piece); });
+    for (const ms of [5000, 12_000]) burst(w, ms, 1_900_000 / 2);
+    w.run();
+    assert.equal(w.seen.skips, 0, JSON.stringify(line));
+    assert.equal(w.text().replace(/x/g, ''), expected.replace(/x/g, ''));
+    assert.equal(w.text().length, expected.length + 1_900_000);
+  }
+});
+
+it('a slow line has little on its way, and the page sees what is not older than some seconds', () => {
+  for (const [line, print, seconds, limit] of [
+    [{ speed: 20 * KB, rtt: 100 }, 60 * KB, 60, { underway: 90, age: 8 }], [{ speed: 20 * KB, rtt: 100 }, 25 * KB, 120, { underway: 90, age: 8 }],
+    [{ speed: 20 * KB, rtt: 800 }, 60 * KB, 60, { underway: 90, age: 9 }], [{ speed: 4 * KB, rtt: 300 }, 10 * KB, 60, { underway: 90, age: 25 }],
+  ] as const) {
+    const w = world(line); steady(w, print, seconds); w.run();
+    const about = JSON.stringify({ line, print, ...w.seen, messages: w.seen.messages.length });
+    assert.ok(w.seen.skips > 0, about);
+    assert.ok(w.seen.underway <= limit.underway * KB, about);
+    assert.ok(w.seen.age <= limit.age * 1000, about);
+    assert.ok(w.seen.pingWaited <= limit.underway * KB / line.speed * 1000, about);
+  }
+});
+
+it('a line that has turned slow never has more on its way than before, and one that is good again skips no more', () => {
+  const worse = world({ speed: 5 * MB, rtt: 50, then: { at: 20_000, speed: 20 * KB } }); steady(worse, 500 * KB, 60); worse.run();
+  assert.ok(worse.seen.underway <= MOST_BYTES + 200 * KB, String(worse.seen.underway)); // the last piece may stick out
+  const better = world({ speed: 20 * KB, rtt: 100, then: { at: 25_000, speed: 5 * MB } });
+  for (let ms = 1000; ms < 60_000; ms += 5000) burst(better, ms, 200 * KB);
+  better.run(26_000); const before = better.seen.skips; better.run();
+  assert.ok(before > 0); assert.ok(better.seen.skips - before <= 1, `${before} ${better.seen.skips}`);
+});
+
+it('small pieces go together on a slow line, and one by one on a good one', () => {
+  const build = (line: Line) => {
+    const w = world(line); let expected = '';
+    burst(w, 1000, 60 * KB); // the line is known after this
+    for (let i = 0; i < 600; i++) w.at(10_000 + i * 50, () => { const text = `\u001b[32mok\u001b[0m ${i} ${'y'.repeat(100)}\r\n`; expected += text; w.print(text); });
+    w.run();
+    assert.equal(w.text().replace(/^x+/, ''), expected); assert.equal(w.seen.skips, 0);
+    return w.seen.messages.filter(m => m.data.includes('ok')).length;
+  };
+  assert.ok(build({ speed: 20 * KB, rtt: 200 }) < 200);
+  assert.equal(build({ speed: 5 * MB, rtt: 200 }), 600);
+});
+
+it('what is held back on a slow line comes with the next answer, also when nothing more is printed and nobody has asked yet', () => {
+  const w = world({ speed: 20 * KB, rtt: 200 }); burst(w, 1000, 60 * KB);
+  w.at(20_000, () => { w.print('one'); w.print('two'); w.print('three', 'u'); }); w.run();
+  assert.ok(w.text().endsWith('onetwo')); assert.equal(w.text('u'), 'three');
+  assert.ok(w.seen.messages.at(-1)!.at < 21_000);
+});
+
+it('output soon after an input is not held back, and takes with it what waited before it in the same terminal only', () => {
+  for (const typed of [true, false]) {
+    const w = world({ speed: 20 * KB, rtt: 2000 }); burst(w, 1000, 60 * KB);
+    w.at(20_000, () => { w.print('a'); w.print('b'); w.print('c', 'u'); });
+    w.at(20_050, () => { if (typed) w.output.typed('s'); });
+    w.at(20_150, () => w.print('letter')); w.at(20_400, () => w.print('later'));
+    w.run();
+    const last = w.seen.messages.filter(m => m.at > 20_000);
+    assert.deepEqual(last.map(m => m.data), typed ? ['a', 'bletter', 'c', 'later'].sort(byOrder(last)) : ['a', 'bletterlater', 'c'].sort(byOrder(last)));
+    if (typed) assert.ok(last.find(m => m.data === 'bletter')!.at < 21_500);
+  }
+});
+const byOrder = (messages: { data: string }[]) => (a: string, b: string) => messages.findIndex(m => m.data === a) - messages.findIndex(m => m.data === b);
+
+it('each of two terminals that print by turns is joined, in its own order', () => {
+  const w = world({ speed: 20 * KB, rtt: 400 }); burst(w, 1000, 60 * KB);
+  for (let i = 0; i < 400; i++) w.at(15_000 + i * 25, () => w.print(`${i};`, i % 2 ? 'u' : 'v'));
+  w.run();
+  for (const [id, rest] of [['v', 0], ['u', 1]] as const) {
+    assert.equal(w.text(id), Array.from({ length: 200 }, (_, i) => `${i * 2 + rest};`).join(''));
+    assert.ok(w.seen.messages.filter(m => m.sessionId === id).length < 60);
+  }
+});
+
+it('a page that never answers gets everything at once, as it was printed', () => {
+  const w = world({ speed: 5 * MB, rtt: 50, silent: true });
+  w.at(1000, () => { for (let i = 0; i < 300; i++) w.print(`${i};${'x'.repeat(10_000)}`); }); w.run();
+  assert.equal(w.seen.messages.length, 300); assert.equal(w.seen.skips, 0); assert.ok(w.output.empty);
+});
+
+it('answers that come together after the line stood still do not make a good line slow', () => {
+  let now = 0; const pace = new LinePace(() => now), answers: number[] = [];
+  const portion = () => { if (pace.wrote(20_000)) { pace.ask(); answers.push(now + 50); } };
+  for (let i = 0; i < 20; i++) { portion(); now += 10; while (answers[0]! <= now) { answers.shift(); pace.answered(); } }
+  now += 15_000; while (answers.length) { answers.shift(); pace.answered(); }
+  for (let i = 0; i < 40; i++) { portion(); now += 10; while (answers[0]! <= now) { answers.shift(); pace.answered(); } }
+  assert.equal(pace.slow, false); assert.equal(pace.behind(0), false);
+});
+
+it('little output on a far line does not make it slow, and a burst on it is soon as fast as it can be', () => {
+  const w = world({ speed: 5 * MB, rtt: 800 });
+  for (let ms = 1000; ms < 20_000; ms += 100) w.at(ms, () => w.print('x'.repeat(200)));
+  burst(w, 20_000, 1_900_000 / 2); w.run();
+  assert.equal(w.seen.skips, 0); assert.ok(w.seen.messages.at(-1)!.at < 28_000, String(w.seen.messages.at(-1)!.at));
+  assert.equal(w.seen.messages.filter(m => m.data.length === 200).length, 190); // none was joined
+});
+
+it('no more than a limit waits, and before the first answer of the page nothing does', () => {
+  const pace = new LinePace(() => 0);
+  pace.ask(); pace.wrote(10 * MOST_BYTES); assert.equal(pace.full, false);
+  pace.ask(); pace.answered(); assert.equal(pace.full, true); assert.equal(pace.limit, START_BYTES);
+  const w = world({ speed: 1000 * MB, rtt: 1000 });
+  w.at(5000, () => { for (let bytes = 0; bytes < WAITING_BYTES; bytes += 8000) w.print('x'.repeat(8000)); }); w.run(5500);
+  assert.equal(w.seen.skips, 1);
+});
