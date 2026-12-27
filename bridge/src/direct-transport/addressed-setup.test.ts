@@ -23,6 +23,9 @@ test('only usable IPv4 addresses are offered: no loopback, no link-local, no dup
     odd: [entry('169.254.3.4', 'IPv4'), entry('192.168.1.20', 'IPv4')],
     gone: undefined,
   }), ['192.168.1.20', '100.64.0.7']);
+  // Networks for containers on this computer lead nowhere for another device; an ordinary bridge interface does.
+  assert.deepEqual(localAddresses({ docker0: [entry('172.17.0.1', 'IPv4')], 'br-0123456789ab': [entry('172.18.0.1', 'IPv4')],
+    veth12ab: [entry('172.19.0.1', 'IPv4')], br0: [entry('192.168.1.21', 'IPv4')], 'br-lan': [entry('192.168.2.1', 'IPv4')] }), ['192.168.1.21', '192.168.2.1']);
   const many = Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`eth${n}`, [entry(`10.0.0.${n + 1}`, 'IPv4')]]));
   assert.equal(localAddresses(many).length, 16);
 });

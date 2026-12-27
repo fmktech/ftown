@@ -311,6 +311,24 @@ test('get_direct_address answers an authenticated request for this bridge with w
   assert.equal(classifyCommand('get_direct_address', { bridgeId: 'bridge' }).permission, 'read');
 });
 
+test('get_direct_address gives the ticket for the fixed port to the device that asks, and none without a port or a ticket', async () => {
+  const responses: CommandResponse[] = [], asked: string[] = [];
+  let address: { port: number; fingerprint: string; addresses: string[] } | null = { port: 47001, fingerprint: 'AA:BB', addresses: [] };
+  let ticket: string | null = 'ticket';
+  const handler = createCommandHandler({ bridgeId: 'bridge', directAddress: () => address, localTicket: id => { asked.push(id); return ticket; },
+    sessionController: {} as SessionController, publishCommandResponse: async response => { responses.push(response); } });
+  const ask = async () => {
+    const payload = { bridgeId: 'bridge' };
+    await handler({ type: 'get_direct_address', requestId: 'r', payload }, { envelope: { messageId: 'r' }, principal: { endpoint: { id: 'device' } },
+      application: { route: { kind: 'command', requestId: 'r', command: 'get_direct_address', sessionId: null }, data: { payload } } } as unknown as VerifiedApplication);
+    return responses.at(-1)?.data as { localTicket?: string };
+  };
+  assert.equal((await ask()).localTicket, 'ticket');
+  assert.deepEqual(asked, ['device']);
+  ticket = null; assert.equal('localTicket' in await ask(), false);
+  ticket = 'ticket'; address = null; assert.equal('localTicket' in await ask(), false);
+});
+
 test('list_native_sessions requires authenticated dispatch, validates input, returns summaries, and reports read errors', async () => {
   const responses: CommandResponse[] = [];
   const security = { revalidate: async () => {} } as unknown as BridgeSecurityService;

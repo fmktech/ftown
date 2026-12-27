@@ -2,6 +2,7 @@ import { hookPublication } from './hook-publication.js';
 import { startBrowserRelay, browserRelayAvailable } from './workspace/browser-relay.js';
 import { createBrowserSessionApplication } from './workspace/browser-application.js';
 import { createBrowserRtcAnswerer } from './workspace/browser-rtc.js';
+import { openLocalDoor, type LocalDoor } from './workspace/local-door.js';
 import { attachWorkspaceRendezvous } from './workspace/rendezvous-runtime.js';
 import { startWorkspaceNativeControl } from './workspace/native-client-bridge.js';
 import { acquireReadyWorkspaceBridgeInstance, acquireSoloKeyRotation } from './workspace/cutover.js';
@@ -559,6 +560,7 @@ program
     let portForwarder: PortForwarder | undefined;
     let browserRelay: ReturnType<typeof startBrowserRelay> | undefined;
     let browserRtc: ReturnType<typeof createBrowserRtcAnswerer> | undefined;
+    let localDoor: LocalDoor | undefined;
     const stopBrowserRelay = () => {
       browserRelay?.close(); browserRtc?.close(); workspaceRuntime?.setBrowserSessions();
     };
@@ -1445,7 +1447,7 @@ program
       let result: CommandResponse | undefined;
       await createCommandHandler({ bridgeId, peerControl, hostResources, skills, dashboardEventPosition: () => localApiServer.dashboardEventPosition(), dashboardEvents: (after, epoch) => localApiServer.dashboardEvents(after, epoch), projectBoards, storageMoves, rememberedProjects: projectDirectory.list,
         discussionSession: findDiscussionSession, observeProject, security, sessionController, attentionStore, updates, updateEffects, pullRequestStatuses,
-        directAddress: () => addressed?.address() ?? null, loopbackPort: hookPort, pullRequestReview,
+        directAddress: () => addressed?.address() ?? null, localTicket: id => localDoor?.ticket(id) ?? null, loopbackPort: hookPort, pullRequestReview,
         modelRouting: () => modelRouting,
         sessionImages, hostClipboard: readHostClipboard, writeTerminal: (id, data) => runner.write(id, data),
         // Commands may arrive during bootstrap; only board reads resolve this late-bound source.
@@ -1531,6 +1533,9 @@ program
           workspaceRuntime.setBrowserSessions(browserRelay.sessions);
           partialStartup.push(stopBrowserRelay);
         } catch { stopBrowserRelay(); console.warn('[Bridge] Workspace browser relay unavailable'); }
+        // Its own: without the local way everything else goes on.
+        if (addressed && browserRelay) try { localDoor = openLocalDoor(dataDir, addressed.listener, () => browserRelay?.sessions); }
+        catch (error) { console.warn('[Bridge] Local connections of workspace pages unavailable:', error); }
       }
     }
 
