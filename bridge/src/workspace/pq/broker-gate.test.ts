@@ -144,3 +144,31 @@ test('who waits for the first request and is ended meanwhile does not count as a
   answer.resolve(new Response()); await first;
   assert.equal((await brokerFetch(url, {}, status(200))).status, 200);
 });
+
+test('a request from the outage that ends without an answer after the signal brings no pause back; one that is answered with a limit does', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  for (const limited of [false, true]) {
+    resetBrokerGates(); await longPause(t, late); t.mock.timers.tick(MAX_BROKER_COOLDOWN_MS * 1.2);
+    const old = Promise.withResolvers<Response>(), fresh = Promise.withResolvers<Response>();
+    const before = brokerFetch(url, {}, () => old.promise); // sent into the outage
+    endBrokerPause(url);
+    const first = brokerFetch(url, {}, () => fresh.promise), second = brokerFetch(url, {}, status(200));
+    second.catch(() => {});
+    if (limited) old.resolve(new Response(null, { status: 429 })); else old.reject(new DOMException('late', 'TimeoutError'));
+    await before.catch(() => {});
+    fresh.resolve(new Response()); await first;
+    if (limited) await assert.rejects(second, BrokerCooldownError); else assert.equal((await second).status, 200);
+  }
+});
+
+test('a pause that is over when the signal comes: the others still wait for the first request; one that ends soon is not waited for longer', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000_000_000 });
+  await longPause(t, late); t.mock.timers.tick(MAX_BROKER_COOLDOWN_MS * 1.2);
+  assert.equal(endBrokerPause(url), 0);
+  const both = [brokerFetch(url, {}, status(200)), brokerFetch(url, {}, status(200))];
+  assert.deepEqual((await Promise.all(both)).map(response => response.status), [200, 200]);
+  await brokerFetch(url, {}, late).catch(() => {}); assert.equal(endBrokerPause(url), 0);
+  resetBrokerGates(); await brokerFetch(url, {}, late).catch(() => {}); endBrokerPause(url);
+  await brokerFetch(url, {}, late).catch(() => {}); // the second pause: 8 to 12 s
+  const wait = endBrokerPause(url); assert.ok(wait > 0 && wait <= 12_000, String(wait));
+});

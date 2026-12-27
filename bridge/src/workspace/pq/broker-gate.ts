@@ -30,6 +30,8 @@ interface Gate {
   /** Since the last success nothing was heard at all: no error and no limit. */
   unanswered: boolean;
   endedAt: number;
+  /** Counts the signals of `endBrokerPause`. What was sent before one and gets no answer says nothing about the time after it. */
+  signals: number;
   /** After an early end one request goes first. The others wait here for its result. */
   first?: 'free' | Promise<void>;
 }
@@ -51,10 +53,13 @@ export function recentBrokerRequests(endpoint: string | URL): number {
  */
 export function endBrokerPause(endpoint: string | URL): number {
   const gate = gates.get(new URL(String(endpoint)).origin), now = Date.now();
-  if (!gate?.failures || !gate.unanswered || now >= gate.until || gate.first) return 0;
-  const wait = gate.endedAt + END_AGAIN_MS - now;
-  if (wait > 0 && wait <= END_AGAIN_MS) return wait;
-  gate.endedAt = gate.until = now;
+  if (!gate?.failures || !gate.unanswered || gate.first) return 0;
+  if (now < gate.until) {
+    const wait = gate.endedAt + END_AGAIN_MS - now;
+    if (wait > 0 && wait <= END_AGAIN_MS) return Math.min(wait, gate.until - now);
+    gate.endedAt = gate.until = now;
+  }
+  gate.signals++;
   gate.first = 'free';
   return 0;
 }
@@ -65,7 +70,7 @@ export async function brokerFetch(
   const url = String(endpoint);
   const { origin } = new URL(url);
   let gate = gates.get(origin);
-  if (!gate) { gate = { failures: 0, until: 0, round: 0, sent: [], unanswered: true, endedAt: -Infinity }; gates.set(origin, gate); }
+  if (!gate) { gate = { failures: 0, until: 0, round: 0, sent: [], unanswered: true, endedAt: -Infinity, signals: 0 }; gates.set(origin, gate); }
   const current = gate;
   if (current.first instanceof Promise) {
     // Its own time is no failure of the server, nor is it a try.
@@ -89,10 +94,10 @@ export async function brokerFetch(
 }
 
 async function ask(current: Gate, url: string, init: RequestInit, fetcher: (input: string, init: RequestInit) => Promise<Response>): Promise<Response> {
-  const round = current.round;
+  const { round, signals } = current;
   const failed = (answered?: 'error' | number) => {
     // Requests already in flight when the broker failed count as one failure.
-    if (current.round !== round) return;
+    if (current.round !== round || (answered === undefined && current.signals !== signals)) return;
     current.round++;
     current.unanswered = answered === undefined && (current.unanswered || !current.failures);
     const grown = Math.min(MAX_BROKER_COOLDOWN_MS, FIRST_COOLDOWN_MS * 2 ** Math.min(current.failures++, 10));

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { brokerFetch, BrokerCooldownError, resetBrokerGates } from '../../../../bridge/src/workspace/pq/broker-gate';
-import { askWeb, onWebBack, onWebReach, suspectOutage, WEB_AGAIN_MS, WEB_SPREAD_MS, webSilent } from './web-reach';
+import { askWeb, onWebBack, onWebReach, suspectOutage, TROUBLE_MS, WEB_AGAIN_MS, WEB_SPREAD_MS, webSilent, webTrouble } from './web-reach';
 
 const answers = vi.fn<typeof fetch>(), told = vi.fn(), back = vi.fn();
 let stop = () => {}, hidden: ReturnType<typeof vi.spyOn>;
@@ -82,4 +82,12 @@ it('hints lead to a look, at most every 15 s', async () => {
   suspectOutage(); suspectOutage(); await vi.advanceTimersByTimeAsync(WEB_AGAIN_MS - 1); expect(answers).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1); expect(answers).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(120_000); expect(answers).toHaveBeenCalledTimes(2);
+});
+
+it('a sign of an outage counts for ten minutes after it, and for as long as the outage lasts', async () => {
+  vi.setSystemTime(Date.now() + 86_400_000); // the tests before had outages of their own
+  answers.mockResolvedValue(new Response()); expect(webTrouble()).toBe(false);
+  suspectOutage(); expect(webTrouble()).toBe(true);
+  await vi.advanceTimersByTimeAsync(TROUBLE_MS - 1); expect(webTrouble()).toBe(true); await vi.advanceTimersByTimeAsync(1); expect(webTrouble()).toBe(false);
+  answers.mockRejectedValue(new TypeError('Failed to fetch')); await askWeb(); await vi.advanceTimersByTimeAsync(3 * TROUBLE_MS); expect(webTrouble()).toBe(true);
 });

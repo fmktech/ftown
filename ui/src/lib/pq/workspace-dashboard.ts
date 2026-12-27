@@ -56,7 +56,7 @@ export class WorkspaceDashboard {
   private readonly security: SecureEndpointRuntime;
   readonly client: WorkspaceMessageClient;
   readonly terminals = new WorkspaceTerminalTransport();
-  private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController }>();
+  private readonly pending = new Map<string, { member: WorkspaceMember; controller: AbortController; quietly?: boolean }>();
   private readonly lockedMembers = new Map<string, WorkspaceMember>();
   /** Automatic dials that ended locked or failed wait before they are tried again. */
   private readonly autoRetry = new RetryTimes(id => webTrouble() || seenLately(id));
@@ -139,7 +139,7 @@ export class WorkspaceDashboard {
   private changed() {
     this.computers = workspaceBridges(this.roster).map(({ id, bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
-      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId),
+      return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId) && !this.pending.get(bridgeId)!.quietly,
         needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id) };
     });
     for (const listener of this.listeners) listener();
@@ -177,11 +177,14 @@ export class WorkspaceDashboard {
     this.changed();
   }
 
-  reserveConnection(member: WorkspaceMember, controller: AbortController) {
+  /** `quietly`: only a look in the own network, which nobody sees and which makes room for anything else. */
+  reserveConnection(member: WorkspaceMember, controller: AbortController, quietly = false) {
     const id = member.bridgeId;
+    const look = this.pending.get(id ?? '');
+    if (look?.quietly && !quietly && !controller.signal.aborted) look.controller.abort();
     if (!id || this.closed || controller.signal.aborted || !member.rendezvousGrantDigest ||
         !sameEnrollment(this.member(id), member) || this.owners.has(id) || this.pending.has(id)) return false;
-    this.pending.set(id, { member, controller });
+    this.pending.set(id, { member, controller, quietly });
     controller.signal.addEventListener('abort', () => {
       if (this.pending.get(id)?.controller !== controller) return;
       this.pending.delete(id);
@@ -203,7 +206,7 @@ export class WorkspaceDashboard {
 
   private tryComputer(member: WorkspaceMember, reach: 'any' | 'local' = 'any') {
     const id = member.bridgeId, controller = new AbortController();
-    if (!id || !this.reserveConnection(member, controller)) return;
+    if (!id || !this.reserveConnection(member, controller, reach === 'local')) return;
     const deferred = (how: 'locked' | 'failed', error?: unknown) => {
       // A look in the own network alone says nothing about the way over the internet.
       if (this.closed || (reach === 'local' && how === 'failed')) return;

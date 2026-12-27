@@ -110,3 +110,14 @@ it('two computers that are off and ten openings within an hour cost few requests
   // One more for each computer and opening than before.
   expect(requests).toBe(40);
 });
+
+it('a look in the own network is not shown as connecting, and a person who presses Connect does not wait for it', async () => {
+  const { members } = await open(['laptop']);
+  rememberLocalWay(ids[0], parseLocalWay({ port: 4000, fingerprint: Array(32).fill('AB').join(':'), addresses: ['192.168.1.5'] }, 'A'.repeat(43)));
+  await wait(100); web.silent = true; emit(web.reach); let look: AbortSignal | undefined;
+  dial.mockImplementationOnce(async (_device, _member, signal, reach) => { expect(reach).toBe('local'); look = signal; return new Promise(() => {}); });
+  await wait(30); expect(look?.aborted).toBe(false); expect(dashboard.snapshot()[0].connecting).toBe(false);
+  const person = new AbortController(); expect(dashboard.reserveConnection(members[0], person)).toBe(true);
+  expect(look!.aborted).toBe(true); expect(dashboard.snapshot()[0].connecting).toBe(true);
+  expect(dashboard.reserveConnection(members[0], new AbortController(), true)).toBe(false); expect(person.signal.aborted).toBe(false);
+});
