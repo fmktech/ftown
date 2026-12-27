@@ -17,10 +17,10 @@ test('E2E accepts its HTTPS fixture origin and rejects unexpected origins', () =
   config.client.allowed_origins.push('https://unexpected.example');
   assert.throws(() => validateConfiguration(config, 'e2e'));
 });
-test('the executed CI validator script must retain the reviewed image pin', () => {
+test('the executed CI validator script and the README must retain the reviewed image', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ftown-cf-pin-'));
   try {
-    for (const file of [...Object.values(CONFIGURATIONS), ...IMAGE_REFERENCES]) {
+    for (const file of [...Object.values(CONFIGURATIONS), ...IMAGE_REFERENCES, 'README.md']) {
       const dest = join(dir, file);
       mkdirSync(dirname(dest), { recursive: true });
       copyFileSync(join(root, file), dest);
@@ -30,6 +30,9 @@ test('the executed CI validator script must retain the reviewed image pin', () =
     const original = readFileSync(script, 'utf8');
     writeFileSync(script, original.replace(/centrifugo\/centrifugo:v6\.10\.2@sha256:[0-9a-f]{64}/, 'centrifugo/centrifugo:unreviewed'));
     assert.throws(() => checkConfigurations(dir), /scripts\/ci\/validate-centrifugo\.sh: patched image pin drifted/);
+    writeFileSync(script, original);
+    writeFileSync(join(dir, 'README.md'), readFileSync(join(dir, 'README.md'), 'utf8').replace('centrifugo/centrifugo:v6.10.2', 'centrifugo/centrifugo:v5'));
+    assert.throws(() => checkConfigurations(dir), /README\.md: another Centrifugo/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 for (const [name, change] of [
@@ -49,6 +52,12 @@ for (const [name, change] of [
 ]) test(`rejects ${name}`, () => {
   const config = load('fly'); change(config);
   assert.throws(() => validateConfiguration(config, 'fly'));
+});
+test('a relay that people run themselves gives a slow line time for a write', () => {
+  for (const kind of ['development', 'legacy']) {
+    const config = load(kind); delete config.websocket.write_timeout;
+    assert.throws(() => validateConfiguration(config, kind));
+  }
 });
 test('the ping interval must be longer than the time for its answer', () => {
   assertPingLongerThanPong({ ping_interval: '25s', pong_timeout: '20s' });

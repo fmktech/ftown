@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { z } from 'zod';
@@ -24,13 +25,38 @@ export function parsePeerSessions(body: unknown, owner: string) {
   if (rows.some(session => session.bridgeId !== owner)) throw new Error('Invalid session owner');
   return rows;
 }
+/** `tree=1`: only these fields. A computer that does not know the question gives whole sessions, without a mark. Other fields need another number. */
+const TREE_SESSIONS = '/api/sessions?boardAttention=1&tree=1';
+
+/** The sessions that do not fit the short form. */
+export const misfitSessions = (sessions: { id: string }[]): string => sessions.filter(session => !row.safeParse(session).success).map(session => session.id).join(', ');
+
+/** The answer to `tree=1`: the rows with a mark, or only `same` when the asker's mark is still right. */
+export function peerSessionTree(sessions: unknown[], known: string | null): { sessions: z.infer<typeof row>[]; mark: string } | { same: string } {
+  const rows = z.array(row).parse(sessions);
+  const mark = createHash('sha256').update(JSON.stringify(rows)).digest('base64url').slice(0, 22);
+  return known === mark ? { same: mark } : { sessions: rows, mark };
+}
+
 export function startPeerSessionCache(peers: Pick<PeerControl, 'list' | 'http' | 'periodicTurn'>, path: string, changed?: (sessions: z.infer<typeof row>[]) => void,
   authoritativeRoster?: () => boolean) {
+  /** The last answer of each computer that gives marks. Only in memory: after a restart the whole list is read once. */
+  const answers = new Map<string, { mark: string; body: ApplicationJson }>();
   return startPeerCache(peers, path, 'sessions', row, async id => {
     const done = peers.periodicTurn(id, 'sessions');
     if (!done) throw new Error('Not due over this forwarded link');
-    const reply = await peers.http(id, 'GET', '/api/sessions?boardAttention=1', undefined, undefined, 'background');
-    if (reply.status === 200) done();
+    const last = answers.get(id);
+    const reply = await peers.http(id, 'GET', TREE_SESSIONS + (last ? '&mark=' + last.mark : ''), undefined, undefined, 'background');
+    if (reply.status === 401 || reply.status === 403) answers.delete(id);
+    if (reply.status !== 200) return reply;
+    const { same, mark } = (reply.body ?? {}) as { same?: unknown; mark?: unknown };
+    if (same !== undefined) {
+      if (!last || same !== last.mark) { answers.delete(id); throw new Error('Unknown session list'); }
+      done();
+      return { ...reply, body: last.body };
+    }
+    if (typeof mark === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(mark)) answers.set(id, { mark, body: reply.body }); else answers.delete(id);
+    done();
     return reply;
   }, parsePeerSessions,
     changed && ((before, after) => {

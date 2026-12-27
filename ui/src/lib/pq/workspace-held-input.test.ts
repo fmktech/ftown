@@ -466,3 +466,14 @@ it("whether text waits is answered when it is asked, not when the terminal was o
   expect(waits()).toBe(false); type("y"); expect(waits()).toBe(true);
   other.next.handlers.onScreen("question 1"); term.draw(); expect(waits()).toBe(false);
 });
+
+it("calls the line quiet when the terminal is drawn and nobody has typed for two seconds", async () => {
+  const state = () => { const seen = { quiet: false }; void router.quiet(new AbortController().signal).then(() => { seen.quiet = true; }); return seen; };
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const drawn = state(); await wait(0); expect(drawn.quiet).toBe(true);
+  type("a"); const typing = state(); await wait(1500); type("b"); await wait(1500); expect(typing.quiet).toBe(false); await wait(750); expect(typing.quiet).toBe(true);
+  router.remove("b"); const gone = state(); await wait(10_000); expect(gone.quiet).toBe(false);
+  reconnect("question 1"); await wait(1000); expect(gone.quiet).toBe(false); term.draw(); await wait(250); expect(gone.quiet).toBe(true);
+  router.remove("b"); const never = state(); await wait(29_000); expect(never.quiet).toBe(false); await wait(1250); expect(never.quiet).toBe(true);
+  term.close(); await wait(0); const none = state(); await wait(2500); expect(none.quiet).toBe(false); await wait(750); expect(none.quiet).toBe(true);
+});

@@ -1,4 +1,5 @@
 import { isDashboardEventChannel } from './security/ledger/channels.js';
+import { RecentSessionEvents } from './recent-session-events.js';
 import { PREVIEW_MAX_INPUTS } from './session-preview-source.js';
 import { applyRemoteChildPlan, CHILD_PLAN_PATH } from './remote-child-plan.js';
 import { runProjectBoardCommand, type BoardCommandDeps } from './project-board-commands.js';
@@ -76,6 +77,7 @@ import {
 } from './create-ftown-session.js';
 import { removeFtownSession } from './remove-ftown-session.js';
 import { collectSessionUsage } from './usage-collector.js';
+import { misfitSessions, peerSessionTree } from './peer-session-cache.js';
 import { toWireSession } from './session-wire.js';
 import { normalizeShellType, type ShellType } from './harness-registry.js';
 import { CardValidationError, type CardPatch } from './coordination/contract.js';
@@ -295,8 +297,10 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   private securityInfo: BridgeSecurityInfo | null = null;
   private secureCommand: ((message: VerifiedApplication) => Promise<ApplicationJson>) | null = null;
   private secureObserver?: SecureExecutionObserver;
+  private saidMisfits = '';
   private localEventSequence = 0;
   private localEvents: LocalEventPage['events'] = [];
+  private readonly recentSessionEvents = new RecentSessionEvents();
   private localEventBytes = 0;
   private readonly localEventWaiters = new Set<() => void>();
 
@@ -573,6 +577,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
   }
   recordPublication(channel: string, data: unknown): void {
     const item = { channel, data: applicationJson(data), cursor: ++this.localEventSequence };
+    this.recentSessionEvents.add(item);
     this.localEvents.push(item); this.localEventBytes += Buffer.byteLength(JSON.stringify(item));
     while (this.localEvents.length > 1000 || this.localEventBytes > 2_000_000) {
       const removed = this.localEvents.shift(); if (!removed) break;
@@ -855,7 +860,10 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
       const raw = url.searchParams.get('after') ?? '0';
       if (!/^\d{1,16}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Error('Invalid event cursor');
       const after = Number(raw);
-      const page = await this.readEventPage(after, 20000);
+      // A dashboard that has just been opened wants the last state of each session, not all the news that led there.
+      const page = url.searchParams.get('recent') === '1'
+        ? { events: this.recentSessionEvents.list(100_000), cursor: this.localEventSequence, reset: false }
+        : await this.readEventPage(after, 20000);
       await this.security.revalidate(message.principal);
       return applicationJson(page);
     }
@@ -1773,7 +1781,16 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           try { boardBlocked = await sessionBlocksTicket(session, this.attention); } catch { /* Leave last known blocker intact. */ }
           rows.push({ ...toWireSession(session), boardBlocked });
         }
-        jsonResponse(res, 200, { sessions: rows });
+        let tree: ReturnType<typeof peerSessionTree> | undefined;
+        // A session that does not fit the short form is no reason to give none.
+        if (url.searchParams.get('tree') === '1') {
+          try { tree = peerSessionTree(rows, url.searchParams.get('mark')); } catch { /* whole sessions */ }
+          const misfits = tree ? '' : misfitSessions(rows);
+          // Asked for every few seconds: said once, until it changes.
+          if (misfits && misfits !== this.saidMisfits) console.error(`Not in the short list for other computers, which get whole sessions: ${misfits}`);
+          this.saidMisfits = misfits;
+        }
+        jsonResponse(res, 200, tree ?? { sessions: rows });
       } else jsonResponse(res, 200, { sessions: sessions.map(toWireSession), ...(pendingParents.length ? { pendingParents } : {}) });
       return;
     }

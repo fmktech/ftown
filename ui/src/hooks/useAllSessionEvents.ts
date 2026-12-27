@@ -178,6 +178,9 @@ export interface SessionActivity {
   attention?: ManualInputNotice;
 }
 
+/** So many live events are kept to tell whether an older notice has been overtaken. */
+const LIVE_BEFORE_PAST = 100;
+
 interface HookEventMessage {
   type: "hook_event";
   eventName: string;
@@ -253,6 +256,8 @@ export function useAllSessionEvents(
   const lastActivity = useMemo(() => new Map([...activityTimes].map(([id, { at, bridgeId }]): [string, LastActivity] =>
     [id, { at, offset: clockOffsets.get(bridgeId) }])), [activityTimes, clockOffsets]);
   const subsRef = useRef(new Map<string, AttentionSubscription>());
+  /** News from before this moment are not new, whatever the clock of their computer says. */
+  const mountedAt = useRef(Date.now());
   const clientRef = useRef(client);
   const userIdRef = useRef(userId);
   const rpcRef = useRef(rpc);
@@ -714,14 +719,49 @@ export function useAllSessionEvents(
     // A session id that cannot name a channel is never subscribed.
     try { channel = sessionChannel("events", sessionId, u); } catch { return; }
 
-    const onPublication = (ctx: { data: unknown }): void => {
+    /** What came live since the subscription: an older event says nothing about it. */
+    const live = { activity: false, events: [] as HookEventMessage[] };
+    /** Notices this subscription has from older news. */
+    const past = new WeakSet<ManualInputNotice>();
+    /** The page was opened after this event. It fills in what is not known, and touches nothing that came later or that the attention store holds. */
+    const onPast = (msg: HookEventMessage): void => {
+      const at = eventTime(msg);
+      if (at === null) return; // it could not be told from a new one
+      const activity = live.activity ? null : hookEventToActivity(msg.eventName, msg.data);
+      const found = extractManualInputNotice(msg.eventName, msg.data, Math.min(at, mountedAt.current - 1));
+      const later = !!found && (live.events.length >= LIVE_BEFORE_PAST || live.events.some(event => !!extractManualInputNotice(event.eventName, event.data) || clearsManualInputNotice(event.eventName, event.data, found)));
+      const notice = found && !found.attentionId && !later ? found : null;
+      if (hookEventToActivity(msg.eventName, msg.data)) setActivityTimes(prev => {
+        const known = prev.get(sessionId)?.at, merged = mergeActivityTime(known, at);
+        return merged === known ? prev : new Map(prev).set(sessionId, { at: merged, bridgeId });
+      });
+      if (notice) { past.add(notice); observations.current.set(sessionId, (observations.current.get(sessionId) ?? 0) + 1); }
+      setActivityMap(prev => {
+        if (clientRef.current !== c || userIdRef.current !== u || subsRef.current.get(sessionId)?.sub !== sub) return prev;
+        const current = prev.get(sessionId);
+        // A notice of the store, and one that came live, are not for this event to replace or to end.
+        const shown = current?.attention, mine = !shown || past.has(shown);
+        const ends = !!shown && mine && (!!found || clearsManualInputNotice(msg.eventName, msg.data, shown));
+        const attention = notice && mine ? notice : ends ? undefined : shown;
+        if (!activity && attention === shown) return prev;
+        const toolName = activity === "tool_use" ? extractToolLabel(msg.eventName, msg.data) : undefined;
+        return new Map(prev).set(sessionId, { ...(current ?? { activity: "idle" as const }),
+          ...(activity ? { activity, toolName: msg.eventName === "FtownProgress" ? undefined : toolName, statusText: msg.eventName === "FtownProgress" ? toolName : undefined } : {}),
+          attention });
+      });
+    };
+    const onPublication = (ctx: { data: unknown; past?: boolean }): void => {
       if (clientRef.current !== c || userIdRef.current !== u || subsRef.current.get(sessionId)?.sub !== sub) return;
       const msg = ctx.data as HookEventMessage;
       if (msg.type !== "hook_event") return;
-      attentionDebug("event", sessionId, msg.eventName);
+      attentionDebug(ctx.past ? "past event" : "event", sessionId, msg.eventName);
+      if (ctx.past) { onPast(msg); return; }
 
       const attention = extractManualInputNotice(msg.eventName, msg.data);
       const activity = hookEventToActivity(msg.eventName, msg.data);
+      if (activity) live.activity = true;
+      // The older ones are asked for once, soon after the start.
+      if (live.events.length < LIVE_BEFORE_PAST) live.events.push(msg);
       const at = activity ? eventTime(msg) : null;
       if (at !== null) {
         const receivedAt = Date.now();
