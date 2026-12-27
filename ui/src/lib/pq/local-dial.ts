@@ -79,7 +79,7 @@ export const dialLocal = (way: LocalWay, signal: AbortSignal): Promise<DirectCar
 export function dialRemembered(memberId: string, signal: AbortSignal): Promise<DirectCarrier> | null {
   const way = localWay(memberId);
   if (!way || typeof RTCPeerConnection === 'undefined') { noteLocalTry(memberId, 'no-address'); return null; }
-  return dialLocal(way, signal).then(carrier => { noteLocalTry(memberId, 'connected'); return carrier; }, error => { noteLocalTry(memberId, 'no-answer'); throw error; });
+  return dialLocal(way, signal).then(carrier => { noteLocalTry(memberId, 'no-session'); return carrier; }, error => { noteLocalTry(memberId, 'no-answer'); throw error; });
 }
 
 /** How far the last try got, for the connection details. */
@@ -92,4 +92,15 @@ export function onLocalTry(listener: () => void): () => void { listeners.add(lis
 export function noteLocalTry(bridgeId: string, step: LocalStep): void {
   tries.set(bridgeId, { at: Date.now(), step });
   for (const listener of listeners) listener();
+}
+
+/** For the card of a computer: what the last try over the own network came to, and when. */
+export function localTryText({ at, step }: LocalTry): string {
+  const when = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const what: Record<LocalStep, string> = {
+    'no-address': 'no address known yet', 'no-answer': 'the computer did not answer at its address',
+    'no-session': 'something answered, but no encrypted connection with this computer', refused: 'the computer refused this device',
+    slower: 'not needed, the relay was first', connected: 'connected',
+  };
+  return `Over this network: ${what[step]} (${when})`;
 }

@@ -8,17 +8,25 @@ import { Dashboard } from '@/components/Dashboard';
 import { confirmWorkspacePasskey } from '@/lib/passkey';
 import type { StoredDevice } from '@/lib/pq/device-store';
 import { openDeviceSession, type DeviceConnection, type OpenedSession } from '@/lib/pq/workspace-connection';
+import { useWebSilent } from '@/hooks/useWebSilent';
+import { askWeb } from '@/lib/pq/web-reach';
 import { WorkspaceDashboard } from '@/lib/pq/workspace-dashboard';
 
 import { ReloadButton, useVisibleSeconds } from '@/components/StartGuard';
 import { startGuard } from '@/lib/start-guard';
 import { InviteDevice } from './InviteDevice';
 
+function NoInternet() {
+  return <p role="status" className="shrink-0 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2 text-sm">No internet. Computers on this network stay reachable.</p>;
+}
+
 /** Mounted while no computer is connected. The dashboard stays: something may be typed in it. */
 function NoComputerAnswers() {
+  const silent = useWebSilent();
+  useEffect(() => { const timer = setTimeout(() => void askWeb(), 5_000); return () => clearTimeout(timer); }, []);
   if (!useVisibleSeconds(20)) return null;
   return <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[var(--border-muted)] bg-[var(--bg-surface)] px-4 py-2">
-    <p role="status" className="text-sm">No computer answers. ftown keeps trying.</p>
+    <p role="status" className="text-sm">{silent ? 'No internet, and no computer on this network answers. ftown keeps trying.' : 'No computer answers. ftown keeps trying.'}</p>
     <ReloadButton />
   </div>;
 }
@@ -29,6 +37,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: {
 }) {
   const computers = useSyncExternalStore(workspace.subscribe, workspace.snapshot, workspace.snapshot);
   const roster = useSyncExternalStore(workspace.subscribe, workspace.getRoster, workspace.getRoster);
+  const silent = useWebSilent();
   const [member, setMember] = useState<WorkspaceMember | null>(null);
   useEffect(() => { startGuard()?.step('dashboard'); }, []);
   const connect = useCallback((id: string) => setMember(workspace.member(id) ?? null), [workspace]);
@@ -41,7 +50,7 @@ export function ConnectedWorkspace({ workspace, onDisconnect }: {
       token=""
       centrifugoUrl=""
       localMode onDisconnect={onDisconnect}
-      notice={!computers.some(computer => computer.online || computer.needsUnlock) && <NoComputerAnswers />}
+      notice={!computers.some(computer => computer.online || computer.needsUnlock) ? <NoComputerAnswers /> : silent && computers.some(computer => computer.online) && <NoInternet />}
       workspaceComputers={computers} onConnectWorkspaceBridge={connect}
       workspaceRoster={roster} workspaceEndpointId={workspace.device.endpoint.endpoint.id} workspaceDeviceActions={<InviteDevice workspace={workspace} />} />
     {member && <BridgeConnectionDialog device={workspace.device} member={member} workspace={workspace}

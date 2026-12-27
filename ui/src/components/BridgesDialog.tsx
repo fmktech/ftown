@@ -1,5 +1,6 @@
 "use client";
 
+import { localTryText } from "@/lib/pq/local-dial";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { bridgeLetter } from "./BridgeBadge";
 import type { UpdateView } from "@/hooks/useBridgeUpdates";
@@ -166,6 +167,7 @@ export function BridgesDialog({ computers, resources, sessions = NO_SESSIONS, ac
           <span className="computer-status" data-online={bridge.online ?? false} title={bridge.online === null ? `This browser has no live connection to ${bridge.label}.` : undefined}>{computerStatus(bridge)}</span></header>
         <Sessions computer={bridge} spokenName={spokenName} list={byComputer.get(bridge.id) ?? []} open={openSession} />
         {!bridge.online && bridge.lastSeen !== undefined && <p className="computer-version">Last seen <time dateTime={new Date(bridge.lastSeen).toISOString()}>{new Date(bridge.lastSeen).toLocaleString()}</time></p>}
+        {workspace?.localTry && workspace.localTry.step !== "slower" && <p className="computer-version">{localTryText(workspace.localTry)}</p>}
         {workspace && !workspace.privateOnly && !workspace.connecting && !workspace.path && connect && <button type="button" className="btn-accent mt-3 min-h-11 px-4" onClick={() => connect(bridge.id)}>{workspace.needsUnlock ? "Unlock with passkey" : "Connect"}</button>}
         {(!workspace || workspace.online) && <>
           {sample?.notice && <p className="computer-notice" role="note">{sample.notice}</p>}

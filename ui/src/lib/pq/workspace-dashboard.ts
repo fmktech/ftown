@@ -8,7 +8,8 @@ import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
-import { dialRemembered, parseLocalWay, rememberLocalWay } from './local-dial';
+import { dialRemembered, lastLocalTry, noteLocalTry, onLocalTry, parseLocalWay, rememberLocalWay, type LocalTry } from './local-dial';
+import { askWeb } from './web-reach';
 import { openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
@@ -33,7 +34,7 @@ const AUTO_RETRY_MAX_MS = 30 * 60_000;
 const ROSTER_WAIT_MIN_MS = 3_000;
 const ROSTER_WAIT_MAX_MS = 30_000;
 
-export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number };
+export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number; localTry?: LocalTry };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
   return !!left && left.id === right.id && left.publicKey === right.publicKey &&
@@ -60,6 +61,7 @@ export class WorkspaceDashboard {
   private computers: WorkspaceComputer[] = [];
   private roster: WorkspaceSnapshot;
   private closed = false;
+  private readonly stopTries: () => void;
   private terminalGeneration = 0;
   /** Computers were not opened because a newer roster was still missing: all are tried again soon, and as soon as it is there. */
   private rosterWait: { timer?: ReturnType<typeof setTimeout>; delayMs: number } | null = null;
@@ -69,6 +71,7 @@ export class WorkspaceDashboard {
     this.security = new SecureEndpointRuntime(device.endpoint, []);
     this.client = new WorkspaceMessageClient(this.security);
     this.updateRoster(roster);
+    this.stopTries = onLocalTry(() => { if (!this.closed) this.changed(); });
   }
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -123,10 +126,10 @@ export class WorkspaceDashboard {
   }
 
   private changed() {
-    this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
+    this.computers = workspaceBridges(this.roster).map(({ id, bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
       return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId),
-        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
+        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id) };
     });
     for (const listener of this.listeners) listener();
   }
@@ -292,6 +295,7 @@ export class WorkspaceDashboard {
       },
       handover: (change, usable, silent) => this.terminals.handover(id, change, usable, silent),
       nearby: attempt => dialRemembered(owner.member.id, attempt),
+      nearbyStands: () => { noteLocalTry(owner.member.id, 'connected'); void askWeb(); },
       doubted: doubted => { if (!signal.aborted) check(doubted); },
       interrupted: (silent, returned) => {
         if (signal.aborted) return;
@@ -370,6 +374,7 @@ export class WorkspaceDashboard {
 
   dispose() {
     this.closed = true;
+    this.stopTries();
     clearTimeout(this.rosterWait?.timer);
     for (const attempt of this.pending.values()) attempt.controller.abort();
     for (const id of this.owners.keys()) this.detach(id);

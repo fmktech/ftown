@@ -13,6 +13,7 @@ import { deviceSigner } from './device-signer';
 import { firstSession, type Way } from './first-session';
 import { dialLocal, localWay, noteLocalTry } from './local-dial';
 import type { StoredDevice } from './device-store';
+import { askWeb } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
 async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal) {
@@ -168,7 +169,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
   let direct = false;
   const local: Way[] = near && typeof RTCPeerConnection !== 'undefined' ? [{
     async open(attempt) { await headStart(noRelay, attempt); const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
-    ended(how) { direct = how === 'connected'; noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how); } }] : [];
+    ended(how) { direct = how === 'connected'; if (direct) void askWeb(); noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how); } }] : [];
   const { session, line: link } = await firstSession([relay, ...local], authenticate, signal);
   try {
     // The last word of the writer counts.

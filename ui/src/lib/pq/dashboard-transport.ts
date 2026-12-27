@@ -39,6 +39,8 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   handover?(change: () => void, usable: () => boolean, silent: boolean): Promise<void>;
   /** A connection over the network that both are in, which needs neither the relay nor the internet. Null: no way is known. */
   nearby?(signal: AbortSignal): Promise<DirectCarrier> | null;
+  /** The computer and this device have proved themselves on it. */
+  nearbyStands?(): void;
   /** The relay owes an answer for some seconds. It is not given up: on a slow line the answer still comes. */
   doubted?(doubted: boolean): void;
   /**
@@ -218,6 +220,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           catch (error) { upgrade = undefined; throw error; }
         }
         const next = await source.authenticate(carrier);
+        if (near) options.nearbyStands?.();
         if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
         // The relay still works, so the input on it arrives first: closing it at once could lose some, and newer input could overtake it.
         let ended = false;
