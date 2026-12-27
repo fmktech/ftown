@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cutText, PROMPT_CHARS } from './session-fit.js';
 import type { Session } from './types.js';
 
 export function prReviewGeneration(linkId: string): string {
@@ -19,8 +20,8 @@ export function toWireSession(session: Session): Session {
   return { ...rest, ...(session.pullRequestUrl && pullRequestLinkId ? { pullRequestReviewGeneration: prReviewGeneration(pullRequestLinkId) } : {}) };
 }
 
-/** Dashboard lists and deltas load complete plans through the authoritative board snapshot. */
+/** Dashboard lists and deltas load complete plans through the authoritative board snapshot, and show only the beginning of a prompt. */
 export function toDashboardWireSession(session: Session): Omit<Session, 'plan'> {
   const { plan: _plan, ...wire } = toWireSession(session);
-  return wire;
+  return wire.prompt === undefined ? wire : { ...wire, prompt: cutText(wire.prompt, PROMPT_CHARS) };
 }

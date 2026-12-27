@@ -64,6 +64,12 @@ class FakeConnection implements AddressedConnection {
   setRemoteDescription(sdp: string, type: string): void { this.calls.push(['remote', type, sdp]); }
   setLocalDescription(type: string, init: { iceUfrag: string; icePwd: string }): void { this.calls.push(['local', type, init]); }
   createDataChannel(label: string, config: { negotiated: boolean; id: number }): DirectDataChannel { this.calls.push(['channel', label, config]); return this.channel; }
+  private ice: (state: string) => void = () => {};
+  state = 'checking';
+  iceState(): string { return this.state; }
+  onIceStateChange(cb: (state: string) => void): void { this.ice = cb; }
+  /** The browser answered the bridge's own check. */
+  answer(): void { this.state = 'connected'; this.ice('connected'); }
   addRemoteCandidate(): void {} onLocalDescription(): void {} onLocalCandidate(): void {} onStateChange(): void {} onDataChannel(): void {}
   close(): void { this.closed = true; }
 }
@@ -72,13 +78,15 @@ function fakeListener(adopt: (pairId: string) => boolean = () => true) {
   let stopped = false;
   const mux: AddressedMux = { onUnhandledStunRequest: cb => { deliver = cb; }, stop: () => { stopped = true; } };
   const connections: FakeConnection[] = [];
+  const dropped: string[] = [];
   const adopted: { pc: unknown; channel: unknown; pairId: string }[] = [];
   let now = 1_000_000;
   const listener = new AddressedListener({ port: 47000, identity: { certPath: '/id/cert.pem', keyPath: '/id/key.pem', fingerprint: 'AA' }, log: () => {},
     muxFactory: () => mux, now: () => now,
     connectionFactory: (name, config) => { const connection = new FakeConnection(name, config); connections.push(connection); return connection; },
-    adopt: (pc, channel, pairId) => { adopted.push({ pc, channel, pairId }); return adopt(pairId); } });
-  return { listener, connections, adopted, send: (r: UnhandledStunRequest) => deliver(r), advance: (ms: number) => { now += ms; }, stopped: () => stopped };
+    adopt: (pc, channel, pairId) => { adopted.push({ pc, channel, pairId }); return adopt(pairId); },
+    drop: pairId => { dropped.push(pairId); } });
+  return { listener, connections, adopted, dropped, send: (r: UnhandledStunRequest) => deliver(r), advance: (ms: number) => { now += ms; }, stopped: () => stopped };
 }
 
 test('a first STUN request builds the matching connection and hands it over once, however often it is retransmitted', () => {
@@ -94,6 +102,8 @@ test('a first STUN request builds the matching connection and hands it over once
   assert.deepEqual(connection.calls[2], ['local', 'answer', { iceUfrag: `${ADDRESSED_UFRAG_PREFIX}${PWD}`, icePwd: `${ADDRESSED_UFRAG_PREFIX}${PWD}` }]);
   assert.deepEqual(f.adopted, [{ pc: connection, channel: connection.channel, pairId: addressedPairId('uFr+', PWD) }]);
   assert.equal(connection.closed, false);
+  connection.answer(); f.send(request());
+  assert.equal(f.connections.length, 1);
   // Long after the retransmissions have stopped, the same credentials may connect again.
   f.advance(31_000); f.send(request());
   assert.equal(f.connections.length, 2);
@@ -107,23 +117,79 @@ test('a connection the peer manager refuses is closed, and malformed requests bu
   assert.equal(f.connections.length, 1);
 });
 
-test('one address can only start so many connections at a time, without affecting other addresses', () => {
+const nth = (n: number, host = '192.168.1.20'): UnhandledStunRequest => request({ host, localUfrag: `${ADDRESSED_UFRAG_PREFIX}${PWD.slice(0, 20)}${String(n).padStart(4, '0')}` });
+
+test('one address can only complete so many connections at a time, without affecting other addresses', () => {
   const f = fakeListener();
-  const pwd = (n: number) => `${ADDRESSED_UFRAG_PREFIX}${PWD.slice(0, 20)}${String(n).padStart(4, '0')}`;
-  for (let n = 0; n < 40; n++) f.send(request({ localUfrag: pwd(n) }));
+  for (let n = 0; n < 40; n++) { f.send(nth(n)); f.connections.at(-1)!.answer(); }
   assert.equal(f.connections.length, 16);
-  f.send(request({ localUfrag: pwd(99), host: '192.168.1.21' }));
+  f.send(nth(99, '192.168.1.21'));
   assert.equal(f.connections.length, 17);
-  f.advance(31_000); f.send(request({ localUfrag: pwd(100) }));
+  f.advance(31_000); f.send(nth(100));
   assert.equal(f.connections.length, 18);
+  assert.deepEqual(f.dropped, []);
+});
+
+test('connections that do not answer count for nobody: the newest ones of an address keep their places', () => {
+  const f = fakeListener();
+  for (let n = 0; n < 30; n++) f.send(nth(n));
+  assert.equal(f.connections.length, 30);
+  assert.deepEqual(f.connections.map(c => c.closed), Array.from({ length: 30 }, (_, n) => n < 26));
+  assert.deepEqual(f.dropped, f.adopted.slice(0, 26).map(entry => entry.pairId));
+  f.connections[29].answer();
+  // One that answered is never displaced.
+  for (let n = 30; n < 50; n++) f.send(nth(n));
+  assert.equal(f.connections[29].closed, false);
+});
+
+test('at most so many wait in total: the oldest gives way', () => {
+  const f = fakeListener();
+  for (let n = 0; n < 17; n++) f.send(nth(n, `192.168.1.${100 + n}`));
+  assert.deepEqual(f.connections.map(c => c.closed), [true, ...Array<boolean>(16).fill(false)]);
+});
+
+test('a connection without an answer ends soon, and the next check of the same browser starts a new one', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fakeListener();
+  f.send(request()); f.send(nth(1));
+  f.connections[1].answer();
+  t.mock.timers.tick(2_499);
+  assert.equal(f.connections[0].closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(f.connections[0].closed, true);
+  assert.deepEqual(f.dropped, [f.adopted[0].pairId]);
+  assert.equal(f.connections[1].closed, false);
+  f.send(request());
+  assert.equal(f.connections.length, 3);
+});
+
+test('a browser that answered keeps its connection when the news of it comes after the time-out', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fakeListener();
+  f.send(request());
+  f.connections[0].state = 'connected';
+  t.mock.timers.tick(10_000);
+  assert.equal(f.connections[0].closed, false);
+  assert.deepEqual(f.dropped, []);
+});
+
+test('many requests at once are built at a limited pace', () => {
+  const f = fakeListener();
+  for (let n = 0; n < 1000; n++) f.send(nth(n, `10.0.${n >> 8}.${n & 255}`));
+  assert.equal(f.connections.length, 64);
+  f.advance(1000);
+  for (let n = 1000; n < 2000; n++) f.send(nth(n));
+  assert.equal(f.connections.length, 96);
 });
 
 test('stopping the listener stops the port and ignores later requests', () => {
   const f = fakeListener();
+  f.send(request());
   f.listener.stop(); f.listener.stop();
   assert.equal(f.stopped(), true);
-  f.send(request());
-  assert.equal(f.connections.length, 0);
+  assert.equal(f.connections[0].closed, true);
+  f.send(nth(1));
+  assert.equal(f.connections.length, 1);
 });
 
 test('a real connection opens with no signaling: the client knows only the address, port and fingerprint', async t => {

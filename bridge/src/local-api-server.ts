@@ -78,6 +78,7 @@ import {
 import { removeFtownSession } from './remove-ftown-session.js';
 import { collectSessionUsage } from './usage-collector.js';
 import { misfitSessions, peerSessionTree } from './peer-session-cache.js';
+import { fitSessions } from './session-fit.js';
 import { toWireSession } from './session-wire.js';
 import { normalizeShellType, type ShellType } from './harness-registry.js';
 import { CardValidationError, type CardPatch } from './coordination/contract.js';
@@ -133,6 +134,21 @@ interface HookServerEvents {
 
 interface ApiError {
   error: string;
+}
+
+/** A sealed answer of the API; the command line and other computers get no larger one. */
+const MAX_SEALED_ANSWER_BYTES = 300_000;
+
+/** The list with everything that stands beside the sessions, in shorter words when it would be too large. */
+function sessionListResponse(res: ServerResponse, sessions: Partial<Session>[], beside: object = {}): void {
+  const room = MAX_SEALED_ANSWER_BYTES - Buffer.byteLength(JSON.stringify({ ...beside, shortened: true, sessions: [] }));
+  let list: ReturnType<typeof fitSessions>;
+  try { list = fitSessions(sessions, room); } catch (error) {
+    console.error('[Bridge]', (error as Error).message);
+    jsonResponse(res, 413, { error: (error as Error).message, code: 'response_too_large' });
+    return;
+  }
+  jsonResponse(res, 200, { sessions: list.sessions, ...(list.shortened && { shortened: true }), ...beside });
 }
 
 function jsonResponse(res: ServerResponse, status: number, data: unknown): void {
@@ -892,7 +908,7 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
         responseEnded = true; clientGone?.removeEventListener('abort', onClientGone);
         try {
           const body: ApplicationJson = text ? JSON.parse(text) as ApplicationJson : null;
-          if (Buffer.byteLength(text ?? '') > 300000) resolve({ status: 413, body: { error: 'response_too_large', code: 'response_too_large', outcomeUnknown: route.method !== 'GET' } });
+          if (Buffer.byteLength(text ?? '') > MAX_SEALED_ANSWER_BYTES) resolve({ status: 413, body: { error: 'response_too_large', code: 'response_too_large', outcomeUnknown: route.method !== 'GET' } });
           else resolve({ status: response.statusCode, body });
         } catch { reject(new Error('Invalid internal response')); }
       };
@@ -1790,8 +1806,8 @@ export class LocalApiServer extends EventEmitter<HookServerEvents> {
           if (misfits && misfits !== this.saidMisfits) console.error(`Not in the short list for other computers, which get whole sessions: ${misfits}`);
           this.saidMisfits = misfits;
         }
-        jsonResponse(res, 200, tree ?? { sessions: rows });
-      } else jsonResponse(res, 200, { sessions: sessions.map(toWireSession), ...(pendingParents.length ? { pendingParents } : {}) });
+        if (tree) jsonResponse(res, 200, tree); else sessionListResponse(res, rows);
+      } else sessionListResponse(res, sessions.map(toWireSession), pendingParents.length ? { pendingParents } : {});
       return;
     }
 

@@ -131,6 +131,27 @@ it('output soon after an input is not held back, and takes with it what waited b
 });
 const byOrder = (messages: { data: string }[]) => (a: string, b: string) => messages.findIndex(m => m.data === a) - messages.findIndex(m => m.data === b);
 
+it('a line of one terminal does not wait as long as somebody types in another', () => {
+  for (const [speed, rtt, gap] of [[20, 300, 250], [8, 100, 150], [50, 800, 70], [80, 2000, 250]] as const) {
+    const w = world({ speed: speed * KB, rtt }), from = 40_000; steady(w, speed * 1250, 12); // the line is known after this
+    for (let t = from, i = 0; t < from + 60_000; t += gap) w.at(t, () => { w.output.typed('s'); w.print(`k${i++}`.padEnd(30, '.')); });
+    w.at(from + 5000, () => w.print('short line', 'other')); w.run();
+    const waited = w.seen.messages.find(m => m.sessionId === 'other')!.at - from - 5000;
+    assert.ok(waited < 1000 + 2 * rtt + 2500, `${speed} KB/s, ${rtt} ms: ${waited} ms`);
+  }
+});
+
+it('many terminals that print a little all the time: on a far slow line each gets one message a second at most, and none waits long', () => {
+  const w = world({ speed: 20 * KB, rtt: 2000 }), seconds = 60, every = 1000 / 45, expected = new Map<string, string>(); steady(w, 25 * KB, 12);
+  for (let i = 0; i < seconds * 45; i++) w.at(20_000 + i * every, () => { const id = `t${i % 9}`, text = `${i};`.padEnd(60, 'y'); expected.set(id, (expected.get(id) ?? '') + text); w.print(text, id); });
+  w.run();
+  for (const [id, text] of expected) {
+    const messages = w.seen.messages.filter(m => m.sessionId === id); assert.equal(w.text(id), text);
+    assert.ok(messages.length <= seconds, `${messages.length} messages`); // of 300 pieces
+    for (const m of messages) for (const [, i] of m.data.matchAll(/(\d+);/g)) { const waited = m.at - 20_000 - Number(i) * every; assert.ok(waited < 3500, `${waited} ms`); }
+  }
+});
+
 it('each of two terminals that print by turns is joined, in its own order', () => {
   const w = world({ speed: 20 * KB, rtt: 400 }); burst(w, 1000, 60 * KB);
   for (let i = 0; i < 400; i++) w.at(15_000 + i * 25, () => w.print(`${i};`, i % 2 ? 'u' : 'v'));

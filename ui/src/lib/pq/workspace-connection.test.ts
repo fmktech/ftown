@@ -15,8 +15,12 @@ const relayClosed = vi.hoisted(() => vi.fn());
 const publications: ((data: unknown) => void)[] = [];
 const relayPeers: string[] = [];
 const relayFailure = vi.fn<(peer: string) => Error | undefined>();
+const relayReady = vi.fn<() => Promise<void> | undefined>();
+const local = vi.hoisted(() => ({ way: null as unknown, dials: [] as number[], webSilent: false, suspected: 0 }));
+vi.mock('./web-reach', () => ({ askWeb: async () => {}, suspectOutage: () => { local.suspected++; }, webSilent: () => local.webSilent }));
+vi.mock('./local-dial', () => ({ localWay: () => local.way, noteLocalTry() {}, dialLocal: async () => { local.dials.push(Date.now()); return { kind: 'direct', close() {} }; } }));
 vi.mock('./wasm', () => ({ loadPageWasm: async () => ({}) }));
-vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser' }) }));
+vi.mock('./device-signer', () => ({ deviceSigner: () => ({ memberId: 'browser', sign: async () => new Uint8Array() }) }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-identity', () => ({ relayAddress: (_wasm: unknown, _workspace: string, id: string) => id, inviteRelayId: (id: string) => id, inviteRelaySecret: () => 'secret' }));
 vi.mock('../../../../bridge/src/workspace/pq/session-client', () => ({ connectBrowserSession: connectSession, connectPairingSession: connectSession }));
 vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal => ({
@@ -26,6 +30,7 @@ vi.mock('../../../../bridge/src/workspace/pq/relay-client', async importOriginal
     async connect() {
       const [peer] = this.options.peers;
       relayPeers.push(peer);
+      await relayReady();
       const failure = relayFailure(peer);
       if (failure) throw failure;
       return [{ ready: async () => {}, onPublication(listener: (data: unknown) => void) { publications.push(listener); } }];
@@ -394,4 +399,80 @@ it('goes on waiting while the server takes no requests, but only if someone is t
     relayFailure.mockReset().mockReturnValue(new Error('broken'));
     await expect(openPair(invitation(10), new AbortController().signal, () => {})).rejects.toThrow('broken');
   } finally { vi.useRealTimers(); }
+});
+
+it('the local way waits for the relay a moment; once refused, it waits until the relay has failed', async () => {
+  vi.useFakeTimers(); vi.stubGlobal('RTCPeerConnection', class {});
+  const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+  const session = (onClose = (_: unknown) => {}) => ({ view: { generation: 1, revision: 2, head: 'head', leaseUntil: cached.leaseUntil }, unlockState: { unlocked: true }, onClose, close: vi.fn(), fetchRoster: vi.fn() });
+  acceptStored.mockResolvedValue({ snapshot: cached }); relayFailure.mockReset(); local.way = {}; local.dials = [];
+  const refuse = async ({ carrier, device: { sign } }: { carrier: { kind?: string }; device: { sign?: (m: Uint8Array) => Promise<Uint8Array> } }) => {
+    if (carrier.kind !== 'direct') return session();
+    await sign!(new Uint8Array()).catch(() => {}); throw new Error('Session refused: unknown');
+  };
+  const attempt = async (relay: Promise<void>) => { relayReady.mockReturnValueOnce(relay); const started = Date.now(); local.dials = []; const link = openDeviceSession(device, cached.members[0] as never, new AbortController().signal);
+    link.catch(() => {}); return { link, started }; };
+  try {
+    // A quick relay: the computer is not even asked over the own network.
+    connectSession.mockImplementation(refuse);
+    let one = await attempt(new Promise(resolve => { setTimeout(resolve, 1_000); }));
+    await vi.advanceTimersByTimeAsync(5_000); expect((await one.link).local).toBe(false); expect(local.dials).toEqual([]);
+    // A slow one: the local way is tried and refused, and the relay gets its turn in the same attempt.
+    one = await attempt(new Promise(resolve => { setTimeout(resolve, 3_000); }));
+    await vi.advanceTimersByTimeAsync(5_000); expect((await one.link).local).toBe(false); expect(local.dials.map(at => at - one.started)).toEqual([1_500]);
+    // The next attempt leaves the first turn to the relay, however slow it is.
+    one = await attempt(new Promise(resolve => { setTimeout(resolve, 9_000); }));
+    await vi.advanceTimersByTimeAsync(10_000); expect((await one.link).local).toBe(false); expect(local.dials).toEqual([]);
+    // But without a relay the local way is still there.
+    connectSession.mockImplementation(async () => session());
+    one = await attempt(new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('no internet')), 2_000); }));
+    await vi.advanceTimersByTimeAsync(3_000); expect((await one.link).local).toBe(true); expect(local.dials.map(at => at - one.started)).toEqual([2_000]);
+  } finally { local.way = null; vi.useRealTimers(); vi.unstubAllGlobals(); connectSession.mockReset(); acceptStored.mockReset(); relayReady.mockReset(); }
+});
+
+it('a local connection that broke within 30 s leaves the first turn to the relay; one that lasted, or that the page ended, does not', async () => {
+  vi.useFakeTimers(); vi.stubGlobal('RTCPeerConnection', class {});
+  const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+  const leaseUntil = Date.now() + 3_600_000; // the clock runs for minutes here
+  acceptStored.mockResolvedValue({ snapshot: { ...cached, leaseUntil } }); relayFailure.mockReset(); local.way = {};
+  let closed: (error?: Error) => void = () => {};
+  connectSession.mockImplementation(async () => ({ view: { generation: 1, revision: 2, head: 'head', leaseUntil }, unlockState: { unlocked: true },
+    onClose(listener: typeof closed) { closed = listener; }, close: vi.fn(), fetchRoster: vi.fn() }));
+  // The relay gives up after 8 s, so the local way always connects; the question is when it is dialled.
+  const dialledAfter = async () => {
+    relayReady.mockReturnValueOnce(new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('no answer')), 8_000); }));
+    local.dials = []; const started = Date.now(), link = openDeviceSession(device, cached.members[0] as never, new AbortController().signal);
+    link.catch(() => {});
+    await vi.advanceTimersByTimeAsync(9_000); expect((await link).local).toBe(true);
+    return local.dials.map(at => at - started);
+  };
+  try {
+    await vi.advanceTimersByTimeAsync(120_000); // nothing left of the tests before
+    expect(await dialledAfter()).toEqual([1_500]);
+    await vi.advanceTimersByTimeAsync(10_000); closed(); // the page ended it
+    expect(await dialledAfter()).toEqual([1_500]);
+    await vi.advanceTimersByTimeAsync(31_000); closed(new Error('broken')); // it had lasted
+    expect(await dialledAfter()).toEqual([1_500]);
+    await vi.advanceTimersByTimeAsync(10_000); closed(new Error('broken'));
+    expect(await dialledAfter()).toEqual([8_000]);
+    local.webSilent = true; // no internet: there is no relay to wait for
+    expect(await dialledAfter()).toEqual([1_500]);
+    local.webSilent = false; await vi.advanceTimersByTimeAsync(60_000);
+    expect(await dialledAfter()).toEqual([1_500]);
+  } finally { local.way = null; local.webSilent = false; vi.useRealTimers(); vi.unstubAllGlobals(); connectSession.mockReset(); acceptStored.mockReset(); relayReady.mockReset(); }
+});
+
+it('a relay that gives no answer, or is not even asked because of that, points to an outage; an answer with an error does not', async () => {
+  const device = { workspaceId: 'workspace', publicKey, account: { id: 'account' }, endpoint: { endpoint: { id: 'browser' } } } as StoredDevice;
+  const suspected = async (error: Error, reach?: 'any' | 'local') => {
+    local.suspected = 0; relayFailure.mockReset().mockReturnValue(error); relayPeers.length = 0;
+    await expect(openDeviceSession(device, cached.members[0] as never, new AbortController().signal, reach)).rejects.toThrow();
+    return local.suspected;
+  };
+  try {
+    for (const silence of [new DOMException('late', 'TimeoutError'), new TypeError('Failed to fetch'), new BrokerCooldownError(Date.now() + 60_000)]) expect(await suspected(silence)).toBe(1);
+    expect(await suspected(new RelayAuthorizationError(401))).toBe(0);
+    // Only the own network, and no address is known: the relay is not asked.
+    expect(await suspected(new TypeError('Failed to fetch'), 'local')).toBe(0); expect(relayPeers).toEqual([]);
+  } finally { relayFailure.mockReset(); }
 });

@@ -26,6 +26,8 @@ import type { BridgeUpdateCoordinator } from './bridge-update.js';
 import { BridgeSecurityError } from './security/bridge/errors.js';
 import { BridgeSecurityService, applicationJson } from './security/bridge/security.js';
 import type { VerifiedApplication } from './security/protocol.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { encodeMessage } from './workspace/pq/session-protocol.js';
 import { generateEndpoint, open } from './security/crypto.js';
 import { LOCAL_RECOVERY_AUTHORITY } from './security/bridge/policy.js';
 import { ATTENTION_SUMMARY_MAX_BYTES, ATTENTION_SUMMARY_TOO_LARGE } from './attention-summary-protocol.js';
@@ -217,6 +219,40 @@ test('oversized attention summaries return a sealable split hint and legal small
   const empty = await send([]); assert.equal(empty.success, true); assert.deepEqual((empty.data as { summary: unknown }).summary, {});
 });
 
+test('a page gets every session of a computer with many, in one message, also when nothing in it can be compressed', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dashboard-many-sessions-'));
+  const ownerId = '7bac2a7f-c58e-4845-856f-8283fb07ad96', id = '6b0c1c2e-3a37-4a0e-9d6c-0f3a5a3f8f10';
+  const identity = await generateEndpoint(ownerId, 'bridge'), browser = await generateEndpoint(ownerId, 'browser');
+  const security = new BridgeSecurityService(identity, id, directory, { relayUserId: 'owner@example.test' });
+  t.after(async () => { await security.close(); await rm(directory, { recursive: true, force: true }); });
+  const invite = await security.policy.createInvitation(LOCAL_RECOVERY_AUTHORITY, { label: 'dashboard' });
+  await security.policy.consumeInvitation({ type: 'enroll', candidate: browser.endpoint, invitationId: invite.invitationId, invitationSecret: invite.secret, label: 'dashboard' });
+  const principal = await security.policy.principal(browser.endpoint.id);
+  const route = { transport: 'local-http' as const, channel: `local-http:${id}`, bridgeId: id, pairId: null };
+  const random = (chars: number) => randomBytes(chars).toString('base64').slice(0, chars);
+  const session = (n: number, more: Partial<Session>): Session => ({ id: `s${n}`, bridgeId: id, name: `Session ${n}`, command: 'claude', status: 'completed', createdAt: '', updatedAt: '', ...more });
+  const cases: [string, Session[], boolean][] = [
+    ['random text everywhere', Array.from({ length: 71 }, (_, n) => session(n, { name: random(200), workingDir: '/' + random(400), prompt: random(5_000), lastError: random(4_000),
+      card: { state: 'working', headline: random(140), next: random(280), updatedAt: '' } })), true],
+    ['long prompts', Array.from({ length: 71 }, (_, n) => session(n, { prompt: random(5_000) })), false],
+    ['three very long prompts', Array.from({ length: 4 }, (_, n) => session(n, n ? { prompt: random(150_000) } : {})), false],
+    ['600 sessions', Array.from({ length: 600 }, (_, n) => session(n, { prompt: random(5_000), workingDir: `/srv/project/${n}`, claudeSessionId: randomUUID() })), true],
+  ];
+  for (const [name, sessions, shortened] of cases) {
+    let result: CommandResponse | undefined;
+    await createCommandHandler({ bridgeId: id, security, sessionController: { list: async () => sessions } as unknown as SessionController,
+      publishCommandResponse: async response => { result = response; } })({ type: 'list_sessions', requestId: 'list', payload: { bridgeId: id } }, { principal } as VerifiedApplication);
+    assert.equal(result?.success, true, name);
+    const body = await security.sealTo(browser.endpoint.id, { type: 'application', route: { kind: 'response', requestId: 'list' },
+      data: applicationJson({ type: 'command_response', response: result }), mcp: null }, route);
+    assert.ok(encodeMessage({ t: 'rpc', id: 1, status: 200, body }).length > 0, name); // throws when it is too large
+    const data = result.data as { sessions: Session[]; shortened?: boolean };
+    assert.deepEqual(data.sessions.map(row => row.id), sessions.map(row => row.id), name);
+    assert.deepEqual(data.sessions.map(row => row.workingDir), sessions.map(row => row.workingDir), name);
+    assert.equal(data.shortened === true, shortened, name);
+  }
+});
+
 test('a maximum-plan dashboard list seals successfully while the authoritative board retains the full plan', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dashboard-session-projection-'));
   const ownerId = '7bac2a7f-c58e-4845-856f-8283fb07ad96';
@@ -309,6 +345,24 @@ test('get_direct_address answers an authenticated request for this bridge with w
   await handler({ type: 'get_direct_address', requestId: 'r5', payload: { bridgeId: 'other' } }, verified('r5', { bridgeId: 'other' }));
   assert.equal(responses.length, before);
   assert.equal(classifyCommand('get_direct_address', { bridgeId: 'bridge' }).permission, 'read');
+});
+
+test('get_direct_address gives the ticket for the fixed port to the device that asks, and none without a port or a ticket', async () => {
+  const responses: CommandResponse[] = [], asked: string[] = [];
+  let address: { port: number; fingerprint: string; addresses: string[] } | null = { port: 47001, fingerprint: 'AA:BB', addresses: [] };
+  let ticket: string | null = 'ticket';
+  const handler = createCommandHandler({ bridgeId: 'bridge', directAddress: () => address, localTicket: id => { asked.push(id); return ticket; },
+    sessionController: {} as SessionController, publishCommandResponse: async response => { responses.push(response); } });
+  const ask = async () => {
+    const payload = { bridgeId: 'bridge' };
+    await handler({ type: 'get_direct_address', requestId: 'r', payload }, { envelope: { messageId: 'r' }, principal: { endpoint: { id: 'device' } },
+      application: { route: { kind: 'command', requestId: 'r', command: 'get_direct_address', sessionId: null }, data: { payload } } } as unknown as VerifiedApplication);
+    return responses.at(-1)?.data as { localTicket?: string };
+  };
+  assert.equal((await ask()).localTicket, 'ticket');
+  assert.deepEqual(asked, ['device']);
+  ticket = null; assert.equal('localTicket' in await ask(), false);
+  ticket = 'ticket'; address = null; assert.equal('localTicket' in await ask(), false);
 });
 
 test('list_native_sessions requires authenticated dispatch, validates input, returns summaries, and reports read errors', async () => {

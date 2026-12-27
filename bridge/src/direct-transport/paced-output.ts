@@ -8,6 +8,8 @@ const ASKED_LATELY_MS = 1_000;
 export const CARRIED_MS = 40;
 /** Output that follows an input this soon is not held back: it may be the letter somebody has typed. */
 const TYPED_MS = 300;
+/** Nothing is held back longer on a slow line once an answer comes: other terminals can keep the page busy all the time. */
+const HELD_MOST_MS = 1_000;
 const JOINED_LEAST_BYTES = 4_000;
 const JOINED_MOST_BYTES = 16_000;
 const FLOOD_BYTES = 1.5 * 1024 * 1024;
@@ -38,7 +40,7 @@ interface Page {
 export class PacedOutput {
   private readonly pace: LinePace;
   private readonly now: () => number;
-  private waiting: { sessionId: string; data: string; bytes: number }[] = [];
+  private waiting: { sessionId: string; data: string; bytes: number; at: number }[] = [];
   private waitingBytes = 0;
   private readonly typedUntil = new Map<string, number>();
   private stopLooking?: () => void;
@@ -52,7 +54,7 @@ export class PacedOutput {
 
   push(sessionId: string, data: string): void {
     const bytes = sealedBytes(data);
-    this.waiting.push({ sessionId, data, bytes });
+    this.waiting.push({ sessionId, data, bytes, at: this.now() });
     this.waitingBytes += bytes;
     this.goOn();
     if (this.waitingBytes > WAITING_BYTES) this.skip();
@@ -109,7 +111,7 @@ export class PacedOutput {
     while (this.waiting.length && !this.pace.full) {
       const { slow } = this.pace, now = this.now();
       const most = slow ? Math.min(JOINED_MOST_BYTES, Math.max(JOINED_LEAST_BYTES, this.pace.speed! / 2)) : 0;
-      const next = !slow ? this.little() ?? this.waiting[0] : answered || this.waitingBytes >= most ? this.waiting[0]
+      const next = !slow ? this.little() ?? this.waiting[0] : answered || this.waitingBytes >= most || now - this.waiting[0].at >= HELD_MOST_MS ? this.waiting[0]
         : this.waiting.find(({ sessionId }) => now <= (this.typedUntil.get(sessionId) ?? -Infinity));
       if (!next) {
         if (this.pace.unanswerable && !(slow && this.pace.open)) this.question(); // the answer brings us back here
