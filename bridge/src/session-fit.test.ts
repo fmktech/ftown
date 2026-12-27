@@ -11,7 +11,7 @@ const make = (i: number, more: Partial<Session> = {}): Session => ({ id: `sessio
 const many = (count: number, more: (i: number) => Partial<Session> = () => ({})) => Array.from({ length: count }, (_, i) => make(i, more(i)));
 /** What the page and the command line act on: never cut, never missing. */
 const KEPT = ['id', 'status', 'bridgeId', 'createdAt', 'updatedAt', 'workingDir', 'shellType', 'account', 'allowedAccounts', 'projectName', 'projectId', 'parentBridgeId', 'parentSessionId',
-  'pullRequestUrl', 'claudeSessionId', 'worktree', 'runtime', 'model'] as const;
+  'pullRequestUrl', 'claudeSessionId', 'worktree', 'runtime', 'model', 'preview'] as const;
 const full = (text: number): Partial<Session> => ({ prompt: words(text), command: words(text), lastError: words(text), errorReason: words(text), shellType: 'claude', account: 'work',
   allowedAccounts: ['work', 'home'], projectName: 'App', projectId: 'p-1', parentBridgeId: 'other', parentSessionId: 'root', pullRequestUrl: 'https://github.com/o/r/pull/1',
   claudeSessionId: 'c-1', runtime: 'tmux', model: 'opus', worktree: { path: '/srv/tree', branch: 'topic' } as never,
@@ -69,6 +69,18 @@ describe('fitSessions', () => {
     const { sessions } = check(many(60, () => full(10_000)), SESSION_LIST_BYTES);
     assert.deepEqual(sessions[0]!.block && { ...sessions[0]!.block, screenTail: '' }, { reason: 'crashed', screenTail: '', detectedAt: '2026-12-01T00:00:00.000Z', transitionKey: 'crashed||error' });
     assert.equal(sessions[0]!.card!.state, 'blocked'); assert.equal(sessions[0]!.card!.blockedOn!.ref, 'session-1');
+  });
+
+  it('keeps every preview, which the page has from nowhere else, as long as the list fits without that', () => {
+    const preview = { files: [{ path: '/srv/project/report.html', name: 'report.html' }], updatedAt: '2026-12-01T00:00:00.000Z' } as never;
+    const rows = many(200, i => ({ ...full(1_000), status: i % 10 ? 'completed' : 'running', ...(i % 4 === 0 && { preview }) }));
+    const previews = (list: Session[]) => list.filter(row => row.preview).map(row => row.id);
+    const { sessions } = fitSessions(rows, SESSION_LIST_BYTES, SESSION_LIST_MOST_BYTES);
+    assert.ok(size(sessions) > SESSION_LIST_BYTES && size(sessions) <= SESSION_LIST_MOST_BYTES); assert.deepEqual(previews(sessions), previews(rows));
+    // Too large even then: those of finished sessions go first, and only as many as needed.
+    const less = fitSessions(rows, SESSION_LIST_BYTES, size(sessions) - 1_000).sessions, left = previews(less);
+    assert.ok(left.length > 20 && left.length < 50, String(left.length)); assert.equal(less.length, 200);
+    assert.deepEqual(left.filter(id => rows.find(row => row.id === id)!.status === 'running'), previews(rows.filter(row => row.status === 'running')));
   });
 
   it('refuses clearly when not even the shortest form fits, and never leaves a session out', () => {

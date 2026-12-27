@@ -14,13 +14,15 @@ export function cutText(text: string, max: number): string {
   return text.slice(0, last >= 0xd800 && last < 0xdc00 ? max - 2 : max - 1) + '…';
 }
 
-/** Finished sessions lose their words before those that run. 0 is the shortest form. */
+const NO_PREVIEW = -1;
+/** Finished sessions lose their words before those that run. 0 is the shortest form; only a list that is too large even then goes on without previews. */
 const STEPS: ReadonlyArray<[finished: boolean, max: number]> =
-  [[true, 300], [false, 300], [true, 100], [true, 40], [false, 100], [false, 40], [true, 0], [false, 0]];
+  [[true, 300], [false, 300], [true, 100], [true, 40], [false, 100], [false, 40], [true, 0], [false, 0], [true, NO_PREVIEW], [false, NO_PREVIEW]];
 const SHORTEST = 40;
 
-/** Only what is there to be read gets shorter. What somebody acts on (ids, folder, state, links, accounts) stays as it is. */
+/** Texts get shorter; the shortest form also goes without brief and usage. What somebody acts on (ids, folder, state, links, accounts, preview) stays as it is. */
 function shorten<T extends Partial<Session>>(session: T, max: number): T {
+  if (max === NO_PREVIEW) { const { preview: _preview, ...rest } = session; return rest as T; }
   const row: Partial<Session> = { ...session }, chars = max || SHORTEST;
   if (row.command !== undefined) row.command = cutText(row.command, chars);
   if (row.card) {
@@ -32,7 +34,7 @@ function shorten<T extends Partial<Session>>(session: T, max: number): T {
   if (max <= 100) delete row.plan;
   if (!max) {
     if (row.name !== undefined) row.name = cutText(row.name, 100);
-    for (const key of ['prompt', 'lastError', 'errorReason', 'brief', 'usage', 'preview'] as const) delete row[key];
+    for (const key of ['prompt', 'lastError', 'errorReason', 'brief', 'usage'] as const) delete row[key];
     return row as T;
   }
   for (const key of ['prompt', 'lastError', 'errorReason'] as const) if (row[key] !== undefined) row[key] = cutText(row[key], chars);
@@ -49,10 +51,11 @@ export function fitSessions<T extends Partial<Session>>(rows: readonly T[], limi
   const sessions = [...rows], bytes = (row: T) => Buffer.byteLength(JSON.stringify(row)) + 1, sizes = sessions.map(bytes);
   let total = sizes.reduce((sum, size) => sum + size, 2), shortened = false;
   for (const [finished, max] of STEPS) {
-    if (total <= limit) break;
+    const goal = max === NO_PREVIEW ? most : limit;
+    if (total <= goal) break;
     const largestFirst = sessions.map((_, i) => i).filter(i => finished === (sessions[i]!.status !== 'running' && sessions[i]!.status !== 'pending')).sort((a, b) => sizes[b]! - sizes[a]!);
     for (const i of largestFirst) {
-      if (total <= limit) break;
+      if (total <= goal) break;
       sessions[i] = shorten(sessions[i]!, max); shortened = true;
       const size = bytes(sessions[i]!); total += size - sizes[i]!; sizes[i] = size;
     }
