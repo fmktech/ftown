@@ -62,7 +62,7 @@ export function useSkills(computers: readonly SkillsComputer[], send: (command: 
     computers: computers.map(({ id, name, ready: online }): SkillComputer => {
       const answer = answers.get(id);
       // A list received before the connection was lost is still the last thing known, but not a current answer.
-      return { id, name, ...(online ? answer ?? { status: "loading" } : { status: "offline" }) };
+      return { id, name, ...(online ? answer ?? { status: "loading" } : { status: "offline", ...(answer?.inventory && { last: answer.inventory }) }) };
     }),
     refresh: (quiet = false) => Promise.all(computers.filter(computer => computer.ready).map(({ id }) => load(id, quiet))),
     retry: (id: string) => { void load(id); },

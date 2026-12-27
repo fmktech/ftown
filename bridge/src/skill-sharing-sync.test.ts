@@ -77,7 +77,7 @@ test('a version that only turns a file into a program arrives, and does not come
   assert.equal(await b.take(a), 'fetched');
   assert.equal((await lstat(join(b.home, own, 'run.sh'))).mode & 0o100, 0o100);
   assert.deepEqual(await b.version('now'), sent);
-  assert.deepEqual([...await b.sharing.sync.details()], [['pdf', ['run.sh']]]);
+  assert.deepEqual([...await b.sharing.sync.details()], [['pdf', { brought: ['run.sh'], links: ['~/.claude/skills/pdf'] }]]);
 });
 
 test('a newer version never replaces an edit that was not looked at, also not one made while it is put in place', async t => {
@@ -225,5 +225,5 @@ test('a version fits into the record, with room for later changes', async t => {
 test('requests about computers are checked', () => {
   for (const good of [{ computers: ['Studio'] }, { pick: 'here' }, { pick: 'Studio' }, { pick: 'here', from: '~/x' }]) assert.deepEqual(skillChangeRequest({ action: 'share', name: 'pdf', ...good }), { action: 'share', name: 'pdf', ...good });
   for (const bad of [{ action: 'share', computers: [] }, { action: 'share', computers: 'some' }, { action: 'share', everywhere: true }, { action: 'remove', everywhere: false }, { action: 'remove', computers: 'all' },
-    { action: 'share', pick: 'Studio', from: '~/x' }, { action: 'share', pick: 'here', from: '~/x', computers: 'all' }, { action: 'share', from: '~/x', backup: 'x/shared' }, { action: 'share', pick: 'here', backup: 'x/shared' }, { action: 'unshare', pick: 'here' }, { action: 'diff', everywhere: true }, { action: 'share', against: 'B' }]) assert.throws(() => skillChangeRequest({ name: 'pdf', ...bad }), /Invalid/, JSON.stringify(bad));
+    { action: 'share', pick: 'Studio', from: '~/x' }, { action: 'share', pick: 'Studio', computers: 'all' }, { action: 'share', pick: 'Studio', harnesses: 'all' }, { action: 'share', pick: 'here', move: true }, { action: 'share', from: '~/x', backup: 'x/shared' }, { action: 'share', pick: 'here', backup: 'x/shared' }, { action: 'unshare', pick: 'here' }, { action: 'diff', everywhere: true }, { action: 'share', against: 'B' }]) assert.throws(() => skillChangeRequest({ name: 'pdf', ...bad }), /Invalid/, JSON.stringify(bad));
 });

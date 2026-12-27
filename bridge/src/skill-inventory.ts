@@ -445,7 +445,7 @@ export async function locateSkills(options: ScanOptions): Promise<{ inventory: S
       const entry = Object.entries(shared.skills).find(([name]) => key === shared.folder(name))?.[1];
       return { real: reals.includes(key) ? key : null, places: locations.get(key) ?? [], skill: { ...skill,
         name: plainText(skill.name || folder, SKILL_NAME_CHARS) || '(no name)', description: plainText(skill.description ?? '', SKILL_DESCRIPTION_CHARS, true),
-        ...(entry && { shared: { harnesses: entry.harnesses, accounts: entry.accounts, changed: entry.changed.map(shown) } }) } };
+        ...(entry && { shared: { harnesses: entry.harnesses, accounts: entry.accounts, ...(entry.allowed && { allowed: entry.allowed }), changed: entry.changed.map(shown) } }) } };
     });
     located.sort((a, b) => a.skill.name.localeCompare(b.skill.name, 'en') || a.skill.places[0].path.localeCompare(b.skill.places[0].path, 'en'));
     return { accounts: [...accounts], located, inventory: { bridgeId, takenAt, harnesses: programs, incomplete, issues, skills: located.map(entry => entry.skill),

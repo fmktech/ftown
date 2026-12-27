@@ -23,7 +23,7 @@ it("expires a silent gateway, switches to another fresh report and stops using a
   try {
     await act(async () => {});
     expect(hook.result.current.routes.get("air")?.gateway).toBe("a");
-    expect(refresh.mock.calls).toEqual([["a"], ["b"], ["air"]]);
+    expect(refresh.mock.calls).toEqual([["a", true], ["b", true], ["air"]]);
     await act(async () => { await vi.advanceTimersByTimeAsync(46_000); });
     expect(hook.result.current.routes.get("air")?.gateway).toBe("b");
     expect(setPeerRoutes).toHaveBeenLastCalledWith(new Map([["air", "b"]]));
@@ -44,10 +44,10 @@ it("loads a direct owner's session snapshot when its data channel opens after en
     hook.rerender({ ids: ["air"] });
     await act(async () => {});
     hook.rerender({ ids: ["air"] });
-    expect(refresh.mock.calls).toEqual([["air"]]);
+    expect(refresh.mock.calls).toEqual([["air", true]]);
     hook.rerender({ ids: [] });
     hook.rerender({ ids: ["air"] });
     await act(async () => {});
-    expect(refresh.mock.calls).toEqual([["air"], ["air"]]);
+    expect(refresh.mock.calls).toEqual([["air", true], ["air", true]]);
   } finally { hook.unmount(); }
 });

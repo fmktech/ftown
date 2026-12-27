@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { apiResponse, loadPointer } from './cli-client.js';
 import { extractBridgeOption } from './peers-cli.js';
 import { SKILL_FOLDERS, SKILL_HARNESSES } from './skill-roots.js';
-import { compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
+import { skillKeptText, isUnknownReach, skillSides, skillGoesToLines, compareSkills, installedReaders, needsPick, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillRecoveredText, isManaged, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT, type SkillCell, type SkillComputer } from './skills-matrix.js';
 import { collectSkills, plainText, SKILL_NAME_CHARS, SKILLS_PATH, SKILLS_SINCE, type Skill } from './skills-protocol.js';
 
 export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-bridges] [--harness <name>] [--project <folder>] [--json]
@@ -14,7 +14,7 @@ export const skillsUsage = `Usage: ftown skills list [--bridge <peer> | --all-br
        ftown skills unshare <name> [--all]
        ftown skills remove <name> [--all | --copy <path>]
        ftown skills restore <name> --backup <id>
-       ftown skills pick <name> here|<peer> [--from <folder>]
+       ftown skills pick <name> here|<peer> [--from <folder>] [--harness a,b] [--account x,y]
        ftown skills sync
 
 list     The agent skills of this computer: where each one is, which harnesses and accounts read it, and its state
@@ -30,7 +30,8 @@ unshare  Put a real copy back in every place that has the link. This computer st
 remove   Delete a skill: a shared one with its links, here or with --all on every computer that syncs it; any other one of
          yours from every folder of this computer, or only from the places --copy names. Of a link only the link goes
 restore  Put a skill that was not shared back where it was deleted; ftown skills backups shows the ids
-pick     After changes on two computers: keep the version here or that of the named computer, on all of them
+pick     After changes on two computers: keep the version here or that of the named computer, on all of them;
+         with "here" and --account or --harness it is chosen anew who gets it
 sync     Exchange changes with the other computers now; the bridge does it by itself every 30 seconds
 
 Without a terminal to ask on, a change needs --yes; otherwise the plan is shown and nothing is changed.
@@ -48,9 +49,14 @@ What a change replaces is kept in ~/.ftown/skill-backups; ftown deletes it only 
   --from <folder>    The copy to share; the others go to the backup
   --copy <path>      Delete only this copy or link; can be given several times
   --backup <id>      An earlier version, as ftown skills backups names it
-  --account <ids>    Only these Claude and Codex accounts (default: all; see ftown accounts list)
+  --account <ids>    Only these Claude and Codex accounts (default: all; see ftown accounts list), on every computer.
+                     <computer>:<account> chooses for one computer: here:private,studio:client. For one harness alone:
+                     studio:codex/default. studio:all is every account, studio:none is nobody there; others:none is for
+                     all computers that are not named, also ones added later. One that is not named keeps what it has.
+                     When ftown no longer knows who gets a skill, name every computer: the refusal lists them
+  --move             With share: copies of its own in accounts that were not chosen go to the backup
   --dry-run          Show what would change, and change nothing
-  --yes              Do not ask
+  --yes              Do not ask: the plan is shown and carried out as it comes, for all computers it names
   --json             Machine-readable output with every place, account, size, date and content hash`;
 
 export type SkillsAsk = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
@@ -82,7 +88,7 @@ export const errorText = (body: unknown, status: number): string => {
   return typeof error === 'string' ? plainText(error, 500) : `HTTP ${status}`;
 };
 
-async function readComputer(ask: SkillsAsk, computer: { id: string; name: string }, bridge: string | null, project?: string, expected?: string): Promise<SkillComputer> {
+export async function readComputer(ask: SkillsAsk, computer: { id: string; name: string }, bridge: string | null, project?: string, expected?: string): Promise<SkillComputer> {
   let failure: { status: number; body: unknown } | undefined;
   try {
     const inventory = await collectSkills(async cursor => {
@@ -138,6 +144,12 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
       const key = JSON.stringify([reach.there, reach.only]);
       if (shown.has(key)) continue;
       shown.add(key);
+      const sides = skillSides(reach, { nameOf }, [inventory!.bridgeId, id]);
+      if (sides) {
+        lines.push(`${at}  ${nameOf(id)}: ${reach.only ? 'same files, but another choice of who gets them' : `${SKILL_SYNC_TEXT[state]}, and another choice of who gets the skill`}`);
+        for (const [side, who] of [['here', inventory!.bridgeId], ['there', id]] as const) lines.push(`${at}    The choice of ${nameOf(who)}:`, ...sides.map(place => `${at}      ${place.differs ? '≠' : ' '} ${place.name}: ${place[side].text}`));
+        continue;
+      }
       const others = states.filter(item => item.reach && JSON.stringify([item.reach.there, item.reach.only]) === key).map(item => nameOf(item.id)).join(', ');
       lines.push(`${at}  ${others}: ${reach.only ? 'same files, but another choice of who gets them' : `${SKILL_SYNC_TEXT[state]}, and another choice of who gets the skill`}`,
         `${at}    ${nameOf(inventory!.bridgeId)}: ${skillReachText(reach.here, reach.there, nameOf)}`, `${at}    ${others}: ${skillReachText(reach.there, reach.here, nameOf)}`);
@@ -146,6 +158,7 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
     if (!open) return;
     // The other computer's own skill does not leave it: the choice is made where both can be seen.
     if (open.state === 'different') lines.push(`${at}  Pick on ${nameOf(open.id)}: ftown skills pick ${skill} here|${nameOf(inventory!.bridgeId)}`);
+    else if (open.reach && isUnknownReach(open.reach.here) && isUnknownReach(open.reach.there)) lines.push(`${at}  Choose anew who gets it, with the files here: ftown skills pick ${skill} here --account <computer>:<account>,...,others:<account>`);
     else if (open.reach?.only) lines.push(`${at}  Pick the choice that is right for all: ftown skills pick ${skill} here|${nameOf(open.id)}`);
     else lines.push(`${at}  Compare: ftown skills diff ${skill} --bridge ${nameOf(open.id)}. Pick: ftown skills pick ${skill} here|${nameOf(open.id)}`);
   };
@@ -153,9 +166,12 @@ function syncLines({ name, inventory }: SkillComputer, all: boolean, nameOf: (id
   for (const { name: skill, sync } of inventory!.skills) {
     if (!sync || seen.has(skill)) continue;
     seen.add(skill);
-    if (sync.computers) lines.push(`${at}${skill} is synced with ${skillComputersText(sync.computers, nameOf)}. Last change: ${nameOf(sync.by!)}, ${stamp(sync.at!)}.`
+    if (sync.computers) lines.push(`${at}${skill} is synced with ${skillComputersText(sync.computers, nameOf, inventory!.computers?.flatMap(({ home }) => home ? [home] : []), sync.perComputer)}. Last change: ${nameOf(sync.by!)}, ${stamp(sync.at!)}.`
       + (sync.brought.length ? ` It brought new or changed scripts: ${sync.brought.join(', ')}${sync.more ? ` and ${sync.more} more` : ''}.` : ''));
     else lines.push(sync.off ? `${at}${skill} is no longer synced here since ${stamp(sync.off.at)}: ${all ? 'it' : 'this computer'} was taken off the list.` : `${at}${skill} is not synced here.`);
+    if (sync.perComputer) for (const { name, text } of skillGoesToLines({ bridgeId: inventory!.bridgeId, goesTo: sync.perComputer, sync: { computers: sync.computers, before: null, everywhere: false } }, { nameOf, infoOf: id => id === inventory!.bridgeId ? inventory!.harnesses : undefined })) lines.push(`${at}  ${name}: ${text}`);
+    if (sync.noneHere && !sync.problem) lines.push(`${at}  Here: none of the chosen harnesses and accounts is on this computer`);
+    if (sync.kept) lines.push(`${at}  Here: ${skillKeptText(sync.kept)}. To take it away, say again who gets it: ftown skills share ${skill} --account <account>`);
     if (sync.problem) lines.push(`${at}  Here: ${sync.problem}`);
     say(skill, sync.states);
   }

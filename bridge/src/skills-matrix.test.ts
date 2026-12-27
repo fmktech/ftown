@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compareSkills, installedReaders, newestVersion, skillSyncPlanText, type SkillComputer } from './skills-matrix.js';
+import { skillComputersText, skillGoesToLines,  compareSkills, installedReaders, newestVersion, skillSyncPlanText, type SkillComputer } from './skills-matrix.js';
 import type { Skill, SkillChangeAnswer, SkillInventory } from './skills-protocol.js';
 
 const skill = (name: string, hash: string | null, extra: Partial<Skill> = {}): Skill => ({ name, description: `About ${name}`, source: 'user', state: 'ok',
@@ -52,4 +52,12 @@ test('the plan of a removal names who keeps a copy', () => {
   assert.equal(lines().length, 1);
   assert.deepEqual(lines(['c'])[1], 'C keeps its copy as its own: it is not on the list of this skill.');
   assert.deepEqual(lines(['c', 'd'])[1], 'C, D keep their copies as their own: they are not on the list of this skill.');
+});
+
+test('a plan for all computers does not promise a skill to later ones that get nothing', () => {
+  const plan = (harnesses: 'all' | string[]) => ({ action: 'share', name: 'pdf', bridgeId: 'a', goesTo: { rest: { harnesses, accounts: {} }, on: [] }, sync: { computers: 'all', before: null, everywhere: false } }) as unknown as Parameters<typeof skillSyncPlanText>[0];
+  assert.equal(skillSyncPlanText(plan([]), id => id)[0], 'Computers: all your computers.');
+  assert.deepEqual(skillGoesToLines(plan([]), { nameOf: id => id }).at(-1), { name: 'Computers added later', text: 'nobody, until you choose there' });
+  assert.equal(skillSyncPlanText(plan('all'), id => id)[0], 'Computers: all your computers, also ones you add later.');
+  assert.equal(skillComputersText('all', id => id), 'all your computers, also ones you add later');
 });

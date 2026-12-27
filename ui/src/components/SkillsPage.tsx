@@ -1,17 +1,17 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Command, CommandResponse, ShellType } from "@/types";
 import { useSkills, type SkillsComputer } from "@/hooks/useSkills";
-import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_CLEAN_SINCE, SKILLS_DELETE_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
-import { compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
+import { SKILLS_BACKUPS_SINCE, SKILLS_CHANGE_SINCE, SKILLS_CLEAN_SINCE, SKILLS_DELETE_SINCE, SKILLS_PER_COMPUTER_SINCE, SKILLS_SINCE, type Skill, type SkillInventory, type SkillState } from "../../../bridge/src/skills-protocol";
+import { skillAllowedOn, skillAllowedText, compareSkills, installedReaders, isManaged, newestVersion, readersOf, SKILL_SOURCE_TEXT, SKILL_STATE_TEXT,
   skillRecoveredText, type SkillCell, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import { shortNames } from "@/lib/short-names";
 import { HarnessIcon, harnessLabel } from "./HarnessIcon";
 import { SkillDeleteDialog, type DeleteTarget } from "./SkillDeleteDialog";
 import { SkillCleanDialog, type CleanTarget } from "./SkillCleanDialog";
 import { SkillChangeDialog, type SkillAction } from "./SkillChangeDialog";
-import { isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
+import { UNSHOWN_COMPUTER, isSynced, isUnderway, questionsOf, SkillSyncSection, syncedComputers } from "./SkillSync";
 import { EarlierVersions, formatBytes, RemovedSkills, useBackups, useTurns } from "./SkillVersions";
 import { SKILLS_SYNC_SINCE } from "../../../bridge/src/skill-sync-protocol";
 
@@ -23,6 +23,10 @@ interface Props {
 
 const harnessName = (id: string): string => harnessLabel(id as ShellType) ?? id;
 const plural = (count: number, word: string): string => `${count.toLocaleString()} ${word}${count === 1 ? "" : "s"}`;
+
+const joinHomes = (...lists: string[][][]): string[][] => lists.flat().reduce<string[][]>((homes, home) => { const met = homes.filter(other => other.some(id => home.includes(id))); return [...homes.filter(other => !met.includes(other)), [...new Set([...met.flat(), ...home])]]; }, []);
+/** For whom a skill is now, on each computer when it was chosen that way. */
+const sharedOn = (copies: readonly Skill[]): SkillAction["shared"] => { const copy = copies.find(copy => copy.shared); return copy?.shared && { harnesses: copy.shared.harnesses, accounts: copy.shared.accounts, ...(copy.shared.allowed && { allowed: copy.shared.allowed }), ...(copy.sync?.perComputer && { perComputer: copy.sync.perComputer }), ...(copy.sync?.unknown && { unknown: true }) }; };
 
 const CELL: Record<SkillCell["state"], { mark: string; text: string }> = {
   same: { mark: "✓", text: "Same" }, single: { mark: "✓", text: "Only here" }, differs: { mark: "≠", text: "Differs" }, broken: { mark: "!", text: "Broken" },
@@ -88,7 +92,7 @@ function blockedReason(computer: SkillsComputer | undefined): string | undefined
 
 /** Computers whose earlier versions this browser may see now. */
 const withBackups = (known: readonly SkillsComputer[]) => known.filter(computer => computer.version && !isOlder(computer.version, SKILLS_BACKUPS_SINCE) && !blockedReason(computer));
-const nameIn = (known: readonly SkillsComputer[]) => (id: string) => known.find(computer => computer.id === id)?.name ?? "a computer that is not in this list";
+const nameIn = (known: readonly SkillsComputer[]) => (id: string) => known.find(computer => computer.id === id)?.name ?? UNSHOWN_COMPUTER;
 
 /** Why a skill that ftown does not share cannot be deleted on a computer now. */
 function deleteBlocked(computer: SkillsComputer | undefined): string | undefined {
@@ -101,18 +105,21 @@ function cleanBlocked(computer: SkillsComputer): string | undefined {
   return blockedReason(computer) ?? (isOlder(computer.version, SKILLS_CLEAN_SINCE) ? `Needs ftown ${SKILLS_CLEAN_SINCE} or later (it has ${computer.version}). Update it first, in Computers.` : undefined);
 }
 
-function SkillActions({ cell, computer, name, synced, act, erase }: { /** Deletes a skill that is not shared. */ erase: () => void; cell: SkillCell; computer: SkillsComputer; name: string; synced: SkillAction["synced"]; act: (action: SkillAction) => void }) {
+function SkillActions({ info, cell, computer, name, synced, act, erase }: { /** The harnesses and accounts of the computer. */ info?: SkillInventory["harnesses"]; /** Deletes a skill that is not shared. */ erase: () => void; cell: SkillCell; computer: SkillsComputer; name: string; synced: SkillAction["synced"]; act: (action: SkillAction) => void }) {
   const reason = useId();
   const blocked = blockedReason(computer);
   const shared = cell.copies.find(copy => copy.shared)?.shared;
   const own = cell.copies.filter(copy => copy.source === "user");
   if (!own.length) return null;
+  const counts = sharedOn(cell.copies), lost = counts?.unknown;
+  const allowed = counts?.perComputer ? skillAllowedOn(counts.perComputer, computer.id) : counts?.allowed;
+  const exact = allowed && !lost ? skillAllowedText(allowed, info, harnessName) : undefined;
   const old = !blocked && !shared ? deleteBlocked(computer) : undefined;
   const differing = new Set(own.map(copy => copy.hash ?? copy.places[0].path)).size > 1;
   const button = (kind: SkillAction["kind"], label: string) => <button type="button" className="btn-ghost" disabled={!!blocked} aria-describedby={blocked && reason}
-    aria-label={`${label} ${name} on ${computer.name}`} onClick={() => act({ kind, name, computer, shared, synced })}>{label}</button>;
+    aria-label={`${label} ${name} on ${computer.name}`} onClick={() => act({ kind, name, computer, shared: sharedOn(cell.copies), synced })}>{label}</button>;
   return <div className="skill-actions">
-    {shared && <p>Shared by ftown for {shared.harnesses === "all" ? "all harnesses" : shared.harnesses.map(harnessName).join(", ")}{shared.accounts === "all" ? " and accounts" : ` (accounts: ${shared.accounts.join(", ")})`}.
+    {shared && <p>Shared by ftown{exact ? exact === "nobody" ? ", but nobody gets it here" : ` for ${exact}` : lost ? "; for whom is not known here" : <> for {shared.harnesses === "all" ? "all harnesses" : shared.harnesses.map(harnessName).join(", ")}{shared.accounts === "all" ? " and accounts" : ` (accounts: ${shared.accounts.join(", ")})`}</>}.
       {shared.changed.length > 0 && <> Its link was changed or removed at {shared.changed.join(", ")}.</>}</p>}
     <div role="group" aria-label={`Change ${name} on ${computer.name}`}>
       {/* One button that changes its word keeps the focus when the list is refreshed. */}
@@ -197,11 +204,11 @@ function SkillDetails({ row, computers, known, kept, later, fresh, send, act, er
       return <section key={cell.computerId} className="skills-computer" aria-label={computer?.name}>
         <h4>{computer?.name} {cell.versions.map(version => <span key={version} className="skills-version">{version}</span>)}</h4>
         {cell.copies.map(copy => <CopyDetails key={copy.places[0].path} copy={copy} inventory={computer?.inventory} />)}
-        {known.some(candidate => candidate.id === cell.computerId) && <SkillActions cell={cell} name={row.name} synced={syncedComputers(row, cell.computerId)} computer={known.find(candidate => candidate.id === cell.computerId)!} act={act} erase={() => erase(cell.computerId)} />}
+        {known.some(candidate => candidate.id === cell.computerId) && <SkillActions info={computer?.inventory?.harnesses} cell={cell} name={row.name} synced={syncedComputers(row, cell.computerId)} computer={known.find(candidate => candidate.id === cell.computerId)!} act={act} erase={() => erase(cell.computerId)} />}
       </section>;
     })}</div>
     {!isManaged(row.source) && <EarlierVersions key={row.name} kept={kept} later={later} name={row.name} computers={withBackups(known)} fresh={fresh} send={send} nameOf={nameIn(known)} act={act} here={id => copiesOn(id).length > 0} placesOn={id => copiesOn(id).flatMap(copy => copy.places.map(place => place.path))}
-      sharing={id => ({ shared: copiesOn(id).find(copy => copy.shared)?.shared, synced: syncedComputers(row, id) })} />}
+      sharing={id => ({ shared: sharedOn(copiesOn(id)), synced: syncedComputers(row, id) })} />}
   </section>;
 }
 
@@ -224,6 +231,26 @@ export function SkillsPage({ computers: known, send, close }: Props) {
   const managedToggle = useRef<HTMLButtonElement>(null);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [action, setAction] = useState<SkillAction | null>(null);
+  /** What a computer said last, also when it is off now. */
+  const heard = (id: string) => { const computer = computers.find(candidate => candidate.id === id); return computer?.inventory ?? computer?.last; };
+  const copiesAt = (id: string) => heard(id)?.skills.filter(skill => skill.name === action?.name && skill.source === "user") ?? [];
+  /** What the list of its computer says of this skill: the change goes only to exactly this. */
+  const recordOf = ({ name, computer, other, kind }: SkillAction): Partial<SkillAction> => {
+    const copies = heard(computer.id)?.skills.filter(skill => skill.name === name && skill.source === "user") ?? [], sync = copies.find(copy => copy.shared)?.sync;
+    const states = [...copies.flatMap(copy => copy.sync?.states ?? []), ...heard(computer.id)?.syncQuestions?.find(question => question.name === name)?.states ?? []];
+    return { mark: sync?.mark ?? null, ...(other && { otherMark: states.find(state => state.id === other.id && state.mark)?.mark }), ...(kind !== "pick" && kind !== "diff" && { shared: sharedOn(copies), synced: sync?.computers ?? null }) };
+  };
+  const act = (next: SkillAction) => { const record = recordOf(next), { mark, otherMark } = record; setAction({ ...next, ...(next.anew || next.again ? record : { mark, otherMark }) }); };
+  /** Asked for by the window, when the computer said that this page is behind. */
+  const [renewed, setRenewed] = useState(0);
+  const renewing = useRef(async () => {});
+  useEffect(() => { renewing.current = async () => { await refresh(true); setRenewed(count => count + 1); }; });
+  const renew = useCallback(() => renewing.current(), []);
+  const [given, setGiven] = useState(0);
+  if (action && given !== renewed) { setGiven(renewed); setAction({ ...action, ...recordOf(action) }); }
+  /** Home folders as all computers of this page tell of them: one of them can know what another one does not. */
+  const shownKey = JSON.stringify(joinHomes(known.map(({ id }) => [id]), known.flatMap(({ id }) => { const list = heard(id); return [...list?.computers?.flatMap(({ home }) => home ? [home] : []) ?? [], ...list?.skills.flatMap(skill => skill.sync?.home ? [skill.sync.home] : []) ?? []]; })));
+  const shows = useMemo(() => JSON.parse(shownKey) as string[][], [shownKey]);
   /** A skill that is not shared, and the computers chosen at first. */
   const [erasing, setErasing] = useState<{ name: string; targets: DeleteTarget[]; initial: string[]; keeps: string[] } | null>(null);
   const [cleaning, setCleaning] = useState(false);
@@ -293,7 +320,7 @@ export function SkillsPage({ computers: known, send, close }: Props) {
       const synced = syncedComputers(row, lead.computerId), shares = (cell: SkillCell) => cell.copies.some(copy => copy.shared);
       // From the row it reads as if all of them went.
       const keeps = on ? [] : row.cells.filter(cell => cell.copies.length && cell !== lead && !(shares(cell) && (synced === "all" || synced?.includes(cell.computerId)))).map(cell => nameIn(known)(cell.computerId));
-      if (computer) setAction({ kind: "remove", name: row.name, computer, shared: lead.copies.find(copy => copy.shared)!.shared, synced, keeps });
+      if (computer) act({ kind: "remove", name: row.name, computer, shared: sharedOn(lead.copies), synced, keeps });
       return;
     }
     const targets = row.cells.filter(cell => cell.copies.length && !cell.copies.some(copy => copy.shared)).flatMap((cell): DeleteTarget[] => {
@@ -368,9 +395,9 @@ export function SkillsPage({ computers: known, send, close }: Props) {
                 })}
               </tbody>)}
             </table></>}
-        {!filtered && <RemovedSkills clean={() => setCleaning(true)} kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={setAction} />}
+        {!filtered && <RemovedSkills clean={() => setCleaning(true)} kept={kept} later={later} present={new Set(all.filter(row => !isManaged(row.source)).map(row => row.name))} computers={withBackups(known)} fresh={taken} send={send} nameOf={nameIn(known)} act={act} />}
       </div>
-      {open && <SkillDetails row={open} computers={computers} known={known} kept={kept} later={later} fresh={taken} send={send} act={setAction} erase={id => erase(open, id)} close={closeDetails} />}
+      {open && <SkillDetails row={open} computers={computers} known={known} kept={kept} later={later} fresh={taken} send={send} act={act} erase={id => erase(open, id)} close={closeDetails} />}
     </div>
     {cleaning && <SkillCleanDialog targets={known.map((computer): CleanTarget => { const own = kept.known.find(({ id }) => id === computer.id); return { id: computer.id, name: computer.name, bytes: own?.answer.bytes, blocked: cleanBlocked(computer) }; }).filter(target => target.blocked || target.bytes !== 0)}
       alsoOn={(name, id) => all.filter(row => row.name === name && !isManaged(row.source)).flatMap(row => row.cells.filter(cell => cell.computerId !== id && cell.copies.some(copy => copy.hash)).map(cell => nameIn(known)(cell.computerId)))}
@@ -378,9 +405,10 @@ export function SkillsPage({ computers: known, send, close }: Props) {
     {erasing && <SkillDeleteDialog key={erasing.name} {...erasing} targets={erasing.targets.map(target => { const computer = known.find(candidate => candidate.id === target.id); return { ...target, blocked: deleteBlocked(computer) }; })}
       away={computers.filter(computer => computer.status === "offline" && !erasing.targets.some(target => target.id === computer.id)).map(computer => computer.name)} send={send} changed={() => void refresh(true)}
       close={() => { setErasing(null); requestAnimationFrame(() => { if (!document.activeElement || document.activeElement === document.body) heading.current?.focus(); }); }} />}
-    {action && <SkillChangeDialog harnesses={computers.find(computer => computer.id === action.computer.id)?.inventory?.harnesses} key={`${action.kind} ${action.computer.id} ${action.name} ${action.backup?.id}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
+    {action && <SkillChangeDialog homes={shows} shows={shows} renew={renew} renewed={given} harnesses={computers.find(computer => computer.id === action.computer.id)?.inventory?.harnesses} key={`${action.kind} ${action.computer.id} ${action.name} ${action.backup?.id}`} action={action} send={send} blocked={blockedReason(known.find(computer => computer.id === action.computer.id))}
+      perComputer={!!known.find(computer => computer.id === action.computer.id)?.version && !isOlder(known.find(computer => computer.id === action.computer.id)?.version, SKILLS_PER_COMPUTER_SINCE)} copies={copiesAt(action.computer.id)}
       canSync={!isOlder(known.find(computer => computer.id === action.computer.id)?.version, SKILLS_SYNC_SINCE)}
-      others={known.filter(computer => computer.id !== action.computer.id).map(({ id, name, ready, version }) => ({ id, name, ...(!ready ? { note: "offline, gets it later" } : isOlder(version, SKILLS_SYNC_SINCE) && { note: `needs ftown ${SKILLS_SYNC_SINCE}` }) }))}
+      others={known.filter(computer => computer.id !== action.computer.id).map(({ id, name, ready, version }) => ({ id, name, info: heard(id)?.harnesses, copies: copiesAt(id), older: isOlder(version, SKILLS_PER_COMPUTER_SINCE), versionKnown: !!version, ...(!ready ? { note: "offline, gets it later" } : isOlder(version, SKILLS_SYNC_SINCE) && { note: `needs ftown ${SKILLS_SYNC_SINCE}` }) }))}
       changed={ended => { setFollow({ name: action.name, ended: !!ended }); setRounds(0); void refresh(true); }} close={() => setAction(null)} />}
   </dialog>;
 }

@@ -13,19 +13,21 @@ import { SKILL_FOLDERS, accountDirs, skillRoots, type SkillHarness } from './ski
 import { copyTree, fingerprint, readTree, SkillRefused, type SkillTree } from './skill-tree.js';
 import { fitting, writeRecord, backupFolder, isOwnLink, journalPath, readJournal, readRecord, recordPath, sharedFolder, skillNameSchema, syncFolder, syncedAs, unfinishedPaths, writeJson,
   type ChangeStep, type Journal, type SharedEntry, type SharedRecord, type SyncedEntry } from './shared-skills-record.js';
-import { plainText, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillReader } from './skills-protocol.js';
+import { z } from 'zod';
+import { plainText, skillAllowedSchema, SKILL_CLEAN_CHOICES, SKILL_PATH_CHARS, type SkillCleanChoice, type SkillChange, type SkillBackupsAnswer, type SkillChangeAnswer, type SkillCleanAnswer, type SkillChangeRequest, type SkillChoice, type SkillDiffAnswer, type SkillInventory, type SkillAllowed, type SkillReader, skillPerComputerSchema } from './skills-protocol.js';
+import { allowedHere, allowedOf, choiceOfVersion, chosenReach, knownReach, marker, markerIn, NotOnList, oldChoice, oldLists, perComputer, reachesAccount, sameAllowed, withLater, withReach, readReach, type Numbered, type Reach } from './skill-reach.js';
 import { backupNames, backupPath, backupsOf, deletedPlaces } from './skill-backups.js';
 import { cleaningFolder, deleteMoved, foldName, insideAnyCase, moveOut, planCleanup } from './skill-cleanup.js';
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
-import { compareCounters, countedMarks, decide, isFor, joinMarks, joinVersions, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
+import { chosenOf, compareCounters, contains, countedMarks, decide, forked, isFor, isHidden, isUnnamed, joinCounters, joinMarks, joinVersions, keptSettings, namedAs, namedIn, type HeldVersion, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
 
 export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'> {
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
   /** Called when folders may have changed. */ onChange?: () => void;
   /** How long to wait for a change by another process. */ lockMs?: number;
-  /** How long an edit must rest before it goes to other computers. */ settleMs?: number; /** How long the answer of a clean-up waits for the deleting. */ freeMs?: number; now?: () => number;
+  /** How long an edit must rest before it goes to other computers. */ settleMs?: number; /** Tests: this computer still has an ftown before 0.30.142, with its rule for links and without what its record did not know. */ older?: () => boolean; /** How long the answer of a clean-up waits for the deleting. */ freeMs?: number; now?: () => number;
 }
 export interface SkillSharing {
   /** Everything but `clean`, which needs to know what other computers say. */
@@ -47,12 +49,14 @@ export interface SharedSync {
   /** The versions this computer has. An edit counts once it was the same in two looks some time apart, with `now` right away, and with `look` never: that writes nothing. */
   current(edits?: 'settled' | 'now' | 'look'): Promise<Pick<SkillListing, 'place' | 'problems'> & { skills: OwnVersion[] }>;
   /** Before what another computer says is believed: when it knows higher numbers of this one, the record here is an old one, and these numbers must not be used again. */
-  heard(skills: SkillVersion[], /** Other bridges that use this home folder: their numbers are numbers of this record, too. */ mates?: readonly string[]): Promise<void>;
+  heard(skills: SkillVersion[], /** Other bridges that use this home folder: their numbers are numbers of this record, too. */ mates?: readonly string[], /** Choices for each computer that may be the lost one of a skill here. */ passed?: ReadonlyMap<string, readonly Reach[]>): Promise<void>;
+  /** The other bridges that use this home folder, and the ones that were found to use another one: all of a home have one choice of accounts. */
+  home(mates: readonly string[], apart: readonly string[]): Promise<void>;
   take(from: string, theirs: SkillVersion, files: SkillTree | null): Promise<Taken>;
   /** For the computer `to`, if the skill is for it. */ pack(name: string, hash: string, to: string): Promise<Buffer>;
   pick(request: SkillChangeRequest, picked: Picked): Promise<SkillChangeAnswer>;
   compare(name: string, theirs: SkillTree, where: string): Promise<SkillDiffAnswer>;
-  /** The scripts the last version of each synced skill added or changed here. */ details(): Promise<Map<string, string[]>>;
+  /** Of each synced skill: the scripts that its last version added or changed here, and the links ftown made. */ details(): Promise<Map<string, { brought: string[]; links: string[] }>>;
 }
 
 /** A path to change: `path` as the harness knows it, `work` with the links of its parent folders resolved. */
@@ -90,21 +94,28 @@ async function lock(home: string, waitMs: number): Promise<DatabaseSync> {
   }
 }
 
+/** Setup runs without knowing which computer this is; the record does. */
+export const SETUP = 'setup';
 const OWN_DISK = (folder: string) => `${folder} is a disk or mount of its own, so a skill in it cannot be exchanged in one step`;
 const DIFFERENT = 'its content is different';
+const KEPT = 'nobody who reads it was chosen, but the link was kept when that was said; it goes when you choose again who gets it';
 /** Two looks at an edit are one round apart, and a round may come a little early. */
 const SETTLE_MS = 25_000;
 /** Kept forever, each a few hundred bytes. */
 const MAX_SYNCED = 1_000;
 export const versionOf = (name: string, entry: SyncedEntry): SkillVersion => versionSchema.parse({ ...entry, name });
-interface How { mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
+/** For whom a skill is. `reach`: with a choice for each computer; `allowed`: for a skill on this computer alone, when the lists cannot say it. */
+interface Settings { harnesses: SkillChoice; accounts: SkillChoice; reach?: Reach; allowed?: SkillAllowed }
+/** In a plan, before anything is counted. */
+const UNCOUNTED: Numbered = { key: 'plan', n: 1 };
+interface How { /** With another computer's version: its choice was said with a plan that names what goes, and the links here do not follow it yet. `older`: said on an ftown before 0.30.142, so what goes is what that one takes. */ takes?: boolean | 'older'; /** The present files and settings: only the links are put right. */ relink?: true; /** For whom it is after the user answered a question. */ settled?: ReturnType<typeof keptSettings> & { /** An answer names the computers it was asked for. */ names: string[][] }; mode: 'user' | /** Setup: only adds links. */ 'later' | /** Another computer's version: leaves alone what the user changed here. */ 'synced'; tree?: SkillTree; over?: SkillVersion[]; sync?: SyncedEntry; keepLinks?: boolean }
 const SOURCE_REASON = { ftown: 'is part of ftown, which updates it', plugin: 'comes from a plugin, which manages it', 'claude.ai': 'comes from claude.ai, which manages it',
   project: 'belongs to a project and is shared with that project', system: 'was installed by an administrator' } as const;
 const DELETE_WHERE = { ftown: 'Every setup puts it back', plugin: 'Remove or turn off the plugin in its harness', 'claude.ai': 'Turn it off in the settings of claude.ai',
   project: 'Delete it in that project', system: 'Only an administrator can delete it' } as const;
 
 export function createSkillSharing(options: SharingOptions): SkillSharing {
-  const { bridgeId, home = homedir(), env = process.env, checkpoint = () => {}, onChange = () => {}, lockMs = 10_000, settleMs = SETTLE_MS, freeMs = 3_000, now: clock = Date.now } = options;
+  const { bridgeId, home = homedir(), env = process.env, checkpoint = () => {}, onChange = () => {}, lockMs = 10_000, settleMs = SETTLE_MS, older = () => false, freeMs = 3_000, now: clock = Date.now } = options;
   const dirs = { home, env, platform: process.platform };
   const shown = (path: string) => plainText(within(home, path) ? '~' + path.slice(home.length) : path, SKILL_PATH_CHARS);
   let busy = 0;
@@ -299,27 +310,36 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   const recordedAs = (view: View, name: string): SharedEntry | undefined => Object.hasOwn(view.record.skills, name) ? view.record.skills[name] : undefined;
 
   /** Whether the chosen harnesses and accounts include this reader completely. */
-  const chosen = (reader: { harness: string; accounts?: string[] }, harnesses: SkillChoice, accounts: SkillChoice) =>
-    (harnesses === 'all' || harnesses.includes(reader.harness)) && (!reader.accounts || accounts === 'all' || reader.accounts.every(id => accounts.includes(id)));
+  const chosen = (reader: { harness: string; accounts?: string[] }, allowed: SkillAllowed) =>
+    reachesAccount(allowed, reader.harness) && (!reader.accounts || reader.accounts.every(id => reachesAccount(allowed, reader.harness, id)));
+  const partly = (reader: { harness: string; accounts?: string[] }, allowed: SkillAllowed) =>
+    reachesAccount(allowed, reader.harness) && (!reader.accounts || reader.accounts.some(id => reachesAccount(allowed, reader.harness, id)));
+  /** What these settings mean on this computer; undefined when that is not known here: then its links stay as they are. */
+  function allowedBy(record: SharedRecord, settings: Settings): SkillAllowed | undefined {
+    const choice = choiceOfVersion(settings);
+    if (choice.kind === 'plain') return settings.allowed ?? allowedOf(settings);
+    return choice.kind === 'known' && (record.here?.length || bridgeId !== SETUP) ? allowedHere(choice.reach, [...record.here ?? [], bridgeId]) : undefined;
+  }
 
   /** Harnesses that count as present: their program was found, or the user registered an account for them. */
   const present = (view: View) => view.inventory.harnesses.filter(({ installed, accounts }) => installed || (accounts?.length ?? 0) > 1);
 
   /** The folders that get a link: the folder most harnesses share when all its readers are chosen, otherwise each harness's own. */
-  async function targets(view: View, harnesses: SkillChoice, accounts: SkillChoice): Promise<Target[]> {
+  async function targets(view: View, allowed: SkillAllowed): Promise<Target[]> {
+    const { harnesses } = allowed;
     const agents = join(home, '.agents', 'skills');
     const roots = new Set<string>();
     const here = present(view).filter(harness => harness.known);
     const wanted = harnesses === 'all' ? here.map(harness => harness.id) : harnesses;
     const readsAgents = (id: string) => SKILL_FOLDERS[id as SkillHarness]?.user(dirs).includes(agents) ?? false;
     const wide = here.filter(harness => readsAgents(harness.id)).every(({ id, accounts: own }) =>
-      chosen({ harness: id, ...(own && { accounts: own.map(account => account.id) }) }, harnesses, accounts));
+      chosen({ harness: id, ...(own && { accounts: own.map(account => account.id) }) }, allowed));
     for (const id of wanted) {
       const folders = SKILL_FOLDERS[id as SkillHarness];
       if (!folders) continue;
       if (wide && readsAgents(id)) roots.add(agents);
       else if (folders.account) {
-        for (const { account, dir } of accountDirs(folders.account.harness, dirs, view.accounts)) if (accounts === 'all' || accounts.includes(account)) roots.add(join(dir, 'skills'));
+        for (const { account, dir } of accountDirs(folders.account.harness, dirs, view.accounts)) if (reachesAccount(allowed, id, account)) roots.add(join(dir, 'skills'));
       } else roots.add(folders.user(dirs)[0]);
     }
     const found = new Map<string, Target>();
@@ -408,15 +428,22 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const entry = recordedAs(view, name);
     const alike = [...Object.keys(view.record.skills), ...await readdir(sharedFolder(home)).catch(() => [])].find(other => other !== name && other.normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase());
     if (!entry && alike) throw new SkillRefused(`${alike} is shared already, and some disks take ${name} for the same name. Rename one of them first`);
-    const harnesses = request.harnesses ?? entry?.harnesses ?? 'all';
-    const accounts = request.accounts ?? entry?.accounts ?? 'all';
+    const synced = syncedAs(view.record, name);
+    const settings = settingsOf(view.record, request, how);
+    const { harnesses, accounts } = settings(UNCOUNTED), allowed = allowedBy(view.record, settings(UNCOUNTED));
     // A harness or account another computer chose may not exist here.
-    for (const id of harnesses === 'all' || mode === 'synced' ? [] : harnesses) {
+    const earlier = allowedBy(view.record, presentSettings(view.record, name));
+    const named = mode === 'user' && !how.settled ? request.chosen ? request.chosen.on.find(({ for: ids }) => ids.some(id => id === bridgeId || view.record.here?.includes(id)))?.choice ?? undefined : request.harnesses || request.accounts || !entry ? allowedOf({ harnesses, accounts }) : undefined : undefined;
+    for (const id of !named || named.harnesses === 'all' ? [] : named.harnesses) {
       if (!Object.hasOwn(SKILL_FOLDERS, id)) throw new SkillRefused(`Unknown harness ${id}`);
       if (!SKILL_FOLDERS[id as SkillHarness]) throw new SkillRefused(`Which folder ${id} reads skills from is not known, so it cannot get this one`);
     }
-    const ids = new Set(view.inventory.harnesses.flatMap(harness => harness.accounts?.map(account => account.id) ?? []));
-    for (const id of accounts === 'all' || mode === 'synced' ? [] : accounts) if (!ids.has(id)) throw new SkillRefused(`Unknown account ${id}; see ftown accounts list`);
+    const idsOf = (harness?: string) => new Set(view.inventory.harnesses.flatMap(item => harness === undefined || item.id === harness ? item.accounts?.map(account => account.id) ?? [] : []));
+    for (const harness of ['claude', 'codex'] as const) {
+      const list = named && reachesAccount(named, harness) ? named.accounts[harness] : undefined, other = named?.accounts[harness === 'claude' ? 'codex' : 'claude'];
+      // One that was chosen before and is gone since stays in the choice, and one of another computer when the same is said once more.
+      for (const id of !list || list === 'all' ? [] : list) if (!(Array.isArray(other) && other.includes(id) ? idsOf() : idsOf(harness)).has(id) && !(earlier && (request.chosen || sameAllowed(named!, earlier)) && earlier.accounts[harness]?.includes(id))) throw new SkillRefused(`Unknown account ${id}; see ftown accounts list`);
+    }
 
     const copies = await placesOf(view, name);
     const own = view.canonical(name);
@@ -432,8 +459,12 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const known = view.located.find(item => item.real === tree!.root)?.skill.name ?? await nameIn(tree!.root);
     if (known !== name) throw new SkillRefused(known ? `The skill in ${shown(real!)} is named ${known}, not ${name}` : `The name in SKILL.md of ${shown(real!)} cannot be read`);
 
-    const folders = await targets(view, harnesses, accounts);
-    if (!folders.length) throw new SkillRefused('No harness was found that could read it');
+    // A link of somebody who was not chosen goes only by a choice that was said with a plan which names it. An edit alone never takes one.
+    const takes = older() ? 'older' : (mode === 'user' ? isSaid(request, how, entry) || (!!how.settled && goesBy(synced, how.settled.settings)) : how.takes ?? false);
+    const folders = allowed ? await targets(view, allowed) : [];
+    const sharedWith = computersFor(synced, request, how.over ?? []);
+    // On another computer it can still be for somebody, and here for nobody.
+    if (allowed && !folders.length) { if (mode === 'user' && sharedWith === 'here' && synced?.state !== 'shared') throw new SkillRefused('No harness was found that could read it'); answer.noneHere = true; }
     const installed = new Set(present(view).map(harness => harness.id));
     const linkText = (work: string) => relative(dirname(work), own);
     const steps: ChangeStep[] = [];
@@ -463,15 +494,23 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       links.push({ path: work, target });
     };
 
-    for (const copy of copies) {
+    // Not known who gets it here: nothing is added, and nothing is taken away.
+    if (!allowed) links.push(...recorded.values());
+    for (const copy of allowed ? copies : []) {
       const isTarget = folders.some(folder => folder.work === dirname(copy.work));
       const readers = copy.readers.filter(reader => installed.has(reader.harness));
-      const inScope = isTarget || (readers.length > 0 && readers.every(reader => chosen(reader, harnesses, accounts)));
+      const inScope = isTarget || (readers.length > 0 && readers.every(reader => chosen(reader, allowed!)));
       const linked = await isOwnLink(copy.work, linkText(copy.work));
       if (linked) { if (inScope) await put(copy.path, copy.work); continue; }
       const equal = copy.skill.skill.hash === tree!.hash;
       if (copy.through) left(copy.path, 'it is reached through a link you made, so ftown does not change it');
-      else if (!inScope) { if (!equal || readers.length) left(copy.path, equal ? 'its harnesses were not chosen' : 'its harnesses were not chosen; its content differs'); }
+      else if (!inScope && request.move && readers.length && !readers.some(reader => partly(reader, allowed!))) {
+        steps.push({ path: copy.work, aside: view.hold(copy.work), old: { backup: `${steps.length}-${basename(copy.work)}` } });
+        answer.steps.push({ path: shown(copy.path), to: 'nothing', was: await wasOf(copy.work), note: ['not chosen', ...equal ? [] : [DIFFERENT]].join('; ') });
+      } else if (!inScope) {
+        const why = readers.some(reader => partly(reader, allowed!)) ? 'not everybody who reads this folder was chosen' : readers.some(reader => reachesAccount(allowed!, reader.harness)) ? 'this account was not chosen' : 'its harnesses were not chosen';
+        if (!equal || readers.length) left(copy.path, equal ? why : `${why}; its content differs`);
+      }
       else if (later && recorded.has(copy.work)) { links.push(recorded.get(copy.work)!); left(copy.path, 'the link of ftown was changed'); }
       else if (later && !equal) left(copy.path, 'its content differs; share the skill again to pick one');
       else {
@@ -508,42 +547,113 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       for (const root of skillRoots(dirs, view.accounts)) if (await workPath(join(root.path, 'x')).then(dirname) === folder) mergeReaders(found, structuredClone(root.readers));
       return found;
     };
-    for (const link of recorded.values()) {
+    for (const link of allowed ? recorded.values() : []) {
       if (wanted.includes(link.path) || links.some(other => other.path === link.path)) continue;
       if (mode === 'later' || how.keepLinks) { links.push(link); continue; }
       if (!await isOwnLink(link.path, link.target)) { if (await exists(link.path)) left(link.path, 'the link of ftown was changed'); continue; }
       const readers = await readersAt(dirname(link.path));
-      const wants = readers.filter(reader => chosen(reader, harnesses, accounts));
-      // Its program may only be missing from the PATH of whoever asks: the harness must not lose the skill for that.
-      if (wants.length && !wants.some(reader => installed.has(reader.harness))) {
+      const wants = readers.filter(reader => chosen(reader, allowed!));
+      // Its program may only be missing from the PATH of whoever asks: the harness must not lose the skill for that. But not at the
+      // cost of one that is here, reads the same folder and was not chosen.
+      if (wants.length && !(takes === 'older' ? wants : readers).some(reader => installed.has(reader.harness))) {
         links.push(link);
         left(link.path, 'no harness that reads this folder was found; the link stays');
         continue;
       }
+      if (!takes) { links.push(link); left(link.path, KEPT); continue; }
       steps.push({ path: link.path, aside: view.hold(link.path), old: { own: link.target } });
-      answer.steps.push({ path: shown(link.path), to: 'nothing', was: 'own-link', note: wants.length ? `${wants.map(reader => reader.harness).join(', ')} gets it from another folder` : 'not chosen' });
+      answer.steps.push({ path: shown(link.path), to: 'nothing', was: 'own-link', note: wants.some(reader => installed.has(reader.harness)) ? `${wants.filter(reader => installed.has(reader.harness)).map(reader => reader.harness).join(', ')} gets it from another folder` : 'not chosen' });
     }
     const reached = new Set([...copies.filter(copy => wanted.includes(copy.work)).flatMap(copy => copy.readers.map(reader => reader.harness)),
       ...folders.flatMap(folder => readersOfFolder(folder.root))]);
-    answer.alsoRead = [...reached].filter(id => installed.has(id) && harnesses !== 'all' && !harnesses.includes(id)).sort();
-    const synced = syncedAs(view.record, name);
-    const sync = how.sync ?? (mode === 'later' ? synced : sharedSync(view, request, tree!, harnesses, accounts, how.over ?? [], restored));
+    answer.alsoRead = [...reached].filter(id => installed.has(id) && allowed && !reachesAccount(allowed, id)).sort();
+    const sync = how.sync ?? (mode === 'later' ? synced : sharedSync(view, request, tree!, settings, how, restored));
     const computersOf = (value: SyncedEntry | undefined) => value?.state === 'shared' ? value.computers : null;
-    if (computersOf(sync) || computersOf(synced)) answer.sync = { computers: computersOf(sync), before: computersOf(synced), everywhere: false };
-    answer.nothing = !steps.length && !!entry && sameChoice(entry.harnesses, harnesses) && sameChoice(entry.accounts, accounts) && entry.hash === tree!.hash && sync === synced;
+    if (computersOf(sync) || computersOf(synced)) answer.sync = { computers: computersOf(sync), before: computersOf(synced), everywhere: false,
+      // An earlier ftown left links to some who were not chosen: with a choice that is said anew they go, on every computer.
+      ...(mode === 'user' && takes && synced && sync !== synced && isUnnamed(synced) && sync && namedIn(sync) && { kept: true as const }) };
+    // Counted now: with the number, the lists name the choice for each computer.
+    const last = sync?.state === 'shared' ? settingsIn(sync) : settings(UNCOUNTED);
+    if (allowed) { const reach = knownReach(last); answer.goesTo = skillPerComputerSchema.parse(reach ? perComputer(reach) : { rest: allowed, on: [] }); }
+    answer.nothing = !steps.length && !!entry && sameChoice(entry.harnesses, last.harnesses) && sameChoice(entry.accounts, last.accounts) && isDeepStrictEqual(entry.allowed, last.allowed) && entry.hash === tree!.hash && sync === synced;
     await writable(steps);
     const seen = await Promise.all(steps.map(step => fingerprint(step.path)));
-    answer.digest = digestOf([name, harnesses, accounts, how.tree ? null : tree!.root, syncHash(tree!), steps, links, seen, sync && [sync.state, sync === synced, sync.computers, synced?.version, how.over?.map(other => other.version)]]);
+    answer.digest = digestOf([name, harnesses, accounts, allowed, how.tree ? null : tree!.root, syncHash(tree!), steps, links, seen, sync && [sync.state, sync === synced, sync.computers, synced?.version, how.over?.map(other => other.version)]]);
     return { answer, tree, ...(today && { present: today }), steps, seen, commit: (record, now) => {
       const before = Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
       // Setup only adds links: an edit of the shared copy stays visible as one.
-      record.skills[name] = mode === 'later' && before ? { ...before, links } : { ...before, hash: tree!.hash, harnesses, accounts, links, by: sync?.by ?? bridgeId, sharedAt: before?.sharedAt ?? now, changedAt: now };
+      const { harnesses, accounts, allowed } = last;
+      record.skills[name] = (mode === 'later' || how.relink) && before ? { ...before, links } : { ...before, hash: tree!.hash, harnesses, accounts, allowed, links, by: sync?.by ?? bridgeId, sharedAt: before?.sharedAt ?? now, changedAt: now };
       delete record.removed[name];
       if (sync) setSync(record, name, sync.at ? sync : { ...sync, at: now });
     } };
   }
 
-  function setSync(record: SharedRecord, name: string, sync: SyncedEntry): void {
+  /** Whether this request says who gets the skill, and not only what else is to change. */
+  const isSaid = ({ harnesses, accounts, chosen }: SkillChangeRequest, { settled }: How, entry: SharedEntry | undefined) => settled ? settled.answers : !entry || [harnesses, accounts, chosen].some(value => value !== undefined);
+  /** Whether the links here still have to follow the choice in `next`. */
+  const isDue = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return !!named && !(synced?.righted && contains(synced.righted, named)); };
+  /**
+   * Whether somebody chose anew on an ftown before 0.30.142: a later version that comes with other harnesses or accounts than this computer knew. An older choice
+   * with a newer edit is not later than what this computer has, so it is a question and does not come here. Its `chosen` cannot tell more:
+   * a computer in between may have filled it in from an earlier choice of the same accounts.
+   */
+  const isOlders = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>): boolean => synced?.state === 'shared' && isUnnamed({ ...next, state: 'shared' })
+    && !(sameChoice(synced.harnesses, next.harnesses) && sameChoice(synced.accounts, next.accounts));
+  const goesBy = (synced: SyncedEntry | undefined, next: Parameters<typeof isOlders>[1]): boolean | 'older' => isDue(synced, next) || (isOlders(synced, next) && 'older');
+  const rightedBy = (synced: SyncedEntry | undefined, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>) => { const named = namedIn(next); return named ? joinCounters(synced?.righted ?? {}, named) : synced?.righted; };
+  /** The present settings of a skill, or those a skill starts with. */
+  function presentSettings(record: SharedRecord, name: string): Settings {
+    const synced = syncedAs(record, name), entry = Object.hasOwn(record.skills, name) ? record.skills[name] : undefined;
+    return synced?.state === 'shared' ? settingsIn(synced) : entry ? { harnesses: entry.harnesses, accounts: entry.accounts, allowed: entry.allowed } : { harnesses: 'all', accounts: 'all' };
+  }
+  const settingsIn = ({ harnesses, accounts, reach }: SyncedEntry): Settings => ({ harnesses, accounts, reach });
+  const computersFor = (synced: SyncedEntry | undefined, request: SkillChangeRequest, over: readonly SkillVersion[]) =>
+    request.computers ?? (synced?.state === 'shared' ? synced.computers : over.find(version => version.state === 'shared')?.computers ?? 'here');
+  /** For whom it is after this change, with the number that change gets. */
+  function settingsOf(record: SharedRecord, request: SkillChangeRequest, how: How): (set: Numbered) => Settings {
+    const { name, chosen, harnesses, accounts } = request;
+    const synced = syncedAs(record, name), present = presentSettings(record, name), choice = choiceOfVersion(present);
+    if (how.sync) { const sync = how.sync; return () => settingsIn(sync); }
+    if (how.mode !== 'user') return () => present;
+    const wanted = computersFor(synced, request, how.over ?? []), alone = wanted === 'here' && synced?.state !== 'shared';
+    const listed = wanted === 'all' ? null : [...wanted === 'here' ? [] : wanted, bridgeId];
+    const list = listed ?? 'all' as const, again = !!how.over?.length;
+    const chosenFor = (from: Reach | SkillAllowed, wish: Parameters<typeof chosenReach>[1]) => (set: Numbered): Settings => {
+      const reach = chosenReach(from, wish, list, set, again);
+      if (!readReach(reach)) throw new SkillRefused('This is a choice for more computers and accounts than ftown can keep');
+      return { ...oldChoice(reach), reach };
+    };
+    if (how.settled) { const { settings, answers } = how.settled; return settings.reach && answers ? chosenFor(settings.reach, { on: how.settled.names.map(ids => ({ for: ids, choice: allowedHere(settings.reach!, ids) ?? settings.reach!.rest })) }) : () => settings; }
+    if (harnesses !== undefined || accounts !== undefined) {
+      if ((choice.kind !== 'plain' || present.allowed) && (harnesses === undefined || accounts === undefined)) throw new SkillRefused(`${name} has a choice of its own for each computer. To replace it, choose both the harnesses and the accounts`);
+      return () => ({ harnesses: harnesses ?? present.harnesses, accounts: accounts ?? present.accounts });
+    }
+    if (!chosen) {
+      if (choice.kind === 'known') return chosenFor(choice.reach, { on: [] });
+      const own = present.allowed;
+      return own && !alone ? chosenFor(own, { on: [] }) : () => present;
+    }
+    const strange = listed ? chosen.on.filter(entry => entry.choice && !entry.for.some(id => listed.includes(id) || record.here?.includes(id))) : [];
+    if (strange.length) throw new NotOnList(name, strange.map(entry => entry.for));
+    const others = chosen.rest ?? chosen.later;
+    if (choice.kind === 'lost' && !others) throw new SkillRefused(`It is not known who gets ${name}. Choose for every computer`);
+    const from = choice.kind === 'known' ? choice.reach : choice.kind === 'lost' ? others! : present.allowed ?? allowedOf(present);
+    const wish = withLater(from, chosen, (request.places ?? [[bridgeId]]).filter(ids => !listed || ids.some(id => listed.includes(id))));
+    if (!alone) return chosenFor(from, wish);
+    const allowed = allowedHere(chosenReach(from, wish, list, UNCOUNTED), [...record.here ?? [], bridgeId]);
+    if (!allowed) throw new SkillRefused('Two different choices were made for this computer');
+    const lists = oldLists([allowed]);
+    return () => ({ ...lists, ...(!sameAllowed(allowed, allowedOf(lists)) && { allowed }) });
+  }
+
+  const isFirst = (synced: SyncedEntry): boolean => choiceOfVersion(synced).kind === 'lost' && synced.first === markerIn(synced.accounts);
+  function setSync(record: SharedRecord, name: string, next: SyncedEntry): void {
+    const old = record.sync && Object.hasOwn(record.sync, name) ? record.sync[name] : undefined, reach = knownReach(next), earlier = old && knownReach(old);
+    const before = [...earlier && !(reach && marker(reach) === marker(earlier)) ? [earlier] : [], ...old?.before ?? []].slice(0, 10);
+    // `filled` is noted only of the version of another computer. Taken over with it, this one would not know its own choice.
+    const { reach: _reach, before: _before, filled: _filled, first, ...plain } = next as SyncedEntry & Pick<SkillVersion, 'filled'>, sync: SyncedEntry = { ...plain, ...(first && isFirst(next) && { first }), ...(reach && { reach }), ...(before.length > 0 && { before }) };
+    if (older()) for (const key of ['reach', 'before', 'first', 'chosen', 'named', 'righted'] as const) delete sync[key];
     (record.sync ??= {})[name] = sync;
     record.place ??= { id: randomUUID(), seen: [bridgeId] };
   }
@@ -560,9 +670,9 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   /** With the retired keys. Once a version was counted under a present one, by any bridge of this home, only who has seen that version can be newer than it. */
   const ownVersion = (name: string, synced: SyncedEntry): OwnVersion => {
     const anew = Object.values(synced.keys ?? {}).some(key => synced.version[key]);
-    return { ...versionOf(name, synced), ...(synced.retired && (anew ? { retired: synced.retired } : { stale: synced.retired })), ...(synced.state === 'out' && synced.off && { off: synced.off }) };
+    return { ...versionOf(name, synced), ...(synced.before && { before: synced.before }), ...(synced.retired && (anew ? { retired: synced.retired } : { stale: synced.retired })), ...(synced.state === 'out' && synced.off && { off: synced.off }) };
   };
-  async function heard(skills: SkillVersion[], mates: readonly string[] = []): Promise<void> {
+  async function heard(skills: SkillVersion[], mates: readonly string[] = [], passed: ReadonlyMap<string, readonly Reach[]> = new Map()): Promise<void> {
     const ids = [bridgeId, ...mates];
     /** Keys of this computer that they count higher than the record here, and that it does not know as retired. */
     const old = (record: SharedRecord) => skills.flatMap(({ name, version }) => {
@@ -575,10 +685,20 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       const synced = theirs.marks && syncedAs(record, theirs.name);
       if (!synced || synced.state !== theirs.state || synced.hash !== theirs.hash || compareCounters(synced.version, theirs.version) !== 'equal' || !sameSettings(versionOf(theirs.name, synced), theirs)) return [];
       const marks = joinMarks(synced.version, synced.marks, theirs.marks);
-      return isDeepStrictEqual(marks, synced.marks) ? [] : [{ name: theirs.name, marks }];
+      // One in the middle can have dropped that a person said it with a plan: then the links here did not follow yet.
+      const named = namedIn(versionOf(theirs.name, synced)) || !namedIn(theirs) ? synced.named : theirs.named;
+      return isDeepStrictEqual([marks, named], [synced.marks, synced.named]) ? [] : [{ name: theirs.name, marks, named }];
     });
+    /** The choice for each computer that got lost on the way here. */
+    const found = (record: SharedRecord) => [...new Set(skills.map(({ name }) => name))].flatMap(name => {
+      const synced = syncedAs(record, name);
+      if (synced?.state !== 'shared' || choiceOfVersion(synced).kind !== 'lost') return [];
+      const { reach } = withReach(synced, [...synced.before ?? [], ...skills.flatMap(theirs => theirs.name === name ? knownReach(theirs) : []), ...passed.get(name) ?? []]);
+      return reach && !unsaid.has(unsaidAs(name, reach)) ? [{ name, reach }] : [];
+    });
+    const unsaidAs = (name: string, reach: Reach) => JSON.stringify([name, marker(reach), [...ids].sort()]);
     const before = await readRecord(home);
-    if (!old(before).length && !more(before).length) return;
+    if (!old(before).length && !more(before).length && !found(before).length) return;
     await exclusively(async () => {
       await recover();
       const record = await readRecord(home);
@@ -588,32 +708,95 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         const next = Object.values(synced.keys ?? {}).some(key => synced.version[key] && !Object.hasOwn(version, key)) ? synced : renewed(synced);
         setSync(record, name, { ...next, retired: [...new Set([...next.retired ?? [], ...higher])].slice(-100) });
       }
-      for (const { name, marks } of more(record)) setSync(record, name, { ...record.sync![name], marks });
+      const later = more(record);
+      for (const { name, marks, named } of later) setSync(record, name, { ...record.sync![name], marks, named });
+      const names: Array<{ name: string; reach: Reach }> = [];
+      for (const one of found(record)) if (await isUnsaid(record, one.name, one.reach, ids)) unsaid.add(unsaidAs(one.name, one.reach)); else names.push(one);
+      for (const { name, reach } of names) setSync(record, name, { ...record.sync![name], reach });
       await writeRecord(home, record);
+      await relink([...new Set([...names, ...later.filter(({ name }) => isDue(record.sync![name], record.sync![name]))].map(({ name }) => name))]);
+    });
+  }
+  /** Found choices that stay out of the record, so that this is not looked at in every exchange. */
+  const unsaid = new Set<string>();
+  /**
+   * The last place where a choice of another computer changes links here. One that was made only for computers added later, and does not name this
+   * one, would take the skill from somebody, or give it to somebody, without a word: whoever made it did not know that this computer has the skill.
+   * It stays unknown here then, in the record too, until a person chooses. decide() asks earlier, wherever it can see the choice.
+   */
+  async function isUnsaid(record: SharedRecord, name: string, reach: Reach, ids: readonly string[]): Promise<boolean> {
+    const synced = record.sync![name], here = [...record.here ?? [], ...ids];
+    if (!reach.later || isFirst(synced) || reach.on.some(entry => entry.for.some(id => here.includes(id)))) return false;
+    try {
+      const view = await look(), own = view.canonical(name);
+      if (!await exists(own)) return true;
+      return (await planShare(view, { action: 'share', name }, { mode: 'synced', relink: true, takes: true, tree: await readTree(own, false), sync: { ...synced, reach } })).steps.length > 0;
+    } catch (error) { if (error instanceof SkillRefused) return true; throw error; }
+  }
+  /** Whether a person said who gets it here: by name, or for everybody. */
+  const isSaidFor = (record: SharedRecord, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach' | 'named'>): boolean => {
+    const reach = knownReach(next), here = [...record.here ?? [], bridgeId];
+    return reach ? !reach.later || reach.on.some(entry => entry.for.some(id => here.includes(id))) : !!namedIn(next);
+  };
+  /** The same choice with other files: where nobody said who gets the skill here, it stays unknown, and no link changes. */
+  async function stillUnsaid(record: SharedRecord, name: string, next: Pick<SkillVersion, 'harnesses' | 'accounts' | 'reach'>): Promise<boolean> {
+    const synced = syncedAs(record, name), reach = knownReach(next);
+    return !!reach && synced?.state === 'shared' && choiceOfVersion(synced).kind === 'lost' && markerIn(synced.accounts) === marker(reach) && isUnsaid(record, name, reach, [bridgeId]);
+  }
+  /** Puts the links right after it became known who gets these skills here. What cannot be done now is tried again with the next change. */
+  async function relink(names: readonly string[], moved = false): Promise<void> {
+    for (const name of names) try {
+      const view = await look(), own = view.canonical(name), synced = syncedAs(view.record, name);
+      if (synced?.state !== 'shared' || !await exists(own)) continue;
+      const sync = { ...synced, righted: rightedBy(synced, synced) };
+      const plan = await planShare(view, { action: 'share', name }, { mode: 'synced', relink: true, takes: moved || isDue(synced, synced), tree: await readTree(own, false), sync });
+      if (plan.steps.length) await carryOut('share', name, plan);
+      else if (!isDeepStrictEqual(sync.righted, synced.righted)) { setSync(view.record, name, sync); await writeRecord(home, view.record); }
+    } catch (error) { if (!(error instanceof SkillRefused)) throw error; }
+  }
+  async function homeOf(mates: readonly string[], apart: readonly string[]): Promise<void> {
+    if (!await exists(recordPath(home))) return;
+    const here = ({ here: known = [] }: SharedRecord) => [...new Set([...known, bridgeId, ...mates])].filter(id => id === bridgeId || !apart.includes(id)).sort();
+    const isKnown = (record: SharedRecord) => isDeepStrictEqual(record.here, here(record));
+    if (isKnown(await readRecord(home))) return;
+    await exclusively(async () => {
+      await recover();
+      const record = await readRecord(home);
+      if (isKnown(record)) return;
+      record.here = here(record);
+      await writeRecord(home, record);
+      await relink(Object.entries(record.sync ?? {}).flatMap(([name, synced]) => synced.state === 'shared' && knownReach(synced) ? [name] : []), true);
     });
   }
   /**
    * The version a share by the user makes; the present one when nothing about it changes. `restored`: the user chose an
    * earlier version. That is an edit, also when its files are those of the synced version and only an edit in between is undone.
    */
-  function sharedSync(view: View, request: SkillChangeRequest, tree: SkillTree, harnesses: SkillChoice, accounts: SkillChoice, over: SkillVersion[], restored: boolean): SyncedEntry | undefined {
+  function sharedSync(view: View, request: SkillChangeRequest, tree: SkillTree, settings: (set: Numbered) => Settings, { over = [], settled }: How, restored: boolean): SyncedEntry | undefined {
     const synced = syncedAs(view.record, request.name);
     const active = synced?.state === 'shared';
-    const wanted = request.computers ?? (active ? synced.computers : over.find(version => version.state === 'shared')?.computers ?? 'here');
+    const wanted = computersFor(synced, request, over);
     if (wanted === 'here' && !active) return synced;
     if (!synced && Object.keys(view.record.sync ?? {}).length >= MAX_SYNCED) throw new SkillRefused(`More than ${MAX_SYNCED.toLocaleString('en')} skills were synced from this computer; ftown cannot follow more`);
     const computers = wanted === 'all' ? wanted : [...new Set([...wanted === 'here' ? [] : wanted, bridgeId])].sort();
     const hash = syncHash(tree);
-    if (active && !over.length && !restored && synced.hash === hash && sameChoice(synced.computers, computers) && sameChoice(synced.harnesses, harnesses) && sameChoice(synced.accounts, accounts)) return synced;
+    const { harnesses: before, accounts: were } = settings(UNCOUNTED);
+    const said = isSaid(request, { mode: 'user', settled }, recordedAs(view, request.name));
+    // The same again, but nobody has said it with a plan that names what goes: links of others can still be there, here and on other computers.
+    const renews = !older() && active && said && isUnnamed(synced);
+    if (active && !over.length && !restored && synced.hash === hash && sameChoice(synced.computers, computers) && sameChoice(synced.harnesses, before) && sameChoice(synced.accounts, were) && !renews) return synced;
     const scripts = scriptsOf(tree);
     // It must not claim the files of the version that ended the syncing here; numbers of its old key may be in use without its knowing.
     const ended = synced?.state === 'out' || synced?.state === 'stopped';
     const files = ended ? synced.base ?? { version: {}, hash: '' } : synced && { version: synced.edited, hash: synced.hash };
     const next = counted(ended ? { ...renewed(synced), version: files!.version } : synced, ...over.map(version => version.version));
+    const key = next.keys![bridgeId], { harnesses, accounts, reach } = settings({ key, n: next.version[key] });
     // Also after leaving or an end: one that was away then may still sync the earlier version.
     const former = formerOf(synced, over);
+    const version = { harnesses, accounts, reach, named: settled && !settled.answers ? settled.settings.named : said ? namedAs({ [key]: next.version[key] }, { harnesses, accounts }) : synced?.named };
     return fitting(marked({ ...synced, ...next, former, state: 'shared' as const, edited: files && !over.length && !restored && files.hash === hash ? files.version : next.version, base: undefined, start: active ? synced.start : next.version,
-      hash, content: tree.hash, computers, harnesses, accounts,
+      hash, content: tree.hash, computers, ...version, righted: said || settled ? rightedBy(synced, version) : synced?.righted, chosen: settled && !settled.answers ? settled.settings.chosen
+        : active && !over.length && !renews && sameChoice(synced.computers, computers) && sameChoice(synced.harnesses, harnesses) && sameChoice(synced.accounts, accounts) ? chosenOf(versionOf(request.name, synced)) : { [key]: next.version[key] },
       by: bridgeId, at: 0, scripts, brought: synced ? newScripts(synced.scripts, scripts) : [] }, over));
   }
   const readersOfFolder = (root: string): string[] => Object.entries(SKILL_FOLDERS).flatMap(([id, folders]) => folders?.user(dirs).some(path => resolve(path) === resolve(root)) ? [id] : []);
@@ -764,12 +947,28 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   async function planPick(view: View, request: SkillChangeRequest, { over, on, theirs, tree }: Picked): Promise<Plan> {
     const { name } = request;
+    const synced = syncedAs(view.record, name), mine = synced && versionOf(name, synced);
+    // Said anew, not one of the two: it is chosen like any other, and is newer than all of them.
+    const anew = request.chosen !== undefined || request.computers !== undefined || request.harnesses !== undefined || request.accounts !== undefined;
+    const held = over.map((version, index) => ({ version, id: on[index] })), own = mine && { version: mine, id: bridgeId }, there = held.find(({ version }) => version === theirs);
+    const kept = there ? keptSettings(there, [...own ? [own] : [], ...held.filter(other => other !== there)]) : own?.version.state === 'shared' && !anew ? keptSettings(own, held) : undefined;
+    // Nobody can agree to a choice that is not known: then it is the one that is, and the plan names what every computer gets by it.
+    const isLost = ({ version }: HeldVersion) => !!version.filled || choiceOfVersion(version).kind === 'lost', isShared = ({ version }: HeldVersion) => version.state === 'shared' && !isHidden(version), one = there ?? own;
+    if (kept?.answers && one && isShared(one) && isLost(one)) {
+      const known = [...own ? [own] : [], ...held].filter(other => other !== one && isShared(other) && !isLost(other));
+      if (known.length) {
+        if (known.some(({ version }) => version.hash === one.version.hash) || !known.every(({ version }) => sameSettings(version, known[0].version))) throw new SkillRefused(`It is not known who gets ${name} by the choice of ${there ? 'that computer' : 'this computer'}, so it cannot be used. Use the other one, or choose anew who gets it`);
+        kept.settings = keptSettings(known[0], []).settings;
+      } else if ([...own ? [own] : [], ...held].some(other => other !== one && isShared(other) && !sameSettings(other.version, one.version))) throw new SkillRefused(`It is not known who gets ${name} by either choice, so none of them can be used. Choose anew who gets it`);
+    }
+    if (kept && !kept.answers && await stillUnsaid(view.record, name, kept.settings)) kept.settings = { ...kept.settings, reach: undefined };
+    const settled = kept && { ...kept, names: [bridgeId, ...on].filter(id => isFor(kept.settings, id)).map(id => [id]) };
     const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over, on })
-      : theirs ? await planShare(view, { ...request, harnesses: theirs.harnesses, accounts: theirs.accounts, computers: theirs.computers === 'all' ? 'all' : theirs.computers },
-        { mode: 'user', over, tree: await withIgnored(view, name, tree!) })
+      : theirs ? await planShare(view, { ...request, computers: settled!.settings.computers },
+        { mode: 'user', over, settled, tree: await withIgnored(view, name, tree!) })
         : request.from === undefined && syncedAs(view.record, name)?.state === 'removed' && !recordedAs(view, name) && !(await placesOf(view, name)).length ? await planStayRemoved(view, name, over, on)
-          : await planShare(view, request, { mode: 'user', over });
-    if (plan.answer.sync) plan.answer.sync.picked = theirs ? 'there' : 'here';
+          : await planShare(view, settled ? { ...request, computers: settled.settings.computers } : request, { mode: 'user', over, settled });
+    if (plan.answer.sync && !anew) plan.answer.sync.picked = theirs ? 'there' : 'here';
     return plan;
   }
   /** The fetched files with what never travels, such as .git, from the copy here. */
@@ -788,6 +987,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const plan = picked ? await planPick(view, request, picked) : request.back ? await planBack(view, request.name, request.backup!) : action === 'remove' && !recordedAs(view, request.name) ? await planDelete(view, request) : action === 'share' ? await planShare(view, request.backup === undefined ? request : { ...request, from: await kept(request.name, request.backup) }) : await planEnd(view, action, request.name, { everywhere: request.everywhere });
     action = plan.answer.action;
     const answer = { ...plan.answer, ...(recovered && { recovered }), ...(waiting && { unfinished: true }) };
+    // What the plan says of other computers is part of what a person agrees to.
+    if (request.bound !== undefined) answer.digest = digestOf([answer.digest, request.bound]);
     if (request.expect === undefined || answer.conflict.length || answer.nothing) return answer;
     if (request.expect !== answer.digest) throw new SkillRefused('Something changed since this was shown. Nothing was done; look at it again');
     const { unfinished } = await carryOut(action, request.name, plan);
@@ -863,7 +1064,7 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
         if (edited !== 'now' && hash !== before) { resting.set(name, { hash, since: clock() }); problems.push(editing(name)); continue; }
         const scripts = scriptsOf(tree!), at = clock();
         const next = counted(synced);
-        setSync(record, name, marked({ ...synced, ...next, edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) }));
+        setSync(record, name, marked({ ...synced, ...next, chosen: chosenOf(versionOf(name, synced)), edited: next.version, hash, content: tree!.hash, by: bridgeId, at, scripts, brought: newScripts(synced.scripts, scripts) }));
         record.skills[name] = { ...record.skills[name], hash: tree!.hash, by: bridgeId, changedAt: at };
       }
       if (record.place && !record.place.seen.includes(bridgeId)) record.place = { ...record.place, seen: [...record.place.seen, bridgeId].slice(-100) };
@@ -873,19 +1074,20 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   }
 
   /** Makes a version of another computer the one here. Never replaces anything the user has not shared or has edited since. */
-  async function take(from: string, theirs: SkillVersion, files: SkillTree | null): Promise<Taken> {
-    const { name } = theirs;
+  async function take(from: string, sent: SkillVersion, files: SkillTree | null): Promise<Taken> {
+    const { name } = sent;
     const problem = (kind: SyncProblem['kind'], text: string): SyncProblem => ({ name, kind, text });
     const edited = problem('editing', 'It was edited on this computer; the edit is looked at first');
     const different = problem('different', 'Another skill of this name is there');
     await recover();
     const view = await look();
     const synced = syncedAs(view.record, name);
-    const mine = synced && ownVersion(name, synced);
+    const mine = synced && ownVersion(name, synced), theirs = withReach(sent, [synced?.reach, ...synced?.before ?? []]);
     const decision = decide(mine, theirs, bridgeId, from);
     if (decision !== 'take' && decision !== 'join') return 'nothing';
     // With its marks as they are, also when it has none: the own ones were made for another version, and would claim to be all there is to know.
-    const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : { ...theirs, marks: theirs.marks };
+    const { name: _name, ...target } = decision === 'join' ? joinVersions(mine!, theirs) : { ...theirs, marks: theirs.marks, reach: theirs.reach, named: theirs.named, chosen: theirs.chosen ?? (mine?.state === 'shared' && sameSettings(mine, theirs) ? chosenOf(mine) : undefined) };
+    if (target.state === 'shared' && isFor(target, bridgeId) && await stillUnsaid(view.record, name, target)) target.reach = undefined;
     fitting({ ...synced, ...target, scripts: {}, brought: [] });
     if (!synced && Object.keys(view.record.sync ?? {}).length >= MAX_SYNCED) return problem('refused', `More than ${MAX_SYNCED.toLocaleString('en')} skills are synced; ftown cannot follow more`);
     const active = mine?.state === 'shared';
@@ -920,8 +1122,8 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
       tree ??= active ? await withIgnored(view, name, files!) : files!;
       const scripts = scriptsOf(tree);
       const brought = synced?.hash === target.hash ? synced.brought : tree === files || active ? newScripts(synced?.scripts ?? {}, scripts) : [];
-      plan = await planShare(view, { action: 'share', name, harnesses: target.harnesses, accounts: target.accounts },
-        { mode: 'synced', tree, keepLinks: !active, sync: { ...synced, ...target, scripts, brought } });
+      plan = await planShare(view, { action: 'share', name },
+        { mode: 'synced', tree, takes: goesBy(synced, target), keepLinks: !active && !isSaidFor(view.record, target), sync: { ...synced, ...target, righted: rightedBy(synced, target), scripts, brought, first: !active || isFirst(synced!) ? markerIn(target.accounts) : undefined } });
     }
     // After the plan took its fingerprints: from here on an edit makes the change fail and be put back.
     for (const { path, old, aside } of plan.steps) {
@@ -935,8 +1137,9 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
 
   const sync: SharedSync = {
     heard,
+    home: homeOf,
     current,
-    details: async () => new Map(Object.entries((await readRecord(home)).sync ?? {}).map(([name, entry]) => [name, entry.brought])),
+    details: async () => { const record = await readRecord(home); return new Map(Object.entries(record.sync ?? {}).map(([name, entry]) => [name, { brought: entry.brought, links: Object.hasOwn(record.skills, name) ? record.skills[name].links.map(link => shown(link.path)) : [] }])); },
     take: (from, theirs, files) => !skillNameSchema.safeParse(theirs.name).success ? Promise.resolve({ name: theirs.name, kind: 'refused', text: 'Its name cannot be a folder name' })
       : exclusively(() => take(from, theirs, files).catch((error): SyncProblem => {
         if (error instanceof SkillRefused) return { name: theirs.name, kind: 'refused', text: error.message };
@@ -1061,24 +1264,30 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
   }
 }
 
+const chosenSchema = skillPerComputerSchema.partial({ rest: true }).extend({ later: skillAllowedSchema.optional() }).strict().refine(({ on, rest, later }) => { if (rest && later) return false; const ids = on.flatMap(entry => entry.for); return new Set(ids).size === ids.length; });
+const sawSchema = z.object({ mark: z.string().max(64).nullable(), other: z.string().max(64).optional(), shows: z.array(z.array(z.string().min(1).max(200)).min(1).max(100)).max(1_000) }).strict();
 /** Checks a request from another program or computer. */
 export function skillChangeRequest(value: unknown): SkillChangeRequest {
-  const { action, name, from, harnesses, accounts, computers, everywhere, pick, against, backup, back, copies, expect, what, before, last, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const { action, name, from, harnesses, accounts, chosen, move, computers, everywhere, pick, against, backup, back, copies, expect, what, before, last, saw, ...rest } = (value && typeof value === 'object' && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const choice = (list: unknown) => list === undefined || list === 'all' || (Array.isArray(list) && list.length > 0 && list.length <= 200 && list.every(id => typeof id === 'string' && /^[a-z0-9-]{1,32}$/.test(id)));
   const computer = (id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 200;
   if ((computers !== undefined && computers !== 'here' && computers !== 'all' && !(Array.isArray(computers) && computers.length > 0 && computers.length <= 1_000 && computers.every(computer)))
     || (everywhere !== undefined && (everywhere !== true || (action !== 'unshare' && action !== 'remove'))) || (action !== 'share' && (computers !== undefined || pick !== undefined))
     || (against !== undefined && (action !== 'diff' || !computer(against)))
-    || (pick !== undefined && (!computer(pick) || (from !== undefined && pick !== 'here') || [harnesses, accounts, computers].some(value => value !== undefined)))) throw new Error('Invalid skills request');
+    || (pick !== undefined && (!computer(pick) || (from !== undefined && pick !== 'here') || (pick !== 'here' && [harnesses, accounts, computers].some(value => value !== undefined))))) throw new Error('Invalid skills request');
   if ((back !== undefined && (back !== true || action !== 'share' || backup === undefined || [harnesses, accounts, computers].some(value => value !== undefined)))
     || (copies !== undefined && (action !== 'remove' || everywhere !== undefined || !Array.isArray(copies) || !copies.length || copies.length > 500 || !copies.every(path => typeof path === 'string' && /^(~\/|\/)/.test(path) && path.length <= 4_096 && !path.includes('\0'))))) throw new Error('Invalid skills request');
   if (action === 'clean' ? name !== '' || !SKILL_CLEAN_CHOICES.includes(what as SkillCleanChoice) || (before !== undefined && (what !== 'older' || !Number.isSafeInteger(before) || (before as number) < 0))
       || (last !== undefined && last !== 'all' && !(Array.isArray(last) && last.length <= 1_000 && last.every(name => skillNameSchema.safeParse(name).success)))
     : [what, before, last].some(value => value !== undefined)) throw new Error('Invalid skills request');
+  const seen = saw === undefined ? undefined : sawSchema.safeParse(saw).data;
+  if (saw !== undefined && (!seen || ['diff', 'backups', 'clean'].includes(action as string))) throw new Error('Invalid skills request');
+  const choices = chosen === undefined ? undefined : chosenSchema.safeParse(chosen).data;
+  if ((chosen !== undefined && (!choices || action !== 'share' || [harnesses, accounts, back].some(value => value !== undefined) || (pick !== undefined && pick !== 'here'))) || (move !== undefined && (move !== true || action !== 'share' || back !== undefined || (pick !== undefined && (pick !== 'here' || [harnesses, accounts, computers, chosen].every(value => value === undefined)))))) throw new Error('Invalid skills request');
   if (Object.keys(rest).length || !['share', 'unshare', 'remove', 'diff', 'backups', 'clean'].includes(action as string) || typeof name !== 'string'
     || (from !== undefined && (typeof from !== 'string' || !from || from.length > 4_096 || from.includes('\0')))
     || !choice(harnesses) || !choice(accounts) || (expect !== undefined && (typeof expect !== 'string' || !/^[a-f0-9]{64}$/.test(expect)))
     || (backup !== undefined && (typeof backup !== 'string' || !backup || backup.length > 400 || (action !== 'share' && action !== 'diff') || [from, against, pick].some(value => value !== undefined)))
     || (action !== 'share' && (from !== undefined || harnesses !== undefined || accounts !== undefined)) || ((action === 'diff' || action === 'backups') && expect !== undefined)) throw new Error('Invalid skills request');
-  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(back !== undefined && { back }), ...(copies !== undefined && { copies: copies as string[] }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }), ...(what !== undefined && { what }), ...(before !== undefined && { before }), ...(last !== undefined && { last }) } as SkillChangeRequest;
+  return { action, name, ...(from !== undefined && { from }), ...(harnesses !== undefined && { harnesses }), ...(accounts !== undefined && { accounts }), ...(choices && { chosen: choices }), ...(move !== undefined && { move }), ...(computers !== undefined && { computers }), ...(everywhere !== undefined && { everywhere }), ...(back !== undefined && { back }), ...(copies !== undefined && { copies: copies as string[] }), ...(pick !== undefined && { pick }), ...(against !== undefined && { against }), ...(backup !== undefined && { backup }), ...(expect !== undefined && { expect }), ...(seen && { saw: seen }), ...(what !== undefined && { what }), ...(before !== undefined && { before }), ...(last !== undefined && { last }) } as SkillChangeRequest;
 }

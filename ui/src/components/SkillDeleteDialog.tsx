@@ -114,6 +114,7 @@ export function SkillDeleteDialog({ name, targets, initial, away, keeps = [], se
   return <dialog ref={ref} className="computers-dialog skill-change" aria-labelledby={title} onCancel={event => { event.preventDefault(); event.stopPropagation(); leave(); }}
     onKeyDown={event => { event.stopPropagation(); if (event.key === "Escape") { event.preventDefault(); leave(); } }}
     onClose={event => { event.stopPropagation(); if (ref.current?.open) return; if (busy) ref.current?.showModal(); else close(); }}>
+    <div className="skill-scroll">
     <h2 id={title} ref={heading} tabIndex={-1}>{complete ? "Deleted" : finished ? `Deleted on ${total} of ${chosen.length}` : `Delete “${name}”${only ? ` from ${only.name}` : ""}?`}</h2>
     {!finished && !linksOnly && <p>A backup is kept. {gone ? "“Deleted skills” at the end of the list" : `While “${name}” is still somewhere, “Earlier versions” in its details`} brings it back to the same places.</p>}
     <div className="skill-delete" role="group" aria-label="Computers">{targets.map(target => {
@@ -141,6 +142,7 @@ export function SkillDeleteDialog({ name, targets, initial, away, keeps = [], se
     })}</div>
     {keeps.length > 0 && <p>{keeps.join(" and ")} {keeps.length === 1 ? "keeps its" : "keep their"} own “{name}”. Delete it from the details.</p>}
     {away.length > 0 && !finished && <p>Not connected, so nothing is deleted there: {away.join(", ")}.</p>}
+    </div>
     <div className="skill-buttons">{complete ? <button type="button" className="btn-ghost" onClick={leave}>Close</button> : <>
       <button type="button" className="btn-ghost" disabled={busy} onClick={leave}>{finished ? "Close" : "Cancel"}</button>
       <button type="button" className="btn-danger" disabled={!ready && !busy} aria-disabled={busy} onClick={() => { if (!busy) void apply(); }}>{chosen.length > 1 && !finished ? `Delete on ${chosen.length} computers` : "Delete"}</button></>}

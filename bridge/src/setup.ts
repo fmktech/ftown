@@ -15,7 +15,7 @@ import { codexBinaryAvailable, ensureCodexHooks } from './codex-installer.js';
 import { opencodeBinaryAvailable, installOpencodePlugin } from './opencode-plugin-installer.js';
 import { ensureMusePlugin } from './muse-plugin-installer.js';
 import { installFtownSkill, linkFtownSkillForAccount } from './install-ftown-skill.js';
-import { createSkillSharing } from './skill-sharing.js';
+import { createSkillSharing, SETUP } from './skill-sharing.js';
 import { writeHarnessAgentGuide } from './harness-installer.js';
 import { ensureFtownOnPath } from './ensure-ftown-path.js';
 import { readSetupState, writeSetupState, assertSetupReady, acquireSetupLock, assertSetupVersion, setupNotice } from './setup-state.js';
@@ -102,7 +102,7 @@ export function defaultDependencies(): SetupDependencies {
 
 /** A shared skill that cannot be linked is no reason to fail the setup: it is reported. */
 async function linkSharedSkills(): Promise<void> {
-  try { for (const note of await createSkillSharing({ bridgeId: 'setup' }).catchUp()) console.log(`[Setup] Shared skill ${note}`); }
+  try { for (const note of await createSkillSharing({ bridgeId: SETUP }).catchUp()) console.log(`[Setup] Shared skill ${note}`); }
   catch (error) { console.warn(`[Setup] Shared skills were not checked: ${error instanceof Error ? error.message : String(error)}`); }
 }
 

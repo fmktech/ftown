@@ -1,0 +1,927 @@
+{
+ "1-shared": {
+  "studio": {
+   "version": 1,
+   "operation": "cfa2c4c2-3d6b-46f2-8fe6-40d997f0ff4a",
+   "skills": {
+    "narrowed-here": {
+     "hash": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/acc/work/skills/narrowed-here",
+       "target": "../../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      }
+     ],
+     "sharedAt": 1798367834002,
+     "changedAt": 1798367834002,
+     "by": "bridge-studio"
+    },
+    "narrowed-there": {
+     "hash": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/acc/work/skills/narrowed-there",
+       "target": "../../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      }
+     ],
+     "sharedAt": 1798367834577,
+     "changedAt": 1798367834577,
+     "by": "bridge-studio"
+    },
+    "all": {
+     "hash": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/acc/work/skills/all",
+       "target": "../../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/.agents/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      }
+     ],
+     "sharedAt": 1798367835159,
+     "changedAt": 1798367835159,
+     "by": "bridge-studio"
+    },
+    "only-work": {
+     "hash": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/only-work",
+       "target": "../../../.ftown/shared-skills/only-work"
+      }
+     ],
+     "by": "bridge-studio",
+     "sharedAt": 1798367835678,
+     "changedAt": 1798367835678
+    }
+   },
+   "removed": {},
+   "sync": {
+    "narrowed-here": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.cb633168": 1
+     },
+     "edited": {
+      "bridge-studio.cb633168": 1
+     },
+     "start": {
+      "bridge-studio.cb633168": 1
+     },
+     "hash": "8c15001ff686a6f331438ba71413a9ca9abbd92989908fb407fb2b9a17de3ad9",
+     "content": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367834002,
+     "marks": {
+      "bridge-studio.cb633168": {
+       "1": [
+        "e65d88cc"
+       ]
+      }
+     },
+     "scripts": {},
+     "keys": {
+      "bridge-studio": "bridge-studio.cb633168"
+     },
+     "brought": []
+    },
+    "narrowed-there": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.813bf277": 1
+     },
+     "edited": {
+      "bridge-studio.813bf277": 1
+     },
+     "start": {
+      "bridge-studio.813bf277": 1
+     },
+     "hash": "20d4045c5a79e65ba4db0bded112ba30030708e67d917754abf2318fb4dac7ef",
+     "content": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367834577,
+     "marks": {
+      "bridge-studio.813bf277": {
+       "1": [
+        "3092ca76"
+       ]
+      }
+     },
+     "scripts": {},
+     "keys": {
+      "bridge-studio": "bridge-studio.813bf277"
+     },
+     "brought": []
+    },
+    "all": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "edited": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "start": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "hash": "8505b02b909618533d861b8cbbe3257f0a7ffa2c3e92af7de53fed2cebf84251",
+     "content": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367835159,
+     "marks": {
+      "bridge-studio.7cbf100a": {
+       "1": [
+        "5137a08c"
+       ]
+      }
+     },
+     "scripts": {},
+     "keys": {
+      "bridge-studio": "bridge-studio.7cbf100a"
+     },
+     "brought": []
+    },
+    "only-work": {
+     "version": {
+      "bridge-studio.d9899534": 1
+     },
+     "keys": {
+      "bridge-studio": "bridge-studio.d9899534"
+     },
+     "former": [],
+     "state": "shared",
+     "edited": {
+      "bridge-studio.d9899534": 1
+     },
+     "start": {
+      "bridge-studio.d9899534": 1
+     },
+     "hash": "c0ce2457a58d0b1e929a7d2aecd1d073b10ddbdfac36c73768d9023bbc1cc8e1",
+     "content": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "computers": "all",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-studio",
+     "at": 1798367835678,
+     "scripts": {},
+     "brought": [],
+     "marks": {
+      "bridge-studio.d9899534": {
+       "1": [
+        "37240151"
+       ]
+      }
+     }
+    }
+   },
+   "place": {
+    "id": "9a1f6db6-969c-4924-a886-211b84783b26",
+    "seen": [
+     "bridge-studio"
+    ]
+   }
+  },
+  "laptop": {
+   "version": 1,
+   "operation": "fd2c58be-92e2-439a-bfa0-41d11d77c829",
+   "skills": {
+    "narrowed-here": {
+     "hash": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/acc/work/skills/narrowed-here",
+       "target": "../../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      }
+     ],
+     "sharedAt": 1798367834236,
+     "changedAt": 1798367834236,
+     "by": "bridge-studio"
+    },
+    "narrowed-there": {
+     "hash": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/acc/work/skills/narrowed-there",
+       "target": "../../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      }
+     ],
+     "sharedAt": 1798367834794,
+     "changedAt": 1798367834794,
+     "by": "bridge-studio"
+    },
+    "all": {
+     "hash": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/acc/work/skills/all",
+       "target": "../../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/.agents/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      }
+     ],
+     "sharedAt": 1798367835354,
+     "changedAt": 1798367835354,
+     "by": "bridge-studio"
+    },
+    "only-work": {
+     "hash": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/only-work",
+       "target": "../../../.ftown/shared-skills/only-work"
+      }
+     ],
+     "by": "bridge-studio",
+     "sharedAt": 1798367835940,
+     "changedAt": 1798367835940
+    }
+   },
+   "removed": {},
+   "sync": {
+    "narrowed-here": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.cb633168": 1
+     },
+     "edited": {
+      "bridge-studio.cb633168": 1
+     },
+     "start": {
+      "bridge-studio.cb633168": 1
+     },
+     "hash": "8c15001ff686a6f331438ba71413a9ca9abbd92989908fb407fb2b9a17de3ad9",
+     "content": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367834002,
+     "marks": {
+      "bridge-studio.cb633168": {
+       "1": [
+        "e65d88cc"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": []
+    },
+    "narrowed-there": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.813bf277": 1
+     },
+     "edited": {
+      "bridge-studio.813bf277": 1
+     },
+     "start": {
+      "bridge-studio.813bf277": 1
+     },
+     "hash": "20d4045c5a79e65ba4db0bded112ba30030708e67d917754abf2318fb4dac7ef",
+     "content": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367834577,
+     "marks": {
+      "bridge-studio.813bf277": {
+       "1": [
+        "3092ca76"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": []
+    },
+    "all": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "edited": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "start": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "hash": "8505b02b909618533d861b8cbbe3257f0a7ffa2c3e92af7de53fed2cebf84251",
+     "content": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367835159,
+     "marks": {
+      "bridge-studio.7cbf100a": {
+       "1": [
+        "5137a08c"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": []
+    },
+    "only-work": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.d9899534": 1
+     },
+     "edited": {
+      "bridge-studio.d9899534": 1
+     },
+     "start": {
+      "bridge-studio.d9899534": 1
+     },
+     "hash": "c0ce2457a58d0b1e929a7d2aecd1d073b10ddbdfac36c73768d9023bbc1cc8e1",
+     "content": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-studio",
+     "at": 1798367835678,
+     "marks": {
+      "bridge-studio.d9899534": {
+       "1": [
+        "37240151"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": []
+    }
+   },
+   "place": {
+    "id": "8bb0bc7f-b900-42ae-bb55-ada75d4c98e7",
+    "seen": [
+     "bridge-laptop"
+    ]
+   }
+  }
+ },
+ "2-narrowed": {
+  "studio": {
+   "version": 1,
+   "operation": "d6a094ec-e7b9-44a7-b9f8-f73e4b69c0ae",
+   "skills": {
+    "narrowed-here": {
+     "hash": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/narrowed-here",
+       "target": "../../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/.claude/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      }
+     ],
+     "sharedAt": 1798367834002,
+     "changedAt": 1798367838991,
+     "by": "bridge-studio"
+    },
+    "narrowed-there": {
+     "hash": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/narrowed-there",
+       "target": "../../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/.claude/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      }
+     ],
+     "sharedAt": 1798367834577,
+     "changedAt": 1798367839597,
+     "by": "bridge-laptop"
+    },
+    "all": {
+     "hash": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/acc/work/skills/all",
+       "target": "../../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/.agents/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      }
+     ],
+     "sharedAt": 1798367835159,
+     "changedAt": 1798367835159,
+     "by": "bridge-studio"
+    },
+    "only-work": {
+     "hash": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/only-work",
+       "target": "../../../.ftown/shared-skills/only-work"
+      }
+     ],
+     "sharedAt": 1798367835678,
+     "changedAt": 1798367835678,
+     "by": "bridge-studio"
+    }
+   },
+   "removed": {},
+   "sync": {
+    "narrowed-here": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.cb633168": 2
+     },
+     "edited": {
+      "bridge-studio.cb633168": 1
+     },
+     "start": {
+      "bridge-studio.cb633168": 1
+     },
+     "hash": "8c15001ff686a6f331438ba71413a9ca9abbd92989908fb407fb2b9a17de3ad9",
+     "content": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "computers": "all",
+     "former": "all",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-studio",
+     "at": 1798367838991,
+     "marks": {
+      "bridge-studio.cb633168": {
+       "1": [
+        "e65d88cc"
+       ],
+       "2": [
+        "5c5e8380"
+       ]
+      }
+     },
+     "scripts": {},
+     "keys": {
+      "bridge-studio": "bridge-studio.cb633168"
+     },
+     "brought": []
+    },
+    "narrowed-there": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.813bf277": 1,
+      "bridge-laptop.59db607e": 1
+     },
+     "edited": {
+      "bridge-studio.813bf277": 1
+     },
+     "start": {
+      "bridge-studio.813bf277": 1
+     },
+     "hash": "20d4045c5a79e65ba4db0bded112ba30030708e67d917754abf2318fb4dac7ef",
+     "content": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "computers": "all",
+     "former": "all",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-laptop",
+     "at": 1798367839438,
+     "marks": {
+      "bridge-studio.813bf277": {
+       "1": [
+        "3092ca76"
+       ]
+      },
+      "bridge-laptop.59db607e": {
+       "1": [
+        "59cad1be"
+       ]
+      }
+     },
+     "scripts": {},
+     "keys": {
+      "bridge-studio": "bridge-studio.813bf277"
+     },
+     "brought": []
+    },
+    "all": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "edited": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "start": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "hash": "8505b02b909618533d861b8cbbe3257f0a7ffa2c3e92af7de53fed2cebf84251",
+     "content": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367835159,
+     "marks": {
+      "bridge-studio.7cbf100a": {
+       "1": [
+        "5137a08c"
+       ]
+      }
+     },
+     "scripts": {},
+     "keys": {
+      "bridge-studio": "bridge-studio.7cbf100a"
+     },
+     "brought": []
+    },
+    "only-work": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.d9899534": 1
+     },
+     "edited": {
+      "bridge-studio.d9899534": 1
+     },
+     "start": {
+      "bridge-studio.d9899534": 1
+     },
+     "hash": "c0ce2457a58d0b1e929a7d2aecd1d073b10ddbdfac36c73768d9023bbc1cc8e1",
+     "content": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-studio",
+     "at": 1798367835678,
+     "marks": {
+      "bridge-studio.d9899534": {
+       "1": [
+        "37240151"
+       ]
+      }
+     },
+     "scripts": {},
+     "keys": {
+      "bridge-studio": "bridge-studio.d9899534"
+     },
+     "brought": []
+    }
+   },
+   "place": {
+    "id": "9a1f6db6-969c-4924-a886-211b84783b26",
+    "seen": [
+     "bridge-studio"
+    ]
+   }
+  },
+  "laptop": {
+   "version": 1,
+   "operation": "2e21f3c2-bacf-4961-a5a7-9d832054dd7c",
+   "skills": {
+    "narrowed-here": {
+     "hash": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/narrowed-here",
+       "target": "../../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/.claude/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-here",
+       "target": "../../.ftown/shared-skills/narrowed-here"
+      }
+     ],
+     "sharedAt": 1798367834236,
+     "changedAt": 1798367839176,
+     "by": "bridge-studio"
+    },
+    "narrowed-there": {
+     "hash": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/narrowed-there",
+       "target": "../../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/.claude/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      },
+      {
+       "path": "/home/user/.agents/skills/narrowed-there",
+       "target": "../../.ftown/shared-skills/narrowed-there"
+      }
+     ],
+     "sharedAt": 1798367834794,
+     "changedAt": 1798367839438,
+     "by": "bridge-laptop"
+    },
+    "all": {
+     "hash": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "harnesses": "all",
+     "accounts": "all",
+     "links": [
+      {
+       "path": "/home/user/.claude/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/acc/work/skills/all",
+       "target": "../../../.ftown/shared-skills/all"
+      },
+      {
+       "path": "/home/user/.agents/skills/all",
+       "target": "../../.ftown/shared-skills/all"
+      }
+     ],
+     "sharedAt": 1798367835354,
+     "changedAt": 1798367835354,
+     "by": "bridge-studio"
+    },
+    "only-work": {
+     "hash": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "links": [
+      {
+       "path": "/home/user/acc/work/skills/only-work",
+       "target": "../../../.ftown/shared-skills/only-work"
+      }
+     ],
+     "sharedAt": 1798367835940,
+     "changedAt": 1798367835940,
+     "by": "bridge-studio"
+    }
+   },
+   "removed": {},
+   "sync": {
+    "narrowed-here": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.cb633168": 2
+     },
+     "edited": {
+      "bridge-studio.cb633168": 1
+     },
+     "start": {
+      "bridge-studio.cb633168": 1
+     },
+     "hash": "8c15001ff686a6f331438ba71413a9ca9abbd92989908fb407fb2b9a17de3ad9",
+     "content": "07a31f521af375cb86a58127b1776e6835b1f6d6eb9eba21f1c9f4ce9f63d146",
+     "computers": "all",
+     "former": "all",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-studio",
+     "at": 1798367838991,
+     "marks": {
+      "bridge-studio.cb633168": {
+       "1": [
+        "e65d88cc"
+       ],
+       "2": [
+        "5c5e8380"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": []
+    },
+    "narrowed-there": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.813bf277": 1,
+      "bridge-laptop.59db607e": 1
+     },
+     "edited": {
+      "bridge-studio.813bf277": 1
+     },
+     "start": {
+      "bridge-studio.813bf277": 1
+     },
+     "hash": "20d4045c5a79e65ba4db0bded112ba30030708e67d917754abf2318fb4dac7ef",
+     "content": "c89888843c0502da3d04c666acab2382cf2fbb59ed99e150906912432fc09a8f",
+     "computers": "all",
+     "former": "all",
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-laptop",
+     "at": 1798367839438,
+     "marks": {
+      "bridge-studio.813bf277": {
+       "1": [
+        "3092ca76"
+       ]
+      },
+      "bridge-laptop.59db607e": {
+       "1": [
+        "59cad1be"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": [],
+     "keys": {
+      "bridge-laptop": "bridge-laptop.59db607e"
+     }
+    },
+    "all": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "edited": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "start": {
+      "bridge-studio.7cbf100a": 1
+     },
+     "hash": "8505b02b909618533d861b8cbbe3257f0a7ffa2c3e92af7de53fed2cebf84251",
+     "content": "c2c8cf9e9fa7d8054b4235fc6d1f37793bff8b074fb1ffcbd8ba73827a6612a7",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": "all",
+     "by": "bridge-studio",
+     "at": 1798367835159,
+     "marks": {
+      "bridge-studio.7cbf100a": {
+       "1": [
+        "5137a08c"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": []
+    },
+    "only-work": {
+     "state": "shared",
+     "version": {
+      "bridge-studio.d9899534": 1
+     },
+     "edited": {
+      "bridge-studio.d9899534": 1
+     },
+     "start": {
+      "bridge-studio.d9899534": 1
+     },
+     "hash": "c0ce2457a58d0b1e929a7d2aecd1d073b10ddbdfac36c73768d9023bbc1cc8e1",
+     "content": "3e813d44239dff99aa38b099f570ddae75c6ec545d4e783d8d2864222a0f1697",
+     "computers": "all",
+     "former": [],
+     "harnesses": "all",
+     "accounts": [
+      "work"
+     ],
+     "by": "bridge-studio",
+     "at": 1798367835678,
+     "marks": {
+      "bridge-studio.d9899534": {
+       "1": [
+        "37240151"
+       ]
+      }
+     },
+     "scripts": {},
+     "brought": []
+    }
+   },
+   "place": {
+    "id": "8bb0bc7f-b900-42ae-bb55-ada75d4c98e7",
+    "seen": [
+     "bridge-laptop"
+    ]
+   }
+  }
+ }
+}

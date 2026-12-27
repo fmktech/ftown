@@ -245,7 +245,7 @@ not reachable from the hosted browser or from a phone.
 
 - Bridge runtime with native ML-KEM support: Node.js 24.22.1 or later in the 24.x series, or Node.js 26.12.1 and later.
 - For self-hosting the dashboard: a PostgreSQL database (e.g., [Neon](https://neon.tech))
-- For self-hosting the dashboard: a [Centrifugo](https://centrifugal.dev) v5 server
+- For self-hosting the dashboard: a [Centrifugo](https://centrifugal.dev) v6 server
 - On bridge machines: install and authenticate whichever agent CLIs you plan to run. For Pi: `npm install -g @mariozechner/pi-coding-agent`, then run `pi` and `/login` (or provide a supported provider API key).
 
 With Oh My Pi (`omp`) on the bridge PATH, select **Oh My Pi (omp)** in the dashboard or create a session with the CLI.
@@ -318,7 +318,7 @@ This section is for running the dashboard and its services yourself. To use the 
 docker run -d --name centrifugo \
   -p 8000:8000 \
   -v $(pwd)/centrifugo/config.json:/centrifugo/config.json \
-  centrifugo/centrifugo:v5
+  centrifugo/centrifugo:v6.10.2
 ```
 
 ### 2. UI
@@ -438,7 +438,7 @@ app deployment does not wait for migration success.
 
 ### Centrifugo
 
-Development config is at `centrifugo/config.json`. For production, create a `config.prod.json` (gitignored) with real secrets and TLS settings.
+Development config is at `centrifugo/config.json`. For production, `centrifugo/config.prod.json` is a template with placeholders. It is part of the repository, so keep real secrets out of it: copy it to `.secrets/config.prod.json`, which Git ignores, and fill in the secrets and TLS settings there.
 
 ## Deployment
 
@@ -470,7 +470,7 @@ psql postgresql://ftown:changeme@localhost:5432/ftown -f ui/schema.sql
 
 **3. Start Centrifugo:**
 
-Edit `centrifugo/config.json` — replace `token_hmac_secret_key` and `api_key` with your generated secrets. Update `allowed_origins` to include your LAN IP:
+Edit `centrifugo/config.json` — replace `client.token.hmac_secret_key` and `http_api.key` with your generated secrets. Update `client.allowed_origins` to include your LAN IP:
 
 ```json
 "allowed_origins": ["http://192.168.1.100:3000"]
@@ -480,7 +480,7 @@ Edit `centrifugo/config.json` — replace `token_hmac_secret_key` and `api_key` 
 docker run -d --name centrifugo \
   -p 8000:8000 \
   -v $(pwd)/centrifugo/config.json:/centrifugo/config.json \
-  centrifugo/centrifugo:v5
+  centrifugo/centrifugo:v6.10.2
 ```
 
 **4. Start the UI:**
@@ -657,7 +657,7 @@ CLI commands for sessions, mail and human-input requests.
 
 ```bash
 # Terminal 1: Centrifugo
-docker run -p 8000:8000 -v $(pwd)/centrifugo/config.json:/centrifugo/config.json centrifugo/centrifugo:v5
+docker run -p 8000:8000 -v $(pwd)/centrifugo/config.json:/centrifugo/config.json centrifugo/centrifugo:v6.10.2
 
 # Terminal 2: UI
 cd ui && npm run dev
@@ -707,8 +707,11 @@ ftown skills restore release-notes --backup <id>  # put one that was not shared 
 
 ftown skills share release-notes --all             # sync it with all your computers
 ftown skills share release-notes --bridge studio   # or only with chosen ones
+ftown skills share release-notes --bridge studio --account here:private --account studio:design   # accounts for each computer
+ftown skills share release-notes --account here:private --move    # give it to that account and take it from the others
 ftown skills diff release-notes --bridge studio    # compare the one here with the one there
 ftown skills pick release-notes studio             # after changes on both: keep that one ("here" for this one)
+ftown skills pick release-notes here --account here:private --account studio:design   # neither choice, but a new one
 ftown skills unshare release-notes                 # this computer stops syncing it; --all: every computer does
 ftown skills remove release-notes --all            # delete it on every computer that syncs it
 ftown skills sync                                  # exchange changes now, not at the next round
@@ -732,7 +735,16 @@ ftown skills backups clean --all --last-copies --on studio  # everything, on ano
 
 The last copy of a skill that is not on that computer any more stays unless you tick it, and then every version of that skill goes there. A folder without a readable `SKILL.md` counts as such a last copy too; ftown cannot bring it back. These always stay: what an unfinished or undone change needs, versions of a skill where you still have to choose between two, and a version that a skill on the computer is a link into. Things in the folder that ftown did not put there are not touched. If a clean-up is interrupted, each version is there whole or gone, and the next clean-up frees the rest. The computer needs ftown 0.30.138.
 
-- **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name, and when the chosen computers, harnesses or accounts were changed on both: then ftown shows both choices, and you pick the right one.
+**Accounts for each computer.** Computers can have different accounts, so you can choose them for each one: in the dashboard under **Share** or **Change sharing** with **Choose for each computer**, on the command line with `--account <computer>:<account>`. `here` is this computer, `others` stands for every computer you do not name, also ones added later; `all`, `none` and `claude/default` work as accounts. Before you say yes, the plan names the accounts of each computer, and who gets or loses the skill. An account you untick loses its link, the default account too. With `--move` (always so in the dashboard) a copy of its own in an account you did not choose goes to the backup as well, on the computer where you make the change; copies on other computers stay. A computer without a chosen account has the files but no link, and follows later edits. Two bridges that use one home folder count as one computer. Every computer on the list needs ftown 0.30.142; update an older one first or leave it out. If a computer cannot tell any more what was chosen, it changes no links and asks the others, then you.
+
+In the window, **On which computers?** says where the skill goes, and **Who gets it?** which harnesses and accounts get it there. Open a computer to tick its accounts; one you do not touch keeps what it has. **Who gets it** below is the result for each computer: `+` gets the skill, `−` loses it. Nothing changes until you press the button.
+
+A page can show fewer computers than the skill goes to, for example when one is paired only with another computer. The plan then has a line **Not on this page** with what happens there: a computer with its own choice keeps it. Where ftown cannot know what you would change there, it refuses, names the computer and lists what you can do. A computer that has the skill and that nobody here had heard of keeps it when you choose only for computers added later; ftown then asks you about it. If somebody changed the skill since you opened the window, nothing is done: the window shows how it is now, keeps what you had chosen marked as **Your choice**, and asks again.
+
+On the command line nothing is hidden: what you name is chosen, and `others` is every computer you did not name. If ftown no longer knows who gets a skill, name every computer that the refusal lists, also one that is long gone. `--yes` shows the plan and carries it out without waiting, so run it once with `--dry-run` if you are not sure.
+
+- **Changed on two computers while apart:** nothing is replaced. Both keep their version until you pick one; the other goes to the backup. The same applies when a computer already has another skill of that name, and when the chosen computers, harnesses or accounts were changed on both, also when it was for different computers. ftown never mixes two such choices: it shows both, with who gains and who loses the skill, and you use one of them or, in the dashboard, **Choose anew**. Until then everybody keeps what they have, and edits of the skill wait between these computers. An edit on one computer and a choice on another need no question.
+- **After an update from an ftown before 0.30.142:** that one left the link of an account that you did not choose when a chosen one could not be found in its folder, and said so. The update and later edits take nothing away. A choice made on a computer that still has the older ftown is followed the way that one says it: what its plan takes goes on every computer, what it keeps stays. The details and `ftown skills list` say who still has the skill. **Take it away from …** there, or the same choice once more with `ftown skills share <name> --account …`, removes these links on every computer; the plan says it first. A link that a later ftown keeps, because the program of a chosen harness is not found, goes the same way, on that computer. If the new choice reaches a computer only through one with the older ftown, or the skill is changed on a computer before its update, the links can stay there; its details then say so, and saying the choice once more removes them.
 - **Removed with `--all`:** a computer that was off removes its copy when it is back, with a backup. If the skill was edited there meanwhile, or shared again without knowing, you are asked. If you then delete it, a computer that is not on the list of the deleted skill keeps its copy as its own; the plan names it.
 - **Taken off the list:** a computer you take off keeps its copy as its own and gets nothing more, until you put it on the list again. Its list says since when, and who shares the skill. A computer that was never on the list hears nothing of the skill.
 - **Lost record:** if a computer loses `~/.ftown/shared-skills.json` or gets an old one back, its files are not replaced without a question. Share the skill again there and pick. If its copy equals the one of another computer, there is nothing to ask: it joins again, later edits arrive by themselves, and the copy before is in the backups. This also holds when you edit skills on the old copy before it reaches the others, when the whole disk was set back, and when two bridges use the home folder. Two limits: every computer involved needs ftown 0.30.137, and a computer that was away for more than 16 changes made on one computer after the restore can still take the newest one without a question. What it had is then in `~/.ftown/skill-backups`.

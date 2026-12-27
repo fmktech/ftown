@@ -1792,3 +1792,47 @@ describe("last activity", () => {
     });
   });
 });
+
+describe("news from before the page was opened", () => {
+  const asks = { notification_type: "permission_prompt", title: "Bash", message: "May I?" };
+  function opened() {
+    const listeners = new Map<string, (event: MessageEvents["publication"]) => void>();
+    const client = { getSubscription: () => null, removeSubscription: () => {}, newSubscription: (channel: string) => ({ state: "subscribed", subscribe: () => {}, unsubscribe: () => {},
+      on: (event: string, listener: never) => { if (event === "publication") listeners.set(channel, listener); }, off: () => {}, removeAllListeners: () => {} }) } as unknown as MessageClient;
+    const start = Date.now(), hook = renderHook(() => useAllSessionEvents(client, sessions, "user"));
+    const say = (past: boolean, eventName: string, data: Record<string, unknown>, at: number | null) => act(() => listeners.get("events:agent#user")!(
+      { ...(past && { past }), data: { type: "hook_event", eventName, data, ...(at !== null && { at: new Date(start + at).toISOString() }) } }));
+    return { start, hook, past: (name: string, data = {}, at: number | null = -60_000) => say(true, name, data, at), live: (name: string, data = {}, at = 1000) => say(false, name, data, at),
+      current: () => hook.result.current.sessionActivity.get("agent"), times: () => hook.result.current.lastActivity.get("agent") };
+  }
+
+  it("shows what a session was doing, with its true time", () => {
+    const h = opened(); expect(h.current()).toBeUndefined();
+    h.past("PreToolUse", { tool_name: "Bash" });
+    expect(h.current()).toMatchObject({ activity: "tool_use", toolName: "Bash" });
+    expect(h.times()?.at).toBe(h.start - 60_000);
+  });
+  it("never replaces what came live", () => {
+    const h = opened(); h.live("Stop"); h.past("PreToolUse", { tool_name: "Bash" });
+    expect(h.current()).toMatchObject({ activity: "idle" }); expect(h.times()?.at).toBe(h.start + 1000);
+  });
+  it("shows an open notice as old as it is, and a clock that is ahead does not make it new", () => {
+    for (const [at, expected] of [[-60_000, -60_000], [3_600_000, -1]]) {
+      const h = opened(); h.past("Notification", asks, at);
+      const { attention } = h.current()!;
+      expect(attention).toMatchObject({ type: "permission_prompt", message: "May I?" });
+      expect(attention!.receivedAt).toBeLessThan(h.start + 1000); expect(attention!.receivedAt).toBeGreaterThanOrEqual(h.start + expected); cleanup();
+    }
+  });
+  it("leaves out a notice that has ended since, before or after the page was opened", () => {
+    const before = opened(); before.past("Notification", asks); before.past("PostToolUse", { questionsSettled: true }); expect(before.current()?.attention).toBeUndefined(); cleanup();
+    const after = opened(); after.live("UserPromptSubmit"); after.past("Notification", asks); expect(after.current()?.attention).toBeUndefined(); cleanup();
+    const other = opened(); other.live("PostToolUse", { questionsSettled: false }); other.past("Notification", asks); expect(other.current()?.attention).toBeDefined();
+  });
+  it("leaves the notices of the attention store to the store, and does not touch a live one", () => {
+    const h = opened(); h.past("Notification", { ...request, attentionId: "x", attentionSequence: 1 }); expect(h.current()?.attention).toBeUndefined();
+    h.live("Notification", { ...asks, message: "Now?" }); h.past("Notification", asks); h.past("UserPromptSubmit");
+    expect(h.current()?.attention?.message).toBe("Now?");
+  });
+  it("ignores an event without a time", () => { const h = opened(); h.past("Stop", {}, null); h.past("Notification", asks, null); expect(h.current()).toBeUndefined(); });
+});

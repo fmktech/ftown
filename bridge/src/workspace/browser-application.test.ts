@@ -142,6 +142,12 @@ test('the session events path accepts only the events long-poll and stops when a
   assert.equal(page.status, 200);
   const events = (await opened(f, f.device, page.body, eventsChannel)).data as { events: unknown[]; cursor: number };
   assert.equal(events.events.length, 1);
+  // The last state of each session comes at once, whatever place is named, and without the other news.
+  f.localApi.recordPublication('events:s#o', { type: 'hook_event', eventName: 'Stop', data: { last_assistant_message: 'words' }, at: 'then' });
+  const recentPage = await app.rpc(device, 'events', await packet(f, f.device, eventsChannel, http('/api/browser/events?after=99&recent=1')), idle);
+  assert.deepEqual((await opened(f, f.device, recentPage.body, eventsChannel)).data,
+    { events: [{ channel: 'events:s#o', cursor: 2, data: { type: 'hook_event', eventName: 'Stop', data: {}, at: 'then' } }], cursor: 2, reset: false });
+  events.cursor = 2;
   const controller = new AbortController();
   const started = performance.now();
   const waiting = app.rpc(device, 'events', await packet(f, f.device, eventsChannel, http(`/api/browser/events?after=${events.cursor}`)), controller.signal);

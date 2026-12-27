@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import files, { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -806,6 +807,14 @@ test('keeping the one here also works with two different copies here: the answer
   const request = { action: 'share', name: 'pdf', pick: 'here', from };
   assert.deepEqual(skillChangeRequest(request), request);
   assert.throws(() => skillChangeRequest({ ...request, pick: 'A' }), /Invalid skills request/);
+  // A new choice over both sides is made here; a picked version of another computer brings its own.
+  const { from: _from, ...anew } = request, each = { chosen: { on: [{ for: ['B'], choice: { harnesses: ['claude'], accounts: {} } }] } };
+  for (const more of [each, { ...each, computers: 'all' }, { computers: ['A'] }, { harnesses: 'all', accounts: 'all' }]) {
+    for (const move of [{}, { move: true }]) assert.deepEqual(skillChangeRequest({ ...anew, ...more, ...move }), { ...anew, ...more, ...move });
+    assert.throws(() => skillChangeRequest({ ...anew, ...more, pick: 'A' }), /Invalid skills request/);
+  }
+  assert.throws(() => skillChangeRequest({ ...anew, move: true }), /Invalid skills request/);
+  assert.throws(() => skillChangeRequest({ ...anew, ...each, harnesses: 'all', accounts: 'all' }), /Invalid skills request/);
   assert.equal((await B.plan({ action: 'share', pick: 'A' })).conflict.length, 0);
   const plan = await B.plan({ action: 'share', pick: 'here', from });
   assert.deepEqual([plan.action, plan.conflict.length, plan.sync?.picked, plan.sync?.computers], ['share', 0, 'here', 'all']);
@@ -848,4 +857,68 @@ test('a version chosen after the end is not replaced by an older one that others
   await C.share('all'); await rounds();
   await B.share('all'); await rounds();
   assert.equal(await B.has(), 'newer text');
+});
+
+test('closing waits for a change that is being made, takes nothing new, and nothing is written afterwards', async t => {
+  const { A, B, hooks, rounds } = await network(t, 'A', 'B');
+  let told: SyncRequest | undefined;
+  hooks.asked = async (from, body) => { if (from === 'A' && body.action === 'tell') told = body; };
+  await A.share('all');
+  await rounds();
+  await A.edit('two');
+  await rounds();
+  assert.ok(told, 'A has told B something');
+  const folder = join(B.home, '.ftown/skill-sync'), order: string[] = [];
+  // A change by the user on B is held in the middle, where it may still write.
+  let held!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { held = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
+  hooks.step = async id => { if (id === 'B') { held(); await gate; } };
+  const change = B.share(undefined, { harnesses: ['claude'], accounts: 'all' }).then(() => order.push('changed'), () => order.push('refused'));
+  await reached;
+  const closing = B.restart(async () => {
+    order.push('closed');
+    await rm(folder, { recursive: true, force: true });
+    await assert.rejects(B.serve('A', told!), /stopping/);
+    await assert.rejects(readdir(folder), { code: 'ENOENT' });
+  });
+  await assert.rejects(B.serve('A', told!), /stopping/, 'closing has begun');
+  assert.deepEqual(order, []);
+  release();
+  await Promise.all([change, closing]);
+  assert.deepEqual(order, ['changed', 'closed']);
+  hooks.step = undefined;
+  await rounds();
+  assert.equal(await B.shared(), 'two');
+});
+
+test('what two computers say at the same time is kept in the order it was heard: the older note is not written last', async t => {
+  const { A, B, C, rounds } = await network(t, 'A', 'B', 'C');
+  await A.share('all');
+  await rounds();
+  const notes = join(A.home, '.ftown/skill-sync/computers-'), kept = async (path: string) => JSON.parse(await readFile(path, 'utf8')).computers as Record<string, { skills: Array<{ version: unknown }> }>;
+  const real = files.rename, writes: Array<Record<string, { skills: Array<{ version: unknown }> }>> = [];
+  let release = () => {}, reached = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; }), first = new Promise<void>(resolve => { reached = resolve; });
+  // The first of the notes is slow on its way to the disk.
+  const mock = t.mock.method(files, 'rename', async (from: string, to: string) => {
+    if (!to.startsWith(notes)) return real(from, to);
+    const note = await kept(from);
+    if (writes.push(note) === 1) { reached(); await gate; }
+    await real(from, to);
+    done.push(note);
+  });
+  const done: typeof writes = [];
+  syncBuiltinESMExports();
+  try {
+    await B.edit('of B'); const one = B.now(); await first;
+    await C.edit('of C'); const two = C.now();
+    // A has heard C. A second write that does not wait for the first one ends now.
+    while (['same', undefined].includes((await A.states()).C)) await new Promise(resolve => setImmediate(resolve));
+    for (let turn = 0; turn < 300 && done.length < 1; turn++) await new Promise(resolve => setImmediate(resolve));
+    release();
+    await Promise.all([one, two]);
+  } finally { release(); mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.ok(done.length > 1);
+  assert.deepEqual(done, writes, 'one after the other');
+  await rounds();
 });

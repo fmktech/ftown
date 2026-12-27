@@ -47,7 +47,7 @@ it("shows with whom a skill is synced, who changed it last, and new scripts", as
   const section = within(screen.getByRole("region", { name: "Sync of pdf" }));
   expect(section.getByText(/^Last changed on Desk/)).toBeTruthy();
   expect(section.getByText(/^New or changed scripts/).closest("p")!.textContent).toContain("fill.py and 2 more");
-  expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["✓Deskin sync", "!a computer that is not in this listrefused: too large"]);
+  expect(section.getAllByRole("listitem").map(item => item.textContent)).toEqual(["✓Deskin sync", "!a computer that this page does not showrefused: too large"]);
   expect(section.queryByText("Choose a version")).toBeNull();
 });
 
@@ -116,7 +116,7 @@ it("shares with chosen computers, and never with none", async () => {
   await openSkill();
   press("Share pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
-  await dialog.findByText("What changes");
+  await dialog.findByText(/^What changes on /);
   expect(last(requests).computers).toBeUndefined();
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   await waitFor(() => expect(last(requests).computers).toEqual(["b", "c"]));
@@ -170,7 +170,7 @@ it("shows no plan of an earlier choice, and carries out only the one on screen",
   press("Share pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
   const share = () => dialog.getByRole("button", { name: "Share" }) as HTMLButtonElement;
-  await dialog.findByText("What changes");
+  await dialog.findByText(/^What changes on /);
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   await dialog.findByText("Computers: Laptop, Desk, Server.");
   slow = true;
@@ -189,7 +189,7 @@ it("shows no plan of an earlier choice, and carries out only the one on screen",
   fireEvent.click(dialog.getByRole("checkbox", { name: /^Desk/ }));
   await act(async () => { late(); answerNow(); });
   expect(share().disabled).toBe(true);
-  expect(dialog.queryByText("What changes")).toBeNull();
+  expect(dialog.queryByText(/^What changes on /)).toBeNull();
   slow = false;
   fireEvent.click(dialog.getByRole("checkbox", { name: /^Desk/ }));
   await dialog.findByText("Computers: Laptop, Desk.");
@@ -206,7 +206,7 @@ it("shows no plan of an earlier choice when removing either", async () => {
   slow = true;
   fireEvent.click(screen.getByRole("radio", { name: "On every computer that syncs it" }));
   press("Delete");
-  expect(screen.queryByText("What changes")).toBeNull();
+  expect(screen.queryByText(/^What changes on /)).toBeNull();
   expect(requests.some(request => request.expect)).toBe(false);
 });
 
@@ -288,7 +288,7 @@ it("asks which copy to keep when the computer that is kept has two", async () =>
   await waitFor(() => expect(last(requests)).toMatchObject({ bridgeId: "a", action: "share", pick: "here", from: "~/.codex/skills/pdf" }));
   await waitFor(() => expect((dialog.getByRole("button", { name: "Keep this version" }) as HTMLButtonElement).disabled).toBe(false));
   // Nothing else goes along: the bridge refuses a choice of computers or harnesses here.
-  expect(Object.keys(last(requests)).sort()).toEqual(["action", "bridgeId", "from", "name", "pick"]);
+  expect(Object.keys(last(requests)).sort()).toEqual(["action", "bridgeId", "from", "name", "pick", "saw"]);
   fireEvent.click(dialog.getByRole("button", { name: "Keep this version" }));
   await waitFor(() => expect(last(requests)).toMatchObject({ pick: "here", from: "~/.codex/skills/pdf", expect: "d".repeat(64) }));
 });
@@ -327,18 +327,18 @@ it("names whom each version is for when the files differ as well, and asks once 
   expect(question.getByRole("button", { name: "Compare" })).toBeTruthy();
 });
 
-it("lets a computer that is no longer paired be taken off the list, and names it so", async () => {
+it("lets a computer that this page does not show be taken off the list, and names it so", async () => {
   const requests = open({ a: [skill("1", sync([{ id: "b", state: "same" }], { computers: ["a", "b", "gone"] }))], b: [skill("1", sync([{ id: "a", state: "same" }], { computers: ["a", "b", "gone"] }))] });
   await openSkill();
   press("Change sharing pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
-  const gone = dialog.getByRole("checkbox", { name: "a computer that is no longer paired" }) as HTMLInputElement;
+  const gone = dialog.getByRole("checkbox", { name: "a computer that this page does not show" }) as HTMLInputElement;
   expect(gone.checked).toBe(true);
   fireEvent.click(gone);
   await dialog.findByText("Computers: Laptop, Desk.");
   expect(last(requests).computers).toEqual(["b"]);
   fireEvent.click(gone);
-  await dialog.findByText("Computers: Laptop, Desk, a computer that is no longer paired.");
+  await dialog.findByText("Computers: Laptop, Desk, a computer that this page does not show.");
 });
 
 it("ends 'refreshing' also when the list is asked for quietly meanwhile", async () => {
@@ -353,7 +353,7 @@ it("ends 'refreshing' also when the list is asked for quietly meanwhile", async 
   await openSkill();
   press("Share pdf on Laptop");
   const dialog = within(await screen.findByRole("dialog", { name: /^Share/ }));
-  await dialog.findByText("What changes");
+  await dialog.findByText(/^What changes on /);
   slow = true;
   press("Refresh");
   await waitFor(() => expect(screen.getAllByText("Refreshing…").length).toBe(2));

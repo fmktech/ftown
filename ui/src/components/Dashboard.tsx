@@ -36,6 +36,7 @@ import type { SecurityCommand, SecurityCommandResults } from "@security/protocol
 import { SecurityPanel } from "./SecurityPanel";
 import type { SecurityBridge } from "@/lib/security-presentation";
 import { SecurityLockIcon } from "./SecurityLockIcon";
+import { MissingLists } from "./MissingLists";
 import { SessionList, SessionAccountBadge } from "./SessionList";
 import type { AttentionAnswerEntry } from "../../../bridge/src/attention-prompt-protocol";
 import type { AttentionAnswerSubmitResult } from "./AttentionAnswerForm";
@@ -319,7 +320,7 @@ export function Dashboard({ client, connectionStatus, connectionError, userId, t
   const rpc = useBridgeRpc(client, userId);
   const { bridgeExec } = rpc;
   const sessionClipboard = useSessionClipboard(rpc);
-  const { sessions: rawSessions, listing, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
+  const { sessions: rawSessions, listing, missingLists, refreshSessions, createSession, stopSession, retrySession, handoffSession, dismissSessionBlock, moveSessionToProject, renameSession, setSessionParent, removeSession } = useSessions(client, userId, rpc,
     !selectedBoard && !inboxOpen && selectedSessionId === usageViewSessionId && (isDesktop || mobileTab !== "sessions") ? usageViewSessionId : null);
   const { bridges, presenceLoaded, lastSeen: bridgeLastSeen } = useBridges(client, userId, transport);
   const securityRuntime = client?.securityRuntime;
@@ -1531,6 +1532,10 @@ PY`;
             <span className="min-w-0 flex-1 truncate text-xs">{selectedSession.name || selectedSession.prompt?.slice(0, 48) || "Selected session"}</span><BridgeBadge full bridge={bridgeIdentities.get(selectedSession.bridgeId)} />{sessionHeaderActions}
           </section>}
           <div className="flex-1 overflow-y-auto">
+            {!connecting && (["loading", "failed"] as const).map(state => {
+              const computers = readyBridges.filter(bridge => missingLists.get(bridge.bridgeId) === state), names = computers.map(bridge => bridgeIdentities.get(bridge.bridgeId)?.name || bridge.hostname);
+              return names.length > 0 && <MissingLists key={state} names={names} loading={state === "loading"} onRetry={() => { for (const bridge of computers) refreshSessions(bridge.bridgeId); }} />;
+            })}
             <SessionList
               offlineBridges={offlineBridges} emptyText={connecting ? "Connecting…" : hasBridges && listing === "silent" ? "The computers did not answer. Reconnect to try again." : undefined}
               boards={{ projects: projectDirectory.projects, activeProjectId: openBoard?.id,

@@ -44,6 +44,13 @@ export const SETTLE_MS = 15_000;
 export const AGAIN_MS = 3_000;
 const AGAIN_MAX_MS = 60_000;
 
+/** Nobody has typed for this long. */
+const QUIET_MS = 2_000;
+const QUIET_LOOK_MS = 250;
+/** A page without a terminal may still be about to open one. */
+const NO_TERMINAL_MS = 3_000;
+const QUIET_AT_LATEST_MS = 30_000;
+
 const pause = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 async function within(answer: Promise<boolean>, ms: number): Promise<boolean | 'late'> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -136,6 +143,16 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       if (selection.bridgeId !== bridgeId) continue;
       this.attach(selection, transport);
       this.notifyMode(selection.sessionId, this.getMode(selection.sessionId));
+    }
+  }
+
+  /** Resolves when the terminals on the page stand and nobody types, or none is there. What can wait goes after them. */
+  async quiet(signal: AbortSignal): Promise<void> {
+    for (let waited = 0; waited < QUIET_AT_LATEST_MS && !signal.aborted && !this.disposed; waited += QUIET_LOOK_MS) {
+      const shown = [...this.shown.values()];
+      const stand = shown.length ? shown.every(entry => entry.ready) : waited >= NO_TERMINAL_MS;
+      if (stand && shown.every(entry => Date.now() - entry.typedAt >= QUIET_MS)) return;
+      await pause(QUIET_LOOK_MS);
     }
   }
 
