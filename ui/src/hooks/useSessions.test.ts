@@ -959,17 +959,41 @@ describe("one question for the sessions of each computer", () => {
     h.reply(second[0].requestId, [], "a"); // one answer arrives now
     expect(after(159)).toEqual([]);
     expect(owners(after(1))).toEqual(["b", "c", "e", "f"]);
-    expect(after(3600)).toEqual([]);
+    expect(after(39)).toEqual([]); expect(new Set(h.result.current.missingLists.values())).toEqual(new Set(["loading"]));
+    after(1); expect([...h.result.current.missingLists]).toEqual(["b", "c", "e", "f"].map(id => [id, "failed"]));
+    expect(after(179)).toEqual([]); expect(owners(after(1))).toEqual(["b", "c", "e", "f"]);
   });
 
-  it("asks a computer that refused again, whatever others have answered", () => {
+  it("asks a computer that refused at once again, then after pauses, whatever others have answered, and gives up", () => {
     const h = setup(); h.reply(h.request(), [], "z"); // the question of the start
     const start = h.commands.length;
     connects(h, "a"); connects(h, "b");
-    const [a, b] = lists(h, start);
-    h.reply(a.requestId, [], undefined, false); h.reply(b.requestId, [], "b");
-    const before = h.commands.length; later();
-    expect(owners(lists(h, before))).toEqual(["a", "a"]); // after 30 and after 60 more seconds
+    const [a, b] = lists(h, start), refuse = (id: string) => h.reply(id, [], undefined, false);
+    const after = (ms: number) => { const from = h.commands.length; act(() => { vi.advanceTimersByTime(ms); }); return lists(h, from); };
+    refuse(a.requestId); h.reply(b.requestId, [], "b");
+    let again = after(1); expect(owners(again)).toEqual(["a"]);
+    for (const pause of [5_000, 20_000]) { refuse(again[0].requestId); expect(after(pause - 10)).toEqual([]); again = after(20); expect(owners(again)).toEqual(["a"]); }
+    expect([...h.result.current.missingLists]).toEqual([["a", "loading"]]);
+    refuse(again[0].requestId); expect(after(179_000)).toEqual([]);
+    expect([...h.result.current.missingLists]).toEqual([["a", "failed"]]);
+    // Given up is not the end: once every three minutes, without a change on the page, and at once when somebody asks.
+    for (let i = 0; i < 3; i++) {
+      again = after(i ? 180_000 : 1_000); expect(owners(again)).toEqual(["a"]); refuse(again[0].requestId);
+      expect([...h.result.current.missingLists]).toEqual([["a", "failed"]]);
+    }
+    visibility = "hidden"; expect(after(600_000)).toEqual([]); visibility = "visible"; expect(owners(after(180_000))).toEqual(["a"]);
+    act(() => h.result.current.refreshSessions("a")); expect([...h.result.current.missingLists]).toEqual([["a", "loading"]]);
+    h.reply(h.request(), [], "a"); expect(h.result.current.missingLists.size).toBe(0); expect(after(3_600_000)).toEqual([]);
+  });
+
+  it("says whose sessions are not known yet, until they are, and does not say it again for a later question", () => {
+    const h = setup(); const start = h.commands.length;
+    connects(h, "a"); connects(h, "b");
+    expect([...h.result.current.missingLists.keys()]).toEqual(["a", "b"]);
+    h.reply(lists(h, start)[0].requestId, [], "a"); expect([...h.result.current.missingLists.keys()]).toEqual(["b"]);
+    connects(h, "a"); expect([...h.result.current.missingLists.keys()]).toEqual(["b"]);
+    act(() => { vi.advanceTimersByTime(3_600_000); }); expect([...h.result.current.missingLists]).toEqual([["b", "failed"]]);
+    h.refresh(); h.reply(h.request(), [], "b"); expect(h.result.current.missingLists.size).toBe(0);
   });
 
   it("does not repeat a question when a later question to all was answered by that computer", () => {

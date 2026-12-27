@@ -35,6 +35,10 @@ const LIST_REPLY_WINDOW_MS = 30_000;
 const MAX_LIST_REQUESTS = 64;
 /** How often one computer is asked again for a list it has not given. The pauses double. */
 const OWNER_LIST_RETRIES = 3;
+/** After a clear failure nobody has to wait for an answer: again at once, then after these pauses. */
+const REFUSED_LIST_PAUSES_MS = [0, 5_000, 20_000];
+/** A computer that never gave its list is still asked now and then, once each time. */
+const MISSING_LIST_AGAIN_MS = 3 * 60_000;
 // The sessions channel retains 24 hours of history. The extra hour also covers
 // a list request already in flight when that history expires.
 const REMOVAL_MARKER_MS = 25 * 60 * 60_000;
@@ -193,6 +197,8 @@ interface UseSessionsResult {
   refreshSessions: (bridgeId?: string, connected?: boolean) => void;
   /** "waiting" until a computer has answered with its sessions or refused to: before that an empty list means nothing. "silent" after two requests without any answer. */
   listing: "waiting" | "done" | "silent";
+  /** Computers that have been asked for their sessions and have never given them: still awaited, or given up. */
+  missingLists: ReadonlyMap<string, "loading" | "failed">;
 }
 
 /**
@@ -209,6 +215,7 @@ export function useSessions(
 ): UseSessionsResult {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [listing, setListing] = useState<UseSessionsResult["listing"]>("waiting");
+  const [missingLists, setMissingLists] = useState<UseSessionsResult["missingLists"]>(new Map());
   const sessionsSubRef = useRef<MessageSubscription | null>(null);
   const sessionsRef = useRef<Session[]>([]);
   const usageRequestsRef = useRef(new Map<string, { dirty: boolean }>());
@@ -364,7 +371,7 @@ export function useSessions(
     const newest = new Map<string, number>();
     let rpcReadyObserved = false;
     let sessionsSubscribedOnce = false;
-    const requests = new Map<string, { bridgeId?: string; generation: number; contextGeneration: number; cutoff: number; expiry: number; applied: Set<string>; position: StreamPosition | null; failed: boolean; connected: boolean; readinessRevision: number }>();
+    const requests = new Map<string, { bridgeId?: string; generation: number; contextGeneration: number; cutoff: number; expiry: number; applied: Set<string>; position: StreamPosition | null; failed: boolean; connected: boolean; retry: number; readinessRevision: number }>();
     const appliedByBridge = new Map<string, number>();
     const snapshotPositions = new Map<string, StreamPosition>();
     const removals = new Map<string, { id: string; timer: ReturnType<typeof setTimeout> }>();
@@ -378,6 +385,24 @@ export function useSessions(
     const unanswered = (request: { bridgeId?: string; generation: number; applied: Set<string> }) =>
       request.generation === newest.get(request.bridgeId ?? "") && request.applied.size === 0
       && !(request.bridgeId && (appliedByBridge.get(request.bridgeId) ?? 0) > request.generation);
+    const missing = (bridgeId: string, state: "loading" | "failed" | null) => setMissingLists(previous => {
+      if ((previous.get(bridgeId) ?? null) === state) return previous;
+      const next = new Map(previous);
+      if (state) next.set(bridgeId, state); else next.delete(bridgeId);
+      return next;
+    });
+    const giveUp = (bridgeId: string) => {
+      if (appliedByBridge.has(bridgeId)) return;
+      missing(bridgeId, "failed");
+      const timer = setTimeout(() => {
+        retryTimers.delete(timer);
+        if (!active || appliedByBridge.has(bridgeId) || newest.get(bridgeId) !== given) return;
+        // Coming back to the page asks all. If that brings nothing from here, this goes on.
+        if (document.visibilityState === "hidden") giveUp(bridgeId); else requestList(false, bridgeId, OWNER_LIST_RETRIES);
+      }, MISSING_LIST_AGAIN_MS);
+      const given = newest.get(bridgeId);
+      retryTimers.add(timer);
+    };
     const requestList = (coalesce = false, bridgeId?: string, retry = 0, connected = false) => {
       if (!active) return;
       pruneRequests();
@@ -388,11 +413,11 @@ export function useSessions(
         && [...requests.values()].some(r => r.bridgeId === bridgeId && !r.failed && unanswered(r))) return;
       const requestId = uuidv4();
       const request = { bridgeId, generation: ++generation, contextGeneration, cutoff: mutationRef.current,
-        expiry: Date.now() + listReplyWindowMs, applied: new Set<string>(), failed: false, connected, readinessRevision: readinessRevisionRef.current,
+        expiry: Date.now() + listReplyWindowMs, applied: new Set<string>(), failed: false, connected, retry, readinessRevision: readinessRevisionRef.current,
         position: sessionsSubRef.current?.streamPosition?.() ?? streamPosition(sessionPositionRef.current) };
       requests.set(requestId, request);
       newest.set(asked, request.generation);
-      if (bridgeId) refusedOwnersRef.current.delete(bridgeId);
+      if (bridgeId) { refusedOwnersRef.current.delete(bridgeId); if (!appliedByBridge.has(bridgeId) && retry < OWNER_LIST_RETRIES) missing(bridgeId, "loading"); }
       if (!appliedByBridge.size) setListing("waiting");
       // A reply lost across a mobile suspension or on a weak line leaves the list empty or old until something else asks.
       // Ask all once more when the reply window lapses unanswered, and one computer a few times, each time after a longer pause.
@@ -401,11 +426,11 @@ export function useSessions(
         retryTimers.delete(timer);
         if (!active || !unanswered(request)) return;
         if (retry) setListing(current => current === "waiting" ? "silent" : current);
-        // One computer that refused is asked again too: no later question to another one does it.
-        if (last || (request.failed && !bridgeId)) return;
+        if (request.failed) return;
+        if (last) { if (bridgeId) giveUp(bridgeId); return; }
         if (document.visibilityState === "hidden") { sessionNeedsSnapshotRef.current = true; return; }
         requestList(false, bridgeId, retry + 1);
-      }, listReplyWindowMs * (bridgeId ? 2 ** retry : 1));
+      }, listReplyWindowMs * (last ? 1 : 2 ** retry));
       retryTimers.add(timer);
       while (requests.size > MAX_LIST_REQUESTS) requests.delete(requests.keys().next().value!);
       clearTimeout(thisTurn.get(asked));
@@ -501,7 +526,20 @@ export function useSessions(
           if (request.readinessRevision < readinessRevisionRef.current && document.visibilityState !== "hidden") {
             if (!request.bridgeId) sessionNeedsSnapshotRef.current = false;
             requestList(true, request.bridgeId);
-          } else setListing("done");
+          } else {
+            setListing("done");
+            // One computer that refused is asked again: no later question to another one does it.
+            const { bridgeId, retry } = request;
+            if (bridgeId && retry < OWNER_LIST_RETRIES) {
+              const timer = setTimeout(() => {
+                retryTimers.delete(timer);
+                if (!active || !unanswered(request)) return;
+                if (document.visibilityState === "hidden") { sessionNeedsSnapshotRef.current = true; return; }
+                requestList(false, bridgeId, retry + 1);
+              }, REFUSED_LIST_PAUSES_MS[retry]);
+              retryTimers.add(timer);
+            } else if (bridgeId) giveUp(bridgeId);
+          }
         }
         return;
       }
@@ -523,6 +561,7 @@ export function useSessions(
         if (request.applied.has(bridgeId) || (appliedByBridge.get(bridgeId) ?? 0) > request.generation) return;
         request.applied.add(bridgeId);
         appliedByBridge.set(bridgeId, request.generation);
+        missing(bridgeId, null);
         if (request.position) snapshotPositions.set(bridgeId, request.position);
       }
       setListing("done");
@@ -659,6 +698,7 @@ export function useSessions(
       removals.clear(); requests.clear();
       requestListRef.current = () => {};
       connectedListRef.current = () => {};
+      setMissingLists(new Map());
       refusedOwnersRef.current.clear();
       removeRef.current = () => {};
       if (sessionsSub) { sessionsSub.removeAllListeners(); sessionsSub.unsubscribe(); client!.removeSubscription(sessionsSub); }
@@ -961,5 +1001,6 @@ export function useSessions(
     removeSession,
     refreshSessions,
     listing,
+    missingLists,
   };
 }
