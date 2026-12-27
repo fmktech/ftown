@@ -9,6 +9,7 @@ import type { SkillAllowed, SkillChangeAnswer, SkillChangeRequest, SkillInventor
 import { SkillsPage } from "./SkillsPage";
 
 /**
+ * The contract: nobody gains or loses a skill that no person said and no plan named before the yes.
  * Clicks through the real window against the real engine of three computers. Its list can be old, computers can be out of reach, and somebody else
  * can choose while it is open. Whoever was not touched in the window keeps what counted at the moment of the yes, and the plan says what comes.
  * SKILL_WINDOW_SEED and SKILL_WINDOW_RUNS choose the runs.
@@ -16,7 +17,7 @@ import { SkillsPage } from "./SkillsPage";
 const SEED = Number(process.env.SKILL_WINDOW_SEED ?? 1), RUNS = Number(process.env.SKILL_WINDOW_RUNS ?? 8);
 const ACCOUNTS = { A: ["claude:work", "claude:private"], B: ["claude:work", "claude:client"], C: ["claude:home"] }, ids = ["A", "B", "C"] as const;
 type Id = typeof ids[number];
-interface Computer { edit(text: string): Promise<unknown>; home: string; share(computers: "all" | string[], more: Partial<SkillChangeRequest>): Promise<unknown>; restart(change: () => Promise<void>): Promise<void>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer> }
+interface Computer { plan(request: unknown): Promise<SkillChangeAnswer>; edit(text: string): Promise<unknown>; home: string; share(computers: "all" | string[] | undefined, more: Partial<SkillChangeRequest> & { shows?: Id[] }): Promise<unknown>; restart(change: () => Promise<void>): Promise<void>; listed(): Promise<SkillInventory>; ask(request: unknown): Promise<SkillChangeAnswer> }
 type Entry = Record<string, unknown>;
 /** The engine is no part of the page and uses Node, so it is loaded only here, and the types of the page do not include it. */
 const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
@@ -25,7 +26,7 @@ const { allowedOf, choiceOfVersion, sameAllowed } = await bridge("skill-reach") 
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
 const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
 const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
-const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, plain: 0, everybody: 0, untouched: 0, later: 0, confirmed: 0 };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, untouched: 0, later: 0, confirmed: 0 };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -53,33 +54,32 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     const who = ids.filter(id => id !== "A" && !net.away.has(id)), one = by ?? who[random(who.length)], target = by ?? ids[random(3)];
     if (!one || !await state()) return false;
     const value = some(target); log.push(`${one} chooses ${JSON.stringify(value)} for ${target}`);
-    const request = { action: "share", name: "pdf", chosen: { on: [{ for: [target], choice: value }], known: [...ids] } };
+    const change: Partial<SkillChangeRequest> & { shows: Id[] } = { chosen: { on: [{ for: [target], choice: value }] }, shows: [...ids] };
     // It can have been taken off the list, or this one was: then nobody can choose for it there.
-    const plan = await net[one].ask(request).catch((error: Error) => { if (list !== "off" || !/ does not go to |^No skill named pdf was found/.test(error.message)) throw error; });
-    if (!plan) return false;
+    const plan = await net[one].plan({ action: "share", ...change }).catch((error: Error) => { if (list !== "off" || !/ does not go to |^No skill named pdf was found/.test(error.message)) throw error; });
     // It can be like that already.
-    if (plan.nothing) return false;
-    expect((await net[one].ask({ ...request, expect: plan.digest })).done).toBe(true);
+    if (!plan || plan.nothing) return false;
+    await net[one].share(undefined, change);
     await net.rounds(1);
     return true;
   };
 
   // The page sees every computer, also one that is paired only with another one.
-  const unpaired = !random(2);
+  const unpaired = !random(3);
   if (unpaired) { net.gone.add("A C").add("C A"); used.unpaired++; log.push("A and C are not paired"); }
   // This browser may be allowed to use only two of them.
-  const hidden = unpaired && !!random(3), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
+  const hidden = !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
   if (hidden) { used.hidden++; log.push("the page does not show C"); }
-  const start = unpaired && random(2) ? 4 : hidden ? 2 : random(5);
+  const start = unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
   if (start) {
-    const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { known: [...ids], rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
+    const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(() => random(3)).map(id => ({ for: [id], choice: some(id) })) } };
     // The list can name one that the page does not show, and one can have been taken off it.
-    list = hidden ? (["all", "listed", "off"] as const)[random(3)] : "all";
+    list = unpaired && hidden && random(2) ? "all" : hidden ? (["all", "listed", "off"] as const)[random(3)] : "all";
     if (list !== "all") net.gone.clear();
-    await net.A.share(list === "all" ? "all" : ["B", "C"], settings); log.push(`start ${list} ${JSON.stringify(settings)}`);
+    await net.A.share(list === "all" ? "all" : ["B", "C"], { ...settings, shows: [...ids] }); log.push(`start ${list} ${JSON.stringify(settings)}`);
     await net.rounds(2);
     // The two were paired once: only so A could put C on a list.
-    if (hidden) net.gone.add("A C").add("C A");
+    if (unpaired) net.gone.add("A C").add("C A");
     // It then has a number of its own in the version, which A hears of through B.
     if (hidden && list === "all" && random(2)) { log.push("C edits it"); await net.C.edit("two"); await net.rounds(2); }
     else if (hidden && (list !== "listed" || random(4)) && await elsewhere("C")) await net.rounds(2);
@@ -93,6 +93,8 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     await net.A.restart(async () => { const file = JSON.parse(await readFile(record("A"), "utf8")); delete file.sync.pdf.reach; delete file.sync.pdf.before; await writeFile(record("A"), JSON.stringify(file)); await writeFile(join(net.A.home, ".ftown/skill-sync/heard.json"), "{}").catch(() => undefined); });
   }
   /** Whether A has any trace of C. Without one it cannot know that C has the skill. */
+  /** Who has it on each computer by the record of A: null when it is not on the list there. */
+  const contract = async () => { const one = await state(), all = await counts(); return one && all ? Object.fromEntries(ids.map(id => [id, one.computers === "all" || one.computers.includes(id) ? all[id] : null])) : undefined; };
   const trace = async () => { const one = await state(); return !!one && (Object.keys(one.version).some(key => key.startsWith("C.")) || !!one.reach?.on.some((entry: { for: string[] }) => entry.for.includes("C"))); };
   const services = Object.fromEntries(ids.map(id => [id, createSkillService({ scan: () => net[id].listed() })]));
   const send = async (command: Command): Promise<CommandResponse> => {
@@ -126,15 +128,20 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     if (random(3) === 0 && await elsewhere()) used.meanwhile++;
     const yes = () => dialog.getByRole("button", { name: /^(Share|Move|Save)$/ }) as HTMLButtonElement;
     if (lost) for (const id of shown) if (!touched.has(id)) { expect(dialog.getByText(/^Choose who gets it on/), context()).toBeTruthy(); expect(yes().disabled, context()).toBe(true); await touch(id); }
-    let before: Awaited<ReturnType<typeof counts>>, said: string[] = [], traced = false, fields: string[] = [], done = false;
+    let before: Awaited<ReturnType<typeof counts>>, had: Awaited<ReturnType<typeof contract>>, unshown = "", said: string[] = [], traced = false, fields: string[] = [], done = false;
     for (let tries = 0; tries < 3 && !done; tries++) {
       const again = dialog.queryByRole("button", { name: "Try again" });
       if (again) { fireEvent.click(again); await settled(); }
+      const why = dialog.queryByRole("alert")?.textContent ?? "";
+      // Nothing can be done from a page that does not show somebody whom it would concern. It says who, and nothing has changed.
+      if (/This page does not show/.test(why)) { used.refused++; expect(hidden, context()).toBe(true); return; }
       if (yes().disabled) return;
-      before = await counts(); traced = await trace();
-      if (hidden && list === "all" && lost && traced && !before) { used.unseen++; expect(element.textContent, context()).toContain("One more computer had this skill, and this page does not show it. It gets what you chose for computers added later."); }
-      said = [...element.querySelectorAll(".skill-gets li")].filter(line => !hidden || !/^C\b/.test(line.querySelector("strong")?.textContent ?? line.textContent!)).map(line => line.querySelector("span")!.textContent!);
+      before = await counts(); had = await contract(); traced = await trace();
+      unshown = [...element.querySelectorAll(".skill-unshown li")].map(line => line.textContent).join(" ");
+      if (hidden && list === "all" && lost && traced && !before) { used.unseen++; expect(element.textContent, context()).toContain("It gets what you choose for computers added later."); }
+      said = [...element.querySelectorAll(".skill-gets:not(.skill-unshown) li")].filter(line => !hidden || !/^C\b/.test(line.querySelector("strong")?.textContent ?? line.textContent!)).map(line => line.querySelector("span")!.textContent!);
       fields = [...element.querySelectorAll(".skill-who-line")].map(line => line.textContent!);
+      if (element.textContent!.includes("This has changed since you looked")) used.again++;
       fireEvent.click(yes());
       await waitFor(() => expect(dialog.queryByText("Changing…")).toBeNull(), { timeout: 10_000 });
       done = !!element.querySelector(".skill-done");
@@ -142,11 +149,16 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     }
     expect(done, context()).toBe(true);
     used.confirmed++;
+    if (had) { const has = (await contract())!; for (const id of ids) {
+      const same = had[id] === null || has[id] === null ? had[id] === has[id] : sameAllowed(had[id]!, has[id]!);
+      const named = shown.includes(id) || (id === "C" && (/\bC\b|one more computer/.test(unshown)) && !/keeps what it has/.test(unshown));
+      if (!same && !touched.has(id) && !named) expect.fail(`${id} went from ${JSON.stringify(had[id])} to ${JSON.stringify(has[id])}, and nobody said or named it: "${unshown}"\n${context()}`);
+      if (id === "C" && /\bC\b.*keeps what it has/.test(unshown)) expect(same, `the plan says that C keeps it\n${context()}`).toBe(true);
+    } }
     const after = (await counts())!;
     expect(after, context()).toBeTruthy();
-    if (list === "off") expect(sameAllowed(after.C, after.rest), `C was not on the list, and got ${JSON.stringify(after.C)}\n${context()}`).toBe(true);
     if (list === "listed") expect((await state()).computers, context()).toEqual(["A", "B", "C"]);
-    if (before) for (const id of ids) if ((id !== "C" || list !== "off") && !touched.has(id) && (shown.includes(id) || traced || !later)) { used.untouched++; expect(sameAllowed(after[id], before[id]), `${id} was not touched and went from ${JSON.stringify(before[id])} to ${JSON.stringify(after[id])}\n${context()}`).toBe(true); }
+    if (before) for (const id of ids) if ((id !== "C" || !hidden) && !touched.has(id) && (shown.includes(id) || traced || !later)) { used.untouched++; expect(sameAllowed(after[id], before[id]), `${id} was not touched and went from ${JSON.stringify(before[id])} to ${JSON.stringify(after[id])}\n${context()}`).toBe(true); }
     if (before && !later) expect(sameAllowed(after.rest, before.rest), `later computers changed\n${context()}`).toBe(true);
     // The plan and the boxes say the same, and that is what counts now. The names are looked up in the harnesses of that computer when the page knows them.
     shown.forEach((id, index) => {

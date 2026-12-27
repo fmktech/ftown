@@ -79,7 +79,7 @@ export function joinReach(a: ReachOf, b: ReachOf, homes: ReadonlyArray<readonly 
   }
   const [mine, theirs] = [a.reach.rest, b.reach.rest], [here, there] = [alive(mine.set, theirs.set, b.version), alive(theirs.set, mine.set, a.version)];
   const on = groups.map((all): Entry => {
-    const ids = [...new Set(all.flatMap(entry => entry.for))].sort(), said = all.filter(entry => !entry.kept), group = said.length ? said : all, set = numbers(...all.map(entry => entry.set));
+    const ids = [...new Set(all.flatMap(entry => entry.for))].sort(), said = all.filter(entry => !entry.kept), group = said.length ? said : all, set = numbers(...group.map(entry => entry.set));
     if (!said.length) {
       // `other`: the choice for all others that a person made on the other side, without knowing of this.
       const isMine = all.some(entry => own.includes(entry)), both = isMine && all.some(entry => !own.includes(entry)), other = both ? undefined : isMine ? there.length && !theirs.later ? theirs.choice : undefined : here.length && !mine.later ? mine.choice : undefined;
@@ -175,7 +175,7 @@ export function withLater(from: Reach | Allowed, { rest, later, on }: { rest?: A
   const reach: Reach | undefined = 'rest' in from ? from : undefined, now = reach ? reach.rest.choice : from as Allowed;
   if (same(now, later)) return { on };
   const has = (entries: ReadonlyArray<{ for: string[]; choice: Allowed | null }>, ids: readonly string[]) => entries.some(entry => entry.choice && entry.for.some(id => ids.includes(id)));
-  return { rest: later, later: before, on: [...on, ...places.filter(ids => !has(on, ids) && !has(reach?.on ?? [], ids)).map(ids => ({ for: ids, choice: now, kept: true as const }))] };
+  return { rest: later, later: before, on: [...on, ...places.filter(ids => !has(on, ids) && !has(reach?.on ?? [], ids)).map(ids => ({ for: ids, choice: now, /* Somebody said that it gets the same as the others: that is a choice. */ ...(!reach?.on.some(entry => entry.for.some(id => ids.includes(id))) && { kept: true as const }) }))] };
 }
 /** Accounts were chosen on computers that the skill does not go to. */
 export class NotOnList extends SkillRefused { constructor(skill: string, readonly places: string[][], nameOf: (id: string) => string = id => id) { const names = places.map(ids => ids.map(nameOf).join(' and ')).join(', ');

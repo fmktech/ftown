@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, type ReachOf, chosenReach, settledReach } from './skill-reach.js';
+import { allowedFor, choiceOfVersion, dropComputers, joinReach, marker, markerIn, oldChoice, readReach, reachesAccount, setChoice, type Reach, type ReachOf, chosenReach, settledReach, withLater } from './skill-reach.js';
 import type { SkillAllowed as Allowed } from './skills-protocol.js';
 import { versionSchema } from './skill-sync-protocol.js';
 import { joinCounters } from './skill-versions.js';
@@ -180,4 +180,41 @@ test('a broken choice is not read', () => {
   const version = { name: 'pdf', state: 'shared', version: { 'A.1': 2 }, hash: 'a'.repeat(64), content: 'a'.repeat(64), edited: { 'A.1': 2 }, start: { 'A.1': 1 }, computers: 'all', former: [], ...oldChoice(reach), by: 'A', at: 1 };
   assert.deepEqual(choiceOfVersion(versionSchema.parse({ ...version, reach })).kind, 'known');
   assert.deepEqual(choiceOfVersion(versionSchema.parse({ ...version, reach: { rest: 'x' } })).kind, 'lost');
+});
+
+test('what only stayed as it was: a question against a choice for all others, nothing against one for that computer', () => {
+  const base = start(all), kept = (n: number) => chosenReach(base, withLater(base, { later: none, on: [] }, [['A'], ['C']], 'all'), at('A.1', n));
+  const mine: ReachOf = { reach: kept(2), version: { 'A.1': 2 }, computers: 'all' };
+  assert.deepEqual(mine.reach.on.map(({ choice, kept }) => [choice, kept]), [[all, true], [all, true]]);
+  assert.notEqual(marker(mine.reach), marker({ ...mine.reach, on: mine.reach.on.map(({ kept: _, ...entry }) => entry) }), 'the sign is part of what was chosen');
+  const others: ReachOf = { reach: chosenReach(base, { rest: none, on: [] }, at('B.1', 1)), version: { 'A.1': 1, 'B.1': 1 }, computers: 'all' };
+  for (const pair of [[mine, others], [others, mine]] as const) assert.deepEqual(joinReach(...pair), { asks: [['A'], ['C']] });
+  // Two people chose for later only: nobody said anything of C.
+  const alsoLater: ReachOf = { reach: chosenReach(base, withLater(base, { later: none, on: [] }, [['A']], 'all'), at('B.1', 1)), version: { 'A.1': 1, 'B.1': 1 }, computers: 'all' };
+  assert.ok('reach' in joinReach(mine, alsoLater));
+  const named: ReachOf = { reach: setChoice(base, [['C']], claude('home'), at('B.1', 1)), version: { 'A.1': 1, 'B.1': 1 }, computers: 'all' };
+  for (const pair of [[mine, named], [named, mine]] as const) {
+    const joined = joinReach(...pair);
+    assert.ok('reach' in joined);
+    // Only the number of the choice counts: with the other one a later choice would be asked about again.
+    assert.deepEqual(joined.reach.on.find(entry => entry.for[0] === 'C'), { for: ['C'], choice: claude('home'), set: [at('B.1', 1)] });
+  }
+  for (const [one, two, wanted] of [[mine, others, all], [others, mine, none]] as const) {
+    const answered = joinReach(one, two, [], at('X.1', 1));
+    assert.ok('reach' in answered);
+    assert.deepEqual(answered.reach.on.map(({ choice, kept, set }) => [choice, kept, set]), [[wanted, undefined, [at('X.1', 1)]], [wanted, undefined, [at('X.1', 1)]]]);
+  }
+  // Said for all others with the pins in view: they are no choice, so it counts there too. And a choice by name takes the sign away.
+  assert.deepEqual(chosenReach(mine.reach, { rest: claude('work'), on: [] }, at('A.1', 3)).on.map(entry => entry.choice), [null, null]);
+  assert.equal(chosenReach(mine.reach, { on: [{ for: ['C'], choice: all }] }, at('A.1', 3)).on[1].kept, undefined);
+  // "The same as the others" was a choice of a person, also after the pin.
+  const said = setChoice(base, [['C']], null, at('A.1', 2));
+  assert.deepEqual(chosenReach(said, withLater(said, { later: none, on: [] }, [['C']], 'all'), at('A.1', 3)).on, [{ for: ['C'], choice: all, set: [at('A.1', 3)] }]);
+});
+
+test('a choice for later computers says nothing of those on a list that grew meanwhile', () => {
+  const base = start(all), later = (list: string[] | 'all'): ReachOf => ({ reach: chosenReach(base, withLater(base, { later: none, on: [] }, [['A'], ['B']], list), at('A.1', 2)), version: { 'A.1': 2 }, computers: 'all' });
+  const other = (computers: string[] | 'all'): ReachOf => ({ reach: base, version: { 'A.1': 1, 'B.1': 1 }, computers });
+  for (const pair of [[later(['A', 'B']), other('all')], [other('all'), later(['A', 'B'])], [later(['A', 'B']), other(['A', 'B', 'C'])]] as const) assert.deepEqual(joinReach(...pair), { asks: ['rest'] });
+  for (const pair of [[later('all'), other('all')], [later(['A', 'B']), other(['A', 'B'])]] as const) assert.ok('reach' in joinReach(...pair));
 });

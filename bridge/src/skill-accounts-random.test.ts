@@ -17,10 +17,11 @@ import type { SkillAllowed } from './skills-protocol.js';
  * In every third run a second bridge uses the home of B. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 6)];
-const used = { choices: 0, apart: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0, hidden: 0, unseen: 0 };
+const used = { choices: 0, apart: 0, asked: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0, hidden: 0, unseen: 0, refused: 0, kept: 0 };
 const ACCOUNTS: Record<string, string[]> = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home', 'codex:cx'] };
 type Entry = { state: string; version: Record<string, number>; harnesses: 'all' | string[]; accounts: 'all' | string[]; reach?: Reach };
-interface Event { target: string; value: SkillAllowed | null; key: string; n: number; version: Record<string, number>; /** Nobody said it: that page did not show this computer. A choice by anybody counts before it. */ unsaid?: true }
+interface Event { target: string; value: SkillAllowed | null; key: string; n: number; version: Record<string, number>; /** Nobody said it: that page did not show this computer. A choice by anybody counts before it. */ unsaid?: true;
+  /** Nobody said it either: it stayed as it was when others were chosen for later. */ kept?: true; /** For `rest`: only said for computers added later. */ later?: true }
 
 for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async t => {
   let state = seed * 2654435761 >>> 0;
@@ -65,12 +66,21 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   const covers = (version: Record<string, number>, { key, n }: Event) => (version[key] ?? 0) >= n;
   const sameValue = (a: SkillAllowed | null, b: SkillAllowed | null) => a === null || b === null ? a === b : sameAllowed(a, b);
   /** For each place the choices that nobody replaced who knew of them. */
-  const last = (target: string) => { const all = events.filter(event => event.target === target), open = all.filter(event => !all.some(other => other !== event && covers(other.version, event) && !(other.key === event.key && other.n === event.n))), said = open.filter(event => !event.unsaid); return said.length ? said : open; };
-  const contested = () => ['rest', ...ids].filter(target => last(target).some((event, _, all) => !sameValue(event.value, all[0].value)));
+  const last = (target: string) => { const all = events.filter(event => event.target === target), open = all.filter(event => !all.some(other => other !== event && covers(other.version, event) && !(other.key === event.key && other.n === event.n))), chosen = open.filter(event => !event.unsaid && !event.kept), left = open.filter(event => !event.unsaid); return chosen.length ? chosen : left.length ? left : open; };
+  const said = (list: Event[]) => list.filter(event => !event.kept);
+  const differ = (one: Event[], two: Event[]) => one.some(mine => two.some(theirs => !sameValue(mine.value, theirs.value)));
+  /** Whether a person has to say it for one place. What only stayed there is no choice against one for it, but a question when all others were chosen for apart from it. */
+  const clash = (mine: Event[], theirs: Event[], myRest: Event[], theirRest: Event[]): boolean => {
+    if (said(mine).length || said(theirs).length) return differ(said(mine), said(theirs));
+    const rest = (list: Event[]) => list.filter(event => !event.later);
+    return mine.length && theirs.length ? differ(mine, theirs) : differ(mine, rest(theirRest)) || differ(theirs, rest(myRest));
+  };
+  const apart = (a: Event, b: Event) => !covers(a.version, b) && !covers(b.version, a);
+  const contested = () => ['rest', ...ids].filter(target => { const all = last(target); return differ(all, all) || (target !== 'rest' && all.length > 0 && all.every(event => event.kept) && all.some(event => last('rest').some(rest => !rest.later && apart(rest, event) && !sameValue(rest.value, event.value)))); });
   /** The same for two versions that meet: what a third computer chose later settles nothing between these two before they hear of it. */
   const contestedBy = (a: Record<string, number>, b: Record<string, number>) => {
     const only = (one: typeof a, other: typeof a, target: string) => { const known = events.filter(event => event.target === target && !event.unsaid && covers(one, event)); return known.filter(event => !covers(other, event) && !known.some(later => later !== event && covers(later.version, event) && !(later.key === event.key && later.n === event.n))); };
-    return ['rest', ...ids].filter(target => only(a, b, target).some(mine => only(b, a, target).some(theirs => !sameValue(mine.value, theirs.value))));
+    return ['rest', ...ids].filter(target => target === 'rest' ? differ(only(a, b, 'rest'), only(b, a, 'rest')) : clash(only(a, b, target), only(b, a, target), only(a, b, 'rest'), only(b, a, 'rest')));
   };
   /** What each bridge counted last, read before anything else can change it. */
   const counted: Record<string, { key: string; n: number; version: Record<string, number> }> = {};
@@ -79,9 +89,9 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     const one = await entry(id === 'D' ? 'B' : id) as (Entry & { keys?: Record<string, string> }) | undefined, key = one?.keys?.[id];
     if (one && key && (one.version[key] ?? 0) > (counted[id]?.key === key ? counted[id].n : 0)) counted[id] = { key, n: one.version[key], version: one.version };
   };
-  const note = (id: string, before: typeof counted[string] | undefined, values: Record<string, SkillAllowed | null>) => {
+  const note = (id: string, before: typeof counted[string] | undefined, values: Record<string, SkillAllowed | null>, more: (target: string) => Partial<Event> = () => ({})) => {
     // Nothing was counted: it was already like this.
-    if (counted[id] !== before) for (const [target, value] of Object.entries(values)) events.push({ target, value, ...counted[id] });
+    if (counted[id] !== before) for (const [target, value] of Object.entries(values)) events.push({ target, value, ...counted[id], ...more(target) });
   };
   const choiceFor = (id: string): SkillAllowed => {
     if (!random(5)) return { harnesses: [], accounts: {} };
@@ -92,7 +102,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   await net.rounds(2);
   // From here on every choice is one for each computer.
   { const before = counted.A, rest: SkillAllowed = random(2) ? { harnesses: [], accounts: {} } : { harnesses: 'all', accounts: {} };
-    await net.A.share(undefined, { chosen: { known: ids, rest, on: [{ for: ['A'], choice: choiceFor('A') }] } });
+    await net.A.share(undefined, { chosen: { rest, on: [{ for: ['A'], choice: choiceFor('A') }] } });
     const { reach } = (await entry('A'))!;
     note('A', before, { rest, A: reach!.on[0]?.choice ?? null }); }
   await net.rounds(2);
@@ -112,29 +122,32 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         if (net.away.has(id)) used.apart++;
         if (now && choiceOfVersion(now).kind === 'lost') {
           // Without knowing what was chosen, a person says it for everybody, or not at all.
-          await assert.rejects(one.share(undefined, { chosen: { known: ids, rest: choiceFor('rest'), on: [] } }), /Choose for every computer/);
+          await assert.rejects(one.share(undefined, { chosen: { rest: choiceFor('rest'), on: [] } }), /Choose for every computer/);
           const values: Record<string, SkillAllowed> = Object.fromEntries(['rest', ...ids].map(target => [target, choiceFor(target)]));
           what = `${one.id} does not know it and chooses ${JSON.stringify(values)}`;
-          // The page may not show C, and A is not paired with it: then the plan tells of it, when A has a trace of it.
-          const hidden = seed % 5 === 1 && id === 'A' && Object.keys(now.version).some(key => key.startsWith('C.')) && !!random(5), shown = hidden ? ['A', 'B'] : ids;
-          const chosen = { known: [...shown, ...mate ? ['D'] : []], rest: values.rest, on: shown.map(id => ({ for: here(id), choice: values[id] })) };
-          if (hidden) { used.unseen++; what += ', and its page does not show C'; silent = (await one.plan({ action: 'share', chosen })).sync?.unseen !== 1; }
-          await one.share(undefined, { chosen });
+          // The page may not show C. When A is not paired with it the plan tells of it, if A has a trace of it; else nothing can be chosen from there.
+          const unpaired = seed % 5 === 1, hidden = id === 'A' && (!unpaired || Object.keys(now.version).some(key => key.startsWith('C.'))) && !!random(3), shown = hidden ? ['A', 'B'] : ids;
+          const chosen = { rest: values.rest, on: shown.map(id => ({ for: here(id), choice: values[id] })) }, shows = shown.map(here);
+          if (hidden && !unpaired) { used.refused++; what += ', and its page does not show C'; await assert.rejects(one.plan({ action: 'share', chosen, shows }), /This page does not show C/); throw new Error('nothing is chosen'); }
+          if (hidden) { used.unseen++; what += ', and its page does not show C'; silent = (await one.plan({ action: 'share', chosen, shows })).sync?.unshown?.[0]?.more !== 1; }
+          await one.share(undefined, { chosen, shows });
           note(one.id, before, hidden ? { ...values, C: null } : values);
-          if (hidden) events.at(-1)!.unsaid = true; used.choices++;
+          if (hidden && events.at(-1)?.target === 'C' && counted[one.id] !== before) events.at(-1)!.unsaid = true;
+          used.choices++;
         } else if (target === 'rest' && now?.reach && value && random(2)) {
           const mine = now.reach;
           // Only for computers that are added later: who followed the rest until now gets that as a choice of its own.
           const pins = Object.fromEntries(ids.filter(id => !mine.on.some(entry => entry.choice && entry.for.includes(id))).map(id => [id, mine.rest.choice])), changes = !sameValue(mine.rest.choice, value);
           what += ' (later)';
-          const hidden = seed % 5 === 1 && id === 'A' && (mine.on.some(entry => entry.for.includes('C')) || Object.keys(now.version).some(key => key.startsWith('C.'))) && !!random(2);
+          const hidden = id !== 'C' && (seed % 5 !== 1 || id === 'B' || mine.on.some(entry => entry.for.includes('C')) || Object.keys(now.version).some(key => key.startsWith('C.'))) && !!random(2);
           if (hidden) { used.hidden++; what += ', and the page does not show C'; }
-          await one.share(undefined, { chosen: { known: hidden ? ['A', 'B'] : ids, later: value, on: [] } });
+          await one.share(undefined, { chosen: { later: value, on: [] }, shows: (hidden ? ['A', 'B'] : ids).map(here) });
           used.choices++;
-          note(one.id, before, changes ? { rest: value, ...pins } : {});
+          note(one.id, before, changes ? { rest: value, ...pins } : {}, target => target === 'rest' ? { later: true } : mine.on.some(entry => entry.for.includes(target)) ? {} : { kept: true });
         } else { await one.share(undefined, { chosen: target === 'rest' ? { rest: value, on: [] } : { on: [{ for: [target], choice: value }] } });
         used.choices++;
-        note(one.id, before, { [target]: value }); }
+        // What is said for all others also counts where nobody had chosen.
+        note(one.id, before, { [target]: value, ...(target === 'rest' && Object.fromEntries(now?.reach?.on.filter(entry => entry.kept).flatMap(entry => ids.filter(id => entry.for.includes(id)).map(id => [id, null])) ?? [])) }); }
       } else if (op === 5) { const near = id === 'B' ? 'A' : 'B'; what = `${one.id} edits`; await one.edit(`t${++n}`); await one.serve(near, { action: 'list' }); await one.serve(near, { action: 'list' }); }
       else if (op < 8) { what = `${id} away or back`; for (const bridge of here(id)) net.away.has(bridge) ? net.away.delete(bridge) : net.away.add(bridge); }
       else if (op === 8 && !mate && seed % 5 !== 1) {
@@ -187,6 +200,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
       return;
     }
     if (about.length) used.asked++;
+    if (about.length && events.some(event => event.kept)) used.kept++;
     const who = ids.findIndex((_, index) => states[index].some((state: any) => state.state === 'conflict')), other = states[who].find((state: any) => state.state === 'conflict').id;
     const named = about.length ? new Set(states[who].flatMap((state: any) => state.choices?.flatMap((choice: any) => choice.for.length ? choice.for : ['rest']) ?? [])) : new Set();
     if (about.length) for (const target of named) if (target !== 'D' && !apart.includes(target as string) && !states[who].some((state: any) => state.reach && contestedBy(all[who]!.version, all[ids.indexOf(state.id)]?.version ?? {}).includes(target as string))) fail(`asked about ${target}, and only ${apart} were chosen apart`);

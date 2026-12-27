@@ -65,18 +65,20 @@ function Mixed({ checked, mixed, change, children }: { checked: boolean; mixed: 
   return <label><input ref={box} type="checkbox" checked={checked} onChange={change} /> {children}</label>;
 }
 
-export function SkillAccountsField({ places, each, later, value, disabled, setEach, setLater, change }: {
+const Mine = () => <span className="skill-mine">Your choice</span>;
+export function SkillAccountsField({ mine, places, each, later, value, disabled, setEach, setLater, change }: {
+  /** What the user had chosen when the record turned out to be another one. */ mine?: { at: (id: string) => boolean; later: boolean; each: boolean };
   places: readonly AccountPlace[]; each: boolean; /** Undefined: it is not for computers that are added later. */ later: SkillAllowed | undefined; /** Undefined: nobody knows, so it must be chosen. */ value: (place: AccountPlace) => SkillAllowed | undefined; disabled: boolean;
   setEach: (each: boolean) => void; setLater: (later: boolean) => void; change: (place: AccountPlace, allowed: SkillAllowed) => void;
 }) {
   const group = useId();
   return <fieldset className="skill-audience skill-reach" disabled={disabled}><legend>Who gets it?</legend>
-    <label><input type="radio" name={group} checked={!each} onChange={() => setEach(false)} /> <span>All harnesses and accounts, also those added later</span></label>
-    <label><input type="radio" name={group} checked={each} onChange={() => setEach(true)} /> <span>{places.length > 1 || later !== undefined ? "Choose for each computer" : "Choose accounts"}</span></label>
+    <label><input type="radio" name={group} checked={!each} onChange={() => setEach(false)} /> <span>All harnesses and accounts, also those added later{mine?.each && !each && <Mine />}</span></label>
+    <label><input type="radio" name={group} checked={each} onChange={() => setEach(true)} /> <span>{places.length > 1 || later !== undefined ? "Choose for each computer" : "Choose accounts"}{mine?.each && each && <Mine />}</span></label>
     {each && <div className="skill-who">
       {places.map(place => { const known = value(place), allowed = known ?? NOBODY, all = isEverybody(allowed), harnesses = usableHarnesses(place.info ?? []);
         const line = place.older ? "Needs an update to choose accounts" : !known ? "Not known. Choose who gets it" : all ? "All, also those added later" : place.info ? skillAllowedText(allowed, place.info, harnessOf) : skillAllowedText(allowed, undefined, harnessOf);
-        return <details key={place.ids[0]} open={places.length < 3 || undefined}><summary><span><strong>{place.name}</strong><span className="skill-who-line" data-warn={place.older || !known}>{line === "nobody" ? "Nobody" : line}</span>
+        return <details key={place.ids[0]} open={places.length < 3 || undefined}><summary><span><strong>{place.name}</strong>{mine?.at(place.ids[0]) && <Mine />}<span className="skill-who-line" data-warn={place.older || !known}>{line === "nobody" ? "Nobody" : line}</span>
             {(place.note || !place.info) && <span className="skills-changed">{[place.note, !place.info && "Its accounts are not known now"].filter(Boolean).join(". ")}.</span>}</span></summary>
           <div><label><input type="checkbox" checked={all} onChange={() => change(place, !all ? EVERYBODY : place.info ? spelledOut(allowed, place.info) : NOBODY)} /> <span>All on this computer, also those added later</span></label>
             {!all && harnesses.map(harness => { const chosen = chosenIn(allowed, harness), accounts = hasAccounts(harness) ? harness.accounts! : [];
@@ -88,18 +90,21 @@ export function SkillAccountsField({ places, each, later, value, disabled, setEa
                   onChange={() => change(place, withAccounts(own, harness, chosen?.includes(account.id) ? chosen.filter(id => id !== account.id) : [...chosen ?? [], account.id]))} /> <span>{skillAccountName(account)}</span></label>)}</div>}
               </div>; })}
           </div></details>; })}
-      {later !== undefined && <Mixed checked={isEverybody(later)} mixed={!isEverybody(later) && !isNobody(later)} change={() => setLater(!isEverybody(later))}><span>Computers added later get it too, in all accounts
+      {later !== undefined && <Mixed checked={isEverybody(later)} mixed={!isEverybody(later) && !isNobody(later)} change={() => setLater(!isEverybody(later))}><span>Computers added later get it too, in all accounts{mine?.later && <Mine />}
         {!isEverybody(later) && !isNobody(later) && <span className="skills-changed">Now: {skillAllowedText(later, undefined, harnessOf)}</span>}</span></Mixed>}
     </div>}
   </fieldset>;
 }
 
 const list = (names: readonly string[]) => names.join(", ");
+const textOf = (allowed: SkillAllowed, place: AccountPlace) => { const text = skillAllowedText(allowed, place.info, harnessOf); return text === "nobody" ? "nobody" : text; };
+const sameChoice = (a: SkillAllowed, b: SkillAllowed) => skillAllowedText(a) === skillAllowedText(b);
 /** Who gets the skill on each computer, and who loses it, before the yes. */
-export function AccountPlan({ places, each, value, chosenAt, later }: { /** Undefined: it is not for computers that are added later. */ later: SkillAllowed | undefined; places: readonly AccountPlace[]; each: boolean; /** What the computer answered, not what this page believes. */ value: (place: AccountPlace) => SkillAllowed | undefined; /** The computer that makes the change: there a copy of its own goes too. */ chosenAt: string }) {
+export function AccountPlan({ places, each, value, chosenAt, later, was }: { /** What counted until now; given when a choice of somebody is replaced by one for everybody. */ was?: (place: AccountPlace) => SkillAllowed | undefined; /** Undefined: it is not for computers that are added later. */ later: SkillAllowed | undefined; places: readonly AccountPlace[]; each: boolean; /** What the computer answered, not what this page believes. */ value: (place: AccountPlace) => SkillAllowed | undefined; /** The computer that makes the change: there a copy of its own goes too. */ chosenAt: string }) {
   return <><h3>Who gets it</h3><ul className="skill-gets">{places.map(place => {
-    const allowed = value(place), { gets, loses, keeps } = accountChanges(place, allowed), here = place.ids.includes(chosenAt), gone = here ? [...loses, ...keeps] : loses;
+    const before = was?.(place), allowed = value(place), { gets, loses, keeps } = accountChanges(place, allowed), here = place.ids.includes(chosenAt), gone = here ? [...loses, ...keeps] : loses;
     return <li key={place.ids[0]}><strong>{place.name}</strong><span>{!allowed ? "Not known" : place.info ? (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, place.info, harnessOf)) : isEverybody(allowed) ? "All its harnesses and accounts. Which ones it has is not known now" : (text => text === "nobody" ? "Nobody" : text)(skillAllowedText(allowed, undefined, harnessOf))}</span>
+      {before && allowed && !sameChoice(before, allowed) && <span data-change="gets"><span aria-hidden="true">+</span><span>Until now: {textOf(before, place)}</span></span>}
       {each && gets.length > 0 && <span data-change="gets"><span aria-hidden="true">+</span><span>{list(gets)} {gets.length === 1 ? "gets" : "get"} it</span></span>}
       {each && gone.length > 0 && <span data-change="loses"><span aria-hidden="true">−</span><span>{list(gone)} {gone.length === 1 ? "loses" : "lose"} it</span></span>}
       {!here && keeps.length > 0 && <span>{list(keeps)} {keeps.length === 1 ? "keeps its own copy" : "keep their own copies"}; delete {keeps.length === 1 ? "it" : "them"} from the details</span>}</li>;
