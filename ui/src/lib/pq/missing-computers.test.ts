@@ -89,8 +89,8 @@ it('without internet it looks for computers with a known address in the own netw
   expect(dialled('laptop').filter(entry => typeof entry === 'string')).toEqual([30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 420, 540].map(at => `local ${at}`));
   expect(dialled('server').every(entry => typeof entry === 'number')).toBe(true);
   // These looks do not touch the pauses of the way over the internet, which go on as ever.
-  expect(dialled('laptop').filter(entry => typeof entry === 'number').length).toBeLessThanOrEqual(1);
-  web.silent = false; emit(web.reach); tries = []; await wait(150); expect(dialled('laptop').filter(entry => typeof entry === 'string')).toEqual([]);
+  web.silent = false; emit(web.reach); tries = []; await wait(400);
+  expect(dialled('laptop')).toEqual([875]); expect(dialled('server')).toEqual([875]); // 1875 s after the opening, for both
 });
 
 it('a locked computer waits for a person', async () => {
