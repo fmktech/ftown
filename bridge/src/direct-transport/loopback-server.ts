@@ -1,3 +1,4 @@
+import { JoinedOutput } from './joined-output.js';
 import type { InputWriters } from './input-writers.js';
 import { timingSafeEqual } from 'node:crypto';
 import { MAX_ENVELOPE_BYTES } from '../security/crypto.js';
@@ -124,6 +125,7 @@ class LoopbackPeer {
   private pingTimer?: ReturnType<typeof setInterval>;
   private missedPings = 0;
   private readonly secure?: EncryptedPeerChannel;
+  private readonly output = new JoinedOutput((sessionId, data) => this.sendChunks(sessionId, data));
 
   get authenticated(): boolean { return this.helloOk; }
 
@@ -156,6 +158,7 @@ class LoopbackPeer {
 
   sendScreen(sessionId: string, data: string): void {
     if (!this.attached.has(sessionId)) return;
+    this.output.forget(sessionId); // this screen has everything
     const chunks = chunkData(data);
     this.seq.set(sessionId, chunks.length - 1);
     this.send({ kind: 'screen', sessionId, data: chunks[0], seq: 0 });
@@ -165,7 +168,10 @@ class LoopbackPeer {
   }
 
   sendOutput(sessionId: string, data: string): void {
-    if (!this.attached.has(sessionId)) return;
+    if (this.attached.has(sessionId)) this.output.push(sessionId, data);
+  }
+
+  private sendChunks(sessionId: string, data: string): void {
     for (const chunk of chunkData(data)) {
       const next = (this.seq.get(sessionId) ?? 0) + 1;
       this.seq.set(sessionId, next);
@@ -178,6 +184,7 @@ class LoopbackPeer {
     this.closed = true;
     this.server.writers?.end(this);
     if (this.pingTimer) clearInterval(this.pingTimer);
+    this.output.stop();
     this.attached.clear();
     this.seq.clear();
     this.secure?.close();
@@ -238,12 +245,14 @@ class LoopbackPeer {
       case 'detach': {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
+        this.output.detach(msg.sessionId);
         this.seq.delete(msg.sessionId);
         this.server.writers?.detach(this, msg.sessionId);
         return;
       }
       case 'input': {
         if (!this.helloOk) return;
+        if (this.attached.has(msg.sessionId)) this.output.typed(msg.sessionId);
         const refused = this.server.deliverInput(this, device, msg);
         if (refused) this.send(refused);
         return;
@@ -254,6 +263,7 @@ class LoopbackPeer {
         return;
       }
       case 'ping': {
+        this.output.flush(); // the page takes the answer for a sign that it has everything
         this.send({ kind: 'pong' });
         return;
       }
@@ -271,6 +281,7 @@ class LoopbackPeer {
     if (this.closed || !this.socket.open) return;
     try {
       this.secure?.send(msg);
+      this.output.sent();
     } catch {
       // Drop the frame rather than kill the socket; a genuinely dead socket is
       // caught by close/error or missed pings. One socket's failure must never
