@@ -10,6 +10,8 @@ import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/p
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
 import { acceptRosterUpdate, acceptStoredRoster, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
+import { firstSession, type Way } from './first-session';
+import { dialLocal, localWay, noteLocalTry } from './local-dial';
 import type { StoredDevice } from './device-store';
 import { loadPageWasm, type FtownTls } from './wasm';
 
@@ -139,15 +141,20 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     return bridge;
   }
   const bridge = checked(roster);
-  const authenticate = (carrier: ByteCarrier) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
+  const signer = deviceSigner(device, wasm);
+  const authenticate = (carrier: ByteCarrier, claim?: () => void) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
     bridge: { memberId: bridge.id, spki: mlDsa87Spki(bridge.publicKey), certSha256: fromHex(bridge.certFingerprint!.replaceAll(':', '').toLowerCase()) },
-    device: { ...deviceSigner(device, wasm), accountId: device.account!.id }, view: roster });
+    device: { ...signer, accountId: device.account!.id, ...(claim && { sign: (message: Uint8Array) => { claim(); return signer.sign(message); } }) }, view: roster });
   const namespace = roster.rendezvousNamespace;
-  const link = await dialWhileGrantPublishes(
-    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, signal),
-    signal, roster.leaseUntil);
+  const relay: Way = { open: attempt => dialWhileGrantPublishes(
+    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt), attempt, roster.leaseUntil) };
+  const near = localWay(bridge.id);
+  if (!near) noteLocalTry(bridge.id, 'no-address');
+  const local: Way[] = near && typeof RTCPeerConnection !== 'undefined' ? [{
+    async open(attempt) { const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
+    ended: how => noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how) }] : [];
+  const { session, line: link } = await firstSession([relay, ...local], authenticate, signal);
   try {
-    const session = await authenticate(link.carrier);
     // The last word of the writer counts.
     if (bridge.id === roster.writerId) {
       if (reaches(roster, session.view)) awaited.delete(workspaceId); else awaited.set(workspaceId, session.view);
@@ -177,7 +184,7 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
       return result;
     };
     return { session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
-  } catch (error) { link.close(); throw error; }
+  } catch (error) { session.close(); void link.close(); throw error; }
 }
 
 /** Presents the unlock this installation already has. Nothing is asked of the person here. */
