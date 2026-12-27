@@ -616,6 +616,20 @@ describe('DirectPeerManager chunking', async () => {
   });
 });
 
+describe('DirectPeerManager joins small pieces of output', async () => {
+  it('in order and complete before the answer to a ping of the page, and not behind a new screen', async () => {
+    const { manager, peers } = makeManager(() => 'SCREEN'), { dc } = await attachPeer(manager, peers, 'sess-1');
+    const pieces = Array.from({ length: 200 }, (_, i) => `${i};`), print = () => { for (const piece of pieces) manager.sendOutput('sess-1', piece); };
+    dc.sent.length = 0; print(); await dc.receive({ kind: 'ping' });
+    assert.strictEqual(dc.sent.at(-1)!.kind, 'pong'); const output = dc.sent.slice(0, -1);
+    assert.strictEqual(output.map(f => f.data).join(''), pieces.join('')); assert.ok(output.length < 100, String(output.length));
+    assert.deepStrictEqual(output.map(f => f.seq), output.map((_, i) => i + 1));
+    print(); manager.sendScreen('sess-1', 'new'); await dc.receive({ kind: 'ping' });
+    assert.deepStrictEqual(dc.sent.slice(-2).map(f => f.kind), ['screen', 'pong']);
+    manager.closeAll();
+  });
+});
+
 describe('DirectPeerManager pairing timeout', async () => {
   const PAIRING_TIMEOUT_MS = 30_000; // private const in peer-manager.ts
 

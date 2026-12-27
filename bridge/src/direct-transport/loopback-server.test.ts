@@ -767,6 +767,37 @@ describe('LoopbackPeerServer missing Origin header (L1)', () => {
   });
 });
 
+describe('LoopbackPeerServer joins small pieces of output', () => {
+  const pieces = Array.from({ length: 200 }, (_, i) => `${i};`);
+  /** Everything that has gone to the page: the answer to its own ping comes behind it. */
+  async function soFar(socket: WebSocket) {
+    const got: DirectMessage[] = []; socket.send(JSON.stringify({ kind: 'ping' }));
+    for (;;) { const msg = await waitForMessage(socket); if (msg.kind === 'pong') return got; got.push(msg); }
+  }
+  async function printed(after: (h: Harness, socket: WebSocket) => void = () => {}) {
+    const h = await startHarness({ onAttach: () => 'screen' });
+    try {
+      const socket = await handshake(h.port); socket.send(JSON.stringify({ kind: 'attach', sessionId: 's' })); await waitForMessage(socket);
+      for (const piece of pieces) h.loopback.sendOutput('s', piece);
+      after(h, socket);
+      return await soFar(socket) as { kind: string; data: string; seq: number }[];
+    } finally { await stopHarness(h); }
+  }
+  it('in order and complete before the answer to a ping of the page', async () => {
+    const got = await printed();
+    assert.equal(got.map(m => m.data).join(''), pieces.join('')); assert.ok(got.length < 100, String(got.length));
+    assert.deepEqual(got.map(m => m.seq), got.map((_, i) => i + 1));
+  });
+  it('and none of what waited comes behind a new screen', async () => {
+    const got = await printed(h => h.loopback.sendScreen('s', 'new'));
+    assert.deepEqual([got.at(-1)!.kind, got.at(-1)!.data], ['screen', 'new']);
+  });
+  it('and none of it comes after the page has left the terminal', async () => {
+    const got = await printed((_h, socket) => socket.send(JSON.stringify({ kind: 'detach', sessionId: 's' })));
+    const text = got.map(m => m.data).join(''); assert.ok(pieces.join('').startsWith(text) && got.length < 100);
+  });
+});
+
 // Keepalive-death coverage gap (reviewed, intentionally not tested here):
 // the implementation pings on the imported PING_INTERVAL_MS constant (15_000 ms,
 // contract.ts) with MAX_MISSED_PINGS = 2, so a socket that never answers is only
