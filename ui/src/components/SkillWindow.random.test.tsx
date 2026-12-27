@@ -155,7 +155,7 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
       before = await counts(); had = await contract(); traced = await trace();
       own = (await state())?.reach?.on.find((entry: { for: string[] }) => entry.for.includes("C"))?.choice ?? undefined;
       unshown = [...element.querySelectorAll(".skill-unshown li")].map(line => line.textContent).join(" ");
-      if (hidden && list === "all" && lost && traced && !before) { used.unseen++; expect(element.textContent, context()).toContain("It gets what you choose for computers added later."); }
+      if (hidden && list === "all" && lost && traced && !before) { used.unseen++; expect(element.textContent, context()).toContain(everybody ? "It gets it too, in all its harnesses and accounts." : "It gets what you choose for computers added later."); }
       said = [...element.querySelectorAll(".skill-gets:not(.skill-unshown) li")].filter(line => !hidden || !/^C\b/.test(line.querySelector("strong")?.textContent ?? line.textContent!)).map(line => line.querySelector("span")!.textContent!);
       fields = [...element.querySelectorAll(".skill-who-line")].map(line => line.textContent!);
       if (element.textContent!.includes("This has changed since you looked")) used.again++;
