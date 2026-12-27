@@ -681,3 +681,14 @@ test('help exits 0 for the group and every subcommand', async () => {
     assert.equal(calls.length, 0, argv.join(' '));
   }
 });
+
+for (const before of [true, false]) test(`plan commands use the session of --session-id ${before ? 'before' : 'after'} the command, never the caller's own`, async () => {
+  const { deps, calls } = harness((call) => call.method === 'GET' ? { items: [makeItem()] } : { item: makeItem() });
+  for (const args of [['add', 'Title'], ['start', 'p1', '--session', 'child-1'], ['done', 'p1'], ['drop', 'p1'], ['todo', 'p1'], ['edit', 'p1', '--title', 'New'], ['rm', 'p1']]) {
+    calls.length = 0;
+    assert.equal(await runPlan(before ? ['--session-id', 'other-1', ...args] : [...args, '--session-id', 'other-1'], deps), 0, args[0]);
+    // The names of all sessions are for the printed line.
+    const used = new Set(calls.filter((call) => call.path !== '/api/sessions').map((call) => call.path.split('/')[3]));
+    assert.deepEqual([...used], ['other-1'], args[0]);
+  }
+});

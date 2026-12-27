@@ -99,6 +99,20 @@ function resolveDeps(partial?: Partial<CoordinationCliDeps>): CoordinationCliDep
   };
 }
 
+/**
+ * A command and its subcommands can have the same option, like --session-id. Commander gives its value to only one of them,
+ * depending on where it stands. Here the subcommand always gets it: otherwise it would work on the caller's own session.
+ */
+export function shareOptions(program: Command): void {
+  program.hook('preAction', (_program, command) => {
+    if (command === program) return;
+    for (const option of command.options) {
+      const name = option.attributeName();
+      if (command.getOptionValueSource(name) !== 'cli' && program.getOptionValueSource(name) === 'cli') command.setOptionValueWithSource(name, program.getOptionValue(name), 'cli');
+    }
+  });
+}
+
 function requireSessionId(explicit: string | undefined, env: NodeJS.ProcessEnv): string {
   const id = (explicit ?? env.FTOWN_SESSION_ID)?.trim();
   if (!id || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) {
@@ -375,6 +389,7 @@ function statusProgram(deps: CoordinationCliDeps): Command {
     .name('ftown status')
     .description("Show or update this session's status card");
   program.exitOverride();
+  shareOptions(program);
   program.configureOutput({
     writeOut: (text) => deps.log(text.trimEnd()),
     writeErr: (text) => deps.errorLog(text.trimEnd()),
