@@ -283,20 +283,26 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     prove();
   };
   const socketOver = (session: BrowserSession, pairId: string): WebSocketLike => {
-    let inner: SessionSocket | undefined;
+    let inner: SessionSocket | undefined, line: Pick<SessionSocket, 'send'> | undefined;
     let state = 0;
     const finish = () => { if (state === 3) return; state = 3; sockets.delete(finish); inner?.close(); socket.onclose?.({}); };
     const socket: WebSocketLike = { get readyState() { return state; }, onclose: null, onmessage: null, onopen: null, onerror: null,
       close: finish, send(data) {
-        if (!inner || state !== 1) throw new Error('Terminal socket closed');
-        void inner.send(data).catch(finish);
+        if (!line || state !== 1) throw new Error('Terminal socket closed');
+        void line.send(data).catch(finish);
         if (session === relay?.session) asked();
       } };
     sockets.set(finish, session);
-    void session.openSocket(pairId).then(open => {
+    const usable = (over: Pick<SessionSocket, 'send'>) => {
+      line = over;
+      if (state !== 0) return;
+      state = 1; socket.onopen?.({});
+    };
+    // The handshake of the terminal goes right behind the question, without the trip for the answer. It alone proves the connection.
+    void session.openSocket(pairId, asked => { queueMicrotask(() => usable(asked)); }).then(open => {
       if (state === 3) { open.close(); return; }
-      inner = open; state = 1; open.onClose(finish); open.onMessage(data => socket.onmessage?.({ data }));
-      if (state === 1) socket.onopen?.({});
+      inner = open; open.onClose(finish); open.onMessage(data => socket.onmessage?.({ data }));
+      if (sockets.has(finish)) usable(open);
     }).catch(finish);
     return socket;
   };

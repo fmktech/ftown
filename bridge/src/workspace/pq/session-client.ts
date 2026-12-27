@@ -49,7 +49,11 @@ export interface BrowserSession {
   fetchRoster(): Promise<unknown>;
   rpc(path: RpcPath, packet: unknown, signal?: AbortSignal): Promise<{ status: number; body?: unknown }>;
   /** Resolves once the bridge opened the socket; rejects when it refused. */
-  openSocket(id: string): Promise<SessionSocket>;
+  /**
+   * `asked` gets the socket at once, only to send: what follows the question arrives in its order, and a computer that refuses the socket
+   * drops it. That spares a trip. Everything else is for the socket that is answered.
+   */
+  openSocket(id: string, asked?: (socket: Pick<SessionSocket, 'send'>) => void): Promise<SessionSocket>;
   offerDirect(sdp: string, hostOnly?: boolean): Promise<string>;
   /** Resolves with the computer's answer: this same connection carries data in both directions now. Rejects when it closes. */
   ping(): Promise<void>;
@@ -410,7 +414,7 @@ export function connectBrowserSession(options: {
     return {
       id,
       send(data) {
-        if (sockets.get(id) !== entry || entry.state !== 'open') return Promise.reject(new Error('Socket closed'));
+        if (sockets.get(id) !== entry) return Promise.reject(new Error('Socket closed'));
         if (typeof data !== 'string' || data.length > MAX_WS_DATA_CHARS) return Promise.reject(new Error('Invalid socket data'));
         return channel.send({ t: 'ws', id, data });
       },
@@ -509,13 +513,14 @@ export function connectBrowserSession(options: {
       channel.send({ t: 'rpc', id, path, packet }).catch(() => undefined);
       return done.promise;
     },
-    openSocket(id) {
+    openSocket(id, asked) {
       if (channel.closed) return Promise.reject(new SessionClosed('Session closed'));
       if (typeof id !== 'string' || !SOCKET_ID.test(id) || sockets.has(id)) return Promise.reject(new Error('Invalid socket id'));
       if (sockets.size >= MAX_SOCKETS) return Promise.reject(new Error('Too many sockets'));
       const entry: SocketEntry = { state: 'opening', opened: deferred<SessionSocket>(), unread: [], messageListeners: [], closeListeners: [] };
       sockets.set(id, entry);
       channel.send({ t: 'ws-open', id }).catch(() => undefined);
+      asked?.(socketHandle(id, entry));
       return entry.opened.promise;
     },
     offerDirect(sdp, hostOnly) {
