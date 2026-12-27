@@ -443,7 +443,9 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
    * sent once or not at all. Input is held only at a moment when all of it has arrived, or when the old connection has just answered
    * quickly: a key held for long could answer another question. `usable`: whether the new connection still stands. Ends without a change if not.
    */
-  async handover(bridgeId: string, change: () => void, usable: () => boolean = () => true): Promise<void> {
+  /** `silent`: whether the old connection has not answered for seconds, also when that begins during the wait. Input that is numbered goes out again over the new one and is taken once. */
+  async handover(bridgeId: string, change: () => void, usable: () => boolean = () => true, silent: () => boolean = () => false): Promise<void> {
+    const safe = () => silent() && [...this.shown].every(([id, shown]) => shown.bridgeId !== bridgeId || this.writers.get(id)?.numbers);
     for (let again = AGAIN_MS; usable();) {
       const from = this.bridges.get(bridgeId)?.transport;
       if (!from || this.handovers.has(bridgeId)) { change(); return; }
@@ -451,7 +453,14 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
       const arrived = from.inputSettled?.(bridgeId) ?? Promise.resolve(true);
       // While somebody types there may never be a moment without input on its way, so one question is asked as well.
       const answered = (from.answers ?? from.outputSettled)?.call(from, bridgeId);
-      const answer = await within(answered ? Promise.race([arrived, answered]) : arrived, SETTLE_MS);
+      let done = false;
+      const silence = (async () => {
+        while (!done && !safe()) await pause(200);
+        if (!done) await pause(QUICK_MS);
+        return false;
+      })();
+      const answer = await within(Promise.race([arrived, silence, ...(answered ? [answered] : [])]), SETTLE_MS);
+      done = true;
       if (!usable()) return;
       // Ended, or as good as ended: the new one stands ready.
       if (answer !== true) { change(); return; }

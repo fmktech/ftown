@@ -10,7 +10,10 @@ import { RelayStreamMux, relayCarrier } from '../../../../bridge/src/workspace/p
 import { connectBrowserSession, connectPairingSession } from '../../../../bridge/src/workspace/pq/session-client';
 import { acceptRosterUpdate, acceptStoredRoster, loadRoster, RosterQuarantinedError, saveWorkspaceUnlock } from './ledger-store';
 import { deviceSigner } from './device-signer';
+import { firstSession, type Way } from './first-session';
+import { dialLocal, localWay, noteLocalTry } from './local-dial';
 import type { StoredDevice } from './device-store';
+import { askWeb, suspectOutage, webSilent } from './web-reach';
 import { loadPageWasm, type FtownTls } from './wasm';
 
 async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string, id: string, secret: string, target: string, signal: AbortSignal) {
@@ -40,7 +43,11 @@ async function openRelay(wasm: FtownTls, workspaceId: string, namespace: string,
   window.addEventListener('pagehide', pageHidden);
   signal.addEventListener('abort', close, { once: true });
   try {
-    const [ch] = await relay.connect();
+    const [ch] = await relay.connect().catch(error => {
+      // No answer at all, or a pause because of that. An answer with an error is one.
+      if (!signal.aborted && (error instanceof BrokerCooldownError || error instanceof TypeError || (error as Error)?.name === 'TimeoutError')) suspectOutage();
+      throw error;
+    });
     mux = new RelayStreamMux({ publish: frame => ch.publish(frame) });
     // This mux only dials. A second tab or a roster probe can open another
     // stream on the same channel; only the bridge answers those opens.
@@ -118,12 +125,34 @@ export function rosterArrived(roster: WorkspaceSnapshot): void {
 const LEASE_LEFT_MS = 10 * 60_000;
 
 /**
+ * The local way waits this long for the relay, or until that has failed. With internet everything stays as it is, the relay as the reserve
+ * of a direct connection included, and the computer is not even asked.
+ */
+export const RELAY_HEAD_START_MS = 1_500;
+/** After a local connection that was refused, broke or did not last, the relay is tried to its end first, for this long.
+ *  Not while there is no internet: then there is no relay to wait for. */
+export const RELAY_FIRST_MS = 60_000;
+const LASTING_MS = 30_000;
+const localFailedAt = new Map<string, number>();
+function headStart(bridgeId: string, failed: Promise<void>, signal: AbortSignal): Promise<void> {
+  const relayFirst = !webSilent() && Date.now() - (localFailedAt.get(bridgeId) ?? -Infinity) < RELAY_FIRST_MS;
+  return new Promise((resolve, reject) => {
+    const timer = relayFirst ? undefined : setTimeout(resolve, RELAY_HEAD_START_MS);
+    void failed.then(resolve);
+    signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  });
+}
+
+/** `local`: only over the network that both are in, without a request to the server. `relay`: a direct connection stands, only its reserve is missing. */
+export type Reach = 'any' | 'relay' | 'local';
+
+/**
  * `renew`: the caller wants the newest lease as well. The greeting names the end of the lease the computer holds, so the
  * roster is downloaded only when that is later than the stored one. It decides about the download alone: what counts is the
  * signed lease in the roster. `soon`: a stored lease that lasts a while will do; the renewal can come later.
  */
 async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal,
-  renew: false | 'now' | 'soon' = false, greeted?: () => void) {
+  renew: false | 'now' | 'soon' = false, greeted?: () => void, reach: Reach = 'any') {
   const wasm = await loadPageWasm();
   const { workspaceId } = device;
   const roster = await loadRoster(workspaceId, wasm);
@@ -139,15 +168,27 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
     return bridge;
   }
   const bridge = checked(roster);
-  const authenticate = (carrier: ByteCarrier) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
+  const signer = deviceSigner(device, wasm);
+  const authenticate = (carrier: ByteCarrier, claim?: () => Promise<void>) => connectBrowserSession({ tls: wasm, hooks: wasm, carrier, workspaceId,
     bridge: { memberId: bridge.id, spki: mlDsa87Spki(bridge.publicKey), certSha256: fromHex(bridge.certFingerprint!.replaceAll(':', '').toLowerCase()) },
-    device: { ...deviceSigner(device, wasm), accountId: device.account!.id }, view: roster });
+    device: { ...signer, accountId: device.account!.id, ...(claim && { sign: async (message: Uint8Array) => { await claim(); return signer.sign(message); } }) }, view: roster });
   const namespace = roster.rendezvousNamespace;
-  const link = await dialWhileGrantPublishes(
-    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, signal),
-    signal, roster.leaseUntil);
+  let relayFailed = () => {};
+  const noRelay = new Promise<void>(resolve => { relayFailed = resolve; });
+  const relay: Way = { ended: () => relayFailed(), open: attempt => dialWhileGrantPublishes(
+    () => openRelay(wasm, workspaceId, namespace, device.endpoint.endpoint.id, device.relaySecret, bridge.id, attempt), attempt, roster.leaseUntil) };
+  const near = reach === 'relay' ? null : localWay(bridge.id);
+  if (!near && reach !== 'relay') noteLocalTry(bridge.id, 'no-address');
+  let direct = false;
+  const local: Way[] = near && typeof RTCPeerConnection !== 'undefined' ? [{
+    async open(attempt) { if (reach !== 'local') await headStart(bridge.id, noRelay, attempt); const carrier = await dialLocal(near, attempt); return { carrier, close: () => carrier.close() }; },
+    ended(how) { direct = how === 'connected'; if (direct) void askWeb(); if (how === 'refused') localFailedAt.set(bridge.id, Date.now()); noteLocalTry(bridge.id, how === 'not-opened' ? 'no-answer' : how); } }] : [];
+  const { session, line: link } = await firstSession(ways(reach === 'local' ? local : [relay, ...local]), authenticate, signal);
+  if (direct) {
+    const since = Date.now();
+    session.onClose(error => { if (error && !signal.aborted && Date.now() - since < LASTING_MS) localFailedAt.set(bridge.id, Date.now()); });
+  }
   try {
-    const session = await authenticate(link.carrier);
     // The last word of the writer counts.
     if (bridge.id === roster.writerId) {
       if (reaches(roster, session.view)) awaited.delete(workspaceId); else awaited.set(workspaceId, session.view);
@@ -176,8 +217,14 @@ async function verifiedDeviceLink(device: StoredDevice, target: WorkspaceMember,
       }
       return result;
     };
-    return { session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
-  } catch (error) { link.close(); throw error; }
+    /** `local`: over the network that both are in, without the relay. */
+    return { local: direct, session, snapshot, authenticate, unlock, unlockReceipt, legacyUnlockReceipt, close() { session.close(); return link.close(); } };
+  } catch (error) { session.close(); void link.close(); throw error; }
+}
+
+function ways(some: Way[]): [Way, ...Way[]] {
+  if (!some.length) throw new ConnectionProblem('No address of this computer is known in this network');
+  return some as [Way, ...Way[]];
 }
 
 /** Presents the unlock this installation already has. Nothing is asked of the person here. */
@@ -191,8 +238,8 @@ async function resumed(device: StoredDevice, link: Awaited<ReturnType<typeof ver
   } catch (error) { await link.close(); throw error; }
 }
 
-export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal) {
-  return resumed(device, await verifiedDeviceLink(device, target, signal));
+export async function openDeviceSession(device: StoredDevice, target: WorkspaceMember, signal: AbortSignal, reach: Reach = 'any') {
+  return resumed(device, await verifiedDeviceLink(device, target, signal, false, undefined, reach));
 }
 
 /** A session that is open already, for whoever goes on with it. Its controller ends it. */
@@ -212,7 +259,7 @@ const GREETING_MS = 12_000;
  * Whoever takes it returns true. Without a session the computer answered, but would not go on. The writer is asked first, as before.
  */
 export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSignal, publish: (view: WorkspaceSnapshot, respondingBridgeId: string) => void,
-  enter?: (bridgeId: string, opened?: OpenedSession) => boolean, loading?: () => void): Promise<boolean> {
+  enter?: (bridgeId: string, opened?: OpenedSession) => boolean, loading?: () => void, reach: Reach = 'any'): Promise<boolean> {
   const cached = await loadRoster(device.workspaceId, await loadPageWasm());
   if (!cached || signal.aborted) return true;
   const bridges = cached.members.filter(m => m.role === 'bridge' && m.rendezvousGrantDigest);
@@ -228,7 +275,7 @@ export async function refreshDeviceRoster(device: StoredDevice, signal: AbortSig
       const link = await verifiedDeviceLink(device, bridge, attempt, enter ? 'soon' : 'now', () => {
         clearTimeout(silent);
         if (rosterAwaited(device.workspaceId)) loading?.();
-      });
+      }, reach);
       let taken = false;
       try {
         attempt.throwIfAborted();

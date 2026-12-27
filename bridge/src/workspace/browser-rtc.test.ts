@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, test, type TestContext } from 'node:test';
 import { cleanup, PeerConnection, type DataChannel } from 'node-datachannel';
-import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, validBrowserSdp } from './browser-rtc.js';
+import { BROWSER_SESSION_CHANNEL, createBrowserRtcAnswerer, carryLocal, validBrowserSdp } from './browser-rtc.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
 import { waitUntil } from '../wait-until.test.js';
@@ -210,4 +210,28 @@ test('close() tears down an open carrier', async t => {
   await closed;
   await remoteClosed;
   assert.equal(rtc.size(), 0);
+});
+
+/** A channel of which the test decides the order of events. */
+function channelByHand() {
+  let message = (_: Buffer) => {}, opened = () => {}, open = false;
+  const dc = { setBufferedAmountLowThreshold() {}, onBufferedAmountLow() {}, onMessage(fn: typeof message) { message = fn; }, onOpen(fn: typeof opened) { opened = fn; },
+    onClosed() {}, onError() {}, isOpen: () => open, close() {}, bufferedAmount: () => 0, sendMessageBinary: () => true } as unknown as DataChannel;
+  return { dc, say: (bytes: Buffer) => message(bytes), open() { open = true; opened(); } };
+}
+
+test('what the page says before the channel is reported open reaches the session, in order', () => {
+  const by = channelByHand(), got: string[] = [];
+  carryLocal({ onStateChange() {}, close() {} }, by.dc, { openMs: 1000, onEnd() {}, onCarrier: carrier => carrier.onData(bytes => { got.push(Buffer.from(bytes).toString()); }) });
+  by.say(Buffer.from('one')); by.say(Buffer.from('two'));
+  by.open(); by.say(Buffer.from('three'));
+  assert.deepEqual(got, ['one', 'two', 'three']);
+});
+
+test('only a little is kept for a session that is not there yet', () => {
+  const by = channelByHand(); let ended = 0, taken = 0;
+  carryLocal({ onStateChange() {}, close() {} }, by.dc, { openMs: 1000, onEnd() { ended++; }, onCarrier() { taken++; } });
+  by.say(Buffer.alloc(60_000)); assert.equal(ended, 0);
+  by.say(Buffer.alloc(60_000)); assert.equal(ended, 1);
+  by.open(); assert.equal(taken, 0);
 });
