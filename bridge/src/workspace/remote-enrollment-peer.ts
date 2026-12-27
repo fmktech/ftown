@@ -3,16 +3,32 @@ import type { Duplex } from 'node:stream';
 import { PeerConnection, type DataChannel } from 'node-datachannel';
 import { STUN_SERVERS } from '../direct-transport/contract.js';
 import type { PeerPqIdentity } from '../peer-pq-identity.js';
+import type { LinkDataChannel } from '../peer-link.js';
 import { openPeerDataStream } from '../peer-tls-channel.js';
-import { retainChannel } from '../webrtc-channels.js';
+import { closeChannel, retainChannel, retainReceivedChannel } from '../webrtc-channels.js';
 import { nativePeerCertificate, nativeTlsProfile, NativeWire } from './native-client-tls.js';
 
 const channelName = 'ftown-remote-enrollment';
 const enrollmentAlpn = 'ftown-native-enrollment/1';
 
 function discard(channel: DataChannel): void {
-  retainChannel(channel);
-  channel.close();
+  retainReceivedChannel(channel);
+  closeChannel(channel);
+}
+
+/** The channel for a stream, held until its end is told. */
+function held(channel: DataChannel): LinkDataChannel {
+  return {
+    sendMessage: message => channel.sendMessage(message),
+    sendMessageBinary: message => channel.sendMessageBinary(message),
+    bufferedAmount: () => channel.bufferedAmount(),
+    isOpen: () => channel.isOpen(),
+    close: () => closeChannel(channel),
+    onOpen: cb => channel.onOpen(cb),
+    onClosed: cb => retainChannel(channel, cb),
+    onError: cb => channel.onError(cb),
+    onMessage: cb => channel.onMessage(cb),
+  };
 }
 
 export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: boolean, signal: AbortSignal) {
@@ -42,7 +58,8 @@ export function remoteEnrollmentPeer(name: string, server: boolean, publicIce: b
         return;
       }
       dc = candidate;
-      carrier = openPeerDataStream(candidate, wire => {
+      if (server) retainReceivedChannel(candidate); // the stream holds it as well, but this one also sees that it is closed already
+      carrier = openPeerDataStream(held(candidate), wire => {
         abortOpen = undefined;
         resolve(wire);
       });
