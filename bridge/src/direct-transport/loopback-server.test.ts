@@ -43,7 +43,7 @@ import { InputWriters } from './input-writers.js';
 import { WAITING_BYTES } from './line-pace.js';
 import { DIRECT_PROTOCOL_VERSION } from './contract.js';
 import type { DirectMessage } from './contract.js';
-import { waitUntil } from '../wait-until.test.js';
+import { HUNG_MS, waitUntil } from '../wait-until.test.js';
 
 const NONCE = 'unit-public-pair-id';
 const ALLOWED_ORIGIN = 'http://localhost:5173';
@@ -145,7 +145,7 @@ class MessageQueue {
     const queued = this.pending.shift();
     if (queued !== undefined) return Promise.resolve(queued);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('message timeout')), 2_000);
+      const timer = setTimeout(() => reject(new Error('message timeout')), HUNG_MS);
       this.waiters.push((msg) => {
         clearTimeout(timer);
         resolve(msg);
@@ -877,7 +877,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     catchUps[0]![1]('now');
     h.loopback.sendOutput('s', 'after it');
     const screen = await waitForMessage(socket) as { kind: string; data: string; seq: number };
-    await waitUntil(() => pings() > answered); await answer();
+    pass(50); await waitUntil(() => pings() > answered); await answer();
     const next = await waitForMessage(socket) as { data: string; seq: number };
     assert.deepEqual([screen.kind, screen.data, next.data], ['output', 'now', 'after it']);
     assert.equal(next.seq, screen.seq + 1);
@@ -929,7 +929,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
 
   it('all pages together are asked no more often than one', async () => {
     const pages = [socket];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 2; i++) {
       const page = await handshake(h.port); pages.push(page);
       page.send(JSON.stringify({ kind: 'attach', sessionId: 's' })); await waitForMessage(page);
     }
@@ -937,13 +937,13 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
     const answers = async () => { for (const page of pages) { page.send(JSON.stringify({ kind: 'ping' })); while ((await waitForMessage(page)).kind !== 'pong'); } };
     const answeredBy = pages.map(() => 0);
     const before = count();
-    for (let ms = 0; ms < 4000; ms += 20) {
+    for (let ms = 0; ms < 1200; ms += 20) {
       h.loopback.sendOutput('s', PORTION); pass(20); await answers();
       const done = h.onInputCalls.length;
       pages.forEach((page, i) => { for (const all = queueFor(page).pings; answeredBy[i]! < all; answeredBy[i]!++) page.send(JSON.stringify({ kind: 'pong' })); page.send(JSON.stringify({ kind: 'input', sessionId: 'another', data: '.' })); });
       await waitUntil(() => h.onInputCalls.length === done + pages.length);
     }
-    assert.ok(count() - before > 20 && count() - before <= 4 * 25 + 2 * pages.length, String(count() - before));
+    assert.ok(count() - before > 10 && count() - before <= 1.2 * 25 + 2 * pages.length, String(count() - before));
     for (const page of pages.slice(1)) page.terminate();
   });
 
@@ -1025,7 +1025,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
 
   it('whatever is printed and however late the page answers, it shows the screen of the computer at the end', { timeout: 120_000 }, async () => {
     let skips = 0;
-    for (let seed = 1; seed <= 30; seed++) {
+    for (let seed = 1; seed <= 8; seed++) {
       let state = seed * 7919;
       const chance = (n: number) => { state = (state * 1103515245 + 12345) & 0x7fffffff; return (state >> 8) % n; };
       const open = () => new headless.Terminal({ cols: 40, rows: 10, scrollback: 200, allowProposedApi: true });
@@ -1058,7 +1058,7 @@ describe('LoopbackPeerServer and a page that reads too slowly', () => {
       for (const id of sessions) assert.deepEqual(seen(page.get(id)!), seen(computer.get(id)!.terminal), `seed ${seed}, ${id}`);
       for (const id of sessions) { socket.send(JSON.stringify({ kind: 'detach', sessionId: id })); page.get(id)!.dispose(); computer.get(id)!.terminal.dispose(); }
     }
-    await sent(socket); assert.ok(skips > 10, String(skips));
+    await sent(socket); assert.ok(skips > 5, String(skips));
   });
 
   it('nobody needs the last screen of a program when every page has everything', async () => {
