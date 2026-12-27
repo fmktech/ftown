@@ -913,9 +913,9 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const held = over.map((version, index) => ({ version, id: on[index] })), own = mine && { version: mine, id: bridgeId }, there = held.find(({ version }) => version === theirs);
     const kept = there ? keptSettings(there, [...own ? [own] : [], ...held.filter(other => other !== there)]) : own?.version.state === 'shared' && !anew ? keptSettings(own, held) : undefined;
     // Nobody can agree to a choice that is not known: then it is the one that is, and the plan names what every computer gets by it.
-    const isKnown = ({ version }: HeldVersion) => version.state === 'shared' && !isHidden(version) && !version.filled && choiceOfVersion(version).kind !== 'lost', one = there ?? own;
-    if (kept?.answers && one && !isKnown(one)) {
-      const known = [...own ? [own] : [], ...held].filter(other => other !== one && isKnown(other));
+    const isLost = ({ version }: HeldVersion) => !!version.filled || choiceOfVersion(version).kind === 'lost', isShared = ({ version }: HeldVersion) => version.state === 'shared' && !isHidden(version), one = there ?? own;
+    if (kept?.answers && one && isShared(one) && isLost(one)) {
+      const known = [...own ? [own] : [], ...held].filter(other => other !== one && isShared(other) && !isLost(other));
       if (known.length) {
         if (known.some(({ version }) => version.hash === one.version.hash) || !known.every(({ version }) => sameSettings(version, known[0].version))) throw new SkillRefused(`It is not known who gets ${name} by the choice of ${there ? 'that computer' : 'this computer'}, so it cannot be used. Use the other one, or choose anew who gets it`);
         kept.settings = keptSettings(known[0], []).settings;
