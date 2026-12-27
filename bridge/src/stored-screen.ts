@@ -77,9 +77,16 @@ export function cutLongLines(terminal: Terminal): void {
   }
 }
 
-/** Everything that draws the terminal's screen again, on a terminal that was reset and has the same size. */
+/** Everything that draws the terminal's screen again, on a terminal that was reset and has the same width. */
 export function storedScreen(terminal: Terminal, serializer: SerializeAddon, scrollback?: number): string {
-  // The switch to the second screen fills it with the current colour, and the serializer leaves a colour set there.
-  // Cells are plain text, so the switch can only be the serializer's own.
-  return serializer.serialize({ scrollback }).replace(SECOND_SCREEN, `\x1b[m${SECOND_SCREEN}`) + paintedRows(terminal) + cursorColumn(terminal);
+  // Cells are plain text, so every control sequence here is the serializer's own.
+  const stored = serializer.serialize({ scrollback })
+    // For an empty row within a long line it moves "0 to the right". Terminals take 0 for 1, and its filling "-" stays in the first column.
+    .replace(/\x1b\[A\x1b\[0C(\x1b\[\d+X)\x1b\[0D\x1b\[B/g, '\x1b[A$1\x1b[B');
+  const second = stored.indexOf(SECOND_SCREEN), normal = second < 0 ? stored : stored.slice(0, second);
+  // It leaves out the empty rows at the end and moves the cursor down instead. On a page that has fewer rows by now, the cursor would
+  // stop at the edge, on the last text, and the next output would replace that. Line feeds scroll there.
+  return normal.replace(/\x1b\[(\d+)B/g, (_, rows) => '\n'.repeat(Number(rows)))
+    // The switch to the second screen fills it with the current colour, and the serializer leaves a colour set there.
+    + (second < 0 ? '' : `\x1b[m${stored.slice(second)}`) + paintedRows(terminal) + cursorColumn(terminal);
 }

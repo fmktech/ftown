@@ -189,3 +189,31 @@ for (const [name, before, after] of [
     } finally { manager.destroy('s'); viewer.dispose(); }
   });
 }
+
+/** A program erases a row in the middle of a long line: the row is empty, and the next one still belongs to the line. */
+it('the stored screen of an erased row within a long line stays empty', async () => {
+  const manager = new TerminalManager(), viewer = new xtermHeadless.Terminal({ cols: 120, rows: 40, allowProposedApi: true });
+  try {
+    manager.write('s', `${'a'.repeat(120)}${'b'.repeat(120)}ccc\x1b[A\x1b[2K\x1b[B`);
+    await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+    await new Promise<void>(resolve => viewer.write('\x1bc' + manager.serialize('s', 1000), resolve));
+    const lines = [0, 1, 2].map(y => viewer.buffer.active.getLine(y)!);
+    assert.deepEqual(lines.map(line => line.translateToString(true)), ['a'.repeat(120), '', 'ccc']);
+    assert.deepEqual(lines.map(line => line.isWrapped), [false, false, true]);
+  } finally { manager.destroy('s'); viewer.dispose(); }
+});
+
+/** The page changed its size while the screen was on its way: it is drawn on fewer rows than it was stored for. */
+for (const [name, end] of [['the cursor on the next row', '\r\n'], ['empty rows before the cursor', '\r\n\r\n\r\n']] as const) {
+  it(`the next output does not replace the last text on a page that got lower: ${name}`, async () => {
+    const manager = new TerminalManager(), viewer = new xtermHeadless.Terminal({ cols: 120, rows: 18, scrollback: 1000, allowProposedApi: true });
+    try {
+      const text = Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\r\n') + end;
+      manager.write('s', text);
+      await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+      await new Promise<void>(resolve => viewer.write(`\x1bc${manager.serialize('s', 1000)}next`, resolve));
+      const { active } = viewer.buffer;
+      assert.deepEqual(Array.from({ length: active.length }, (_, y) => active.getLine(y)!.translateToString(true)), `${text}next`.split('\r\n'));
+    } finally { manager.destroy('s'); viewer.dispose(); }
+  });
+}

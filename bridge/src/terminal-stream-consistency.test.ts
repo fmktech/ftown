@@ -433,7 +433,8 @@ async function runInterleavings(options: RunOptions): Promise<void> {
   }
 }
 
-const SEEDS = (process.env.STREAM_CONSISTENCY_SEEDS ?? '1,2,3,4').split(',').map(Number);
+// 14 and 27 once found faults of the stored screen; stored-screen.test.ts runs hundreds of seeds against that part.
+const SEEDS = (process.env.STREAM_CONSISTENCY_SEEDS ?? '1,2,3,4,14,27').split(',').map(Number);
 const ROUNDS = Number(process.env.STREAM_CONSISTENCY_ROUNDS ?? 60);
 
 for (const seed of SEEDS) {
