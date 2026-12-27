@@ -74,8 +74,9 @@ class Viewer {
   readonly log: string[] = [];
   /** Output since the last screen, and the widths it was drawn at. */
   since: Drawn = { data: '', widths: [] };
-  /** That screen, and the width it was drawn at. */
-  screen = { data: '', cols: 0 };
+  /** That screen, the width it was drawn at, and the round it came in. */
+  screen = { data: '', cols: 0, round: 0 };
+  round = 0;
 
   constructor(readonly name: string, cols: number, rows: number) {
     this.term = new Terminal({ cols, rows, scrollback: 50000, allowProposedApi: true });
@@ -92,7 +93,7 @@ class Viewer {
     const data = frame.data ?? '';
     if (frame.kind === 'screen') {
       this.since = { data: '', widths: [] };
-      this.screen = { data, cols: 0 };
+      this.screen = { data, cols: 0, round: this.round };
     }
     const { since, screen } = this;
     this.applied = new Promise<void>((resolve) => this.term.write(data, () => {
@@ -377,17 +378,19 @@ async function runInterleavings(options: RunOptions): Promise<void> {
   const counter = { n: 0 };
   const computer: Drawn = { data: '', widths: [] };
   const { terminalManager } = world, write = terminalManager.write.bind(terminalManager);
+  // The width xterm has at this moment. `getSize` already gives the one said last.
+  const emulator = () => (terminalManager as unknown as { terminals: Map<string, { terminal: TerminalType }> }).terminals.get(SESSION)!.terminal;
   terminalManager.write = (id, data) => {
     write(id, data);
-    terminalManager.whenParsed(id, () => draw(computer, data, terminalManager.getSize(id)!.cols));
+    terminalManager.whenParsed(id, () => draw(computer, data, emulator().cols));
   };
   const stored = new Map<string, Stored[]>(), serialize = terminalManager.serialize.bind(terminalManager);
   terminalManager.serialize = (id, scrollback) => {
     const screen = serialize(id, scrollback), frame = SCREEN_RESET + screen;
-    stored.set(frame, [...stored.get(frame) ?? [], { cols: terminalManager.getSize(id)!.cols, output: computer.data.length }]);
+    stored.set(frame, [...stored.get(frame) ?? [], { cols: emulator().cols, output: computer.data.length }]);
     return screen;
   };
-  let compared = 0, otherWidth = 0;
+  let compared = 0, otherWidth = 0, resized = -1;
   const history: string[] = [];
   const remoteWatchers = new Set<string>();
   let loopbackAttached = false;
@@ -395,6 +398,7 @@ async function runInterleavings(options: RunOptions): Promise<void> {
   try {
     world.runner.emit('data', SESSION, 'boot\r\n');
     for (let round = 0; round < options.rounds; round++) {
+      for (const viewer of Object.values(world.viewers)) viewer.round = round;
       const ops = 4 + Math.floor(random() * 14);
       for (let i = 0; i < ops; i++) {
         const pick = random();
@@ -443,6 +447,7 @@ async function runInterleavings(options: RunOptions): Promise<void> {
           // The viewer refits, then tells the bridge (ui Terminal.tsx).
           for (const viewer of Object.values(world.viewers)) viewer.term.resize(cols, rows);
           world.resize(cols, rows);
+          resized = round;
         } else {
           const wait = random();
           history.push('wait');
@@ -454,8 +459,7 @@ async function runInterleavings(options: RunOptions): Promise<void> {
       }
       await world.idle();
 
-      const expected = textOf((world.terminalManager as unknown as { terminals: Map<string, { terminal: TerminalType }> })
-        .terminals.get(SESSION)!.terminal);
+      const expected = textOf(emulator());
       const checks: Array<[Viewer, boolean]> = [
         [world.viewers.loopback, loopbackAttached],
         [world.viewers.webrtc, webrtcAttached],
@@ -467,7 +471,11 @@ async function runInterleavings(options: RunOptions): Promise<void> {
         // The same screen can have been stored more than once. After one of those times, exactly this output must have come.
         const at = (stored.get(viewer.screen.data) ?? []).filter(({ output }) => computer.data.slice(output) === since.data);
         assert.ok(at.length > 0, `seed ${options.seed} round ${round}: the ${viewer.name} viewer did not get exactly the output after its screen`);
-        if (drawnAtAnotherWidth(computer, at, viewer)) { otherWidth++; continue; }
+        if (drawnAtAnotherWidth(computer, at, viewer)) {
+          assert.ok(resized >= viewer.screen.round, `seed ${options.seed} round ${round}: another width for the ${viewer.name} viewer, but no change of size since its screen`);
+          otherWidth++;
+          continue;
+        }
         compared++;
         const actual = textOf(viewer.term);
         if (actual.join('\n') !== expected.join('\n')) {
@@ -482,8 +490,9 @@ async function runInterleavings(options: RunOptions): Promise<void> {
         }
       }
     }
-    // The exception must stay one.
-    assert.ok(otherWidth * 5 < compared, `${otherWidth} times another width, ${compared} compared`);
+    // Most must be compared. The exception is not rare here: what the computer has not read yet at a change of size keeps the old width there,
+    // and has the new one on the page, which had changed before.
+    assert.ok(otherWidth < compared, `${otherWidth} times another width, ${compared} compared`);
     if (process.env.STREAM_CONSISTENCY_REPORT) console.log(`seed ${options.seed}: compared ${compared}, another width ${otherWidth}`);
   } finally {
     await world.close();

@@ -33,6 +33,15 @@ interface ManagedTerminal {
   serializer: InstanceType<typeof SerializeAddon>;
   /** Callers waiting for the emulator to catch up; settled on parse or destroy. */
   parseWaiters: Set<() => void>;
+  /** Writes that xterm has not read yet. */
+  unread: number;
+  /** A size that was said while output was unread. It takes effect behind that, because the program made it for the size before. */
+  next?: { cols: number; rows: number };
+}
+
+function setSize({ terminal }: ManagedTerminal, { cols, rows }: { cols: number; rows: number }): void {
+  terminal.resize(cols, rows);
+  cutLongLines(terminal);
 }
 
 /**
@@ -90,15 +99,17 @@ export class TerminalManager {
       });
       const serializer = new SerializeAddon();
       terminal.loadAddon(serializer);
-      managed = { terminal, serializer, parseWaiters: new Set() };
+      managed = { terminal, serializer, parseWaiters: new Set(), unread: 0 };
       this.terminals.set(sessionId, managed);
     }
     return managed;
   }
 
-  write(sessionId: string, data: string): void {
-    const managed = this.ensureTerminal(sessionId);
-    managed.terminal.write(data, () => {});
+  write(sessionId: string, data: string): void { this.feed(this.ensureTerminal(sessionId), data); }
+
+  private feed(managed: ManagedTerminal, data: string, read?: () => void): void {
+    managed.unread++;
+    managed.terminal.write(data, () => { managed.unread--; read?.(); });
   }
 
   /**
@@ -166,21 +177,27 @@ export class TerminalManager {
   replay(sessionId: string, rawLog: string): void {
     const managed = this.ensureTerminal(sessionId);
     managed.terminal.reset();
-    managed.terminal.write(rawLog, () => {});
+    this.feed(managed, rawLog);
   }
 
+  /** The size said last, also while output from before it is still being read. */
   getSize(sessionId: string): { cols: number; rows: number } | undefined {
     const managed = this.terminals.get(sessionId);
     if (!managed) return undefined;
-    return { cols: managed.terminal.cols, rows: managed.terminal.rows };
+    return managed.next ? { ...managed.next } : { cols: managed.terminal.cols, rows: managed.terminal.rows };
   }
 
   resize(sessionId: string, cols: number, rows: number): void {
     if (!/^[A-Za-z0-9_-]{1,200}$/.test(sessionId) || !Number.isSafeInteger(cols) || !Number.isSafeInteger(rows) || cols < 1 || rows < 1) return;
     const managed = this.terminals.get(sessionId);
     if (managed) {
-      managed.terminal.resize(cols, rows);
-      cutLongLines(managed.terminal);
+      const size = managed.next = { cols, rows };
+      const apply = (): void => {
+        if (this.terminals.get(sessionId) !== managed) return;
+        setSize(managed, size);
+        if (managed.next === size) managed.next = undefined;
+      };
+      if (managed.unread) this.feed(managed, '', apply); else apply();
     } else {
       this.pendingSizes.delete(sessionId);
       this.pendingSizes.set(sessionId, { cols, rows });
