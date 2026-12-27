@@ -389,3 +389,12 @@ it("Discard for the first of two texts does not let the next key join the second
   const next = waitingWith("l"); next.handlers.onInputEvent?.("lost"); type("s"); expect(term.view).toMatchObject({ later: 1 });
   router.discardHeld("s"); type("x"); expect(next.sent).toEqual(["x"]); expect(router.heldText("s")).toBe("s");
 });
+
+it.each([["question 1", ["l", "s", "\r"], ""], ["question 2", [], "ls\r"]] as const)("keeps what was typed before a silence when the old connection ends in it, during a planned change: %s", async (shows, sent, waits) => {
+  let settle!: (value: boolean) => void, calls = 0;
+  Object.assign(first.api, { inputSettled: () => calls++ ? new Promise<boolean>(done => { settle = done; }) : Promise.resolve(true) });
+  const next = connection(), change = router.handover("b", () => { router.add("b", next.api); }); await vi.advanceTimersByTimeAsync(0);
+  type("l"); router.setSilent("b", true); type("s", "\r"); settle(false); await vi.advanceTimersByTimeAsync(0); await change;
+  next.handlers.onScreen(shows); term.draw(); await vi.advanceTimersByTimeAsync(0); term.draw();
+  expect(next.sent).toEqual(sent); expect(router.heldText("s")).toBe(waits); expect(first.sent).toEqual([]); expect(term.events).not.toContain("unsent");
+});

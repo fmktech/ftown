@@ -485,7 +485,8 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
   private offer(handover: Handover, id: string): void {
     const { screen, at } = handover.first.get(id)!;
     const mine = handover.held.filter(input => input.id === id && (input.typed ?? isTypedInput(input.data)));
-    if (mine.length && this.shown.get(id)?.held.takeOver(mine.map(input => input.data), screen, at, mine.reduce<number | undefined>((least, { place }) => place === undefined ? least : Math.min(least ?? place, place), undefined))) handover.held = handover.held.filter(input => input.id !== id);
+    // `takeOver` is for a terminal that holds nothing yet.
+    if ((this.shown.get(id)?.held.view?.state === 'holding' && this.putInFront(handover, id, mine)) || (mine.length && this.shown.get(id)?.held.takeOver(mine.map(input => input.data), screen, at, mine.reduce<number | undefined>((least, { place }) => place === undefined ? least : Math.min(least ?? place, place), undefined)))) handover.held = handover.held.filter(input => input.id !== id);
   }
 
   private dropHeld(bridgeId: string, handover: Handover): void {
@@ -522,6 +523,7 @@ export class WorkspaceTerminalTransport implements TerminalTransportApi {
     // Where input goes straight on, it goes past what waits.
     if (shown.held.view.state === 'waiting' && (this.isReady(id, shown) || this.isPlanned(id, shown))) return false;
     const from = typed.reduce((least, { place }) => Math.min(least, place ?? least), Infinity);
+    if (from === Infinity) return false; // typed while its terminal was not on the page
     // Keys typed for two screens: the first one coming back is not enough.
     const changed = first.screen !== (shown.terminal.screen() ?? shown.before);
     return shown.held.takeBack(typed.map(input => input.data), first.screen, first.at, changed, false, { from, to: from });
