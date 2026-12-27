@@ -19,18 +19,30 @@ export const STALE_MS = 1_000;
 /** Without a relay, a direct connection that is just being prepared has this long to get ready before the relay is dialled again. */
 export const PREPARE_ALONE_MS = 3_000;
 
+/** Nothing at all over the relay for so long while something was asked: the page looks for the computer in its own network as well. */
+export const SILENT_RELAY_MS = 4_000;
+/** Pauses between those looks while the relay stays silent. The last one repeats. */
+export const NEARBY_PAUSES_MS = [10_000, 20_000, 30_000];
+
 export type WorkspacePath = 'Direct connection' | 'Encrypted relay' | 'Reconnecting';
 
 /** The session that authenticates a socket owns it. Reattachment requests a fresh terminal screen. */
 export function workspaceDashboardTransport(initial: DeviceConnection, signal: AbortSignal, options: {
-  reconnect(): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void; unavailable(): void;
+  /** `relayOnly`: a direct connection stands, only its reserve is missing. */
+  reconnect(relayOnly: boolean): Promise<DeviceConnection>; changed(path: WorkspacePath): void; locked(): void; unavailable(): void;
   /**
    * Opens what the terminals need over a proven direct connection while the relay still carries them, so that the change itself is
    * short. Rejects when it cannot be opened; it is then dropped and the relay stays.
    */
   prepare?(socket: (pairId: string) => WebSocketLike): Promise<void>;
   /** Runs `change` once typed input has arrived over the old connection, and keeps newer input back for the new one. Without a call the old one stays. */
-  handover?(change: () => void, usable: () => boolean): Promise<void>;
+  handover?(change: () => void, usable: () => boolean, silent: () => boolean): Promise<void>;
+  /** A connection over the network that both are in, which needs neither the relay nor the internet. Null: no way is known. */
+  nearby?(signal: AbortSignal): Promise<DirectCarrier> | null;
+  /** The computer and this device have proved themselves on it. */
+  nearbyStands?(): void;
+  /** The relay owes an answer for some seconds. It is not given up: on a slow line the answer still comes. */
+  doubted?(doubted: boolean): void;
   /**
    * True: the connection is silent, or not proven since the page was away. False: it answered. When it ends instead, `changed` follows.
    * `returned`: only because the page was away. It may well be alive.
@@ -66,6 +78,34 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     if (!session?.unlockState.unlocked) throw new Error('Workspace session unavailable');
     return session;
   };
+  /** A local connection is direct already: nothing to improve. When it ends, both ways are tried again. */
+  const pathOf = (link: DeviceConnection): WorkspacePath => link.local ? 'Direct connection' : 'Encrypted relay';
+  /** Since when the computer owes an answer over the relay, while that is all there is. */
+  let askedAt: number | undefined, askTimer: ReturnType<typeof setTimeout> | undefined;
+  let doubting = false, looks = 0, lookAt = 0, lookNearby = false;
+  let upgrade: AbortController | undefined;
+  const trust = () => {
+    clearTimeout(askTimer); askedAt = undefined; looks = 0; lookNearby = false;
+    if (doubting) { doubting = false; options.doubted?.(false); }
+  };
+  const asked = () => {
+    if (askedAt !== undefined || direct || !relay || relay.local || !options.nearby || signal.aborted) return;
+    askedAt = Date.now();
+    askTimer = setTimeout(lookAtRelay, SILENT_RELAY_MS);
+  };
+  function lookAtRelay() {
+    if (askedAt === undefined || !relay || direct || signal.aborted) return trust();
+    // Anything counts: an answer can wait behind a lot of output.
+    if ((relay.session.heardAt ?? 0) > askedAt) return trust();
+    if (!doubting) { doubting = true; options.doubted?.(true); }
+    // Without a sign of life a second look is cheap: it stays inside this computer until something is heard.
+    askTimer = setTimeout(lookAtRelay, 500);
+    if (document.hidden || Date.now() < lookAt) return;
+    lookAt = Date.now() + NEARBY_PAUSES_MS[Math.min(looks++, NEARBY_PAUSES_MS.length - 1)];
+    lookNearby = true;
+    // An attempt that needs the relay for its introduction gets nowhere now.
+    if (busy) upgrade?.abort(); else schedule(0);
+  }
   let dueAt = 0;
   const schedule = (ms: number) => {
     clearTimeout(timer);
@@ -134,12 +174,13 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   };
   const adopt = (link: DeviceConnection) => {
     relay = link;
+    trust();
     reachedOverRelay(silence); // the computer has just proved itself over it
     relayOpenedAt = Date.now();
     link.session.onLocked(options.locked);
     link.session.onClose(() => {
       if (relay !== link || signal.aborted) return;
-      relay = relayProof = undefined; link.close();
+      relay = relayProof = undefined; link.close(); trust();
       // The first drop redials at once; consecutive short-lived relays wait 1 s, 2 s, 4 s ... up to the cap.
       shortDrops = Date.now() - relayOpenedAt >= STABLE_RELAY_MS ? 1 : shortDrops + 1;
       relayBackoffMs = shortDrops <= 1 ? 0 : Math.min(MAX_RELAY_BACKOFF_MS, 1000 * 2 ** (shortDrops - 2));
@@ -158,19 +199,28 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (!relay) {
         dialing = true;
         restoreRelay = false;
-        const link = await options.reconnect();
+        const link = await options.reconnect(!!direct);
         if (signal.aborted) { link.close(); return; }
         if (!link.session.unlockState.unlocked) { link.close(); options.locked(); return; }
         adopt(link);
         dialing = false;
-        if (!direct) options.changed('Encrypted relay');
+        if (!direct) options.changed(pathOf(link));
       }
-      if (!direct && relay) {
+      if (!direct && relay && !relay.local) {
         const source = relay;
-        const local = hostOnly;
-        hostOnly = !local;
-        const carrier = await openDirectCarrier(source.session, signal, local);
+        const near = lookNearby ? options.nearby?.(signal) : undefined;
+        lookNearby = false;
+        let carrier: DirectCarrier;
+        if (near) carrier = await near;
+        else {
+          const local = hostOnly;
+          hostOnly = !local;
+          upgrade = new AbortController();
+          try { carrier = await openDirectCarrier(source.session, AbortSignal.any([signal, upgrade.signal]), local); }
+          finally { upgrade = undefined; } // it stands on its own now
+        }
         const next = await source.authenticate(carrier);
+        if (near) options.nearbyStands?.();
         if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
         // The relay still works, so the input on it arrives first: closing it at once could lose some, and newer input could overtake it.
         let ended = false;
@@ -178,8 +228,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           ended = true;
           if (direct !== next || signal.aborted) return;
           direct = undefined; endSilence();
-          options.changed(relay ? 'Encrypted relay' : 'Reconnecting');
+          options.changed(relay ? pathOf(relay) : 'Reconnecting');
           if (relayProof) options.interrupted?.(true, true);
+          // The relay was only the reserve until now: does it still reach the computer?
+          else if (relay && !relay.local && options.nearby) { asked(); relay.session.ping().catch(() => undefined); }
           schedule(1000);
         });
         if (options.prepare) {
@@ -191,12 +243,13 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
           if (ended) return;
           if (!next.unlockState.unlocked || signal.aborted) { next.close(); return; }
           direct = next; line = carrier; hostOnly = true;
+          trust();
           next.onLocked(options.locked);
           for (const [close, session] of [...sockets]) if (session !== next) close();
           options.changed('Direct connection');
           carrier.onInterrupted(() => interrupt(next));
         };
-        if (options.handover) await options.handover(change, () => !ended && !signal.aborted && next.unlockState.unlocked); else change();
+        if (options.handover) await options.handover(change, () => !ended && !signal.aborted && next.unlockState.unlocked, () => doubting); else change();
         if (direct !== next) { next.close(); if (signal.aborted) return; throw new Error('Direct connection ended before use'); }
       }
       retryMs = 1000;
@@ -206,7 +259,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       if (dialing) relayBackoffMs = Math.min(MAX_RELAY_BACKOFF_MS, Math.max(1000, 2 * relayBackoffMs));
     } finally {
       busy = false;
-      if (!relay || !direct) schedule(restoreRelay ? relayBackoffMs : retryMs);
+      if (!relay || (!direct && !relay.local)) schedule(lookNearby ? 0 : restoreRelay ? relayBackoffMs : retryMs);
     }
   }
   const wake = () => {
@@ -225,6 +278,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
       close: finish, send(data) {
         if (!inner || state !== 1) throw new Error('Terminal socket closed');
         void inner.send(data).catch(finish);
+        if (session === relay?.session) asked();
       } };
     sockets.set(finish, session);
     void session.openSocket(pairId).then(open => {
@@ -239,7 +293,7 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
   window.addEventListener('pageshow', wake);
   document.addEventListener('visibilitychange', wake);
   signal.addEventListener('abort', () => {
-    clearTimeout(timer); clearTimeout(unlockTimer); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
+    clearTimeout(timer); clearTimeout(unlockTimer); clearTimeout(askTimer); endSilence(); window.removeEventListener('online', wake); window.removeEventListener('pageshow', wake);
     document.removeEventListener('visibilitychange', wake); direct?.close(); relay?.close();
   }, { once: true });
   schedule(0);
@@ -252,7 +306,10 @@ export function workspaceDashboardTransport(initial: DeviceConnection, signal: A
     fetchRoster() { return current().fetchRoster(); },
     async request(path: string, packet: unknown, requestSignal?: AbortSignal) {
       if (path !== '/api/security/events' && path !== '/api/security/envelope') throw new Error('Unknown workspace route');
-      const result = await current().rpc(path.endsWith('/events') ? 'events' : 'envelope', packet, requestSignal);
+      const answer = current().rpc(path.endsWith('/events') ? 'events' : 'envelope', packet, requestSignal);
+      // The news wait at the computer until there are some.
+      if (!path.endsWith('/events')) asked();
+      const result = await answer;
       if (result.status !== 200) throw new Error('Encrypted workspace request refused');
       return result.body;
     },

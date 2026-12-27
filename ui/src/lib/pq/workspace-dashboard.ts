@@ -8,6 +8,8 @@ import { LoopbackPeer } from '../direct-transport/loopback-peer';
 import { CHECKING } from './checking';
 import { workspaceDashboardTransport, type WorkspacePath } from './dashboard-transport';
 import type { StoredDevice } from './device-store';
+import { dialRemembered, lastLocalTry, noteLocalTry, onLocalTry, parseLocalWay, rememberLocalWay, type LocalTry } from './local-dial';
+import { askWeb } from './web-reach';
 import { openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
 import { acceptRosterUpdate, RosterQuarantinedError } from './ledger-store';
@@ -32,7 +34,7 @@ const AUTO_RETRY_MAX_MS = 30 * 60_000;
 const ROSTER_WAIT_MIN_MS = 3_000;
 const ROSTER_WAIT_MAX_MS = 30_000;
 
-export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number };
+export type WorkspaceComputer = { bridgeId: string; label: string; privateOnly: boolean; connecting?: boolean; needsUnlock?: boolean; path?: WorkspacePath | typeof CHECKING; online: boolean; terminalGeneration: number; localTry?: LocalTry };
 
 function sameEnrollment(left: WorkspaceMember | undefined, right: WorkspaceMember) {
   return !!left && left.id === right.id && left.publicKey === right.publicKey &&
@@ -59,6 +61,7 @@ export class WorkspaceDashboard {
   private computers: WorkspaceComputer[] = [];
   private roster: WorkspaceSnapshot;
   private closed = false;
+  private readonly stopTries: () => void;
   private terminalGeneration = 0;
   /** Computers were not opened because a newer roster was still missing: all are tried again soon, and as soon as it is there. */
   private rosterWait: { timer?: ReturnType<typeof setTimeout>; delayMs: number } | null = null;
@@ -68,6 +71,7 @@ export class WorkspaceDashboard {
     this.security = new SecureEndpointRuntime(device.endpoint, []);
     this.client = new WorkspaceMessageClient(this.security);
     this.updateRoster(roster);
+    this.stopTries = onLocalTry(() => { if (!this.closed) this.changed(); });
   }
 
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -122,10 +126,10 @@ export class WorkspaceDashboard {
   }
 
   private changed() {
-    this.computers = workspaceBridges(this.roster).map(({ bridgeId, label, rendezvousGrantDigest }) => {
+    this.computers = workspaceBridges(this.roster).map(({ id, bridgeId, label, rendezvousGrantDigest }) => {
       const owner = this.owners.get(bridgeId);
       return { bridgeId, label, privateOnly: !rendezvousGrantDigest, connecting: this.pending.has(bridgeId),
-        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0 };
+        needsUnlock: this.lockedMembers.has(bridgeId), path: owner?.checking ? CHECKING : owner?.path, online: owner?.online ?? false, terminalGeneration: owner?.terminalGeneration ?? 0, localTry: lastLocalTry(id) };
     });
     for (const listener of this.listeners) listener();
   }
@@ -142,6 +146,7 @@ export class WorkspaceDashboard {
     }
     if (generationChanged) this.autoRetry.clear();
     this.roster = next;
+    for (const id of next.revoked) rememberLocalWay(id, null);
     const members = workspaceBridges(next);
     const byId = new Map(members.map(member => [member.bridgeId, member]));
     for (const [id, member] of this.lockedMembers) {
@@ -250,7 +255,7 @@ export class WorkspaceDashboard {
     } catch (error) {
       controller.abort(); link.close(); throw error;
     }
-    const owner: Owner = { controller, member: verified, path: 'Encrypted relay', online: false, terminalGeneration: 0 };
+    const owner: Owner = { controller, member: verified, path: link.local ? 'Direct connection' : 'Encrypted relay', online: false, terminalGeneration: 0 };
     this.pending.delete(id);
     this.lockedMembers.delete(id);
     this.autoRetry.delete(id);
@@ -270,8 +275,8 @@ export class WorkspaceDashboard {
     };
     signal.addEventListener('abort', () => clearTimeout(checking), { once: true });
     const tunnel = workspaceDashboardTransport(link, signal, {
-      reconnect: async () => {
-        const fresh = await openDeviceSession(this.device, owner.member, signal);
+      reconnect: async relayOnly => {
+        const fresh = await openDeviceSession(this.device, owner.member, signal, relayOnly);
         try {
           signal.throwIfAborted();
           this.acceptConnectionRoster(fresh);
@@ -289,7 +294,10 @@ export class WorkspaceDashboard {
         next.dispose();
         throw new Error('The terminal connection did not open');
       },
-      handover: (change, usable) => this.terminals.handover(id, change, usable),
+      handover: (change, usable, silent) => this.terminals.handover(id, change, usable, silent),
+      nearby: attempt => dialRemembered(owner.member.id, attempt),
+      nearbyStands: () => { noteLocalTry(owner.member.id, 'connected'); void askWeb(); },
+      doubted: doubted => { if (!signal.aborted) check(doubted); },
       interrupted: (silent, returned) => {
         if (signal.aborted) return;
         this.terminals.setSilent(id, silent, returned);
@@ -313,7 +321,7 @@ export class WorkspaceDashboard {
     const setOnline = (online: boolean) => {
       if (signal.aborted || !owner.client || online === owner.online || (online && owner.path === 'Reconnecting')) return;
       owner.online = online;
-      if (online) this.client.add(owner.client);
+      if (online) { this.client.add(owner.client); void this.learnLocalWay(id, owner); }
       else this.client.remove(id);
       this.changed();
     };
@@ -354,8 +362,20 @@ export class WorkspaceDashboard {
     } catch (error) { detach(); throw error; }
   }
 
+  /** Asked at every new connection, since an address changes. Kept for the time without internet; an older computer has none. */
+  private async learnLocalWay(id: string, owner: Owner) {
+    const { client, member } = owner;
+    try {
+      const { success, data } = await client!.command({ type: 'get_direct_address', requestId: crypto.randomUUID(), payload: { bridgeId: id } });
+      if (!success || !data || typeof data !== 'object' || this.owners.get(id) !== owner) return;
+      const { address, localTicket } = data as { address?: unknown; localTicket?: unknown };
+      rememberLocalWay(member.id, parseLocalWay(address, localTicket));
+    } catch { /* What is known stays; the next connection asks again. */ }
+  }
+
   dispose() {
     this.closed = true;
+    this.stopTries();
     clearTimeout(this.rosterWait?.timer);
     for (const attempt of this.pending.values()) attempt.controller.abort();
     for (const id of this.owners.keys()) this.detach(id);

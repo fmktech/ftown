@@ -1,5 +1,8 @@
 'use client';
 
+import { lastLocalTry, localTryText, onLocalTry } from '@/lib/pq/local-dial';
+import { useWebSilent } from '@/hooks/useWebSilent';
+import { askWeb } from '@/lib/pq/web-reach';
 import { connectionProblem } from '@/lib/pq/connection-problem';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { CopyStartDetails, Opening, ReloadButton } from '@/components/StartGuard';
@@ -29,6 +32,18 @@ export const ROSTER_SESSION_REFRESH_MS = 5 * 60_000;
 // return to the page, a restore or connectivity coming back refreshes once that spacing has passed.
 export const ROSTER_BROKER_REFRESH_MS = 20 * 60_000;
 export const pairStorageKey = () => 'ftown.workspace.pair.v1.' + appContext();
+
+/** Says for each computer how far the way over the own network came: the only help when the page cannot get in. */
+function NoComputerAnswered({ computers }: { computers: { id: string; label: string }[] }) {
+  const silent = useWebSilent();
+  const [, again] = useState(0);
+  useEffect(() => { void askWeb(); return onLocalTry(() => again(n => n + 1)); }, []);
+  const tries = computers.flatMap(({ id, label }) => { const last = lastLocalTry(id); return last ? [{ id, label, last }] : []; });
+  return <>
+    <p role="status">{silent ? 'No internet, and no computer on this network answered.' : 'No computer answered. Check the connection and that ftown is running there.'}</p>
+    {tries.length > 0 && <details><summary>Connection details</summary>{tries.map(({ id, label, last }) => <p key={id} className="text-sm">{label}. {localTryText(last)}</p>)}</details>}
+  </>;
+}
 
 export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invitation: WorkspacePairingLink | null; onInvitation(fragment: string): void; savedGateway: boolean }) {
   const [invite, setInvite] = useState(invitation);
@@ -316,7 +331,7 @@ export function PqWorkspace({ invitation, onInvitation, savedGateway }: { invita
         {reach === 'trying' && !selection && !error && <Opening>Connecting to your computers…</Opening>}
         {reach === 'listing' && !selection && !error && <Opening>Loading the list of your computers…</Opening>}
         {reach === 'silent' && !selection && !error && <>
-          <p role="status">No computer answered. Check the connection and that ftown is running there.</p>
+          <NoComputerAnswered computers={roster ? workspaceBridges(roster) : []} />
           <ReloadButton />
         </>}
         {reach === 'offline' && !selection && !error && <p role="status">This device is offline. ftown connects when the network is back.</p>}
