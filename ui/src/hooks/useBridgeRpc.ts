@@ -64,9 +64,12 @@ export interface CentrifugoClientLike {
  * - `bridgeExec` is the shell-exec convenience wrapper with its own
  *   requestId, resolving the response data on success.
  */
+/** `timeoutMs`: for a command that is large for a slow line. */
+export interface SendOptions { retryBridgeStarting?: boolean; timeoutMs?: number }
+
 export interface RpcCore {
   handleResponse(response: CommandResponse): void;
-  sendCommand(command: Command, options?: { retryBridgeStarting?: boolean }): Promise<CommandResponse>;
+  sendCommand(command: Command, options?: SendOptions): Promise<CommandResponse>;
   sendCommandCollect(command: Command, windowMs?: number): Promise<CommandResponse[]>;
   bridgeExec(command: string, workingDir: string, bridgeId: string): Promise<BridgeExecResponse>;
 }
@@ -98,9 +101,9 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
     if (collector) collector(response);
   };
 
-  const sendCommand = (command: Command, options: { retryBridgeStarting?: boolean } = {}): Promise<CommandResponse> => {
+  const sendCommand = (command: Command, options: SendOptions = {}): Promise<CommandResponse> => {
     return new Promise((resolve, reject) => {
-      const cancellation = new AbortController(); const deadline = Date.now() + timeoutMs;
+      const limit = options.timeoutMs ?? timeoutMs, cancellation = new AbortController(), deadline = Date.now() + limit;
       let retryTimer: ReturnType<typeof setTimeout> | undefined;
       let retryIndex = 0;
       let settled = false;
@@ -141,7 +144,7 @@ export function createRpcCore(publish: (command: Command, options?: MessagePubli
         cancellation.abort();
         pendingCallbacks.delete(activeCommand.requestId);
         reject(commandTimeoutError(command.type, delivery));
-      }, timeoutMs);
+      }, limit);
 
       pendingCallbacks.set(activeCommand.requestId, onResponse);
       publishSafely(activeCommand, { deadline, signal: cancellation.signal, delivery }, onError);
@@ -208,7 +211,7 @@ export interface BridgeRpc {
   /** Fire-and-forget publish on the commands channel (no-op when not connected). */
   publishCommand: (command: Command) => void;
   /** Request/response RPC: first matching response wins; 30s timeout. */
-  sendCommand: (command: Command, options?: { retryBridgeStarting?: boolean }) => Promise<CommandResponse>;
+  sendCommand: (command: Command, options?: SendOptions) => Promise<CommandResponse>;
   /** Broadcast RPC: collects every response within windowMs (default 1500ms). */
   sendCommandCollect: (command: Command, windowMs?: number) => Promise<CommandResponse[]>;
   /** Run a shell command on a specific bridge. */
@@ -314,7 +317,7 @@ export function useBridgeRpc(client: CentrifugoClientLike | null, userId: string
   }, [core]);
 
   const sendCommand = useCallback(
-    (command: Command, options?: { retryBridgeStarting?: boolean }): Promise<CommandResponse> => {
+    (command: Command, options?: SendOptions): Promise<CommandResponse> => {
       if (!commandsSubRef.current) return Promise.reject(Object.assign(new Error("Not connected"), { code: "unsent" }));
       return core.sendCommand(command, options);
     },

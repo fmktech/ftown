@@ -40,7 +40,7 @@ describe('TerminalManager pre-attachment dimensions', () => {
   it('keeps the latest valid pending size, ignores invalid input and clears intent on destroy', () => {
     const manager = new TerminalManager();
     manager.resize('s1', 90, 30); manager.resize('s1', 126, 35);
-    for (const [cols, rows] of [[0, 35], [126, -1], [NaN, 35], [126, Infinity], [80.5, 35], [126, 2.5]]) manager.resize('s1', cols, rows);
+    for (const [cols, rows] of [[0, 35], [126, -1], [NaN, 35], [126, Infinity], [80.5, 35], [126, 2.5], [1001, 35], [126, 1001]]) manager.resize('s1', cols, rows);
     manager.write('s1', '');
     try {
       assert.deepEqual(manager.getSize('s1'), { cols: 126, rows: 35 });
@@ -191,8 +191,106 @@ for (const [name, before, after] of [
   });
 }
 
+/** A program erases a row in the middle of a long line: the row is empty, and the next one still belongs to the line. */
+it('the stored screen of an erased row within a long line stays empty', async () => {
+  const manager = new TerminalManager(), viewer = new xtermHeadless.Terminal({ cols: 120, rows: 40, allowProposedApi: true });
+  try {
+    manager.write('s', `${'a'.repeat(120)}${'b'.repeat(120)}ccc\x1b[A\x1b[2K\x1b[B`);
+    await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+    await new Promise<void>(resolve => viewer.write('\x1bc' + manager.serialize('s', 1000), resolve));
+    const lines = [0, 1, 2].map(y => viewer.buffer.active.getLine(y)!);
+    assert.deepEqual(lines.map(line => line.translateToString(true)), ['a'.repeat(120), '', 'ccc']);
+    assert.deepEqual(lines.map(line => line.isWrapped), [false, false, true]);
+  } finally { manager.destroy('s'); viewer.dispose(); }
+});
+
+/** The page changed its size while the screen was on its way: it is drawn on fewer rows than it was stored for. */
+for (const [name, end] of [['the cursor on the next row', '\r\n'], ['empty rows before the cursor', '\r\n\r\n\r\n']] as const) {
+  it(`the next output does not replace the last text on a page that got lower: ${name}`, async () => {
+    const manager = new TerminalManager(), viewer = new xtermHeadless.Terminal({ cols: 120, rows: 18, scrollback: 1000, allowProposedApi: true });
+    try {
+      const text = Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\r\n') + end;
+      manager.write('s', text);
+      await new Promise<void>(resolve => manager.whenParsed('s', resolve));
+      await new Promise<void>(resolve => viewer.write(`\x1bc${manager.serialize('s', 1000)}next`, resolve));
+      const { active } = viewer.buffer;
+      assert.deepEqual(Array.from({ length: active.length }, (_, y) => active.getLine(y)!.translateToString(true)), `${text}next`.split('\r\n'));
+    } finally { manager.destroy('s'); viewer.dispose(); }
+  });
+}
+
 it('an xterm that is built differently inside does not make a resize fail', () => {
   for (const other of [{}, { _core: {} }, { _core: { buffers: {} } }, { _core: { buffers: { alt: {} } } }]) {
     cutLongLines({ cols: 48, rows: 23, ...other } as unknown as Parameters<typeof cutLongLines>[0]);
   }
+});
+
+describe('output that came before a change of size', () => {
+  const long = 'x'.repeat(100), text = (manager: TerminalManager) => manager.getScreen('s').lines.map(line => line.trimEnd()).filter(Boolean);
+  const parsed = (manager: TerminalManager) => new Promise<void>(resolve => manager.whenParsed('s', resolve));
+  const at120 = `KEEP\r\n${long}\r\n\x1b[2A\x1b[2KKEPT\x1b[2B\r`;
+
+  it('is read at the size it was made for, and a screen asked for after the change comes after it', async () => {
+    const inTurn = new TerminalManager(), waited = new TerminalManager();
+    try {
+      for (const manager of [inTurn, waited]) manager.resize('s', 120, 20);
+      waited.write('s', at120); await parsed(waited); waited.resize('s', 60, 20);
+      inTurn.write('s', at120); inTurn.resize('s', 60, 20);
+      assert.deepEqual(inTurn.getSize('s'), { cols: 60, rows: 20 }, 'the size said last');
+      await parsed(inTurn);
+      assert.deepEqual(text(inTurn), ['KEPT', 'x'.repeat(60), 'x'.repeat(40)]);
+      assert.equal(inTurn.serialize('s', 100), waited.serialize('s', 100));
+    } finally { inTurn.destroy('s'); waited.destroy('s'); }
+  });
+
+  it('only sizes up to 1000 by 1000 are taken, whether output is unread or not', async () => {
+    const manager = new TerminalManager();
+    try {
+      manager.resize('s', 120, 20); manager.write('s', 'text');
+      for (const unread of [true, false]) {
+        for (const [cols, rows] of [[1001, 20], [120, 1001]] as const) manager.resize('s', cols, rows);
+        assert.deepEqual(manager.getSize('s'), { cols: 120, rows: 20 }, `unread: ${unread}`);
+        await parsed(manager);
+      }
+      manager.resize('s', 1000, 1000);
+      assert.deepEqual(manager.getSize('s'), { cols: 1000, rows: 1000 });
+      assert.deepEqual(text(manager), ['text']);
+    } finally { manager.destroy('s'); }
+  });
+
+  it('several changes: output between them is read at its own size, and the last one stays', async () => {
+    const manager = new TerminalManager();
+    try {
+      manager.resize('s', 120, 20); manager.write('s', at120);
+      manager.resize('s', 80, 20); manager.resize('s', 60, 20);
+      manager.write('s', `${'y'.repeat(70)}\x1b[A\x1b[2K`); // two rows at 60 columns
+      manager.resize('s', 90, 20); manager.resize('s', 100, 25);
+      assert.deepEqual(manager.getSize('s'), { cols: 100, rows: 25 });
+      await parsed(manager);
+      assert.deepEqual(manager.getSize('s'), { cols: 100, rows: 25 });
+      assert.deepEqual(text(manager), ['KEPT', long, 'y'.repeat(10)]);
+      manager.resize('s', 120, 20);
+      assert.deepEqual(manager.getSize('s'), { cols: 120, rows: 20 });
+    } finally { manager.destroy('s'); }
+  });
+
+  it('a full-screen program that got narrower meanwhile has no long lines left', async () => {
+    const manager = new TerminalManager(), waited = new TerminalManager();
+    try {
+      for (const m of [manager, waited]) { m.resize('s', 120, 20); m.write('s', `\x1b[?1049h\x1b[H${long}`); }
+      await parsed(waited); manager.resize('s', 60, 20); waited.resize('s', 60, 20);
+      await parsed(manager);
+      assert.equal(manager.serialize('s', 100), waited.serialize('s', 100));
+    } finally { manager.destroy('s'); waited.destroy('s'); }
+  });
+
+  it('a terminal that ends, and one of the same name after it, are not touched by a change that waited', async () => {
+    const manager = new TerminalManager();
+    try {
+      manager.resize('s', 120, 20); manager.write('s', at120); manager.resize('s', 60, 20);
+      manager.destroy('s'); manager.write('s', 'new');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual(manager.getSize('s'), { cols: 120, rows: 40 });
+    } finally { manager.destroy('s'); }
+  });
 });

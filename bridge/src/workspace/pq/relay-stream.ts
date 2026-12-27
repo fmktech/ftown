@@ -18,6 +18,9 @@ const MAX_PAYLOAD_TEXT = Math.ceil(MAX_RELAY_PAYLOAD_BYTES * 4 / 3);
 const STREAM_ID_BYTES = 16;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
 const MAX_CLOSED_IDS = 256;
+/** Ends of streams the other party may not have heard of, kept until the relay confirms them. */
+const MAX_UNHEARD_CLOSES = 64;
+const UNHEARD_CLOSE_MS = 2 * 60_000;
 
 export type RelayFrameType = 'open' | 'data' | 'close';
 export interface RelayFrame { v: 1; s: string; d: 0 | 1; n: number; t: RelayFrameType; p?: string }
@@ -284,6 +287,7 @@ export class RelayStreamMux {
   private readonly maxInbound: number;
   private readonly openTimeoutMs: number;
   private readonly random: (length: number) => Uint8Array;
+  private readonly unheard = new Map<string, { frame: RelayFrame; at: number }>();
   private shut = false;
 
   constructor(private readonly options: RelayStreamOptions) {
@@ -293,8 +297,29 @@ export class RelayStreamMux {
   }
 
   publishFrame(frame: RelayFrame): Promise<void> {
-    return this.options.publish(frame);
+    if (frame.t !== 'close') return this.options.publish(frame);
+    // A line that dies takes the close with it, and while it is down the relay client gives a frame up after a few seconds.
+    this.unheard.delete(frame.s);
+    this.unheard.set(frame.s, { frame, at: performance.now() });
+    if (this.unheard.size > MAX_UNHEARD_CLOSES) this.unheard.delete(this.unheard.keys().next().value!);
+    return this.tellClose(frame);
   }
+
+  private tellClose(frame: RelayFrame): Promise<void> {
+    return this.options.publish(frame).then(() => { this.unheard.delete(frame.s); });
+  }
+
+  /** The relay is connected again: tells the other party which streams ended while it could not hear it. */
+  reconnected(): void {
+    if (this.shut) return;
+    for (const [id, { frame, at }] of this.unheard) {
+      if (performance.now() - at > UNHEARD_CLOSE_MS) this.unheard.delete(id);
+      else this.tellClose(frame).catch(() => { /* Kept for the next time. */ });
+    }
+  }
+
+  /** Streams that are open now. */
+  get size(): number { return this.local.size + this.remote.size; }
 
   open(): RelayStream { return this.start(this.openTimeoutMs); }
 
@@ -332,6 +357,8 @@ export class RelayStreamMux {
     const { frame, payload } = parsed;
     // Our own frames come back as echoes: d = 0 on streams we opened, d = 1 on streams we accepted.
     const own = (frame.d === 0 ? this.local : this.remote).get(frame.s);
+    // Either the relay returned our own, or the other party ended the stream too.
+    if (frame.t === 'close') this.unheard.delete(frame.s);
     if (own) return own.proven(frame.n);
     if (this.closedIds.has(frame.s)) return;
     const owned = frame.d === 1 ? this.local.get(frame.s) : this.remote.get(frame.s);

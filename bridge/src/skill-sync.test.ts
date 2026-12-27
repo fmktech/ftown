@@ -286,6 +286,21 @@ test('a computer that answers slowly holds up nobody else, and is asked again', 
   assert.equal(await B.has(), 'two');
 });
 
+test('a list of computers that cannot be read for a moment does not end the bridge', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'ftown-skill-sync-'))), log: string[] = [];
+  let asked = 0;
+  const sync = createSkillSync({ bridgeId: 'A', home, sharing: createSkillSharing({ bridgeId: 'A', home, env: {}, accounts: [] }), log: text => log.push(text),
+    peers: { list: () => { asked++; throw new Error('too many open files'); } } as unknown as Parameters<typeof createSkillSync>[0]['peers'] });
+  t.after(async () => { await sync.close(); await rm(home, { recursive: true, force: true }); });
+  sync.start();
+  while (!asked) await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(30_000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked, 2);
+  assert.deepEqual(log, ['Skills were not synced: too many open files', 'Skills were not synced: too many open files']);
+});
+
 test('an exchange and a transfer have an end', async t => {
   const { A, B, hooks, limits, rounds } = await network(t, 'A', 'B');
   limits.exchangeMs = 60;

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HeldInputView, TerminalDataHandlers, TerminalTransportApi } from "../direct-transport/contract";
 import { FORGET_MS, HOLD_MS } from "./held-input";
-import { HANDOVER_MS, WorkspaceTerminalTransport } from "./workspace-terminal-transport";
+import { HANDOVER_MS, RUN_MS, WorkspaceTerminalTransport } from "./workspace-terminal-transport";
 
 /** The computer's end: what it sends reaches the page through `handlers`. */
 function connection() {
@@ -83,7 +83,7 @@ it("keeps holding when the connection is silent again before the answer", async 
 
 it("leaves it to the person when the terminal does not answer, and takes new keys", async () => {
   router.setSilent("b", true); type("y"); router.setSilent("b", false); first.settled[0](false); await vi.advanceTimersByTimeAsync(0); term.draw();
-  expect(term.view?.state).toBe("waiting"); type("z"); expect(first.sent).toEqual(["z"]);
+  expect(term.view?.state).toBe("waiting"); later(RUN_MS + 1); type("z"); expect(first.sent).toEqual(["z"]);
 });
 
 it("keeps what is typed after a loss apart from what was typed before it, and sends neither by itself", () => {
@@ -97,7 +97,7 @@ it("keeps what is typed after a loss apart from what was typed before it, and se
 
 it("does not join a waiting beginning with what is typed after the person went on in the terminal", () => {
   router.remove("b"); type("rm -rf build"); const next = reconnect("question 2"); term.draw();
-  type("x"); expect(next.sent).toEqual(["x"]);
+  later(RUN_MS + 1); type("x"); expect(next.sent).toEqual(["x"]);
   router.remove("b"); type("-old", "\r"); const last = reconnect("question 2"); term.draw();
   router.sendHeld("s"); expect(last.sent).toEqual(["rm -rf build"]);
   router.sendHeld("s"); expect(last.sent).toEqual(["rm -rf build", "-old", "\r"]);
@@ -152,7 +152,7 @@ function waitingInAWorkingTerminal() {
 const planned = () => { const next = connection(); return { next, change: () => { router.remove("b"); router.add("b", next.api); } }; };
 
 it("sends the older of two pieces over the new connection when Send is pressed during a planned change", async () => {
-  waitingInAWorkingTerminal(); type("x"); router.remove("b"); type("BBB"); first = connection(); router.add("b", first.api); first.handlers.onScreen("question 2"); term.draw();
+  waitingInAWorkingTerminal(); later(RUN_MS + 1); type("x"); router.remove("b"); type("BBB"); first = connection(); router.add("b", first.api); first.handlers.onScreen("question 2"); term.draw();
   const { next, change } = planned(), { settle } = await holding(change);
   router.sendHeld("s"); await settle(true); next.handlers.onScreen("question 2"); term.draw();
   expect([first.sent, next.sent]).toEqual([[], ["AAA"]]); expect(router.heldText("s")).toBe("BBB");
@@ -161,7 +161,7 @@ it("sends the older of two pieces over the new connection when Send is pressed d
 
 it("sends what is typed during a planned change also while older text waits", async () => {
   waitingInAWorkingTerminal(); const { next, change } = planned(), { settle } = await holding(change);
-  type("ls", "\r"); await settle(true); type("y"); next.handlers.onScreen("question 2"); term.draw(); type("z");
+  later(RUN_MS + 1); type("ls", "\r"); await settle(true); type("y"); next.handlers.onScreen("question 2"); term.draw(); type("z");
   expect(next.sent).toEqual(["ls", "\r", "y", "z"]); expect(term.view).toMatchObject({ state: "waiting", characters: 3 });
   expect(term.view?.later).toBeUndefined(); expect(term.events).not.toContain("unsent");
 });
@@ -177,7 +177,7 @@ it.each(DROPPED)("never sends the end of a line whose beginning was dropped %s",
   await drop(); type("*", "\r");
   const next = reconnect("question 1"); term.draw();
   expect(next.sent).toEqual([]); expect(term.events).toContain("unsent");
-  type("x"); expect(next.sent).toEqual(["x"]);
+  later(RUN_MS + 1); type("x"); expect(next.sent).toEqual(["x"]);
 });
 
 it("holds nothing after a lock, also when nothing was held then", () => {
@@ -330,4 +330,139 @@ it.each([true, false])("what was typed after a return does not go by itself when
 it("goes on at the answer even if the screen moved, and keeps going while the page reads it", async () => {
   router.setSilent("b", true, true); type("l"); first.handlers.onOutput("."); term.draw(); router.setSilent("b", false); type("s");
   expect(first.sent).toEqual(["l", "s"]); first.settled.at(-1)!(true); await vi.advanceTimersByTimeAsync(0); term.draw(); type("\r"); expect(first.sent).toEqual(["l", "s", "\r"]); expect(term.view).toBeNull();
+});
+
+/** `keys` were typed while nothing was connected, and wait: the screen is another one now. */
+const waitingWith = (...keys: string[]) => { router.remove("b"); type(...keys); const next = reconnect("question 2"); term.draw(); expect(term.view?.state).toBe("waiting"); return next; };
+const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+it("keys typed on without a pause join the text that waits, Enter does not end that, and the notice counts them at once", () => {
+  const next = waitingWith(..."cd /tmp/x"); let count = 9;
+  for (const key of ["\r", ..."rm -rf *", "\r"]) { later(RUN_MS); type(key); expect(term.view?.characters).toBe(++count); }
+  expect(next.sent).toEqual([]); expect(router.heldText("s")).toBe("cd /tmp/x\rrm -rf *\r"); expect(term.view).toMatchObject({ lines: 2, canSend: true });
+  router.sendHeld("s"); expect(next.sent.join("")).toBe("cd /tmp/x\rrm -rf *\r"); expect(term.view).toBeNull();
+});
+
+it("a pause ends it, and nothing joins after something went past", () => {
+  const next = waitingWith("l"); later(RUN_MS + 1); type("y"); expect(next.sent).toEqual(["y"]);
+  type("z"); expect(next.sent).toEqual(["y", "z"]); expect(router.heldText("s")).toBe("l");
+});
+
+it("the pause is counted from the last typed key, not from what the terminal reports by itself or from the answer", () => {
+  const next = waitingWith("l"); later(RUN_MS - 100); type("\x1b[I"); later(101); type("s"); expect(next.sent).toEqual(["\x1b[I", "s"]); expect(router.heldText("s")).toBe("l");
+});
+
+it.each(["\x03", "\x1b"])("a stop key on a terminal that works goes at once and ends it: %j", key => {
+  const next = waitingWith("l"); type(key); expect(next.sent).toEqual([key]); type("s"); expect(next.sent).toEqual([key, "s"]); expect(router.heldText("s")).toBe("l");
+});
+
+it("keys typed on after held text with a stop key in it join it", () => {
+  const next = waitingWith("l", "\x03"); type("s"); expect(next.sent).toEqual([]); expect(router.heldText("s")).toBe("l\x03s");
+});
+
+it.each([["Send", "sendHeld", ["l", "s"]], ["Discard", "discardHeld", ["s"]]] as const)("%s ends it", (_name, action, sent) => {
+  const next = waitingWith("l"); router[action]("s"); type("s"); expect(next.sent).toEqual(sent); expect(term.view).toBeNull();
+});
+
+it("with two texts waiting, Send for the first one ends it as well", () => {
+  waitingWith("l"); later(RUN_MS + 1); type("x"); router.remove("b"); type("m"); const next = reconnect("question 3"); term.draw(); expect(term.view).toMatchObject({ characters: 1, later: 1 });
+  type("n"); expect(term.view).toMatchObject({ later: 2 }); router.sendHeld("s"); type("o"); expect(next.sent).toEqual(["l", "o"]); expect(router.heldText("s")).toBe("mn");
+});
+
+it("a paste joins as one input", () => { const next = waitingWith("l"); type("a long\rpaste"); expect(next.sent).toEqual([]); expect(router.heldText("s")).toBe("la long\rpaste"); });
+
+it("keys typed on during a planned change join the text that waits", async () => {
+  waitingWith("l"); const next = connection(), change = router.handover("b", () => { router.add("b", next.api); }); await vi.advanceTimersByTimeAsync(0);
+  type("s"); await vi.advanceTimersByTimeAsync(2 * HANDOVER_MS); await change; type("\r"); next.handlers.onScreen("question 2"); term.draw(); type("x");
+  expect(router.heldText("s")).toMatch(/^ls/); expect(next.sent.join("") + router.heldText("s")).not.toMatch(/^s/);
+});
+
+it("what no longer fits is not sent alone either", () => {
+  const next = waitingWith("l"); type("x".repeat(1_000_000)); type("\r"); expect(next.sent).toEqual([]); expect(term.events).toContain("unsent"); later(RUN_MS + 1); type("y"); expect(next.sent).toEqual(["y"]);
+});
+
+it("a note about older input that comes between two keys does not send the second one alone", () => {
+  const next = waitingWith("l"); next.handlers.onInputEvent?.("lost"); type("s"); expect(next.sent).toEqual([]); expect(term.view).toMatchObject({ characters: 1, later: 1 });
+});
+
+it("Discard for the first of two texts does not let the next key join the second", () => {
+  const next = waitingWith("l"); next.handlers.onInputEvent?.("lost"); type("s"); expect(term.view).toMatchObject({ later: 1 });
+  router.discardHeld("s"); type("x"); expect(next.sent).toEqual(["x"]); expect(router.heldText("s")).toBe("s");
+});
+
+it.each([["question 1", ["l", "s", "\r"], ""], ["question 2", [], "ls\r"]] as const)("keeps what was typed before a silence when the old connection ends in it, during a planned change: %s", async (shows, sent, waits) => {
+  let settle!: (value: boolean) => void, calls = 0;
+  Object.assign(first.api, { inputSettled: () => calls++ ? new Promise<boolean>(done => { settle = done; }) : Promise.resolve(true) });
+  const next = connection(), change = router.handover("b", () => { router.add("b", next.api); }); await vi.advanceTimersByTimeAsync(0);
+  type("l"); router.setSilent("b", true); type("s", "\r"); settle(false); await vi.advanceTimersByTimeAsync(0); await change;
+  next.handlers.onScreen(shows); term.draw(); await vi.advanceTimersByTimeAsync(0); term.draw();
+  expect(next.sent).toEqual(sent); expect(router.heldText("s")).toBe(waits); expect(first.sent).toEqual([]); expect(term.events).not.toContain("unsent");
+});
+
+it("older keys that a planned change sends on do not cut the next key from the text that waits", async () => {
+  const next = await silenceInAChange("question 1", () => type("l"), () => type("s", "\x03"));
+  expect(next.sent).toEqual(["l"]); expect(router.heldText("s")).toBe("s\x03"); type("x"); expect(next.sent).toEqual(["l"]); expect(router.heldText("s")).toBe("s\x03x");
+});
+
+/** A connection that writes down what goes to the computer, in its order, as the hybrid transport sends it. */
+function recorded() {
+  const next = connection(), wire: string[] = [];
+  const api = { ...next.api,
+    subscribeTerminal: (id: string, bridge: string, h: TerminalDataHandlers, size?: { cols: number; rows: number }) => {
+      const waits = !!h.inputPending?.(), said = size && `${size.cols}x${size.rows}`;
+      if (said && !waits) wire.push(said);
+      wire.push("attach");
+      if (said && waits) wire.push(said);
+      return next.api.subscribeTerminal(id, bridge, h);
+    },
+    sendResize: (_id: string, cols: number, rows: number) => { wire.push(`${cols}x${rows}`); },
+  } satisfies TerminalTransportApi;
+  return { api, wire, next };
+}
+const open = () => router.subscribeTerminal("s", "b", { onScreen() {}, onOutput() {} }, { cols: 100, rows: 40 });
+
+it("a terminal that is opened says its size first", () => {
+  const other = recorded(); router.add("b", other.api); other.wire.length = 0;
+  open(); expect(other.wire).toEqual(["100x40", "attach"]);
+});
+
+it("the router says no size by itself when a connection is replaced: that is up to the terminal, which the page builds anew", () => {
+  const one = recorded(), two = recorded();
+  router.add("b", one.api); one.wire.length = 0; open(); router.sendResize("s", 90, 30);
+  router.remove("b"); router.add("b", two.api);
+  expect(two.wire).toEqual(["attach"]);
+});
+
+it("while typed text waits, the screen comes as the computer has it now, and the size after it", () => {
+  router.remove("b"); type("y"); const other = recorded(); router.add("b", other.api); other.wire.length = 0;
+  expect(router.heldText("s")).toBe("y");
+  open(); expect(other.wire).toEqual(["attach", "100x40"]);
+});
+
+it("input that waits in a planned change counts as well", async () => {
+  const other = recorded(); let arrived!: (value: boolean) => void;
+  router.add("b", { ...other.api, inputSettled: () => new Promise<boolean>(resolve => { arrived = resolve; }), outputSettled: async () => true });
+  other.next.handlers.onScreen("question 1"); term.draw();
+  void router.handover("b", () => {}); await vi.advanceTimersByTimeAsync(0);
+  type("y"); expect(other.next.sent).toEqual([]);
+  other.wire.length = 0; open(); expect(other.wire).toEqual(["attach", "100x40"]);
+  arrived(true); await vi.advanceTimersByTimeAsync(0);
+});
+
+/** Known and accepted: the size is out already. The key goes only if the screen is again the one the person saw. */
+it("a key typed between the attach and the screen waits for that screen, and goes only if it is the same", () => {
+  for (const [screen, sent] of [["question 1", ["y"]], ["question 2", []]] as const) {
+    router.remove("b"); const other = recorded(); router.add("b", other.api);
+    type("y"); expect(other.next.sent).toEqual([]);
+    other.next.handlers.onScreen(screen); term.draw();
+    expect(other.next.sent).toEqual(sent);
+    router.discardHeld("s");
+  }
+});
+
+it("whether text waits is answered when it is asked, not when the terminal was opened", () => {
+  const other = recorded(); router.add("b", other.api); open();
+  const waits = () => other.next.handlers.inputPending!();
+  expect(waits()).toBe(false); type("y"); expect(waits()).toBe(true);
+  other.next.handlers.onScreen("question 1"); term.draw(); expect(waits()).toBe(false);
 });

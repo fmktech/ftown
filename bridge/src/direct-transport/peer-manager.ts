@@ -12,7 +12,7 @@ import {
   type DirectMessage,
   type SignalMessage,
 } from './contract.js';
-import { retainChannel } from '../webrtc-channels.js';
+import { closeChannel, retainChannel, retainReceivedChannel } from '../webrtc-channels.js';
 
 /** Minimal structural view of a node-datachannel DataChannel (injectable for tests). */
 export interface DirectDataChannel {
@@ -158,7 +158,7 @@ class DirectPeer {
         const payload: IceCandidatePayload = { candidate, mid };
         this.manager.emitSignal({ type: 'webrtc_ice', pairId, clientId, payload: JSON.stringify(payload) });
       });
-      pc.onDataChannel((dc) => this.bindDataChannel(dc));
+      pc.onDataChannel((dc) => { retainReceivedChannel(dc); this.bindDataChannel(dc); });
     }
     pc.onStateChange((state) => this.onStateChange(state));
 
@@ -238,7 +238,7 @@ class DirectPeer {
     this.attached.clear();
     this.seq.clear();
     this.secure?.close();
-    try { this.dc?.close(); } catch { /* already gone */ }
+    if (this.dc) closeChannel(this.dc);
     try { this.pc.close(); } catch { /* already gone */ }
   }
 

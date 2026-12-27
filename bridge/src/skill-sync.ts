@@ -444,6 +444,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
   const visits = new Map<string, Promise<void>>();
   const again = new Set<string>();
+  /** For where nobody waits for it. The list of computers is read from the disk, and that can fail. */
+  const round = () => tick().catch(error => log(`Skills were not synced: ${message(error)}`));
   /** One round. A computer whose last exchange still runs gets the next one after it, and no other computer waits for that. */
   async function tick(): Promise<void> {
     if (closed) return;
@@ -593,8 +595,8 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     serve: (from: string, value: unknown) => during(() => serve(from, value)), tick,
     start(): void {
       if (timer || closed) return;
-      void rm(incoming, { recursive: true, force: true }).catch(() => undefined).then(() => tick());
-      timer = setInterval(() => { void tick(); }, ROUND_MS);
+      void rm(incoming, { recursive: true, force: true }).catch(() => undefined).then(round);
+      timer = setInterval(() => { void round(); }, ROUND_MS);
       timer.unref();
     },
     async close(): Promise<void> {
@@ -705,7 +707,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         if (unshown.length) answer.sync.unshown = unshown;
       }
       if (answer.done && answer.sync?.computers) { await tellHome(); await remember(); }
-      if (answer.done) { for (const [key, { problem }] of refused) if (problem.name === request.name) refused.delete(key); void tick(); }
+      if (answer.done) { for (const [key, { problem }] of refused) if (problem.name === request.name) refused.delete(key); void round(); }
       return answer;
     }),
     /** A round now with every computer, that also waits until the others took what is new here. */
