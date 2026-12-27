@@ -62,3 +62,13 @@ it('a computer that only numbers input, and a terminal without a writer, get the
     for (let i = 1; i <= 3; i++) { inputs.input('a', 'x'); expect(pings).toBe(i); vi.advanceTimersByTime(1000); }
   }
 });
+
+it('after the first letter was refused, later letters wait for the next answer and keep their order', () => {
+  const back: string[] = [], writer = new InputWriter({ screen: () => null, place: () => 0, notWritten: rest => { back.push(...rest.parts); }, lost() {}, changed() {} });
+  can(); const first = attach('a', writer); written(first); inputs.input('a', '1'); written(first); // refused: nothing is written
+  inputs.input('a', '2'); vi.advanceTimersByTime(1000);
+  const again = sent.at(-1) as Extract<DirectMessage, { kind: 'attach' }>; expect(again).toMatchObject({ kind: 'attach', a: 2, sent: 0 });
+  inputs.input('a', '3'); written(again);
+  expect(sent.flatMap(message => message.kind === 'input' ? [message.data] : [])).toEqual(['1']); expect(back).toEqual(['1', '2', '3']);
+  inputs.input('a', '4'); expect(sent.at(-1)).toMatchObject({ kind: 'input', data: '4', n: 1 });
+});

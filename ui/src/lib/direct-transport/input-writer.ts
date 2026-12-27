@@ -101,7 +101,7 @@ export class InputWriter {
     if (this.mode === 'plain') { this.state = 'open'; return {}; }
     if (!same) this.mode = 'unknown';
     // On the same connection, and before anything was sent, input can follow at once: the connection keeps the order.
-    if (this.n === 0) this.state = 'open';
+    if (this.n === 0 && !this.kept.length) this.state = 'open';
     else if (!same || !this.free) this.state = 'asked';
     this.a++; this.answered = false; this.sentBefore = this.n;
     if (!this.free) this.deps.changed();
