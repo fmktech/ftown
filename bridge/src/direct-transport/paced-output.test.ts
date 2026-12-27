@@ -274,14 +274,19 @@ it('no more than a limit is on its way, and no more than a limit waits', () => {
 });
 
 it('on a slow line one small question at a time: the next goes with the answer, or when 8 KB have been written since', () => {
-  // Somebody types while a program prints little pieces, so each piece goes at once.
-  const w = world({ speed: 20 * KB, rtt: 100 }); steady(w, 25 * KB, 10);
-  let before = { askedTooSoon: 0, pings: 0, skips: 0 }, expected = '';
-  w.at(20_000, () => { before = { ...w.seen }; expected = w.text(); });
-  for (let i = 0; i < 400; i++) w.at(20_000 + i * 70, () => { const piece = `${i};`.padEnd(110, 'x'); expected += piece; w.output.typed('s'); w.print(piece); });
-  const seen = w.run();
-  assert.equal(seen.askedTooSoon - before.askedTooSoon, 0); assert.ok(seen.pings - before.pings > 20);
-  assert.equal(w.text(), expected); assert.equal(seen.skips, before.skips);
+  // Somebody types while a program prints little pieces, so each piece goes at once. What another terminal prints meanwhile is held back, and is no reason to ask either.
+  for (const other of [false, true]) {
+    const w = world({ speed: 20 * KB, rtt: 100 }); steady(w, 25 * KB, 10);
+    let before = { askedTooSoon: 0, pings: 0, skips: 0 }, expected = '', others = '';
+    w.at(20_000, () => { before = { ...w.seen }; expected = w.text(); });
+    for (let i = 0; i < 400; i++) w.at(20_000 + i * 70, () => {
+      const piece = `${i};`.padEnd(110, 'x'); expected += piece; w.output.typed('s'); w.print(piece);
+      if (other && i % 5 === 0) { others += `${i},`; w.print(`${i},`, 'other'); }
+    });
+    const seen = w.run();
+    assert.equal(seen.askedTooSoon - before.askedTooSoon, 0, `another terminal: ${other}`); assert.ok(seen.pings - before.pings > 20);
+    assert.equal(w.text(), expected); assert.equal(w.text('other'), others); assert.equal(seen.skips, before.skips);
+  }
   // Much output does not wait for the answer.
   const much = world({ speed: 20 * KB, rtt: 800 }); steady(much, 25 * KB, 30);
   assert.ok(much.run().mostOpen > 1);
