@@ -4,7 +4,7 @@ import type { InputWriter } from './input-writer';
 
 /** While an answer takes longer than this, letters go together: each message costs far more than its letter. */
 const SLOW_MS = 1_000;
-/** So much input without an answer says the same, also on a new connection, where text that was held goes out at once. */
+/** So much input without an answer says the same, also on a new connection, where text that was held goes out at once. A letter held down in a program that shows nothing gets there too. */
 const SLOW_INPUTS = 16;
 /** They wait this part of that time for each other, and no longer than the other. */
 const TOGETHER_PART = 10;
@@ -69,6 +69,7 @@ export class PeerInputs {
       this.go(sessionId);
       const { answerMs, open } = this.confirmation;
       if ((answerMs > SLOW_MS || open >= SLOW_INPUTS) && writer.collect(this, data, () => this.go(sessionId))) {
+        if (!this.together.size) this.watchPage(true);
         this.together.set(sessionId, setTimeout(() => this.go(sessionId), Math.min(TOGETHER_MOST_MS, Math.max(SLOW_MS, answerMs) / TOGETHER_PART)));
         return;
       }
@@ -80,11 +81,23 @@ export class PeerInputs {
     this.confirmation.sent(sessionId, typed, this.outputConfirms && numbers.n !== undefined);
   }
 
+  /** The letters of all terminals go now: something else follows them, or the page is put away and its timers stand still. */
+  readonly lettersFirst = (): void => { for (const sessionId of [...this.together.keys()]) this.go(sessionId); };
+  private readonly pageHidden = (): void => { if (document.visibilityState === 'hidden') this.lettersFirst(); };
+
+  private watchPage(on: boolean): void {
+    if (typeof document === 'undefined') return;
+    const [page, tab] = on ? [document.addEventListener, window.addEventListener] : [document.removeEventListener, window.removeEventListener];
+    page.call(document, 'visibilitychange', this.pageHidden);
+    tab.call(window, 'pagehide', this.lettersFirst);
+  }
+
   /** Letters that waited for more go now. */
   private go(sessionId: string): void {
     const timer = this.together.get(sessionId);
     if (timer === undefined) return;
     clearTimeout(timer); this.together.delete(sessionId);
+    if (!this.together.size) this.watchPage(false);
     const letters = this.writers.get(sessionId)?.take(this, this.confirmation.next);
     if (!letters) return;
     this.send({ kind: 'input', sessionId, ...letters });
@@ -112,10 +125,11 @@ export class PeerInputs {
   }
 
   received(): void { this.confirmation.received(); }
-  settled(): Promise<boolean> { for (const sessionId of [...this.together.keys()]) this.go(sessionId); return this.confirmation.settled(); }
+  settled(): Promise<boolean> { this.lettersFirst(); return this.confirmation.settled(); }
 
   end(): void {
     for (const timer of this.together.values()) clearTimeout(timer);
+    if (this.together.size) this.watchPage(false);
     this.together.clear();
     for (const writer of this.writers.values()) writer.ended(this);
     this.confirmation.end();

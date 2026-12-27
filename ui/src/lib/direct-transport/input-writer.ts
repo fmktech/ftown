@@ -229,6 +229,7 @@ export class InputWriter {
   /** Forgets the text, and says whether there was any. */
   drop(): boolean {
     const typed = this.kept.length > 0;
+    if (this.open && this.collected(this.line!)) this.n--; // they never go: the computer expects the next input with their number
     this.clear();
     return typed;
   }

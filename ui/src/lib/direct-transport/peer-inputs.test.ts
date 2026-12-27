@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { DirectMessage, TerminalInputEvent } from './contract';
 import { InputWriter, MAX_KEPT_CHARS } from './input-writer';
@@ -140,7 +141,24 @@ it('letters that went together count in full against what is kept', () => {
   expect(back.map(rest => rest.parts.map(part => part.length))).toEqual([[100]]);
 });
 
-it('letters dropped by a lock never go', () => { const { writer } = slowLine(); type('ab'); expect(writer.drop()).toBe(true); type('c'); vi.advanceTimersByTime(1_000); expect(typed().map(([data]) => data)).toEqual(['c']); });
+it('the letters go before the page is put away', () => {
+  for (const away of [() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, () => { window.dispatchEvent(new Event('pagehide')); }]) {
+    slowLine(); type('ab'); document.dispatchEvent(new Event('visibilitychange')); expect(typed()).toEqual([]);
+    away(); expect(typed()).toEqual([['ab', 2]]); Reflect.deleteProperty(document, 'visibilityState');
+    type('c'); vi.advanceTimersByTime(200); away(); expect(typed()).toHaveLength(2); Reflect.deleteProperty(document, 'visibilityState'); inputs.end();
+  }
+});
+
+it('leaves no listener behind', () => {
+  const count = () => [document, window].flatMap(target => vi.mocked(target.addEventListener).mock.calls.length - vi.mocked(target.removeEventListener).mock.calls.length);
+  for (const target of [document, window]) { vi.spyOn(target, 'addEventListener'); vi.spyOn(target, 'removeEventListener'); }
+  try {
+    slowLine(); type('ab'); expect(count()).toEqual([1, 1]); vi.advanceTimersByTime(200); expect(count()).toEqual([0, 0]);
+    type('c'); expect(count()).toEqual([1, 1]); inputs.end(); expect(count()).toEqual([0, 0]);
+  } finally { vi.restoreAllMocks(); }
+});
+
+it('letters dropped by a lock never go', () => { const { writer } = slowLine(); type('ab'); expect(writer.drop()).toBe(true); type('c'); vi.advanceTimersByTime(1_000); expect(typed()).toEqual([['c', 2]]); });
 
 it('letters behind a refused input are given back with it, in order and once', () => {
   const { to, back } = slowLine(); inputs.input('a', '\r'); type('ab'); written(to, 1); vi.advanceTimersByTime(900);

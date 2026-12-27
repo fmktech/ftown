@@ -295,6 +295,7 @@ export class LoopbackPeer implements LoopbackPeerApi {
    * command has left; `answer` settles with the bridge's reply, or rejects with DirectUnsentError when it never left.
    */
   command(route: DirectCommandRoute, data: unknown, beforeSend?: () => void): DirectCommandHandle<ApplicationJson> {
+    this.inputs.lettersFirst();
     let markSent!: () => void;
     const sent = new Promise<void>(resolve => { markSent = resolve; });
     const answer = new Promise<ApplicationJson>((resolve, reject) => {
