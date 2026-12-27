@@ -158,6 +158,26 @@ test('idle workspace peers retain one authenticated roster channel and retire du
   assert.deepEqual(links.status(), [{ bridgeId: peer.bridgeId, pairId: 'first' }]);
 });
 
+test('one that fails when a link opens stops neither the others nor the link', t => {
+  const logged: string[] = [], heard: string[] = [];
+  const links = new PeerLinks({
+    bridgeId: 'self', endpointId: 'me', peers: () => [peer],
+    hybridTls: { available: true, requireHybrid: true, cert: '', key: '', fingerprint, has: () => true, remember() {},
+      independentTrust: { cert: '', key: '', fingerprint256: fingerprint, requireAll: true, fingerprint: () => fingerprint } },
+    execute: async () => { throw new Error('Unexpected request'); }, log: line => { logged.push(line); },
+  });
+  t.after(() => links.closeAll());
+  links.onOpen(() => { throw new Error('the disk is full'); });
+  links.onOpen(id => { heard.push(id); });
+  let opened: (() => void) | undefined;
+  const dc: LinkDataChannel = { isOpen: () => false, onOpen(cb) { opened = cb; }, onMessage() {}, onClosed() {}, onError() {}, sendMessage: () => true, close() {} };
+  assert.equal(links.adoptLan(peer, 'one', dc, fingerprint), true);
+  opened!(); // from the event of a connection: an error here would end the whole program
+  assert.deepEqual(heard, [peer.bridgeId]);
+  assert.equal(links.status().length, 1);
+  assert.ok(logged.some(line => line.includes('the disk is full')), logged.join('\n'));
+});
+
 test('a repeated setup for an active pair leaves the connection usable', async t => {
   const f = fixture(false, false);
   t.after(() => f.links.closeAll());

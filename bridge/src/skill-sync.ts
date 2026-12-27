@@ -390,9 +390,9 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
   const visits = new Map<string, Promise<void>>();
   const again = new Set<string>();
-  /** One round. A computer whose last exchange still runs gets the next one after it, and no other computer waits for that. */
   /** For where nobody waits for it. The list of computers is read from the disk, and that can fail. */
   const round = () => tick().catch(error => log(`Skills were not synced: ${message(error)}`));
+  /** One round. A computer whose last exchange still runs gets the next one after it, and no other computer waits for that. */
   async function tick(): Promise<void> {
     if (closed) return;
     await Promise.all(peers.list().map(peer => {

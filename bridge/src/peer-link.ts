@@ -748,7 +748,11 @@ export class PeerLinks {
   /** A forwarded link leaves the direct backoff, the user floor and the last direct outcome as they were. */
   notifyOpen(peer: LedgerBridge, physical = true): void {
     if (physical) { this.backoff.delete(peer.bridgeId); this.failures.delete(peer.bridgeId); this.userAttempts.delete(peer.bridgeId); }
-    for (const listener of this.openListeners) listener(peer.bridgeId);
+    // Called from the events of a connection, where nobody could catch an error.
+    for (const listener of this.openListeners) {
+      try { listener(peer.bridgeId); }
+      catch (error) { this.log(`[Peers] Could not act on the open link with ${peer.label || peer.bridgeId}: ${error instanceof Error ? error.message : String(error)}`); }
+    }
   }
 
   /** Tunnels this bridge ends or carries; set once at startup. */
