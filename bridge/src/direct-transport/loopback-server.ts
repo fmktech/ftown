@@ -99,8 +99,10 @@ interface PeerSocket {
 const PAIR_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** A workspace browser must complete the encrypted hello within this time or is dropped. */
 const WORKSPACE_HELLO_MS = 8_000;
-/** Shorter than an older page waits for the answer to its ping. */
-const PONG_WAITS_MS = 10_000;
+/** Shorter than an older page waits for the answer to its ping: 5 s after a pause. */
+const PONG_WAITS_MS = 4_000;
+/** So many questions of a page wait at most. The oldest is dropped: a page that gets no answer lets the person decide. */
+const QUESTIONS = 50;
 /** An older page is asked by messages of their own, so it gets the output in fewer ones. */
 const OLDER_APART_MS = 50;
 /** A terminal that prints more than the page can take shows its screen of now no more often than this. */
@@ -167,7 +169,8 @@ class LoopbackPeer {
     this.server = server;
     this.socket = socket;
     this.pairId = pairId;
-    this.joined = new JoinedOutput((sessionId, data) => this.pass(sessionId, data), { now: server.now, later: server.later,
+    // Counted here: what waits behind this for a slow page has been joined, and must not make room for more.
+    this.joined = new JoinedOutput((sessionId, data) => { this.joined.sent(); this.pass(sessionId, data); }, { now: server.now, later: server.later,
       apart: () => this.asksToSettle || !server.onCatchUp ? APART_MS : OLDER_APART_MS });
     this.room = new MessageRoom(server.now);
     this.output = new PacedOutput({ now: server.now, later: server.later, ping: () => this.ping(), skip: sessionIds => this.skip(sessionIds), asking: () => server.askingPeers(),
@@ -229,7 +232,7 @@ class LoopbackPeer {
     this.stopWaitingForRoom ??= this.later(Math.max(SCREEN_EVERY_MS, this.room.screenIn), () => {
       this.stopWaitingForRoom = undefined;
       if (this.skipping || !this.missed.size) return; // the answer of the page brings the screen
-      if (this.room.screenIn) this.waitForRoom(); else this.catchUp();
+      this.catchUp();
     });
   }
 
@@ -241,13 +244,14 @@ class LoopbackPeer {
   private answerBehindOutput(answer: DirectMessage): void {
     const question: (typeof this.unanswered)[number] = { answer, ends: new Map([...this.printed].filter(([sessionId, end]) => (this.gone.get(sessionId) ?? 0) < end)) };
     this.unanswered.push(question); this.answer();
+    if (this.unanswered.length > QUESTIONS) this.unanswered.shift()!.stop?.();
     if (answer.kind === 'pong' && this.unanswered.includes(question)) question.stop = this.later(PONG_WAITS_MS, () => { question.ends.clear(); this.answer(); });
   }
+  /** An earlier question never waits for more than a later one, so pongs, which have no number, keep their order. */
   private answer(): void {
-    let before = true; // pongs have no number, so they keep their order
     this.unanswered = this.unanswered.filter(({ ends, answer, stop }) => {
-      const ready = [...ends].every(([sessionId, end]) => !this.printed.has(sessionId) || (this.gone.get(sessionId) ?? 0) >= end);
-      if (!ready || (answer.kind === 'pong' && !before)) { if (answer.kind === 'pong') before = false; return true; }
+      const ready = [...ends].every(([sessionId, end]) => (this.gone.get(sessionId) ?? 0) >= end);
+      if (!ready) return true;
       stop?.(); this.send(answer);
       return false;
     });
@@ -395,7 +399,10 @@ class LoopbackPeer {
         this.attaching.delete(msg.sessionId);
         this.attached.delete(msg.sessionId);
         this.forget(msg.sessionId); this.joined.detach(msg.sessionId); this.output.detach(msg.sessionId);
-        this.printed.delete(msg.sessionId); this.gone.delete(msg.sessionId); this.answer();
+        // Nobody waits for this terminal any more. Opened again it begins anew.
+        this.printed.delete(msg.sessionId); this.gone.delete(msg.sessionId);
+        for (const { ends } of this.unanswered) ends.delete(msg.sessionId);
+        this.answer();
         this.seq.delete(msg.sessionId);
         this.server.writers?.detach(this, msg.sessionId);
         return;
@@ -413,10 +420,10 @@ class LoopbackPeer {
         return;
       }
       case 'ping': {
-        // An older page has no other question than this one.
+        // A page of today only wants to know that the computer is there. An older one has no other question than this.
+        if (this.asksToSettle && !this.unanswered.some(({ answer }) => answer.kind === 'pong')) { this.send({ kind: 'pong' }); return; }
         this.joined.flush();
-        if (this.asksToSettle && !this.unanswered.some(({ answer }) => answer.kind === 'pong')) this.send({ kind: 'pong' });
-        else this.answerBehindOutput({ kind: 'pong' });
+        this.answerBehindOutput({ kind: 'pong' });
         return;
       }
       case 'settle': {
@@ -444,7 +451,8 @@ class LoopbackPeer {
     if (this.closed || !this.socket.open) return;
     try {
       this.secure?.send(msg);
-      if (msg.kind !== 'ping') this.joined.sent(); // questions follow the output and must not hold it up
+      // Output has been counted already, and questions follow it: they must not hold it up.
+      if (msg.kind !== 'ping' && msg.kind !== 'output') this.joined.sent();
     } catch {
       // Drop the frame rather than kill the socket; a genuinely dead socket is
       // caught by close/error or missed pings. One socket's failure must never
