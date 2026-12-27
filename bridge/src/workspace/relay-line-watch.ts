@@ -265,7 +265,7 @@ export function watchedWebSocket(watch: RelayLineWatch): new (url: string, proto
   return class extends WebSocket {
     constructor(url: string, protocols?: string | string[]) {
       // As Node's own WebSocket: the relay may send compressed data, which a slow line needs (a full frame is a quarter smaller).
-      super(url, protocols ?? [], { perMessageDeflate: true });
+      super(url, protocols ?? [], { perMessageDeflate: true, maxPayload: 32 * 1024 * 1024 });
       this.on('upgrade', ({ socket }) => {
         lines.set(this, { url, localAddress: socket.localAddress, bytesRead: () => socket.bytesRead, ask: id => this.ping(id), end: () => this.terminate() });
       });
