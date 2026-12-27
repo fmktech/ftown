@@ -44,9 +44,11 @@ const numbers = (set: Numbered[]): Numbered[] => [...new Map(set.map(one => [nam
 /** One reach for two that give every computer the same, however that was said; undefined when they do not. The same whichever side asks. */
 export function sameReach(a: Reach, b: Reach): Reach | undefined {
   const ids = [...a.on, ...b.on].flatMap(entry => entry.for);
-  if (JSON.stringify(sorted(a.list)) !== JSON.stringify(sorted(b.list)) || !same(a.rest, b.rest) || !ids.every(id => same(allowedFor(a, id), allowedFor(b, id)))) return undefined;
+  // With a list of computers the rest says nothing when each of them has a choice of its own.
+  const rests = same(a.rest, b.rest), listed = a.list === 'all' ? [] : a.list;
+  if (JSON.stringify(sorted(a.list)) !== JSON.stringify(sorted(b.list)) || (!rests && a.list === 'all') || ![...ids, ...listed].every(id => same(allowedFor(a, id), allowedFor(b, id)))) return undefined;
   const on = [...a.on, ...b.on].reduce((all, entry) => setChoice(all, [entry.for], tidy(entry.choice)), [] as Entry[]);
-  return { set: numbers([...a.set, ...b.set]), list: sorted(a.list), rest: tidy(a.rest), ...((a.later || b.later) && { later: true as const }), on };
+  return { set: numbers([...a.set, ...b.set]), list: sorted(a.list), rest: tidy(JSON.stringify(plain(a.rest)) <= JSON.stringify(plain(b.rest)) ? a.rest : b.rest), ...((a.later || b.later) && { later: true as const }), on };
 }
 
 /** Asked for many times in each round; a choice is never changed, only replaced. */

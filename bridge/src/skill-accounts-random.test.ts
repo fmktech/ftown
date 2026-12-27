@@ -13,14 +13,15 @@ import type { SkillAllowed, SkillChangeAnswer, SkillChangeRequest } from './skil
  * some of the time without a network, in a ring in which two do not reach each other, or through a computer with an older ftown that drops the
  * choice. After every step:
  * - every computer has one of the choices that people made, whole, and never what comes of two of them; its links are those of that choice;
- * - what a computer gets has changed only by a choice whose plan named it, or that was said for everybody;
+ * - what a computer gets has changed only by a choice whose plan named it, that was said for everybody, or that was said there;
  * - while a computer does not know the choice, no link is added or taken away.
  * In the end, with everybody connected, there is a question about the choice between two computers exactly when their people chose differently without
  * knowing of each other, or when a choice for later computers meets one that it did not name. Answers can be given at two places at once.
+ * A computer can begin with 0.30.139, which knows no choice for each computer, and be updated in the middle of the run.
  * In every third run a second bridge uses the home of B. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 8)];
-const used = { choices: 0, apart: 0, asked: 0, unnamed: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0, hidden: 0, refused: 0, list: 0, everybody: 0, twice: 0, anew: 0 };
+const used = { choices: 0, apart: 0, asked: 0, unnamed: 0, lost: 0, found: 0, old: 0, mate: 0, unpaired: 0, hidden: 0, refused: 0, list: 0, everybody: 0, twice: 0, anew: 0, updated: 0, kept: 0 };
 const ACCOUNTS: Record<string, string[]> = { A: ['claude:work', 'claude:private', 'codex:cx'], B: ['claude:work', 'claude:client'], C: ['claude:home', 'codex:cx'] };
 type Counters = Record<string, number>;
 type Entry = { state: string; version: Counters; computers: 'all' | string[]; harnesses: 'all' | string[]; accounts: 'all' | string[]; reach?: Reach; before?: Reach[] };
@@ -65,13 +66,17 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     return last.length > 1 ? { ...last[0], named: ids.filter(id => last.some(event => event.named.includes(id))), later: last.some(event => event.later) || undefined, on: Object.assign({}, ...last.map(event => event.on)) } : last[0];
   };
   const places: Record<string, string> = {}, had: Record<string, SkillAllowed | null | undefined> = {};
+  /** Computers that did not know the choice when they were looked at last. */ const unknown = new Set<string>();
+  // One of them can be new: only one of the others has ever heard of it.
+  const isNew = pair && seed % 4 === 1 ? pair[1] : undefined;
+  let updated = false;
   const linksOf = (where: string) => where.split(' ').filter(name => name && !name.endsWith('='));
   const check = async (what: string) => {
     for (const id of ids) {
       const { one, where } = await settled(id);
       if (!one) { places[id] = where; had[id] = null; continue; }
       const known = allowed(id, one), links = linksOf(where), choice = choiceIn(one.version, `${what}: ${id}`), gets = gives(choice, id);
-      if (!known) { used.lost++; if (links.join() !== linksOf(places[id] ?? '').join()) fail(`${what}: ${id} does not know the choice, and its links went from "${places[id]}" to "${where}"`); continue; }
+      if (!known) { used.lost++; unknown.add(id); if (updated && id === isNew && had[id]) used.kept++; if (links.join() !== linksOf(places[id] ?? '').join()) fail(`${what}: ${id} does not know the choice, and its links went from "${places[id]}" to "${where}"`); continue; }
       if (!gets || !sameAllowed(known, gets)) fail(`${what}: ${JSON.stringify(gets)} was chosen for ${id}, and it has ${JSON.stringify(known)}`);
       for (const link of links) {
         const [harness, account = 'default'] = link.split(':');
@@ -80,8 +85,9 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
         for (const account of accounts) if (!reachesAccount(known, link === 'agents' ? 'codex' : harness, account)) fail(`${what}: ${link} of ${id} has it, and ${JSON.stringify(known)} was chosen`);
       }
       // One that did not have the skill before takes what is chosen for later ones.
-      if (had[id] && !sameAllowed(had[id]!, known) && choice.later && !choice.named.includes(id)) fail(`${what}: ${id} had ${JSON.stringify(had[id])} and has ${JSON.stringify(known)}, by a choice for later computers whose plan did not name it`);
-      places[id] = where; had[id] = known;
+      // Without any link that comes or goes nobody has lost or gained anything.
+      if (had[id] && !sameAllowed(had[id]!, known) && !(unknown.has(id) && links.join() === linksOf(places[id] ?? '').join()) && choice.later && !choice.named.includes(id)) fail(`${what}: ${id} had ${JSON.stringify(had[id])} and has ${JSON.stringify(known)}, by a choice for later computers whose plan did not name it`);
+      places[id] = where; had[id] = known; unknown.delete(id);
     }
   };
   /** What each bridge counted last, read before anything else can change it. */
@@ -161,13 +167,19 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
 
   await net.A.share('all');
   events.push({ list: 'all', rest: everybody, on: {}, named: ids, ...counted.A });
-  // One of them can be new: only one of the others has ever heard of it.
-  const isNew = pair && seed % 4 === 1 ? pair[1] : undefined;
+  // It can have an older ftown, too, until later.
+  if (isNew && seed % 8 === 1) for (const id of shown(isNew)) net.plainChoice.add(id);
   if (isNew) for (const id of shown(isNew)) net.away.add(id);
   await net.rounds(2);
   if (isNew) { net.away.clear(); for (const id of shown(pair![0])) net.away.add(id); await net.rounds(2); log.push(`${isNew} is new, and ${pair![0]} does not know it`); }
   await check('start');
   if (isNew) await attempt(() => choose(pair![0], pair![0], 4, false, isNew));
+  if (isNew && net.plainChoice.size) {
+    net.away.clear(); await net.rounds(2); await check(`${isNew} has 0.30.139`);
+    for (const id of shown(isNew)) await net[id].restart(async () => { net.plainChoice.delete(id); });
+    updated = true; used.updated++; log.push(`${isNew} is updated`);
+    await net.rounds(2); await check('after the update');
+  }
   let n = 0;
   for (let step = 0; step < (isNew ? 2 : 12); step++) {
     const id = ids[random(3)], op = random(12), one = mate && id === 'B' && random(2) ? (used.mate++, 'D') : id;
@@ -190,7 +202,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     if (random(2)) { await net.rounds(1); log.push('  round'); await check('round'); }
   }
   // Without the numbers of a choice a person is asked too often.
-  const careful = log.some(line => /older ftown|loses the choice/.test(line));
+  const careful = log.some(line => /older ftown|loses the choice|is updated/.test(line));
   net.away.clear(); net.old.clear();
   for (let guard = 0; guard < 12; guard++) {
     await net.rounds(3); log.push('all rounds'); await check('all rounds');
@@ -221,8 +233,10 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
     }
     if (questions) used.asked++;
     const { at, other } = open[random(open.length)];
+    // What the one who answers knows of the other: with two answers at once, not that it has answered, too.
+    const looked = Object.fromEntries(await Promise.all(ids.map(async id => [id, await entry(id)] as const)));
     const answer = async (at: string, other: string) => {
-      const here = await entry(at), there = await entry(other);
+      const here = await entry(at), there = looked[other];
       if (!here || !there) return `${at} has nothing to answer`;
       if (!random(3) && here.reach) { used.anew++; return `anew: ${await choose(at, at, random(9), true)}`; }
       const pick = random(2) ? 'here' : other, kept = choiceIn((pick === 'here' ? here : there).version, `${at} picks ${pick}`), plan: SkillChangeAnswer = await net[at].plan({ action: 'share', pick });

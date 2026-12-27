@@ -791,6 +791,14 @@ test('keeping the one here also works with two different copies here: the answer
   const request = { action: 'share', name: 'pdf', pick: 'here', from };
   assert.deepEqual(skillChangeRequest(request), request);
   assert.throws(() => skillChangeRequest({ ...request, pick: 'A' }), /Invalid skills request/);
+  // A new choice over both sides is made here; a picked version of another computer brings its own.
+  const { from: _from, ...anew } = request, each = { chosen: { on: [{ for: ['B'], choice: { harnesses: ['claude'], accounts: {} } }] } };
+  for (const more of [each, { ...each, computers: 'all' }, { computers: ['A'] }, { harnesses: 'all', accounts: 'all' }]) {
+    for (const move of [{}, { move: true }]) assert.deepEqual(skillChangeRequest({ ...anew, ...more, ...move }), { ...anew, ...more, ...move });
+    assert.throws(() => skillChangeRequest({ ...anew, ...more, pick: 'A' }), /Invalid skills request/);
+  }
+  assert.throws(() => skillChangeRequest({ ...anew, move: true }), /Invalid skills request/);
+  assert.throws(() => skillChangeRequest({ ...anew, ...each, harnesses: 'all', accounts: 'all' }), /Invalid skills request/);
   assert.equal((await B.plan({ action: 'share', pick: 'A' })).conflict.length, 0);
   const plan = await B.plan({ action: 'share', pick: 'here', from });
   assert.deepEqual([plan.action, plan.conflict.length, plan.sync?.picked, plan.sync?.computers], ['share', 0, 'here', 'all']);

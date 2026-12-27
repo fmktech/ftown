@@ -26,7 +26,7 @@ const { allowedOf, choiceOfVersion, contentMark, sameAllowed } = await bridge("s
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
 const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
 const NOBODY: SkillAllowed = { harnesses: [], accounts: {} };
-const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, reset: 0, keeps: 0, relisted: 0, back: 0, untouched: 0, later: 0, confirmed: 0 };
+const used = { stale: 0, meanwhile: 0, unreachable: 0, lost: 0, unpaired: 0, hidden: 0, off: 0, listed: 0, unseen: 0, refused: 0, again: 0, plain: 0, everybody: 0, reset: 0, keeps: 0, relisted: 0, back: 0, anew: 0, untouched: 0, later: 0, confirmed: 0 };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -65,20 +65,22 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
   };
 
   // The page sees every computer, also one that is paired only with another one.
-  const unpaired = !random(3);
+  // In every eighth run C was taken off the list, the page does not show it, and the skill goes to all again.
+  const returns = (SEED + run) % 8 === 6;
+  const unpaired = returns || !random(3);
   if (unpaired) { net.gone.add("A C").add("C A"); used.unpaired++; log.push("A and C are not paired"); }
   // This browser may be allowed to use only two of them.
   // In every eighth run C has a choice of its own, is not on the page, and everybody is chosen there: nobody may touch that choice.
   const keeps = (SEED + run) % 8 === 5;
   // Rare by chance, too: the choice is lost, C is not on the page, and the skill goes to all.
   const forgot = (SEED + run) % 8 === 1;
-  const hidden = keeps || forgot || !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
+  const hidden = keeps || forgot || returns || !!random(2), shown = hidden ? ids.filter(id => id !== "C") : [...ids];
   if (hidden) { used.hidden++; log.push("the page does not show C"); }
   const start = keeps ? 2 : unpaired && random(2) ? 4 : hidden ? 2 + random(2) : random(5);
   if (start) {
     const settings: Partial<SkillChangeRequest> = start === 1 ? (used.plain++, { accounts: ["work"] }) : start === 4 ? (used.everybody++, {}) : { chosen: { rest: random(2) ? NOBODY : some("rest"), on: ids.filter(id => random(3) || (keeps && id === "C")).map(id => ({ for: [id], choice: some(id) })) } };
     // The list can name one that the page does not show, and one can have been taken off it.
-    list = keeps || forgot ? "all" : unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
+    list = keeps || forgot ? "all" : returns ? "off" : unpaired && hidden && !random(3) ? "all" : hidden ? (["all", "listed", "off", "off"] as const)[random(4)] : "all";
     if (list !== "all") net.gone.clear();
     await net.A.share(list === "all" ? "all" : ["B", "C"], { ...settings, shows: [...ids] }); log.push(`start ${list} ${JSON.stringify(settings)}`);
     await net.rounds(2);
@@ -89,8 +91,20 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     else if (hidden && (list !== "listed" || random(4)) && await elsewhere("C")) await net.rounds(2);
     if (list === "off") { await net.B.share(["A"], {}); await net.rounds(2); used.off++; } else if (list === "listed") used.listed++;
   }
-  for (const id of ["B", "C"] as const) if (!random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
-  const lost = !keeps && (!!random(hidden && list === "all" ? 4 : 2) || forgot) && !!(await state())?.reach;
+  // In every eighth run A and B chose apart, and the window is opened with "Choose anew": what counts at A is what it begins with.
+  let anew = false;
+  if ((SEED + run) % 8 === 3 && list !== "off" && await state()) {
+    net.away.add("B");
+    for (const [id, one] of [["A", "work"], ["B", "client"]] as const) for (const choice of [{ harnesses: ["claude"], accounts: { claude: [one] } }, NOBODY]) {
+      const change = { chosen: { on: [{ for: [id], choice }] }, shows: [...ids] };
+      if ((await net[id].plan({ action: "share", ...change })).nothing) continue;
+      await net[id].share(undefined, change); log.push(`${id} chooses ${JSON.stringify(choice)} for itself, apart`); break;
+    }
+    net.away.clear(); await net.rounds(2);
+    anew = true; used.anew++;
+  }
+  for (const id of ["B", "C"] as const) if (!anew && !random(3)) { net.away.add(id); used.unreachable++; log.push(`${id} is out of reach`); }
+  const lost = !keeps && !anew && (!!random(hidden && list === "all" ? 4 : 2) || forgot) && !!(await state())?.reach;
   if (lost) net.away.add("B").add("C");
   if (lost) {
     used.lost++; log.push("A lost the choice");
@@ -120,8 +134,9 @@ for (let run = 0; run < RUNS; run++) it(`seed ${SEED + run}`, async () => {
     fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }, { timeout: 10_000 }));
     await waitFor(() => expect(document.querySelector(".skeleton, [aria-busy=true]")).toBeNull());
     if (random(2) && await elsewhere()) used.stale++;
-    fireEvent.click(await screen.findByRole("button", { name: /^(Share|Change sharing) pdf on Computer A$/ }));
-    const element = await screen.findByRole("dialog", { name: /^Share “pdf”/ }), dialog = within(element);
+    if (anew) await waitFor(() => { expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false); fireEvent.click(screen.getByRole("button", { name: "Choose anew" })); }, { timeout: 10_000 });
+    else fireEvent.click(await screen.findByRole("button", { name: /^(Share|Change sharing) pdf on Computer A$/ }));
+    const element = await screen.findByRole("dialog", { name: anew ? "Who gets “pdf”?" : /^Share “pdf”/ }), dialog = within(element);
     const settled = () => waitFor(() => expect(dialog.queryByText("Looking at the folders…")).toBeNull(), { timeout: 10_000 });
     await settled();
     if (!start || list === "off") { fireEvent.click(dialog.getByRole("radio", { name: /^All computers/ })); await settled(); }

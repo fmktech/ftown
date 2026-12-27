@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { allowedHere, allowedOf, choiceOfVersion, knownReach, marker, markerIn, oldChoice, reachContent, readReach, sameAllowed, sameReach } from './skill-reach.js';
-import { MARKS_PER_KEY, MARKS_PER_VERSION, type Counters, type Marks, type SkillVersion } from './skill-sync-protocol.js';
+import { MARKS_PER_KEY, MARKS_PER_VERSION, type Counters, type Marks, type Reach, type SkillVersion } from './skill-sync-protocol.js';
 
 /**
  * Which of two versions of a skill is newer, without clocks: each computer counts its own changes. A version whose counters are all
@@ -116,7 +116,9 @@ export function joinSettings(a: SkillVersion, b: SkillVersion, ids?: readonly [s
   if (sameSettings(a, b)) return { ...settingsOf(a), reach: known[0] ?? known[1], chosen: holds ? chosenOf(holds) : joinCounters(chosenOf(a), chosenOf(b)) };
   if (forked(a, b)) return null;
   if (holds) return ids && unnamedIn(holds, other, ids[holds === a ? 1 : 0]) ? null : settingsOf(holds);
-  const reach = known[0] && known[1] && sameReach(known[0], known[1]);
+  // Said for everybody, or for each computer: what counts is what every computer gets by it.
+  const [one, two] = [a, b].map((version, index): Reach | undefined => known[index] ?? (choiceOfVersion(version).kind === 'plain' ? { set: [], list: version.computers, rest: allowedOf(version), on: [] } : undefined));
+  const reach = (known[0] || known[1]) && one && two && sameChoice(a.computers, b.computers) ? sameReach(one, two) : undefined;
   return reach && readReach(reach) ? { computers: a.computers, ...oldChoice(reach), reach, chosen: joinCounters(chosenOf(a), chosenOf(b)) } : null;
 }
 /** A version, and the computer that has it. */

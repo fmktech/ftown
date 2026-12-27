@@ -1140,3 +1140,84 @@ test('an edit and one choice for all computers, made apart, are joined as well',
     assert.deepEqual([await A.where(), await B.where(), await A.shared(), await B.shared()], ['claude', 'claude', 'two', 'two']);
   }
 });
+
+/** Who is paired with whom: only neighbours in this row. */
+const inRow = (net: { gone: Set<string> }, ...row: string[]) => { net.gone.clear(); for (const [i, a] of row.entries()) for (const [k, b] of row.entries()) if (Math.abs(i - k) > 1) net.gone.add(`${a} ${b}`); };
+test('a choice only for later computers comes through an older ftown, and its content later: who had the skill and was not named keeps it', async t => {
+  for (const edit of [false, true]) {
+    const net = await networkWith(t, { ...ACCOUNTS, D: [] }, 'A', 'B', 'C', 'D'), { A, B, C, D, plainChoice, rounds } = net;
+    inRow(net, 'A', 'B', 'D', 'C'); plainChoice.add('D');
+    await A.share('all');
+    await rounds();
+    const had = await C.where();
+    assert.equal(had, 'agents claude claude:home');
+    await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B'] });
+    await rounds();
+    if (edit) { await D.edit('two'); await rounds(); }
+    assert.deepEqual([await C.where(), (await C.sync())?.unknown], [had, true]);
+    net.gone.delete('B C'); net.gone.delete('C B');
+    await rounds();
+    assert.deepEqual([await C.where(), (await C.sync())?.unknown], [had, true], 'nobody said it, and no plan named it');
+    // It stays so: also after a start, and with the next edit.
+    await C.restart(async () => {});
+    await B.edit('three');
+    await rounds();
+    assert.equal(await C.where(), had);
+    // Somebody names it: that counts.
+    plainChoice.clear(); net.gone.clear();
+    await rounds();
+    await A.share(undefined, { ...on({ C: claude('home') }), shows: ['A', 'B', 'C', 'D'] });
+    await rounds();
+    await quiet(A, B, C, D);
+    assert.deepEqual([await C.where(), (await C.sync())?.unknown], ['claude:home', undefined]);
+  }
+});
+
+test('an update to this ftown takes the skill from nobody who was not named, and a person there can choose', async t => {
+  const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C'), { A, B, C, plainChoice, rounds } = net;
+  inRow(net, 'A', 'B', 'C'); plainChoice.add('C');
+  await A.share('all');
+  await rounds();
+  const had = await C.where();
+  await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B'] });
+  await rounds();
+  await C.restart(async () => { plainChoice.clear(); });
+  await rounds();
+  assert.deepEqual([await C.where(), (await C.sync())?.unknown], [had, true]);
+  await C.share(undefined, { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }, { for: ['C'], choice: claude('home') }] } });
+  await rounds();
+  await quiet(A, B, C);
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], ['claude= claude:work', 'claude:client', 'claude:home']);
+});
+
+test('content that comes later counts at once: for a first arrival, for a choice said for everybody, and when no link changes', async t => {
+  const later = claude('default'), same: SkillAllowed = { harnesses: 'all', accounts: { claude: ['default', 'home'] } };
+  for (const [what, chosen, first, where] of [['first arrival', { later, on: [] }, true, 'claude'], ['everybody', { rest: later, on: [] }, false, 'claude'], ['no link changes', { later: same, on: [] }, false, 'agents claude claude:home']] as const) {
+    const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C'), { A, B, C, away, plainChoice, rounds } = net;
+    inRow(net, 'A', 'B', 'C'); plainChoice.add('C');
+    if (first) away.add('C');
+    await A.share('all');
+    await rounds();
+    await A.share(undefined, { chosen: chosen as never, shows: ['A', 'B'] });
+    away.clear();
+    await rounds();
+    assert.equal((await C.sync())?.unknown, true, what);
+    plainChoice.clear();
+    await rounds();
+    assert.deepEqual([await C.where(), (await C.sync())?.unknown], [where, undefined], what);
+    await quiet(A, B, C);
+  }
+});
+
+test('the same for everybody, said plainly here and for each computer there, is no question', async t => {
+  const { A, B, away, rounds } = await net(t, 'A', 'B');
+  await A.share('all');
+  await rounds();
+  away.add('B');
+  await A.share(undefined, { harnesses: ['claude'], accounts: 'all' });
+  await B.share(undefined, on({ A: { harnesses: ['claude'], accounts: {} }, B: { harnesses: ['claude'], accounts: {} } }, { harnesses: ['claude'], accounts: {} }));
+  away.clear();
+  await rounds();
+  await quiet(A, B);
+  assert.deepEqual([(await A.states()).B, await A.where(), await B.where()], ['same', 'claude claude:work claude:private', 'claude claude:work claude:client']);
+});
