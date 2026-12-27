@@ -337,3 +337,15 @@ test('the bridge pointer appears only once the local API accepts secured request
   assert.ok(at('localApiServer.setSecurity(security, ') < at('let bridgePointerPublished = false'));
   assert.ok(at('localApiServer.setPeerControl(peerControl, ') < at('let bridgePointerPublished = false'));
 });
+
+test('whoever looks early whether the bridge is ready gets an answer: it is set up before everything that asks', () => {
+  const uses: number[] = [];
+  const walk = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === 'ready' && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+      && !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)) uses.push(node.getStart(indexTree));
+    ts.forEachChild(node, walk);
+  };
+  walk(indexTree);
+  assert.ok(uses.length > 5);
+  assert.ok(uses.every(use => use >= ready.getStart(indexTree)));
+});
