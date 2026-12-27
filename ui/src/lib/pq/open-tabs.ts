@@ -25,3 +25,23 @@ export function holdTab(workspaceId: string): () => void {
 export async function connectedTabs(workspaceId: string): Promise<number> {
   try { return (await locks()?.query())?.held?.filter(lock => lock.name === lockName(workspaceId)).length ?? 0; } catch { return 0; }
 }
+
+/** While this tab waits for another one to be closed. The question stays inside the browser. */
+export const TABS_LOOK_MS = 1_000;
+
+/** A computer that knows this device and lets no more of its tabs in. It gives no other reason, so only the number of tabs tells more. */
+export const turnedAway = (error: unknown) => error instanceof Error && error.message === 'Session refused: unknown';
+
+/** Calls `closed` each time there are fewer connected tabs than at the look before, until the result is called. `before`: a number known already. */
+export function onTabClosed(workspaceId: string, closed: () => void, before?: number, count = connectedTabs): () => void {
+  let ended = false;
+  const look = async () => {
+    if (document.hidden) return;
+    const now = await count(workspaceId), fewer = before !== undefined && now < before;
+    before = now;
+    if (fewer && !ended) closed();
+  };
+  if (before === undefined) void look();
+  const timer = setInterval(look, TABS_LOOK_MS);
+  return () => { ended = true; clearInterval(timer); };
+}

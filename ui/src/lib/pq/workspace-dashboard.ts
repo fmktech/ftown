@@ -1,4 +1,5 @@
 import { ConnectionProblem } from './connection-problem';
+import { BrokerCooldownError } from '../../../../bridge/src/workspace/pq/broker-gate';
 import type { EnrollmentRequest } from '../../../../bridge/src/workspace/pq/enrollment-rpc';
 import type { WorkspaceMember, WorkspaceSnapshot } from '../../../../bridge/src/workspace/pq/ledger-core';
 import { LocalBrowserClient } from '../local-browser-client';
@@ -11,6 +12,7 @@ import type { StoredDevice } from './device-store';
 import { dialRemembered, lastLocalTry, localWay, noteLocalTry, onLocalTry, parseLocalWay, rememberLocalWay, type LocalTry } from './local-dial';
 import { askWeb, onWebBack, onWebReach, webSilent, webTrouble } from './web-reach';
 import { RetryTimes } from './retry-times';
+import { onTabClosed, turnedAway } from './open-tabs';
 import { noteSeen, seenLately } from './seen-computers';
 import { openDeviceSession, refreshDeviceRoster, rosterArrived, rosterAwaited, type DeviceConnection } from './workspace-connection';
 import { WorkspaceMessageClient } from './workspace-message-client';
@@ -35,6 +37,7 @@ export const CHECKING_AFTER_MS = 500;
 export const LOCAL_LOOK_MS = 30_000, LOCAL_LOOKS = 10, LOCAL_LOOK_LATER_MS = 120_000;
 /** A phone comes back to the page often, and a computer that is switched off costs requests each time. */
 export const FRONT_AGAIN_MS = 60_000;
+const TABS_SPREAD_MS = 1_000;
 const ROSTER_WAIT_MIN_MS = 3_000;
 const ROSTER_WAIT_MAX_MS = 30_000;
 
@@ -62,6 +65,10 @@ export class WorkspaceDashboard {
   private readonly lockedMembers = new Map<string, WorkspaceMember>();
   /** Automatic dials that ended locked or failed wait before they are tried again. */
   private readonly autoRetry = new RetryTimes(id => webTrouble() || seenLately(id));
+  /** Computers whose last answer was that they let no more tabs in. A closed tab may have made room. */
+  private readonly full = new Set<string>();
+  private stopTabs: (() => void) | undefined;
+  private tabTimer: ReturnType<typeof setTimeout> | undefined;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private localAt = 0;
   private localLooks = 0;
@@ -214,6 +221,8 @@ export class WorkspaceDashboard {
       // A look in the own network alone says nothing about the way over the internet.
       if (this.closed || (reach === 'local' && how === 'failed')) return;
       if (how === 'locked') this.autoRetry.locked(id); else this.autoRetry.failed(id, error);
+      // Held back inside the page: the computer has said nothing new.
+      if (!(error instanceof BrokerCooldownError)) this.noteFull(id, turnedAway(error));
     };
     void openDeviceSession(this.device, member, controller.signal, reach).then(async link => {
       if (controller.signal.aborted) { link.close(); return; }
@@ -234,6 +243,18 @@ export class WorkspaceDashboard {
       // Keep the current dashboard usable. A later roster refresh or a manual connection can retry.
       controller.abort();
       this.arm();
+    });
+  }
+
+  private noteFull(id: string, full: boolean) {
+    if (full) this.full.add(id); else this.full.delete(id);
+    if (!this.full.size) { this.stopTabs?.(); this.stopTabs = undefined; return; }
+    this.stopTabs ??= onTabClosed(this.device.workspaceId, () => {
+      // Not all waiting tabs in the same moment. One try each; the pauses of the usual ones stay.
+      clearTimeout(this.tabTimer);
+      this.tabTimer = setTimeout(() => {
+        if (!document.hidden) for (const member of this.missing()) if (this.full.has(member.bridgeId)) this.tryComputer(member);
+      }, Math.random() * TABS_SPREAD_MS);
     });
   }
 
@@ -393,7 +414,7 @@ export class WorkspaceDashboard {
       owner.online = online;
       this.noteSeen();
       // Not before: one that connects and then fails each time must not begin anew each time.
-      if (online) { this.autoRetry.delete(id); this.client.add(owner.client); void this.learnLocalWay(id, owner); }
+      if (online) { this.autoRetry.delete(id); this.noteFull(id, false); this.client.add(owner.client); void this.learnLocalWay(id, owner); }
       else this.client.remove(id);
       this.changed();
     };
@@ -449,6 +470,8 @@ export class WorkspaceDashboard {
   dispose() {
     this.closed = true;
     for (const stop of this.stops) stop();
+    this.stopTabs?.();
+    clearTimeout(this.tabTimer);
     clearTimeout(this.retryTimer);
     clearTimeout(this.rosterWait?.timer);
     for (const attempt of this.pending.values()) attempt.controller.abort();

@@ -15,6 +15,10 @@ vi.mock('./web-reach', () => ({ askWeb: async () => {}, suspectOutage() {}, webS
 vi.mock('./direct-carrier', () => ({ openDirectCarrier: vi.fn(() => new Promise(() => {})) }));
 vi.mock('./workspace-connection', async actual => ({ ...await actual<typeof import('./workspace-connection')>(), openDeviceSession: vi.fn(), rosterAwaited: () => false }));
 
+/** How many tabs of this browser are connected, and how often the page asked. */
+const tabs = vi.hoisted(() => ({ connected: 0, looks: 0 }));
+vi.mock('./open-tabs', async actual => { const real = await actual<typeof import('./open-tabs')>(); return { ...real, onTabClosed: (id: string, closed: () => void, before?: number) => real.onTabClosed(id, closed, before, async () => { tabs.looks++; return tabs.connected; }) }; });
+
 const dial = vi.mocked(openDeviceSession), hidden = vi.spyOn(document, 'hidden', 'get');
 let dashboard: WorkspaceDashboard, started = 0, ids: string[] = [];
 /** The seconds at which each computer was dialled, with the way when it is not every one. */
@@ -35,7 +39,7 @@ async function open(names: string[]) {
   vi.useFakeTimers(); started = Date.now(); tries = [];
   dashboard = new WorkspaceDashboard(device, roster);
   dashboard.connectAvailable(); await wait(0);
-  return { members, roster };
+  return { device, members, roster };
 }
 beforeEach(() => { vi.spyOn(Math, 'random').mockReturnValue(0); hidden.mockReturnValue(false); web.silent = web.trouble = false; localStorage.clear(); fails(); });
 afterEach(() => { dashboard.dispose(); expect([web.reach.size, web.back.size]).toEqual([0, 0]); vi.useRealTimers(); dial.mockReset(); });
@@ -120,4 +124,60 @@ it('a look in the own network is not shown as connecting, and a person who press
   const person = new AbortController(); expect(dashboard.reserveConnection(members[0], person)).toBe(true);
   expect(look!.aborted).toBe(true); expect(dashboard.snapshot()[0].connecting).toBe(true);
   expect(dashboard.reserveConnection(members[0], new AbortController(), true)).toBe(false); expect(person.signal.aborted).toBe(false);
+});
+
+const turnedAway = () => new Error('Session refused: unknown');
+it('a computer that turned this tab away is tried once when another tab is closed, one that is off is not', async () => {
+  tabs.connected = 5;
+  dial.mockImplementation(async (_device, member) => { tries.push({ name: member.bridgeId!, at: Date.now(), reach: 'any' }); throw member.bridgeId === 'laptop' ? turnedAway() : new Error('no answer'); });
+  await open(['laptop', 'server']); await wait(300);
+  expect(dialled('laptop')).toEqual([0, 15, 75, 195]); // other tabs that stay open change nothing
+  tries = []; started = Date.now(); tabs.connected = 4; await wait(100);
+  expect(dialled('laptop')).toEqual([1]); expect(dialled('server')).toEqual([]);
+  vi.mocked(Math.random).mockReturnValue(0.9); // several tabs do not ask in the same moment
+  tries = []; started = Date.now(); tabs.connected = 3; await wait(1.5); expect(tries).toEqual([]);
+  await wait(1); expect(dialled('laptop')).toEqual([2]);
+});
+
+it('two tabs that each got only one of two computers both ask for the other one, and only for that', async () => {
+  tabs.connected = 5;
+  let refused = 'server';
+  // The one that lets the tab in is still being opened here: neither missing nor asked again.
+  dial.mockImplementation(async (_device, member) => { tries.push({ name: member.bridgeId!, at: Date.now(), reach: 'any' }); if (member.bridgeId !== refused) await new Promise(() => {}); throw turnedAway(); });
+  const { device, roster } = await open(['laptop', 'server']);
+  refused = 'laptop'; const other = new WorkspaceDashboard(device, roster);
+  try {
+    other.connectAvailable(); await wait(3);
+    refused = ''; tries = []; tabs.connected = 4; await wait(3);
+    expect(tries.map(({ name }) => name).sort()).toEqual(['laptop', 'server']);
+  } finally { other.dispose(); }
+});
+
+it('a tab that is hidden does nothing, and looks again at the front', async () => {
+  tabs.connected = 5; fails(turnedAway); await open(['laptop']); await wait(80);
+  tries = []; hidden.mockReturnValue(true); await wait(2); tabs.looks = 0; tabs.connected = 4; await wait(20); expect([tries, tabs.looks]).toEqual([[], 0]);
+  hidden.mockReturnValue(false); started = Date.now(); await wait(2); expect(dialled('laptop')).toEqual([1]);
+});
+
+it('a browser that cannot count its tabs goes on as before', async () => {
+  tabs.connected = 0; fails(turnedAway); await open(['laptop']); await wait(300);
+  expect(dialled('laptop')).toEqual([0, 15, 75, 195]);
+});
+
+it('does not look at the tabs unless a computer turned this one away, and no longer once it only is silent', async () => {
+  tabs.connected = 5; await open(['laptop']); tabs.looks = 0; await wait(60); expect(tabs.looks).toBe(0);
+  fails(turnedAway); await wait(20); expect(dialled('laptop').at(-1)).toBe(75); expect(tabs.looks).toBeGreaterThan(3);
+  fails(); await wait(120); expect(dialled('laptop').at(-1)).toBe(195);
+  tabs.looks = 0; tabs.connected = 1; await wait(20); expect(tabs.looks).toBe(0); expect(dialled('laptop').at(-1)).toBe(195);
+});
+
+it('a try that the page itself holds back is no answer: the refusal before it still counts', async () => {
+  tabs.connected = 5; fails(turnedAway); await open(['laptop']); await wait(10);
+  fails(() => new BrokerCooldownError(Date.now() + 200_000)); await wait(10); expect(dialled('laptop')).toEqual([0, 15]);
+  tries = []; started = Date.now(); tabs.connected = 4; await wait(3); expect(dialled('laptop')).toEqual([1]);
+});
+
+it('stops looking at the tabs when the dashboard ends', async () => {
+  tabs.connected = 5; fails(turnedAway); await open(['laptop']); await wait(3); expect(tabs.looks).toBeGreaterThan(0);
+  dashboard.dispose(); tabs.looks = 0; await wait(10); expect(tabs.looks).toBe(0);
 });
