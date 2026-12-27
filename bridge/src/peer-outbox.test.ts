@@ -205,6 +205,29 @@ test('a retry runs when its wait is over, although the computer\'s clock was set
   assert.deepEqual([w.attempts.length, await w.bodies('parent')], [2, ['soon']]);
 });
 
+test('a queue file that cannot be used for a moment, when a wait is over or an attempt has ended, does not end the bridge', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const w = await world(t);
+  w.answer = () => ({ status: 503, body: { error: 'bridge starting' } });
+  await w.outbox.sendMail('B', 'parent', mailInput('soon'));
+  await w.outbox.flush();
+  w.answer = undefined;
+  const { db } = w.outbox as unknown as { db: DatabaseSync }, prepare = db.prepare;
+  const broken = () => { throw new Error('unable to open database file'); };
+  db.prepare = broken;
+  t.mock.timers.tick(5_050); // the wait is over
+  assert.equal(warn.mock.callCount(), 2);
+  db.prepare = prepare;
+  w.now += 6_000;
+  w.answer = () => { db.prepare = broken; return undefined; };
+  void w.outbox.flush().catch(() => {});
+  for (let i = 0; i < 50; i++) await new Promise(resolve => setImmediate(resolve)); // an unhandled rejection would fail this test
+  db.prepare = prepare; w.answer = undefined; w.now += 60 * 60_000;
+  await w.outbox.flush();
+  assert.deepEqual(await w.bodies('parent'), ['soon']);
+});
+
 test('an attempt that fails while the outbox closes leaves nothing behind that runs later', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = await world(t);

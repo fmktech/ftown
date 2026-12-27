@@ -5,7 +5,7 @@
  */
 import { PeerConnection, type DataChannel } from 'node-datachannel';
 import { STUN_SERVERS } from '../direct-transport/contract.js';
-import { retainChannel } from '../webrtc-channels.js';
+import { closeChannel, retainReceivedChannel } from '../webrtc-channels.js';
 import type { SessionContext } from './browser-session.js';
 import type { ByteCarrier } from './pq/carrier.js';
 
@@ -141,21 +141,21 @@ export function createBrowserRtcAnswerer(options: BrowserRtcOptions): BrowserRtc
     entries.delete(entry);
     clearTimeout(entry.timer);
     entry.carrier?.ended(error);
-    try { entry.dc?.close(); } catch { /* Already closed. */ }
+    if (entry.dc) closeChannel(entry.dc);
     try { entry.pc.close(); } catch { /* Already closed. */ }
   }
 
   function bind(entry: Entry, dc: DataChannel) {
     // Exactly one channel, with the expected label and no subprotocol; anything else ends the connection.
     if (entry.closed || entry.dc || dc.getLabel() !== BROWSER_SESSION_CHANNEL || dc.getProtocol() !== '') {
-      retainChannel(dc);
-      try { dc.close(); } catch { /* Already closed. */ }
+      retainReceivedChannel(dc);
+      closeChannel(dc);
       end(entry, new Error('Unexpected data channel'));
       return;
     }
     entry.dc = dc;
     const carrier = new DirectCarrier(dc, () => end(entry));
-    retainChannel(dc, () => end(entry));
+    retainReceivedChannel(dc, () => end(entry));
     dc.onError(() => end(entry, new Error('Browser session channel failed')));
     const open = () => {
       if (entry.closed || entry.carrier) return;

@@ -24,6 +24,8 @@ const HARMLESS = new Set<string>([
   // The folder of the running plugin itself, set by its harness.
   'PLUGIN_ROOT',
   'HOME', 'PATH', 'SHELL', 'TERM', 'COLORTERM', 'FORCE_COLOR', 'NO_COLOR', 'SYSTEMROOT',
+  // Only read for the switch that makes Node follow a proxy.
+  'NODE_OPTIONS', 'NODE_USE_ENV_PROXY',
   'CI', 'NODE_ENV', 'NODE_TEST_CONTEXT', 'HOOK_EVENT_NAME',
   // Computed names: callers pass the literal, which the scanner finds, or only delete.
   'config-dirs.ts: env[name]', 'native-mail.ts: env[key]',
