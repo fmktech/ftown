@@ -368,7 +368,9 @@ for (let seed = first; seed < first + count; seed++) test(`updated in the middle
         if (lost.length) {
           const named = last.some(one => one.updated), only = lost.join() === 'claude:private';
           used[named ? 'taken' : 'older']++;
-          assert.ok(last.some(one => one.narrow && one !== followed[id]) && (named || only), text); followed[id] = last.find(one => one.updated === named);
+          assert.ok(last.some(one => one.narrow && one !== followed[id]) && (named || only), text);
+          // Through one with 0.30.140 it comes without its mark first, and takes only the private account; the default ones go when the mark is known.
+          if (!named || !only) followed[id] = last.find(one => one.updated === named);
         }
         else if (last.length && last.every(one => !one.updated && one.narrow) && now.length > 1) used.held++;
       }
