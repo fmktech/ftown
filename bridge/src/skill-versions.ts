@@ -103,7 +103,7 @@ const settingsOf = (version: SkillVersion): Settings => { const { computers, har
 const givenTo = (version: SkillVersion, id: string) => { const choice = choiceOfVersion(version); return choice.kind === 'plain' ? allowedOf(version) : choice.kind === 'known' ? allowedHere(choice.reach, [id]) : undefined; };
 /** Whether computer `id`, which has the skill with `now`, would get something else by a choice that was only for later computers and did not name it. */
 export function unnamedIn(next: SkillVersion, now: SkillVersion, id: string): boolean {
-  const reach = knownReach(next), has = givenTo(now, id);
+  const reach = knownReach(next), has = now.filled ? undefined : givenTo(now, id);
   return !!reach?.later && now.state === 'shared' && next.state === 'shared' && isFor(now, id) && isFor(next, id) && !reach.on.some(entry => entry.for.includes(id)) && !(has && sameAllowed(has, reach.rest));
 }
 /**

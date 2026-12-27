@@ -12,7 +12,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () { this.open = false; };
 });
-const NEW = "0.30.140", digest = "d".repeat(64);
+const NEW = "0.30.141", digest = "d".repeat(64);
 const HARNESSES: Record<string, SkillInventory["harnesses"]> = {
   a: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "work", label: "Work" }, { id: "private", label: "Private" }] }, { id: "codex", known: true, installed: true, accounts: [{ id: "default" }] }],
   b: [{ id: "claude", known: true, installed: true, accounts: [{ id: "default" }, { id: "client", label: "Client North" }] }],
@@ -305,7 +305,7 @@ it("says of which computer nobody knows whether it can take the choice, and name
   const dialog = await change();
   fireEvent.click(box(dialog, "Claude on Laptop", "Private"));
   // The page knows the version of Studio itself.
-  expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.140 gives the skill to fewer accounts, never to more.");
+  expect(await dialog.findByText(/^Not known whether/)).toHaveProperty("textContent", "Not known whether Office can take this choice. An ftown before 0.30.141 gives the skill to fewer accounts, never to more.");
   fireEvent.click(dialog.getByRole("radio", { name: "Chosen computers" }));
   expect((await dialog.findByText(/is not paired/)).textContent).toBe("Office is not paired with this computer, so it cannot be added from here.");
 });
@@ -489,4 +489,14 @@ it("names the computer of the button first and counts the others, also one that 
   const question = within(await screen.findByRole("group", { name: "Your choice for pdf" }));
   within(question.getByRole("region", { name: "The choice of Laptop and 2 more computers" })).getByRole("button", { name: "Use the choice of Laptop" });
   within(question.getByRole("region", { name: "The choice of Studio" })).getByRole("button", { name: "Use the choice of Studio" });
+});
+
+it("offers no choice that is not known, but the other one and a new one", async () => {
+  const theirs: SkillPerComputer = { rest: nobody, on: [{ for: ["b"], choice: claude("client") }] };
+  const side = (perComputer?: SkillPerComputer) => ({ computers: "all" as const, harnesses: "all" as const, accounts: [`chosen-per-computer-${perComputer ? "2" : "1"}`], ...(perComputer && { perComputer }) });
+  open([computer("a", "Laptop"), computer("b", "Studio")], { a: [sharedFor(undefined, { mark: "a1", unknown: true, states: [{ id: "b", state: "conflict", mark: "b1", reach: { here: side(), there: side(theirs), only: true } }] })] });
+  fireEvent.click(await screen.findByRole("button", { name: /^pdf/ }));
+  const question = within(await screen.findByRole("group", { name: "Your choice for pdf" }));
+  question.getByText(/it is not known who gets it by this choice/);
+  expect(question.getAllByRole("button").map(button => button.textContent)).toEqual(["Use the choice of Studio", "Choose anew"]);
 });

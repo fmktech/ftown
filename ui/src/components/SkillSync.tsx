@@ -1,7 +1,7 @@
 "use client";
 
 import type { Skill, SkillReach } from "../../../bridge/src/skills-protocol";
-import { skillGoesToLines, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillSides, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
+import { isUnknownReach, skillGoesToLines, SKILL_SYNC_TEXT, skillComputersText, skillReachText, skillSides, type SkillComputer, type SkillRow } from "../../../bridge/src/skills-matrix";
 import type { SkillsComputer } from "@/hooks/useSkills";
 import type { SkillAction } from "./SkillChangeDialog";
 import { harnessLabel } from "./HarnessIcon";
@@ -118,8 +118,8 @@ export function SkillSyncSection({ row, computers, known, blocked, act }: { row:
         <div>{removed ? <><button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed === "here" ? "there" : "here")}>Keep it</button>
           <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => go(removed)}>Delete it</button></> : <>
           {!reach?.only && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "diff", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) } })}>Compare</button>}
-          {!sides && <>{use("here")}{use("there")}</>}
-          {reach?.only && sides && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "share", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) }, anew: true })}>Choose anew</button>}</>}</div>
+          {!sides && <>{!(reach?.only && isUnknownReach(reach.here)) && use("here")}{!(reach?.only && isUnknownReach(reach.there)) && use("there")}</>}
+          {reach?.only && (sides || isUnknownReach(reach.here) || isUnknownReach(reach.there)) && <button type="button" className="btn-ghost" disabled={!!reason} onClick={() => act({ kind: "share", name: row.name, computer: { id: at, name: nameOf(at) }, other: { id: other, name: nameOf(other) }, anew: true })}>Choose anew</button>}</>}</div>
         {reach && <p className="skills-facts">Until you choose, everybody keeps what they have, and changes of its files wait between these computers, too.</p>}
         {reason && <p className="skills-facts">{reason}</p>}
       </div>;

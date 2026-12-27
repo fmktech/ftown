@@ -1168,7 +1168,12 @@ test('a choice only for later computers comes through an older ftown, and its co
     await rounds();
     await A.share(undefined, { ...on({ C: claude('home') }), shows: ['A', 'B', 'C', 'D'] });
     await rounds();
+    // D has the skill, too, and is still not named: both sides say so, and either can answer.
+    assert.deepEqual([(await A.states()).D, (await D.states()).A, await D.where()], ['conflict', 'conflict', 'agents claude']);
+    await (edit ? D : A).pick(edit ? 'A' : 'here');
+    await rounds();
     await quiet(A, B, C, D);
+    assert.equal(await D.where(), '');
     assert.deepEqual([await C.where(), (await C.sync())?.unknown], ['claude:home', undefined]);
   }
 });
@@ -1187,7 +1192,7 @@ test('an update to this ftown takes the skill from nobody who was not named, and
   await C.share(undefined, { chosen: { later: none, on: [{ for: ['A'], choice: claude('work') }, { for: ['B'], choice: claude('client') }, { for: ['C'], choice: claude('home') }] } });
   await rounds();
   await quiet(A, B, C);
-  assert.deepEqual([await A.where(), await B.where(), await C.where()], ['claude= claude:work', 'claude:client', 'claude:home']);
+  assert.deepEqual([await A.where(), await B.where(), await C.where()], ['claude:work', 'claude:client', 'claude:home']);
 });
 
 test('content that comes later counts at once: for a first arrival, for a choice said for everybody, and when no link changes', async t => {
@@ -1220,4 +1225,36 @@ test('the same for everybody, said plainly here and for each computer there, is 
   await rounds();
   await quiet(A, B);
   assert.deepEqual([(await A.states()).B, await A.where(), await B.where()], ['same', 'claude claude:work claude:private', 'claude claude:work claude:client']);
+});
+
+test('a choice that is not known cannot be picked: with other files the known one counts, and the plan names everybody', async t => {
+  for (const files of [false, true]) {
+    const net = await networkWith(t, ACCOUNTS, 'A', 'B', 'C'), { A, B, C, plainChoice, away, rounds } = net;
+    inRow(net, 'A', 'B', 'C'); plainChoice.add('C');
+    await A.share('all');
+    await rounds();
+    await A.share(undefined, { chosen: { later: none, on: [] }, shows: ['A', 'B'] });
+    await rounds();
+    plainChoice.clear();
+    await rounds();
+    away.add('C');
+    await B.share(undefined, { ...on({ B: claude('client') }), shows: ['A', 'B'] });
+    if (files) { await B.edit('of B'); await C.edit('of C'); }
+    away.clear();
+    await rounds();
+    assert.deepEqual([(await C.states()).B, (await B.states()).C, await C.where()], ['conflict', 'conflict', 'agents claude claude:home']);
+    if (files) {
+      const plan = await C.plan({ action: 'share', pick: 'here' });
+      assert.deepEqual(Object.fromEntries(plan.goesTo!.on.map(entry => [entry.for[0], entry.choice])).B, claude('client'));
+      assert.deepEqual([...plan.goesTo!.on.flatMap(entry => entry.for)].sort(), ['A', 'B', 'C']);
+      await C.pick('here');
+    } else {
+      await assert.rejects(C.plan({ action: 'share', pick: 'here' }), /It is not known who gets pdf by the choice of this computer/);
+      await assert.rejects(B.plan({ action: 'share', pick: 'C' }), /It is not known who gets pdf by the choice of that computer/);
+      await C.pick('B');
+    }
+    await rounds();
+    await quiet(A, B, C);
+    assert.deepEqual([await B.where(), await C.where(), await A.shared()], ['claude:client', '', files ? 'of C' : 'one']);
+  }
 });

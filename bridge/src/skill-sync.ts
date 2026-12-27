@@ -155,17 +155,18 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
     const found = [...await known()].flatMap(([id, { skills }]) => { const reach = skills.filter(skill => skill.name === name).map(knownReach)[0]; return reach && marker(reach) !== mark && has.get(id)?.get(name) !== marker(reach) ? [[marker(reach), reach] as const] : []; });
     return [...new Map(found).values()].slice(0, 20);
   };
+  const filled = (skill: OwnVersion, known: Array<Reach | undefined>): OwnVersion => { const more = withReach(skill, known); return choiceOfVersion(skill).kind === 'lost' && knownReach(more) ? { ...more, filled: true } : more; };
   /** What a computer says about itself, unless it has said something newer. */
   async function believe(peer: SyncPeer, statement: Said): Promise<void> {
     const before = latest.get(peer.bridgeId);
     if (before?.run === statement.run && before.turn > statement.turn) return;
     has.set(peer.bridgeId, new Map(statement.skills.flatMap(skill => { const mark = skill.reachKnown || knownReach(skill) ? markerIn(skill.accounts) : undefined; return mark ? [[skill.name, mark] as const] : []; })));
-    const said = { ...statement, skills: statement.skills.map(({ reachKnown: _known, passed: _passed, ...skill }): OwnVersion => skill) };
+    const said = { ...statement, skills: statement.skills.map(({ reachKnown: _known, passed: _passed, filled: _filled, ...skill }): OwnVersion => skill) };
     passed.set(peer.bridgeId, new Map(statement.skills.flatMap(({ name, passed }) => passed ? [[name, passed] as const] : [])));
     const brought = (name: string) => [...passed.values()].flatMap(skills => skills.get(name) ?? []);
     const others = [...(await known()).values()].flatMap(other => other.skills), own = said.skills.some(skill => choiceOfVersion(skill).kind === 'lost') ? (await sharing.sync.current('look')).skills : [];
-    // The same for a choice for each computer, which an ftown before 0.30.140 drops.
-    const skills = withMarks(said.skills, others).map(skill => withReach(skill, [...others, ...own].filter(other => other.name === skill.name).flatMap(other => [knownReach(other), ...(other as OwnVersion).before ?? []]).concat(brought(skill.name))));
+    // The same for a choice for each computer, which an ftown before 0.30.141 drops.
+    const skills = withMarks(said.skills, others).map(skill => filled(skill, [...others, ...own].filter(other => other.name === skill.name).flatMap(other => [knownReach(other), ...(other as OwnVersion).before ?? []]).concat(brought(skill.name))));
     await sharing.sync.heard(skills, await mates(), new Map(skills.map(({ name }) => [name, brought(name)])));
     latest.set(peer.bridgeId, { run: said.run, turn: said.turn });
     await hear(peer, { contact: 'ok', text: undefined, mate: undefined, skills, problems: said.problems, place: said.place });
@@ -500,7 +501,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
   }
   /** As of its last answer. One that never answered is not known to be older. */
   const isOlder = (one: Heard | undefined): boolean => !!one && one.perComputer !== true && (one.perComputer === false || one.contact === 'ok' || one.contact === 'outdated' || one.skills.length > 0);
-  /** An ftown before 0.30.140 cannot pass on a choice for each computer, and knows only what all of them have in common. */
+  /** An ftown before 0.30.141 cannot pass on a choice for each computer, and knows only what all of them have in common. */
   async function refuseOlder(request: SkillChangeRequest, own: SkillVersion | undefined, computers: SkillChangeRequest['computers']): Promise<void> {
     const present = own?.state === 'shared' ? own.computers : 'here', wanted = computers ?? present;
     const stays = own?.state === 'shared' && choiceOfVersion(own).kind !== 'plain' && request.harnesses === undefined && request.accounts === undefined;
@@ -576,7 +577,7 @@ export function createSkillSync({ bridgeId, sharing, peers, home = homedir(), no
         const removed = own!.state === 'removed' ? 'here' as const : version!.state === 'removed' ? 'there' as const : undefined;
         if (isHidden(version!)) return is('different', 'This computer is not on the list there; choose there');
         // Both whole, and told in the same way.
-        const reachOf = (one: SkillVersion) => { const { computers, harnesses, accounts } = one, reach = knownReach(one); return { computers, harnesses, accounts, ...(reach ? { perComputer: perComputer(reach) } : choiceOfVersion(one).kind === 'plain' && { perComputer: { rest: allowedOf(one), on: [] } }) }; };
+        const reachOf = (one: SkillVersion) => { const { computers, harnesses, accounts } = one, reach = one.filled ? undefined : knownReach(one); return { computers, harnesses, accounts, ...(reach ? { perComputer: perComputer(reach) } : choiceOfVersion(one).kind === 'plain' && { perComputer: { rest: allowedOf(one), on: [] } }) }; };
         const reach = !removed && !joinSettings(own!, version!, [bridgeId, peer.bridgeId]) ? { here: reachOf(own!), there: reachOf(version!), only: own!.hash === version!.hash } : undefined;
         return [{ id: peer.bridgeId, state: 'conflict' as const, ...(version!.state === 'shared' && { mark: contentMark(version!) }), ...(reach && { reach }), ...(removed && { removed, text: removed === 'here' ? 'removed here, changed there' : 'changed here, removed there' }) }];
       }

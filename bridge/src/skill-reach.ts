@@ -75,7 +75,7 @@ export const contentMark = (version: { computers: Choice; harnesses: Choice; acc
   return digest([sorted(version.computers), choice.kind, choice.kind === 'known' ? reachContent(choice.reach) : choice.kind === 'plain' ? [sorted(version.harnesses), sorted(version.accounts)] : null]);
 };
 
-/** The two lists that an ftown before 0.30.140 knows: what all these choices have in common, so it can get less than chosen but never more. */
+/** The two lists that an ftown before 0.30.141 knows: what all these choices have in common, so it can get less than chosen but never more. */
 export function oldLists(choices: readonly Allowed[]): { harnesses: Choice; accounts: Choice } {
   const common = (lists: Choice[]): Choice => lists.reduce((one, two) => one === 'all' ? two : two === 'all' ? one : one.filter(item => two.includes(item)), 'all');
   const harnesses = common(choices.map(choice => choice.harnesses));

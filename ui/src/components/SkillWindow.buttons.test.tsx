@@ -13,7 +13,7 @@ interface Computer { share(computers: "all" | string[] | undefined, more?: More)
 const bridge = (file: string) => vi.importActual(`../../../bridge/src/${file}`);
 const { createSkillService } = await bridge("skill-inventory") as { createSkillService: (options: { scan: () => Promise<SkillInventory> }) => { page(request: unknown): Promise<unknown> } };
 const { skillChangeRequest } = await bridge("skill-sharing") as { skillChangeRequest: (value: unknown) => SkillChangeRequest };
-const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; rounds(times?: number): Promise<void> }> };
+const { networkWith } = await bridge("skill-sync-network.test") as { networkWith: (t: { after(end: () => unknown): void }, accounts: Record<string, string[]>, ...names: string[]) => Promise<Record<Id, Computer> & { away: Set<string>; gone: Set<string>; plainChoice: Set<string>; rounds(times?: number): Promise<void> }> };
 const ends: Array<() => unknown> = [];
 afterEach(async () => { cleanup(); for (const end of ends.splice(0).reverse()) await end(); });
 beforeEach(() => {
@@ -31,7 +31,7 @@ const page = async (net: Net, ...shown: Id[]) => {
     try { return { requestId: "r", success: true, data: JSON.parse(JSON.stringify((command.type as string) === "list_skills" ? await services[bridgeId].page(payload) : await net[bridgeId].ask(skillChangeRequest(payload)))) } as CommandResponse; }
     catch (error) { return { requestId: "r", success: false, error: (error as Error).message } as CommandResponse; }
   };
-  render(<SkillsPage computers={shown.map(id => ({ id, name: `Computer ${id}`, ready: true, control: true, version: "0.30.140" }))} send={send} close={vi.fn()} />);
+  render(<SkillsPage computers={shown.map(id => ({ id, name: `Computer ${id}`, ready: true, control: true, version: "0.30.141" }))} send={send} close={vi.fn()} />);
   await press(/^pdf/);
   // Every list is there: with only some of them the question is seen from another computer.
   await waitFor(() => expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false), { timeout: 10_000 });
@@ -91,6 +91,28 @@ for (const everybody of [true, false]) it(`choose anew: ${everybody ? "everybody
   await settled(net);
   const got = await Promise.all((["A", "B", "C"] as const).map(id => net[id].where()));
   expect(got).toEqual(everybody ? [expect.stringContaining("claude:private"), expect.stringContaining("claude:client"), expect.stringContaining("claude:home")] : [expect.stringContaining("claude:work"), "claude:client", "claude:home"]);
+}, 60_000);
+
+it("choose anew where the own choice is not known: every computer is asked for, and that counts", async () => {
+  const net = await network();
+  for (const pair of ["A C", "C A"]) net.gone.add(pair);
+  net.plainChoice.add("C");
+  await net.A.share("all");
+  await net.rounds();
+  await net.A.share(undefined, { chosen: { later: nobody, on: [] }, shows: ["A", "B"] });
+  await net.rounds();
+  net.plainChoice.clear();
+  await net.B.share(undefined, { ...only("B", claude("client")), shows: ["A", "B"] });
+  await net.rounds();
+  await page(net, "B", "C");
+  expect(screen.queryByRole("button", { name: "Use the choice of Computer C" })).toBeNull();
+  await press("Choose anew");
+  const dialog = await window(), looked = () => waitFor(() => expect(dialog.queryByText("Looking at the folders…")).toBeNull(), { timeout: 10_000 });
+  await looked();
+  fireEvent.click(dialog.getByRole("radio", { name: /^All harnesses and accounts/ }));
+  await yes(dialog, /^(Share|Save|Move)$/);
+  await settled(net);
+  expect([await net.B.where(), await net.C.where()]).toEqual([expect.stringContaining("claude:client"), expect.stringContaining("claude:home")]);
 }, 60_000);
 
 it("the button of a refusal leads to a choice that is accepted", async () => {

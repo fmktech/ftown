@@ -17,7 +17,7 @@ import type { SkillAllowed, SkillChangeAnswer, SkillChangeRequest } from './skil
  * - while a computer does not know the choice, no link is added or taken away.
  * In the end, with everybody connected, there is a question about the choice between two computers exactly when their people chose differently without
  * knowing of each other, or when a choice for later computers meets one that it did not name. Answers can be given at two places at once.
- * A computer can begin with 0.30.139, which knows no choice for each computer, and be updated in the middle of the run.
+ * A computer can begin with 0.30.140, which knows no choice for each computer, and be updated in the middle of the run.
  * In every third run a second bridge uses the home of B. More runs: SKILL_SYNC_SEED=100 SKILL_SYNC_RUNS=200.
  */
 const [first, count] = [Number(process.env.SKILL_SYNC_SEED ?? 1), Number(process.env.SKILL_SYNC_RUNS ?? 8)];
@@ -175,7 +175,7 @@ for (let seed = first; seed < first + count; seed++) test(`seed ${seed}`, async 
   await check('start');
   if (isNew) await attempt(() => choose(pair![0], pair![0], 4, false, isNew));
   if (isNew && net.plainChoice.size) {
-    net.away.clear(); await net.rounds(2); await check(`${isNew} has 0.30.139`);
+    net.away.clear(); await net.rounds(2); await check(`${isNew} has 0.30.140`);
     for (const id of shown(isNew)) await net[id].restart(async () => { net.plainChoice.delete(id); });
     updated = true; used.updated++; log.push(`${isNew} is updated`);
     await net.rounds(2); await check('after the update');

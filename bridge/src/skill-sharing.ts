@@ -21,7 +21,7 @@ import { cleaningFolder, deleteMoved, foldName, insideAnyCase, moveOut, planClea
 import { compareTrees, diffSkills } from './skill-diff.js';
 import { contentFiles, keepIgnored, newScripts, packSkill, scriptsOf, syncHash } from './skill-package.js';
 import { versionSchema, type Counters, type SkillListing, type SkillVersion, type SyncProblem } from './skill-sync-protocol.js';
-import { chosenOf, compareCounters, countedMarks, decide, forked, isFor, isHidden, joinCounters, joinMarks, joinVersions, keptSettings, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
+import { chosenOf, compareCounters, countedMarks, decide, forked, isFor, isHidden, joinCounters, joinMarks, joinVersions, keptSettings, type HeldVersion, nextCounters, sameChoice, sameSettings, union, type OwnVersion } from './skill-versions.js';
 
 export interface SharingOptions extends Omit<ScanOptions, 'project' | 'changing'> {
   /** Tests stop or fail a change here. */ checkpoint?: (step: string) => void | Promise<void>;
@@ -912,6 +912,15 @@ export function createSkillSharing(options: SharingOptions): SkillSharing {
     const anew = request.chosen !== undefined || request.computers !== undefined || request.harnesses !== undefined || request.accounts !== undefined;
     const held = over.map((version, index) => ({ version, id: on[index] })), own = mine && { version: mine, id: bridgeId }, there = held.find(({ version }) => version === theirs);
     const kept = there ? keptSettings(there, [...own ? [own] : [], ...held.filter(other => other !== there)]) : own?.version.state === 'shared' && !anew ? keptSettings(own, held) : undefined;
+    // Nobody can agree to a choice that is not known: then it is the one that is, and the plan names what every computer gets by it.
+    const isKnown = ({ version }: HeldVersion) => version.state === 'shared' && !isHidden(version) && !version.filled && choiceOfVersion(version).kind !== 'lost', one = there ?? own;
+    if (kept?.answers && one && !isKnown(one)) {
+      const known = [...own ? [own] : [], ...held].filter(other => other !== one && isKnown(other));
+      if (known.length) {
+        if (known.some(({ version }) => version.hash === one.version.hash) || !known.every(({ version }) => sameSettings(version, known[0].version))) throw new SkillRefused(`It is not known who gets ${name} by the choice of ${there ? 'that computer' : 'this computer'}, so it cannot be used. Use the other one, or choose anew who gets it`);
+        kept.settings = keptSettings(known[0], []).settings;
+      }
+    }
     const settled = kept && { ...kept, names: [bridgeId, ...on].filter(id => isFor(kept.settings, id)).map(id => [id]) };
     const plan = theirs?.state === 'removed' ? await planEnd(view, 'remove', name, { everywhere: true, over, on })
       : theirs ? await planShare(view, { ...request, computers: settled!.settings.computers },

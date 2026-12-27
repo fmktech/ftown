@@ -131,10 +131,13 @@ export const skillHomeText = (sync: SkillChangeAnswer['sync'], nameOf: NameOf): 
   const same = (ids: string[]) => `${ids.length === 1 ? 'it uses' : 'they use'} the same home folder as ${names(home.filter(id => !added.includes(id)))}, so they count as one computer`;
   return [...stays.length ? [`Nothing changes for ${names(stays)}: ${same(stays)}. To take it off the list, leave out ${names(home)}.`] : [], ...comes.length ? [`${names(comes)} ${comes.length === 1 ? 'gets' : 'get'} it too: ${same(comes)}.`] : []];
 });
+/** The choice for each computer got lost on the way to the one that holds it: nobody can agree to it. */
+export const isUnknownReach = ({ accounts, perComputer }: SkillReach): boolean => !perComputer && accounts !== 'all' && accounts.some(id => id.startsWith(PER_COMPUTER_MARK));
 /** Whom a skill is for on one of two computers that differ in it. Harnesses and accounts are named only when they differ. */
 export function skillReachText(reach: SkillReach, other: SkillReach, nameOf: NameOf, harnessOf: NameOf = id => id): string {
   const differs = (a: 'all' | readonly string[], b: 'all' | readonly string[]) => a === 'all' || b === 'all' ? a !== b : [...a].sort().join() !== [...b].sort().join();
   const { computers, harnesses, accounts } = reach;
+  if (isUnknownReach(reach)) return `for ${skillComputersText(computers, nameOf)}; it is not known who gets it by this choice`;
   return [`for ${skillComputersText(computers, nameOf)}`,
     ...differs(harnesses, other.harnesses) ? [harnesses === 'all' ? 'in all harnesses' : `only in ${harnesses.map(harnessOf).join(', ')}`] : [],
     ...differs(accounts, other.accounts) ? [accounts === 'all' ? 'with all accounts' : accounts.some(id => id.startsWith(PER_COMPUTER_MARK)) ? 'with a choice for each computer' : `only with the accounts ${accounts.join(', ')}`] : []].join('; ');

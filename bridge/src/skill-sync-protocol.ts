@@ -61,12 +61,12 @@ export const versionFields = {
   computers: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   /** Computers it was for before: they are told that they are not on the list any more. */ former: z.union([z.literal('all'), z.array(bridgeIdSchema).max(1_000)]),
   harnesses: choice, accounts: choice,
-  /** The numbers with which the list, harnesses and accounts were last chosen: who has them knew that choice. Missing after an ftown before 0.30.140. */ chosen: countersSchema.optional().catch(undefined),
+  /** The numbers with which the list, harnesses and accounts were last chosen: who has them knew that choice. Missing after an ftown before 0.30.141. */ chosen: countersSchema.optional().catch(undefined),
   by: bridgeIdSchema, at: time,
   marks: marksSchema.optional().catch(undefined),
-  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.140 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
+  /** The choice for each computer; `accounts` then names its digest. One that is broken, or that an ftown before 0.30.141 dropped, is asked for again. */ reach: reachSchema.optional().catch(undefined),
 };
-export const versionSchema = z.object({ name, ...versionFields, /** The choice for each computer that belongs to it is left out: whoever reads this said that it has it. */ reachKnown: z.literal(true).optional().catch(undefined),
+export const versionSchema = z.object({ name, ...versionFields, /** Only in what is kept here of another computer: it does not know this choice itself, and may go by another one. */ filled: z.literal(true).optional().catch(undefined), /** The choice for each computer that belongs to it is left out: whoever reads this said that it has it. */ reachKnown: z.literal(true).optional().catch(undefined),
   /** Choices that belong to versions of other computers which could not send them themselves. */ passed: z.array(reachSchema).max(20).optional().catch(undefined) });
 export type SkillVersion = z.infer<typeof versionSchema>;
 
