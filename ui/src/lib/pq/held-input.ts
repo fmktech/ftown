@@ -232,7 +232,7 @@ export class HeldInput {
   /** The terminal, its session, the unlock or the computer's enrollment ended. */
   clear(): void {
     clearTimeout(this.timer);
-    this.blocks = []; this.seen = null; this.full = false;
+    this.blocks = []; this.seen = null; this.full = false; this.trusting = this.moved = false;
     if (this.phase === 'idle') return;
     this.phase = 'idle';
     this.report();
@@ -271,7 +271,7 @@ export class HeldInput {
   }
 
   private wait(since = Date.now()): void {
-    this.phase = 'waiting'; this.seen = null;
+    this.phase = 'waiting'; this.seen = null; this.trusting = this.moved = false;
     this.limit(since + FORGET_MS);
     this.report();
   }

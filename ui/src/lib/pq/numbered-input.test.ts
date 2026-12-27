@@ -632,3 +632,10 @@ it('knows after each attach whether the computer numbers input: an older one, or
 it('a terminal of another computer does not decide it', () => {
   router.showTerminal('other', 'b2', { ...terminal, heldInput() {} }); const one = connect(); one.both(); router.setSilent(B, true, true); type('\x03'); one.both(); expect(computer.typed).toEqual(['\x03']);
 });
+
+it('the trust of an earlier return does not last: input a lost line gives back waits before another question', async () => {
+  computer.numbers = false; const one = connect(); one.both(); router.setSilent(B, true, true); type('a'); router.setSilent(B, false); one.both(); await vi.advanceTimersByTimeAsync(0); one.both();
+  router.remove(B); computer = new Computer(); const two = connect(); two.both(); // updated meanwhile: now it numbers
+  type('y', '\r'); router.remove(B); computer.screen = 'Delete all? '; const three = connect(); three.both(); await vi.advanceTimersByTimeAsync(0); three.both();
+  expect(computer.typed).toEqual([]); expect(view).toMatchObject({ state: 'waiting', characters: 2 });
+});
